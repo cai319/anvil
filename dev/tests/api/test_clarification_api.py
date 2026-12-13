@@ -1015,6 +1015,52 @@ async def test_clarification_ledger_read_is_task_scoped(client, seeded, app):
         headers=bound)).status_code == 200
 
 
+# ---- #353 startup backfill -------------------------------------------------
+
+def test_app_startup_backfills_historical_clarification(tmp_path):
+    """An existing DB with pre-ledger history is backfilled during startup."""
+    from anvil import db
+    from anvil.services import ledger as ledger_service
+    from tests.conftest import app_factory
+
+    path = str(tmp_path / "history.db")
+    conn = db.connect(path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO tasks (id,title,type,status,created_at,updated_at,"
+            "tags_json,planner) VALUES (?,?,?,?,?,?,?,?)",
+            ("T-HIST", "历史任务", "feature", "todo", now, now, "[]", "cindy"))
+        conn.execute(
+            "INSERT INTO events (ts,event_type,task_id,actor_type,actor,"
+            "payload_json) VALUES (?,?,?,?,?,?)",
+            ("2026-01-01T00:00:00+00:00", "clarification.started", "T-HIST",
+             "human", "human", "{}"))
+        ledger_service.emit_activity(
+            conn, kind="mention", task_id="T-HIST", role_slug="cindy",
+            run_id="r1",
+            payload={"target": "human", "message": _LEDGER_MARKER},
+            now="2026-01-01T00:00:01+00:00")
+        conn.commit()
+    finally:
+        conn.close()
+
+    app = app_factory.create_app(
+        {"db_url": f"sqlite+aiosqlite:///{path}", "test_auth": True})
+    conn = open_conn(app.state.db_path)
+    try:
+        rounds = conn.execute(
+            "SELECT COUNT(*) AS n FROM clarification_rounds "
+            "WHERE task_id='T-HIST'").fetchone()["n"]
+        assert rounds == 1
+        projected = conn.execute(
+            "SELECT clarification_round FROM tasks WHERE id='T-HIST'"
+        ).fetchone()["clarification_round"]
+        assert projected == 1
+    finally:
+        conn.close()
+
+
 async def test_brief_draft_deltas_exposed_in_ledger_api(client, seeded):
     """#350：草稿保存的字段变化通过读接口暴露，并归属当前轮次。"""
     tid = await _create_task(client, "T-DELTA")
@@ -1160,3 +1206,86 @@ async def test_clarification_metrics_are_task_scoped_for_readers(
     denied = await client.get(
         f"{API}/tasks/{tid_b}/clarification/ledger", headers=bound)
     assert denied.status_code == 403, denied.text
+
+
+# ---- #351 确认前假设/风险范围影响：API 必须拒绝未勾选 ---------------------
+
+
+async def test_confirm_rejects_missing_scope_ack_and_persists_ack(
+        client, seeded, monkeypatch):
+    from anvil import config
+
+    monkeypatch.setattr(config, "CLARIFY_LEDGER_UI", True)
+    tid = await _create_task(client, "T-SCOPE")
+    await _dispatch(client, tid)
+    draft = await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})
+    assert draft.status_code == 200, draft.text
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["scope_ack_required"] is True
+    assert state["scope_acknowledged_at"] is None
+
+    rejected = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={})
+    assert rejected.status_code == 422, rejected.text
+    assert "假设/风险" in rejected.text
+
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_scope_impact": True})
+    assert confirmed.status_code == 200, confirmed.text
+    body = confirmed.json()["clarification"]
+    assert body["status"] == "confirmed"
+    assert body["scope_acknowledged_by"] == "human"
+    assert body["scope_acknowledged_at"]
+
+    conn = open_conn(client.app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT clarification_scope_ack_at, clarification_scope_ack_by "
+            "FROM tasks WHERE id=?", (tid,)).fetchone()
+    finally:
+        conn.close()
+    assert row["clarification_scope_ack_by"] == "human"
+    assert row["clarification_scope_ack_at"]
+
+
+async def test_confirm_scope_ack_not_required_without_changes(
+        client, seeded, monkeypatch):
+    from anvil import config
+
+    monkeypatch.setattr(config, "CLARIFY_LEDGER_UI", True)
+    tid = await _create_task(client, "T-NOCHANGE")
+    await _dispatch(client, tid)
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(assumptions=[], risks=[])})).status_code == 200
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["scope_ack_required"] is False
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={})
+    assert confirmed.status_code == 200, confirmed.text
+
+
+async def test_confirm_scope_ack_skipped_when_flag_off(
+        client, seeded, monkeypatch):
+    from anvil import config
+
+    monkeypatch.setattr(config, "CLARIFY_LEDGER_UI", False)
+    tid = await _create_task(client, "T-FLAGOFF")
+    await _dispatch(client, tid)
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})).status_code == 200
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["scope_ack_required"] is False
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={})
+    assert confirmed.status_code == 200, confirmed.text

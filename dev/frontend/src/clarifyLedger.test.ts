@@ -10,13 +10,18 @@ import {
   briefValueText,
   chosenLabel,
   clarifyLedgerUiEnabled,
+  confirmBlockedByScopeAck,
   dimensionLabel,
   formatAcceptanceRate,
   isSensitiveBriefField,
+  scopeAckRequired,
   recommendedLabel,
   type ClarificationLedger,
 } from "./clarifyLedger";
-import { ClarificationLedgerPanel } from "./components/ClarificationLedgerSummary";
+import {
+  ClarificationLedgerPanel,
+  ScopeImpactAck,
+} from "./components/ClarificationLedgerSummary";
 
 const LEDGER: ClarificationLedger = {
   task_id: "T1",
@@ -404,5 +409,66 @@ describe("ClarificationLedgerPanel metrics", () => {
     const html = render(
       [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }], LEDGER);
     expect(html).not.toContain("澄清指标");
+  });
+});
+
+// ---- #351 确认前假设/风险范围影响 -----------------------------------------
+
+describe("scopeAckRequired", () => {
+  const ON = [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }];
+  const OFF = [{ key: CLARIFY_LEDGER_UI_FLAG, value: false }];
+
+  it("requires ack only when the flag is on and assumptions/risks changed", () => {
+    expect(scopeAckRequired(ON, {
+      ...LEDGER.summary, assumption_changes: 1,
+    })).toBe(true);
+    expect(scopeAckRequired(ON, {
+      ...LEDGER.summary, risk_changes: 2,
+    })).toBe(true);
+    expect(scopeAckRequired(ON, {
+      ...LEDGER.summary, assumption_changes: 0, risk_changes: 0,
+    })).toBe(false);
+    expect(scopeAckRequired(ON, null)).toBe(false);
+    expect(scopeAckRequired(ON, undefined)).toBe(false);
+  });
+
+  it("never requires ack with the flag off", () => {
+    expect(scopeAckRequired(OFF, {
+      ...LEDGER.summary, assumption_changes: 3, risk_changes: 3,
+    })).toBe(false);
+    expect(scopeAckRequired(undefined, {
+      ...LEDGER.summary, assumption_changes: 3,
+    })).toBe(false);
+  });
+});
+
+describe("confirmBlockedByScopeAck", () => {
+  it("blocks only when acknowledgment is required and unchecked", () => {
+    expect(confirmBlockedByScopeAck(true, false)).toBe(true);
+    expect(confirmBlockedByScopeAck(true, true)).toBe(false);
+    expect(confirmBlockedByScopeAck(false, false)).toBe(false);
+  });
+});
+
+function renderScopeAck(required: boolean, checked: boolean): string {
+  return renderToStaticMarkup(createElement(ScopeImpactAck, {
+    required, checked, disabled: false, onChange: () => {},
+  }));
+}
+
+describe("ScopeImpactAck", () => {
+  it("renders nothing when not required", () => {
+    expect(renderScopeAck(false, false)).toBe("");
+  });
+
+  it("renders an unchecked explicit acknowledgment checkbox", () => {
+    const html = renderScopeAck(true, false);
+    expect(html).toContain("已查看并接受假设/风险变化");
+    expect(html).toContain('type="checkbox"');
+    expect(html).not.toContain("checked");
+  });
+
+  it("reflects the checked state", () => {
+    expect(renderScopeAck(true, true)).toContain("checked");
   });
 });

@@ -101,6 +101,8 @@ def confirm_clarification(tid: str, body: dict, request: Request,
             plan_shape=body.get("plan_shape"),
             acknowledge_open_questions=bool(
                 body.get("acknowledge_open_questions")),
+            acknowledge_scope_impact=bool(
+                body.get("acknowledge_scope_impact")),
             actor="human", reason=body.get("reason"))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

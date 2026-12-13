@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 
 from ..util import jdumps, jloads, new_id, now_iso
@@ -21,6 +22,13 @@ from ..util import jdumps, jloads, new_id, now_iso
 MAX_LEDGER_ROUNDS = 50
 MAX_LEDGER_QUESTIONS = 200
 MAX_LEDGER_BRIEF_DELTAS = 1000
+
+# #353 历史回填：升级前的 ClarifyQuestions 只发纯文本，回传格式固定为
+# ``Q<n> <题干> → <选项 key>. <选项文本>``；``补充：`` 是轮级自由文本。
+_LEGACY_ANSWER_LINE_RE = re.compile(
+    r"^Q(?P<ordinal>\d+)\s+(?P<text>.+?)\s+→\s*(?P<option>[^.\s]+)\.\s*(?P<label>.*)$")
+_LEGACY_SUPPLEMENT_RE = re.compile(r"^补充[：:]\s*(?P<text>.*)$")
+_LEGACY_HEADER_RE = re.compile(r"^回答\s+.+\s+的问题[：:]\s*$")
 
 _ROUND_COLUMNS = (
     "id, task_id, round_no, run_id, source_activity_id, format_valid, "
@@ -199,7 +207,8 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
                  source_activity_id: int | None = None,
                  round_no: int | None = None,
                  format_valid: bool = True,
-                 diagnostic: str | None = None) -> dict:
+                 diagnostic: str | None = None,
+                 created_at: str | None = None) -> dict:
     """Record one clarification round and its questions; idempotent.
 
     The caller must own the transaction: this function never commits.  A
@@ -220,7 +229,7 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
 
     resolved_no = _next_round_no(conn, task_id, round_no)
     round_id = new_id()
-    created_at = now_iso()
+    stamp = created_at or now_iso()
     conn.execute(
         "INSERT INTO clarification_rounds "
         "(id, task_id, round_no, run_id, source_activity_id, format_valid, "
@@ -228,7 +237,7 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
         (round_id, task_id, resolved_no,
          str(run_id) if run_id else None,
          int(source_activity_id) if source_activity_id is not None else None,
-         1 if format_valid else 0, diagnostic, created_at))
+         1 if format_valid else 0, diagnostic, stamp))
 
     used: set[str] = set()
     for ordinal, question in enumerate(questions or [], start=1):
@@ -244,7 +253,7 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
              jdumps(question.get("options") or []),
              question.get("recommend"),
              question.get("why"),
-             created_at))
+             stamp))
     return {
         "id": round_id,
         "round": resolved_no,
@@ -286,11 +295,81 @@ def _normalize_choice(raw: object, options: set[str]) -> str | None:
     return choice
 
 
+def _squash(text: object) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _option_keys(row: sqlite3.Row) -> set[str]:
+    options = jloads(row["options_json"], [])
+    if not isinstance(options, list):
+        return set()
+    return {str(opt.get("key")) for opt in options
+            if isinstance(opt, dict) and opt.get("key") is not None}
+
+
+def legacy_answer_payload(conn: sqlite3.Connection, task_id: str,
+                          message: str | None) -> dict:
+    """Translate a pre-#349 plain reply into :func:`record_answers` kwargs.
+
+    The old ``ClarifyQuestions`` card sent plain text in a fixed shape::
+
+        回答 Cindy 的问题：
+        Q1 范围？ → B. 乙
+        补充：先做最小可用
+
+    A line becomes a linked answer only when its ordinal exists in the latest
+    round, its question text matches exactly (whitespace-normalised) and its
+    key names a stored option. Everything else is kept as an unlinked
+    supplement — never guessed onto a question.
+    """
+    round_row = _latest_round(conn, task_id)
+    if round_row is None:
+        return {"answers": None, "free_text": None, "message": message}
+    rows = conn.execute(
+        "SELECT question_id, ordinal, text, options_json "
+        "FROM clarification_questions WHERE round_id=? ORDER BY ordinal",
+        (round_row["id"],)).fetchall()
+    by_ordinal = {int(row["ordinal"]): row for row in rows}
+    answers: list[dict] = []
+    supplements: list[str] = []
+    for raw_line in str(message or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = _LEGACY_ANSWER_LINE_RE.match(line)
+        if match is not None:
+            row = by_ordinal.get(int(match.group("ordinal")))
+            option = match.group("option")
+            if (row is not None
+                    and _squash(row["text"]) == _squash(match.group("text"))
+                    and option in _option_keys(row)):
+                answers.append({
+                    "question_id": str(row["question_id"]),
+                    "option": option})
+            else:
+                supplements.append(line)
+            continue
+        if _LEGACY_HEADER_RE.match(line):
+            continue
+        supplement = _LEGACY_SUPPLEMENT_RE.match(line)
+        supplements.append(
+            supplement.group("text") if supplement is not None else line)
+    if not answers:
+        # Nothing attributes deterministically: one unlinked row.
+        return {"answers": None, "free_text": None, "message": message}
+    return {
+        "answers": answers,
+        "free_text": "\n".join(part for part in supplements if part) or None,
+        "message": None,
+    }
+
+
 def record_answers(conn: sqlite3.Connection, task_id: str, *,
                    answers: list[dict] | None = None,
                    free_text: str | None = None,
                    message: str | None = None,
-                   source_activity_id: int | None = None) -> dict:
+                   source_activity_id: int | None = None,
+                   created_at: str | None = None) -> dict:
     """Record a human answer batch against the latest round; idempotent.
 
     ``answers`` entries carry ``question_id`` + optional ``option`` (chosen key)
@@ -312,7 +391,7 @@ def record_answers(conn: sqlite3.Connection, task_id: str, *,
     structured = answers or []
     round_id = round_row["id"]
     meta = _question_meta(conn, round_id) if round_id else {}
-    created_at = now_iso()
+    stamp = created_at or now_iso()
 
     rows: list[tuple[str, str | None, str | None, str | None,
                      int | None, int]] = []
@@ -359,7 +438,7 @@ def record_answers(conn: sqlite3.Connection, task_id: str, *,
             " unlinked, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (new_id(), task_id, round_id, question_id, key, chosen, text,
              int(source_activity_id) if source_activity_id is not None else None,
-             accepted, unlinked, created_at))
+             accepted, unlinked, stamp))
         inserted += max(int(cur.rowcount or 0), 0)
     return {
         "task_id": task_id,
