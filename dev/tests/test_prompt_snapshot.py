@@ -17,8 +17,8 @@ PROTOCOL_HASHES = {
     "HUMAN_COMMUNICATION_PROTOCOL": "f465bdb1c7c0112317fe1a2e1ae72bbf704944d67efe4888d1dc891da4a42829",
     "COLLABORATION_PROTOCOL": "0fe5da109d5b5bddca2902bdb567d9d73bd9aa277a168008b9c785eacdb9ba73",
     "DELEGATION_PROTOCOL": "13e210def59bb3acca093e3857ff1eacb659494afa5c63f5fb2a78b291e16bca",
-    "SUBAGENT_PROTOCOL": "76741ff87b06f922078386b1f716cd6d2f73ba891af64a8210e6a11e059d75f4",
-    "SUBAGENT_AUDIT_PROTOCOL": "5315c430bd2e187b0cfe7392b1aebc149cc25f3e3c0014e80297b077be7db066",
+    "SUBAGENT_PROTOCOL": "3889d3a194d9ba895891dc5b890163ceae462c3e3ca1df9956ad8a6ff851daa7",
+    "SUBAGENT_AUDIT_PROTOCOL": "9a9fd0072406f8406eb93a6f6ada4e87cc0556bb62a308fe88c01951bbcdec12",
     "DISPATCH_PROTOCOL": "103b24169422fbd1ac49f50ee5d8846ad95419536c9d55a34585697cecb742dd",
     "REPLY_DELEGATION_PROTOCOL": "8dc2a3d261ebe5d8c31c905f3c1028fb729354497dc4d1cb6e3eaf539ce83c1e",
     "PROTOCOL": "d3cce935ba1dcfa00398cef464a4b2e3df050ea85a8b41cc993101912d25dfb2",
@@ -28,7 +28,7 @@ PROTOCOL_HASHES = {
     "FINDING_PROTOCOL": "e7796b5732d6b56fc99c327101486377ea791f7d5ef0604da341fd5239c4e027",
     "STEP_FINDING_PROTOCOL": "068aba37f396c6c234dd39c3fb65e7384f055e6aa37470c3bcd5e35c49b901ae",
     "CLARIFY_PROTOCOL": "16057ec4699daa6555af857f12bda857353d411cf3964519fec4ccac518efbf8",
-    "PLANNING_PROTOCOL": "a822fbc64ccc429c8a5ad286d612b3fbc7a0b4101e44eb302d4f2b60acef86f3",
+    "PLANNING_PROTOCOL": "942eeac379b59f8e37731ad326f19eac179fbd592a1ee3e47a6bb2074e411aa1",
     "REVISION_PROTOCOL": "2b528956dc6c6b021fff68ecb7d9494aeba5407e6780afcfd56fb605ee9ec934",
 }
 
@@ -189,6 +189,32 @@ def test_planning_protocol_orders_acceptance_verification_before_shape():
         section_a.index("先按简报 acceptance 逐条写出验证方案")
         < section_a.index("先判断任务规模再选格式")
     )
+
+
+def test_subagent_protocol_declares_bounded_summary_contract():
+    """子代理只回传 ≤2K token 摘要 + 文件/证据指针，超限截断并提示写文件。"""
+    text = render.SUBAGENT_PROTOCOL
+    assert "2K token" in text
+    assert "文件/证据指针" in text
+    assert "原始工具输出" in text and "留在子代理上下文" in text
+    assert "截断" in text and "写入文件" in text
+
+
+def test_subagent_audit_protocol_declares_bounded_summary_contract():
+    text = render.SUBAGENT_AUDIT_PROTOCOL
+    assert "2K token" in text
+    assert "文件/证据指针" in text
+    assert "截断" in text and "写入文件" in text
+
+
+def test_planning_protocol_scales_role_effort_to_task_size():
+    """简单=1 角色、中等=2–4、复杂=按里程碑并行；小任务不得全员并跑。"""
+    text = render.PLANNING_PROTOCOL
+    section_a = text.split("A. 角色足够", 1)[1].split("B. 角色评估", 1)[0]
+    assert "简单任务" in section_a and "只安排 1 个角色" in section_a
+    assert "中等任务" in section_a and "2–4 个角色" in section_a
+    assert "复杂任务" in section_a and "里程碑" in section_a
+    assert "不得拉起全员并跑" in section_a
 
 
 def test_planning_protocol_does_not_extend_root_verification_matrix():
