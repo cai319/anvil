@@ -627,6 +627,15 @@ KNOWLEDGE_CINDY_MODE = _env("ANVIL_KNOWLEDGE_CINDY_MODE", "tagless")
 # 无任务上下文（reminder/直聊）的知识范围：all（现状）或 shared。
 KNOWLEDGE_TASKLESS_SCOPE = _env("ANVIL_KNOWLEDGE_TASKLESS_SCOPE", "all")
 
+# v1.87 #365 每日复盘活动门控。整体开关关闭后不再自动创建复盘 reminder；
+# 活动门控关闭后恢复「每天固定触发」的旧行为。lookback 内没有任何
+# Run/活动/笔记时，自动复盘 reminder 只推进 next_fire_at，不创建 Run。
+DAILY_REVIEW_ENABLED = _env("ANVIL_DAILY_REVIEW", "1") != "0"
+DAILY_REVIEW_ACTIVITY_GATE = _env(
+    "ANVIL_DAILY_REVIEW_ACTIVITY_GATE", "1") != "0"
+DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS = float(
+    _env("ANVIL_DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS", "24"))
+
 # v1.30 频道/任务知识作用域。频道知识默认关闭，先按试点指标验证。
 CHANNEL_KNOWLEDGE_ENABLED = _env("ANVIL_CHANNEL_KNOWLEDGE", "0") == "1"
 CHANNEL_KNOWLEDGE_CIC_CHARS = int(_env("ANVIL_CHANNEL_KNOWLEDGE_CIC_CHARS", "1200"))
