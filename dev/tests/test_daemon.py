@@ -144,6 +144,33 @@ def test_clean_env_forces_utf8_on_windows(monkeypatch):
     assert "PYTHONLEGACYWINDOWSSTDIO" not in env
 
 
+def test_persistent_claude_env_sets_native_auto_compact(tmp_path, monkeypatch):
+    """#362: persistent Claude runs disable 1M mode and bound auto-compact width."""
+    from anvil.graph import nodes
+    from anvil.services import roles
+
+    conn = connect(str(tmp_path / "env.db"))
+    roles.ensure_onboarding(conn)
+    role = roles.get(conn, "cindy")
+    effective = roles.effective_config(conn, "cindy")
+    monkeypatch.setattr(config, "CLAUDE_DISABLE_1M_CONTEXT", True)
+
+    monkeypatch.setattr(config, "CLAUDE_AUTO_COMPACT_WINDOW", 120_000)
+    env = nodes._render_persistent(
+        conn, {"role_slug": "cindy"}, {"id": "T1"}, effective, role,
+        str(tmp_path / "ws"))[4]
+    assert env["CLAUDE_CODE_DISABLE_1M_CONTEXT"] == "1"
+    # Never below 150K: repeated compaction is more expensive than the budget.
+    assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "150000"
+
+    monkeypatch.setattr(config, "CLAUDE_AUTO_COMPACT_WINDOW", 250_000)
+    env = nodes._render_persistent(
+        conn, {"role_slug": "cindy"}, {"id": "T1"}, effective, role,
+        str(tmp_path / "ws"))[4]
+    assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "250000"
+    conn.close()
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "agents")
@@ -256,8 +283,11 @@ def test_context_overflow_error_forms_trigger_recovery(env, mode):
     assert mgr._role("qa-role").cic_pending is True
 
 
-def test_context_rotation_saves_knowledge_snapshot(env):
+def test_context_rotation_saves_knowledge_snapshot(env, monkeypatch):
     """换会话前自动把任务决策/进度写入 notes/knowledge，供新会话恢复判断依据。"""
+    # Keep the measured context between the CIC threshold and the hard limit:
+    # 120K with a 100K CIC override rotates at the turn boundary (#362).
+    monkeypatch.setattr(config, "CIC_THRESHOLD_TOKENS", 100_000)
     conn, mgr, fake, log = env
     now = "2026-01-01T00:00:00+00:00"
     conn.execute(
@@ -276,7 +306,7 @@ def test_context_rotation_saves_knowledge_snapshot(env):
 
     run = runs_service.create_run(conn, "qa-role", task_id="T-K")
     _deliver(mgr, conn, fake, log, run["id"], "first", task_id="T-K",
-             extra_env={"FAKE_CONTEXT_TOKENS": "850000"})
+             extra_env={"FAKE_CONTEXT_TOKENS": "120000"})
     assert _wait(lambda: _run_status(mgr.db_path, run["id"]) == "suspended")
 
     files = list((config.AGENTS_DIR / "qa-role" / "notes" / "knowledge").glob("**/*.md"))
@@ -333,14 +363,15 @@ def test_api_error_adapts_context_window_downward(env):
     """API 报错说明真实窗口可能更小：按最后成功上下文收紧阈值，避免反复撞墙。"""
     conn, mgr, fake, log = env
     run = runs_service.create_run(conn, "qa-role", task_id=None)
+    # 140K stays below the 148K hard limit so the raw API error path runs.
     _deliver(mgr, conn, fake, log, run["id"], "first", extra_env={
-        "FAKE_CONTEXT_TOKENS": "850000",
+        "FAKE_CONTEXT_TOKENS": "140000",
         "FAKE_CONTEXT_ERROR": "plain",
     })
     assert _wait(lambda: mgr._role("qa-role").cic_pending is True)
     st = mgr.status("qa-role")
-    assert st["active_context_window"] == 807_500
-    assert st["hard_limit_tokens"] < 800_000
+    assert st["active_context_window"] == 133_000
+    assert st["hard_limit_tokens"] < 133_000
 
 
 def test_synthetic_api_error_stops_process_fast(env):
@@ -395,23 +426,54 @@ def test_context_phrases_in_normal_output_do_not_trigger_recovery(env):
     assert mgr.status("qa-role")["alive"] is True
 
 
-def test_high_context_after_turn_starts_fresh_session_next_wake(env):
+def test_high_context_after_turn_starts_fresh_session_next_wake(env, monkeypatch):
     """轮次结束时已过高水位：主动释放进程，下一次唤醒用 CIC 新会话，不续用大上下文。"""
+    monkeypatch.setattr(config, "CIC_THRESHOLD_TOKENS", 100_000)
     conn, mgr, fake, log = env
     run = runs_service.create_run(conn, "qa-role", task_id=None)
     _deliver(mgr, conn, fake, log, run["id"], "first",
-             extra_env={"FAKE_CONTEXT_TOKENS": "850000"})
+             extra_env={"FAKE_CONTEXT_TOKENS": "120000"})
     assert _wait(lambda: _run_status(mgr.db_path, run["id"]) == "suspended")
     assert _wait(lambda: mgr.status("qa-role")["alive"] is False), "高水位应释放进程"
     assert mgr._role("qa-role").cic_pending is True
 
     _deliver(mgr, conn, fake, log, run["id"], "second",
-             extra_env={"FAKE_CONTEXT_TOKENS": "850000"})
+             extra_env={"FAKE_CONTEXT_TOKENS": "120000"})
     assert _wait(lambda: _run_status(mgr.db_path, run["id"]) == "suspended")
     modes = [line.split()[0] for line in log.read_text().splitlines()]
     sids = [line.split()[1] for line in log.read_text().splitlines()]
     assert modes == ["new", "new"]
     assert sids[0] != sids[1]
+
+
+def test_turn_end_rotation_flushes_queued_wake_cold(env, monkeypatch):
+    """#362: a non-empty wake queue must not block rotation; the next wake is cold."""
+    monkeypatch.setattr(config, "CIC_THRESHOLD_TOKENS", 100_000)
+    conn, mgr, fake, log = env
+    first = runs_service.create_run(conn, "qa-role", task_id=None)
+    second = runs_service.create_run(conn, "qa-role", task_id=None)
+    _deliver(mgr, conn, fake, log, first["id"], "first",
+             extra_env={"FAKE_CONTEXT_TOKENS": "120000",
+                        "FAKE_TURN_DELAY": "1.0"})
+    # Queue the second wake while the first turn is still running.
+    delivery = _deliver(mgr, conn, fake, log, second["id"], "second",
+                        extra_env={"FAKE_CONTEXT_TOKENS": "120000"})
+    assert delivery["queued"] is True
+    assert _wait(lambda: _run_status(mgr.db_path, second["id"]) == "suspended",
+                 timeout=10)
+
+    modes = [line.split()[0] for line in log.read_text().splitlines()]
+    sids = [line.split()[1] for line in log.read_text().splitlines()]
+    assert modes[:2] == ["new", "new"], modes
+    assert sids[0] != sids[1]
+    c = open_conn(mgr.db_path)
+    try:
+        row = c.execute(
+            "SELECT 1 FROM audit WHERE role_slug='qa-role' "
+            "AND action='session.context_rotation' LIMIT 1").fetchone()
+    finally:
+        c.close()
+    assert row is not None, "rotation decision must be observable"
 
 
 def test_same_process_reused_and_resume_after_exit(env):
@@ -426,7 +488,8 @@ def test_same_process_reused_and_resume_after_exit(env):
     st1 = mgr.status("qa-role")
     assert st1["alive"] and st1["status"] == "idle"
     assert st1["model_id"] == "fake-1m"
-    assert st1["context_window"] == 1_000_000
+    # #362: a gateway [1m] alias is a 200K effective window, not 1M.
+    assert st1["context_window"] == 200_000
     pid1 = st1["pid"]
 
     # 第二次唤醒：复用同一进程（核心要求：不新起进程）
@@ -554,7 +617,7 @@ def test_model_switch_updates_window_and_audits(env):
     assert _wait(lambda: _run_status(mgr.db_path, run["id"]) == "suspended")
     st = mgr.status("qa-role")
     assert st["model_id"] == "fake-1m"
-    assert st["context_window"] == 1_000_000
+    assert st["context_window"] == 200_000
 
     _deliver(mgr, conn, fake, log, run["id"], "second",
              extra_env={"FAKE_SWITCH_MODEL": "fake-200k"})
@@ -576,7 +639,7 @@ def test_model_switch_updates_window_and_audits(env):
 
 
 def test_model_variant_suffix_is_not_treated_as_switch(env):
-    """init 的 deepseek-flash[1m] 与 served 的 deepseek-flash 同族，保留 1M 窗口。"""
+    """init 的 deepseek-flash[1m] 与 served 的 deepseek-flash 同族，保留 200K 窗口。"""
     conn, mgr, fake, log = env
     run = runs_service.create_run(conn, "qa-role", task_id=None)
     envs = {"FAKE_MODEL": "deepseek-flash[1m]",
@@ -589,7 +652,7 @@ def test_model_variant_suffix_is_not_treated_as_switch(env):
     st = mgr.status("qa-role")
     assert st["model_id"] == "deepseek-flash[1m]"
     assert st["served_model_id"] == "deepseek-flash"
-    assert st["context_window"] == 1_000_000
+    assert st["context_window"] == 200_000
 
     c = open_conn(mgr.db_path)
     try:
@@ -606,13 +669,23 @@ def test_model_context_window_and_thresholds(env, monkeypatch):
     r = mgr._role("qa-role")
 
     r.model_id = "deepseek-flash[1m]"
-    assert mgr._context_window(r) == 1_000_000
-    # Phase 3：单任务预算 200k 作为 CIC 阈值上限。
-    assert mgr._cic_threshold(r) == 200_000
+    # #362: the gateway [1m] alias is 200K; effective window stays at the budget.
+    assert mgr._context_window(r) == 200_000
+    assert mgr._cic_threshold(r) == 160_000
+    assert mgr._hint_threshold(r) == 100_000
+    assert mgr._hard_threshold(r) == 148_000
+    # An explicit 1M model window is still capped by the task budget.
+    monkeypatch.setattr(config, "MODEL_CONTEXT_WINDOWS",
+                        {"deepseek-flash[1m]": 1_000_000})
+    assert mgr._model_window(r.model_id) == 1_000_000
+    assert mgr._context_window(r) == 200_000
+    # Without a task budget the model window stands and thresholds scale with it.
     monkeypatch.setattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 0)
+    assert mgr._context_window(r) == 1_000_000
     assert mgr._cic_threshold(r) == 800_000
+    assert mgr._hard_threshold(r) == 868_000
+    monkeypatch.setattr(config, "MODEL_CONTEXT_WINDOWS", {})
     monkeypatch.setattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 200_000)
-    assert mgr._hint_threshold(r) == 500_000
 
     # 模型池里最小的模型决定保守策略窗口
     r.model_pool = ["flash-128k"]
