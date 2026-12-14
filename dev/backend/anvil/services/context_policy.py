@@ -34,6 +34,8 @@ HARD_RESET_RATIO = 0.9
 OUTPUT_RESERVE_TOKENS = 32_000
 HINT_RATIO = 0.5
 TASK_CONTEXT_BUDGET_TOKENS = 200_000
+#: Native auto-compaction below this window thrashes and costs more than it saves.
+AUTO_COMPACT_MIN_WINDOW = 150_000
 
 # ---- Failure categories ----------------------------------------------------
 
@@ -118,6 +120,19 @@ def effective_context_window(model_window_value: int, *,
     return min(window, budget) if budget is not None else window
 
 
+def auto_compact_window(value=None, *, default_window: int = DEFAULT_CONTEXT_WINDOW,
+                        floor: int = AUTO_COMPACT_MIN_WINDOW) -> int:
+    """Clamp the runtime's native auto-compact window (#362).
+
+    Missing/non-positive values fall back to the conservative 200K default.
+    Values below the floor are raised to it: compacting too early is more
+    expensive than a bounded 200K session.
+    """
+    requested = _positive(value)
+    window = int(default_window) if requested is None else requested
+    return max(1, int(floor), window)
+
+
 def strategy_context_window(candidates, *, floors=()) -> int:
     """Conservative window: smallest positive candidate or floor.
 
@@ -158,13 +173,17 @@ def hint_threshold(window: int, *, hint_ratio: float = HINT_RATIO) -> int:
 
 def hard_threshold(window: int, *, reset_ratio: float = HARD_RESET_RATIO,
                    output_reserve: int = OUTPUT_RESERVE_TOKENS) -> int:
-    """Single-turn hard limit; ``0`` ratio disables it (window + 1)."""
+    """Single-turn hard limit; ``0`` ratio disables it (window + 1).
+
+    The reserve is subtracted after applying the ratio, so a 200K window at
+    0.9 leaves room for the response: ``0.9 * 200K - 32K = 148K`` (#362).
+    """
     window = int(window)
     if reset_ratio <= 0:
         return window + 1
     reserve = max(0, int(output_reserve))
-    return max(1, min(int(window * min(float(reset_ratio), 1.0)),
-                      max(1, window - reserve)))
+    limit = int(window * min(float(reset_ratio), 1.0)) - reserve
+    return max(1, limit)
 
 
 # ---- Failure classification ------------------------------------------------
@@ -247,6 +266,7 @@ def is_cold_delivery(cic_pending: bool) -> bool:
 
 
 __all__ = [
+    "AUTO_COMPACT_MIN_WINDOW",
     "AUX_STAGE_PREFIX",
     "CIC_RESET_RATIO",
     "COLD",
@@ -267,6 +287,7 @@ __all__ = [
     "TECHNICAL",
     "UNKNOWN",
     "WARM",
+    "auto_compact_window",
     "aux_slot",
     "cic_threshold",
     "delivery_mode",

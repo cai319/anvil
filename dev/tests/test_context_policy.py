@@ -47,11 +47,37 @@ def test_cic_hint_and_hard_thresholds():
     assert policy.cic_threshold(1_000_000, task_context_budget=0) == 800_000
 
     assert policy.hint_threshold(1_000_000) == 500_000
-    # hard = min(ratio*window, window - output_reserve)
-    assert policy.hard_threshold(200_000) == 168_000
-    assert policy.hard_threshold(1_000_000) == 900_000
+    # hard = ratio*window - output_reserve (#362: 148K at a 200K effective window)
+    assert policy.hard_threshold(200_000) == 148_000
+    assert policy.hard_threshold(1_000_000) == 868_000
     # A zero ratio disables the hard limit (window + 1 reproduces the legacy).
     assert policy.hard_threshold(200_000, reset_ratio=0) == 200_001
+
+
+def test_gateway_alias_budget_yields_160k_cic_and_148k_hard():
+    """#362 acceptance: a gateway ``[1m]`` alias is a 200K budgeted window."""
+    effective = policy.effective_context_window(
+        policy.model_window("deepseek-flash[1m]"),
+        task_context_budget=policy.TASK_CONTEXT_BUDGET_TOKENS)
+    assert effective == 200_000
+    assert policy.cic_threshold(effective) == 160_000
+    assert policy.hard_threshold(effective) == 148_000
+    # Explicit configuration still wins over the alias label.
+    big = policy.effective_context_window(
+        policy.model_window(
+            "deepseek-flash[1m]",
+            configured={"deepseek-flash[1m]": 1_000_000}),
+        task_context_budget=policy.TASK_CONTEXT_BUDGET_TOKENS)
+    assert big == 200_000
+
+
+def test_auto_compact_window_has_150k_floor():
+    """#362: native auto-compact may be configured, never below 150K."""
+    assert policy.auto_compact_window(200_000) == 200_000
+    assert policy.auto_compact_window(1_000_000) == 1_000_000
+    assert policy.auto_compact_window(120_000) == 150_000
+    assert policy.auto_compact_window(0) == policy.DEFAULT_CONTEXT_WINDOW
+    assert policy.auto_compact_window(None) == policy.DEFAULT_CONTEXT_WINDOW
 
 
 def test_failure_classification_separates_restart_technical_and_human():

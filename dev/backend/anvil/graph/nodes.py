@@ -29,6 +29,7 @@ from ..db import open_conn
 from ..platform import factory
 from ..services import (
     context_manifest as context_manifest_service,
+    context_policy as context_policy_service,
     failure_taxonomy,
     knowledge as knowledge_service,
     ledger,
@@ -267,6 +268,16 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
     }
     _, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
     env.update(_workspace_env(run["role_slug"], workspace_path, run_home))
+    if runtime_id == "claude-code":
+        # #362：网关 [1m] 只是标签。让常驻 Claude Code 按 200K 预算做原生
+        # auto-compact，而不是把会话撑到 1M；窗口下限 150K，避免频繁压缩。
+        env.setdefault(
+            "CLAUDE_CODE_DISABLE_1M_CONTEXT",
+            "1" if config.CLAUDE_DISABLE_1M_CONTEXT else "0")
+        env.setdefault(
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            str(context_policy_service.auto_compact_window(
+                config.CLAUDE_AUTO_COMPACT_WINDOW)))
     return (
         executable,
         list(sess.get("args_new") or []),

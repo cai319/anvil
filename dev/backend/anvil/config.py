@@ -245,6 +245,12 @@ CIC_THRESHOLD_TOKENS = int(_env("ANVIL_CIC_THRESHOLD_TOKENS", "0"))
 # 冷唤醒 CIC 首屏字符预算（Raft 借鉴：只注入有限摘要，其余走拉模式）。
 CIC_COLD_BUDGET_CHARS = int(_env("ANVIL_CIC_COLD_BUDGET_CHARS", "32000"))
 CIC_RESET_RATIO = float(_env("ANVIL_CIC_RESET_RATIO", "0.8"))
+# #362：Claude Code 原生 auto-compact。网关 [1m] 别名按 200K 预算处理时，同时
+# 告知运行时不要按 1M 撑大会话；窗口下限由 context_policy 钳制到 150K。
+CLAUDE_AUTO_COMPACT_WINDOW = int(
+    _env("ANVIL_CLAUDE_AUTO_COMPACT_WINDOW", "200000"))
+CLAUDE_DISABLE_1M_CONTEXT = _env(
+    "ANVIL_CLAUDE_DISABLE_1M_CONTEXT", "1") != "0"
 # 模型上下文窗口：优先 ANVIL_MODEL_CONTEXT_WINDOWS（JSON: {"model-id": 1000000}），
 # 否则按模型名中的 1m/200k/128k 推断，最后退回默认值。
 DEFAULT_CONTEXT_WINDOW = int(_env("ANVIL_DEFAULT_CONTEXT_WINDOW", "200000"))
