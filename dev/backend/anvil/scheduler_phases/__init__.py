@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 
 from .. import config
-from ..services.failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
+from ..services.failure_taxonomy import (
+    NON_RETRYABLE_FAILURE_CLASSES, PROVIDER_LIMIT_FAILURE_CLASSES)
 from ..util import seconds_since
 
 logger = logging.getLogger("anvil.scheduler")
@@ -30,6 +31,8 @@ class RecoveryHelpersMixin:
         "governance_denied", "abandoned_by_user",
         # #301: provider quota/rate-limit cannot recover in this window.
         *PROVIDER_LIMIT_FAILURE_CLASSES,
+        # #369: a per-Run token budget breach waits for a human decision.
+        *NON_RETRYABLE_FAILURE_CLASSES,
     }
 
     @staticmethod

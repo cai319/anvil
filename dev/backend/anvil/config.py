@@ -476,6 +476,19 @@ RUN_AUTO_RECOVER_MAX_ATTEMPTS = int(
 RUN_AUTO_RECOVER_MAX_AGE_SECONDS = float(
     _env("ANVIL_RUN_AUTO_RECOVER_MAX_AGE_SECONDS", "86400"))
 
+# #369: 单 Run token 预算。0 = 关闭。试点上限按已完成 Run 的 P95 推导：
+# 参考 workload 的 P95 ≈ 17.5M，取约 1.7 倍即 30M 作为首批试点上限。
+RUN_TOKEN_BUDGET = int(_env("ANVIL_RUN_TOKEN_BUDGET", "0"))
+# shadow（默认）：只写 warning/exceeded 审计；enforce：失败 Run、跳过自动恢复并
+# 创建 l3_ops HumanTodo，由人决定提高预算或拆分 Slice。
+RUN_TOKEN_BUDGET_MODE = _env(
+    "ANVIL_RUN_TOKEN_BUDGET_MODE", "shadow").strip().lower()
+if RUN_TOKEN_BUDGET_MODE not in ("shadow", "enforce"):
+    raise RuntimeError(
+        "ANVIL_RUN_TOKEN_BUDGET_MODE must be 'shadow' or 'enforce'")
+RUN_TOKEN_BUDGET_WARN_RATIO = float(
+    _env("ANVIL_RUN_TOKEN_BUDGET_WARN_RATIO", "0.8"))
+
 # ---- v1.70 rollback flags (new path default, old path kept for one release) ----
 # 1) 重启恢复：默认每 tick 常规阶段；关闭后回到 v1.69 的「启动后成功一次即停止」
 #    一次性恢复（被角色忙/退避跳过的 run 不再在后续 tick 重试）。
