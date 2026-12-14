@@ -6,7 +6,7 @@ import time
 from .. import config, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso
-from . import context_policy, ledger
+from . import context_window_policy, ledger
 from .wake_context import WakeMemo
 from .daemon_common import (
     _DeliveryError, _Queued, _Role, _SpawnSpec, clear_session, context_key,
@@ -650,7 +650,7 @@ class DeliveryQueueMixin:
                             "（本切片的会话上下文与其他切片隔离）\n\n")
         packet_text = None
         rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
-        if context_policy.is_cold_delivery(r.cic_pending):
+        if context_window_policy.is_cold_delivery(r.cic_pending):
             # v1.8x #221：Slice 冷唤醒优先使用公开 context_packet（按地址
             # 必选/可选区块）。默认关闭；必选输入缺失时记录 blocked 清单并
             # 回退旧链路，避免阻塞存量执行。
@@ -759,10 +759,10 @@ class DeliveryQueueMixin:
                             conn, item.run_id)
                 has_native_session = (
                     row is not None and bool(row["native_session_id"]))
-                if (stage and context_policy.delivery_mode(
+                if (stage and context_window_policy.delivery_mode(
                         cic_pending=False,
                         has_native_session=has_native_session)
-                        == context_policy.WARM):
+                        == context_window_policy.WARM):
                     packet = context_assembler.build_wake_packet(
                         conn, run_id=item.run_id, role=r.role,
                         task_id=item.task_id, stage=stage, warm=True,

@@ -21,7 +21,7 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.services import context_assembler
-from anvil.services import context_packet, context_policy, daemon_common
+from anvil.services import context_packet, context_window_policy, daemon_common
 from anvil.services import mention_wake
 from anvil.services import replies
 from anvil.services import roles as roles_service
@@ -382,11 +382,11 @@ def test_reply_run_uses_task_reply_slot_and_ignores_cycle_key(env):
     assert run["run_kind"] == "reply"
     assert run["step_id"] is None
     assert run["cycle_key"] is None
-    assert run["stage"] == context_policy.REPLY_STAGE
+    assert run["stage"] == context_window_policy.REPLY_STAGE
     resolved = daemon_common.context_key(
         run["task_id"], run.get("cycle_key"), stage=run.get("stage"),
         slice_id=str(run.get("step_id") or "").strip() or None)
-    assert resolved == context_policy.reply_slot("T1") == "T1::stage::reply"
+    assert resolved == context_window_policy.reply_slot("T1") == "T1::stage::reply"
     # The Cycle coordinate stays in the recorded reply address for audit.
     assert json.loads(run["target_context_address"])["cycle_id"] == "CYC-A"
 
@@ -453,12 +453,12 @@ def test_mention_without_active_run_uses_task_reply_slot(env):
         "SELECT * FROM runs WHERE task_id='T1' ORDER BY started_at DESC "
         "LIMIT 1").fetchone()
     run = dict(run)
-    assert run["stage"] == context_policy.REPLY_STAGE
+    assert run["stage"] == context_window_policy.REPLY_STAGE
     assert run["cycle_key"] is None
     assert run["step_id"] is None
     assert daemon_common.context_key(
         run["task_id"], run.get("cycle_key"), stage=run.get("stage")) == (
-            context_policy.reply_slot("T1"))
+            context_window_policy.reply_slot("T1"))
 
     work = conn.execute(
         "SELECT * FROM context_slots WHERE slot_id=?", (work_slot,)).fetchone()

@@ -11,7 +11,7 @@ import pytest
 
 from anvil.db import connect
 from anvil.services import context_budget as budget
-from anvil.services import context_policy as policy
+from anvil.services import context_window_policy as policy
 from anvil.services import workflow as wf_service
 from anvil.util import now_iso
 

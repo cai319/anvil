@@ -13,7 +13,7 @@ from ..db.v18x_context import (
     resolve_workflow_id, shadow_context_slot, slot_expiry, slot_scope,
 )
 from ..util import jdumps, jloads, now_iso
-from . import context_budget, context_policy, ledger
+from . import context_budget, context_fit_policy, context_window_policy, ledger
 from . import wake_context
 from .daemon_common import (
     _ALL_SLOTS, _MODEL_VARIANT_SUFFIX, _Role, _hard_limit_for, clear_session,
@@ -33,12 +33,12 @@ class ContextEngineMixin:
                 "model_pool": [], "context_window_floor": None,
                 "active_context_window": window, "context_window": window,
                 "context_fit": True, "context_safe_fit": True,
-                "cic_threshold_tokens": context_policy.cic_threshold(
+                "cic_threshold_tokens": context_window_policy.cic_threshold(
                     window, override=int(config.CIC_THRESHOLD_TOKENS),
                     reset_ratio=float(config.CIC_RESET_RATIO),
                     task_context_budget=0),
                 "hard_limit_tokens": _hard_limit_for(window),
-                "hint_tokens": context_policy.hint_threshold(
+                "hint_tokens": context_window_policy.hint_threshold(
                     window, hint_ratio=float(config.CONTEXT_HINT_RATIO)),
                 "payload_chars": 0,
                 "payload_limit_chars": int(config.PAYLOAD_HARD_RESET_CHARS),
@@ -546,7 +546,7 @@ class ContextEngineMixin:
     def _model_window_info(self, model_id: str | None) -> tuple[int, bool]:
         """返回 (窗口, 是否来自显式配置/名称推断)；默认值不算 known。"""
         # #362：网关 [1m] 别名是 200K 标签；只有显式配置的模型窗口才是真 1M。
-        return context_policy.model_window_info(
+        return context_window_policy.model_window_info(
             model_id,
             configured=config.MODEL_CONTEXT_WINDOWS,
             default_window=int(config.DEFAULT_CONTEXT_WINDOW))
@@ -569,7 +569,7 @@ class ContextEngineMixin:
             hard_reset_ratio=float(config.CONTEXT_HARD_RESET_RATIO),
             output_reserve=int(config.CONTEXT_OUTPUT_RESERVE_TOKENS),
             auto_compact_default=int(config.CLAUDE_AUTO_COMPACT_WINDOW),
-            global_cap=context_policy.parse_context_fit_flags().global_cap,
+            global_cap=context_fit_policy.parse_context_fit_flags().global_cap,
         )
 
     def _run_override(self, r: _Role) -> dict | None:

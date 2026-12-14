@@ -5,7 +5,7 @@ with plain values. Existing engine/queue code routes its decisions here.
 """
 from __future__ import annotations
 
-from anvil.services import context_policy as policy
+from anvil.services import context_window_policy as policy
 
 
 def test_gateway_1m_alias_resolves_to_200k_not_1m():
