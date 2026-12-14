@@ -28,13 +28,16 @@
             "tests/test_subagent.py::test_default_wake_packet_hint_matrix",
             "tests/test_subagent.py::test_attachment_probe_tolerates_non_dict_stream_messages",
             "tests/test_subagent.py::test_tracker_tolerates_non_dict_stream_messages",
+            "tests/test_acceptance_subagent_stream.py::test_runtime_env_error_tolerates_non_dict_message",
+            "tests/test_acceptance_subagent_stream.py::test_format_event_tolerates_non_dict_message",
+            "tests/test_acceptance_subagent_stream.py::test_reader_loop_tolerates_non_dict_stream_messages",
             "tests/test_v18x_visibility_packet.py::test_subagent_hint_is_read_only_and_raw_output_is_not_reused",
             "tests/test_v18x_visibility_packet.py::test_hint_block_absent_when_step_not_hinted"
           ]
         }
       ],
       "notes": [
-        "Stream tolerance is pinned for the two helpers fixed in 0104e371 (_attachment_chars, SubagentTrackerMixin._track_subagent)."
+        "Stream tolerance covers _attachment_chars, SubagentTrackerMixin, runtime_errors.runtime_env_error_from_event, RuntimeProcessMixin._format_event and the full _reader_loop path."
       ]
     },
     {

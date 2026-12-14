@@ -398,7 +398,9 @@ class RuntimeProcessMixin:
                         return
                     self._on_turn_result(r, ev, proc=proc)
                 elif etype == "assistant":
-                    msg = ev.get("message") or {}
+                    msg = ev.get("message")
+                    if not isinstance(msg, dict):
+                        msg = {}
                     model = msg.get("model") or ev.get("model")
                     old_model = None
                     usage: dict = {}
@@ -683,7 +685,9 @@ class RuntimeProcessMixin:
                         f"model={ev.get('model') or ev.get('model_id') or '-'}")
             return None
         if t in ("assistant", "user"):
-            msg = ev.get("message") or {}
+            msg = ev.get("message")
+            if not isinstance(msg, dict):
+                return None
             blocks = msg.get("content")
             if not isinstance(blocks, list):
                 return None
