@@ -4,7 +4,7 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.8x（当前 v1.86.1，离线 v4→v5 转换）
+## 升级到 v1.8x（当前 v1.87.2，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
 > 后端启动与 `anvil upgrade --migrate` 都会失败关闭。v5 库不能被 1.7x 打开。
@@ -23,15 +23,38 @@
    指向新的 v5 数据目录/库，再启动后端。
 5. 自检：
    ```bash
-   anvil --version                 # 预期 anvil 1.86.1
+   anvil --version                 # 预期 anvil 1.87.2
    anvil upgrade --check           # current_version=5, conversion: up-to-date
    curl -s -H "X-Anvil-Session: <token>" http://127.0.0.1:7317/api/v1/system/meta
    anvil upgrade --doctor
    ```
 6. 回退边界：切换前源 v4 未改动，可直接回退；切换后 v5 接收的新事实不会回写 v4，
    切回会丢失这些新增事实。不要让两个版本指向同一个在线库。详见
-   `docs/migration-v1.8x.md`、`docs/v1.86.0-release.md`、
-   `docs/v1.81.0-release.md` 与 `docs/v1.80.0-release.md`。
+   `docs/migration-v1.8x.md`、`docs/v1.87.2-release.md`、
+   `docs/v1.87.1-release.md`、`docs/v1.87.0-release.md`、
+   `docs/v1.86.0-release.md`、`docs/v1.81.0-release.md` 与
+   `docs/v1.80.0-release.md`。
+
+## 升级到 v1.87.2（上下文成本治理 / 自动修复 / 架构深化）
+
+v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移：
+
+1. 停止后端与所有 Agent 子进程，备份 `data/`。
+2. 更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
+3. 自检：
+   ```bash
+   anvil --version                    # 预期 anvil 1.87.2
+   dev/scripts/verify-acceptance.sh   # 确定性验收基线
+   dev/scripts/check-contracts.sh     # OpenAPI / import lint / 契约 / 前端
+   ```
+4. 行为要点（详见对应发布说明）：
+   - v1.87.0：200K 有效预算与原生自动压缩、热唤醒增量、JIT 检索/记忆分层、
+     后台辅助 Run 独立上下文槽、运行/唤醒预算与观测。
+   - v1.87.1：ContextFitRemediation（默认 shadow，可用 `CONTEXT_FIT_REMEDIATION=enforce`
+     开启）；问题板收件箱每 `in_review` 任务一条 `finding_board` 卡；上游证据免
+     24h TTL；429/TPD 配额失败打开运行时熔断并支持收件箱恢复重试。
+   - v1.87.2：ContextBudget、DecisionPacket、BoardFacts、subagent_hint 单一
+     owner，删除 graph 的影子投影；行为、API、schema 保持不变。
 
 ## 升级到 v1.72.1（WSL/产物导出与 Codex 自检修复）
 
@@ -529,7 +552,7 @@ canonical、退休其余卡并在达标时批准 canonical；`keep-separate` 只
 `consolidation_state`，让提交回到普通审批流。两者都会关闭例外 todo 并写
 `outcome=review_merge|review_keep_separate` 的整合审计。
 
-上线顺序（发布口径 v1.86.1）：
+上线顺序（发布口径 v1.87.2）：
 
 1. **保持 shadow（默认）观察**。`ANVIL_LESSON_CONSOLIDATION_MODE=shadow` 时只写
    append-only 审计（`action=lesson.consolidation`），不修改 `lessons` 任何行。

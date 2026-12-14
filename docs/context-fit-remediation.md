@@ -39,9 +39,11 @@ evidence-backed `model_window_mismatch` correction.
 | `CONTEXT_FIT_SUBAGENT_SUMMARY_MAX_TOKENS` | `2000` | Subagent summary contract |
 
 Planning-time `workflow_steps.subagent_hint` is authoritative and is never
-rewritten by remediation. Remediation injects a full protocol only when the
-step was not hinted; when the protocol is already projected it injects a
-delta only.
+rewritten by remediation. The hint is delivered by `services/subagent_hint.py`
+as a read-only block in the default cold wake Context Packet when the step is
+hinted and the runtime declares `supports_subagents`; it is not projected into
+`CLAUDE.md` / `AGENTS.md`. R1 strategy changes (enable / delta-only / skip) are
+delivered with the retry wake payload.
 
 ## Rollout
 
@@ -83,9 +85,12 @@ No data migration or repair is required. Additive tables
   retrying.
 - **HumanTodo for a planning problem:** R4 should not fire for planning issues.
   Check the todo kind: `l2_request` is acceptance/scope; `l3_ops` is ops.
-- **Subagent hint seems ignored:** planning-time hints live in the projected
-  `CLAUDE.md`; remediation never edits that file. Check
-  `subagent_hint.skipped` for unsupported runtimes.
+- **Subagent hint seems ignored:** the hint lives in the cold wake Context
+  Packet (not in projected `CLAUDE.md`); check the step's `subagent_hint`, the
+  runtime's `supports_subagents` capability (DB/YAML), and
+  `subagent_hint.downgraded` audit events for planning-time downgrades. The
+  graph shadow projection has been removed since v1.87.2; `subagent_hint` is
+  the only seam.
 - **Window/catalog override persists:** overrides are per step and cleared on
   success; a failed step keeps its bounded retry override until the next
   successful run or override rewrite.

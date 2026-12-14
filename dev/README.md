@@ -63,6 +63,9 @@ npm run rebuild        # clean + build，发布前推荐
 ```
 
 版本号来自 `dev/VERSION`，由 Vite 构建时注入；升级版本后先清理再构建。
+版本号变化也会改变 OpenAPI `info.version`，需重跑 `scripts/sync_openapi.py` 更新
+`OPENAPI_SHA256` 与前端类型（`--check` 会校验）；发版前建议执行
+`dev/scripts/check-contracts.sh` 与 `dev/scripts/verify-acceptance.sh`。
 
 ### 测试
 
@@ -200,5 +203,6 @@ Windows 安装、运行时发现和 `claude.exe` 注意事项见根 README 的�
 - CLI：[docs/cli-reference.md](../docs/cli-reference.md)
 - 问题板：[docs/issue-board.md](../docs/issue-board.md)
 - 术语：本地 `GLOSSARY.md`（开发者契约，不随仓库发布）
-- 变更记录：`docs/v*-release.md`；最新 [v1.72.1](../docs/v1.72.1-release.md)
+- 变更记录：`docs/v*-release.md`；最新 [v1.87.2](../docs/v1.87.2-release.md)
+  （上一版：[v1.87.1](../docs/v1.87.1-release.md)、[v1.87.0](../docs/v1.87.0-release.md)）
 - 测试说明：[tests/README.md](tests/README.md)

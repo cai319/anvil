@@ -309,11 +309,13 @@ anvil step submit <wf> <step> --summary "..." \
   [--evidence-file evidence.json] [--changed-paths src/a,src/b] \
   [--slice-spec-file spec.json] [--candidate-version-ref git:<sha>]
 anvil step decide <wf> <decision-step> --approve --feedback "通过" \
-  [--verdicts-file verdicts.json]
+  [--verdicts-file verdicts.json] [--evidence-file evidence.json]
 anvil step decide <wf> <decision-step> --reject --feedback "..." \
-  [--rework-targets S3,S4] [--reason ...] [--verdicts-file verdicts.json]
+  [--rework-targets S3,S4] [--reason ...] [--verdicts-file verdicts.json] \
+  [--evidence-file evidence.json]
 anvil step escalate <wf> <decision-step> --reason "..." \
-  [--triggers risk,compliance] [--proposed-decision approve|reject]
+  [--triggers risk,compliance] [--proposed-decision approve|reject] \
+  [--evidence-file evidence.json]
 anvil step replan <wf> <slice-step> --reason "..." \
   [--slice-spec-file spec-v2.json] [--red-evidence JOB,...] [--approve]
 anvil step packet <wf> <step> [--json]
@@ -323,7 +325,9 @@ anvil step packet <wf> <step> [--json]
 `step decide`（仅 decision）→ `step escalate`（证据/风险需要人工）。
 
 `step packet` 是只读查询；没有 packet 时用 Web「刷新证据」创建/刷新。
-人工通过时若证据已过期，必须显式确认 `acknowledge_stale`（Web 勾选；API 同名字段）。
+人工通过时若本步骤证据已过期，必须显式确认 `acknowledge_stale`（Web 勾选；API 同名字段），
+或用 `--evidence-file` 附新鲜证据刷新；上游（`depends_on`）证据免 24h TTL。刷新只重建
+决策包，不能复活上游旧证据；`step escalate` 同样支持 `--evidence-file` 附带证据。
 
 **v1.62 切片验收**：
 

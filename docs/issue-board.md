@@ -166,8 +166,11 @@ submit 缺字段返回 422，`detail.missing_fields` 列出待补字段；task r
   - 右侧抽屉展示全部字段分组（定位 / 触发 / 分析 / 攻击路径 / PoC / 修复 / 决策记录），
     human 可确认真实、标记误报、要求重新评估、推翻结论；
   - `in_review` 横幅在问题板未完成/有待确认项时禁用「通过」，并可跳转问题板；
-  - 收件箱新增 `finding` 类型：问题板完成且仍有 submitted finding 时出现，
-    全部确认后消失（此时普通评审项出现）。
+  - 收件箱问题板待确认：问题板完成且仍有 gating submitted finding 时，每个
+    `in_review` 任务至多一条 `finding_board` 卡（标题 `问题板待确认 — {任务标题}`，
+    `inbox_kind="finding_board"`）；逐条 finding 在问题板内确认，有 board 行的任务
+    不再派生逐条 `finding` 卡；只有无 board 行的遗留任务保留逐条卡；`archived`/
+    `done`/`closed` 任务不出卡。
 
 ## 7. 数据与迁移
 

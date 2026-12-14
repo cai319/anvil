@@ -258,13 +258,19 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
 4. 三种 API 错误形态（裸文本 / synthetic assistant / result）都会识别；回调失败时，
    调度器在 `ANVIL_RUN_DEAD_GRACE_SECONDS`（默认 60 秒）后把卡在 `running` 的 run
    转为 `suspended`，并标记下一次唤醒使用全新 CIC 会话。
+5. v1.87.1 起，轮换耗尽/溢出/唤醒预算耗尽可能进入 `ContextFitRemediation` 的
+   R0/R1/R2/R4 阶梯（默认 `shadow` 仅记录），并输出 PlanningFeedback；见
+   [context-fit-remediation.md](context-fit-remediation.md) 与
+   [v1.87.1-release.md](v1.87.1-release.md)。
 
 **自动恢复策略（不依赖人类在场）**
 
 参考 Kubernetes restart backoff / Temporal activity retry / CI rerun 的实践：
 
 1. 技术性失败（`platform_timeout`、`spawn_error`、`agent_exit_*`、
-   `context_overflow`、步骤停滞）由 `fail_step` 自动重排队；
+   `context_overflow`、步骤停滞）由 `fail_step` 自动重排队；配额/provider 类失败
+   不再自动重试，改为打开运行时熔断并只留一张升级卡，配额恢复后人工「恢复并重试」
+   （见 Q29）；
 2. 退避：`ANVIL_AUTO_RECOVER_BACKOFF_SECONDS` 起，逐次 ×2，封顶
    `ANVIL_AUTO_RECOVER_MAX_BACKOFF_SECONDS`；
 3. 默认最多 `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS`（10）次；耗尽后步骤标记失败，
@@ -618,6 +624,40 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 - 手动恢复：刷新页面（或 Cmd/Ctrl+Shift+R）。`npm run clean` 只能保证构建目录干净，
   无法让已经打开、仍持有旧 bundle 的标签页自动更新。
 - 若重载后仍 404，检查后端是否仍指向旧 `dist`，以及是否在构建完成前就刷新了页面。
+
+### Q27. 收件箱出现大量历史「问题板待确认」或不消失
+
+- v1.87.1 起问题板收件箱按 `BoardFacts` 统一派生：只有 `in_review` 任务会派生
+  **每个任务至多一条** `finding_board` 卡（`inbox_kind="finding_board"`，标题带任务名）；
+  有 `task_finding_boards` 行的任务不再派生逐条 `finding` 卡，逐条 confirmation 在
+  问题板页签内完成；只有无 board 行的遗留任务保留逐条卡；`archived`/`done`/`closed`
+  任务不出卡。
+- 若升级后仍看到旧行为：确认后端/前端都是 v1.87.1+ 并重建前端（`npm run rebuild`）、
+  重启后端；历史待办由每轮 reconcile/HumanTodo 同步收敛。
+
+### Q28. 决策步骤反复因证据过期升级人工
+
+- v1.87.1 起决策包的 24h TTL 只约束**本步骤**证据；来自上游 `depends_on` 步骤的
+  证据（`origin=upstream` / `<step_id>:` 前缀的历史包）由上游自己的审批门负责，
+  不再阻塞下游 `approve` 或触发 `evidence_stale`。
+- 本步骤证据确实过期时：用 `anvil step decide ... --evidence-file <fresh.json>` 或
+  `anvil step escalate ... --evidence-file <fresh.json>` 重新供应同一 `(kind, ref)`
+  证据；显式重供会刷新 `captured_at`/`fresh`/digest 并标记 `origin=step`、记录
+  `source_step_id`。也可由人工在 Web 勾选 `acknowledge_stale` 确认接受。
+- 「刷新证据」只重建决策包，不会把上游旧证据重新变新；历史包的来源回退由
+  `DecisionPacket` 统一处理。
+
+### Q29. 429/TPD 配额失败后步骤停住，收件箱有哪些提示
+
+- v1.87.1 起，若进程退出码为 `0`/`None` 或看门狗判定停滞，日志命中
+  `429/TPD/quota` 仍会分类为 `quota_exhausted` / `rate_limited`（provider 失败类
+  不可自动重试），并打开运行时配额熔断；每个 incident 只保留一张升级卡。
+- 配额恢复后：在收件箱配额卡点击「恢复运行时并重试」，或调用
+  `POST /api/v1/control/runtime-circuits/{runtime_id}/resume` 附带
+  `retry: {"workflow_id": "...", "step_id": "..."}`；`retry_step` 只重置失败步骤，
+  已批准/未受影响的步骤不重跑。
+- 非配额、非唤醒预算的终止性停滞会产生一条非阻塞 `step_failure` HumanTodo，
+  处理方式同样是恢复并重试或人工介入。
 
 ---
 
