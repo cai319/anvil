@@ -263,10 +263,6 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         role_slug=step.get("role_slug"), now=stamp, return_existing=True)
     if decision is None:
         return "noop"
-    params = dict(decision.parameters or {})
-    if params.get("mode") != context_policy.CONTEXT_FIT_MODE_ENFORCE:
-        return "noop"
-
     cause = getattr(decision.cause, "value", decision.cause)
     object_id = f"{workflow_id}:{step.get('step_id')}"
     extra: dict = {}
@@ -274,21 +270,28 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         conn, task_id=wf.get("task_id"), workflow_id=workflow_id,
         step_id=step.get("step_id"), role_slug=step.get("role_slug"),
         cause=cause, confidence=decision.confidence, now=stamp)
+    # PlanningFeedback is observational: record it in shadow and enforce.
+    if decision.level == context_policy.CONTEXT_FIT_PLANNING_FEEDBACK:
+        planning_feedback.record(
+            conn, cause=cause,
+            trigger=planning_feedback.TRIGGER_PLANNING_EXHAUSTED,
+            task_id=wf.get("task_id"), workflow_id=workflow_id,
+            step_id=step.get("step_id"), role_slug=step.get("role_slug"),
+            run_id=run_id, confidence=decision.confidence,
+            severity=planning_feedback.SEVERITY_ELEVATED,
+            evidence={"level": decision.level, "reason": decision.reason},
+            now=stamp)
+    params = dict(decision.parameters or {})
+    if params.get("mode") != context_policy.CONTEXT_FIT_MODE_ENFORCE:
+        return "noop"
+    if not params.get("enabled", True):
+        return "noop"
+
     if decision.level in {
             context_policy.CONTEXT_FIT_PLANNING_FEEDBACK,
             context_policy.CONTEXT_FIT_R4,
     }:
-        if decision.level == context_policy.CONTEXT_FIT_PLANNING_FEEDBACK:
-            planning_feedback.record(
-                conn, cause=cause,
-                trigger=planning_feedback.TRIGGER_PLANNING_EXHAUSTED,
-                task_id=wf.get("task_id"), workflow_id=workflow_id,
-                step_id=step.get("step_id"), role_slug=step.get("role_slug"),
-                run_id=run_id, confidence=decision.confidence,
-                severity=planning_feedback.SEVERITY_ELEVATED,
-                evidence={"level": decision.level, "reason": decision.reason},
-                now=stamp)
-        else:
+        if decision.level == context_policy.CONTEXT_FIT_R4:
             if params.get("requires_acceptance_change"):
                 planning_feedback.record(
                     conn, cause=cause,
