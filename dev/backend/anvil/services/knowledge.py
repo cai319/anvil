@@ -21,6 +21,9 @@ from . import knowledge_card, knowledge_completion, knowledge_guard
 NOTE_KINDS = {
     "task_snapshot", "vulnerability_pattern", "failure_scenario",
     "module_knowledge", "decision", "note", "personal_lesson",
+    # #377: wake-time progress recitation. Stored in the same notes store but
+    # injected explicitly by the context assembler, never as generic knowledge.
+    "recitation",
 }
 NOTE_SCOPES = {"task", "role", "unclassified"}
 
@@ -295,7 +298,10 @@ def _base_where(role: str, task_id: str | None, scope: str,
     else:
         clauses.append("n.scope<>'unclassified'")
     if not include_snapshots:
-        clauses.append("n.kind<>'task_snapshot'")
+        # #377: recitations are wake-time state, not retrievable knowledge; the
+        # context assembler injects them explicitly so they must not show up as
+        # duplicate "related knowledge".
+        clauses.append("n.kind NOT IN ('task_snapshot','recitation')")
     if kinds:
         clauses.append("n.kind IN (" + ",".join("?" * len(kinds)) + ")")
         params.extend(kinds)

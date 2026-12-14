@@ -574,6 +574,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         ),
         category="context",
     ),
+    FeatureFlag(
+        key="recitation",
+        attr="RECITATION_ENABLED",
+        title="唤醒进度便签（v1.87）",
+        summary="每次唤醒在上下文末尾注入 5 行进度便签（目标/已完成/下一步/阻塞/文件）。",
+        description=(
+            "开启：冷唤醒与热唤醒增量末尾都会注入 5 行进度便签，内容由任务/工作流"
+            "持久状态确定性重建，并写入 notes 存储（kind=recitation），因此轮换或"
+            "换会话后仍可恢复，不必重新探索。便签不计入知识检索，不会重复注入。"
+            "关闭（默认）：唤醒布局与 v1.86 一致，用于一键回滚；可用环境变量 "
+            "ANVIL_RECITATION=1/0 设置默认值。"
+        ),
+        category="context",
+    ),
 )
 
 _BY_KEY = {flag.key: flag for flag in FLAGS}
