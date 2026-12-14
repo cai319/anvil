@@ -17,7 +17,7 @@ _MODULES = frozenset({
     "clarification_ledger", "compat",
     "context_assembler", "context_budget", "context_engine", "context_explain",
     "context_fit_policy", "context_manifest", "context_packet",
-    "context_policy", "context_router", "context_window_policy",
+    "context_router", "context_window_policy",
     "daemon",
     "daemon_common",
     "delegation_lineage", "delegation_requests", "deliverables",
