@@ -153,6 +153,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="context",
     ),
     FeatureFlag(
+        key="projection_stable_only",
+        attr="PROJECTION_STABLE_ONLY",
+        title="冻结 L0 指令前缀",
+        summary="指令文件只保留会话内稳定的 L0 前缀，易变知识改由消息投递。",
+        description=(
+            "开启后：工作区指令文件（CLAUDE.md/AGENTS.md）的 managed block 只写入系统提示、"
+            "职责、instruction、工作流与角色准则等会话内稳定内容；任务/频道/主题知识、"
+            "笔记、共享经验与任务正文改为通过 Context Packet 与唤醒增量投递，保证 prompt "
+            "cache 前缀字节稳定。无任务后台 Run 不再把整段 prompt 抄进指令文件。"
+            "关闭后：恢复旧的完整投影。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
         key="task_workspace",
         attr="TASK_WORKSPACE_ENABLED",
         title="任务独立工作空间",

@@ -900,12 +900,26 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
              "chars": len(str((task or {}).get("description") or ""))},
             # 阶段协议不在投影里（由上下文包注入），manifest 不再记 protocol 块。
         ]
+        # #363: 稳定投影下易变块不进指令文件，改为 Context Packet / 唤醒增量投递；
+        # manifest 只统计真正写入 L0 前缀的块，避免虚报注入。
+        stable_only = bool(getattr(app_config, "PROJECTION_STABLE_ONLY", False))
+        deferred = {
+            "related_knowledge", "topic_knowledge", "shared_lessons",
+            "channel_knowledge", "task_knowledge", "task",
+        }
+        total_chars = 0
+        for block in manifest:
+            if stable_only and block["name"] in deferred:
+                block["injected"] = False
+                block["reason"] = "deferred_to_context_packet"
+            else:
+                total_chars += int(block["chars"])
         try:
             context_manifest_service.record(
                 conn, run_id=run_id, role_slug=run["role_slug"],
                 task_id=run.get("task_id"), slice_key=run.get("cycle_key"),
                 kind="projection",
-                budget_chars=0, total_chars=sum(int(b["chars"]) for b in manifest),
+                budget_chars=0, total_chars=total_chars,
                 blocks=manifest)
             conn.commit()
         except Exception:  # noqa: BLE001 —— manifest 失败不影响投影

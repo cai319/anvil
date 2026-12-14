@@ -157,13 +157,22 @@ def project_instruction(target: Path, instruction_md: str, task: dict,
                         channel_knowledge: str = "", task_knowledge: str = "",
                         topic_knowledge: str = "",
                         knowledge_repos: list[str] | None = None,
-                        prompt: str = "", protocol: str | None = None) -> bool:
+                        prompt: str = "", protocol: str | None = None,
+                        stable_only: bool | None = None) -> bool:
     """把 system prompt + 职责 + 工作流指令 + instruction + 记忆 + 任务 + 协议写入 target。
 
     managed block 策略：只覆盖 `<!-- ANVIL:BEGIN -->` 与 `<!-- ANVIL:END -->` 之间。
     `protocol` 为空时用通用任务协议；planner / step / reply run 应传入各自协议，
     避免 CLAUDE.md 里的「必须 claim」与运行提示冲突。
+
+    ``stable_only``（#363）把 managed block 拆成两层：L0 稳定层（系统提示、职责、
+    instruction、工作流、角色准则）用于 prompt cache 前缀；易变层（任务正文、
+    任务/频道/主题知识、笔记、经验、快照）改由 Context Packet 与唤醒增量投递。
+    为 ``None`` 时读取 ``config.PROJECTION_STABLE_ONLY``；默认关闭，保持旧投影。
     """
+    if stable_only is None:
+        from .. import config as app_config
+        stable_only = bool(getattr(app_config, "PROJECTION_STABLE_ONLY", False))
     protocol_text = PROTOCOL if protocol is None else protocol
     responsibilities = responsibilities or []
     notes = notes or []
@@ -173,26 +182,30 @@ def project_instruction(target: Path, instruction_md: str, task: dict,
     wf = workflow_instruction(workflow)
     task_title = task.get("title") or ("定时提醒" if prompt else "")
     task_body = task.get("description") or prompt
+    # L0 稳定层：会话内不随任务/知识变化，保证缓存前缀字节稳定。
+    stable_parts = [
+        system_prompt.strip() if system_prompt else "",
+        instruction_md.strip(),
+        f"## 职责\n{duties}" if duties else "",
+        f"## 可用能力\n{capabilities.strip()}" if capabilities.strip() else "",
+        wf.strip() if wf else "",
+        f"## 角色准则\n{memory.strip()}" if memory.strip() else "",
+    ]
+    # 易变层：每次唤醒都可能变化，改走 Context Packet / 唤醒增量。
+    volatile_parts = [
+        "## 知识仓库（检索范围）\n" + "、".join(knowledge_repos) if knowledge_repos else "",
+        "## 相关笔记\n" + "\n".join(f"- {n.strip()}" for n in notes) if notes else "",
+        "## 共享经验\n" + "\n".join(f"- {l.strip()}" for l in lessons) if lessons else "",
+        channel_knowledge.strip(),
+        task_knowledge.strip(),
+        topic_knowledge.strip(),
+        f"## 任务：{task_title}",
+        task_body or "",
+        f"## 当前任务知识快照\n{snapshot.strip()}" if snapshot.strip() else "",
+    ]
+    parts = stable_parts if stable_only else stable_parts + volatile_parts
     inner = "\n".join(
-        p for p in (
-            system_prompt.strip() if system_prompt else "",
-            instruction_md.strip(),
-            f"## 职责\n{duties}" if duties else "",
-            f"## 可用能力\n{capabilities.strip()}" if capabilities.strip() else "",
-            wf.strip() if wf else "",
-            f"## 角色准则\n{memory.strip()}" if memory.strip() else "",
-            "## 知识仓库（检索范围）\n" + "、".join(knowledge_repos) if knowledge_repos else "",
-            "## 相关笔记\n" + "\n".join(f"- {n.strip()}" for n in notes) if notes else "",
-            "## 共享经验\n" + "\n".join(f"- {l.strip()}" for l in lessons) if lessons else "",
-            channel_knowledge.strip(),
-            task_knowledge.strip(),
-            topic_knowledge.strip(),
-            f"## 任务：{task_title}",
-            task_body or "",
-            f"## 当前任务知识快照\n{snapshot.strip()}" if snapshot.strip() else "",
-            "## 协议" if protocol_text else "",
-            protocol_text,
-        ) if p
+        p for p in (*parts, "## 协议" if protocol_text else "", protocol_text) if p
     )
     block = f"{_BEGIN}\n{inner}\n{_END}"
     target.parent.mkdir(parents=True, exist_ok=True)
