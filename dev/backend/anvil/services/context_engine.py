@@ -1182,6 +1182,19 @@ class ContextEngineMixin:
                         "name": "workflow", "layer": "L1", "kind": "workflow",
                         "scope": "task", "source_ids": [wf["id"]],
                     })
+            # #378: opt-in Loop summary handoff. Scoped to the previous Cycle's
+            # same Logical Step via canonical loop_item_id/cycle_id; it never
+            # reads sibling Slice conversations and never changes the per-Slice
+            # Native Session identity.
+            if bool(getattr(config, "LOOP_CARRY_SUMMARY", False)):
+                try:
+                    from . import loop_carry
+                    carry = loop_carry.carry_block(
+                        conn, slice_id=slice_id, run_id=run_id)
+                except Exception:  # noqa: BLE001 —— 交接失败不阻断 CIC
+                    carry = None
+                if carry:
+                    blocks.append(carry)
         else:
             # 无任务（reminder/直聊）：只取 role-scoped 的最近知识，不碰 task scope。
             hits = wake_context.search(
