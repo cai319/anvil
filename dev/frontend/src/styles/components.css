@@ -4426,3 +4426,267 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 .deliverable-entries code {
   word-break: break-all;
 }
+
+/* ── 只读执行评分卡（v1.85 ticket 06） ─────────────────────
+ * done/closed 任务详情展示；只读系统分与证据，无人工校准入口。
+ * 证据不足的角色只显示状态，不会出现 0 分。
+ */
+/* Collapsible by default: the card must never push the task brief/info out of
+   the viewport. Only the compact summary row is visible until opened. */
+.eval-card {
+  flex: none;
+  min-width: 0;
+  margin: 4px 0 10px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+.eval-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 14px;
+  cursor: pointer;
+  list-style: none;
+  border-radius: var(--radius);
+}
+.eval-summary::-webkit-details-marker { display: none; }
+.eval-summary:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: -2px;
+}
+.eval-summary-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: var(--fs-h3);
+}
+.eval-summary-meta {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+.eval-summary-hint {
+  color: var(--accent-strong);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+.eval-card[open] .eval-summary-hint { display: none; }
+.eval-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(42vh, 360px);
+  overflow: auto;
+  padding: 0 14px 12px;
+}
+.eval-intro {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+.eval-error, .eval-loading { margin: 0; }
+.eval-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+.eval-empty p { margin: 0 0 2px; font-weight: 600; }
+.eval-empty span { font-size: var(--fs-meta); }
+
+.eval-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.eval-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.eval-row.is-insufficient { border-style: dashed; }
+.eval-role { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.eval-role-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.eval-role-name { font-weight: 700; }
+.eval-role-slug { font-size: var(--fs-meta); font-family: var(--font-mono); }
+.eval-metrics { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.eval-score {
+  font-size: var(--fs-h2);
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-strong);
+}
+.eval-score.is-insufficient { font-size: var(--fs-h3); color: var(--amber); }
+.eval-score-suffix {
+  margin-left: 3px;
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  color: var(--muted);
+}
+.eval-confidence {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+}
+.eval-confidence.is-low { color: var(--amber); border-color: var(--amber); }
+.eval-policy { font-size: var(--fs-meta); }
+.eval-insufficient-reason {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.eval-breakdown { border-top: 1px solid var(--border); padding-top: 8px; }
+.eval-breakdown summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}
+.eval-breakdown[open] summary svg { transform: rotate(90deg); }
+.eval-breakdown-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+.eval-dim-table { width: 100%; border-collapse: collapse; font-size: var(--fs-meta); }
+.eval-dim-table th, .eval-dim-table td {
+  padding: 4px 8px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+.eval-dim-table th:first-child, .eval-dim-table td:first-child { text-align: left; }
+.eval-dim-table th { font-weight: 700; color: var(--muted); }
+.eval-evidence { display: flex; flex-direction: column; gap: 5px; }
+.eval-section-label {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-weight: 800;
+  color: var(--faint);
+}
+.eval-evidence-items { display: flex; flex-wrap: wrap; gap: 5px; }
+.eval-evidence-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  text-decoration: none;
+}
+.eval-evidence-chip.is-step { border-color: var(--accent-strong); }
+a.eval-evidence-chip:hover {
+  border-color: var(--accent-strong);
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+
+/* ── 可选人工校准（v1.85 ticket 09） ───────────────────────
+ * 只在 done 且 ROLE_EVALUATION_UI + ROLE_EVALUATION_HUMAN 开启时出现。
+ * 决定后只保留 passive badge，不再重复提示。
+ */
+.eval-human-badge {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-meta);
+  background: var(--bg-soft);
+}
+.eval-human-badge.is-accepted { border-color: var(--accent-strong); }
+.eval-human-badge.is-adjusted { border-color: var(--amber); }
+.eval-human-badge.is-skipped { border-style: dashed; color: var(--muted); }
+.eval-human-label { font-weight: 700; }
+.eval-human-score {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+.eval-human-comment {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.eval-calibrate {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+.eval-calibrate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.eval-calibrate-hint { margin: 0; font-size: var(--fs-meta); line-height: 1.5; }
+.eval-anchor-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.eval-anchor {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 74px;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+.eval-anchor strong { font-size: var(--fs-sm); color: inherit; }
+.eval-anchor:hover:not(:disabled) { border-color: var(--accent-strong); }
+.eval-anchor.is-selected {
+  border-color: var(--accent-strong);
+  color: var(--accent-strong);
+}
+.eval-anchor:disabled { opacity: 0.55; cursor: default; }
+.eval-comment {
+  width: 100%;
+  min-height: 46px;
+  resize: vertical;
+  font-size: var(--fs-sm);
+}
+.eval-calibrate-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.eval-comment-count { font-size: 10px; margin-left: auto; }
+.eval-calibrate-error { margin: 0; font-size: var(--fs-meta); }
+.eval-calibrate-open { align-self: flex-start; }

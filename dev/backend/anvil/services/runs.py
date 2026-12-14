@@ -22,9 +22,78 @@ from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
 from . import ledger
 from . import roles as roles_service
 from . import tasks as tasks_service
+from .execution_snapshot import ExecutionSnapshotRef
 
 # run 日志展示上限：只读文件末尾这么多字节，避免大日志撑爆内存/响应。
 RUN_LOG_TAIL_BYTES = 200_000
+
+
+def _workflow_snapshot_state(
+        conn: sqlite3.Connection, workflow_id: str | None
+        ) -> tuple[dict | None, bool]:
+    """Return ``(fixed map, legacy_unpinned)`` for a workflow.
+
+    A workflow created after #338 always has a fixed map; that map is used
+    as-is and the publish pointer is never re-read. A pre-#338 legacy workflow
+    has no map and is explicitly ``unpinned``: its in-flight runs keep the
+    legacy live read path instead of hot-switching to a snapshot published
+    between two handoffs.
+    """
+    if not workflow_id:
+        return None, False
+    row = conn.execute(
+        "SELECT role_snapshot_map FROM workflows WHERE id=?",
+        (workflow_id,)).fetchone()
+    if row is None:
+        return None, True
+    snapshot_map = jloads(row["role_snapshot_map"], None)
+    if snapshot_map is None:
+        return None, True
+    return snapshot_map, False
+
+
+def _inherited_workflow_snapshot_state(
+        conn: sqlite3.Connection, *, workflow_id: str | None,
+        task_id: str | None, role_slug: str | None = None
+        ) -> tuple[dict | None, bool]:
+    """#338/#339: resolve the workflow map a new run must inherit.
+
+    A step run carries ``workflow_id``; a derived child task (dispatch or
+    delegation) has no workflow of its own but points at the parent workflow.
+    Either way the persisted map is authoritative; the publish pointer is never
+    re-read, and a legacy map-less workflow stays on the legacy path.
+    """
+    if workflow_id:
+        return _workflow_snapshot_state(conn, workflow_id)
+    if not task_id:
+        return None, False
+    row = conn.execute(
+        "SELECT source_workflow_id, parent_workflow_id FROM tasks WHERE id=?",
+        (task_id,)).fetchone()
+    if row is None:
+        return None, False
+    parent_wid = row["source_workflow_id"] or row["parent_workflow_id"]
+    if parent_wid:
+        return _workflow_snapshot_state(conn, parent_wid)
+    # Task-scoped entry points (POST /runs, governance wake, closeout findings
+    # runs) carry no workflow id. Inherit the task's own running (or latest)
+    # workflow map instead of re-resolving the publish pointer.
+    wf = conn.execute(
+        "SELECT id FROM workflows WHERE task_id=? "
+        "ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END, "
+        "created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+    if wf is None:
+        return None, False
+    snapshot_map, legacy = _workflow_snapshot_state(conn, wf["id"])
+    if (snapshot_map is not None and role_slug
+            and role_slug not in snapshot_map):
+        # A task-scoped run of a role that is not part of this workflow (the
+        # planner/router Cindy, a governance wake, a closeout findings run) is
+        # not bound by the workflow map. Falling through to the normal pointer
+        # path keeps such runs working; workflow-bound runs (workflow_id or a
+        # derived child task) still fail closed when their role is missing.
+        return None, False
+    return snapshot_map, legacy
 
 
 def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = None,
@@ -35,7 +104,10 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                origin: str | None = None,
                commit: bool = True, *,
                cycle_key: str | None = None,
-               brief_version: int | None = None) -> dict:
+               brief_version: int | None = None,
+               completion_policy: str | None = None,
+               snapshot: ExecutionSnapshotRef | None = None,
+               workflow_snapshot_map: dict | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
@@ -43,9 +115,82 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     `slice_key`（按 cycle_key 语义落库）。v1.71 起只写 cycle_key；legacy 列只读。
     `brief_version` 仅规划 run 使用：钉住规划所依据的已确认简报版本；其余调用
     一律写 NULL（见 v1.81 #282）。
+    `completion_policy` 是 run 的结束契约：``submit``（默认，任务 run 必须由
+    提交/评审关闭）或 ``turn``（一次性 job，本轮 turn 结束即 completed）。
+    未显式给出时，``origin='rsi_reflect'`` 自动落到 ``turn``。
     """
+    policy = str(completion_policy or (
+        "turn" if origin == "rsi_reflect" else "submit"))
     effective_cycle = cycle_key if cycle_key is not None else slice_key
-    effective = roles_service.effective_config(conn, role_slug) or {}
+    from . import role_space
+
+    # #338: a workflow-fixed role -> snapshot map is inherited by every run the
+    # workflow creates (steps, retries/restarts, handoffs, derived child tasks).
+    # The map is authoritative; this is the only place a snapshot is selected.
+    # A task-scoped run with no explicit workflow inherits its task's workflow
+    # map. #339: a pre-#338 workflow has no map and is explicitly unpinned, so
+    # its in-flight runs keep the legacy live path instead of hot-switching.
+    legacy_unpinned = False
+    if snapshot is None and workflow_snapshot_map is None:
+        workflow_snapshot_map, legacy_unpinned = _inherited_workflow_snapshot_state(
+            conn, workflow_id=workflow_id, task_id=task_id,
+            role_slug=role_slug)
+    # #337: a run resolves exactly one published snapshot at creation. Missing/
+    # mismatched/unreadable snapshots fail closed (failed run + audit), never
+    # falling back to live Role files.
+    snapshot_version: int | None = None
+    snapshot_digest: str | None = None
+    snapshot_status: str | None = None
+    snapshot_error: str | None = None
+    pinning_enabled = bool(getattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False))
+    if snapshot is None and workflow_snapshot_map is not None:
+        try:
+            snapshot = role_space.resolve_run_snapshot(
+                conn, role_slug, workflow_map=workflow_snapshot_map)
+        except role_space.SnapshotUnavailable as exc:
+            snapshot_error = str(exc)
+    elif snapshot is None and not legacy_unpinned and pinning_enabled:
+        try:
+            # The pinned read path is an explicit cutover. While the flag is
+            # off, new runs keep the legacy live path even for a published
+            # Role; the migration still seals baselines regardless.
+            snapshot = role_space.resolve_run_snapshot(conn, role_slug)
+        except role_space.SnapshotUnavailable as exc:
+            snapshot_error = str(exc)
+    elif snapshot is not None:
+        try:
+            role_space.verify_run_snapshot(
+                conn, role_slug, int(snapshot.version),
+                str(snapshot.manifest_digest))
+        except role_space.SnapshotUnavailable as exc:
+            snapshot_error = str(exc)
+    if snapshot is not None:
+        snapshot_version = int(snapshot.version)
+        snapshot_digest = str(snapshot.manifest_digest)
+        # A caller-supplied snapshot that failed verification is recorded for
+        # audit but is not a usable pin.
+        snapshot_status = role_space.SNAPSHOT_UNAVAILABLE if snapshot_error \
+            else role_space.SNAPSHOT_PINNED
+    elif snapshot_error is not None:
+        snapshot_status = role_space.SNAPSHOT_UNAVAILABLE
+    elif (workflow_snapshot_map is not None or legacy_unpinned):
+        # The workflow fixed this Role as unpinned at creation (never published),
+        # or this is a pre-#338 workflow with no fixed map. Keep the legacy live
+        # path; never re-read the publish pointer.
+        snapshot_status = role_space.SNAPSHOT_UNPINNED
+    else:
+        # An unpublished Role on the non-workflow path is also not attributable
+        # to a published snapshot; record that explicitly as diagnostics.
+        snapshot_status = role_space.SNAPSHOT_UNPINNED
+
+    # #337/#338: a pinned run freezes the definition/tools captured by its
+    # snapshot, not the live rows, so a profile/tools edit between handoffs
+    # cannot change an in-flight run that still reports the old digest.
+    if snapshot_version is not None:
+        effective = role_space.version_effective_config(
+            conn, role_slug, snapshot_version) or {}
+    else:
+        effective = roles_service.effective_config(conn, role_slug) or {}
     # v1.60：在 run 创建瞬间冻结沙箱策略（限额/网络/来源），后续执行只读快照。
     try:
         from ..sandbox import policy as sandbox_policy
@@ -69,28 +214,53 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         log_path.write_text(
             f"# run {rid}  role={role_slug}  task={task_id}  "
             f"cycle={effective_cycle or '-'}  started={now_iso()}\n", encoding="utf-8")
+    # #340 #337: performance/soak attribution follows the snapshot the run
+    # actually read; only a legacy/unpinned run falls back to the live active
+    # evolution version.
     active_version = conn.execute(
         "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
         "AND status='active' ORDER BY version DESC LIMIT 1",
         (role_slug,)).fetchone()
-    role_space_version = int(active_version["version"]) if active_version else None
+    role_space_version = (
+        snapshot_version if snapshot_version is not None
+        else (int(active_version["version"]) if active_version else None))
     working_set_hash = None
     try:
-        from . import role_space
         working_set_hash = role_space.working_set(conn, role_slug)["hash"]
     except Exception:  # noqa: BLE001 —— 工作集计算失败不应阻断 run
         pass
+
+    initial_status = "failed" if snapshot_error else "created"
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, profile_snapshot, worktree_path, "
         "log_path, prompt, step_id, workflow_id, cycle_key, stage, dispatch_id, origin, "
-        "role_space_version, working_set_hash, brief_version, started_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (rid, role_slug, task_id, "created", digest, str(worktree), str(log_path), prompt,
-         step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
-         role_space_version, working_set_hash, brief_version, now_iso()),
+        "role_space_version, working_set_hash, brief_version, completion_policy, "
+        "role_snapshot_version, role_snapshot_digest, role_snapshot_status, "
+        "failure_class, failure_message, started_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (rid, role_slug, task_id, initial_status, digest, str(worktree), str(log_path),
+         prompt, step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
+         role_space_version, working_set_hash, brief_version, policy,
+         snapshot_version, snapshot_digest, snapshot_status,
+         "role_snapshot_unavailable" if snapshot_error else None,
+         snapshot_error, now_iso()),
     )
     if commit:
         conn.commit()
+
+    if snapshot_error is not None:
+        # Auditable fail-closed: the run exists, is terminal, and no process will
+        # ever be spawned for it. Callers that pump wake see a terminal status.
+        ledger.emit_audit(
+            conn, role_slug=role_slug, task_id=task_id,
+            action="run.snapshot_unavailable",
+            payload={"role": role_slug, "run_id": rid,
+                     "workflow_id": workflow_id, "reason": snapshot_error},
+            now=now_iso(),
+        )
+        if commit:
+            conn.commit()
+        return get_run(conn, rid)
 
     # 派遣子任务共享来源 task 的 workspace/cwd，不使用 per-run worktree。
     task = tasks_service.get(conn, task_id) if task_id else None
@@ -154,6 +324,24 @@ def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
 
 def is_terminal_status(status: str | None) -> bool:
     return str(status or "") in run_status.TERMINAL_RUN_STATUSES
+
+
+def completes_on_turn_end(run_row, *, is_reminder: bool = False) -> bool:
+    """Whether a run's contract says "close at this turn boundary".
+
+    ``is_reminder`` keeps backward compatibility for reminder runs created
+    before ``completion_policy`` existed. New one-shot jobs pass
+    ``completion_policy='turn'`` at creation instead of relying on a side table.
+    """
+    if is_reminder:
+        return True
+    if run_row is None:
+        return False
+    try:
+        policy = str(run_row["completion_policy"] or "submit")
+    except (KeyError, IndexError, TypeError):
+        policy = "submit"
+    return policy == "turn"
 
 
 def is_dispatchable_status(status: str | None) -> bool:
@@ -790,6 +978,9 @@ SUSPEND_WAITING_HUMAN = "waiting_human"
 SUSPEND_ENVIRONMENT = "environment"
 SUSPEND_SYSTEM_RESTART = "system_restart"
 SUSPEND_IDLE = "idle"
+# #340: an operator paused this workflow's execution; it must not be resumed
+# automatically by the watchdog.
+SUSPEND_WORKFLOW_PAUSED = "workflow_paused"
 
 
 def _slice_has_pending_decision(conn: sqlite3.Connection, run: dict) -> bool:
@@ -855,7 +1046,8 @@ def suspended_auto_recoverable(conn: sqlite3.Connection, run: dict) -> bool:
     """
     if _slice_has_pending_decision(conn, run):
         return False
-    if suspend_kind_for(conn, run) == SUSPEND_WAITING_HUMAN:
+    if suspend_kind_for(conn, run) in (
+            SUSPEND_WAITING_HUMAN, SUSPEND_WORKFLOW_PAUSED):
         return False
     if _legacy_waiting_for_human(conn, run):
         return False

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   api,
   type ClarificationPlanShape,
@@ -9,6 +9,12 @@ import {
 import { confirmDialog } from "./dialogs";
 import { Icon } from "./Icon";
 import { draftQuestionGate, splitOpenQuestions } from "../clarifyBrief";
+import {
+  visibleCoverageWarnings,
+  type ClarificationBriefDelta,
+  type ClarificationLedgerDeltas,
+} from "../clarifyLedger";
+import { CoverageWarningNotice } from "./ClarificationScopeControls";
 
 const STATUS_LABEL: Record<string, string> = {
   none: "待澄清",
@@ -50,22 +56,71 @@ function listText(values?: string[]): string {
   return (values ?? []).filter(Boolean).join("；");
 }
 
+/** 从简报字段 diff 里取出本轮真正新增/变化的条目，用于简报内高亮。 */
+function changedBriefItems(
+  deltas: ClarificationBriefDelta[],
+  field: "assumptions" | "risks",
+): Set<string> {
+  const changed = new Set<string>();
+  for (const delta of deltas) {
+    if (delta.field !== field) continue;
+    const previous = Array.isArray(delta.old_value)
+      ? delta.old_value.map(String) : [];
+    const next = Array.isArray(delta.new_value)
+      ? delta.new_value.map(String) : [];
+    for (const item of next) {
+      if (!previous.includes(item)) changed.add(item);
+    }
+  }
+  return changed;
+}
+
+function BriefList({
+  items, changed,
+}: {
+  items?: string[] | null;
+  changed: Set<string>;
+}) {
+  const values = (items ?? []).filter(Boolean);
+  if (values.length === 0) return <>—</>;
+  return (
+    <ul className="ibc-brief-list">
+      {values.map((item, index) => {
+        const isChanged = changed.has(item);
+        return (
+          <li
+            key={`${item}-${index}`}
+            className={isChanged ? "ibc-brief-changed" : undefined}
+          >
+            {isChanged ? <strong>{item}</strong> : item}
+            {isChanged && <span className="ibc-brief-changed-tag">刚更新</span>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function BriefSummary({
-  brief, weight, planShape,
+  brief, weight, planShape, highlightAssumptions, highlightRisks,
 }: {
   brief: IntentBrief | null;
   weight: WorkflowWeight;
   planShape: ClarificationPlanShape;
+  highlightAssumptions: Set<string>;
+  highlightRisks: Set<string>;
 }) {
   if (!brief) {
     return <p className="muted">尚无简报草稿；Cindy 会在澄清轮次中逐步补齐。</p>;
   }
-  const rows: [string, string][] = [
+  const rows: [string, ReactNode][] = [
     ["目标", brief.goal || "—"],
     ["真实意图", brief.true_intent || "—"],
     ["非目标", listText(brief.non_goals) || "—"],
     ["约束", listText(brief.constraints) || "—"],
     ["验收标准", listText(brief.acceptance) || "—"],
+    ["假设", <BriefList items={brief.assumptions} changed={highlightAssumptions} />],
+    ["风险", <BriefList items={brief.risks} changed={highlightRisks} />],
   ];
   return (
     <dl className="ibc-summary">
@@ -121,6 +176,23 @@ export function IntentBriefCard({
   const weightTouched = useRef(false);
   const shapeTouched = useRef(false);
   const lastScope = useRef("");
+  // 简报展开时才取字段 diff；只用来高亮 assumptions/risks，不展示问答记录。
+  const [briefDeltas, setBriefDeltas] = useState<ClarificationBriefDelta[]>([]);
+
+  useEffect(() => {
+    if (!state || !expanded) return;
+    let cancelled = false;
+    api.getClarificationLedger(state.task_id)
+      .then((ledger: ClarificationLedgerDeltas) => {
+        if (cancelled) return;
+        setBriefDeltas([
+          ...(ledger.unattached_brief_changes ?? []),
+          ...ledger.rounds.flatMap((round) => round.brief_changes ?? []),
+        ]);
+      })
+      .catch(() => { if (!cancelled) setBriefDeltas([]); });
+    return () => { cancelled = true; };
+  }, [expanded, state?.task_id, state?.brief_version]);
 
   useEffect(() => {
     if (!state) return;
@@ -431,9 +503,21 @@ export function IntentBriefCard({
         </div>
       </div>
 
+      {/* 澄清问答在会话里可见；简报卡只保留可操作的 strict 警告与范围确认。 */}
+      {active && (
+        <CoverageWarningNotice
+          warnings={visibleCoverageWarnings(state.ledger)} />
+      )}
+
       {expanded && (
         <div className="ibc-body">
-          <BriefSummary brief={state.brief} weight={weight} planShape={planShape} />
+          <BriefSummary
+            brief={state.brief}
+            weight={weight}
+            planShape={planShape}
+            highlightAssumptions={changedBriefItems(briefDeltas, "assumptions")}
+            highlightRisks={changedBriefItems(briefDeltas, "risks")}
+          />
 
           {blockingQuestions.length > 0 && (
             <div className="ibc-blocking" role="alert">

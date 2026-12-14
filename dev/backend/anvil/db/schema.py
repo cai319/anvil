@@ -8,6 +8,7 @@ from .ddl import FTS_SCHEMA, SCHEMA
 from .fts import (
     _ensure_notes_fts,
     _rebuild_memory_fts_once,
+    _rebuild_notes_fts_once,
 )
 from .v18x_expand import backfill_execution_expand, ensure_execution_expand
 from .v18x_context import ensure_context_expand
@@ -33,6 +34,9 @@ from .migrations import (
     _migrate_check_ledger_v1,
     _migrate_claim_release_v1,
     _migrate_clarification_v1,
+    _migrate_clarification_ledger_v1,
+    _migrate_clarification_brief_deltas_v1,
+    _migrate_clarification_scope_ack_v1,
     _migrate_context_packet_v1,
     _migrate_context_packet_v2,
     _migrate_context_return_v1,
@@ -45,6 +49,7 @@ from .migrations import (
     _migrate_delegation_scope_v1,
     _migrate_dispatch_child_v1,
     _migrate_dispatch_notify_v1,
+    _migrate_eval_digest_binding_v1,
     _migrate_finding_evidence_v1,
     _migrate_finding_external_submit_v1,
     _migrate_human_todos_v1,
@@ -58,20 +63,31 @@ from .migrations import (
     _migrate_legacy_note_scopes,
     _migrate_lesson_consolidation_v1,
     _migrate_lesson_identity_v1,
+    _migrate_lesson_tokens_v1,
     _migrate_lessons_lifecycle_v1,
     _migrate_lessons_projection_v1,
     _migrate_lessons_retrieval_v1,
     _migrate_lobby_indexes_v1,
     _migrate_mention_deliveries_v1,
+    _migrate_mention_requests_v1,
     _migrate_notes_metadata,
     _migrate_notes_repo_ids_v2,
     _migrate_repo_split_v1,
     _migrate_schema_v170,
     _migrate_schema_v171,
     _migrate_schema_v172,
+    _migrate_role_evaluations_v1,
+    _migrate_role_publish_v1,
+    _migrate_role_publish_rollback_v1,
     _migrate_role_slice_context_v1,
+    _migrate_role_snapshot_knowledge_v1,
+    _migrate_rsi_observations_v1,
     _migrate_rsi_v150,
+    _migrate_run_completion_policy_v1,
     _migrate_run_recovery_v1,
+    _migrate_run_snapshot_pin_v1,
+    _migrate_workflow_snapshot_map_v1,
+    _migrate_unpinned_legacy_v1,
     _migrate_runtime_canary_v162,
     _migrate_runtime_canary_v170,
     _migrate_sandbox_jobs_v160,
@@ -427,6 +443,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             pass
     conn.commit()
     _ensure_notes_fts(conn)
+    _rebuild_notes_fts_once(conn)
     _migrate_notes_metadata(conn)
     _migrate_legacy_note_scopes(conn)
     _ensure_notes_path_unique(conn)
@@ -441,6 +458,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_human_todos_source_v1(conn)
     # v1.84: additive mention delivery outbox (no SCHEMA_VERSION bump).
     _migrate_mention_deliveries_v1(conn)
+    # v1.86.1: per-recipient reply request identity/address columns.
+    _migrate_mention_requests_v1(conn)
     _migrate_task_deliverables_v1(conn)
     _migrate_finding_external_submit_v1(conn)
     # v1.83 H2: additive finding evidence refs (no SCHEMA_VERSION bump).
@@ -455,6 +474,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_context_packet_v1(conn)
     _migrate_context_stage_v1(conn)
     _migrate_run_recovery_v1(conn)
+    # v1.85: turn-end completion policy (additive; no SCHEMA_VERSION bump).
+    _migrate_run_completion_policy_v1(conn)
+    # #337: per-run pinned published snapshot identity + digest (additive).
+    _migrate_run_snapshot_pin_v1(conn)
+    # #338: workflow-fixed role -> published snapshot version map (additive).
+    _migrate_workflow_snapshot_map_v1(conn)
     _migrate_dispatch_child_v1(conn)
     _migrate_delegation_scope_v1(conn)
     _migrate_delegation_request_v1(conn)
@@ -486,7 +511,26 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # Ticket #269: relevance retrieval recall counters + event ledger.
     _migrate_lessons_retrieval_v1(conn)
     _migrate_rsi_v150(conn)
+    # v1.85.1 #332: observation business-key identity (additive; no bump).
+    _migrate_rsi_observations_v1(conn)
+    # v1.85 ticket 03: append-only role execution evaluation family (additive).
+    _migrate_role_evaluations_v1(conn)
+    # #331: CAS publish pointer separating saved draft from published/effective.
+    _migrate_role_publish_v1(conn)
+    # #340: bind each publish's rollback target at publish time (additive).
+    _migrate_role_publish_rollback_v1(conn)
+    # #345: retrieval index recorded by each published snapshot (additive).
+    _migrate_role_snapshot_knowledge_v1(conn)
+    # #342: approval/evaluation digest binding (baseline/candidate/suite/config).
+    _migrate_eval_digest_binding_v1(conn)
+    # #339: label unreproducible legacy rows. The initial publish seal itself
+    # is a services-layer startup entry point (db must not import services).
+    _migrate_unpinned_legacy_v1(conn)
     _migrate_clarification_v1(conn)
+    _migrate_clarification_ledger_v1(conn)
+    _migrate_clarification_brief_deltas_v1(conn)
+    # #351: tasks columns recording who/when accepted assumption/risk impact.
+    _migrate_clarification_scope_ack_v1(conn)
     _migrate_lobby_indexes_v1(conn)
     _migrate_sandbox_v160(conn)
     _migrate_sandbox_jobs_v160(conn)
@@ -521,6 +565,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_draft_brief_version_v1(conn)
     # v1.84 #321: lesson exact identity (fingerprint + repo-scoped dedup_key).
     _migrate_lesson_identity_v1(conn)
+    # v1.84.1 follow-up: sparse candidate token index (additive).
+    _migrate_lesson_tokens_v1(conn)
     # v1.84 #324: durable needs_review marker so ambiguous submissions do not
     # also produce the generic swept lesson card.
     _migrate_lesson_consolidation_v1(conn)

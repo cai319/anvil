@@ -139,6 +139,8 @@ from anvil import api_models
 # Re-captured for #308: additive GET /control/runtime-circuits and
 # POST /control/runtime-circuits/{runtime_id}/resume with RuntimeCircuitsOut and
 # RuntimeCircuitResumeOut; no existing route, field or behavior removed.
+# Re-captured for v1.84.1: version-pinned `info.version` + the review route +
+# the feature-flag `meta` counters.
 # Re-captured for v1.84.0: version-pinned `info.version` only; no model or
 # route changes in the release bump.
 # Re-captured for #326: additive read-only GET /lessons/consolidation/dry-run;
@@ -147,7 +149,40 @@ from anvil import api_models
 # route or model changes.
 # Re-captured for the code-review fixes: typed dry-run/apply/undo-supersede
 # response models (schemas only; no route changes).
-OPENAPI_SHA256 = "59acc174f548b37e8ba34cdd162e46c3cee467431b0e89e4ca3c32da28a47417"
+# Re-captured for ticket 03: additive GET /tasks/{tid}/evaluations with the
+# TaskEvaluationsOut/RoleEvaluationOut schemas; no existing route or model
+# changes.
+# Re-captured for ticket 07: additive GET /roles/{slug}/evaluations with the
+# RoleEvaluationAggregateOut schema family; no existing route or model changes.
+# Re-captured for ticket 08: additive POST /evaluations/{evaluation_id}/
+# annotations with RoleEvaluationAnnotationOut, plus human_score/delta and the
+# typed human_annotation field on RoleEvaluationOut.
+# Re-captured for #331: additive GET/POST /roles/{slug}/publish (draft vs
+# published pointer) plus published/draft fields on the version summary.
+# Re-captured for #337: additive run snapshot fields on RunOut (pinned version,
+# manifest digest and status); no route or request-model changes.
+# Re-captured for #339: additive WorkflowOut role_snapshot_map/status,
+# RoleEvaluationOut.role_snapshot_status and aggregate excluded_unpinned; no
+# route or response-model count change.
+# Re-captured for #344: POST /roles/{slug}/versions/gc (+1 documented response).
+# Re-captured for #343: additive operator status/stop/resume, workflow
+# pause/terminate and role rollback routes (+8 models).
+# Re-captured for #345 / v1.85.1: retrieval-pinning schema and version surfaces.
+# Re-captured for #348: clarification ledger read API (+1 route/model).
+# Re-captured for #349: clarification answers (chosen option, recommendation
+# acceptance, unlinked count) added to the ledger read model.
+# Re-captured for #352: dimension coverage and strict coverage warnings added
+# to the clarification ledger summary.
+# Re-captured for #354: task-level clarification metrics added to the ledger
+# read model and clarification summary.
+# Re-captured for the clarification-ledger review fixes: summary brief/
+# assumption/risk changes, per-round brief_changes and unattached brief deltas
+# are now documented response fields (additive).
+# Re-captured for v1.85.2 version surfaces.
+# Re-captured for v1.85.3 version surfaces.
+# Re-captured for v1.86.0 version surfaces.
+# Re-captured for v1.86.1: termination eligibility on task evaluations.
+OPENAPI_SHA256 = "d62e2432d98bc1724b50fd7afc2e52b0593c33c16cb6334df13383836e80b36d"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -255,7 +290,15 @@ def test_response_registry_is_unchanged():
     # Recaptured for #308: runtime circuit status + manual resume (+2).
     # Recaptured for #326/#327: consolidation dry-run, apply and undo-supersede
     # responses are now typed (+3).
-    assert len(api_models.RESPONSE_MODELS) == 311
+    # Recaptured for v1.84.1: POST /lessons/consolidation/review (+1).
+    # Recaptured for v1.85: RSI status/backfill (+2).
+    # Recaptured for ticket 07: GET /roles/{slug}/evaluations (+1).
+    # Recaptured for #331: GET/POST /roles/{slug}/publish (+2).
+    # Recaptured for #344: POST /roles/{slug}/versions/gc (+1).
+    # Recaptured for #343: operator status/stop/resume and workflow
+    # pause/terminate plus role rollback (+8).
+    # Recaptured for #348: GET /tasks/{tid}/clarification/ledger (+1).
+    assert len(api_models.RESPONSE_MODELS) == 327
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

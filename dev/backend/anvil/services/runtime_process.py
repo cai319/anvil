@@ -14,7 +14,7 @@ from .. import config
 from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..sandbox.ports import SpawnRequest
-from ..util import decode_child_output, jdumps, now_iso
+from ..util import ConflictError, decode_child_output, jdumps, now_iso
 from . import runtime_errors, sandbox as sandbox_service
 from .daemon_common import (
     _Role, _SpawnSpec, _attachment_chars, _clean_env,
@@ -77,6 +77,46 @@ class RuntimeProcessMixin:
             with r.lock:
                 self._slot_persist(r)
                 self._kill_locked(r, graceful=True)
+
+    def _acquire_workspace_lease(self, conn, r: _Role) -> None:
+        """Serialize writers of one task workspace for the duration of a turn.
+
+        Every role works in the same task worktree; without a write lease two
+        concurrently running roles can overwrite each other's files. The lease
+        is held from spawn to process exit (a turn), so idle/suspended roles do
+        not block the task. Waiting is bounded; a stale lease expires by TTL.
+        """
+        task_id = r.current_task_id
+        if not task_id or r.workspace_lease_id:
+            return
+        from . import leases
+        deadline = time.monotonic() + float(
+            getattr(config, "WORKSPACE_LEASE_WAIT_SECONDS", 600))
+        while True:
+            try:
+                lease = leases.acquire(
+                    conn, "task", f"workspace:{task_id}",
+                    holder=r.role, run_id=r.current_run_id,
+                    meta={"kind": "task_workspace"})
+                r.workspace_lease_id = str(lease.get("id") or "") or None
+                r.workspace_lease_task = str(task_id)
+                return
+            except ConflictError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.5)
+
+    def _release_workspace_lease(self, conn, r: _Role) -> None:
+        lease_id = r.workspace_lease_id
+        r.workspace_lease_id = None
+        r.workspace_lease_task = None
+        if not lease_id:
+            return
+        try:
+            from . import leases
+            leases.release(conn, lease_id)
+        except Exception:  # noqa: BLE001 —— 释放失败由 TTL 兜底
+            logger.exception("workspace lease release failed role=%s", r.role)
 
     def _spawn(self, conn, r: _Role, spec: _SpawnSpec) -> None:
         from ..graph.render import render_template
@@ -159,6 +199,8 @@ class RuntimeProcessMixin:
                     runtime_id=spec.runtime_id)
             except Exception as exc:  # noqa: BLE001 —— 环境重定向失败不阻断启动
                 self._log(r.role, f"[anvil] sandbox env redirect failed: {exc}")
+        # One task workspace, one writer: hold the write lease for this turn.
+        self._acquire_workspace_lease(conn, r)
         req = SpawnRequest(
             executable=spec.executable, args=args, cwd=spec.cwd,
             env=merged_env, instance_id=instance_id or None,
@@ -521,6 +563,7 @@ class RuntimeProcessMixin:
                 r.context_overflow_proc = None
         conn = open_conn(self.db_path)
         try:
+            self._release_workspace_lease(conn, r)
             note = f"auto reset after exit code {code}" if auto_reset else None
             if resume_error:
                 note = f"resume_unavailable: {resume_error}"
@@ -765,6 +808,7 @@ class RuntimeProcessMixin:
                         pass
         conn = open_conn(self.db_path)
         try:
+            self._release_workspace_lease(conn, r)
             self._db_upsert(conn, r, status="dead", pid=None)
             if instance_id:
                 try:

@@ -70,6 +70,21 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "agent_evidence",
     "acceptance_evidence",
     "evidence_releases",
+    # v1.85 ticket 03: shadow role execution evaluation (append-only).
+    "role_evaluations",
+    "role_evaluation_annotations",
+    # #331: CAS-protected role publish pointer (published snapshot is the fact).
+    "role_publish_pointers",
+    # #331/#345: immutable Role snapshots and their pinned retrieval index.
+    "role_versions",
+    "role_snapshot_knowledge",
+    # v1.85.1 #332: RSI observation business-key identity (append-only).
+    "rsi_observations",
+    # v1.85.2 Clarification Ledger (#348-#354): rounds/questions/answers/deltas.
+    "clarification_rounds",
+    "clarification_questions",
+    "clarification_answers",
+    "clarification_brief_deltas",
 )
 
 # table -> canonical writer(s).
@@ -449,6 +464,196 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
                  "engine evidence; idempotent by receipt hash; one transaction",
         "tests": ("tests/test_v18x_evidence_release.py",),
     },
+    # ---- v1.85 ticket 03: role execution evaluation -----------------------
+    "role_evaluations": {
+        "writer": "anvil.services.role_evaluation.evaluate_task",
+        "modules": ("anvil.services.role_evaluation",),
+        "columns": ("status", "system_score", "system_confidence",
+                    "breakdown_json", "evidence_json"),
+        "state_columns": ("status",),
+        "fact": "append-only shadow system evaluation (scored | "
+                "insufficient_evidence) per (task, role, completion_key, "
+                "policy_version)",
+        "guard": "INSERT OR IGNORE under UNIQUE(task_id, role_slug, "
+                 "completion_key, policy_version); never UPDATE; reopen + "
+                 "recompletion uses a new explicit completion_key; physical "
+                 "task deletion goes through role_evaluation.delete_for_task",
+        "tests": (
+            "tests/test_role_evaluation.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "role_evaluation_annotations": {
+        "writer": "anvil.services.role_evaluation",
+        "modules": ("anvil.services.role_evaluation",),
+        "columns": ("kind", "score", "comment", "supersedes_id"),
+        "state_columns": (),
+        "fact": "append-only human calibration annotation; never mutates the "
+                "system evaluation",
+        "guard": "append-only insert via annotate(); latest row per rater is "
+                 "the read model value; closed evaluations reject; never "
+                 "UPDATE the system evaluation",
+        "tests": (
+            "tests/test_role_evaluation.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- #331: published snapshot pointer ---------------------------------
+    "role_publish_pointers": {
+        "writer": "anvil.services.role_space",
+        "modules": ("anvil.services.role_space",),
+        "columns": ("version", "manifest_digest", "published_at",
+                    "published_by", "rollback_version", "rollback_digest"),
+        "state_columns": ("version", "rollback_version", "rollback_digest"),
+        "fact": "published/effective role snapshot pointer (version + manifest "
+                "digest + publish-time-bound rollback target); a human save only "
+                "writes draft/config history",
+        "guard": "immutable manifest persisted and digest-verified before the "
+                 "pointer CAS; exactly one concurrent publish/rollback wins; a "
+                 "failed publish/rollback leaves the previous pointer usable; a "
+                 "rollback target is bound when its release is published",
+        "tests": (
+            "tests/test_role_publish.py",
+            "tests/test_role_publish_rollback.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- #331/#345: immutable Role snapshots + pinned retrieval index ------
+    "role_versions": {
+        "writer": "anvil.services.role_space",
+        "modules": (
+            "anvil.services.role_space",
+            "anvil.services.roles",
+            "anvil.services.rsi",
+        ),
+        "columns": ("status", "deleted_at", "integrity_status",
+                    "last_verified_at", "role_tools_json",
+                    "space_manifest_hash", "origin_candidate_id",
+                    "promoted_at", "promoted_by", "coalesced_count"),
+        "state_columns": ("status", "deleted_at", "integrity_status",
+                          "last_verified_at", "role_tools_json",
+                          "origin_candidate_id", "promoted_at", "promoted_by",
+                          "coalesced_count"),
+        "fact": "immutable Role snapshot lifecycle (config/evolution/candidate/"
+                "published -> archived/active/deleted) plus integrity, tool "
+                "manifest and RSI promotion stamps",
+        "guard": "one immutable row per (slug, version); role_space.snapshot "
+                 "creates rows and never rewrites snapshot content; role_space "
+                 "owns archive/purge status and integrity; services.roles is "
+                 "the sanctioned direct writer for config revisions (legacy "
+                 "config-row INSERT when RSI is disabled, role_tools/coalesced "
+                 "capture) and services.rsi for origin_candidate/promoted "
+                 "stamps",
+        "tests": (
+            "tests/test_role_versions_manage.py",
+            "tests/test_role_publish.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "role_snapshot_knowledge": {
+        "writer": "anvil.services.role_space",
+        "modules": ("anvil.services.role_space",),
+        "columns": ("role_slug", "snapshot_version", "source", "card_id",
+                    "content_hash"),
+        "state_columns": (),
+        "fact": "append-only retrieval index rows pinned to a published Role "
+                "snapshot version (Role notes + shared cards visible at publish)",
+        "guard": "written and removed only with their snapshot keyed by "
+                 "(role_slug, snapshot_version); append-only, never UPDATE; a "
+                 "no-op republish rewrites the same version's identical rows; "
+                 "Role deletion cascades through services.roles",
+        "tests": (
+            "tests/test_snapshot_knowledge_pin.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- v1.85.1 #332: RSI observation business-key identity --------------
+    "rsi_observations": {
+        "writer": "anvil.services.rsi._observe_role",
+        "modules": ("anvil.services.rsi",),
+        "columns": ("event_id",),
+        "state_columns": (),
+        "fact": "observation identity (role, task, completion_key) -> the "
+                "single rsi.observation event that records it",
+        "guard": "INSERT OR IGNORE under PRIMARY KEY (role_slug, task_id, "
+                 "completion_key); a duplicate delivery reuses the existing "
+                 "event id and emits no new evidence; source_id hashes remain "
+                 "indexes only",
+        "tests": (
+            "tests/test_rsi_observation_business_key.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- v1.85.2 Clarification Ledger (#348-#354) -------------------------
+    "clarification_rounds": {
+        "writer": "anvil.services.clarification_ledger.record_round",
+        "modules": ("anvil.services.clarification_ledger",),
+        "columns": ("round_no", "run_id", "source_activity_id",
+                    "format_valid", "diagnostic"),
+        "state_columns": (),
+        "fact": "one authoritative round per valid planner question batch "
+                "(task + run/source activity identity)",
+        "guard": "INSERT OR IGNORE under UNIQUE(task_id, run_id) / "
+                 "UNIQUE(source_activity_id) / UNIQUE(task_id, round_no); a "
+                 "malformed or non-renderable block never creates a round",
+        "tests": (
+            "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "clarification_questions": {
+        "writer": "anvil.services.clarification_ledger.record_round",
+        "modules": ("anvil.services.clarification_ledger",),
+        "columns": ("question_id", "ordinal", "text", "dimension",
+                    "options_json", "recommended", "why"),
+        "state_columns": (),
+        "fact": "question snapshot (text, dimension, options, recommended, "
+                "why) captured when the round is recorded",
+        "guard": "written only with a new round; UNIQUE(round_id, question_id) "
+                 "and UNIQUE(round_id, ordinal); generated ids q<ordinal> with "
+                 "a numeric suffix on collision",
+        "tests": (
+            "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "clarification_answers": {
+        "writer": "anvil.services.clarification_ledger.record_answers",
+        "modules": ("anvil.services.clarification_ledger",),
+        "columns": ("round_id", "question_id", "answer_key", "chosen_option",
+                    "free_text", "accepted_recommendation", "unlinked"),
+        "state_columns": (),
+        "fact": "human answer batch: chosen option/free text, recommendation "
+                "acceptance, and explicit unlinked marker",
+        "guard": "INSERT OR IGNORE under UNIQUE(source_activity_id, "
+                 "answer_key); questions resolved across the current "
+                 "clarification cycle; unknown ids stay unlinked (never "
+                 "guessed); unselected questions create no answer row",
+        "tests": (
+            "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "clarification_brief_deltas": {
+        "writer": "anvil.services.clarification_ledger.record_brief_delta",
+        "modules": ("anvil.services.clarification_ledger",),
+        "columns": ("round_id", "from_version", "to_version", "field",
+                    "change_type", "old_value_json", "new_value_json"),
+        "state_columns": (),
+        "fact": "server-computed brief field delta between two versions "
+                "(draft save and confirm-time edit)",
+        "guard": "INSERT OR IGNORE under UNIQUE(task_id, from_version, "
+                 "to_version, field); attaches to the latest round of the "
+                 "current clarification cycle or stays unattached (NULL)",
+        "tests": (
+            "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
 }
 
 # Known direct writes that bypass the canonical writer but are still within the
@@ -493,6 +698,9 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.main",  # startup orphan cleanup
         "anvil.services.reconcile",  # human-confirmed expired-token repair
     ),
+    "role_snapshot_knowledge": (
+        "anvil.services.roles",  # cascade delete when a Role is deleted
+    ),
     "settings": (
         "anvil.scheduler_phases.reconcile",  # #191: daily cleanup markers
         "anvil.services.governance",
@@ -500,6 +708,7 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.services.ledger",
         "anvil.services.tokens",
         "anvil.services.issue_tracker",
+        "anvil.services.operations",  # #343: operator kill-switch state
     ),
 }
 

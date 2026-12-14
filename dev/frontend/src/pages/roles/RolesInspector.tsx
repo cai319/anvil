@@ -1,5 +1,11 @@
-import { api, type RoleVersionDiff } from "../../api/client";
+import {
+  api,
+  type RoleEvaluationAggregate,
+  type RoleEvaluationTrendPoint,
+  type RoleVersionDiff,
+} from "../../api/client";
 import { confirmDialog, promptDialog } from "../../components/dialogs";
+import { policyKindLabel } from "../../evaluationView";
 import { formatDateTime } from "../../time";
 import type { RolesWorkspace } from "./useRolesWorkspace";
 
@@ -7,20 +13,28 @@ function VersionDiffSummary({ diff }: { diff: RoleVersionDiff }) {
   const added = diff.files.filter((f) => f.status === "added").length;
   const modified = diff.files.filter((f) => f.status === "modified").length;
   const unchanged = diff.files.filter((f) => f.status === "unchanged").length;
+  const currentLabel = diff.current ? `v${diff.current.version}` : "未发布";
+  const retrieval = "will_index_on_publish" in diff.retrieval
+    ? "发布时索引当前角色知识"
+    : `${diff.retrieval.notes} 条笔记 · ${diff.retrieval.lessons} 条经验`
+      + (diff.retrieval.truncated ? "（已截断）" : "");
+  const tools = diff.tools_snapshot
+    ? "已捕获"
+    : diff.will_capture ? "发布时捕获" : "沿用";
   return (
     <div className="version-diff">
       <p>
-        当前 {diff.active_version ? `v${diff.active_version}` : "无 active 版本"}
+        当前 {currentLabel}
         {" → "}目标 <strong>v{diff.target_version}</strong>
+        {diff.will_create_published ? "（将生成发布快照）" : "（已是发布内容）"}
       </p>
       <div className="version-diff-stats">
         <span>文件：新增 {added} · 修改 {modified} · 未变 {unchanged}</span>
-        <span>知识卡：恢复 {diff.knowledge.restore}</span>
-        <span>归档 {diff.knowledge.archive.length}</span>
-        <span>保留人工卡 {diff.knowledge.preserve_human.length}</span>
+        <span>知识：{retrieval}</span>
+        <span>工具快照：{tools}</span>
       </div>
       {diff.charter_changed && (
-        <p className="version-diff-warn">Charter 有差异，应用版本默认不恢复 Charter。</p>
+        <p className="version-diff-warn">Charter 有差异，将以目标版本的 Charter 发布。</p>
       )}
       <p className="muted">不会重新跑评估；确认后下一次 run 生效。</p>
       {diff.files.length > 0 && (
@@ -29,7 +43,6 @@ function VersionDiffSummary({ diff }: { diff: RoleVersionDiff }) {
             <div className="version-diff-row" key={f.path}>
               <span className={`version-diff-status ${f.status}`}>{f.status}</span>
               <code title={f.path}>{f.path}</code>
-              {f.preserved_human && <span className="muted">保留人工修改</span>}
             </div>
           ))}
           {diff.files.length > 20 && (
@@ -37,27 +50,150 @@ function VersionDiffSummary({ diff }: { diff: RoleVersionDiff }) {
           )}
         </div>
       )}
-      {diff.knowledge.archive.length > 0 && (
-        <details className="version-diff-details">
-          <summary>将归档 {diff.knowledge.archive.length} 张 RSI 知识卡</summary>
-          <div className="version-diff-list">
-            {diff.knowledge.archive.slice(0, 10).map((path) => (
-              <div className="version-diff-row" key={path}><code>{path}</code></div>
-            ))}
-          </div>
-        </details>
-      )}
-      {diff.knowledge.preserve_human.length > 0 && (
-        <details className="version-diff-details">
-          <summary>保留 {diff.knowledge.preserve_human.length} 张人工修改/人工卡</summary>
-          <div className="version-diff-list">
-            {diff.knowledge.preserve_human.slice(0, 10).map((path) => (
-              <div className="version-diff-row" key={path}><code>{path}</code></div>
-            ))}
-          </div>
-        </details>
-      )}
     </div>
+  );
+}
+
+function EvaluationDistribution({
+  distribution,
+}: {
+  distribution: Record<string, number>;
+}) {
+  const buckets = ["1", "2", "3", "4", "5"];
+  const max = Math.max(1, ...buckets.map((bucket) => distribution[bucket] ?? 0));
+  const total = buckets.reduce((sum, bucket) => sum + (distribution[bucket] ?? 0), 0);
+  return (
+    <div className="role-eval-distribution" aria-label="评分分布">
+      {buckets.map((bucket) => {
+        const count = distribution[bucket] ?? 0;
+        return (
+          <div className="role-eval-bar-row" key={bucket}>
+            <span className="role-eval-bar-label">{bucket} 分</span>
+            <div className="role-eval-bar-track">
+              <div
+                className="role-eval-bar-fill"
+                style={{ width: `${(count / max) * 100}%` }}
+              />
+            </div>
+            <span className="role-eval-bar-count">{count}</span>
+          </div>
+        );
+      })}
+      <span className="muted">共 {total} 条已评分</span>
+    </div>
+  );
+}
+
+function EvaluationTrend({ points }: { points: RoleEvaluationTrendPoint[] }) {
+  return (
+    <div className="role-eval-trend" aria-label="评分趋势">
+      {points.map((point) => (
+        <div
+          className="role-eval-trend-col"
+          key={point.period}
+          title={`${point.period} · n=${point.n} · 均值 ${point.mean?.toFixed(2) ?? "—"}`}
+        >
+          <div className="role-eval-trend-bar-wrap">
+            <div
+              className="role-eval-trend-bar"
+              style={{ height: `${((point.mean ?? 0) / 5) * 100}%` }}
+            />
+          </div>
+          <span>{point.period.slice(5)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RoleEvaluationPanel({ data }: { data: RoleEvaluationAggregate | null }) {
+  // ROLE_EVALUATION_UI 关闭时页面行为与未上线一致：不渲染任何评分区块。
+  if (!data || !data.ui_enabled) return null;
+  const mean = data.mean == null ? "—" : data.mean.toFixed(2);
+  const median = data.median == null ? "—" : data.median.toFixed(2);
+  return (
+    <section className="role-detail-section role-eval-section">
+      <div className="role-section-head">
+        <h3>执行评分（只读）</h3>
+        <span className="muted">系统执行评价聚合 · 不做跨角色排名</span>
+      </div>
+      {data.n === 0 ? (
+        <p className="muted">暂无评分记录。</p>
+      ) : (
+        <>
+          {data.insufficient_sample && (
+            <p className="role-eval-warning">
+              样本不足（n&lt;5）：仅展示分布，不展示趋势或对比。
+            </p>
+          )}
+          <div className="role-metrics">
+            <div className="role-metric">
+              <span>样本</span>
+              <strong>{data.n}<small> / {data.scored} 已评分</small></strong>
+            </div>
+            <div className="role-metric">
+              <span>均值</span>
+              <strong>{mean}</strong>
+            </div>
+            <div className="role-metric">
+              <span>中位数</span>
+              <strong>{median}</strong>
+            </div>
+            <div className="role-metric">
+              <span>样本不足</span>
+              <strong>{data.insufficient}</strong>
+            </div>
+            <div className="role-metric">
+              <span>低置信</span>
+              <strong>{data.low_confidence}</strong>
+            </div>
+          </div>
+
+          <div className="role-eval-grid">
+            <div>
+              <h4>分布</h4>
+              <EvaluationDistribution distribution={data.distribution} />
+            </div>
+            {!data.insufficient_sample && data.trend.length > 0 && (
+              <div>
+                <h4>趋势（日均）</h4>
+                <EvaluationTrend points={data.trend} />
+              </div>
+            )}
+          </div>
+
+          {Object.keys(data.by_policy_kind).length > 0 && (
+            <div className="role-eval-kinds">
+              <h4>按评价类型</h4>
+              {Object.entries(data.by_policy_kind).map(([kind, stats]) => (
+                <div className="role-eval-kind-row" key={kind}>
+                  <span>{policyKindLabel(kind)}</span>
+                  <span>n={stats.n}</span>
+                  <span>均值 {stats.mean == null ? "—" : stats.mean.toFixed(2)}</span>
+                  <span>样本不足 {stats.insufficient}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {data.human_override && (
+            <div className="role-eval-override">
+              <h4>人工校准汇总</h4>
+              <p className="muted">
+                已评价 {data.human_override.annotated} · 采纳{" "}
+                {data.human_override.accepted} · 调整{" "}
+                {data.human_override.adjusted} · 跳过{" "}
+                {data.human_override.skipped} · 调整率{" "}
+                {(data.human_override.override_rate * 100).toFixed(0)}%
+                {data.human_override.mean_delta != null
+                  ? ` · 平均调整 ${data.human_override.mean_delta.toFixed(2)}`
+                  : ""}
+              </p>
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -125,14 +261,51 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
             ) : <p className="muted">加载中…</p>}
           </section>
 
+          <RoleEvaluationPanel data={ws.evaluations} />
+
           <section className="role-detail-section">
             <div className="role-section-head">
               <h3>角色空间</h3>
-              <button className="small" onClick={() => ws.setTab("evolution")}>
-                前往演化
-              </button>
+              <div className="toolbar" style={{ gap: "0.4rem" }}>
+                <button
+                  className="small primary"
+                  onClick={async () => {
+                    const ok = await confirmDialog({
+                      title: "发布当前角色内容？",
+                      message: "将把当前生效的角色内容冻结为不可变快照并切换发布指针。"
+                        + "已保存的草稿不会自动发布。",
+                      confirmLabel: "发布",
+                    });
+                    if (ok) await ws.publishRole();
+                  }}
+                >发布当前内容</button>
+                <button className="small" onClick={() => ws.setTab("evolution")}>
+                  前往演化
+                </button>
+              </div>
             </div>
             <div className="role-metrics">
+              <div className="role-metric">
+                <span>已发布生效</span>
+                <strong>
+                  {ws.published ? `v${ws.published.version}` : "未发布"}
+                  {ws.published && (
+                    <small title={ws.published.manifest_digest}>
+                      {ws.published.manifest_digest.replace("sha256:", "").slice(0, 10)}
+                      {" · "}{formatDateTime(ws.published.published_at)}
+                    </small>
+                  )}
+                </strong>
+              </div>
+              <div className="role-metric">
+                <span>已保存草稿（未发布）</span>
+                <strong>
+                  {ws.draft ? `v${ws.draft.version}` : "无草稿"}
+                  {ws.draft && (
+                    <small> {ws.draft.source} · {formatDateTime(ws.draft.created_at)}</small>
+                  )}
+                </strong>
+              </div>
               <div className="role-metric">
                 <span>当前演进版本</span>
                 <strong>
@@ -160,8 +333,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
               </div>
             </div>
             <p className="muted">
-              基本信息页只做摘要。版本切换、配置恢复、导出/导入和批量清理统一在
-              “演化”页处理；配置修订默认不进入演进主视图。
+              “保存”只记录草稿/配置修订，不改变已发布生效版本；显式“发布”才会冻结当前内容并切换发布指针。版本切换、配置恢复、导出/导入和批量清理统一在“演化”页处理；配置修订默认不进入演进主视图。
             </p>
           </section>
         </div>
@@ -216,7 +388,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
               <div className="role-metric">
                 <span>演进版本</span>
                 <strong>
-                  {ws.versions.length}
+                  {ws.versions.filter((v) => (v.kind || "evolution") === "evolution").length}
                   <small>
                     {" "}个（配置修订 {ws.configCount} 个
                     {ws.deletedCount > 0 ? `，已清理 ${ws.deletedCount} 条重复` : ""}）
@@ -254,6 +426,119 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
 
           <section className="role-detail-section">
             <div className="role-section-head">
+              <h3>RSI 运行状态</h3>
+              {ws.rsiStatus && (
+                <span className={`badge ${
+                  ws.rsiStatus.health === "ok" ? "badge-info"
+                    : ws.rsiStatus.health === "degraded" ? "badge-note" : "badge"
+                }`}>
+                  {ws.rsiStatus.health === "ok" ? "正常"
+                    : ws.rsiStatus.health === "degraded" ? "降级"
+                    : ws.rsiStatus.health === "idle" ? "未触发"
+                    : ws.rsiStatus.health === "disabled" ? "全局关闭"
+                    : ws.rsiStatus.health === "role_disabled" ? "角色未启用"
+                    : ws.rsiStatus.health}
+                </span>
+              )}
+            </div>
+            {!ws.rsiStatus ? (
+              <p className="muted">加载中…</p>
+            ) : (
+              <>
+                <div className="role-metrics">
+                  <div className="role-metric">
+                    <span>反思启动</span>
+                    <strong>{ws.rsiStatus.counts.started}</strong>
+                  </div>
+                  <div className="role-metric">
+                    <span>已入库</span>
+                    <strong>{ws.rsiStatus.counts.ingested}</strong>
+                  </div>
+                  <div className="role-metric">
+                    <span>run_failed</span>
+                    <strong>{ws.rsiStatus.counts.run_failed}</strong>
+                  </div>
+                  <div className="role-metric">
+                    <span>卡片 / 候选</span>
+                    <strong>
+                      {ws.rsiStatus.counts.knowledge_cards}
+                      <small> / {ws.rsiStatus.counts.candidates}</small>
+                    </strong>
+                  </div>
+                </div>
+                {ws.rsiStatus.performance && (
+                  <p className="muted">
+                    版本绩效：成功 {Math.round((ws.rsiStatus.performance.success_rate ?? 0) * 100)}%
+                    {" · "}驳回 {Math.round((ws.rsiStatus.performance.review_reject_rate ?? 0) * 100)}%
+                    {" · "}返工 {Math.round((ws.rsiStatus.performance.rework_rate ?? 0) * 100)}%
+                    {" · "}一次通过 {Math.round((ws.rsiStatus.performance.first_pass_yield ?? 0) * 100)}%
+                    （{ws.rsiStatus.performance.tasks ?? 0} 任务 / {ws.rsiStatus.performance.runs ?? 0} runs）
+                  </p>
+                )}
+                {ws.rsiStatus.evaluation && (
+                  <p className="muted">
+                    评估 suite：{ws.rsiStatus.evaluation.suite_id || "—"}
+                    {ws.rsiStatus.evaluation.suite_ready
+                      ? "（已就绪）"
+                      : "（未就绪，候选不会进入人工评审）"}
+                    {ws.rsiStatus.evaluation.suite_counts
+                      ? ` · ${ws.rsiStatus.evaluation.suite_counts.held_in ?? 0}+${ws.rsiStatus.evaluation.suite_counts.held_out ?? 0}`
+                      : ""}
+                    {" · "}队列 {ws.rsiStatus.evaluation.queued_evals ?? 0}
+                    {" · "}待评估/未通过候选 {ws.rsiStatus.evaluation.blocked_candidates ?? 0}
+                  </p>
+                )}
+                {(ws.rsiStatus.evaluation?.unverified_applied ?? 0) > 0 && (
+                  <p className="muted" style={{ color: "#b45309" }}>
+                    存在 {ws.rsiStatus.evaluation?.unverified_applied} 个
+                    “已应用但没有 promote 评估”的历史候选（v1.85 前遗留）。
+                  </p>
+                )}
+                {ws.rsiStatus.last_error && (
+                  <p className="muted" style={{ color: "#b45309" }}>
+                    最近失败：{ws.rsiStatus.last_error.outcome || "unknown"}
+                    {ws.rsiStatus.last_error.errors.length > 0
+                      ? ` · ${ws.rsiStatus.last_error.errors.join("；")}`
+                      : ""}
+                  </p>
+                )}
+                <p className="muted">
+                  观测 {ws.rsiStatus.observations.count} 条 · 下次触发：
+                  {ws.rsiStatus.next_due.due
+                    ? "可触发"
+                    : ws.rsiStatus.next_due.reason}
+                  {ws.rsiStatus.last_deferred && (
+                    <span> · 最近延后：{String(
+                      (ws.rsiStatus.last_deferred.payload as Record<string, unknown> | undefined)?.reason || "—")}</span>
+                  )}
+                </p>
+                {ws.rsiStatus.cycles.length > 0 && (
+                  <ul className="role-version-list">
+                    {ws.rsiStatus.cycles.slice(0, 3).map((c) => (
+                      <li key={`${c.cycle_id}-${c.started_at || ""}`}
+                          style={{ alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                        <span className="badge badge-info">
+                          {c.outcome || c.run_status || "pending"}
+                        </span>
+                        <span className="mono" style={{ fontSize: "0.78rem" }}>
+                          {c.cycle_id || "—"}
+                        </span>
+                        <span className="muted">卡片 {c.knowledge_cards}</span>
+                        <span className="muted">候选 {c.candidates}</span>
+                        {c.preempted_at && <span className="muted">被抢占</span>}
+                        <span className="muted mono">
+                          {formatDateTime(c.started_at || "")}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+          </section>
+
+          <section className="role-detail-section">
+            <div className="role-section-head">
               <h3>演化候选</h3>
               <span className="muted">
                 {ws.candidates.filter((c) => ["draft", "queued", "evaluating", "pending"].includes(c.status)).length} 个待处理
@@ -280,8 +565,25 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                     <span className="muted">编辑 {(c.edits || []).length}</span>
                     {c.base_version != null && <span className="muted">base v{c.base_version}</span>}
                     {c.eval_id && <span className="muted mono">eval {c.eval_id.slice(0, 10)}</span>}
+                    {c.eval && (
+                      <span className="badge badge-info">
+                        评估 {c.eval.verdict}
+                        {typeof c.eval.held_in?.delta === "number"
+                          ? ` · held-in Δ${c.eval.held_in.delta}`
+                          : ""}
+                        {typeof c.eval.held_out?.delta === "number"
+                          ? ` · held-out Δ${c.eval.held_out.delta}`
+                          : ""}
+                      </span>
+                    )}
                     <span className="muted mono">{formatDateTime(c.created_at)}</span>
-                    {["draft", "queued"].includes(c.status) && (
+                    {["queued", "evaluating"].includes(c.status) && (
+                      <span className="muted">自动评估中，未通过前不会进入人工评审</span>
+                    )}
+                    {c.status === "inconclusive" && (
+                      <span className="muted">评估未通过，不会进入人工评审</span>
+                    )}
+                    {["draft", "inconclusive"].includes(c.status) && (
                       <button
                         className="small"
                         disabled={ws.evalBusy === c.id || !ws.evalSuite.trim()}
@@ -299,16 +601,17 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                             ws.setEvalBusy(null);
                           }
                         }}
-                      >{ws.evalBusy === c.id ? "入队中…" : "评估"}</button>
+                      >{ws.evalBusy === c.id ? "入队中…"
+                        : (c.status === "inconclusive" ? "重新评估" : "评估")}</button>
                     )}
-                    {["draft", "pending"].includes(c.status) && (
+                    {c.status === "pending" && c.eval?.verdict === "promote" && (
                       <button
                         className="primary small"
                         onClick={async () => {
                           const ok = await confirmDialog({
                             title: "批准并应用候选？",
-                            message: `将应用 ${c.id} 的编辑并生成新的 active 演进版本；`
-                              + "开启评估时必须有 promote 结论。",
+                            message: `自动评估已通过（${c.eval_id?.slice(0, 10)}）。`
+                              + `将应用 ${c.id} 的编辑并生成新的 active 演进版本。`,
                             confirmLabel: "批准应用",
                           });
                           if (!ok) return;
@@ -524,8 +827,8 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                         className="small role-version-btn"
                         title={(v.kind || "evolution") === "evolution"
                           ? (isCurrent
-                            ? "把当前 active 快照重新写回角色空间；会归档未版本化 RSI 卡，不会重新跑评估"
-                            : "把该演进快照设为当前版本；下一次 run 生效")
+                            ? "把当前 active 快照发布为默认执行快照；不会重写角色空间，不会重新跑评估"
+                            : "把该演进快照发布为默认执行快照；下一次 run 生效")
                           : "恢复该手动配置修订；不改变当前演进版本"}
                         aria-label={(v.kind || "evolution") === "evolution"
                           ? (isCurrent ? `重新应用 v${v.version}` : `应用 v${v.version}`)

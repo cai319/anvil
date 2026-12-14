@@ -726,24 +726,40 @@ def _derive_rsi_candidates(conn: sqlite3.Connection) -> list[TodoDraft]:
     # Governance follow-ups: human decisions that do not block a task. Only
     # human-actionable states are materialized; automated evaluation/queue
     # stages stay out of the inbox.
+    from ..util import jloads
     try:
         rsi_rows = conn.execute(
-            "SELECT id, role_slug, status, tier, created_at FROM proposals "
-            "WHERE kind='strategy' AND tier='human_approval' "
-            "AND status IN ('draft','pending') ORDER BY created_at"
+            "SELECT p.id, p.role_slug, p.status, p.tier, p.created_at, "
+            "       e.id AS eval_id, e.verdict, e.held_in_json, "
+            "       e.held_out_json, e.cost_json, e.diagnosis_json "
+            "FROM proposals p JOIN eval_runs e ON e.id=p.eval_id "
+            "WHERE p.kind='strategy' AND p.status='pending' "
+            "AND e.verdict='promote' AND e.status='done' ORDER BY p.created_at"
         ).fetchall()
     except sqlite3.OperationalError:
         rsi_rows = []
     out: list[TodoDraft] = []
     for row in rsi_rows:
+        held_in = jloads(row["held_in_json"], {})
+        held_out = jloads(row["held_out_json"], {})
+        diagnosis = jloads(row["diagnosis_json"], {})
         out.append(_draft(
             object_type="rsi_candidate", object_id=row["id"], action="approve",
-            kind="l1_gate", title=f"角色演化候选 — {row['role_slug']}",
+            kind="l1_gate",
+            title=f"角色演化候选 — {row['role_slug']}（评估通过）",
             expected_action="批准或驳回角色演化",
-            context={"candidate_id": row["id"], "role": row["role_slug"],
-                     "status": row["status"], "tier": row["tier"],
-                     "role_slug": row["role_slug"],
-                     "detail": f"状态 {row['status']} · 层级 {row['tier']}"}))
+            context={
+                "candidate_id": row["id"], "role": row["role_slug"],
+                "status": row["status"], "tier": row["tier"],
+                "role_slug": row["role_slug"],
+                "eval_id": row["eval_id"], "eval_verdict": row["verdict"],
+                "held_in": held_in, "held_out": held_out,
+                "cost": jloads(row["cost_json"], {}),
+                "eval_reason": (diagnosis or {}).get("reason"),
+                "detail": (
+                    f"评估通过 · held-in Δ{held_in.get('delta', 0)} · "
+                    f"held-out Δ{held_out.get('delta', 0)}"),
+            }))
     return out
 
 
@@ -874,7 +890,12 @@ def _mention_drafts(conn: sqlite3.Connection) -> tuple[list[TodoDraft],
             continue
         lifecycle = mention_lifecycle.resolve_mention_lifecycle(
             conn, int(row["aid"]), task_scoped=True)
-        if lifecycle.responded or lifecycle.state is mention_lifecycle.MentionState.SUPPRESSED:
+        if lifecycle.responded or lifecycle.state in (
+                mention_lifecycle.MentionState.SUPPRESSED,
+                mention_lifecycle.MentionState.SUPERSEDED):
+            # Superseded means the human re-addressed the sender or the sender
+            # asked again; either way a newer interaction owns the matter. The
+            # old blocking todo must not outlive the lifecycle state.
             continue
         payload = jloads(row["payload_json"], {})
         sender, title, shown = display(row, payload)
@@ -990,6 +1011,9 @@ def _project_lesson_consolidation(conn, todo) -> InboxProjection:
     """
     context = _context(todo)
     cluster_id = str(context.get("cluster_id") or todo.object_id)
+    submission_id = str(context.get("submission_id") or "")
+    submission_title = str(context.get("submission_title") or "")
+    repo = str(context.get("repo") or "")
     score = context.get("score")
     candidate_ids = [str(item) for item in (context.get("candidate_ids") or [])]
     supersede_ids = [str(item) for item in (context.get("supersede_ids") or [])]
@@ -998,6 +1022,8 @@ def _project_lesson_consolidation(conn, todo) -> InboxProjection:
     reason = str(context.get("reason") or "")
 
     parts: list[str] = []
+    if submission_title:
+        parts.append(f"提交：{submission_title}")
     if reason:
         parts.append(reason)
     if isinstance(score, (int, float)):
@@ -1014,6 +1040,9 @@ def _project_lesson_consolidation(conn, todo) -> InboxProjection:
     meta = {
         "cluster": {
             "cluster_id": cluster_id,
+            "submission_id": submission_id,
+            "submission_title": submission_title,
+            "repo": repo,
             "reason": reason,
             "score": score,
             "candidate_ids": candidate_ids,
@@ -1021,6 +1050,8 @@ def _project_lesson_consolidation(conn, todo) -> InboxProjection:
             "merged_fields": merged_fields,
         },
     }
+    if repo:
+        meta["repo"] = repo
     return _base_projection(
         conn, todo, item_id=f"lesson_consolidation:{todo.object_id}",
         inbox_kind="lesson", detail=detail, meta_extra=meta,
@@ -1051,6 +1082,17 @@ def _project_mention(conn, todo, *, notice: bool) -> InboxProjection:
     resolved = mention_intent.resolve(
         payload, message, clarification_status=clarification_status)
     meta: dict = {}
+    try:
+        activity_id = int(todo.object_id)
+    except (TypeError, ValueError):
+        activity_id = None
+    if activity_id is not None:
+        request = conn.execute(
+            "SELECT id FROM mention_deliveries WHERE activity_id=? "
+            "AND role_slug='human' AND reply_required=1 LIMIT 1",
+            (activity_id,)).fetchone()
+        if request is not None:
+            meta["request_id"] = str(request["id"])
     meta.setdefault("reply_required", resolved.reply_required)
     if "park_run" in payload:
         meta.setdefault("park_run", payload["park_run"])

@@ -4,6 +4,7 @@ import {
   isApiErrorStatus,
   isIssueBoardConflict,
   isNotFound,
+  isTaskReviewStateConflict,
   parseRevisionConflict,
 } from "./errors";
 
@@ -43,6 +44,25 @@ describe("isIssueBoardConflict", () => {
     expect(isIssueBoardConflict(new ApiError("409 Conflict", 409, null))).toBe(false);
     expect(isIssueBoardConflict(new ApiError("issue board", 500, null))).toBe(false);
     expect(isIssueBoardConflict(new Error("issue board is not completed"))).toBe(false);
+  });
+});
+
+describe("isTaskReviewStateConflict", () => {
+  it("detects a review whose task already left in_review", () => {
+    expect(isTaskReviewStateConflict(new ApiError(
+      "409 Conflict: task 31a2 is done, expected in_review", 409, null)))
+      .toBe(true);
+    expect(isTaskReviewStateConflict(new ApiError(
+      "task x is closed, expected in_review", 409, null))).toBe(true);
+  });
+
+  it("rejects other 409s and non-ApiError values", () => {
+    expect(isTaskReviewStateConflict(new ApiError(
+      "issue board is not completed", 409, null))).toBe(false);
+    expect(isTaskReviewStateConflict(new ApiError(
+      "task is done, expected in_review", 500, null))).toBe(false);
+    expect(isTaskReviewStateConflict(new Error(
+      "task is done, expected in_review"))).toBe(false);
   });
 });
 

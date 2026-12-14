@@ -465,11 +465,21 @@
       "blocking": false,
       "context": {
         "candidate_id": "RS1",
-        "detail": "状态 draft · 层级 human_approval",
         "role": "dev",
         "role_slug": "dev",
-        "status": "draft",
-        "tier": "human_approval"
+        "status": "pending",
+        "tier": "human_approval",
+        "eval_id": "E-RS1",
+        "eval_verdict": "promote",
+        "held_in": {
+          "delta": 0.12
+        },
+        "held_out": {
+          "delta": 0.08
+        },
+        "cost": {},
+        "eval_reason": "held-in/held-out paired gain",
+        "detail": "评估通过 · held-in Δ0.12 · held-out Δ0.08"
       },
       "evidence_refs": [],
       "expected_action": "批准或驳回角色演化",
@@ -482,7 +492,7 @@
       "provenance": "human_todo_sync:rsi_candidate",
       "source": "rsi_candidate",
       "task_id": null,
-      "title": "角色演化候选 — dev"
+      "title": "角色演化候选 — dev（评估通过）"
     },
     {
       "blocking": false,
@@ -1368,7 +1378,7 @@
       "actor": "dev",
       "actor_kind": "agent",
       "blocking": false,
-      "detail": "状态 draft · 层级 human_approval",
+      "detail": "评估通过 · held-in Δ0.12 · held-out Δ0.08",
       "evidence_refs": [],
       "expected_action": "批准或驳回角色演化",
       "history": [],
@@ -1378,8 +1388,14 @@
         "action",
         "blocking",
         "candidate_id",
+        "cost",
         "detail",
+        "eval_id",
+        "eval_reason",
+        "eval_verdict",
         "expected_action",
+        "held_in",
+        "held_out",
         "object_id",
         "object_type",
         "role",
@@ -1394,7 +1410,7 @@
       "recommended_default": null,
       "role_slug": "dev",
       "task_id": null,
-      "title": "角色演化候选 — dev",
+      "title": "角色演化候选 — dev（评估通过）",
       "todo_kind": "l1_gate"
     },
     {

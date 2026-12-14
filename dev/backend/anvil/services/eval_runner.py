@@ -22,6 +22,7 @@ from pathlib import Path
 
 from .. import config
 from ..db import open_conn
+from ..sandbox import env as sandbox_env
 from ..sandbox import jobs as sandbox_jobs
 from ..sandbox.backends import strict as strict_backend
 from ..util import now_iso
@@ -29,7 +30,8 @@ from . import role_eval, role_space, roles as roles_service, runtime as runtime_
 
 logger = logging.getLogger(__name__)
 
-_IGNORE = shutil.ignore_patterns("logs", "scratch", ".anvil", "CLAUDE.md")
+_IGNORE = shutil.ignore_patterns(
+    "logs", "scratch", ".anvil", "CLAUDE.md", ".mcp.json")
 _TREE_IGNORE = {".git", ".anvil", "node_modules", "__pycache__"}
 
 REPLAY_PROTOCOL = """## 离线回放协议
@@ -88,9 +90,30 @@ def shadow_role_home(role_slug: str, *, overlay=None):
         else:
             shadow.mkdir(parents=True, exist_ok=True)
         if overlay is not None:
+            # The live home copy is only for non-versioned runtime files
+            # (skills, MCP, tool config). Strategy/Experience must come
+            # exclusively from the requested version overlay; otherwise a newer
+            # live PRINCIPLES.md or card would leak into the baseline replay
+            # and invalidate the delta.
+            for rel in role_space.DEFAULT_VERSIONED_PATHS:
+                try:
+                    (shadow / rel).unlink()
+                except OSError:
+                    pass
+            for dirname in role_space.DEFAULT_VERSIONED_DIRS:
+                shutil.rmtree(shadow / dirname, ignore_errors=True)
             overlay(shadow)
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith("ANVIL_")}
+        # Redir HOME/CLAUDE_CONFIG_DIR into the disposable shadow home and
+        # strip host session markers (CLAUDE_CODE_SESSION_ID etc.). Without
+        # this the replay CLI attaches to the worker's own Claude session and
+        # reads the human transcript, contaminating the paired comparison.
+        shadow_tmp = Path(tmp.name) / "tmp"
+        shadow_tmp.mkdir(parents=True, exist_ok=True)
+        (shadow / ".claude").mkdir(parents=True, exist_ok=True)
+        env = sandbox_env.apply_standard_env(
+            {k: v for k, v in os.environ.items()
+             if not k.startswith("ANVIL_")},
+            home=shadow, tmp=shadow_tmp)
         env["ANVIL_EVAL_MODE"] = "1"
         yield shadow, env
     finally:
@@ -169,9 +192,15 @@ def _prepare_workspace(item: dict, workspace: Path) -> None:
 
 
 def _sum_usage(usage: dict) -> int:
+    """Count uncached input + output tokens.
+
+    Cache-read/creation tokens track prompt-size caching, not the work the
+    role did; including them makes a trivial replay look like it blew a 60k
+    budget. The paired cost ratio stays comparable because both sides render
+    the same prompt.
+    """
     total = 0
-    for key in ("input_tokens", "output_tokens",
-                "cache_creation_input_tokens", "cache_read_input_tokens"):
+    for key in ("input_tokens", "output_tokens"):
         try:
             total += int(usage.get(key) or 0)
         except (TypeError, ValueError):
@@ -299,6 +328,8 @@ class ReplayRunner:
                 "version": version,
                 "exit_code": int(exit_code),
                 "failures": failures,
+                # Bounded runtime tail for eval diagnosis; never used for scoring.
+                "output_tail": (text or "")[-2000:],
             }
         except (ReplayError, OSError, subprocess.SubprocessError,
                 ValueError, KeyError) as exc:
@@ -333,8 +364,12 @@ class ReplayRunner:
                 mcp_file.write_text('{"mcpServers": {}}', encoding="utf-8")
         except OSError:
             pass
+        effort = (
+            runtime_cfg.get("effort") if isinstance(runtime_cfg, dict) else None
+        ) or "high"
         ctx = {
             "permission_mode": permission_mode,
+            "effort": str(effort),
             "prompt": _prompt_from_item(item),
             "workspace_path": str(workspace),
             "task_id": "replay",
@@ -344,6 +379,17 @@ class ReplayRunner:
         invocation = definition.get("invocation") or {}
         args, _, rendered_env = render.render_invocation(
             invocation, ctx, default_cwd=str(workspace))
+        # Runtime-declared evaluation-only args (e.g. claude's
+        # `--output-format json` so token usage is measurable). Insert before
+        # the prompt separator; appending after it would become prompt text.
+        eval_args = (definition.get("eval") or {}).get("args") or []
+        if eval_args:
+            extra = [render.render_template(str(a), ctx) for a in eval_args]
+            if "--" in args:
+                at = args.index("--")
+                args = args[:at] + extra + args[at:]
+            else:
+                args = args + extra
         timeout = float(self.timeout or invocation.get("timeout_seconds") or 900)
         timeout = min(timeout, float(
             (item.get("verifier") or {}).get("timeout_seconds") or timeout))
@@ -374,6 +420,101 @@ class ReplayRunner:
         touched |= {rel for rel in before if rel not in after}
         return any(fnmatch.fnmatch(rel, pattern)
                    for rel in touched for pattern in patterns)
+
+    @classmethod
+    def _json_verify(cls, item: dict, workspace: Path) -> tuple[float, bool, list[str]]:
+        """Declarative JSON verifier: no shell, no sandbox needed.
+
+        The role's output is untrusted, but parsing JSON and checking keys is
+        not code execution. This lets replay suites cover structured artifacts
+        (plans, manifests) on hosts where a strict sandbox is unavailable.
+        """
+        verifier = item.get("verifier") or {}
+        name = str(verifier.get("file") or "plan.json")
+        root = workspace.resolve()
+        path = (workspace / name).resolve()
+        try:
+            path.relative_to(root)
+        except ValueError:
+            return 0.0, True, [f"json file escapes workspace: {name}"]
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return 0.0, bool(verifier.get("hard")), [f"json read failed: {exc}"]
+        checks = verifier.get("checks") or []
+        total = passed = 0.0
+        hard_failure = False
+        failures: list[str] = []
+        for check in checks:
+            weight = float(check.get("weight") or 1)
+            total += weight
+            value = data
+            reason = ""
+            for part in str(check.get("path") or "").split("."):
+                if not part:
+                    continue
+                if isinstance(value, dict) and part in value:
+                    value = value[part]
+                else:
+                    reason = f"missing {part}"
+                    break
+            if not reason and check.get("type"):
+                expected = {
+                    "list": list, "dict": dict, "str": str,
+                    "int": int, "bool": bool,
+                }.get(str(check["type"]))
+                if expected is not None and not isinstance(value, expected):
+                    reason = f"type is not {check['type']}"
+            # Semantic checks let a golden assert an outcome (accepted, rework
+            # resolved, knowledge not used), not merely the artifact's shape.
+            if not reason and "equals" in check and value != check["equals"]:
+                reason = f"expected {check['equals']!r}"
+            if not reason and "one_of" in check and value not in check["one_of"]:
+                reason = f"not in {check['one_of']!r}"
+            if not reason and check.get("nonempty"):
+                if not isinstance(value, str) or not value.strip():
+                    reason = "is empty"
+            if not reason and isinstance(value, list):
+                minimum = int(check.get("min_items") or 0)
+                maximum = check.get("max_items")
+                if len(value) < minimum:
+                    reason = f"items < {minimum}"
+                elif maximum is not None and len(value) > int(maximum):
+                    reason = f"items > {maximum}"
+                required = list(check.get("item_required") or [])
+                nonempty = list(check.get("item_nonempty_list") or [])
+                if not reason and (required or nonempty):
+                    for index, entry in enumerate(value):
+                        if not isinstance(entry, dict):
+                            reason = f"item {index} is not an object"
+                            break
+                        for key in required:
+                            if key not in entry or entry[key] in ("", None, [], {}):
+                                reason = f"item {index} missing {key}"
+                                break
+                        if reason:
+                            break
+                        for key in nonempty:
+                            if not isinstance(entry.get(key), list) or not entry[key]:
+                                reason = f"item {index} {key} is empty"
+                                break
+                        if reason:
+                            break
+                        for key, wanted in (check.get("item_equals") or {}).items():
+                            if entry.get(key) != wanted:
+                                reason = (
+                                    f"item {index} {key} != {wanted!r}")
+                                break
+                        if reason:
+                            break
+            if reason:
+                label = str(check.get("id") or "check")
+                failures.append(f"{label}: {reason}")
+                if check.get("hard"):
+                    hard_failure = True
+            else:
+                passed += weight
+        return (passed / total if total else 0.0), hard_failure, failures
 
     @staticmethod
     def _host_verify(checks: list[dict], workspace: Path,
@@ -406,6 +547,8 @@ class ReplayRunner:
     @classmethod
     def _verify(cls, item: dict, workspace: Path) -> tuple[float, bool, list[str]]:
         verifier = item.get("verifier") or {}
+        if str(verifier.get("kind") or "") in ("json_file", "json_shape"):
+            return cls._json_verify(item, workspace)
         checks = verifier.get("checks") or []
         timeout = float(verifier.get("timeout_seconds") or 600)
         if not checks:
@@ -459,8 +602,9 @@ class ReplayRunner:
 class EvalWorker:
     """Single background worker consuming queued `eval_runs` rows.
 
-    Runs only when `ROLE_RSI_EVALUATION` is enabled. Concurrency defaults to 1
-    so replay does not compete with role daemons.
+    Runs whenever RSI is enabled. Concurrency defaults to 1 so replay does not
+    compete with role daemons. A candidate stays out of HITL until this worker
+    produces a ``promote`` verdict.
     """
 
     def __init__(self, db_path: str, *, poll_seconds: float = 5.0):
@@ -491,11 +635,15 @@ class EvalWorker:
                 logger.exception("eval worker iteration failed")
 
     def process_once(self) -> dict | None:
-        if not bool(getattr(config, "ROLE_RSI_ENABLED", False)) or not bool(
-                getattr(config, "ROLE_RSI_EVALUATION", False)):
+        if not bool(getattr(config, "ROLE_RSI_ENABLED", False)):
             return None
         conn = open_conn(self.db_path)
         try:
+            from . import operations
+            if operations.cycles_stopped(conn):
+                # #343: the operator stopped new cycles/evaluation; queued
+                # evaluations stay queued and resume when the switch reopens.
+                return None
             row = conn.execute(
                 "SELECT * FROM eval_runs WHERE status='queued' "
                 "ORDER BY created_at LIMIT 1").fetchone()
@@ -507,6 +655,19 @@ class EvalWorker:
             conn.commit()
             if claimed.rowcount == 0:
                 return None
+            if row["candidate_id"]:
+                from . import proposals
+                try:
+                    candidate = proposals.get_candidate(
+                        conn, str(row["candidate_id"]))
+                    if candidate is not None and candidate["status"] in (
+                            "draft", "queued", "inconclusive"):
+                        proposals.transition_candidate(
+                            conn, str(row["candidate_id"]), "evaluating",
+                            decided_by="rsi_evaluator",
+                            decision_note=f"auto eval {row['id']}")
+                except Exception:  # noqa: BLE001 —— 候选状态问题不阻断评估
+                    logger.exception("could not mark candidate evaluating")
             try:
                 options = json.loads(row["request_json"] or "{}")
             except json.JSONDecodeError:

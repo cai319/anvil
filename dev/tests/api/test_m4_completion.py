@@ -154,7 +154,9 @@ async def test_proposal_approval_applies_field(client):
     assert any(x["id"] == p["id"] for x in listed.json())
 
 
-async def test_self_instruction_writes_file(client):
+async def test_self_instruction_writes_file(client, monkeypatch):
+    # Direct instruction writes publish Strategy, off by default since #333.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
     await _seed(client)
     r = await client.post(f"{API}/me/instruction", json={"content": "你是负责 API 的工程师"},
                           headers=auth_headers())
@@ -276,7 +278,9 @@ async def test_role_versions_and_rollback(client):
     assert not profile["system_prompt"]
 
 
-async def test_role_home_file_read_and_traversal_guard(client):
+async def test_role_home_file_read_and_traversal_guard(client, monkeypatch):
+    # Durable memory writes publish Strategy, off by default since #333.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
     await _seed(client)
     await client.post(f"{API}/me/memory", json={"content": "可见内容", "durable": True},
                       headers=auth_headers())

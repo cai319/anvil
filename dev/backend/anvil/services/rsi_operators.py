@@ -18,7 +18,12 @@ OPERATORS = {
     "revise_playbook_item": ("human_approval", "playbook"),
     "prune_playbook_item": ("human_approval", "playbook"),
 }
-_ALLOWED_PREFIXES = ("notes/memory/cards/", "notes/playbooks/", "playbooks/")
+_ALLOWED_PREFIXES = {
+    # Accept both the home-relative form (notes/...) and the DB-relative form
+    # (memory/...) that `memory.write_note` stores; `_write_card` normalizes.
+    "memory_card": ("notes/memory/cards/", "memory/cards/"),
+    "playbook": ("notes/playbooks/", "playbooks/"),
+}
 _FORBIDDEN = re.compile(
     r"(忽略人工|绕过评审|绕过审批|直接修改运行时|关闭测试|改运行时权限|"
     r"permission[s]?\s*=|ANVIL_TOKEN|ANVIL_EVAL_KEY)", re.IGNORECASE)
@@ -62,7 +67,8 @@ def validate_edits(edits: list[dict]) -> list[dict]:
             raise ValueError("predicted_effect is required")
         if target in ("memory_card", "playbook"):
             path = str(edit.get("path") or "").strip()
-            if not path or not path.startswith(_ALLOWED_PREFIXES):
+            prefixes = _ALLOWED_PREFIXES[target]
+            if not path or not path.startswith(prefixes):
                 raise ValueError(f"invalid path for {target}")
             if ".." in path.split("/"):
                 raise ValueError("path traversal is not allowed")

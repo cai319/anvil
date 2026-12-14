@@ -1,6 +1,7 @@
 """Mentions, wake routing and slice-level human decisions."""
 from __future__ import annotations
 
+import json
 import logging
 
 from fastapi import Depends, HTTPException, Query, Request
@@ -19,6 +20,30 @@ from ._core import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _request_reply_target(request_row, task_id: str) -> tuple[str, dict]:
+    """The canonical target address/scope a reply request was asked from.
+
+    Legacy rows may lack a coordinate for their declared scope; they downgrade
+    to task scope instead of becoming unanswerable.
+    """
+    try:
+        address = json.loads(request_row["target_context_address"] or "{}")
+    except (TypeError, ValueError):
+        address = {}
+    if not isinstance(address, dict):
+        address = {}
+    address = {key: value for key, value in address.items() if value}
+    address.setdefault("task_id", task_id)
+    scope = str(request_row["reply_scope"] or "task")
+    if scope == "slice" and not address.get("slice_id"):
+        scope = "task"
+    if scope == "cycle" and not address.get("cycle_id"):
+        scope = "task"
+    if scope == "task":
+        address = {"task_id": task_id}
+    return scope, address
 
 
 def _mention_recipients(body: dict, *, default: str = "human") -> list[str]:
@@ -88,6 +113,7 @@ def _wake_mentioned_role(conn, request: Request, task: dict, target: str,
                          *, source_slice_key: str | None = None,
                          source_run_id: str | None = None,
                          source_step_id: str | None = None,
+                         request_id: str | None = None,
                          explicit_mode: str | None = None) -> bool:
     """Delegate routing/wake to the service layer (scheduler shares it)."""
     from ...services import mention_wake
@@ -98,6 +124,7 @@ def _wake_mentioned_role(conn, request: Request, task: dict, target: str,
         source_slice_key=source_slice_key,
         source_run_id=source_run_id,
         source_step_id=source_step_id,
+        request_id=request_id,
         explicit_mode=explicit_mode)
 
 
@@ -206,6 +233,7 @@ def _wake_answered_decision(conn, request: Request, decision: dict,
     if run is None and role:
         created = runs_service.create_run(
             conn, role, decision["task_id"],
+            workflow_id=decision.get("workflow_id"),
             slice_key=decision.get("cycle_key"), origin="mention")
         run = conn.execute(
             "SELECT * FROM runs WHERE id=?", (created["id"],)).fetchone()
@@ -250,11 +278,31 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     if held is not None:
         return held
     reply_to = str(body.get("reply_to") or "").strip() or None
+    # v1.86.1: ``request_id`` names the exact reply request (a delivery id) this
+    # message answers. A reply without one falls back to the single latest open
+    # request and never broadcasts across siblings.
+    request_id = str(body.get("request_id") or "").strip() or None
+    request_row = None
+    if request_id is not None:
+        request_row = services.mentions.request_row(conn, request_id)
+        if (request_row is None
+                or str(request_row["task_id"] or "") != str(tid)
+                or not int(request_row["reply_required"] or 0)):
+            raise HTTPException(status_code=404, detail="reply request not found")
+        if str(request_row["state"]) not in services.mentions.OPEN_REQUEST_STATES:
+            raise HTTPException(
+                status_code=409, detail="reply request is already settled")
     # ``reply_to`` names a thread parent only when it is a mention activity in
     # this task; any other value keeps the legacy slice-decision answer path.
     thread_parent = (
         services.mentions.thread_parent(conn, task_id=tid, activity_id=reply_to)
         if reply_to else None)
+    if request_id is not None and thread_parent is None:
+        # A request-bound reply is a thread reply to the request message.
+        thread_parent = services.mentions.thread_parent(
+            conn, task_id=tid, activity_id=request_row["activity_id"])
+        if thread_parent is not None:
+            reply_to = str(thread_parent["id"])
     thread_reply = thread_parent is not None
     explicit_address = (
         body.get("mentions") is not None or body.get("target") is not None)
@@ -279,6 +327,37 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     if explicit_step:
         source_ctx = {**source_ctx, "step_id": explicit_step}
     sender = auth.role or "human"
+    if request_id is not None:
+        parent = conn.execute(
+            "SELECT role_slug FROM activities WHERE id=?",
+            (int(request_row["activity_id"]),)).fetchone()
+        if parent is None or str(parent["role_slug"] or "human") != str(target):
+            raise HTTPException(
+                status_code=400,
+                detail="request reply must address the request's author")
+        if str(request_row["role_slug"]) != str(sender):
+            raise HTTPException(
+                status_code=403,
+                detail="only the request's recipient may answer it")
+        if multi:
+            raise HTTPException(
+                status_code=400,
+                detail="request_id requires a single recipient")
+        # A reply that returns to a role is a reply run in the context the
+        # request was asked from. Fail before writing the message if that
+        # route is blocked (pending decision) or unauthorized.
+        if parent["role_slug"] not in (
+                None, "human", "system", "workflow",
+                services.roles.ONBOARDING_SLUG):
+            scope, address = _request_reply_target(request_row, tid)
+            try:
+                services.replies.preflight_reply(
+                    conn, task_id=tid, target_role=str(parent["role_slug"]),
+                    reply_scope=scope, target_address=address)
+            except services.replies.ReplyError as exc:
+                raise HTTPException(
+                    status_code=getattr(exc, "status_code", 409),
+                    detail=str(exc)) from exc
     # #307: a structured blocker escalation is keyed by the blocker, not this
     # mention activity.  The adapter validates the payload and delegates the
     # dedupe/evidence/routing to the blockage escalation seam.
@@ -337,6 +416,19 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     need_reply = bool(body.get("need_reply") or body.get("reply_required"))
     notify_only = bool(body.get("notify"))
     decision = bool(body.get("decision"))
+    # #349: 可选的逐题结构化回答；纯文本回答仍走 message。未知题号由后端
+    # 标 unlinked，不在这里猜测。
+    raw_answers = body.get("answers")
+    if raw_answers is not None:
+        if not isinstance(raw_answers, list) or not all(
+                isinstance(item, dict) for item in raw_answers):
+            raise HTTPException(
+                status_code=400,
+                detail="answers must be a list of objects")
+    answers = raw_answers
+    free_text = body.get("free_text")
+    if free_text is not None and not isinstance(free_text, str):
+        raise HTTPException(status_code=400, detail="free_text must be a string")
     if notify_only and (need_reply or decision):
         raise HTTPException(
             status_code=400,
@@ -480,6 +572,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         "park": park,
         "decision": decision,
         "question_block": question_block,
+        "answers": answers,
+        "free_text": free_text,
     }
     try:
         if thread_reply:
@@ -504,23 +598,111 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             "SELECT id, role_slug FROM mention_deliveries WHERE activity_id=?",
             (activity_id,)).fetchall()}
     woken: set[str] = set()
-    # 澄清 in_progress 期间，默认只有附带合法 anvil-questions 块的问题批次
-    # 消耗一轮；回滚开关 CLARIFY_ROUNDS_ANY_MENTION 打开时，任意
-    # planner/onboarding→human mention 都消耗一轮。同一回合多条按 run_id
-    # 去重。human 的追问/补充/修正不计数。
-    if target == "human" and auth.role and auth.role != "human":
-        services.clarification.record_question_round(
-            conn, tid, actor=auth.role, message=message)
+    # 澄清轮次与问题批次由 tasks.mention 在同一个事务内记录（#348），这里
+    # 不再重复调用，避免 malformed 诊断重复写入。
     # workflow/system 是系统伪发送者，不是真实角色；即使历史数据里有同名 role 行，
     # 也不允许通过 @ 唤醒它。
     pseudo_targets = {"workflow", "system"}
     role_recipients = [r for r in recipients if r != "human"]
-    # A human reply/decision only settles the human deliveries of the role it
-    # answers; role deliveries of the same message stay untouched.
-    if (auth.role or "human") == "human" and role_recipients:
-        for recipient in role_recipients:
-            services.mentions.answer_human_deliveries(
-                conn, task_id=tid, sender_role=recipient, by="human")
+    # v1.86.1: a reply settles exactly one request. With an explicit request id
+    # that request is settled even if siblings are open; without one, only a
+    # unique open request is settled — ambiguity leaves every request open and
+    # is audited instead of silently answering the wrong one.
+    settled = None
+    if request_id is not None:
+        settled = services.mentions.request_row(conn, request_id)
+    elif (not multi and answered is None and not decision
+          and not decision_id):
+        candidates = services.mentions.open_requests(
+            conn, task_id=tid, recipient=sender, author=target)
+        if len(candidates) == 1:
+            settled = candidates[0]
+        elif len(candidates) > 1:
+            services.ledger.emit_audit(
+                conn, role_slug=sender, task_id=tid,
+                action="mention.reply.ambiguous",
+                payload={"activity_id": activity_id,
+                         "open_requests": [row["id"] for row in candidates],
+                         "note": "no request_id; requests left open"})
+            conn.commit()
+    request_author = None
+    if settled is not None:
+        parent = conn.execute(
+            "SELECT role_slug, payload_json FROM activities WHERE id=?",
+            (int(settled["activity_id"]),)).fetchone()
+        request_author = (str(parent["role_slug"] or "human")
+                          if parent is not None else None)
+    routed_recipient = None
+    handled_in = None
+    if (settled is not None and request_author not in
+            (None, "human", "system", "workflow",
+             services.roles.ONBOARDING_SLUG)):
+        # The reply returns to the context the request was asked from, through
+        # the reply-run seam (authorization / busy queue / pending decision).
+        scope, address = _request_reply_target(settled, tid)
+        source_address = {"task_id": tid}
+        if source_ctx.get("step_id"):
+            source_address["slice_id"] = source_ctx["step_id"]
+        if source_ctx.get("slice_key"):
+            source_address["cycle_id"] = source_ctx["slice_key"]
+        original = ""
+        if parent is not None:
+            try:
+                original = str(json.loads(
+                    parent["payload_json"] or "{}").get("message") or "")
+            except (TypeError, ValueError):
+                original = ""
+        prompt = (f"[回复请求 #{settled['id']}] {sender} 回复：\n{message}\n\n"
+                  f"原请求：{original[:600]}")
+        try:
+            route = services.replies.create_reply_run(
+                conn, task_id=tid, target_role=request_author,
+                reply_scope=scope, source_address=source_address,
+                target_address=address, message=prompt,
+                reply_to=str(settled["activity_id"]), sender=sender,
+                allow_temporary=True)
+        except services.replies.ReplyError as exc:
+            services.ledger.emit_audit(
+                conn, role_slug=sender, task_id=tid,
+                action="mention.reply.blocked",
+                payload={"activity_id": activity_id,
+                         "request_id": settled["id"], "error": str(exc)})
+            conn.commit()
+            raise HTTPException(
+                status_code=getattr(exc, "status_code", 409),
+                detail=str(exc)) from exc
+        handled_in = route.get("handled_in_context_address")
+        routed_recipient = request_author
+        delivery_id = delivery_ids.get(request_author)
+        if delivery_id is not None:
+            services.mentions.mark(conn, delivery_id, "woken", by="api")
+            woken.add(request_author)
+        orchestrator = getattr(request.app.state, "orchestrator", None)
+        run = route.get("run")
+        if orchestrator is not None and run and not route.get("queued"):
+            try:
+                orchestrator.pump(
+                    request.app.state.db_path, run["id"], "wake", {})
+            except Exception:  # noqa: BLE001 —— 回复已落库，pump 失败由调度重试
+                logger.exception("reply run pump failed run=%s", run["id"])
+    if settled is not None:
+        # Record which request this message answered on the reply itself.
+        reply_row = conn.execute(
+            "SELECT payload_json FROM activities WHERE id=?",
+            (activity_id,)).fetchone()
+        if reply_row is not None:
+            try:
+                reply_payload = json.loads(reply_row["payload_json"] or "{}")
+            except (TypeError, ValueError):
+                reply_payload = {}
+            reply_payload["request_id"] = str(settled["id"])
+            conn.execute(
+                "UPDATE activities SET payload_json=? WHERE id=?",
+                (json.dumps(reply_payload, ensure_ascii=False), activity_id))
+        services.mentions.settle_request(
+            conn, str(settled["id"]), by=sender,
+            reply_activity_id=activity_id,
+            handled_in=handled_in or {"task_id": tid})
         conn.commit()
     if role_recipients:
         wf = services.workflow.get_for_task(conn, tid)
@@ -537,6 +719,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                          if s.get("role_slug"))
         sender = auth.role or "human"
         for recipient in role_recipients:
+            if recipient == routed_recipient:
+                continue  # the request-bound reply run already handles it
             target_role = services.roles.get(conn, recipient)
             is_planner = (
                 recipient == services.roles.ONBOARDING_SLUG
@@ -592,6 +776,7 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                         source_slice_key=source_ctx["slice_key"],
                         source_run_id=source_ctx["run_id"],
                         source_step_id=source_ctx["step_id"],
+                        request_id=delivery_ids.get(recipient),
                         explicit_mode=body.get("context_mode"))
                 except Exception as exc:  # one recipient must not fail the batch
                     logger.warning(

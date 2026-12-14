@@ -13,6 +13,8 @@ from .ddl import (
     HUMAN_TODOS_SCHEMA,
     ISSUE_BOARD_SCHEMA,
     MENTION_DELIVERIES_SCHEMA,
+    ROLE_EVALUATIONS_SCHEMA,
+    RSI_OBSERVATIONS_SCHEMA,
     TASK_DELIVERABLES_SCHEMA,
 )
 from .fts import (
@@ -282,6 +284,186 @@ def _migrate_mention_deliveries_v1(conn: sqlite3.Connection) -> None:
         return
     conn.executescript(MENTION_DELIVERIES_SCHEMA)
     _set_setting(conn, "schema.mention_deliveries_v1", "1")
+    conn.commit()
+
+
+def _migrate_mention_requests_v1(conn: sqlite3.Connection) -> None:
+    """v1.86.1: one mention_deliveries row is one reply request.
+
+    Adds the request identity/address columns and backfills existing reply-
+    required mentions. Additive only; ``SCHEMA_VERSION`` stays 5 so existing v5
+    databases keep opening without an offline conversion.
+    """
+    if _setting(conn, "schema.mention_requests_v1"):
+        return
+    for ddl in (
+        "reply_required INTEGER NOT NULL DEFAULT 0",
+        "source_context_address TEXT",
+        "target_context_address TEXT",
+        "reply_scope TEXT",
+        "answered_by_activity_id INTEGER",
+        "handled_in_context_address TEXT",
+    ):
+        _add_column(conn, "mention_deliveries", ddl)
+    # Legacy rows: a mention that required a reply (or was a formal decision)
+    # is a request. The address is the best-effort sending context that the
+    # activity row still carries; legacy replies without an address fall back
+    # to the latest-open-request rule at reply time.
+    # This migration runs before the later activities-coordinate migrations, so
+    # the backfill only uses columns present in the base table. Legacy requests
+    # get a task-level address; the reply path falls back to task scope.
+    conn.execute(
+        "UPDATE mention_deliveries SET "
+        "  reply_required = COALESCE(("
+        "    SELECT CASE WHEN json_extract(a.payload_json, '$.reply_required')=1 "
+        "      OR json_extract(a.payload_json, '$.decision_id') IS NOT NULL "
+        "      THEN 1 ELSE 0 END FROM activities a "
+        "    WHERE a.id=mention_deliveries.activity_id), 0), "
+        "  source_context_address = ("
+        "    SELECT json_object('task_id', a.task_id) FROM activities a "
+        "    WHERE a.id=mention_deliveries.activity_id), "
+        "  target_context_address = ("
+        "    SELECT json_object('task_id', a.task_id) FROM activities a "
+        "    WHERE a.id=mention_deliveries.activity_id), "
+        "  reply_scope = 'task' "
+        "WHERE EXISTS (SELECT 1 FROM activities a "
+        "  WHERE a.id=mention_deliveries.activity_id)")
+    _set_setting(conn, "schema.mention_requests_v1", "1")
+    conn.commit()
+
+
+def _migrate_role_evaluations_v1(conn: sqlite3.Connection) -> None:
+    """v1.85 ticket 03: append-only role evaluation + annotation tables.
+
+    Idempotent, additive only, and deliberately does **not** bump
+    ``SCHEMA_VERSION``: existing v5 databases keep opening without an offline
+    conversion. No runtime write path exists in the db layer.
+    """
+    if _setting(conn, "schema.role_evaluations_v1"):
+        return
+    conn.executescript(ROLE_EVALUATIONS_SCHEMA)
+    _set_setting(conn, "schema.role_evaluations_v1", "1")
+    conn.commit()
+
+
+def _migrate_role_publish_v1(conn: sqlite3.Connection) -> None:
+    """#331: CAS-protected publish pointer for immutable role snapshots.
+
+    A human save only writes draft/config history; an explicit publish freezes
+    the currently effective content into an immutable ``role_versions``
+    manifest and moves this pointer with a compare-and-swap. Additive and
+    idempotent; ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.role_publish_v1"):
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS role_publish_pointers ("
+        "role_slug TEXT PRIMARY KEY, "
+        "version INTEGER NOT NULL, "
+        "manifest_digest TEXT NOT NULL, "
+        "published_at TEXT NOT NULL, "
+        "published_by TEXT)")
+    _set_setting(conn, "schema.role_publish_v1", "1")
+    conn.commit()
+
+
+def _migrate_role_publish_rollback_v1(conn: sqlite3.Connection) -> None:
+    """#340: bind a publish's rollback target at publish time.
+
+    The pointer row records the version/digest it replaced, so an automatic
+    rollback uses the target that was true when the release was published
+    instead of re-inferring one later. Additive and idempotent;
+    ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.role_publish_rollback_v1"):
+        return
+    _add_column(conn, "role_publish_pointers", "rollback_version INTEGER")
+    _add_column(conn, "role_publish_pointers", "rollback_digest TEXT")
+    _set_setting(conn, "schema.role_publish_rollback_v1", "1")
+    conn.commit()
+
+
+def _migrate_role_snapshot_knowledge_v1(conn: sqlite3.Connection) -> None:
+    """#345: retrieval index recorded by each published snapshot.
+
+    Each row is ``(Role, snapshot version, source, card id, content hash)`` for
+    a Role note or a shared lesson visible at publish time. The published
+    manifest carries the index digest; the rows are the reproducible reference
+    a pinned run filters against. Task/channel/repo-scoped knowledge is task
+    context and is deliberately not indexed here. Additive and idempotent;
+    ``SCHEMA_VERSION`` stays 5. Legacy snapshots have no rows and pinned runs
+    fail closed for Role/shared knowledge.
+    """
+    if _setting(conn, "schema.role_snapshot_knowledge_v1"):
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS role_snapshot_knowledge ("
+        "role_slug TEXT NOT NULL, "
+        "snapshot_version INTEGER NOT NULL, "
+        "source TEXT NOT NULL, "
+        "card_id TEXT NOT NULL, "
+        "content_hash TEXT NOT NULL, "
+        "PRIMARY KEY (role_slug, snapshot_version, source, card_id))")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_role_snapshot_knowledge_version "
+        "ON role_snapshot_knowledge(role_slug, snapshot_version)")
+    _set_setting(conn, "schema.role_snapshot_knowledge_v1", "1")
+    conn.commit()
+
+
+def _migrate_eval_digest_binding_v1(conn: sqlite3.Connection) -> None:
+    """#342: bind an evaluation/approval to four immutable digests.
+
+    ``baseline_digest + candidate_digest + suite_digest + eval_config_digest``
+    are recorded on both the evaluation (``eval_runs``) and the approval
+    (``proposals``). A stale baseline digest makes the approval unusable.
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. Legacy rows keep empty
+    digests and are treated as digest-unbound (not silently rebound).
+    """
+    if _setting(conn, "schema.eval_digest_binding_v1"):
+        return
+    for table in ("eval_runs", "proposals"):
+        _add_column(conn, table, "baseline_digest TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, table, "candidate_digest TEXT NOT NULL DEFAULT ''")
+        if not _has_column(conn, table, "suite_digest"):
+            _add_column(conn, table, "suite_digest TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, table, "eval_config_digest TEXT NOT NULL DEFAULT ''")
+    _set_setting(conn, "schema.eval_digest_binding_v1", "1")
+    conn.commit()
+
+
+def _migrate_rsi_observations_v1(conn: sqlite3.Connection) -> None:
+    """v1.85.1 #332: business-key identity for RSI observations.
+
+    The identity is ``(role, task, completion_key)``; the ``rsi.observation``
+    event remains the evidence and its ``source_id`` hash remains an index.
+    Existing observation events are adopted (earliest event wins) so a
+    post-upgrade retry of an already-recorded completion does not duplicate
+    evidence. Idempotent, additive only; ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.rsi_observations_v1"):
+        return
+    conn.executescript(RSI_OBSERVATIONS_SCHEMA)
+    rows = conn.execute(
+        "SELECT id, ts, task_id, actor, payload_json FROM events "
+        "WHERE event_type='rsi.observation' ORDER BY id").fetchall()
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        role = payload.get("role") or row["actor"]
+        task_id = payload.get("task_id") or row["task_id"]
+        completion_key = payload.get("completion_key")
+        if not role or not task_id or completion_key in (None, ""):
+            continue
+        conn.execute(
+            "INSERT OR IGNORE INTO rsi_observations "
+            "(role_slug, task_id, completion_key, event_id, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (str(role), str(task_id), str(completion_key), int(row["id"]),
+             row["ts"]))
+    _set_setting(conn, "schema.rsi_observations_v1", "1")
     conn.commit()
 
 
@@ -2022,6 +2204,97 @@ def _migrate_rsi_v150(conn: sqlite3.Connection) -> None:
     _add_column(conn, "notes", "last_modified_by TEXT")
 
 
+def _migrate_run_completion_policy_v1(conn: sqlite3.Connection) -> None:
+    """v1.85: explicit turn-end completion policy for one-shot runs.
+
+    ``submit`` is the historical task-run contract. ``turn`` closes the run at
+    the first turn boundary (reminder/RSI reflection/eval jobs); it is the
+    interface fact that replaces the old ``reminder_wakes`` side-table special
+    case. Existing reflection runs are backfilled so a restart can finish them.
+    """
+    if _setting(conn, "schema.run_completion_policy_v1"):
+        return
+    _add_column(conn, "runs", "completion_policy TEXT NOT NULL DEFAULT 'submit'")
+    conn.execute(
+        "UPDATE runs SET completion_policy='turn' WHERE origin='rsi_reflect'")
+    _set_setting(conn, "schema.run_completion_policy_v1", "1")
+    conn.commit()
+
+
+def _migrate_run_snapshot_pin_v1(conn: sqlite3.Connection) -> None:
+    """#337: record the published snapshot each run executes.
+
+    Additive columns only; existing runs keep NULL (legacy/unpinned) and the
+    read path stays on live files until ``ROLE_SNAPSHOT_PINNING_ENABLED`` is
+    switched on after the initial per-Role publish. Idempotent and does not
+    bump ``SCHEMA_VERSION``.
+    """
+    if _setting(conn, "schema.run_snapshot_pin_v1"):
+        return
+    _add_column(conn, "runs", "role_snapshot_version INTEGER")
+    _add_column(conn, "runs", "role_snapshot_digest TEXT")
+    _add_column(conn, "runs", "role_snapshot_status TEXT")
+    _set_setting(conn, "schema.run_snapshot_pin_v1", "1")
+    conn.commit()
+
+
+def _migrate_workflow_snapshot_map_v1(conn: sqlite3.Connection) -> None:
+    """#338: persist a workflow's fixed ``role -> published snapshot`` map.
+
+    Additive column only; legacy workflows keep NULL (no fixed map) and keep
+    resolving the publish pointer per run. Idempotent; no ``SCHEMA_VERSION``
+    bump.
+    """
+    if _setting(conn, "schema.workflow_snapshot_map_v1"):
+        return
+    _add_column(conn, "workflows", "role_snapshot_map TEXT")
+    _set_setting(conn, "schema.workflow_snapshot_map_v1", "1")
+    conn.commit()
+
+
+def _workflow_status_from_map(raw_map: str | None) -> str:
+    """Attribution state of an existing workflow row (#339)."""
+    if not raw_map:
+        return "unpinned"
+    try:
+        snapshot_map = json.loads(raw_map)
+    except (TypeError, ValueError):
+        return "unpinned"
+    if not isinstance(snapshot_map, dict):
+        return "unpinned"
+    for entry in snapshot_map.values():
+        if isinstance(entry, dict) and entry.get("status") == "pinned":
+            return "pinned"
+    return "unpinned"
+
+
+def _migrate_unpinned_legacy_v1(conn: sqlite3.Connection) -> None:
+    """#339: mark pre-existing records that cannot be reproduced as ``unpinned``.
+
+    Legacy workflows get an explicit state, never a fabricated role map, and
+    existing runs/evaluations are labelled instead of being backfilled with
+    today's files or digests. Idempotent; no ``SCHEMA_VERSION`` bump.
+    """
+    if _setting(conn, "schema.unpinned_legacy_v1"):
+        return
+    _add_column(conn, "workflows", "role_snapshot_status TEXT")
+    _add_column(conn, "role_evaluations", "role_snapshot_status TEXT")
+    for row in conn.execute(
+            "SELECT id, role_snapshot_map FROM workflows "
+            "WHERE role_snapshot_status IS NULL").fetchall():
+        conn.execute(
+            "UPDATE workflows SET role_snapshot_status=? WHERE id=?",
+            (_workflow_status_from_map(row["role_snapshot_map"]), row["id"]))
+    conn.execute(
+        "UPDATE runs SET role_snapshot_status='unpinned' "
+        "WHERE role_snapshot_status IS NULL")
+    conn.execute(
+        "UPDATE role_evaluations SET role_snapshot_status='unpinned' "
+        "WHERE role_snapshot_status IS NULL")
+    _set_setting(conn, "schema.unpinned_legacy_v1", "1")
+    conn.commit()
+
+
 def _migrate_lobby_indexes_v1(conn: sqlite3.Connection) -> None:
     """任务大厅热路径索引：每任务最新 workflow / 每角色最新 run（幂等）。"""
     conn.execute(
@@ -2062,6 +2335,132 @@ def _migrate_clarification_v1(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_task_brief_versions_task "
         "ON task_brief_versions(task_id, version DESC)")
+    conn.commit()
+
+
+def _migrate_clarification_ledger_v1(conn: sqlite3.Connection) -> None:
+    """澄清记录：轮次、问题与结构化回答（幂等建表，不升 SCHEMA_VERSION）。
+
+    #348 建 rounds/questions；#349 追加 answers，引用 ``round_id`` /
+    ``question_id``，不改前两张表。回答幂等键 ``(source_activity_id,
+    answer_key)``：已关联题用 ``q:<question_id>``，无法关联的自由文本/未知题
+    用 ``u:<n>``，重复投递不新增行。``unlinked=1`` 表示无法逐题归因。
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS clarification_rounds (
+            id                 TEXT PRIMARY KEY,
+            task_id            TEXT NOT NULL,
+            round_no           INTEGER NOT NULL,
+            run_id             TEXT,
+            source_activity_id INTEGER,
+            format_valid       INTEGER NOT NULL DEFAULT 1,
+            diagnostic         TEXT,
+            created_at         TEXT NOT NULL,
+            UNIQUE (task_id, round_no)
+        )""")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_clarification_rounds_task_run "
+        "ON clarification_rounds(task_id, run_id) WHERE run_id IS NOT NULL")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_clarification_rounds_source "
+        "ON clarification_rounds(source_activity_id) "
+        "WHERE source_activity_id IS NOT NULL")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_rounds_task "
+        "ON clarification_rounds(task_id, round_no)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS clarification_questions (
+            id           TEXT PRIMARY KEY,
+            round_id     TEXT NOT NULL,
+            task_id      TEXT NOT NULL,
+            question_id  TEXT NOT NULL,
+            ordinal      INTEGER NOT NULL,
+            text         TEXT NOT NULL,
+            dimension    TEXT,
+            options_json TEXT NOT NULL DEFAULT '[]',
+            recommended  TEXT,
+            why          TEXT,
+            created_at   TEXT NOT NULL,
+            UNIQUE (round_id, question_id),
+            UNIQUE (round_id, ordinal)
+        )""")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_questions_task "
+        "ON clarification_questions(task_id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_questions_round "
+        "ON clarification_questions(round_id, ordinal)")
+    # #349 结构化回答：一行对应「一题的一次选择」或一条无法关联的自由文本。
+    # ``answer_key`` 是消息内的幂等键（已关联 q:<id>，未关联 u:<ordinal>）。
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS clarification_answers (
+            id                     TEXT PRIMARY KEY,
+            task_id                TEXT NOT NULL,
+            round_id               TEXT,
+            question_id            TEXT,
+            answer_key             TEXT NOT NULL,
+            chosen_option          TEXT,
+            free_text              TEXT,
+            source_activity_id     INTEGER,
+            accepted_recommendation INTEGER,
+            unlinked               INTEGER NOT NULL DEFAULT 0,
+            created_at             TEXT NOT NULL,
+            UNIQUE (source_activity_id, answer_key)
+        )""")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_answers_task "
+        "ON clarification_answers(task_id, created_at)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_answers_round "
+        "ON clarification_answers(round_id, question_id)")
+    conn.commit()
+
+
+def _migrate_clarification_brief_deltas_v1(conn: sqlite3.Connection) -> None:
+    """简报字段变化（#350）：每次草稿保存的服务端字段级 diff。
+
+    差异挂到当前澄清轮次（``round_id``）；没有当前轮次时保持未归属（NULL），
+    不发明轮次。幂等键 ``(task_id, from_version, to_version, field)``：同一
+    版本对重复写入不新增行。``change_type`` 取值 ``added`` / ``removed`` /
+    ``changed``；值以 JSON 文本保存，列表前后值可还原。
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS clarification_brief_deltas (
+            id             TEXT PRIMARY KEY,
+            task_id        TEXT NOT NULL,
+            round_id       TEXT,
+            from_version   INTEGER NOT NULL,
+            to_version     INTEGER NOT NULL,
+            field          TEXT NOT NULL,
+            change_type    TEXT NOT NULL,
+            old_value_json TEXT,
+            new_value_json TEXT,
+            created_at     TEXT NOT NULL,
+            UNIQUE (task_id, from_version, to_version, field)
+        )""")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_brief_deltas_task "
+        "ON clarification_brief_deltas(task_id, to_version)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_brief_deltas_round "
+        "ON clarification_brief_deltas(round_id)")
+    conn.commit()
+
+
+def _migrate_clarification_scope_ack_v1(conn: sqlite3.Connection) -> None:
+    """#351 确认前假设/风险范围影响勾选：记录是谁、何时接受（幂等）。
+
+    DEPRECATED (v1.86.0): the scope-ack checkbox was removed; the assumption/
+    risk changes are now highlighted in the brief itself and the answers live
+    in the clarification ledger. The two columns are created only so existing
+    databases keep the same physical schema; no business code reads or writes
+    them. Do not add new readers.
+    """
+    for ddl in (
+        "clarification_scope_ack_at TEXT",
+        "clarification_scope_ack_by TEXT",
+    ):
+        _add_column(conn, "tasks", ddl)
     conn.commit()
 
 
@@ -2714,4 +3113,58 @@ def _migrate_lesson_identity_v1(conn: sqlite3.Connection) -> None:
         "lesson identity backfill: %d fingerprint(s) computed, %d malformed "
         "fields_json; legacy dedup_key left NULL", computed, malformed_fields)
     _set_setting(conn, "schema.lesson_identity_v1", "1")
+    conn.commit()
+
+
+def _migrate_lesson_tokens_v1(conn: sqlite3.Connection) -> None:
+    """Build the sparse lesson candidate token index (v1.84.1).
+
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. Every lesson is
+    tokenized (including archived/superseded rows, so a restore keeps its
+    index), and the ``(repo, fingerprint)`` lookup backs exact duplicate
+    detection without promoting legacy NULL ``dedup_key`` values.
+    """
+    if _setting(conn, "schema.lesson_tokens_v1"):
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lesson_tokens ("
+        "lesson_id TEXT NOT NULL, token TEXT NOT NULL, "
+        "PRIMARY KEY (lesson_id, token), "
+        "FOREIGN KEY (lesson_id) REFERENCES lessons(id) ON DELETE CASCADE)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lesson_tokens_token "
+        "ON lesson_tokens(token)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lessons_repo_fingerprint "
+        "ON lessons(repo, fingerprint)")
+    conn.execute("DELETE FROM lesson_tokens")
+    rows = conn.execute(
+        "SELECT id, title, tldr, content, fields_json, tags_json FROM lessons"
+    ).fetchall()
+    for row in rows:
+        try:
+            fields = json.loads(row["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            fields = {}
+        try:
+            tags = json.loads(row["tags_json"] or "[]")
+        except (TypeError, ValueError):
+            tags = []
+        if not isinstance(tags, list):
+            tags = []
+        lesson = {
+            "title": row["title"] or "",
+            "tldr": row["tldr"] or "",
+            "content": row["content"] or "",
+            "fields": lesson_identity.canonical_fields(fields),
+            "tags": tags,
+        }
+        tokens = sorted(lesson_identity.lesson_token_set(lesson))
+        if tokens:
+            conn.executemany(
+                "INSERT OR IGNORE INTO lesson_tokens (lesson_id, token) "
+                "VALUES (?,?)",
+                [(row["id"], token) for token in tokens])
+    logger.info("lesson token index: %d lesson(s) tokenized", len(rows))
+    _set_setting(conn, "schema.lesson_tokens_v1", "1")
     conn.commit()

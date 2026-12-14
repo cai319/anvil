@@ -2,6 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type FeatureFlag } from "../../api/client";
 import { Hint } from "../../components/Hint";
 
+type ConsolidationMeta = {
+  mode?: string;
+  auto_approved?: number;
+  pending_reviews?: number;
+};
+
 const KNOWN_GROUPS: { key: string; title: string; hint: string }[] = [
   { key: "knowledge", title: "知识", hint: "控制主题知识库、任务知识和经验捕获是否参与任务执行。" },
   { key: "context", title: "上下文", hint: "控制任务上下文如何构造、投影和审计。" },
@@ -116,6 +122,20 @@ export function FlagsTab() {
                             </span>
                           </div>
                           <p>{flag.summary}</p>
+                          {flag.key === "lesson_consolidation_enforce" && (() => {
+                            const meta = (flag.meta ?? {}) as ConsolidationMeta;
+                            return (
+                              <div className="feature-state">
+                                <span className="muted">
+                                  当前 {meta.mode === "enforce" ? "enforce" : "shadow"}
+                                  {" · "}累计自动批准 {meta.auto_approved ?? 0}
+                                  {meta.pending_reviews
+                                    ? ` · 待处理例外 ${meta.pending_reviews}`
+                                    : ""}
+                                </span>
+                              </div>
+                            );
+                          })()}
                           {busy === flag.key && (
                             <div className="feature-state"><span className="muted">保存中…</span></div>
                           )}

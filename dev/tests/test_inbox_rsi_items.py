@@ -14,7 +14,7 @@ def test_inbox_includes_rsi_candidate_and_runtime_proposal(tmp_path, monkeypatch
     try:
         roles.create(conn, slug="qa-role", display_name="QA",
                      definition={"runtime": {"id": "claude-code"}})
-        proposals.create_candidate(
+        cand = proposals.create_candidate(
             conn, "qa-role", cycle_id="C-1",
             edits=[{
                 "operator": "append_knowledge_card", "tier": "autonomous",
@@ -23,6 +23,15 @@ def test_inbox_includes_rsi_candidate_and_runtime_proposal(tmp_path, monkeypatch
                 "diagnosis_ref": "quality",
                 "predicted_effect": {"dimension": "quality"},
             }])
+        proposals.transition_candidate(conn, cand["id"], "pending")
+        conn.execute(
+            "INSERT INTO eval_runs (id, role_slug, candidate_id, suite_id, "
+            "suite_digest, verdict, status, held_in_json, held_out_json, "
+            "created_at, finished_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            ("E-INBOX", "qa-role", cand["id"], "s", "d", "promote", "done",
+             '{"delta": 0.12}', '{"delta": 0.08}', now_iso(), now_iso()))
+        conn.commit()
+        proposals.attach_eval(conn, cand["id"], "E-INBOX")
         runtime = runtime_proposals.create_or_update(
             conn, component_type="skill", component_key="skill:x",
             title="x", summary="y", proposed_change_md="z",

@@ -123,6 +123,10 @@ SQLITE_MMAP_SIZE = int(_env("ANVIL_SQLITE_MMAP_SIZE", str(256 * 1024 * 1024)))
 RUN_TIMEOUT_SECONDS = float(_env("ANVIL_RUN_TIMEOUT", "600"))
 # 资源租约：默认与 run 超时对齐；持有者需在到期前续租。
 LEASE_TTL_SECONDS = float(_env("ANVIL_LEASE_TTL", str(RUN_TIMEOUT_SECONDS)))
+# 任务工作区单写租约：另一个角色的回合占用工作区时，本角色最多等待多久
+# 再放弃本次投递（租约本身由各角色进程在回合结束时释放）。
+WORKSPACE_LEASE_WAIT_SECONDS = float(
+    _env("ANVIL_WORKSPACE_LEASE_WAIT", "600"))
 
 # workflow 生命周期锁：task 级互斥，覆盖 advance/apply/finalize/create 等跨进程写路径。
 WORKFLOW_LOCK_TTL_SECONDS = float(
@@ -501,16 +505,28 @@ LESSON_RETRIEVAL_EVENT_RETENTION_DAYS = int(
 # shadow|enforce 字符串模式，布尔转换会把模式误写成 True/False。
 LESSON_CONSOLIDATION_MODE = _env(
     "ANVIL_LESSON_CONSOLIDATION_MODE", "shadow").strip().lower()
+# 工具页「功能开关」的动态布尔镜像：默认跟随上面的环境变量模式；开关切换时
+# features 会同步回 LESSON_CONSOLIDATION_MODE，避免两个来源分叉。
+LESSON_CONSOLIDATION_ENFORCE = (
+    _env("ANVIL_LESSON_CONSOLIDATION_ENFORCE",
+         "1" if LESSON_CONSOLIDATION_MODE == "enforce" else "0") == "1")
 # 相似度 >= auto_merge 才能自动合并/替换；[ambiguous, auto_merge) 进人工例外队列。
 LESSON_CONSOLIDATION_AUTO_MERGE_SCORE = float(
     _env("ANVIL_LESSON_CONSOLIDATION_AUTO_MERGE_SCORE", "0.85"))
 LESSON_CONSOLIDATION_AMBIGUOUS_SCORE = float(
     _env("ANVIL_LESSON_CONSOLIDATION_AMBIGUOUS_SCORE", "0.60"))
-# 每次池扫描的有界上限；留作按 repo 轮转的预算。
+# 每次池扫描的有界上限；留作按 repo 轮转的预算（这是“处理哪些卡”的切片，
+# 不再是“拿来比较的候选上限”）。
 LESSON_CONSOLIDATION_POOL_LIMIT = int(
     _env("ANVIL_LESSON_CONSOLIDATION_POOL_LIMIT", "200"))
 LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS = int(
     _env("ANVIL_LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS", "3600"))
+# 候选生成上限：同 repo 取 token 重叠 top-K，其他 repo 取 top-M 用于 link
+# suggestion；精确指纹命中永远包含。两者只约束比较集，不影响相似度算法。
+LESSON_CONSOLIDATION_CANDIDATE_LIMIT = int(
+    _env("ANVIL_LESSON_CONSOLIDATION_CANDIDATE_LIMIT", "100"))
+LESSON_CONSOLIDATION_CROSS_REPO_LIMIT = int(
+    _env("ANVIL_LESSON_CONSOLIDATION_CROSS_REPO_LIMIT", "20"))
 # #323 L3: enforce 模式下，质量门通过且判定为 new 的卡自动批准；默认开启。
 LESSON_CONSOLIDATION_AUTO_APPROVE = _env(
     "ANVIL_LESSON_CONSOLIDATION_AUTO_APPROVE", "1") == "1"
@@ -542,16 +558,49 @@ CLARIFY_ROUNDS_ANY_MENTION = PLANNING_V2 and _env(
 
 # v1.50 角色 RSI：默认全关，按角色试点后开启（见 docs/v1.50-role-rsi.md）。
 ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "0") == "1"
+# v1.85 ticket 03: shadow role execution evaluation (compute + persist).
+# Default off; opening it never changes task status or review behavior.
+ROLE_EVALUATION_ENABLED = _env("ANVIL_ROLE_EVALUATION", "0") == "1"
+# v1.85 ticket 06/07: read-only role execution evaluation UI (task-detail card
+# and role-page aggregate). Independent of ROLE_EVALUATION_ENABLED so historical
+# rows stay readable after the compute flag is rolled back. Default off; the
+# read APIs are always served.
+ROLE_EVALUATION_UI = _env("ANVIL_ROLE_EVALUATION_UI", "0") == "1"
+# v1.85 ticket 08: optional human calibration endpoint. Default off; the
+# read-only system evaluations remain available regardless.
+ROLE_EVALUATION_HUMAN = _env("ANVIL_ROLE_EVALUATION_HUMAN", "0") == "1"
+# v1.85 ticket 11 (Phase 4): expose a redacted evaluation aggregate to RSI
+# evidence and ``rsi show``. Default off; never enters soak / promotion /
+# rollback / readiness.
+ROLE_EVALUATION_RSI_EVIDENCE = _env(
+    "ANVIL_ROLE_EVALUATION_RSI_EVIDENCE", "0") == "1"
+# #334 release gate: autonomous knowledge generation stays off until the
+# untrusted-data boundary (scope filtering, no Charter override, no tool grant,
+# prompt-injection rejection) is verified. Flip to "1" only after that suite is
+# green.
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
-    "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "1") == "1"
+    "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "0") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"
 ROLE_RSI_EVALUATION = _env("ANVIL_ROLE_RSI_EVALUATION", "0") == "1"
+# v1.85: every human-approval RSI candidate must carry a promote verdict from
+# the automatic evaluator. Auto-enqueue is on by default; the suite is the
+# hidden replay set used for the comparison.
+ROLE_RSI_EVAL_AUTO = _env("ANVIL_ROLE_RSI_EVAL_AUTO", "1") == "1"
+ROLE_RSI_EVAL_SUITE = (
+    _env("ANVIL_ROLE_RSI_EVAL_SUITE", "default").strip() or "default")
 ROLE_RSI_AUTO_ROLLBACK = _env("ANVIL_ROLE_RSI_AUTO_ROLLBACK", "1") == "1"
 ROLE_RSI_RUBRIC_JUDGE = _env("ANVIL_ROLE_RSI_RUBRIC_JUDGE", "0") == "1"
 ROLE_RSI_LOCK_STRATEGY = _env("ANVIL_ROLE_RSI_LOCK_STRATEGY", "0") == "1"
+# Strategy publishing ships off: candidate code stays, but apply/publish
+# entries refuse Strategy edits until a human explicitly enables it (#333).
+ROLE_RSI_STRATEGY_PUBLISHING = _env(
+    "ANVIL_ROLE_RSI_STRATEGY_PUBLISHING", "0") == "1"
 ROLE_RSI_REPLAY_L2 = _env("ANVIL_ROLE_RSI_REPLAY_L2", "0") == "1"
 ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS = int(
     _env("ANVIL_ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS", "2"))
+# v1.85.1 #336: completion-path RSI overhead budget (p95, milliseconds).
+ROLE_RSI_COMPLETION_P95_TARGET_MS = float(
+    _env("ANVIL_ROLE_RSI_COMPLETION_P95_TARGET_MS", "50"))
 RUNTIME_PROPOSALS_ENABLED = _env("ANVIL_RUNTIME_PROPOSALS", "1") == "1"
 RUNTIME_PROPOSAL_DETECTOR = _env("ANVIL_RUNTIME_PROPOSAL_DETECTOR", "0") == "1"
 
@@ -591,6 +640,29 @@ CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
 # v1.8x #291：显式验收步骤（accepts_task）。默认关闭：批准终止 decision 步骤
 # 仍按旧路径收口到任务级最终评审。
 ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"
+# #337 migration switch: pinned snapshot read path. Publish an initial snapshot
+# for each Role (#331) before enabling; then every run resolves and records one
+# published snapshot at creation and fails closed if it is missing or its
+# digest does not match. Default off: unmigrated deployments keep the current
+# live-file read path.
+ROLE_SNAPSHOT_PINNING_ENABLED = _env(
+    "ANVIL_ROLE_SNAPSHOT_PINNING", "0") == "1"
+# #345: a published snapshot stores a bounded retrieval index of the Role's
+# notes and the shared lessons visible to it. The cap keeps snapshot storage
+# bounded on very large knowledge bases; rows are ordered deterministically and
+# the manifest records whether the index was truncated.
+ROLE_SNAPSHOT_KNOWLEDGE_MAX_ROWS = int(
+    _env("ANVIL_ROLE_SNAPSHOT_KNOWLEDGE_MAX_ROWS", "5000"))
+# #344: published snapshots younger than this retention window are never
+# collected, even with no live reference. Explicit operator GC only; there is
+# no automatic destructive sweep.
+ROLE_SNAPSHOT_GC_RETENTION_DAYS = int(
+    _env("ANVIL_ROLE_SNAPSHOT_GC_RETENTION_DAYS", "30"))
+# #337 per-run materialized snapshot homes are disposable; terminal runs older
+# than this window are swept by the daily reconcile phase so storage stays
+# bounded. A pinned run home can be re-materialized from its snapshot on demand.
+ROLE_RUN_HOME_RETENTION_HOURS = int(
+    _env("ANVIL_ROLE_RUN_HOME_RETENTION_HOURS", "24"))
 MEMORY_PRINCIPLES_MAX_CHARS = int(
     _env("ANVIL_MEMORY_PRINCIPLES_MAX_CHARS", "2048"))
 

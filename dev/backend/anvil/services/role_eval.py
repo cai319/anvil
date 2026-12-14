@@ -6,6 +6,7 @@ Per-item data stays in the hidden suite and is never included in diagnosis.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import sqlite3
@@ -13,11 +14,37 @@ from statistics import mean
 
 from .. import config
 from ..util import jdumps, new_id, now_iso
-from . import eval_suite
+from . import eval_suite, role_space
 
 MIN_PAIRS = 8
 MIN_EFFECT = 0.05
 MAX_COST_RATIO = 1.5
+#: Version of the evaluation policy; part of ``eval_config_digest`` so a
+#: policy change cannot reuse an old approval.
+EVAL_POLICY_VERSION = 1
+
+
+def eval_config_digest(*, noise_floor: float, minimum_effect: float,
+                       seed: int = 7, runtime_id: str | None = None,
+                       model_id: str | None = None) -> str:
+    """Digest over the evaluation policy/config that produced a verdict.
+
+    Covers the policy version, the acceptance thresholds (noise floor, minimum
+    effect), the bootstrap seed, and execution options (runtime/model). Suite
+    content is bound separately by ``suite_digest``.
+    """
+    body = {
+        "policy": "role_eval.paired_replay",
+        "version": EVAL_POLICY_VERSION,
+        "noise_floor": round(float(noise_floor), 4),
+        "minimum_effect": round(float(minimum_effect), 4),
+        "seed": int(seed),
+        "runtime_id": runtime_id,
+        "model_id": model_id,
+    }
+    text = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _percentile(values: list[float], q: float) -> float:
@@ -80,6 +107,8 @@ def _insert_run(conn: sqlite3.Connection, *, role_slug: str, candidate_id: str |
                 verdict: str, status: str = "done", error: str | None = None,
                 baseline_working_set_hash: str | None = None,
                 candidate_working_set_hash: str | None = None,
+                baseline_digest: str = "", candidate_digest: str = "",
+                eval_config_digest: str = "",
                 run_id: str | None = None,
                 request_json: dict | None = None) -> str:
     now = now_iso()
@@ -88,13 +117,15 @@ def _insert_run(conn: sqlite3.Connection, *, role_slug: str, candidate_id: str |
             "UPDATE eval_runs SET candidate_id=?, baseline_version=?, "
             "candidate_version=?, baseline_working_set_hash=?, "
             "candidate_working_set_hash=?, suite_id=?, suite_digest=?, "
+            "baseline_digest=?, candidate_digest=?, eval_config_digest=?, "
             "held_in_json=?, held_out_json=?, diagnosis_json=?, integrity_json=?, "
             "cost_json=?, verdict=?, status=?, error=?, "
             "started_at=COALESCE(started_at, ?), finished_at=?, request_json=? "
             "WHERE id=?",
             (candidate_id, baseline_version, candidate_version,
              baseline_working_set_hash, candidate_working_set_hash,
-             suite_id, suite_digest, jdumps(held_in), jdumps(held_out),
+             suite_id, suite_digest, baseline_digest, candidate_digest,
+             eval_config_digest, jdumps(held_in), jdumps(held_out),
              jdumps(diagnosis), jdumps(integrity), jdumps(cost), verdict, status,
              error, now, now, jdumps(request_json or {}), run_id))
         conn.commit()
@@ -103,13 +134,15 @@ def _insert_run(conn: sqlite3.Connection, *, role_slug: str, candidate_id: str |
     conn.execute(
         "INSERT INTO eval_runs (id, role_slug, candidate_id, baseline_version, "
         "candidate_version, baseline_working_set_hash, candidate_working_set_hash, "
-        "suite_id, suite_digest, held_in_json, held_out_json, "
+        "suite_id, suite_digest, baseline_digest, candidate_digest, "
+        "eval_config_digest, held_in_json, held_out_json, "
         "diagnosis_json, integrity_json, cost_json, request_json, verdict, "
         "status, error, created_at, started_at, finished_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (run_id, role_slug, candidate_id, baseline_version, candidate_version,
          baseline_working_set_hash, candidate_working_set_hash,
-         suite_id, suite_digest, jdumps(held_in), jdumps(held_out),
+         suite_id, suite_digest, baseline_digest, candidate_digest,
+         eval_config_digest, jdumps(held_in), jdumps(held_out),
          jdumps(diagnosis), jdumps(integrity), jdumps(cost),
          jdumps(request_json or {}), verdict, status,
          error, now, now, now))
@@ -133,6 +166,42 @@ def enqueue(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
     return get_run(conn, run_id)  # type: ignore[return-value]
 
 
+def auto_enqueue(conn: sqlite3.Connection, *, candidate_id: str,
+                 role_slug: str, candidate_version: int,
+                 baseline_version: int | None, suite_id: str | None = None,
+                 request: dict | None = None) -> dict:
+    """Queue the automatic evaluation for a newly created RSI candidate.
+
+    A candidate with no suite or no worker still gets an ``inconclusive`` row
+    when the worker runs; it must never reach HITL without a ``promote``.
+    """
+    existing = conn.execute(
+        "SELECT id FROM eval_runs WHERE candidate_id=? AND status IN "
+        "('queued','running') ORDER BY created_at DESC LIMIT 1",
+        (candidate_id,)).fetchone()
+    if existing is not None:
+        return get_run(conn, existing["id"])  # type: ignore[return-value]
+    suite = suite_id or getattr(config, "ROLE_RSI_EVAL_SUITE", "default")
+    baseline = int(baseline_version or 0)
+    if baseline <= 0:
+        row = conn.execute(
+            "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
+            "AND status='active' ORDER BY version DESC LIMIT 1",
+            (role_slug,)).fetchone()
+        baseline = int(row["version"]) if row else 0
+    run = enqueue(
+        conn, role_slug=role_slug, suite_id=suite,
+        candidate_version=int(candidate_version),
+        baseline_version=baseline, candidate_id=candidate_id,
+        request=request or {})
+    try:
+        from . import proposals
+        proposals.attach_eval(conn, candidate_id, run["id"])
+    except Exception:  # noqa: BLE001 —— 外部 candidate_id 不必是 proposal
+        pass
+    return run
+
+
 def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
              candidate_version: int, baseline_version: int,
              replay_fn, candidate_id: str | None = None,
@@ -144,10 +213,59 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
              run_id: str | None = None,
              request_json: dict | None = None) -> dict:
     """Run paired replay and return verdict + diagnosis; write one eval_runs row."""
-    suite = eval_suite.load_suite(suite_id)
+    # #342: bind the evaluation to the immutable baselines/config it used.
+    # The baseline digest is the content identity so a no-op republish does not
+    # invalidate an approval, while a real baseline change does.
+    baseline_digest = role_space.version_content_digest(
+        conn, role_slug, baseline_version)
+    candidate_digest = role_space.version_digest(
+        conn, role_slug, candidate_version)
+    config_digest = eval_config_digest(
+        noise_floor=noise_floor, minimum_effect=minimum_effect, seed=seed,
+        runtime_id=runtime_id, model_id=model_id)
+    try:
+        suite = eval_suite.load_suite(suite_id)
+    except ValueError as exc:
+        integrity = {
+            "suite_digest": "", "suite_id": suite_id,
+            "suite_gate": None, "promotion_qualified": False,
+            "baseline_digest": baseline_digest,
+            "candidate_digest": candidate_digest,
+            "eval_config_digest": config_digest,
+            "runtime_id": runtime_id,
+            "model_id": model_id, "noise_floor": round(float(noise_floor), 4),
+            "judge": None, "error": str(exc)[:500],
+            "baseline_working_set_hash": baseline_working_set_hash,
+            "candidate_working_set_hash": candidate_working_set_hash,
+        }
+        diagnosis = {
+            "verdict": "inconclusive", "reason": "suite_not_found",
+            "splits": {}, "dimensions": [], "regressions": [],
+            "integrity": integrity, "recommended_actions": [],
+        }
+        run_id = _insert_run(
+            conn, role_slug=role_slug, candidate_id=candidate_id,
+            baseline_version=baseline_version, candidate_version=candidate_version,
+            suite_id=suite_id, suite_digest="", held_in={}, held_out={},
+            diagnosis=diagnosis, integrity=integrity, cost={},
+            verdict="inconclusive",
+            baseline_working_set_hash=baseline_working_set_hash,
+            candidate_working_set_hash=candidate_working_set_hash,
+            baseline_digest=baseline_digest, candidate_digest=candidate_digest,
+            eval_config_digest=config_digest,
+            run_id=run_id, request_json=request_json)
+        _attach_eval(conn, candidate_id, run_id, "inconclusive")
+        return {"run_id": run_id, "verdict": "inconclusive",
+                "reason": "suite_not_found", "splits": {}, "dimensions": [],
+                "diagnosis": diagnosis, "integrity": integrity, "cost": {}}
     integrity = {
         "suite_digest": suite["digest"],
         "suite_id": suite_id,
+        "suite_gate": suite.get("gate", eval_suite.GATE_SMOKE),
+        "promotion_qualified": bool(suite.get("qualified")),
+        "baseline_digest": baseline_digest,
+        "candidate_digest": candidate_digest,
+        "eval_config_digest": config_digest,
         "runtime_id": runtime_id,
         "model_id": model_id,
         "noise_floor": round(float(noise_floor), 4),
@@ -168,6 +286,8 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
             diagnosis=diagnosis, integrity=integrity, cost={}, verdict="inconclusive",
             baseline_working_set_hash=baseline_working_set_hash,
             candidate_working_set_hash=candidate_working_set_hash,
+            baseline_digest=baseline_digest, candidate_digest=candidate_digest,
+            eval_config_digest=config_digest,
             run_id=run_id, request_json=request_json)
         _attach_eval(conn, candidate_id, run_id, "inconclusive")
         return {"run_id": run_id, "verdict": "inconclusive",
@@ -226,6 +346,10 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
             verdict, reason = "promote", "held-in/held-out paired gain"
         else:
             verdict, reason = "inconclusive", "gain within noise/minimum effect"
+    # 8+8 smoke evidence can measure a gain but must never qualify a
+    # production pilot. Only an explicitly frozen promotion suite can.
+    if verdict == "promote" and not suite.get("qualified"):
+        verdict, reason = "inconclusive", "suite_not_qualified"
 
     dimensions = []
     for name, report in splits.items():
@@ -260,6 +384,7 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
         ],
         "clusters": [],
         "integrity": integrity,
+        "production_gate": suite.get("promotion"),
         "recommended_actions": [],
     }
     run_id = _insert_run(
@@ -270,6 +395,8 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
         diagnosis=diagnosis, integrity=integrity, cost=cost, verdict=verdict,
         baseline_working_set_hash=baseline_working_set_hash,
         candidate_working_set_hash=candidate_working_set_hash,
+        baseline_digest=baseline_digest, candidate_digest=candidate_digest,
+        eval_config_digest=config_digest,
         run_id=run_id, request_json=request_json)
     _attach_eval(conn, candidate_id, run_id, verdict)
     return {
@@ -295,11 +422,15 @@ def _attach_eval(conn: sqlite3.Connection, candidate_id: str | None,
         if candidate is not None and verdict:
             if verdict == "reject":
                 target = "rejected"
-            else:
-                # promote and inconclusive both go to human review; the eval
-                # report carries the verdict, and inconclusive never auto-applies.
+            elif verdict == "promote":
+                # Only a measured improvement may enter the human review queue.
                 target = "pending"
-            if candidate["status"] == "evaluating":
+            else:
+                # No proof: stay out of HITL. The candidate is archived with
+                # its inconclusive report and can be re-evaluated later.
+                target = "inconclusive"
+            if candidate["status"] in (
+                    "draft", "queued", "evaluating", "inconclusive"):
                 proposals.transition_candidate(
                     conn, candidate_id, target, decided_by="rsi_evaluator",
                     decision_note=f"eval {run_id}: {verdict}")

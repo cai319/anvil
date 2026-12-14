@@ -25,6 +25,24 @@ def test_rsi_reflect_prompt_kind_and_protocol(tmp_path):
         conn.close()
 
 
+def test_rsi_reflect_prompt_does_not_inject_task_protocol(tmp_path):
+    conn = db.connect(str(tmp_path / "prompt.db"))
+    try:
+        run = {
+            "id": "R-RSI",
+            "role_slug": "qa-role",
+            "prompt": "[anvil:rsi-reflect] cycle=x\n只输出 JSON。",
+            "task_id": None,
+            "origin": "rsi_reflect",
+        }
+        prompt = nodes._prompt_for_run(conn, run, None)
+        assert "不可信数据" in prompt
+        assert "anvil task claim" not in prompt
+        assert "必须执行 submit" not in prompt
+    finally:
+        conn.close()
+
+
 def test_start_reflection_creates_no_task_run(tmp_path):
     conn = db.connect(str(tmp_path / "run.db"))
     try:

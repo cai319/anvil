@@ -3,8 +3,12 @@ import {
   api,
   isOnboardingRole,
   type Role,
+  type RoleDraft,
+  type RoleEvaluationAggregate,
+  type RolePublishPointer,
   type RoleVersion,
   type RsiCandidate,
+  type RsiStatus,
   type Runtime,
 } from "../../api/client";
 import { queries } from "../../queries";
@@ -59,6 +63,8 @@ export function useRolesWorkspace() {
   const [versionPage, setVersionPage] = useState(0);
   const [versionSummary, setVersionSummary] = useState<{
     active_evolution?: number | null;
+    published?: RolePublishPointer | null;
+    draft?: RoleDraft | null;
     counts?: {
       kind?: Record<string, number>; status?: Record<string, number>;
       deleted?: number;
@@ -71,6 +77,7 @@ export function useRolesWorkspace() {
   const [copiedSlug, setCopiedSlug] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const [candidates, setCandidates] = useState<RsiCandidate[]>([]);
+  const [rsiStatus, setRsiStatus] = useState<RsiStatus | null>(null);
   const [evalSuite, setEvalSuite] = useState("default");
   const [evalBusy, setEvalBusy] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -81,6 +88,7 @@ export function useRolesWorkspace() {
   const [importAllow, setImportAllow] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [metrics, setMetrics] = useState<{ runs: number; tasks_total: number; tasks_done: number; input_tokens: number; output_tokens: number; total_tokens: number; today_total_tokens: number } | null>(null);
+  const [evaluations, setEvaluations] = useState<RoleEvaluationAggregate | null>(null);
   const [toolsForm, setToolsForm] = useState({ preset: "", max_tool_tokens: "", allowlist: "[]" });
   const [runtimes, setRuntimes] = useState<Runtime[]>([]);
   const [runtimeId, setRuntimeId] = useState("");
@@ -150,7 +158,9 @@ export function useRolesWorkspace() {
     setVersionSummary(null);
     setCopiedSlug(false);
     setCandidates([]);
+    setRsiStatus(null);
     setMetrics(null);
+    setEvaluations(null);
     setHomeFiles([]);
     setHomeFile(null);
     setMessage("");
@@ -180,11 +190,15 @@ export function useRolesWorkspace() {
     api.listRsiCandidates(selected)
       .then((r) => { if (!cancelled) setCandidates(Array.isArray(r?.items) ? r.items : []); })
       .catch(() => {});
+    api.getRsiStatus(selected)
+      .then((s) => { if (!cancelled) setRsiStatus(s); })
+      .catch(() => {});
     setVersionSelected([]);
     setVersionPage(0);
     setWorkingSet(null);
     api.getRoleWorkingSet(selected).then((w) => { if (!cancelled) setWorkingSet(w); }).catch(() => {});
     api.getRoleMetrics(selected).then((m) => { if (!cancelled) setMetrics(m); }).catch(() => {});
+    api.getRoleEvaluations(selected).then((e) => { if (!cancelled) setEvaluations(e); }).catch(() => {});
     api.getRoleHome(selected).then((h) => { if (!cancelled) setHomeFiles(h.files); }).catch(() => {});
     return () => { cancelled = true; };
   }, [selected]);
@@ -382,6 +396,8 @@ export function useRolesWorkspace() {
     if (!selected) return;
     try {
       await api.updateRoleProfile(selected, profile.system_prompt, profile.responsibilities);
+      // Saving only records a draft/config revision; the publish pointer stays.
+      await refreshVersions();
     } catch (e) {
       setError(String(e));
     }
@@ -426,6 +442,9 @@ export function useRolesWorkspace() {
     (v) => (v.kind || "evolution") === "evolution" && v.status === "active");
   const latestConfig = versions.find(
     (v) => (v.kind || "evolution") === "config" && v.status !== "deleted");
+  // Published/effective snapshot vs the most recently saved draft.
+  const published = versionSummary?.published ?? null;
+  const draft = versionSummary?.draft ?? null;
   const toggleVersion = (version: number) => {
     setVersionSelected((prev) => prev.includes(version)
       ? prev.filter((x) => x !== version)
@@ -449,6 +468,23 @@ export function useRolesWorkspace() {
     setVersionPageItems(Array.isArray(items) ? items : []);
     setVersionTotal(Array.isArray(page) ? items.length : (page?.total ?? items.length));
     setVersionSelected([]);
+  };
+  const publishRole = async () => {
+    if (!selected) return;
+    try {
+      // Pass the pointer we saw: a concurrent publish becomes a 409 instead of
+      // silently overwriting a newer release.
+      const r = await api.publishRole(
+        selected, versionSummary?.published?.version ?? null);
+      setError(null);
+      setNotice(
+        `已发布 v${r.version}（manifest `
+        + `${r.manifest_digest.replace("sha256:", "").slice(0, 10)}）`);
+      await refreshVersions();
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
   };
   const refreshCandidates = async () => {
     if (!selected) return;
@@ -578,6 +614,7 @@ export function useRolesWorkspace() {
     workingSet,
     copiedSlug,
     candidates,
+    rsiStatus,
     evalSuite,
     setEvalSuite,
     evalBusy,
@@ -597,6 +634,7 @@ export function useRolesWorkspace() {
     importBusy,
     setImportBusy,
     metrics,
+    evaluations,
     toolsForm,
     setToolsForm,
     runtimes,
@@ -631,6 +669,9 @@ export function useRolesWorkspace() {
     rsiRoleEnabled,
     currentEvolution,
     latestConfig,
+    published,
+    draft,
+    publishRole,
     toggleVersion,
     refreshVersions,
     refreshCandidates,

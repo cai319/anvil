@@ -187,7 +187,8 @@ def create_reminder_run(conn: sqlite3.Connection, role_slug: str, prompt: str) -
         except Exception:  # noqa: BLE001 —— 状态查询失败不影响提醒本身
             was_alive = False
 
-    run = runs_service.create_run(conn, role_slug, None, prompt=prompt)
+    run = runs_service.create_run(
+        conn, role_slug, None, prompt=prompt, completion_policy="turn")
     conn.execute(
         "INSERT OR REPLACE INTO reminder_wakes (run_id, role_slug, was_alive, created_at) "
         "VALUES (?,?,?,?)",

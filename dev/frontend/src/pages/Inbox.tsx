@@ -8,7 +8,11 @@ import {
   type RoleSuggestionOutcome,
 } from "../api/client";
 import { queries } from "../queries";
-import { isIssueBoardConflict, parseRevisionConflict } from "../api/errors";
+import {
+  isIssueBoardConflict,
+  isTaskReviewStateConflict,
+  parseRevisionConflict,
+} from "../api/errors";
 import { loadPhase } from "../loadState";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { avatarColor } from "../avatarColor";
@@ -103,6 +107,9 @@ export function Inbox() {
       const byId = new Map(pendingLessons.map((lesson) => [lesson.id, lesson]));
       setItems(body.items.map((item) => {
         if (item.kind !== "lesson") return item;
+        // Consolidation exception cards carry a cluster payload, not a lesson
+        // card; do not try to resolve a lesson id from the cluster item id.
+        if (item.meta?.cluster) return item;
         const lid = item.meta?.lesson_id || item.id.split(":", 2)[1];
         const full = item.meta?.lesson || byId.get(lid);
         if (!full) return item;
@@ -179,6 +186,10 @@ export function Inbox() {
       } else if (taskId && isIssueBoardConflict(e)) {
         // 最终评审被问题板闸门拦住：给出可操作入口，而不是抛原始 409。
         setBoardBlock(taskId);
+        await refresh();
+      } else if (taskId && isTaskReviewStateConflict(e)) {
+        // 任务已被另一入口通过/收口：这是状态推进，刷新收件箱而不是报错。
+        setNotice("该任务已不在待评审状态，收件箱已刷新");
         await refresh();
       } else {
         setError(String(e));
@@ -292,7 +303,8 @@ export function Inbox() {
               onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true),
                 it.task_id ?? undefined)}>通过</button>
             <button className="small danger" disabled={disabled}
-              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, false))}>驳回</button>
+              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, false),
+                it.task_id ?? undefined)}>驳回</button>
             <a className="small" href={taskDeliverablesHref(it.task_id!)}>查看交付件</a>
             <a className="small" href={`/tasks/${it.task_id}`}>看详情</a>
           </>
@@ -408,6 +420,25 @@ export function Inbox() {
         );
       }
       case "lesson": {
+        const cluster = it.meta?.cluster;
+        if (cluster?.cluster_id) {
+          return (
+            <>
+              {cluster.submission_id && (
+                <button className="small" disabled={disabled}
+                  onClick={() => { void openLesson(it, cluster.submission_id!); }}>
+                  查看提交
+                </button>
+              )}
+              <button className="primary small" disabled={disabled}
+                onClick={() => act(it.id, () => api.reviewLessonConsolidation(
+                  cluster.cluster_id, "merge"))}>确认合并</button>
+              <button className="small" disabled={disabled}
+                onClick={() => act(it.id, () => api.reviewLessonConsolidation(
+                  cluster.cluster_id, "keep_separate"))}>保留分开</button>
+            </>
+          );
+        }
         const lessonReady = it.meta?.lesson?.ready;
         return (
           <>

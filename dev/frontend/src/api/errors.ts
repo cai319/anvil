@@ -29,6 +29,16 @@ export function isIssueBoardConflict(err: unknown): boolean {
     && err.message.includes("issue board");
 }
 
+/**
+ * 最终评审 409 的另一类：任务已不处于 in_review（重复提交、另一入口已通过、
+ * 或已被收口）。这是状态已推进，不是操作失败；调用方应刷新而不是显示原始错误。
+ */
+export function isTaskReviewStateConflict(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 409
+    && typeof err.message === "string"
+    && /expected in_review/i.test(err.message);
+}
+
 export interface RevisionImpactBlockedStep {
   step_id?: string | null;
   status?: string;

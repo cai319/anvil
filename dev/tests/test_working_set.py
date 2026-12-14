@@ -66,16 +66,20 @@ def test_run_records_working_set_hash(tmp_path):
         conn.close()
 
 
-def test_switch_archives_working_set_and_resets_hash(tmp_path):
+def test_switch_does_not_touch_live_working_set(tmp_path):
+    """#340: applying a version moves the publish pointer; it no longer rewrites
+    live files, so the daily RSI edge stays a working-set delta."""
     conn = db.connect(str(tmp_path / "switch.db"))
     try:
         home, version = _seed(conn)
         _add_rsi_card(conn, home)
         assert role_space.working_set(conn, "rsi-role")["count"] == 1
-        role_space.switch(conn, "rsi-role", version["version"])
-        assert role_space.working_set(conn, "rsi-role")["count"] == 0
-        archive = (home / "notes" / "archive" / f"switch-v{version['version']}"
-                   / "notes/memory/cards/delta1.md")
-        assert archive.is_file()
+        switched = role_space.switch(conn, "rsi-role", version["version"])
+        assert role_space.working_set(conn, "rsi-role")["count"] == 1
+        assert (home / "notes/memory/cards/delta1.md").is_file()
+        assert not (home / "notes/archive").exists()
+        # v1.86: switch freezes the target into a published snapshot.
+        assert role_space.publish_status(
+            conn, "rsi-role")["published"]["version"] == switched["version"]
     finally:
         conn.close()

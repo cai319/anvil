@@ -66,7 +66,8 @@ def _git_common_dir(workspace: str) -> Path | None:
 
 
 def build_profile(*, workspace: str, role_home: str, instance_dir: str,
-                  read_allow: list[str] | None = None) -> str:
+                  read_allow: list[str] | None = None,
+                  write_allow: list[str] | None = None) -> str:
     workspace = str(Path(workspace).resolve(strict=False))
     role_home = str(Path(role_home).resolve(strict=False))
     instance_dir = str(Path(instance_dir).resolve(strict=False))
@@ -79,6 +80,14 @@ def build_profile(*, workspace: str, role_home: str, instance_dir: str,
     ]
     if git_common is not None:
         write_rules.append(_sub("allow file-write*", git_common))
+    # The agent CLI and its message channel keep small runtime spools outside
+    # the workspace (``/private/tmp/claude-<uid>`` and
+    # ``/private/tmp/<role>-msgs``). The environment redirects TMPDIR, but
+    # those paths are hard-coded by the runtime; both the path itself (mkdir)
+    # and its subtree must be writable.
+    for path in write_allow or ():
+        write_rules.append(_literal("allow file-write*", path))
+        write_rules.append(_sub("allow file-write*", path))
     write_rules += [
         _literal("allow file-write*", "/dev/null"),
         _literal("allow file-write*", "/dev/zero"),
@@ -164,9 +173,13 @@ class SeatbeltBackend(HostBackend):
             if isinstance(raw, list):
                 read_allow = [str(p) for p in raw]
         try:
+            write_allow = [f"/private/tmp/claude-{os.getuid()}"]
+            if req.role_slug:
+                write_allow.append(f"/private/tmp/{req.role_slug}-msgs")
             profile = build_profile(
                 workspace=workspace, role_home=role_home,
-                instance_dir=instance_dir, read_allow=read_allow)
+                instance_dir=instance_dir, read_allow=read_allow,
+                write_allow=write_allow)
         except ValueError as exc:
             logger.warning("seatbelt profile build failed; falling back to host: %s", exc)
             return HostBackend(detail="seatbelt profile error").spawn_persistent(req)

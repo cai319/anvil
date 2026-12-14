@@ -832,9 +832,14 @@ class ContextEngineMixin:
                     (run_id,),
                 ).fetchone()
                 from . import runs as runs_service
-                if reminder_row is not None:
-                    # 知识管理/定时提醒是一次性工作：本轮结束即完成，不再作为
-                    # suspended 活跃会话等待下一条消息。CAS 防止覆盖并发 failed。
+                run_row = conn.execute(
+                    "SELECT completion_policy, origin FROM runs WHERE id=?",
+                    (run_id,),
+                ).fetchone()
+                if runs_service.completes_on_turn_end(
+                        run_row, is_reminder=reminder_row is not None):
+                    # 一次性工作（reminder / RSI 反思 / 评估）在本轮结束即完成，
+                    # 不再作为 suspended 活跃会话等待下一条消息。CAS 防止覆盖并发 failed。
                     runs_service.set_status(
                         conn, run_id, "completed", ended_at=now_iso(),
                         from_statuses=("running",))
@@ -917,7 +922,8 @@ class ContextEngineMixin:
     def _context_blocks(self, conn, role: str, task_id: str | None,
                         slice_key: str | None = None, memo=None, *,
                         slice_id: str | None = None,
-                        run_id: str | None = None) -> list[dict]:
+                        run_id: str | None = None,
+                        home=None) -> list[dict]:
         """构建 CIC 与上下文包共用的原始块（任务头、知识、时间线、准则）。
 
         只产出块，不做预算打包：CIC 与上下文装配器各自决定如何分节、
@@ -929,6 +935,7 @@ class ContextEngineMixin:
         from . import knowledge as knowledge_service  # 惰性导入避免循环
         from . import agent_inbox
         from . import knowledge_binding as knowledge_binding_service
+        from . import knowledge_guard
         from . import knowledge_repos as knowledge_repos_service
         from . import memory as memory_service
         from . import repo_knowledge as repo_knowledge_service
@@ -1065,6 +1072,10 @@ class ContextEngineMixin:
 
             snap = knowledge_service.latest_task_snapshot(
                 conn, role, task_id, slice_key=slice_key)
+            if snap and not knowledge_guard.safe_content(
+                    snap.get("content"), snap.get("snippet"),
+                    snap.get("title"), snap.get("tldr")):
+                snap = None
             if snap:
                 blocks.append({
                     "priority": 20, "order": 30, "cap": 4000, "min": 600,
@@ -1076,9 +1087,10 @@ class ContextEngineMixin:
             query = " ".join([str(task["title"] or ""), *tags,
                               str(task["repo"] or "")]).strip()
             hits = wake_context.search(
-                conn, memo, role, query, task_id=task_id, scope="auto",
-                limit=5, snippet_chars=600, repo_scope="bound_or_shared",
-                repos=repos, min_score=config.KNOWLEDGE_MIN_SCORE,
+                conn, memo, role, query, task_id=task_id, run_id=run_id,
+                scope="auto", limit=5, snippet_chars=600,
+                repo_scope="bound_or_shared", repos=repos,
+                min_score=config.KNOWLEDGE_MIN_SCORE,
                 allow_empty=False) if query else []
             if hits:
                 wake_context.add_note_hits(
@@ -1136,9 +1148,10 @@ class ContextEngineMixin:
         else:
             # 无任务（reminder/直聊）：只取 role-scoped 的最近知识，不碰 task scope。
             hits = wake_context.search(
-                conn, memo, role, "", task_id=None, scope="role",
-                limit=5, snippet_chars=300, repo_scope="bound_or_shared",
-                repos=repos, min_score=0.0, allow_empty=True)
+                conn, memo, role, "", task_id=None, run_id=run_id,
+                scope="role", limit=5, snippet_chars=300,
+                repo_scope="bound_or_shared", repos=repos,
+                min_score=0.0, allow_empty=True)
             if hits:
                 wake_context.add_note_hits(
                     memo, conn, [hit["id"] for hit in hits])
@@ -1199,7 +1212,8 @@ class ContextEngineMixin:
 
         # 耐久准则：小预算、始终注入；完整 MEMORY.md 不再进入上下文。
         # 同一唤醒内投影与投递共享一次读取（memoize）。
-        principles = memory_service.read_principles(role, memo=memo).strip()
+        principles = memory_service.read_principles(
+            role, memo=memo, home=home).strip()
         if principles:
             blocks.append({
                 "priority": 8, "order": 10, "cap": 2048, "min": 400,
@@ -1338,13 +1352,14 @@ class ContextEngineMixin:
 def build_context_blocks(conn, role: str, task_id: str | None,
                          *, slice_key: str | None = None,
                          memo=None, slice_id: str | None = None,
-                         run_id: str | None = None) -> list[dict]:
+                         run_id: str | None = None,
+                         home=None) -> list[dict]:
     """模块级入口：上下文装配器复用同一份 CIC 块构建逻辑（知识/时间线）。
 
     ``memo`` 让同一次唤醒的投影复用这里已算出的知识/原则块；``slice_id``
-    启用 #222 的 per-Slice 可见性投影。
+    启用 #222 的 per-Slice 可见性投影。``home`` 是 run 固定的快照 home。
     """
     mixin = ContextEngineMixin()
     return mixin._context_blocks(
         conn, role, task_id, slice_key=slice_key, memo=memo,
-        slice_id=slice_id, run_id=run_id)
+        slice_id=slice_id, run_id=run_id, home=home)

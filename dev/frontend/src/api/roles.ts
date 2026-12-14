@@ -21,28 +21,113 @@ export interface RoleVersion {
   eval?: { verdict: string; run_id: string } | null;
 }
 
+export interface RolePublishPointer {
+  version: number;
+  manifest_digest: string;
+  published_at: string;
+  published_by?: string | null;
+}
+
+export interface RoleDraft {
+  version: number;
+  source: string;
+  created_at: string;
+  content_hash?: string | null;
+}
+
+export interface RolePublishResult {
+  role: string;
+  version: number;
+  manifest_digest: string;
+  previous_version: number | null;
+  created: boolean;
+  published_at: string;
+  published_by?: string | null;
+}
+
 export interface RoleVersionDiff {
   role: string;
-  active_version: number | null;
+  current: { version: number; manifest_digest: string } | null;
   target_version: number;
+  target_kind: string;
   target_source: string;
   target_created_at: string;
+  will_create_published: boolean;
   files: Array<{
     path: string;
     status: "added" | "modified" | "unchanged";
     target_sha256: string;
     current_sha256: string | null;
-    preserved_human: boolean;
   }>;
-  knowledge: {
-    restore: number;
-    archive: string[];
-    preserve_human: string[];
-  };
-  working_set: { count: number; hash: string };
+  retrieval:
+    | { total: number; notes: number; lessons: number; truncated: boolean }
+    | { will_index_on_publish: true };
+  tools_snapshot: boolean;
+  will_capture: boolean;
   charter_changed: boolean;
-  restore_charter_default: boolean;
   manifest_hash: string;
+}
+
+export interface RsiStatusCycle {
+  cycle_id: string;
+  started_at?: string | null;
+  run_id?: string | null;
+  run_status?: string | null;
+  failure_class?: string | null;
+  preempted_at?: string | null;
+  ingested_at?: string | null;
+  outcome?: string | null;
+  knowledge_cards: number;
+  candidates: number;
+  recovered_from_status?: string | null;
+  errors: string[];
+}
+
+export interface RsiStatus {
+  role: string;
+  enabled: boolean;
+  role_enabled: boolean;
+  health: "ok" | "degraded" | "idle" | "disabled" | "role_disabled" | string;
+  counts: {
+    started: number;
+    ingested: number;
+    run_failed: number;
+    no_change: number;
+    knowledge_cards: number;
+    candidates: number;
+    pending: number;
+  };
+  latest_ingest?: Record<string, unknown> | null;
+  last_error?: {
+    at?: string | null;
+    outcome?: string | null;
+    run_id?: string | null;
+    cycle_id?: string | null;
+    errors: string[];
+  } | null;
+  active_reflection?: { id: string; status: string; started_at?: string | null } | null;
+  last_deferred?: { ts?: string; payload?: Record<string, unknown> } | null;
+  cycles: RsiStatusCycle[];
+  observations: { count: number; latest_at?: string | null; triggers: string[] };
+  performance?: {
+    tasks?: number;
+    runs?: number;
+    success_rate?: number;
+    review_reject_rate?: number;
+    rework_rate?: number;
+    first_pass_yield?: number;
+    tokens?: number;
+  };
+  evaluation?: {
+    suite_id?: string;
+    suite_ready?: boolean;
+    suite_counts?: { held_in?: number; held_out?: number } | null;
+    queued_evals?: number;
+    blocked_candidates?: number;
+    unverified_applied?: number;
+    hitl_requires_promote?: boolean;
+  };
+  next_due: { due: boolean; reason: string; observations: number };
 }
 
 export interface RsiCandidate {
@@ -53,6 +138,15 @@ export interface RsiCandidate {
   cycle_id?: string | null;
   base_version?: number | null;
   eval_id?: string | null;
+  eval?: {
+    id: string;
+    verdict: string;
+    status: string;
+    held_in?: Record<string, unknown>;
+    held_out?: Record<string, unknown>;
+    cost?: Record<string, unknown>;
+    reason?: string | null;
+  } | null;
   edits?: Array<Record<string, unknown>>;
   created_at: string;
   updated_at?: string | null;
@@ -61,6 +155,45 @@ export interface RsiCandidate {
 export type SubagentRecord = Required<Schemas["SubagentRecordOut"]>;
 
 export type RoleRuntimeStatus = Required<Schemas["RoleRuntimeStatusOut"]>;
+
+/** 只读执行评分聚合（REE-READ-2）：不含逐任务评论或跨角色数据。 */
+export interface RoleEvaluationScore {
+  n: number;
+  scored: number;
+  mean: number | null;
+  median: number | null;
+  distribution: Record<string, number>;
+  insufficient: number;
+  low_confidence: number;
+}
+
+export interface RoleEvaluationTrendPoint {
+  period: string;
+  n: number;
+  mean: number | null;
+}
+
+export interface RoleEvaluationHumanOverride {
+  annotated: number;
+  accepted: number;
+  adjusted: number;
+  skipped: number;
+  override_rate: number;
+  mean_human_score: number | null;
+  mean_delta: number | null;
+}
+
+export interface RoleEvaluationAggregate extends RoleEvaluationScore {
+  role_slug: string;
+  enabled: boolean;
+  ui_enabled: boolean;
+  since: string | null;
+  until: string | null;
+  insufficient_sample: boolean;
+  by_policy_kind: Record<string, RoleEvaluationScore>;
+  trend: RoleEvaluationTrendPoint[];
+  human_override: RoleEvaluationHumanOverride | null;
+}
 
 export interface RoleSuggestionBlocker {
   draft_id: string;
@@ -188,6 +321,13 @@ export const rolesApi = {
       .then((r) => json(r)),
   getRoleVersionSummary: (slug: string): Promise<Record<string, unknown>> =>
     authFetch(`${BASE}/roles/${slug}/versions/summary`).then((r) => json(r)),
+  // Omit expectedVersion to let the server read the pointer at publish entry;
+  // pass it to make a stale/concurrent publish conflict (409).
+  publishRole: (slug: string, expectedVersion?: number | null): Promise<RolePublishResult> => {
+    const body = expectedVersion === undefined ? {} : { expected_version: expectedVersion };
+    return req("POST", `/roles/${slug}/publish`, body)
+      .then((r) => json<RolePublishResult>(r));
+  },
   getRoleVersionDiff: (slug: string, version: number): Promise<RoleVersionDiff> =>
     authFetch(`${BASE}/roles/${slug}/versions/${version}/diff`).then((r) => json(r)),
   ensureRoleBaseline: (slug: string): Promise<RoleVersion> =>
@@ -207,6 +347,8 @@ export const rolesApi = {
     kept: number[]; duplicate_groups: number; candidates: number;
   }> => req("POST", `/roles/${slug}/versions/dedupe-config?dry_run=${dryRun ? "true" : "false"}`, {})
     .then((r) => json(r)),
+  getRsiStatus: (slug: string): Promise<RsiStatus> =>
+    authFetch(`${BASE}/rsi/roles/${slug}/status`).then((r) => json<RsiStatus>(r)),
   listRsiCandidates: (slug: string, status?: string): Promise<{ items: RsiCandidate[] }> => {
     const qs = new URLSearchParams({ role: slug });
     if (status) qs.set("status", status);
@@ -253,6 +395,16 @@ export const rolesApi = {
     input_tokens: number; output_tokens: number; total_tokens: number;
     today_total_tokens: number;
   }> => authFetch(`${BASE}/roles/${slug}/metrics`).then((r) => json(r)),
+  getRoleEvaluations: (slug: string, params?: {
+    since?: string; until?: string;
+  }): Promise<RoleEvaluationAggregate> => {
+    const qs = new URLSearchParams();
+    if (params?.since) qs.set("since", params.since);
+    if (params?.until) qs.set("until", params.until);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return authFetch(`${BASE}/roles/${encodeURIComponent(slug)}/evaluations${suffix}`)
+      .then((r) => json<RoleEvaluationAggregate>(r));
+  },
   sendRoleMessage: (slug: string, message: string): Promise<Run> =>
     req("POST", `/roles/${slug}/message`, { message }).then((r) => json(r)),
 };

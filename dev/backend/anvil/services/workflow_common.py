@@ -194,6 +194,14 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
         return None
     d = dict(r)
     d["definition"] = jloads(d.get("definition_json") or "{}", {})
+    # #338: expose the fixed role -> published snapshot map as a dict.
+    d["role_snapshot_map"] = jloads(d.get("role_snapshot_map"), None)
+    # #339: expose the explicit attribution state. Legacy rows migrated before
+    # the column existed, or pre-#338 rows with no map, read as `unpinned`.
+    if d.get("role_snapshot_status") is None:
+        from . import role_space
+        d["role_snapshot_status"] = role_space.workflow_snapshot_status(
+            d["role_snapshot_map"])
     d["steps"] = _steps(conn, wid)
     # Flag off makes accepts_task inert everywhere: the API must not advertise
     # an acceptance step while approval still follows the old review path.
@@ -621,11 +629,21 @@ def _transitive_downstream(steps: list[dict], roots: set[str]) -> set[str]:
 
 def _close_child_task_rows(conn: sqlite3.Connection, ids: list[str], now: str) -> None:
     from . import tasks as tasks_service
+    from .tasks import role_eval_hooks
     for tid in ids:
-        tasks_service.transition_task(
+        moved = tasks_service.transition_task(
             conn, tid, "closed",
             from_statuses=("todo", "in_progress", "in_review"),
             fields={"lease_expires_at": None}, now=now)
+        if moved:
+            # Workflow-driven child closes are terminal events too
+            # (REE-COMPLETE-2). Stage the child's evaluation inside the
+            # caller's transaction; the caller commits it with the closeout.
+            role_eval_hooks.record(
+                conn, tid,
+                completion_key=role_eval_hooks.completion_key(
+                    conn, tid, "delegation_close"),
+                terminal_status="closed", commit=False)
         conn.execute(
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, "
             "updated_at=? WHERE task_id=? AND status IN ('pending','working')",

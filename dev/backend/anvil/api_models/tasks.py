@@ -1,6 +1,8 @@
 """Task, planning and clarification response models."""
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import Field
 
 from .base import ApiModel
@@ -33,11 +35,121 @@ class ClarificationBriefOut(ApiModel):
     confirmed_by: str | None = None
 
 
+class ClarificationRecommendedMetricsOut(ApiModel):
+    questions: int = 0
+    answered: int = 0
+    accepted: int = 0
+    declined: int = 0
+    acceptance_rate: float | None = None
+
+
+class ClarificationBriefRoundChangesOut(ApiModel):
+    round: int = 0
+    fields: list[str] = Field(default_factory=list)
+    count: int = 0
+
+
+class ClarificationMetricsOut(ApiModel):
+    """Explainable task-level counts; deliberately no composite score."""
+
+    task_id: str | None = None
+    rounds: int = 0
+    recorded_rounds: int = 0
+    questions_by_dimension: dict[str, int] = Field(default_factory=dict)
+    answered: int = 0
+    unanswered: int = 0
+    unlinked: int = 0
+    recommended: ClarificationRecommendedMetricsOut = Field(
+        default_factory=ClarificationRecommendedMetricsOut)
+    brief_changes_by_round: list[ClarificationBriefRoundChangesOut] = Field(
+        default_factory=list)
+    unattached_brief_fields: list[str] = Field(default_factory=list)
+    assumptions_at_confirmation: int | None = None
+    risks_at_confirmation: int | None = None
+
+
+class ClarificationBriefDeltaOut(ApiModel):
+    field: str
+    change_type: str
+    old_value: Any = None
+    new_value: Any = None
+    from_version: int = 0
+    to_version: int = 0
+    created_at: str | None = None
+
+
+class ClarificationLedgerSummaryOut(ApiModel):
+    rounds: int = 0
+    recorded_rounds: int = 0
+    questions: int = 0
+    has_records: bool = False
+    max_rounds: int | None = None
+    answered: int = 0
+    unanswered: int = 0
+    unlinked: int = 0
+    recommended_questions: int = 0
+    recommendations_answered: int = 0
+    recommendations_accepted: int = 0
+    covered_dimensions: list[str] = Field(default_factory=list)
+    coverage_warnings: list[str] = Field(default_factory=list)
+    recommendations_declined: int = 0
+    brief_changes: int = 0
+    assumption_changes: int = 0
+    risk_changes: int = 0
+    metrics: ClarificationMetricsOut | None = None
+
+
+class ClarificationAnswerOut(ApiModel):
+    question_id: str | None = None
+    chosen_option: str | None = None
+    free_text: str | None = None
+    accepted_recommendation: bool | None = None
+    unlinked: bool = False
+    source_activity_id: int | None = None
+    created_at: str | None = None
+
+
+class ClarificationQuestionOut(ApiModel):
+    question_id: str
+    ordinal: int = 0
+    text: str = ""
+    dimension: str | None = None
+    options: list[dict] = Field(default_factory=list)
+    recommended: str | None = None
+    why: str | None = None
+    answer: ClarificationAnswerOut | None = None
+
+
+class ClarificationRoundOut(ApiModel):
+    round: int
+    run_id: str | None = None
+    source_activity_id: int | None = None
+    format_valid: bool = True
+    diagnostic: str | None = None
+    created_at: str | None = None
+    questions: list[ClarificationQuestionOut] = Field(default_factory=list)
+    unlinked_answers: list[ClarificationAnswerOut] = Field(
+        default_factory=list)
+    brief_changes: list[ClarificationBriefDeltaOut] = Field(
+        default_factory=list)
+
+
+class ClarificationLedgerOut(ApiModel):
+    task_id: str
+    summary: ClarificationLedgerSummaryOut
+    metrics: ClarificationMetricsOut | None = None
+    rounds: list[ClarificationRoundOut] = Field(default_factory=list)
+    unattached_brief_changes: list[ClarificationBriefDeltaOut] = Field(
+        default_factory=list)
+    truncated: bool = False
+
+
 class ClarificationStateOut(ApiModel):
     task_id: str
     status: str
     round: int = 0
     max_rounds: int | None = None
+    ledger: ClarificationLedgerSummaryOut | None = None
     brief: ClarificationBriefOut | None = None
     brief_version: int = 0
     ready: bool = False
@@ -154,3 +266,52 @@ class DeliverableEntriesOut(ApiModel):
     total_bytes: int = 0
     truncated: bool = False
     entries: list[DeliverableEntryOut] = Field(default_factory=list)
+
+
+class RoleEvaluationAnnotationOut(ApiModel):
+    """One append-only human calibration annotation (REE-HUMAN / PERSIST)."""
+
+    id: str
+    evaluation_id: str
+    rater: str
+    kind: str
+    # accepted copies the system score (1 decimal); adjusted is 1..5.
+    score: float | None = None
+    comment: str | None = None
+    supersedes_id: str | None = None
+    created_at: str
+
+
+class RoleEvaluationOut(ApiModel):
+    """One role's shadow system evaluation at a task terminal event."""
+
+    evaluation_id: str
+    role_slug: str
+    completion_key: str
+    completion_status: str
+    policy_kind: str
+    policy_version: str
+    status: str
+    system_score: float | None = None
+    system_confidence: float = 0.0
+    low_confidence: bool = False
+    insufficient_evidence: bool = False
+    breakdown: dict = Field(default_factory=dict)
+    evidence: dict = Field(default_factory=dict)
+    # #339: `pinned` / `unpinned` attribution; unpinned rows are diagnostic
+    # only and excluded from aggregates.
+    role_snapshot_status: str | None = None
+    # Human calibration stays separate from the system score (REE-HUMAN-7).
+    human_annotation: RoleEvaluationAnnotationOut | None = None
+    human_score: float | None = None
+    delta: float | None = None
+
+
+class TaskEvaluationsOut(ApiModel):
+    task_id: str
+    enabled: bool = False
+    #: False for a human/operator-terminated task: termination is not a
+    #: completion, so the UI must not show an execution score.
+    eligible: bool = True
+    count: int = 0
+    evaluations: list[RoleEvaluationOut] = Field(default_factory=list)

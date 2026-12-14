@@ -105,6 +105,7 @@ from .transition import (
     reject_delegation,
     reopen,
     review,
+    run_pending_role_evaluations,
     submit,
     transition_task,
     unarchive,

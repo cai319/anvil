@@ -84,7 +84,8 @@ DELIVERY_ANSWERED: Final = "delivery_answered"  # human delivery moved to answer
 DELIVERY_READ: Final = "delivery_read"          # human delivery acknowledged/read
 DELIVERY_SUPPRESSED: Final = "delivery_suppressed"  # delivery cancelled
 # --- superseded -------------------------------------------------------------
-MENTION_BACK: Final = "mention_back"        # a role mentioned the sender back
+MENTION_BACK: Final = "mention_back"        # human re-addressed the sender, or
+                                            # the sender re-asked the human
 # --- suppressed -------------------------------------------------------------
 WITHDRAWN: Final = "withdrawn"              # author withdrew the mention
 TERMINAL: Final = "terminal"                # task done/closed
@@ -218,7 +219,42 @@ def _board_decision_exists(conn: sqlite3.Connection, task_id: str,
 
 
 def _mention_back_exists(conn: sqlite3.Connection, anchor: _Anchor,
-                         role_slug: str | None, scope: _Scope) -> bool:
+                         role_slug: str | None, scope: _Scope, *,
+                         blocking: bool) -> bool:
+    """Whether a newer mention involving the human replaced this request.
+
+    A blocking ``@human`` request (the human must answer before work continues)
+    is superseded only by human involvement: the human re-addressed the sender
+    elsewhere, or the sender asked the human again with a newer request. Pure
+    role-to-role traffic that happens to mention the sender back must not
+    dismiss a decision the human still owes — it would let the parked sender
+    resume and act without the answer.
+
+    A non-blocking mention keeps the legacy scheduler heuristic: any role
+    mentioning the sender back means the role has newer work and is no longer
+    waiting for the human.
+    """
+    if not role_slug:
+        return False
+    human_back = _activity_after_exists(
+        conn, anchor, scope,
+        clauses=("kind='mention'", "role_slug='human'",
+                 "json_extract(payload_json, '$.target')=?"),
+        params=(role_slug,))
+    if human_back:
+        return True
+    # The sender re-asked the human: the newer *request* owns the matter. A
+    # later notice from the same sender is not a replacement question.
+    if _activity_after_exists(
+            conn, anchor, scope,
+            clauses=("kind='mention'", "role_slug=?",
+                     "json_extract(payload_json, '$.target')='human'",
+                     "COALESCE(json_extract(payload_json, "
+                     "'$.reply_required'), 0)=1"),
+            params=(role_slug,)):
+        return True
+    if blocking:
+        return False
     return _activity_after_exists(
         conn, anchor, scope,
         clauses=("kind='mention'",
@@ -312,9 +348,12 @@ def resolve_mention_lifecycle(
             ["task_id=?", "role_slug='human'", "created_at >= ?"],
             [task_id, ts])
 
-    # --- superseded: a role mentioned the sender back ----------------------
+    # --- superseded: a newer mention involving the human -------------------
+    # ``reply_required`` is the producer's blocking marker: the human must
+    # answer before the parked role may continue.
     mention_back = _mention_back_exists(
-        conn, anchor, role_slug, evidence_scope)
+        conn, anchor, role_slug, evidence_scope,
+        blocking=bool(payload.get("reply_required")))
 
     # --- suppressed: terminal/archived and event-specific clears -----------
     terminal = task is not None and task["status"] in ("done", "closed")

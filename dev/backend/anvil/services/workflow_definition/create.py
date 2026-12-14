@@ -27,7 +27,7 @@ from .normalize import (
     _plan_steps, normalize_definition, validate_accepts_task_definition,
 )
 from .participants import (
-    _validate_issue_board, preview_participant_sync,
+    _validate_issue_board, definition_roles, preview_participant_sync,
     sync_workflow_participants,
 )
 from .validate import (
@@ -48,6 +48,68 @@ def terminate_running_workflows(conn: sqlite3.Connection, task_id: str,
             _terminate_running_workflow(conn, row["id"], reason, now)
         conn.commit()
         return len(rows)
+
+
+def pause_workflow(conn: sqlite3.Connection, workflow_id: str, *,
+                   reason: str, actor: str = "human") -> dict:
+    """Pause one workflow by suspending its executing runs.
+
+    The workflow stays ``running`` and its persisted ``role -> snapshot`` map is
+    never touched: pausing contains a critically bad release without silently
+    switching in-flight versions (#340). A paused run is not auto-recoverable;
+    a human must restart or terminate the workflow explicitly.
+    """
+    row = conn.execute(
+        "SELECT task_id, status FROM workflows WHERE id=?",
+        (workflow_id,)).fetchone()
+    if row is None:
+        raise LookupError(f"workflow not found: {workflow_id}")
+    from ... import run_status
+    from .. import runs as runs_service
+    paused: list[str] = []
+    with workflow_lifecycle_lock(
+            conn, row["task_id"], required=True, wait_seconds=2.0):
+        for run_row in conn.execute(
+                "SELECT id FROM runs WHERE workflow_id=? AND status IN ("
+                + run_status.sql_placeholders(
+                    run_status.EXECUTING_RUN_STATUSES) + ")",
+                (workflow_id, *run_status.EXECUTING_RUN_STATUSES)).fetchall():
+            if runs_service.set_status(
+                    conn, run_row["id"], "suspended", commit=False,
+                    suspend_kind=runs_service.SUSPEND_WORKFLOW_PAUSED,
+                    from_statuses=run_status.EXECUTING_RUN_STATUSES):
+                paused.append(run_row["id"])
+        ledger.emit_audit(
+            conn, role_slug=None, task_id=row["task_id"],
+            action="workflow.pause",
+            payload={"workflow_id": workflow_id, "task_id": row["task_id"],
+                     "paused_runs": paused, "reason": reason, "actor": actor})
+        conn.commit()
+    return {"workflow_id": workflow_id, "task_id": row["task_id"],
+            "paused_runs": paused, "status": row["status"]}
+
+
+def terminate_workflow(conn: sqlite3.Connection, workflow_id: str, *,
+                       reason: str, actor: str = "human") -> dict:
+    """Terminate one running workflow; its version map stays fixed (#340)."""
+    row = conn.execute(
+        "SELECT task_id, status FROM workflows WHERE id=?",
+        (workflow_id,)).fetchone()
+    if row is None:
+        raise LookupError(f"workflow not found: {workflow_id}")
+    with workflow_lifecycle_lock(
+            conn, row["task_id"], required=True, wait_seconds=2.0):
+        terminated = _terminate_running_workflow(
+            conn, workflow_id, reason, now_iso())
+        ledger.emit_audit(
+            conn, role_slug=None, task_id=row["task_id"],
+            action="workflow.terminate",
+            payload={"workflow_id": workflow_id, "task_id": row["task_id"],
+                     "terminated": bool(terminated), "reason": reason,
+                     "actor": actor})
+        conn.commit()
+    return {"workflow_id": workflow_id, "task_id": row["task_id"],
+            "terminated": bool(terminated)}
 
 
 def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
@@ -242,6 +304,17 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     wf_hash = weights.definition_hash(definition)
     definition_version = definition_schema_version(definition)
 
+    # #338: fix the routable Role set and each Role's published snapshot at
+    # creation, so retries/handoffs/child tasks inherit one map instead of
+    # re-reading the publish pointer. Roles declared for dynamic routing (loop
+    # bodies/slices/external nodes) are included even before they are dispatched.
+    from .. import role_space  # lazy: avoid services import cycle
+    routable_roles = (set(definition_roles(logical_definition))
+                      | set(definition_roles(definition)))
+    routable_roles |= {role for (_sid, role, *_rest) in plan if role}
+    snapshot_map = role_space.pin_workflow_map(conn, routable_roles)
+    snapshot_status = role_space.workflow_snapshot_status(snapshot_map)
+
     wid = new_id()
     now = now_iso()
     running = conn.execute(
@@ -272,11 +345,13 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
         "created_at, approved_at, updated_at, template_id, template_version, "
         "previous_workflow_id, execution_no, weight, weight_source, weight_reason, "
-        "definition_hash, definition_schema_version) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "definition_hash, definition_schema_version, role_snapshot_map, "
+        "role_snapshot_status) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (wid, task_id, jdumps(definition), "running", created_by, now, now, now,
          template_id, template_version, previous_workflow_id, execution_no,
-         weight, weight_source, weight_reason, wf_hash, definition_version),
+         weight, weight_source, weight_reason, wf_hash, definition_version,
+         jdumps(snapshot_map), snapshot_status),
     )
     ledger.emit(
         conn, "execution.started", task_id=task_id, workflow_id=wid,

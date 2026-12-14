@@ -320,8 +320,9 @@ def knowledge_cmd(
             "可用动作: " + "/".join(KNOWLEDGE_ACTIONS) +
             "。运行 `anvil knowledge -h` 查看示例。")
 
-@app.command("lesson", help="提议/补全共享经验（human 审批）。", epilog=LESSON_EPILOG,
-              short_help="共享经验：propose/fill")
+@app.command("lesson", help="提议/补全共享经验（human 审批、例外裁决）。",
+              epilog=LESSON_EPILOG,
+              short_help="共享经验：propose/fill/review")
 def lesson_cmd(
     action: str = typer.Argument("propose"),
     text: str = typer.Argument(None),
@@ -341,9 +342,13 @@ def lesson_cmd(
     apply: bool = typer.Option(
         False, "--apply",
         help="consolidate：执行存量整合（enforce）；默认只读 dry-run 预览"),
+    cluster: str = typer.Option(
+        None, "--cluster", help="review：例外 cluster id"),
+    verdict: str = typer.Option(
+        None, "--verdict", help="review：merge | keep-separate"),
     json_out: bool = typer.Option(False, "--json"),
 ):
-    """anvil lesson propose|fill|dry-run|consolidate"""
+    """anvil lesson propose|fill|dry-run|consolidate|review"""
     fields: dict[str, str] = {}
     for raw in field or []:
         if "=" not in raw:
@@ -397,9 +402,24 @@ def lesson_cmd(
         else:
             _emit(_call("GET", "/api/v1/lessons/consolidation/dry-run",
                         params=params or None), json_out)
+    elif action == "review":
+        normalized = str(verdict or "merge").strip().lower().replace("-", "_")
+        if not cluster:
+            _usage_error(
+                "lesson review 需要 --cluster",
+                "先从收件箱例外卡或 dry-run 报告取得 cluster id，例如 "
+                "`anvil lesson review --cluster <repo:L1,L2> --verdict merge`。")
+        if normalized not in ("merge", "keep_separate"):
+            _usage_error(
+                f"unknown review verdict: {verdict}",
+                "支持 --verdict merge 或 --verdict keep-separate。")
+        _emit(_call("POST", "/api/v1/lessons/consolidation/review", {
+            "cluster_id": cluster,
+            "verdict": normalized,
+        }), json_out)
     else:
         _usage_error(
             f"unknown lesson action: {action}",
-            "支持 propose/fill/dry-run/consolidate；例如 `anvil lesson "
+            "支持 propose/fill/dry-run/consolidate/review；例如 `anvil lesson "
             "consolidate --apply --repo <name>`，或 `anvil lesson "
-            "dry-run --json`。")
+            "review --cluster <id> --verdict merge`。")

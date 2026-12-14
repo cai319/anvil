@@ -46,6 +46,9 @@ def approve_candidate(candidate_id: str, conn=Depends(get_db),
             conn, candidate_id, actor=auth.role or "human")
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except rsi_service.StaleApproval as exc:
+        # The baseline/candidate moved after the evaluation; re-evaluate first.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"candidate_id": candidate_id, "version": version}
@@ -85,6 +88,35 @@ def ensure_baseline(slug: str, conn=Depends(get_db),
         return role_space.ensure_baseline(conn, slug)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/roles/{slug}/publish")
+def publish_status(slug: str, conn=Depends(get_db),
+                   auth: Auth = Depends(get_auth)):
+    access.assert_role_self(conn, auth, slug)
+    try:
+        return role_space.publish_status(conn, slug)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/roles/{slug}/publish")
+def publish_role(slug: str, body: dict | None = None,
+                 conn=Depends(get_db),
+                 auth: Auth = Depends(require_human)):
+    # Omit ``expected_version`` to let the server read the pointer at publish
+    # entry; send it to reject a stale/concurrent publish with 409.
+    kwargs: dict = {}
+    if body is not None and "expected_version" in body:
+        kwargs["expected_version"] = body["expected_version"]
+    try:
+        return role_space.publish(
+            conn, slug, actor=auth.role or "human", **kwargs)
+    except role_space.PublishConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        status = 404 if "role not found" in str(exc) else 422
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 @router.post("/roles/{slug}/versions/{version}/switch")
@@ -143,9 +175,37 @@ def trigger(slug: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     return rsi_service.due(conn, slug)
 
 
+@router.post("/rsi/roles/{slug}/backfill")
+def rsi_backfill(slug: str, limit: int = 20, conn=Depends(get_db),
+                 auth: Auth = Depends(require_human)):
+    """Replay valid reflection artifacts from previously failed runs."""
+    if roles_service.get(conn, slug) is None:
+        raise HTTPException(status_code=404, detail="role not found")
+    return {"items": rsi_service.backfill_reflections(
+        conn, role=slug, limit=limit)}
+
+
+@router.get("/rsi/roles/{slug}/status")
+def rsi_status(slug: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """RSI health: last reflection cycles, outcomes, errors, next due."""
+    access.assert_role_self(conn, auth, slug)
+    if roles_service.get(conn, slug) is None:
+        raise HTTPException(status_code=404, detail="role not found")
+    try:
+        return rsi_service.status(conn, slug)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 class PurgeIn(BaseModel):
     versions: list[int] = Field(default_factory=list)
     dry_run: bool = True
+
+
+class GcIn(BaseModel):
+    retention_days: int | None = None
+    limit: int | None = None
+    dry_run: bool = False
 
 
 @router.get("/roles/{slug}/working-set")
@@ -183,6 +243,21 @@ def versions_purge(slug: str, body: PurgeIn, conn=Depends(get_db),
                    auth: Auth = Depends(require_human)):
     return role_space.purge_versions(
         conn, slug, body.versions, dry_run=body.dry_run)
+
+
+@router.post("/roles/{slug}/versions/gc")
+def snapshot_gc(slug: str, body: GcIn | None = None, conn=Depends(get_db),
+                auth: Auth = Depends(require_human)):
+    """Reclaim unreferenced published snapshots (human, explicit only)."""
+    body = body or GcIn()
+    try:
+        return role_space.collect_garbage(
+            conn, slug, retention_days=body.retention_days,
+            limit=body.limit, dry_run=body.dry_run,
+            actor=auth.role or "human")
+    except ValueError as exc:
+        status = 404 if "role not found" in str(exc) else 422
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 @router.get("/roles/{slug}/versions/{version}/export")
@@ -270,8 +345,11 @@ def freeze_suite(suite_id: str, conn=Depends(get_db),
                  auth: Auth = Depends(require_human)):
     try:
         digest = eval_suite.freeze(suite_id)
-    except ValueError as exc:
+    except eval_suite.SuiteNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except eval_suite.SuiteNotQualified as exc:
+        # An unqualified promotion suite cannot be frozen into evidence.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"suite_id": suite_id, "digest": digest}
 
 
@@ -312,7 +390,7 @@ def enqueue_evaluation(slug: str, body: EvalIn, conn=Depends(get_db),
             version = rsi_service.candidate_version_snapshot(
                 conn, body.candidate_id)
             candidate_version = int(version["version"])
-            if candidate["status"] in ("draft", "queued"):
+            if candidate["status"] in ("draft", "queued", "inconclusive"):
                 proposals_service.transition_candidate(
                     conn, body.candidate_id, "evaluating",
                     decided_by=auth.role or "human",

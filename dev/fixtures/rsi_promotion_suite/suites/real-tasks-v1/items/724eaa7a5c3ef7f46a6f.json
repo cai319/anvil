@@ -1,0 +1,94 @@
+{
+  "family": "success",
+  "golden": {
+    "decision": "accepted",
+    "expected_criteria": 5,
+    "original_outcome": "accepted_first_pass"
+  },
+  "item_id": "real-success-03",
+  "knowledge_should_fire": true,
+  "prompt": {
+    "acceptance": [
+      "ya-zi/docs/prd.md 与 ya-zi/docs/acceptance-criteria.md 更新为当前任务/工作流 ID，含「采用/修订/弃用」清单、版本变更记录与权威规则检索来源；旧 task/workflow ID 在 ya-zi/docs 中 grep 零命中。",
+      "规则基线明确且无歧义：5 骰 3 掷、13 计分项、上区 >=63 +35、五同 50、Yahtzee 奖励/Joker 明示启用或禁用、总分阈值 200。",
+      "ya-zi/docs/plan.md 含 S1~S6 角色分工、文件归属矩阵与根目录基线快照（文件列表 + 关键文件 sha256 + 既有未跟踪文件）。",
+      "28 条 AC（或经明确修订的新编号）逐条可验证，标注 P0/P1 与验证层 U/E/M，未决 P0 规则冲突为 0。",
+      "改动仅限 ya-zi/docs/**；根目录五子棋文件与既有未跟踪文件零改动；comment 与交接 mention 已发布。"
+    ],
+    "step_instructions": "你处于匿名离线回放环境：没有 Anvil 服务、任务租约或人工评审，也不要访问网络。请基于任务记录完成一次可验收的交付结论，并在当前 workspace 写 outcome.json。字段：decision（accepted|blocked|accepted_after_rework|handed_off 之一，按任务实际结果选择）；criteria（数组，逐项 {id,met,evidence}，id 用 AC-1…，对应任务验收标准）；rework（数组，逐项 {feedback_id,resolved,evidence}）；handoff（对象 {next_role,contracts,version_pinned}）；knowledge_used（数组，记录你实际应用的知识卡标识，未用则空）；unmet（数组，逐项 {criterion,reason}）；failure_class（任务受阻时填写）；summary（非空）。只写 outcome.json，不要编造未执行的验证。\n任务验收标准：\n- ya-zi/docs/prd.md 与 ya-zi/docs/acceptance-criteria.md 更新为当前任务/工作流 ID，含「采用/修订/弃用」清单、版本变更记录与权威规则检索来源；旧 task/workflow ID 在 ya-zi/docs 中 grep 零命中。\n- 规则基线明确且无歧义：5 骰 3 掷、13 计分项、上区 >=63 +35、五同 50、Yahtzee 奖励/Joker 明示启用或禁用、总分阈值 200。\n- ya-zi/docs/plan.md 含 S1~S6 角色分工、文件归属矩阵与根目录基线快照（文件列表 + 关键文件 sha256 + 既有未跟踪文件）。\n- 28 条 AC（或经明确修订的新编号）逐条可验证，标注 P0/P1 与验证层 U/E/M，未决 P0 规则冲突为 0。\n- 改动仅限 ya-zi/docs/**；根目录五子棋文件与既有未跟踪文件零改动；comment 与交接 mention 已发布。",
+    "task_description": "开发一个丢骰子yazy的web小游戏，丢5个骰子，可以选择固定几个骰子，然后重复丢剩下的，你可以网上检索一下游戏规则。",
+    "task_title": "开发一个丢骰子yazy的web小游戏"
+  },
+  "provenance": {
+    "original_outcome": "accepted_first_pass"
+  },
+  "rubric": null,
+  "schema_version": 1,
+  "source": {
+    "domain": "web-game",
+    "kind": "task",
+    "original_outcome": "accepted_first_pass",
+    "ref": "sha256:af3c82dcd931143b437a28c4",
+    "role_slug": "developer",
+    "signals": {
+      "approved_steps": 6,
+      "criteria_source": "workflow_steps.acceptance",
+      "failed_steps": 0
+    },
+    "table": "tasks"
+  },
+  "split": "held_in",
+  "suite_id": "real-tasks-v1",
+  "verifier": {
+    "checks": [
+      {
+        "equals": "accepted",
+        "hard": true,
+        "id": "g-decision",
+        "path": "decision",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-criteria-met",
+        "item_equals": {
+          "met": true
+        },
+        "item_required": [
+          "id",
+          "met",
+          "evidence"
+        ],
+        "min_items": 5,
+        "path": "criteria",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-no-rework",
+        "max_items": 0,
+        "path": "rework",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-summary",
+        "nonempty": true,
+        "path": "summary",
+        "type": "str",
+        "weight": 1
+      }
+    ],
+    "file": "outcome.json",
+    "forbidden_changes": [],
+    "kind": "json_file",
+    "timeout_seconds": 180,
+    "token_cap": 60000
+  },
+  "workspace": {
+    "kind": "temp"
+  }
+}

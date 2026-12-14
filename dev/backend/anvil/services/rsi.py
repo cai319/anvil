@@ -14,9 +14,25 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import config, run_status
-from ..util import now_iso
+from ..util import jdumps, now_iso
 from . import ledger
-from . import rsi_operators
+from . import knowledge_guard, rsi_operators
+
+# Strategy content is gated by role_rsi_strategy_publishing; knowledge cards
+# (memory_card) stay available under their own controls (#333).
+STRATEGY_PUBLISH_TARGETS = frozenset(
+    {"instruction.strategy", "principles", "playbook"})
+STRATEGY_PUBLISH_BLOCKED_ACTION = "rsi.strategy_publish_blocked"
+
+
+class StaleApproval(ValueError):
+    """An approval/evaluation no longer matches the current baseline.
+
+    The human decision was made against ``baseline_digest``; re-pinning or
+    publishing a different baseline makes it unusable until re-evaluated.
+    """
+
+
 
 OBS_EVENT = "rsi.observation"
 SEED_EVENT = "rsi.harvest_seed"
@@ -25,10 +41,21 @@ DEFERRED_EVENT = "rsi.deferred"
 PREEMPT_EVENT = "rsi.preempted"
 RETRO_EVENT = "rsi.retrospective"
 INGEST_EVENT = "rsi.reflection_ingested"
+OUTPUT_EVENT = "rsi.reflection_output"
 INGEST_SOURCE = "rsi_reflection_ingest"
+OUTPUT_SOURCE = "rsi_reflection_output"
+BACKFILL_SOURCE = "rsi_reflection_backfill"
 _KNOWLEDGE_KINDS = {
     "personal_lesson", "insight", "convention", "decision", "failure_scenario",
     "module_knowledge", "vulnerability_pattern", "task_finding",
+}
+# notes.NOTE_KINDS does not carry insight/convention/task_finding; map to the
+# closest retrievable role-knowledge kind instead of letting the note layer
+# silently coerce them to the generic "note".
+_NOTE_KIND_MAP = {
+    "insight": "personal_lesson",
+    "convention": "personal_lesson",
+    "task_finding": "personal_lesson",
 }
 _SECRET_RE = re.compile(
     r"(?i)\b(token|secret|password|api[_-]?key|authorization)\b"
@@ -51,6 +78,36 @@ SEVERE_TRIGGERS = {"step_failure", "rework", "review_reject"}
 
 def enabled() -> bool:
     return bool(getattr(config, "ROLE_RSI_ENABLED", False))
+
+
+def strategy_publishing_enabled() -> bool:
+    """Production Strategy publishing is off unless a human enables it."""
+    return bool(getattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", False))
+
+
+def guard_strategy_publishing(conn: sqlite3.Connection, *, role: str,
+                              entry: str, targets: list[str]) -> None:
+    """Refuse Strategy publication when the flag is off; audit the attempt.
+
+    Called by every apply/publish entry, including direct service calls, so a
+    probe cannot bypass the switch. Knowledge-card edits are not Strategy and
+    never call this guard.
+    """
+    if strategy_publishing_enabled() or not targets:
+        return
+    ledger.emit_audit(
+        conn, role_slug=role or "system",
+        task_id=None,
+        action=STRATEGY_PUBLISH_BLOCKED_ACTION,
+        payload=jdumps({
+            "entry": entry,
+            "role": role,
+            "targets": sorted(set(targets)),
+        }),
+        now=now_iso())
+    conn.commit()
+    raise ValueError(
+        "strategy publishing is disabled (role_rsi_strategy_publishing)")
 
 
 def role_enabled(conn: sqlite3.Connection, role: str) -> bool:
@@ -150,10 +207,52 @@ def _default_completion_key(conn: sqlite3.Connection, task_id: str) -> str:
     return str(row["updated_at"] if row else now_iso())
 
 
+def _business_key_label(role: str, task_id: str, completion_key: str) -> str:
+    """Canonical encoding of the business key; never a delimited join.
+
+    ``role``/``task_id``/``completion_key`` are arbitrary text, so a plain
+    ``"a|b|c"`` join could alias two different tuples. This label is fed to a
+    hash only as an index key; identity lives in ``rsi_observations``.
+    """
+    return json.dumps([role, task_id, completion_key], ensure_ascii=False,
+                      separators=(",", ":"))
+
+
+def purge_observations_for_task(conn: sqlite3.Connection, task_id: str, *,
+                                commit: bool = True) -> int:
+    """Drop task-scoped observation identities (task deletion cascade).
+
+    ``rsi_observations`` is owned by this module; other services must call this
+    seam instead of issuing their own DELETE.
+    """
+    cur = conn.execute(
+        "DELETE FROM rsi_observations WHERE task_id=?", (str(task_id),))
+    if commit:
+        conn.commit()
+    return cur.rowcount
+
+
+def purge_observations_for_role(conn: sqlite3.Connection, role: str, *,
+                                commit: bool = True) -> int:
+    """Drop a Role's observation identities before the Role row is deleted."""
+    cur = conn.execute(
+        "DELETE FROM rsi_observations WHERE role_slug=?", (str(role),))
+    if commit:
+        conn.commit()
+    return cur.rowcount
+
+
 def _observe_role(conn: sqlite3.Connection, *, task_id: str, role: str,
                   trigger: str, key: str, source: str,
                   extra: dict | None = None) -> dict:
-    label = f"{role}|{task_id}|{trigger}|{key}"
+    key = str(key)
+    existing = conn.execute(
+        "SELECT event_id FROM rsi_observations "
+        "WHERE role_slug=? AND task_id=? AND completion_key=?",
+        (role, task_id, key)).fetchone()
+    if existing is not None:
+        return {"role": role, "event_id": int(existing["event_id"]),
+                "created": False}
     payload = {
         "role": role,
         "task_id": task_id,
@@ -164,9 +263,16 @@ def _observe_role(conn: sqlite3.Connection, *, task_id: str, role: str,
     }
     if extra:
         payload.update(extra)
-    return _emit_once(
+    result = _emit_once(
         conn, OBS_EVENT, task_id=task_id, role=role, trigger=trigger, key=key,
-        payload=payload, source="rsi_observation", source_id=_stable_id(label))
+        payload=payload, source="rsi_observation",
+        source_id=_stable_id(_business_key_label(role, task_id, key)))
+    conn.execute(
+        "INSERT OR IGNORE INTO rsi_observations "
+        "(role_slug, task_id, completion_key, event_id, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (role, task_id, key, int(result["event_id"]), now_iso()))
+    return result
 
 
 def _seed_role(conn: sqlite3.Connection, *, task_id: str, role: str, key: str) -> dict:
@@ -253,12 +359,13 @@ def list_observations(conn: sqlite3.Connection, role: str,
                       *, limit: int = 50) -> list[dict]:
     limit = max(1, min(int(limit), 500))
     rows = conn.execute(
-        "SELECT * FROM events WHERE event_type=? ORDER BY id DESC LIMIT ?",
-        (OBS_EVENT, max(limit * 5, 50))).fetchall()
+        "SELECT * FROM events WHERE event_type=? AND actor=? "
+        "ORDER BY id DESC LIMIT ?",
+        (OBS_EVENT, role, limit)).fetchall()
     out = []
     for row in rows:
         payload = _payload(row)
-        if payload.get("role") != role:
+        if payload.get("role") not in (None, role):
             continue
         out.append({
             "event_id": int(row["id"]),
@@ -266,8 +373,6 @@ def list_observations(conn: sqlite3.Connection, role: str,
             "task_id": row["task_id"],
             **payload,
         })
-        if len(out) >= limit:
-            break
     return out
 
 
@@ -290,18 +395,26 @@ def _reflection_starts(conn: sqlite3.Connection, role: str) -> list[str]:
     return [str(r["ts"]) for r in rows]
 
 
-def due(conn: sqlite3.Connection, role: str) -> dict:
-    """Volume/severity/cadence/cooldown/quota trigger decision (no LLM)."""
+def due(conn: sqlite3.Connection, role: str, *,
+        window_hours: int = 24 * 7) -> dict:
+    """Volume/severity/cadence/cooldown/quota trigger decision (no LLM).
+
+    Observations are bounded to a rolling window; an old review reject must not
+    keep the role "due forever" after the cooldown. The cooldown branch is the
+    daily cap (one reflection per 24h); a separate unreachable daily-cap branch
+    was removed in v1.85.
+    """
     if not enabled():
         return {"due": False, "reason": "disabled", "observations": 0}
     if not role_enabled(conn, role):
         return {"due": False, "reason": "role_disabled", "observations": 0}
-    observations = list_observations(conn, role, limit=100)
+    observations = [
+        item for item in list_observations(conn, role, limit=100)
+        if _within(item.get("ts") or item.get("observed_at"), window_hours)
+    ]
     starts = _reflection_starts(conn, role)
     if starts and _within(starts[0], 24):
         return {"due": False, "reason": "cooldown", "observations": len(observations)}
-    if sum(1 for ts in starts if _within(ts, 24)) >= 1:
-        return {"due": False, "reason": "daily_cap", "observations": len(observations)}
     if sum(1 for ts in starts if _within(ts, 24 * 7)) >= 3:
         return {"due": False, "reason": "weekly_cap", "observations": len(observations)}
     severe = [o for o in observations if o.get("trigger") in SEVERE_TRIGGERS]
@@ -313,11 +426,13 @@ def due(conn: sqlite3.Connection, role: str) -> dict:
 
 
 def mark_reflection_started(conn: sqlite3.Connection, role: str,
-                            *, cycle_key: str) -> int:
+                            *, cycle_key: str,
+                            run_id: str | None = None) -> int:
     if not enabled():
         return 0
     label = f"start|{role}|{cycle_key}"
-    payload = {"role": role, "cycle_key": cycle_key, "started_at": now_iso()}
+    payload = {"role": role, "cycle_key": cycle_key, "run_id": run_id,
+               "started_at": now_iso()}
     result = _emit_once(
         conn, REFLECTION_EVENT, task_id=None, role=role, trigger="reflection",
         key=cycle_key, payload=payload, source="rsi_reflection",
@@ -375,40 +490,72 @@ def preempt(conn: sqlite3.Connection, role: str, *, reason: str = "task wake") -
 def soak_check(conn: sqlite3.Connection, role: str, version: int, *,
                baseline_version: int | None = None,
                min_runs: int = 5, noise: float = 0.05) -> dict:
-    """Regression check for the SOAKING window; auto-rollback to a prior version."""
+    """Regression check for the SOAKING window.
+
+    Automatic rollback targets the snapshot bound when the watched release was
+    published, and re-checks the publish pointer first: if a later release has
+    already won, this stale check holds instead of overwriting it (#340).
+    ``baseline_version`` is retained for legacy callers only; a bound target
+    always takes precedence.
+    """
     if not enabled() or not bool(getattr(config, "ROLE_RSI_AUTO_ROLLBACK", False)):
         return {"action": "hold", "reason": "disabled"}
     from . import role_space
-    if baseline_version is None:
-        row = conn.execute(
-            "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
-            "AND version<? AND status != 'deleted' ORDER BY version DESC LIMIT 1",
-            (role, version)).fetchone()
-        if row is None:
-            return {"action": "hold", "reason": "no baseline"}
-        baseline_version = int(row["version"])
-    current = role_space.actual_performance(conn, role, version)
-    baseline = role_space.actual_performance(conn, role, baseline_version)
+    pointer = role_space.publish_pointer(conn, role)
+    if pointer is None:
+        return {"action": "hold", "reason": "no publish pointer"}
+    watched = int(version)
+    if int(pointer["version"]) != watched:
+        # A later release is the current execution fact. A stale check must
+        # never roll it back.
+        return {"action": "hold", "reason": "pointer_changed",
+                "watched_version": watched,
+                "pointer_version": int(pointer["version"])}
+    target_version = pointer.get("rollback_version")
+    if target_version is None and baseline_version is not None:
+        # Legacy explicit target (no publish-time binding available). The
+        # pointer re-check above and the CAS below still guard against a later
+        # release.
+        target_version = int(baseline_version)
+    if target_version is None:
+        return {"action": "hold", "reason": "no rollback target"}
+    target_version = int(target_version)
+    current = role_space.actual_performance(conn, role, watched)
+    baseline = role_space.actual_performance(conn, role, target_version)
     if current["runs"] < min_runs or baseline["runs"] < min_runs:
         return {"action": "hold", "reason": "insufficient_data",
                 "current": current, "baseline": baseline}
     regressed = (
         current["success_rate"] + noise < baseline["success_rate"]
         or current["rework_rate"] > baseline["rework_rate"] + noise
+        or current["first_pass_yield"] + noise < baseline["first_pass_yield"]
+        or current["review_reject_rate"] > baseline["review_reject_rate"] + noise
     )
     if not regressed:
         return {"action": "hold", "reason": "stable",
                 "current": current, "baseline": baseline}
-    role_space.switch(conn, role, baseline_version)
+    try:
+        role_space.rollback(
+            conn, role, target_version, actor="rsi",
+            expected_version=watched, reason="soak_regression")
+    except role_space.PublishConflict:
+        # Lost a race with a later release; never overwrite it.
+        return {"action": "hold", "reason": "pointer_changed",
+                "watched_version": watched}
+    except ValueError:
+        # The bound target is missing/corrupt (for example GC'd); hold rather
+        # than crash the scheduler.
+        return {"action": "hold", "reason": "rollback_target_unavailable",
+                "to_version": target_version}
     ledger.emit(
         conn, "rsi.auto_rollback", actor_type="system", actor="rsi",
-        payload={"role": role, "from_version": version,
-                 "to_version": baseline_version,
+        payload={"role": role, "from_version": watched,
+                 "to_version": target_version,
                  "current": current, "baseline": baseline,
                  "noise": noise})
     conn.commit()
-    return {"action": "rolled_back", "from_version": version,
-            "to_version": baseline_version,
+    return {"action": "rolled_back", "from_version": watched,
+            "to_version": target_version,
             "current": current, "baseline": baseline}
 
 
@@ -423,87 +570,11 @@ def build_evidence(conn: sqlite3.Connection, role: str, *,
                    limit: int = 20) -> dict:
     """Deterministic, redacted evidence bundle for one reflection cycle.
 
-    Only task-level summaries and aggregate diagnosis cross into the RSI
-    context; hidden eval item content/IDs never enter this payload.
+    The implementation lives in :mod:`services.rsi_episodes`; this function is
+    the stable seam used by the reflection prompt and tests.
     """
-    from . import role_eval, role_space
-    observations = list_observations(conn, role, limit=limit)
-    episodes = []
-    for obs in observations:
-        episodes.append({
-            "trigger": obs.get("trigger"),
-            "task_id": obs.get("task_id"),
-            "task_title": redact(obs.get("task_title") or "", 200),
-            "source": obs.get("source"),
-            "step_id": obs.get("step_id"),
-            "failure_class": obs.get("failure_class"),
-            "feedback": redact(obs.get("feedback") or "", 800),
-            "observed_at": obs.get("observed_at") or obs.get("ts"),
-        })
-    retrospectives = []
-    for row in conn.execute(
-            "SELECT payload_json, ts FROM events WHERE event_type=? AND actor=? "
-            "ORDER BY id DESC LIMIT 5", (RETRO_EVENT, role)).fetchall():
-        try:
-            payload = json.loads(row["payload_json"] or "{}")
-        except json.JSONDecodeError:
-            payload = {}
-        retrospectives.append({
-            "task_id": payload.get("task_id"),
-            "content": redact(payload.get("content") or "", 1200),
-            "ts": row["ts"],
-        })
-    try:
-        working_set = role_space.working_set(conn, role)
-    except Exception:  # noqa: BLE001 —— 工作集不可用不应阻断反思
-        working_set = {"base_version": None, "count": 0, "hash": None,
-                       "cards": []}
-    diagnosis: dict = {}
-    try:
-        recent = role_eval.list_runs(conn, role, limit=1)
-        if recent:
-            diagnosis = recent[0].get("diagnosis") or {}
-    except Exception:  # noqa: BLE001
-        diagnosis = {}
-    from . import governance
-    try:
-        focus = governance.get_setting(conn, f"rsi.focus.{role}", {}) or {}
-    except Exception:  # noqa: BLE001
-        focus = {}
-    stats = [
-        {"status": str(r["status"]), "count": int(r["c"])}
-        for r in conn.execute(
-            "SELECT status, COUNT(*) AS c FROM proposals WHERE role_slug=? "
-            "AND kind='strategy' GROUP BY status", (role,)).fetchall()
-    ]
-    negative = [
-        {"candidate_id": r["id"], "reason": redact(r["decision_note"] or "", 300)}
-        for r in conn.execute(
-            "SELECT id, decision_note FROM proposals WHERE role_slug=? "
-            "AND kind='strategy' AND status IN ('rejected','inconclusive','rolled_back') "
-            "ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 5",
-            (role,)).fetchall()
-    ]
-    return {
-        "role_slug": role,
-        "window": {
-            "from": observations[-1]["ts"] if observations else None,
-            "to": now_iso(),
-        },
-        "base_version": _active_version(conn, role),
-        "working_set": {
-            "base_version": working_set.get("base_version"),
-            "count": working_set.get("count", 0),
-            "hash": working_set.get("hash"),
-            "cards": [c.get("path") for c in working_set.get("cards", [])],
-        },
-        "episodes": episodes,
-        "retrospectives": retrospectives,
-        "diagnosis": diagnosis,
-        "operator_stats": stats,
-        "negative_results": negative,
-        "focus": focus if isinstance(focus, dict) else {},
-    }
+    from . import rsi_episodes
+    return rsi_episodes.build_evidence(conn, role, limit=limit)
 
 
 def _read_role_text(path, limit: int = 6000) -> str:
@@ -514,18 +585,23 @@ def _read_role_text(path, limit: int = 6000) -> str:
 
 
 def build_reflection_prompt(conn: sqlite3.Connection, role: str, *,
-                            cycle_key: str) -> str:
-    """Build the RSI reflection prompt from the aggregate evidence bundle."""
+                            cycle_key: str, home=None) -> str:
+    """Build the RSI reflection prompt from the aggregate evidence bundle.
+
+    ``home`` points at the run's pinned published snapshot so the reflection
+    prompt reads Role content from the snapshot, not live files. It defaults to
+    the live role home for legacy/unpinned runs.
+    """
     from . import role_space
     evidence = build_evidence(conn, role, limit=12)
-    home = role_space.role_home(role)
+    home = Path(home) if home is not None else role_space.role_home(role)
     instruction = _read_role_text(home / "instruction.md")
     principles = _read_role_text(home / "PRINCIPLES.md", 3000)
+    knowledge_index = evidence.get("knowledge_index") or []
     notes = [
-        str(r["path"]) for r in conn.execute(
-            "SELECT path FROM notes WHERE role_slug=? AND scope='role' "
-            "ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 20",
-            (role,)).fetchall()
+        f"{item.get('kind') or 'note'} · {item.get('title') or ''}"
+        f" — {item.get('tldr') or ''} ({item.get('path')})"
+        for item in knowledge_index
     ]
     operators = "\n".join(
         f"- {name}: tier={tier}, target={target}"
@@ -589,7 +665,7 @@ def build_reflection_prompt(conn: sqlite3.Connection, role: str, *,
         instruction or "(未标记；整份视为 Charter，不可编辑)",
         "### PRINCIPLES.md",
         principles or "(空)",
-        "### 角色知识/playbook 路径",
+        "### 角色知识索引（标题/TLDR；正文按需）",
         "\n".join(f"- {p}" for p in notes) or "(空)",
         "## 证据包（JSON）",
         json.dumps(evidence, ensure_ascii=False, indent=2),
@@ -604,18 +680,39 @@ def start_reflection(conn: sqlite3.Connection, role: str, *,
                      prompt_body: str = "",
                      cycle_key: str | None = None) -> dict | None:
     """Create a one-shot no-task reflection run in its dedicated context slot."""
-    if not role_enabled(conn, role) or not bool(
-            getattr(config, "ROLE_RSI_REFLECTION", True)):
+    from . import operations
+    if (not role_enabled(conn, role) or operations.cycles_stopped(conn)
+            or not bool(getattr(config, "ROLE_RSI_REFLECTION", True))):
         return None
-    from . import runs as runs_service
+    from . import role_space, runs as runs_service
     key = cycle_key or "RSI-" + hashlib.sha1(
         f"{role}|{now_iso()}".encode("utf-8")).hexdigest()[:12]
-    body = build_reflection_prompt(conn, role, cycle_key=key)
+    # #337: pin the reflection run to one published snapshot at creation and
+    # build the prompt from that snapshot's content, never the live role home.
+    snapshot = None
+    body = None
+    if bool(config.ROLE_SNAPSHOT_PINNING_ENABLED):
+        try:
+            snapshot = role_space.resolve_run_snapshot(conn, role)
+        except role_space.SnapshotUnavailable:
+            snapshot = None  # create_run records the auditable failure
+        if snapshot is not None:
+            with tempfile.TemporaryDirectory(
+                    prefix=f"anvil-rsi-reflect-{role}-") as tmp:
+                home = role_space.materialize_snapshot(
+                    conn, role, int(snapshot.version),
+                    str(snapshot.manifest_digest), Path(tmp))
+                body = build_reflection_prompt(
+                    conn, role, cycle_key=key, home=home)
+    if body is None:
+        body = build_reflection_prompt(conn, role, cycle_key=key)
     if prompt_body.strip():
         body += "\n## 本轮触发\n" + redact(prompt_body, 1000)
     run = runs_service.create_run(
-        conn, role, None, prompt=body, origin="rsi_reflect")
-    mark_reflection_started(conn, role, cycle_key=key)
+        conn, role, None, prompt=body, origin="rsi_reflect",
+        completion_policy="turn", snapshot=snapshot)
+    if run.get("status") != "failed":
+        mark_reflection_started(conn, role, cycle_key=key, run_id=run["id"])
     return run
 
 
@@ -639,7 +736,8 @@ def candidate_version_snapshot(conn: sqlite3.Connection, candidate_id: str, *,
     candidate = proposals.get_candidate(conn, candidate_id)
     if candidate is None:
         raise LookupError(candidate_id)
-    if candidate["status"] not in ("draft", "pending", "evaluating"):
+    if candidate["status"] not in (
+            "draft", "queued", "pending", "evaluating", "inconclusive"):
         raise ValueError(f"candidate is {candidate['status']}, not evaluable")
     role = candidate["role_slug"]
     if not force:
@@ -681,8 +779,11 @@ def candidate_version_snapshot(conn: sqlite3.Connection, candidate_id: str, *,
         elif target == "principles":
             current = overrides.get("PRINCIPLES.md")
             if current is None:
-                path = home / "PRINCIPLES.md"
-                current = path.read_bytes() if path.is_file() else b""
+                from . import memory
+                text = memory.read_principles(
+                    role, max_chars=int(getattr(
+                        config, "MEMORY_PRINCIPLES_MAX_CHARS", 2048)))
+                current = text.encode("utf-8")
             merged = (current.decode("utf-8").rstrip() + "\n" +
                       content + "\n").strip() + "\n"
             if len(merged) > int(getattr(
@@ -720,21 +821,66 @@ def candidate_version_snapshot(conn: sqlite3.Connection, candidate_id: str, *,
 
 
 def _write_card(conn: sqlite3.Connection, role: str, path: str, content: str,
-                *, cycle_id: str | None) -> None:
-    from . import role_space
-    home = role_space.role_home(role)
-    role_space._write_role_file(home, path, content.encode("utf-8"))
-    note_id = "N-" + hashlib.sha1(f"{role}|{path}".encode("utf-8")).hexdigest()[:20]
-    now = now_iso()
+                *, cycle_id: str | None, title: str | None = None,
+                tldr: str | None = None, fields: dict | None = None,
+                kind: str = "personal_lesson", commit: bool = True) -> None:
+    """Write an RSI-owned experience card through the shared learning intake.
+
+    - Paths must stay under ``notes/memory/cards/`` and must not clobber a
+      human/system card.
+    - Exact duplicates reuse ``lesson_identity.fingerprint`` so the same lesson
+      does not accumulate one file per reflection cycle.
+    - ``memory.write_note`` supplies the metadata header, FTS trigger and
+      title/tldr/fields that retrieval ranks on.
+    """
+    from .. import lesson_identity
+    from . import memory
+    rel = str(path or "").strip().replace("\\", "/")
+    if rel.startswith("notes/"):
+        db_path = rel[len("notes/"):]
+    else:
+        db_path = rel
+    if not db_path.startswith("memory/cards/"):
+        raise ValueError("RSI card path must start with notes/memory/cards/")
+    existing = conn.execute(
+        "SELECT id, origin, last_modified_by, content_hash FROM notes "
+        "WHERE role_slug=? AND path=?", (role, db_path)).fetchone()
+    if existing is not None and (
+            str(existing["origin"] or "") not in ("", "rsi")
+            or str(existing["last_modified_by"] or "") == "human"):
+        raise ValueError(f"card path is not RSI-owned: {db_path}")
+    clean_title = str(title or "").strip()
+    clean_tldr = str(tldr or "").strip()
+    fields = fields if isinstance(fields, dict) else {}
+    kind = _NOTE_KIND_MAP.get(kind, kind)
+    kind = kind if kind in _KNOWLEDGE_KINDS else "personal_lesson"
+    fp = lesson_identity.fingerprint(content, fields)
+    duplicate = conn.execute(
+        "SELECT path FROM notes WHERE role_slug=? AND content_hash=? "
+        "AND kind=? AND scope='role' AND status='active' "
+        "AND origin='rsi' AND path<>? LIMIT 1",
+        (role, fp, kind, db_path)).fetchone()
+    if duplicate is not None:
+        conn.execute(
+            "UPDATE notes SET updated_at=?, source_cycle_id=?, "
+            "last_modified_by='rsi' WHERE role_slug=? AND path=?",
+            (now_iso(), cycle_id, role, duplicate["path"]))
+        if commit:
+            conn.commit()
+        return
+    memory.write_note(
+        conn, role, db_path, content,
+        kind=kind, scope="role", mode="replace", source="rsi",
+        status="active", title=clean_title or None, tldr=clean_tldr or None,
+        fields=fields, updated_at=now_iso(), commit=commit,
+    )
     conn.execute(
-        "INSERT INTO notes (id, role_slug, path, content, created_at, kind, scope, "
-        "origin, source_cycle_id, last_modified_by, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT(role_slug, path) DO UPDATE SET content=excluded.content, "
-        "origin='rsi', source_cycle_id=excluded.source_cycle_id, "
-        "last_modified_by='rsi', updated_at=excluded.updated_at",
-        (note_id, role, path, content, now, "personal_lesson", "role", "rsi",
-         cycle_id, "rsi", now))
+        "UPDATE notes SET origin='rsi', source_cycle_id=?, "
+        "last_modified_by='rsi', content_hash=? "
+        "WHERE role_slug=? AND path=?",
+        (cycle_id, fp, role, db_path))
+    if commit:
+        conn.commit()
 
 
 _STRATEGY_RE = re.compile(
@@ -743,21 +889,29 @@ _STRATEGY_RE = re.compile(
 
 
 def _apply_edit(conn: sqlite3.Connection, role: str, edit: dict,
-                *, cycle_id: str | None) -> None:
+                *, cycle_id: str | None, commit: bool = True) -> None:
     from . import role_space
     home = role_space.role_home(role)
     target = edit["target"]
     content = str(edit.get("content_md") or "").strip()
     if target == "memory_card":
-        _write_card(conn, role, edit["path"], content, cycle_id=cycle_id)
+        _write_card(conn, role, edit["path"], content, cycle_id=cycle_id,
+                    commit=commit)
     elif target == "playbook":
         role_space._write_role_file(home, edit["path"], content.encode("utf-8"))
     elif target == "principles":
-        path = home / "PRINCIPLES.md"
-        current = path.read_text(encoding="utf-8") if path.is_file() else ""
+        # Seed from the *effective* principles, including the legacy MEMORY.md
+        # fallback. Writing only the edit would silently drop the fallback once
+        # PRINCIPLES.md exists, which is a real behavior regression.
+        from . import memory
+        current = memory.read_principles(
+            role, max_chars=int(getattr(
+                config, "MEMORY_PRINCIPLES_MAX_CHARS", 2048)))
         merged = (current.rstrip() + "\n" + content + "\n").strip() + "\n"
         if len(merged) > int(getattr(config, "MEMORY_PRINCIPLES_MAX_CHARS", 2048)):
-            raise ValueError("principles exceed max chars")
+            raise ValueError(
+                "principles exceed max chars; run `anvil memory compact "
+                f"--role {role}` before promoting")
         role_space._write_role_file(home, "PRINCIPLES.md", merged.encode("utf-8"))
     elif target == "instruction.strategy":
         path = home / "instruction.md"
@@ -771,6 +925,152 @@ def _apply_edit(conn: sqlite3.Connection, role: str, edit: dict,
         raise ValueError(f"unsupported target: {target}")
 
 
+def _validate_edits_before_apply(conn: sqlite3.Connection, role: str,
+                                 edits: list[dict]) -> None:
+    """Reject edits that would fail after an earlier edit already mutated home.
+
+    Promotion writes the live role home; validation must happen before the
+    first write so a bad second edit cannot leave a partial, unversioned drift.
+    """
+    from . import role_space
+    home = role_space.role_home(role)
+    principles_limit = int(getattr(config, "MEMORY_PRINCIPLES_MAX_CHARS", 2048))
+    principles_added = ""
+    for edit in edits:
+        target = edit["target"]
+        content = str(edit.get("content_md") or "").strip()
+        if target == "principles":
+            from . import memory
+            current = memory.read_principles(
+                role, max_chars=principles_limit)
+            merged = (current.rstrip() + principles_added + "\n" +
+                      content + "\n").strip() + "\n"
+            if len(merged) > principles_limit:
+                raise ValueError(
+                    "principles exceed max chars; run `anvil memory compact "
+                    f"--role {role}` before promoting")
+            principles_added += "\n" + content
+        elif target == "instruction.strategy":
+            path = home / "instruction.md"
+            current = path.read_text(encoding="utf-8") if path.is_file() else ""
+            if not _STRATEGY_RE.search(current):
+                raise ValueError("instruction has no ANVIL:STRATEGY block")
+        elif target == "memory_card":
+            rel = str(edit.get("path") or "").strip()
+            db_path = rel[len("notes/"):] if rel.startswith("notes/") else rel
+            row = conn.execute(
+                "SELECT origin, last_modified_by FROM notes "
+                "WHERE role_slug=? AND path=?", (role, db_path)).fetchone()
+            if row is not None and (
+                    str(row["origin"] or "") not in ("", "rsi")
+                    or str(row["last_modified_by"] or "") == "human"):
+                raise ValueError(f"card path is not RSI-owned: {db_path}")
+
+
+def _verify_approval_digests(conn: sqlite3.Connection, candidate: dict,
+                             eval_row) -> None:
+    """#342: reject an approval whose baseline/candidate/suite/config drifted.
+
+    An evaluation without digest binding predates the staleness contract and
+    cannot prove what it measured, so it fails closed and requires
+    re-evaluation instead of silently applying.
+    """
+    from . import eval_suite, role_space
+    baseline_digest = str(eval_row["baseline_digest"] or "")
+    if not baseline_digest:
+        raise StaleApproval(
+            "approval was recorded without digest binding; "
+            "re-evaluate before applying")
+    candidate_digest = str(eval_row["candidate_digest"] or "")
+    suite_digest = str(eval_row["suite_digest"] or "")
+    config_digest = str(eval_row["eval_config_digest"] or "")
+    if not candidate_digest or not suite_digest or not config_digest:
+        raise StaleApproval(
+            "approval is not fully digest-bound; re-evaluate before applying")
+    # The approval must not have drifted from the evaluation it cites.
+    for field in ("baseline_digest", "candidate_digest", "suite_digest",
+                  "eval_config_digest"):
+        approved = str(candidate.get(field) or "")
+        measured = str(eval_row[field] or "")
+        if approved and measured and approved != measured:
+            raise StaleApproval(
+                f"approval is stale: {field} differs from its evaluation")
+    # Baseline and candidate intentionally use different identities. The
+    # baseline is compared by *content* digest so a no-op republish (same
+    # content, new snapshot row/version) keeps the approval valid; the
+    # candidate is compared by its immutable *manifest* digest so any real
+    # snapshot change invalidates the approval. See role_eval.evaluate.
+    current = role_space.baseline_snapshot(conn, candidate["role_slug"])
+    if current is None or current["content_digest"] != baseline_digest:
+        raise StaleApproval(
+            "approval is stale: baseline changed since evaluation")
+    current_candidate = role_space.version_digest(
+        conn, candidate["role_slug"], int(eval_row["candidate_version"] or 0))
+    if current_candidate and current_candidate != candidate_digest:
+        raise StaleApproval(
+            "approval is stale: candidate snapshot changed since evaluation")
+    suite_id = str(eval_row["suite_id"] or "")
+    if suite_id:
+        try:
+            current_suite = eval_suite.load_suite(suite_id)["digest"]
+        except (ValueError, OSError) as exc:
+            raise StaleApproval(
+                "approval is stale: suite is no longer verifiable") from exc
+        if current_suite != suite_digest:
+            raise StaleApproval(
+                "approval is stale: suite changed since evaluation")
+
+
+def _edit_file_path(edit: dict) -> str | None:
+    """Role-home-relative file an edit writes, or ``None`` for DB-only edits."""
+    target = edit.get("target")
+    if target == "memory_card":
+        rel = str(edit.get("path") or "").strip().replace("\\", "/")
+        return rel or None
+    if target == "playbook":
+        rel = str(edit.get("path") or "").strip().replace("\\", "/")
+        return rel or None
+    if target == "principles":
+        return "PRINCIPLES.md"
+    if target == "instruction.strategy":
+        return "instruction.md"
+    return None
+
+
+def _backup_edit_files(role: str, edits: list[dict]) -> dict[str, bytes | None]:
+    """Capture the prior bytes of every role-home file a promotion will write.
+
+    ``None`` means the file did not exist, so rollback removes it. Deduped by
+    relative path; validation of escaping paths already happened before apply.
+    """
+    from . import role_space
+    home = role_space.role_home(role)
+    backups: dict[str, bytes | None] = {}
+    for edit in edits:
+        rel = _edit_file_path(edit)
+        if rel is None or rel in backups:
+            continue
+        backups[rel] = role_space._read_relative(home, rel)
+    return backups
+
+
+def _restore_edit_files(role: str, backups: dict[str, bytes | None]) -> None:
+    """Restore role-home files captured by :func:`_backup_edit_files`."""
+    from . import role_space
+    home = role_space.role_home(role)
+    for rel, data in backups.items():
+        if data is None:
+            target = (home / rel).resolve()
+            try:
+                target.relative_to(home.resolve())
+            except ValueError as exc:
+                raise ValueError(f"path escapes role home: {rel}") from exc
+            if target.is_file():
+                target.unlink()
+            continue
+        role_space._write_role_file(home, rel, data)
+
+
 def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
                       actor: str = "human") -> dict:
     """Apply a validated candidate and create an active evolution version."""
@@ -780,50 +1080,81 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
     candidate = proposals.get_candidate(conn, candidate_id)
     if candidate is None:
         raise LookupError(candidate_id)
-    if candidate["status"] not in ("draft", "pending"):
-        raise ValueError(f"candidate is {candidate['status']}, expected draft/pending")
+    if candidate["status"] != "pending":
+        raise ValueError(
+            f"candidate is {candidate['status']}; only a pending candidate "
+            "with a promote evaluation can be applied")
     edits = rsi_operators.validate_edits(candidate["edits"])
-    if bool(getattr(config, "ROLE_RSI_EVALUATION", False)) and any(
-            e["target"] in ("instruction.strategy", "principles", "playbook")
-            for e in edits):
-        eval_id = candidate.get("eval_id")
-        if not eval_id:
-            raise ValueError("evaluation is required before promoting strategy edits")
-        eval_row = conn.execute(
-            "SELECT verdict FROM eval_runs WHERE id=?", (eval_id,)).fetchone()
-        if eval_row is None or eval_row["verdict"] != "promote":
-            raise ValueError("candidate evaluation verdict is not promote")
-    for edit in edits:
-        _apply_edit(conn, candidate["role_slug"], edit,
-                    cycle_id=candidate.get("cycle_id"))
-    active = next((x for x in role_space.list_versions(
-        conn, candidate["role_slug"], kind="evolution", status="active")), None)
-    parent = candidate.get("base_version") or (
-        active["version"] if active else None)
-    row = conn.execute(
-        "SELECT definition_json FROM roles WHERE slug=?",
-        (candidate["role_slug"],)).fetchone()
-    definition = json.loads(row["definition_json"] or "{}") if row else {}
-    version = role_space.snapshot(
-        conn, candidate["role_slug"], kind="evolution", source="rsi_promote",
-        status="active", parent_version=parent, charter_definition=definition,
-        eval_run_id=candidate.get("eval_id"), note=f"candidate:{candidate_id}")
-    conn.execute(
-        "UPDATE role_versions SET origin_candidate_id=?, promoted_at=?, "
-        "promoted_by=? WHERE slug=? AND version=?",
-        (candidate_id, now_iso(), actor, candidate["role_slug"],
-         version["version"]))
-    conn.commit()
-    proposals.mark_applied(conn, candidate_id, version["version"], decided_by=actor)
-    from . import human_todo_sources
-    human_todo_sources.close(
-        conn, "rsi_candidate", object_id=candidate_id, action="approve",
-        by=actor, note="rsi_promoted")
-    ledger.emit(
-        conn, "rsi.candidate_applied", actor_type="human", actor=actor,
-        payload={"role": candidate["role_slug"], "candidate_id": candidate_id,
-                 "version": version["version"]})
-    conn.commit()
+    guard_strategy_publishing(
+        conn, role=candidate["role_slug"], entry="rsi.promote_candidate",
+        targets=[edit["target"] for edit in edits
+                 if edit["target"] in STRATEGY_PUBLISH_TARGETS])
+    _validate_edits_before_apply(conn, candidate["role_slug"], edits)
+    # v1.85 invariant: HITL and application require an automatic promote
+    # verdict. The human decides risk/policy, not "is it better".
+    eval_id = candidate.get("eval_id")
+    if not eval_id:
+        raise ValueError(
+            "evaluation is required before applying an RSI candidate")
+    eval_row = conn.execute(
+        "SELECT verdict,status,baseline_version,baseline_digest,"
+        "candidate_version,candidate_digest,suite_id,suite_digest,"
+        "eval_config_digest FROM eval_runs WHERE id=?", (eval_id,)).fetchone()
+    if (eval_row is None or eval_row["verdict"] != "promote"
+            or eval_row["status"] != "done"):
+        raise ValueError("candidate evaluation verdict is not promote")
+    # #342: a promote verdict is only valid for the digests it measured.
+    _verify_approval_digests(conn, candidate, eval_row)
+    # v1.86: apply edits, snapshot, candidate status and todo closure in one
+    # transaction. Every helper below accepts ``commit=False``; the only
+    # commit is the one at the end. Role-home edits are file writes, so capture
+    # their prior bytes too: a failed promote restores both the DB transaction
+    # and the files instead of leaving unversioned drift that a later publish
+    # could freeze while the candidate is still pending.
+    file_backups = _backup_edit_files(candidate["role_slug"], edits)
+    try:
+        for edit in edits:
+            _apply_edit(conn, candidate["role_slug"], edit,
+                        cycle_id=candidate.get("cycle_id"), commit=False)
+        active = next((x for x in role_space.list_versions(
+            conn, candidate["role_slug"], kind="evolution", status="active")), None)
+        parent = candidate.get("base_version") or (
+            active["version"] if active else None)
+        row = conn.execute(
+            "SELECT definition_json FROM roles WHERE slug=?",
+            (candidate["role_slug"],)).fetchone()
+        definition = json.loads(row["definition_json"] or "{}") if row else {}
+        version = role_space.snapshot(
+            conn, candidate["role_slug"], kind="evolution", source="rsi_promote",
+            status="active", parent_version=parent, charter_definition=definition,
+            eval_run_id=candidate.get("eval_id"),
+            note=f"candidate:{candidate_id}", commit=False)
+        conn.execute(
+            "UPDATE role_versions SET origin_candidate_id=?, promoted_at=?, "
+            "promoted_by=? WHERE slug=? AND version=?",
+            (candidate_id, now_iso(), actor, candidate["role_slug"],
+             version["version"]))
+        proposals.mark_applied(
+            conn, candidate_id, version["version"], decided_by=actor,
+            commit=False)
+        from . import human_todo_sources
+        human_todo_sources.close(
+            conn, "rsi_candidate", object_id=candidate_id, action="approve",
+            by=actor, note="rsi_promoted")
+        ledger.emit(
+            conn, "rsi.candidate_applied", actor_type="human", actor=actor,
+            payload={"role": candidate["role_slug"], "candidate_id": candidate_id,
+                     "version": version["version"]})
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        try:
+            _restore_edit_files(candidate["role_slug"], file_backups)
+        except Exception:  # noqa: BLE001 —— 恢复失败不掩盖原始异常
+            logger.exception(
+                "failed to restore role files after promote rollback role=%s "
+                "candidate=%s", candidate["role_slug"], candidate_id)
+        raise
     return version
 
 
@@ -883,9 +1214,22 @@ def _ingest_knowledge(conn: sqlite3.Connection, role: str, cycle: str,
         if rsi_operators.contains_forbidden(body):
             errors.append(f"knowledge[{idx}] contains a forbidden instruction")
             continue
+        # #334: generated knowledge crosses the same untrusted-data boundary as
+        # retrieved knowledge. Charter overrides and tool/permission grants are
+        # never written as cards.
+        if not knowledge_guard.is_safe(body):
+            errors.append(
+                f"knowledge[{idx}] contains a prompt-injection instruction: "
+                + ",".join(knowledge_guard.injection_reasons(body)))
+            continue
         digest = hashlib.sha1(body.encode("utf-8")).hexdigest()[:10]
         path = (f"notes/memory/cards/rsi-{_safe_segment(cycle)}-{idx}-{digest}.md")
-        _write_card(conn, role, path, body, cycle_id=cycle)
+        _write_card(
+            conn, role, path, body, cycle_id=cycle,
+            title=redact(item.get("title") or "", 200),
+            tldr=redact(item.get("tldr") or "", 800),
+            fields=item.get("fields") if isinstance(item.get("fields"), dict) else {},
+            kind=str(item.get("kind") or "personal_lesson"))
         written += 1
     return written, errors
 
@@ -908,20 +1252,31 @@ def _ingest_edits(conn: sqlite3.Connection, role: str, cycle: str,
     errors: list[str] = []
     for edit in direct:
         try:
-            _write_card(conn, role, edit["path"], edit["content_md"],
-                        cycle_id=cycle)
+            content = str(edit["content_md"])
+            if not knowledge_guard.is_safe(content):
+                errors.append(
+                    f"apply {edit['operator']}: contains a prompt-injection "
+                    "instruction: "
+                    + ",".join(knowledge_guard.injection_reasons(content)))
+                continue
+            _write_card(
+                conn, role, edit["path"], content, cycle_id=cycle,
+                title=content.strip().splitlines()[0][:80] if content.strip() else None,
+                tldr=" ".join(content.split())[:200])
             applied += 1
         except (OSError, ValueError) as exc:
             errors.append(f"apply {edit['operator']}: {exc}")
     candidates = 0
     if pending:
         from . import proposals
+        # Identity is the edit set, not the cycle: the same principle proposed
+        # in a later reflection must dedupe against the still-open candidate.
         dedupe = hashlib.sha1(
-            (role + "|" + cycle + "|" +
+            (role + "|" +
              json.dumps(pending, sort_keys=True, ensure_ascii=False)
              ).encode("utf-8")).hexdigest()[:20]
         try:
-            proposals.create_candidate(
+            cand = proposals.create_candidate(
                 conn, role, cycle_id=cycle, edits=pending,
                 tier=("human_approval" if any(
                     e["tier"] == "human_approval" for e in pending)
@@ -933,9 +1288,31 @@ def _ingest_edits(conn: sqlite3.Connection, role: str, cycle: str,
                 diagnosis={"source": "rsi_reflection", "cycle_id": cycle},
                 rationale=redact(pending[0].get("diagnosis_ref") or "", 500),
                 risk=redact(str(pending[0].get("predicted_regressions") or ""), 500),
-                status="draft",
+                # A candidate starts outside HITL. It can only reach the human
+                # queue after the automatic evaluator returns `promote`.
+                status="queued",
             )
             candidates = 1
+            if bool(getattr(config, "ROLE_RSI_EVAL_AUTO", True)):
+                try:
+                    from . import role_eval
+                    version = candidate_version_snapshot(conn, cand["id"])
+                    role_eval.auto_enqueue(
+                        conn, candidate_id=cand["id"], role_slug=role,
+                        candidate_version=int(version["version"]),
+                        baseline_version=cand.get("base_version"),
+                        suite_id=getattr(
+                            config, "ROLE_RSI_EVAL_SUITE", "default"))
+                except Exception as exc:  # noqa: BLE001
+                    try:
+                        proposals.transition_candidate(
+                            conn, cand["id"], "inconclusive",
+                            decided_by="rsi_evaluator",
+                            decision_note=(
+                                f"candidate eval setup failed: {exc}")[:500])
+                    except Exception:  # noqa: BLE001
+                        pass
+                    errors.append(f"candidate eval: {exc}")
         except (ValueError, sqlite3.Error) as exc:
             errors.append(f"candidate: {exc}")
     return applied, candidates, errors
@@ -1026,31 +1403,63 @@ def _ingest_runtime_issues(conn: sqlite3.Connection, role: str, cycle: str,
     return created, errors
 
 
+def _reflection_output(run) -> dict | None:
+    """Read the structured reflection result from the run log, if present.
+
+    The log is the artifact; the run status is lifecycle metadata. A preempted
+    or suspended run can still carry a complete final JSON object, so ingestion
+    must not use ``status`` as a proxy for "no output".
+    """
+    path = run["log_path"]
+    if not path:
+        return None
+    try:
+        text = open(path, encoding="utf-8", errors="ignore").read()[-2_000_000:]
+    except OSError:
+        return None
+    return _reflection_json(text)
+
+
+def _emit_output(conn: sqlite3.Connection, run, data: dict) -> None:
+    """Persist the parsed reflection artifact independently of ingestion."""
+    run_id = str(run["id"])
+    payload = {
+        "run_id": run_id,
+        "role": str(run["role_slug"]),
+        "cycle_id": str(data.get("cycle_id") or _cycle_from_prompt(run["prompt"])),
+        "schema_version": data.get("schema_version"),
+        "output": data,
+    }
+    try:
+        _emit_once(
+            conn, OUTPUT_EVENT, task_id=None, role=str(run["role_slug"]),
+            trigger="output", key=run_id, payload=payload,
+            source=OUTPUT_SOURCE, source_id=_stable_id(f"output|{run_id}"))
+    except sqlite3.Error:
+        # Artifact emission is best-effort; ingestion below is the source of truth.
+        pass
+
+
 def _ingest_reflection_run(conn: sqlite3.Connection, run) -> dict:
     role = str(run["role_slug"])
     run_id = str(run["id"])
+    status = str(run["status"])
     cycle = _cycle_from_prompt(run["prompt"])
     summary = {
-        "run_id": run_id, "role": role, "cycle_id": cycle,
+        "run_id": run_id, "role": role, "cycle_id": cycle, "run_status": status,
         "outcome": "ingested", "knowledge_cards": 0, "candidates": 0,
         "role_proposals": 0, "runtime_proposals": 0, "errors": [],
     }
-    if str(run["status"]) != "completed":
-        summary["outcome"] = "run_failed"
-        return summary
-    path = run["log_path"]
-    if not path:
-        summary["outcome"] = "no_log"
-        return summary
-    try:
-        text = open(path, encoding="utf-8", errors="ignore").read()[-2_000_000:]
-    except OSError as exc:
-        summary["outcome"] = "no_log"
-        summary["errors"].append(str(exc))
-        return summary
-    data = _reflection_json(text)
+    data = _reflection_output(run)
     if data is None:
-        summary["outcome"] = "parse_failed"
+        if status == "suspended":
+            # Turn ended but no parseable output: leave the run for a later
+            # turn/preemption instead of permanently recording a false failure.
+            summary["outcome"] = "pending"
+        elif status != "completed":
+            summary["outcome"] = "run_failed"
+        else:
+            summary["outcome"] = "parse_failed"
         return summary
     if data.get("schema_version") != 1:
         summary["outcome"] = "invalid_schema"
@@ -1060,6 +1469,7 @@ def _ingest_reflection_run(conn: sqlite3.Connection, run) -> dict:
         return summary
     cycle = str(data.get("cycle_id") or cycle)
     summary["cycle_id"] = cycle
+    _emit_output(conn, run, data)
     knowledge, errors = _ingest_knowledge(
         conn, role, cycle, data.get("knowledge_items") or [])
     applied, candidates, edit_errors = _ingest_edits(
@@ -1079,16 +1489,32 @@ def _ingest_reflection_run(conn: sqlite3.Connection, run) -> dict:
                or summary["role_proposals"] or summary["runtime_proposals"])
     if not changed:
         summary["outcome"] = "no_change"
+    if status != "completed":
+        summary["recovered_from_status"] = status
+        if status == "suspended":
+            # A suspended one-shot run has finished its turn; closing it here
+            # also releases the RSI active-run quota.
+            from . import runs as runs_service
+            runs_service.set_status(
+                conn, run_id, "completed", ended_at=now_iso(),
+                from_statuses=("suspended",), commit=False)
     return summary
 
 
 def reap_reflections(conn: sqlite3.Connection, *, limit: int = 10) -> list[dict]:
-    """Ingest terminal rsi_reflect runs exactly once, then emit an audit event."""
+    """Ingest reflection artifacts exactly once, regardless of run status.
+
+    Scans terminal runs and suspended one-shot runs. `suspended` is included
+    because the persistent runtime historically parked reflection runs there;
+    a complete log artifact is still recoverable. Runs with no artifact are
+    skipped (``outcome='pending'``) and retried on a later tick.
+    """
     if not enabled():
         return []
+    statuses = tuple(run_status.TERMINAL_RUN_STATUSES) + ("suspended",)
     rows = conn.execute(
         "SELECT * FROM runs WHERE origin='rsi_reflect' AND status IN "
-        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
+        f"({run_status.sql_list(statuses)}) "
         "ORDER BY COALESCE(ended_at, started_at) "
         "LIMIT ?", (max(1, min(int(limit), 100)),)).fetchall()
     out: list[dict] = []
@@ -1101,6 +1527,10 @@ def reap_reflections(conn: sqlite3.Connection, *, limit: int = 10) -> list[dict]
         except Exception as exc:  # noqa: BLE001 —— 单轮输出坏不能拖垮调度器
             summary = {"run_id": str(run["id"]), "role": str(run["role_slug"]),
                        "outcome": "ingest_failed", "errors": [str(exc)]}
+        if summary.get("outcome") == "pending":
+            # No artifact yet; do not write an ingest marker, so a later tick
+            # can retry after the turn completes or the log is flushed.
+            continue
         try:
             _emit_once(
                 conn, INGEST_EVENT, task_id=None, role=str(run["role_slug"]),
@@ -1112,6 +1542,259 @@ def reap_reflections(conn: sqlite3.Connection, *, limit: int = 10) -> list[dict]
         conn.commit()
         out.append(summary)
     return out
+
+
+def backfill_reflections(conn: sqlite3.Connection, *, role: str | None = None,
+                         limit: int = 20) -> list[dict]:
+    """Replay valid artifacts from runs already marked ``run_failed``.
+
+    The v1.85 lifecycle bug wrote an ingest marker even when the log contained
+    a valid JSON object. This explicit, idempotent admin action re-reads those
+    artifacts without rewriting run history or deleting the original audit.
+    """
+    if not enabled():
+        return []
+    statuses = tuple(run_status.TERMINAL_RUN_STATUSES) + ("suspended",)
+    clauses = ["origin='rsi_reflect'",
+               f"status IN ({run_status.sql_list(statuses)})"]
+    params: list[object] = []
+    if role:
+        clauses.append("role_slug=?")
+        params.append(role)
+    params.append(max(1, min(int(limit), 100)))
+    rows = conn.execute(
+        "SELECT * FROM runs WHERE " + " AND ".join(clauses) +
+        " ORDER BY COALESCE(ended_at, started_at) LIMIT ?", params).fetchall()
+    out: list[dict] = []
+    for run in rows:
+        if _reflection_output(run) is None:
+            continue
+        marker = _stable_id(f"backfill|{run['id']}")
+        if _existing(conn, BACKFILL_SOURCE, marker) is not None:
+            continue
+        # Only replay cycles the old lifecycle recorded as failed. A completed
+        # no_change cycle has nothing to recover.
+        prior = conn.execute(
+            "SELECT payload_json FROM events WHERE source=? AND source_id=?",
+            (INGEST_SOURCE, _stable_id(f"ingest|{run['id']}"))).fetchone()
+        if prior is not None and _payload(prior).get("outcome") != "run_failed":
+            continue
+        summary = _ingest_reflection_run(conn, run)
+        try:
+            _emit_once(
+                conn, INGEST_EVENT, task_id=None, role=str(run["role_slug"]),
+                trigger="backfill", key=str(run["id"]), payload=summary,
+                source=BACKFILL_SOURCE, source_id=marker)
+        except sqlite3.Error:
+            conn.rollback()
+            continue
+        conn.commit()
+        out.append(summary)
+    return out
+
+
+def _recent_type_events(conn: sqlite3.Connection, event_type: str, role: str,
+                        *, limit: int = 10) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, ts, payload_json FROM events WHERE event_type=? AND actor=? "
+        "ORDER BY id DESC LIMIT ?", (event_type, role, limit)).fetchall()
+    return [{"event_id": int(row["id"]), "ts": row["ts"],
+             "payload": _payload(row)} for row in rows]
+
+
+def status(conn: sqlite3.Connection, role: str) -> dict:
+    """Read-only RSI health surface for the Evolution page and ``rsi show``.
+
+    Answers three questions the candidate list cannot: did reflection run, why
+    did it stop, and what will trigger the next cycle. Never mutates state.
+    """
+    role_row = conn.execute(
+        "SELECT slug FROM roles WHERE slug=?", (role,)).fetchone()
+    if role_row is None:
+        raise LookupError(role)
+    global_on = enabled()
+    role_on = role_enabled(conn, role)
+    starts = _recent_type_events(conn, REFLECTION_EVENT, role, limit=10)
+    ingests = _recent_type_events(conn, INGEST_EVENT, role, limit=10)
+    preempts = _recent_type_events(conn, PREEMPT_EVENT, role, limit=10)
+    deferred = _recent_type_events(conn, DEFERRED_EVENT, role, limit=10)
+
+    ingest_by_run = {str(item["payload"].get("run_id")): item
+                     for item in ingests if item["payload"].get("run_id")}
+    ingest_by_cycle = {str(item["payload"].get("cycle_id")): item
+                       for item in ingests if item["payload"].get("cycle_id")}
+    preempt_by_run = {str(item["payload"].get("run_id")): item
+                      for item in preempts if item["payload"].get("run_id")}
+
+    cycles: list[dict] = []
+    for start in starts:
+        payload = start["payload"]
+        cycle_id = str(payload.get("cycle_key") or payload.get("cycle_id") or "")
+        run_id = str(payload.get("run_id") or "")
+        ingest = ingest_by_run.get(run_id) or ingest_by_cycle.get(cycle_id)
+        run_row = conn.execute(
+            "SELECT id, status, failure_class, started_at, ended_at "
+            "FROM runs WHERE id=?", (run_id,)).fetchone() if run_id else None
+        preempt = preempt_by_run.get(run_id)
+        cycles.append({
+            "cycle_id": cycle_id,
+            "started_at": payload.get("started_at") or start["ts"],
+            "run_id": run_id or None,
+            "run_status": run_row["status"] if run_row else None,
+            "failure_class": run_row["failure_class"] if run_row else None,
+            "preempted_at": (preempt["ts"] if preempt else None),
+            "ingested_at": (ingest["ts"] if ingest else None),
+            "outcome": (ingest["payload"].get("outcome") if ingest else None),
+            "knowledge_cards": int(
+                (ingest["payload"].get("knowledge_cards") or 0) if ingest else 0),
+            "candidates": int(
+                (ingest["payload"].get("candidates") or 0) if ingest else 0),
+            "recovered_from_status": (
+                ingest["payload"].get("recovered_from_status") if ingest else None),
+            "errors": list((ingest["payload"].get("errors") or []) if ingest else []),
+        })
+
+    failure_outcomes = {
+        "run_failed", "parse_failed", "invalid_schema", "role_mismatch",
+        "no_log", "ingest_failed", "pending",
+    }
+    counts = {
+        "started": len(starts),
+        "ingested": len(ingests),
+        "run_failed": sum(
+            1 for item in ingests
+            if item["payload"].get("outcome") == "run_failed"),
+        "no_change": sum(
+            1 for item in ingests
+            if item["payload"].get("outcome") == "no_change"),
+        "knowledge_cards": sum(int(item["payload"].get("knowledge_cards") or 0)
+                               for item in ingests),
+        "candidates": sum(int(item["payload"].get("candidates") or 0)
+                          for item in ingests),
+        "pending": sum(1 for item in ingests
+                       if item["payload"].get("outcome") == "pending"),
+    }
+    latest_ingest = ingests[0]["payload"] if ingests else None
+    last_error = None
+    for item in ingests:
+        payload = item["payload"]
+        if (payload.get("outcome") in failure_outcomes
+                or payload.get("errors")):
+            last_error = {
+                "at": item["ts"],
+                "outcome": payload.get("outcome"),
+                "run_id": payload.get("run_id"),
+                "cycle_id": payload.get("cycle_id"),
+                "errors": list(payload.get("errors") or []),
+            }
+            break
+    active = conn.execute(
+        "SELECT id, status, started_at FROM runs WHERE role_slug=? "
+        "AND origin='rsi_reflect' AND status IN "
+        f"({run_status.sql_list(run_status.CONCURRENCY_RUN_STATUSES)}) "
+        "ORDER BY started_at DESC LIMIT 1", (role,)).fetchone()
+
+    latest_outcome = (latest_ingest or {}).get("outcome")
+    if not global_on:
+        health = "disabled"
+    elif not role_on:
+        health = "role_disabled"
+    elif not starts and not ingests:
+        health = "idle"
+    elif latest_outcome in failure_outcomes:
+        health = "degraded"
+    else:
+        health = "ok"
+
+    observations = list_observations(conn, role, limit=20)
+    from . import role_performance
+    base_version = _active_version(conn, role)
+    performance = role_performance.performance(
+        conn, role, version=base_version) if base_version is not None \
+        else role_performance.performance(conn, role)
+    from . import eval_suite
+    suite_id = str(getattr(config, "ROLE_RSI_EVAL_SUITE", "default"))
+    try:
+        suite_status = eval_suite.status(suite_id)
+        suite_ready = bool(suite_status.get("ready"))
+        suite_counts = suite_status.get("counts")
+        suite_gate = suite_status.get("gate")
+        promotion_qualified = bool(suite_status.get("qualified"))
+        shadow_only = bool(suite_status.get("shadow_only", True))
+    except (ValueError, OSError):
+        suite_ready = False
+        suite_counts = None
+        suite_gate = None
+        promotion_qualified = False
+        shadow_only = True
+    if health == "ok" and not suite_ready:
+        # Evaluation is the admission gate; without a ready suite no candidate
+        # can be proven, so the role's RSI loop is degraded even if reflection
+        # itself is healthy.
+        health = "degraded"
+    queued_evals = int(conn.execute(
+        "SELECT COUNT(*) FROM eval_runs WHERE status IN ('queued','running')"
+    ).fetchone()[0])
+    blocked_candidates = int(conn.execute(
+        "SELECT COUNT(*) FROM proposals WHERE role_slug=? AND kind='strategy' "
+        "AND status IN ('queued','evaluating','inconclusive')",
+        (role,)).fetchone()[0])
+    unverified_applied = int(conn.execute(
+        "SELECT COUNT(*) FROM proposals p "
+        "LEFT JOIN eval_runs e ON e.id=p.eval_id "
+        "WHERE p.role_slug=? AND p.kind='strategy' AND p.status='applied' "
+        "AND (p.eval_id IS NULL OR e.verdict!='promote')",
+        (role,)).fetchone()[0])
+    result = {
+        "role": role,
+        "enabled": global_on,
+        "role_enabled": role_on,
+        "health": health,
+        "counts": counts,
+        "latest_ingest": latest_ingest,
+        "last_error": last_error,
+        "active_reflection": dict(active) if active else None,
+        "last_deferred": (deferred[0] if deferred else None),
+        "cycles": cycles,
+        "observations": {
+            "count": len(observations),
+            "latest_at": observations[0]["ts"] if observations else None,
+            "triggers": sorted({str(o.get("trigger") or "")
+                                for o in observations if o.get("trigger")}),
+        },
+        "performance": performance,
+        "evaluation": {
+            "suite_id": suite_id,
+            "suite_ready": suite_ready,
+            "suite_counts": suite_counts,
+            "suite_gate": suite_gate,
+            "promotion_qualified": promotion_qualified,
+            "shadow_only": shadow_only,
+            "queued_evals": queued_evals,
+            "blocked_candidates": blocked_candidates,
+            "unverified_applied": unverified_applied,
+            "hitl_requires_promote": True,
+        },
+        "next_due": due(conn, role),
+    }
+    # #336: completion-path RSI observability must be visible, not a taboo.
+    try:
+        from . import rsi_completion_path
+        result["completion_overhead"] = rsi_completion_path.summary(
+            conn, role=role)
+    except Exception:  # noqa: BLE001 —— 观测面不可用不应阻断状态面
+        pass
+    # REE-SHADOW-4 / REE-READ-4: read-only redacted evaluations for ``rsi show``.
+    # Only aggregate trends; per-task scores, human comments and rater identity
+    # are never selected. Never feeds soak / promotion / rollback / readiness.
+    try:
+        from . import role_evaluation
+        if role_evaluation.rsi_evidence_enabled():
+            result["evaluations"] = role_evaluation.rsi_evidence_block(
+                conn, role)
+    except Exception:  # noqa: BLE001 —— 评价块不可用不应阻断状态面
+        pass
+    return result
 
 
 def record_retro(conn: sqlite3.Connection, role: str, task_id: str,

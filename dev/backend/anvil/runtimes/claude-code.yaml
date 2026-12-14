@@ -36,6 +36,7 @@ invocation:
     - "{{ effort }}"
     - "--mcp-config"
     - "{{ workspace_path }}/.mcp.json"
+    - "--"
     - "{{ prompt }}"
   cwd: "{{ workspace_path }}"
   env:
@@ -45,6 +46,13 @@ invocation:
     ANVIL_TOKEN: "{{ session_token }}"
   timeout_seconds: 3600
   exit_code_success: [0]
+
+# 隐藏回放评估专用参数（插入在 prompt 分隔符 `--` 之前）。
+# JSON 结果包含 usage，评估器据此计算 token 成本比。
+eval:
+  args:
+    - "--output-format"
+    - "json"
 
 # 常驻会话（每角色一个长期进程；唤醒 = stdin 投递消息；空闲超时退出后 --resume 恢复上下文）
 session:

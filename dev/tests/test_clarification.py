@@ -13,10 +13,18 @@ import pytest
 
 from anvil import config
 from anvil.db import connect
-from anvil.services import clarification, inbox, roles, task_workspace, tasks
+from anvil.services import (
+    clarification, inbox, ledger as ledger_service, roles, task_workspace, tasks)
 from anvil.util import ConflictError, new_id, now_iso
 
 from tests.mention_test_support import assert_mention_intent, last_mention_payload
+
+# 合法问题批次：至少一题、每题至少两个带 key 的选项（#348/#10）。
+_VALID_BATCH = (
+    "```anvil-questions\n"
+    '{"questions":[{"id":"scope","text":"范围？",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A"}]}\n```')
 
 
 def _task(conn, tid: str = "T1", **fields) -> dict:
@@ -506,7 +514,7 @@ def test_question_batches_count_as_rounds_by_default(conn):
     """默认只统计带合法 anvil-questions 的问题批次；确认/进度 mention 不计轮。"""
     _task(conn)
     clarification.start(conn, "T1")
-    marker = "```anvil-questions\n{\"questions\":[{\"text\":\"范围？\"}]}\n```"
+    marker = _VALID_BATCH
     tasks.mention(conn, "T1", "cindy", "human", "没有结构化问题")
     assert clarification.get_state(conn, "T1")["round"] == 0
     # human 主动发言/追问，即使正文提到问题块，也不计数。
@@ -524,7 +532,7 @@ def test_same_turn_question_batches_count_once(conn):
     """同一回合（同一 run）的多个问题块按最近序号去重，只计一轮。"""
     _task(conn)
     clarification.start(conn, "T1")
-    marker = "```anvil-questions\n{\"questions\":[{\"text\":\"范围？\"}]}\n```"
+    marker = _VALID_BATCH
     tasks.mention(conn, "T1", "cindy", "human", marker, run_id="run-A")
     tasks.mention(conn, "T1", "cindy", "human", marker, run_id="run-A")
     assert clarification.get_state(conn, "T1")["round"] == 1
@@ -537,7 +545,7 @@ def test_switch_on_restores_any_mention_counting(conn, monkeypatch):
     monkeypatch.setattr(config, "CLARIFY_ROUNDS_ANY_MENTION", True)
     _task(conn)
     clarification.start(conn, "T1")
-    marker = "```anvil-questions\n{\"questions\":[{\"text\":\"范围？\"}]}\n```"
+    marker = _VALID_BATCH
     tasks.mention(conn, "T1", "cindy", "human", "没有结构化问题")
     assert clarification.get_state(conn, "T1")["round"] == 1
     tasks.mention(conn, "T1", "cindy", "human", marker)
@@ -545,17 +553,15 @@ def test_switch_on_restores_any_mention_counting(conn, monkeypatch):
 
 
 def test_round_counting_uses_shared_question_block_parser(conn):
-    """Round counting keeps its meaning through the shared mention_intent parser.
+    """Only a renderable question batch counts as a round.
 
-    Valid batches count; malformed JSON and empty question lists do not; a
-    non-empty list whose questions are all structurally invalid still counts as
-    a batch (``questions_present``), matching the pre-v1.82 definition.
+    Malformed JSON, an empty question list, and a non-empty list whose
+    questions all fail to render (e.g. missing options) are all invalid: no
+    round, but a diagnostic/system note is kept so the problem is visible.
     """
     _task(conn)
     clarification.start(conn, "T1")
-    valid = ("```anvil-questions\n{\"questions\":[{\"text\":\"范围？\","
-             "\"options\":[{\"key\":\"A\",\"text\":\"甲\"},"
-             "{\"key\":\"B\",\"text\":\"乙\"}],\"recommend\":\"A\"}]}\n```")
+    valid = _VALID_BATCH
     malformed = "```anvil-questions\n{不是 JSON}\n```"
     empty = "```anvil-questions\n{\"questions\":[]}\n```"
     optionless = "```anvil-questions\n{\"questions\":[{\"text\":\"范围？\"}]}\n```"
@@ -565,18 +571,19 @@ def test_round_counting_uses_shared_question_block_parser(conn):
     assert clarification.get_state(conn, "T1")["round"] == 0
     tasks.mention(conn, "T1", "cindy", "human", optionless,
                   run_id="r-optionless")
-    assert clarification.get_state(conn, "T1")["round"] == 1
+    assert clarification.get_state(conn, "T1")["round"] == 0
+    assert _ledger(conn)["rounds"] == []
     tasks.mention(conn, "T1", "cindy", "human", valid, run_id="r-valid")
-    assert clarification.get_state(conn, "T1")["round"] == 2
+    assert clarification.get_state(conn, "T1")["round"] == 1
 
-    # The shared parser preserves the two distinct meanings: a present but
-    # unrenderable question list is not None, while malformed/empty are.
+    # The shared parser distinguishes "no block" from "invalid block"; a
+    # non-empty but unrenderable list is invalid, not a count-able batch.
     assert clarification._question_block_questions(malformed) is None
     assert clarification._question_block_questions(empty) is None
-    assert clarification._question_block_questions(optionless) == []
+    assert clarification._question_block_questions(optionless) is None
     assert clarification._has_malformed_question_block(malformed) is True
     assert clarification._has_malformed_question_block(empty) is True
-    assert clarification._has_malformed_question_block(optionless) is False
+    assert clarification._has_malformed_question_block(optionless) is True
 
 
 def test_malformed_question_block_warns_without_counting(conn):
@@ -618,7 +625,7 @@ def test_malformed_question_block_note_reflects_rollback_mode(conn, monkeypatch)
 def test_start_clarify_run_must_conclude(conn, tmp_path):
     _task(conn)
     clarification.start(conn, "T1")
-    marker = "```anvil-questions\n{\"questions\":[{\"text\":\"范围？\"}]}\n```"
+    marker = _VALID_BATCH
     for _ in range(9):
         tasks.mention(conn, "T1", "cindy", "human", marker)
     run = clarification.start_clarify_run(
@@ -752,3 +759,1026 @@ def test_open_question_marker_prefers_blocking_when_both_appear():
     assert clarification.open_question_marker("[已接受][阻塞] 冲突") == "blocking"
     assert clarification.open_question_marker("  [已接受] 旧格式") == "accepted"
     assert clarification.open_question_marker("legacy") == "legacy"
+
+
+# ---- #348 Clarification Ledger：问题批次与轮次 ------------------------------
+
+_LEDGER_MARKER = (
+    "```anvil-questions\n"
+    '{"questions":[{"id":"scope","text":"范围？",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A","why":"先定边界"}]}\n'
+    "```")
+
+
+def _ledger(conn, tid: str = "T1") -> dict:
+    return clarification.read_ledger(conn, tid)
+
+
+def test_valid_question_batch_records_one_round_and_questions(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    tasks.mention(conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-1")
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["rounds"] == 1
+    assert ledger["summary"]["has_records"] is True
+    assert len(ledger["rounds"]) == 1
+    round_ = ledger["rounds"][0]
+    assert round_["round"] == 1
+    assert round_["run_id"] == "run-1"
+    assert round_["questions"] == [{
+        "question_id": "scope",
+        "ordinal": 1,
+        "text": "范围？",
+        "dimension": "other",
+        "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}],
+        "recommended": "A",
+        "why": "先定边界",
+        # #349：读模型为每题附带已关联回答（未回答时为 None）。
+        "answer": None,
+    }]
+    # Clarification state carries the lightweight summary.
+    assert clarification.get_state(conn, "T1")["ledger"]["rounds"] == 1
+
+
+def test_duplicate_batch_delivery_is_idempotent(conn):
+    """同一 run 的重复投递只记录一轮，不新增第二行。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    tasks.mention(conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-1")
+    tasks.mention(conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-1")
+
+    ledger = _ledger(conn)
+    assert len(ledger["rounds"]) == 1
+    assert ledger["summary"]["rounds"] == 1
+    assert ledger["summary"]["questions"] == 1
+    assert clarification.get_state(conn, "T1")["round"] == 1
+
+
+def test_malformed_question_block_records_no_round_but_keeps_diagnostic(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    malformed = "```anvil-questions\n{不是合法 JSON}\n```"
+    tasks.mention(conn, "T1", "cindy", "human", malformed, run_id="run-bad")
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["has_records"] is False
+    assert ledger["rounds"] == []
+    assert clarification.get_state(conn, "T1")["round"] == 0
+    bodies = [str((a["payload"] or {}).get("body") or "")
+              for a in tasks.list_activities(conn, "T1")
+              if a["kind"] == "comment" and not a["role_slug"]]
+    assert any("问题块" in body and "未计入澄清轮次" in body
+               for body in bodies)
+
+
+def test_ledger_failure_rolls_back_mention(conn, monkeypatch):
+    """ledger 写入失败时 mention 事务整体回滚，不出现静默漂移。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("ledger write failed")
+
+    from anvil.services import clarification_ledger
+    monkeypatch.setattr(clarification_ledger, "record_round", _boom)
+    with pytest.raises(RuntimeError):
+        tasks.mention(
+            conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-x")
+    conn.rollback()
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM activities WHERE task_id='T1' "
+        "AND kind='mention'").fetchone()["n"]
+    assert count == 0
+
+
+def test_round_projection_rolls_back_with_the_mention(conn, monkeypatch):
+    """The mention transaction owns the commit: a later failure rolls back the
+    staged round projection and ledger rows with the mention."""
+    _task(conn)
+    clarification.start(conn, "T1")
+    original = clarification.record_question_round
+
+    def _fail_after_round(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("failure after round projection")
+
+    monkeypatch.setattr(
+        clarification, "record_question_round", _fail_after_round)
+    with pytest.raises(RuntimeError):
+        tasks.mention(
+            conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-x")
+    conn.rollback()
+    mention_count = conn.execute(
+        "SELECT COUNT(*) AS n FROM activities WHERE task_id='T1' "
+        "AND kind='mention'").fetchone()["n"]
+    assert mention_count == 0
+    projection = conn.execute(
+        "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+    assert projection["clarification_round"] == 0
+    round_count = conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_rounds WHERE task_id='T1'"
+    ).fetchone()["n"]
+    assert round_count == 0
+
+
+def test_mention_owner_persists_the_round_projection(conn):
+    """The owning mention caller commits the staged projection exactly once."""
+    _task(conn)
+    clarification.start(conn, "T1")
+    tasks.mention(conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-1")
+    conn.rollback()  # the mention caller already committed
+    projection = conn.execute(
+        "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+    assert projection["clarification_round"] == 1
+    round_count = conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_rounds WHERE task_id='T1'"
+    ).fetchone()["n"]
+    assert round_count == 1
+
+
+def test_recorded_round_count_is_authoritative_for_must_conclude(conn, tmp_path):
+    """有记录时轮次以 ledger 为准，不再看聊天里的派生轮次。"""
+    from anvil.services import clarification_ledger
+    _task(conn)
+    clarification.start(conn, "T1")
+    questions = [{"text": "范围？"}]
+    for i in range(1, 10):
+        clarification_ledger.record_round(
+            conn, "T1", questions=questions, run_id=f"seed-{i}")
+    conn.commit()
+    state = clarification.get_state(conn, "T1")
+    assert state["round"] == 9
+    run = clarification.start_clarify_run(
+        conn, str(tmp_path / "c.db"), None, "T1", "cindy")
+    assert "must_conclude：false" in run["prompt"]
+    assert "已消耗的澄清轮次：9/10" in run["prompt"]
+
+    clarification_ledger.record_round(
+        conn, "T1", questions=questions, run_id="seed-10")
+    conn.commit()
+    run = clarification.start_clarify_run(
+        conn, str(tmp_path / "c.db"), None, "T1", "cindy")
+    assert "must_conclude：true" in run["prompt"]
+
+
+def test_tasks_without_records_fall_back_to_derived_count(conn):
+    """没有 ledger 记录的历史任务继续使用旧派生轮次。"""
+    from anvil.services import ledger as ledger_service
+    _task(conn)
+    clarification.start(conn, "T1")
+    for i in range(2):
+        ledger_service.emit_activity(
+            conn, kind="mention", task_id="T1", role_slug="cindy",
+            run_id=f"legacy-{i}",
+            payload={"target": "human", "message": _LEDGER_MARKER})
+    conn.commit()
+
+    assert _ledger(conn)["summary"]["has_records"] is False
+    assert clarification.get_state(conn, "T1")["round"] == 2
+
+
+# ---- #349 结构化回答：选择归因、未回答与 unlinked ---------------------------
+
+_LEDGER_TWO = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"id":"scope","text":"范围？",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A","why":"先定边界"},'
+    '{"id":"stack","text":"技术栈？",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
+    '"recommend":"C"}'
+    "]}\n```")
+
+
+def _ask(conn, message: str = _LEDGER_MARKER, run_id: str = "run-1") -> None:
+    tasks.mention(conn, "T1", "cindy", "human", message, run_id=run_id)
+
+
+def _answer(conn, message: str = "回答", **kwargs) -> None:
+    tasks.mention(conn, "T1", "human", "cindy", message, **kwargs)
+
+
+def test_structured_answer_records_choice_and_acceptance(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    _answer(conn, answers=[{"question_id": "scope", "option": "A"}])
+
+    ledger = _ledger(conn)
+    summary = ledger["summary"]
+    assert summary["answered"] == 1
+    assert summary["unanswered"] == 0
+    assert summary["unlinked"] == 0
+    assert summary["recommended_questions"] == 1
+    assert summary["recommendations_answered"] == 1
+    assert summary["recommendations_accepted"] == 1
+    [question] = ledger["rounds"][0]["questions"]
+    assert question["answer"] == {
+        "question_id": "scope",
+        "chosen_option": "A",
+        "free_text": None,
+        "accepted_recommendation": True,
+        "unlinked": False,
+        "source_activity_id": question["answer"]["source_activity_id"],
+        "created_at": question["answer"]["created_at"],
+    }
+
+
+def test_partial_answers_leave_unselected_question_unanswered(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _LEDGER_TWO)
+    # 只回答第一题，且选择非推荐项 B。
+    _answer(conn, answers=[{"question_id": "scope", "option": "B"}])
+
+    ledger = _ledger(conn)
+    summary = ledger["summary"]
+    assert summary["questions"] == 2
+    assert summary["answered"] == 1
+    assert summary["unanswered"] == 1
+    assert summary["recommendations_answered"] == 1
+    assert summary["recommendations_accepted"] == 0
+    first, second = ledger["rounds"][0]["questions"]
+    assert first["answer"]["chosen_option"] == "B"
+    assert first["answer"]["accepted_recommendation"] is False
+    # 未选中的题绝不默认成“接受推荐”。
+    assert second["answer"] is None
+    assert second["recommended"] == "C"
+
+
+def test_free_text_only_answer_is_unlinked_not_guessed(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    _answer(conn, "我觉得用 PostgreSQL，范围先按最小可用来")
+
+    ledger = _ledger(conn)
+    summary = ledger["summary"]
+    assert summary["answered"] == 0
+    assert summary["unanswered"] == 1
+    assert summary["unlinked"] == 1
+    assert ledger["rounds"][0]["questions"][0]["answer"] is None
+    [unlinked] = ledger["rounds"][0]["unlinked_answers"]
+    assert unlinked["unlinked"] is True
+    assert "PostgreSQL" in unlinked["free_text"]
+
+
+def test_unknown_question_id_is_marked_unlinked(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    _answer(conn, answers=[
+        {"question_id": "does-not-exist", "option": "A", "text": "补充"}])
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["answered"] == 0
+    assert ledger["summary"]["unlinked"] == 1
+    assert ledger["rounds"][0]["questions"][0]["answer"] is None
+
+
+def test_duplicate_answer_delivery_is_idempotent(conn):
+    """同一来源消息重复投递只记一条回答。"""
+    from anvil.services import clarification_ledger
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    for _ in range(2):
+        result = clarification_ledger.record_answers(
+            conn, "T1",
+            answers=[{"question_id": "scope", "option": "A"}],
+            source_activity_id=999)
+    conn.commit()
+    assert result["recorded"] == 0
+    ledger = _ledger(conn)
+    assert ledger["summary"]["answered"] == 1
+    # 仍只有一行已关联回答。
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_answers WHERE task_id='T1'"
+    ).fetchone()["n"]
+    assert count == 1
+
+
+def test_reanswering_same_question_uses_latest_and_does_not_double_count(conn):
+    """同一题重答：只算一次，采纳/拒绝以最近一次回答为口径。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)  # scope，推荐 A
+    _answer(conn, answers=[{"question_id": "scope", "option": "A"}])  # 采纳
+    _answer(conn, answers=[{"question_id": "scope", "option": "B"}])  # 改选，拒绝
+
+    ledger = _ledger(conn)
+    summary = ledger["summary"]
+    assert summary["answered"] == 1
+    assert summary["unanswered"] == 0
+    assert summary["recommendations_answered"] == 1
+    assert summary["recommendations_accepted"] == 0
+    assert summary["recommendations_declined"] == 1
+    assert ledger["metrics"]["recommended"]["acceptance_rate"] == 0.0
+    [question] = ledger["rounds"][0]["questions"]
+    assert question["answer"]["chosen_option"] == "B"
+    assert question["answer"]["accepted_recommendation"] is False
+
+
+def test_answer_to_earlier_round_links_to_that_round(conn):
+    """结构化回答指向较早轮次的题时，挂到该轮，而不是最新轮/ unlinked。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, run_id="run-1")  # 第 1 轮：scope
+    later = (
+        "```anvil-questions\n"
+        '{"questions":[{"id":"later","text":"后来？",'
+        '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
+        '"recommend":"C"}]}\n```')
+    _ask(conn, later, run_id="run-2")  # 第 2 轮：later
+    _answer(conn, answers=[{"question_id": "scope", "option": "A"}])
+
+    ledger = _ledger(conn)
+    first, second = ledger["rounds"]
+    assert first["questions"][0]["answer"]["chosen_option"] == "A"
+    assert second["questions"][0]["answer"] is None
+    assert ledger["summary"]["answered"] == 1
+    assert ledger["summary"]["unlinked"] == 0
+
+
+def test_restart_keeps_new_answers_and_deltas_out_of_previous_cycle(conn):
+    """重新开始澄清后，旧周期最后一轮不再接收新周期的回答/简报变化。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)  # 旧周期第 1 轮
+    clarification.start(conn, "T1")  # 重新开始：新的 clarification.started
+
+    # 新周期还没有问题轮次：回答不能挂到旧轮；草稿差异保持未归属。
+    _answer(conn, answers=[{"question_id": "scope", "option": "A"}])
+    clarification.save_draft(conn, "T1", {"goal": "实现登录"})
+
+    ledger = _ledger(conn)
+    [old_round] = ledger["rounds"]
+    assert old_round["questions"][0]["answer"] is None
+    assert old_round["brief_changes"] == []
+    assert {c["field"] for c in ledger["unattached_brief_changes"]} == {"goal"}
+    assert ledger["summary"]["answered"] == 0
+
+
+def test_non_planner_question_block_does_not_create_round(conn):
+    """非 planner/onboarding 角色的合法问题块不建权威轮次。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    tasks.mention(conn, "T1", "coder", "human", _VALID_BATCH, run_id="run-x")
+
+    ledger = _ledger(conn)
+    assert ledger["rounds"] == []
+    assert ledger["summary"]["has_records"] is False
+    assert clarification.get_state(conn, "T1")["round"] == 0
+
+
+def test_free_text_supplement_with_structured_choice(conn):
+    """有结构化选择时，补充文本单独记 unlinked，不摊派给某题。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    _answer(conn, answers=[{"question_id": "scope", "option": "A"}],
+            free_text="另外注意多租户隔离")
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["answered"] == 1
+    assert ledger["summary"]["unlinked"] == 1
+    [unlinked] = ledger["rounds"][0]["unlinked_answers"]
+    assert unlinked["free_text"] == "另外注意多租户隔离"
+
+
+# ---- #352 维度覆盖与 strict 未覆盖警告 -------------------------------------
+
+_DIMENSION_QUESTIONS = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"id":"goal-q","text":"目标？","dimension":"goal",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"},'
+    '{"id":"con-q","text":"约束？","dimension":"constraints",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],"recommend":"C"},'
+    '{"id":"other-q","text":"其他？","dimension":"other",'
+    '"options":[{"key":"E","text":"戊"},{"key":"F","text":"己"}],"recommend":"E"}'
+    "]}\n```")
+
+
+def test_answered_questions_yield_dimension_coverage_without_other(conn):
+    """覆盖度只来自已回答题；``other`` 不算覆盖，未回答的题不计入。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[
+        {"question_id": "goal-q", "option": "A"},
+        {"question_id": "con-q", "option": "C"},
+    ])
+
+    summary = _ledger(conn)["summary"]
+    assert summary["covered_dimensions"] == ["goal", "constraints"]
+
+
+def test_unanswered_question_does_not_add_coverage(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+
+    summary = _ledger(conn)["summary"]
+    assert summary["covered_dimensions"] == []
+
+
+def test_unknown_dimension_is_recorded_as_other_and_not_covered(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    mystery = (
+        "```anvil-questions\n"
+        '{"questions":[{"id":"mystery","text":"这是什么？","dimension":"mystery",'
+        '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+        '"recommend":"A"}]}\n```')
+    _ask(conn, mystery)
+    _answer(conn, answers=[{"question_id": "mystery", "option": "A"}])
+
+    ledger = _ledger(conn)
+    assert ledger["rounds"][0]["questions"][0]["dimension"] == "other"
+    assert ledger["summary"]["covered_dimensions"] == []
+
+
+def test_strict_task_warns_for_each_uncovered_required_dimension(conn):
+    """strict 任务缺约束/风险/验收时，逐项暴露非阻塞警告。"""
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["covered_dimensions"] == ["goal"]
+    assert ledger["summary"]["coverage_warnings"] == [
+        "constraints", "risks", "acceptance"]
+
+    # 澄清状态里的轻量汇总与完整记录口径一致。
+    state = clarification.get_state(conn, "T1")
+    assert state["ledger"]["coverage_warnings"] == [
+        "constraints", "risks", "acceptance"]
+
+
+def test_strict_task_with_required_coverage_has_no_warning(conn):
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    questions = (
+        "```anvil-questions\n"
+        '{"questions":['
+        '{"id":"c","text":"约束？","dimension":"constraints",'
+        '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"},'
+        '{"id":"r","text":"风险？","dimension":"risks",'
+        '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],"recommend":"C"},'
+        '{"id":"a","text":"验收？","dimension":"acceptance",'
+        '"options":[{"key":"E","text":"戊"},{"key":"F","text":"己"}],"recommend":"E"}'
+        "]}\n```")
+    _ask(conn, questions)
+    _answer(conn, answers=[
+        {"question_id": "c", "option": "A"},
+        {"question_id": "r", "option": "C"},
+        {"question_id": "a", "option": "E"},
+    ])
+
+    summary = _ledger(conn)["summary"]
+    assert summary["coverage_warnings"] == []
+
+
+def test_non_strict_task_has_no_coverage_warning(conn):
+    _task(conn, workflow_weight="standard")
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
+
+    summary = _ledger(conn)["summary"]
+    assert summary["coverage_warnings"] == []
+
+
+def test_coverage_warning_does_not_block_confirmation(conn):
+    """警告只提示，不改变确认语义：strict 任务仍可确认。"""
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
+    assert _ledger(conn)["summary"]["coverage_warnings"]
+
+    state = clarification.confirm(conn, "T1", brief=_brief(weight="strict"))
+    assert state["status"] == "confirmed"
+
+
+# ---- #353 历史回填与轮次投影 -----------------------------------------------
+
+_BACKFILL_BAD = "```anvil-questions\n{不是合法 JSON}\n```"
+_MISSING_IDS = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"text":"范围？","options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}]},'
+    '{"text":"技术栈？","options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}]}'
+    "]}\n```")
+
+
+def _ts(second: int) -> str:
+    return f"2026-01-01T00:{second // 60:02d}:{second % 60:02d}+00:00"
+
+
+def _historical_start(conn, tid: str = "T1",
+                      ts: str = "2026-01-01T00:00:00+00:00") -> None:
+    """Simulate a pre-ledger clarification start without invoking the service."""
+    conn.execute(
+        "UPDATE tasks SET clarification_status='in_progress', clarification_round=0 "
+        "WHERE id=?", (tid,))
+    conn.execute(
+        "INSERT INTO events (ts,event_type,task_id,actor_type,actor,payload_json) "
+        "VALUES (?,?,?,?,?,?)",
+        (ts, "clarification.started", tid, "human", "human", "{}"))
+    conn.commit()
+
+
+def _historical_mention(conn, role: str, target: str, message: str, *,
+                        run_id: str | None = None, ts: str,
+                        tid: str = "T1") -> int:
+    """Insert a pre-ledger mention activity (bypasses the live ledger write)."""
+    activity_id = ledger_service.emit_activity(
+        conn, kind="mention", task_id=tid, role_slug=role, run_id=run_id,
+        payload={"target": target, "message": message}, now=ts)
+    conn.commit()
+    return activity_id
+
+
+def _ledger_row_counts(conn) -> tuple[int, int, int]:
+    return tuple(
+        conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
+        for table in ("clarification_rounds", "clarification_questions",
+                      "clarification_answers"))
+
+
+def test_backfill_history_records_rounds_and_diagnostics(conn):
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="r1", ts=_ts(1))
+    _historical_mention(conn, "cindy", "human", _BACKFILL_BAD,
+                        run_id="r2", ts=_ts(2))
+    _historical_mention(conn, "cindy", "human", _LEDGER_TWO,
+                        run_id="r3", ts=_ts(3))
+
+    stats = clarification.backfill_ledger(conn)
+    ledger = _ledger(conn)
+    assert stats["rounds"] == 2
+    assert stats["diagnostics"] == 1
+    assert ledger["summary"]["rounds"] == 2
+    assert ledger["summary"]["questions"] == 3
+    # The malformed block is recorded as a diagnostic, never as a round.
+    diagnostics = conn.execute(
+        "SELECT payload_json FROM events "
+        "WHERE event_type='clarification.backfill_diagnostic'").fetchall()
+    assert len(diagnostics) == 1
+    assert "JSON" in json.loads(diagnostics[0]["payload_json"])["diagnostic"]
+    assert [round_["round"] for round_ in ledger["rounds"]] == [1, 2]
+    # tasks.clarification_round is projected from the ledger.
+    row = conn.execute(
+        "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+    assert row["clarification_round"] == 2
+
+
+def test_backfill_rerun_is_idempotent(conn):
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="r1", ts=_ts(1))
+    _historical_mention(conn, "cindy", "human", _BACKFILL_BAD,
+                        run_id="r2", ts=_ts(2))
+    _historical_mention(conn, "human", "cindy",
+                        "回答 Cindy 的问题：\nQ1 范围？ → A. 甲", ts=_ts(3))
+
+    first = clarification.backfill_ledger(conn)
+    assert first["rounds"] == 1
+    before = _ledger_row_counts(conn)
+    second = clarification.backfill_ledger(conn)
+    assert second["rounds"] == 0
+    assert second["questions"] == 0
+    assert second["answers"] == 0
+    assert second["diagnostics"] == 0
+    assert _ledger_row_counts(conn) == before
+    diagnostic_count = conn.execute(
+        "SELECT COUNT(*) AS n FROM events "
+        "WHERE event_type='clarification.backfill_diagnostic'").fetchone()["n"]
+    assert diagnostic_count == 1
+
+
+def test_backfill_dedupes_same_run_to_earliest_valid_batch(conn):
+    _task(conn)
+    _historical_start(conn)
+    # Malformed first, then valid in the same run: the valid batch is earliest.
+    _historical_mention(conn, "cindy", "human", _BACKFILL_BAD,
+                        run_id="dup", ts=_ts(1))
+    _historical_mention(conn, "cindy", "human", _LEDGER_TWO,
+                        run_id="dup", ts=_ts(2))
+    # Two valid batches in the same run: the earliest one wins.
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="dup2", ts=_ts(3))
+    _historical_mention(conn, "cindy", "human", _LEDGER_TWO,
+                        run_id="dup2", ts=_ts(4))
+
+    stats = clarification.backfill_ledger(conn)
+    rounds = _ledger(conn)["rounds"]
+    assert stats["rounds"] == 2
+    assert [q["question_id"] for q in rounds[0]["questions"]] == [
+        "scope", "stack"]
+    assert [q["question_id"] for q in rounds[1]["questions"]] == ["scope"]
+
+
+def test_backfill_missing_question_ids_get_stable_generated_ids(conn):
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _MISSING_IDS,
+                        run_id="r1", ts=_ts(1))
+
+    clarification.backfill_ledger(conn)
+    first = [q["question_id"] for q in _ledger(conn)["rounds"][0]["questions"]]
+    assert first == ["q1", "q2"]
+    clarification.backfill_ledger(conn)
+    second = [q["question_id"] for q in _ledger(conn)["rounds"][0]["questions"]]
+    assert second == first
+
+
+def test_backfill_links_legacy_answers_and_marks_unlinkable(conn):
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEDGER_TWO,
+                        run_id="r1", ts=_ts(1))
+    _historical_mention(
+        conn, "human", "cindy",
+        "回答 Cindy 的问题：\nQ1 范围？ → B. 乙\n补充：先做最小可用", ts=_ts(2))
+    # Same ordinal but different question text: never guessed.
+    _historical_mention(conn, "human", "cindy",
+                        "Q1 这是别的题干 → C. 丙", ts=_ts(3))
+    _historical_mention(conn, "human", "cindy",
+                        "我就想用 PostgreSQL", ts=_ts(4))
+
+    stats = clarification.backfill_ledger(conn)
+    ledger = _ledger(conn)
+    assert stats["unlinked"] == 3
+    assert ledger["summary"]["answered"] == 1
+    assert ledger["summary"]["unanswered"] == 1
+    assert ledger["summary"]["unlinked"] == 3
+    scope, stack = ledger["rounds"][0]["questions"]
+    assert scope["answer"]["chosen_option"] == "B"
+    assert scope["answer"]["accepted_recommendation"] is False
+    assert stack["answer"] is None
+
+
+def test_backfill_projects_ledger_round_and_audits_mismatch(conn):
+    from anvil.services import clarification_ledger
+
+    _task(conn)
+    _historical_start(conn)
+    # A ledger round with no matching chat message (e.g. recorded before a
+    # crash) makes the ledger count authoritative over the derived count.
+    clarification_ledger.record_round(
+        conn, "T1", questions=[{"text": "种子？"}], run_id="seed")
+    conn.commit()
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="r1", ts=_ts(1))
+    conn.execute("UPDATE tasks SET clarification_round=0 WHERE id='T1'")
+    conn.commit()
+
+    clarification.backfill_ledger(conn)
+    row = conn.execute(
+        "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+    assert row["clarification_round"] == 2
+    event = conn.execute(
+        "SELECT payload_json FROM events WHERE event_type=? AND task_id='T1'",
+        (clarification.ROUND_MISMATCH_EVENT,)).fetchone()
+    assert event is not None
+    payload = json.loads(event["payload_json"])
+    assert payload["ledger_rounds"] == 2
+    assert payload["derived_rounds"] == 1
+    assert payload["authoritative"] == "ledger"
+
+    # The audit is emitted at most once per task.
+    clarification.backfill_ledger(conn)
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM events WHERE event_type=? AND task_id='T1'",
+        (clarification.ROUND_MISMATCH_EVENT,)).fetchone()["n"]
+    assert count == 1
+
+
+def test_backfill_never_overwrites_recorded_answer(conn):
+    from anvil.services import clarification_ledger
+
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="r1", ts=_ts(1))
+    # First backfill creates the round, then a human correction is recorded
+    # against the source message before the next backfill run.
+    clarification.backfill_ledger(conn)
+    answer_id = _historical_mention(
+        conn, "human", "cindy",
+        "回答 Cindy 的问题：\nQ1 范围？ → A. 甲", ts=_ts(2))
+    clarification_ledger.record_answers(
+        conn, "T1", answers=[{"question_id": "scope", "option": "B"}],
+        source_activity_id=answer_id)
+    conn.commit()
+
+    clarification.backfill_ledger(conn)
+    [question] = _ledger(conn)["rounds"][0]["questions"]
+    assert question["answer"]["chosen_option"] == "B"
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_answers "
+        "WHERE source_activity_id=?", (answer_id,)).fetchone()["n"]
+    assert count == 1
+
+
+def test_backfill_recreates_ledger_tables_on_old_db(tmp_path):
+    """An upgraded DB without the ledger tables is migrated then backfilled."""
+    path = str(tmp_path / "old.db")
+    conn = connect(path)
+    try:
+        _task(conn)
+        _historical_start(conn)
+        _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                            run_id="r1", ts=_ts(1))
+        for table in ("clarification_answers", "clarification_questions",
+                      "clarification_rounds"):
+            conn.execute(f"DROP TABLE IF EXISTS {table}")
+        conn.commit()
+    finally:
+        conn.close()
+
+    conn = connect(path)  # startup migration recreates the ledger tables
+    try:
+        tables = {row["name"] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"clarification_rounds", "clarification_questions",
+                "clarification_answers"} <= tables
+        stats = clarification.backfill_ledger(conn)
+        assert stats["rounds"] == 1
+        row = conn.execute(
+            "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+        assert row["clarification_round"] == 1
+    finally:
+        conn.close()
+
+
+# ---- #350 简报字段变化：服务端 diff、归一化、归属与无轮次 -------------------
+
+
+def test_brief_draft_delta_records_changes_on_current_round(conn):
+    """保存草稿时服务端字段级 diff，挂到当前轮；旧版本差异不伪造轮次。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    # v1 还没有问题轮次：差异保持未归属，不能凭空造一轮。
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现登录",
+        "assumptions": ["已有用户表"],
+        "risks": ["会话固定"],
+    })
+    _ask(conn)  # 第 1 轮
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现登录",
+        "assumptions": ["已有用户表", "支持 SSO"],
+        "risks": [],
+    })
+
+    ledger = _ledger(conn)
+    [round_] = ledger["rounds"]
+    changes = {c["field"]: c for c in round_["brief_changes"]}
+    assert set(changes) == {"assumptions", "risks"}
+    assert changes["assumptions"]["change_type"] == "changed"
+    assert changes["assumptions"]["from_version"] == 1
+    assert changes["assumptions"]["to_version"] == 2
+    assert changes["assumptions"]["old_value"] == ["已有用户表"]
+    assert changes["assumptions"]["new_value"] == ["已有用户表", "支持 SSO"]
+    assert changes["risks"]["change_type"] == "removed"
+    assert changes["risks"]["old_value"] == ["会话固定"]
+    assert changes["risks"]["new_value"] == []
+
+    # v1 的差异没有当前轮次，保持未归属。
+    assert {c["field"] for c in ledger["unattached_brief_changes"]} == {
+        "goal", "assumptions", "risks"}
+
+    summary = ledger["summary"]
+    assert summary["brief_changes"] == 5
+    assert summary["assumption_changes"] == 2
+    assert summary["risk_changes"] == 2
+    # 澄清状态里的轻量汇总同样可见。
+    assert clarification.get_state(conn, "T1")["ledger"]["brief_changes"] == 5
+
+
+def test_brief_delta_ignores_whitespace_and_order_only_changes(conn):
+    """空白归一化与列表纯顺序变化不算内容变化。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现 登录",
+        "assumptions": ["已有用户表", "支持 SSO"],
+        "constraints": ["A", "B"],
+    })
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现    登录",
+        "assumptions": ["支持 SSO", "已有用户表"],
+        "constraints": ["A", "B"],
+    })
+
+    ledger = _ledger(conn)
+    to_v2 = [c for r in ledger["rounds"] for c in r["brief_changes"]
+             if c["to_version"] == 2]
+    assert to_v2 == []
+    assert ledger["summary"]["brief_changes"] == 3  # 只有 v1 的三处新增
+
+
+def test_brief_delta_without_current_round_stays_unattached(conn):
+    """没有当前轮次时只保留版本 diff，不发明轮次。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现登录",
+        "risks": ["会话固定"],
+    })
+
+    ledger = _ledger(conn)
+    assert ledger["rounds"] == []
+    by_field = {c["field"]: c for c in ledger["unattached_brief_changes"]}
+    assert set(by_field) == {"goal", "risks"}
+    assert by_field["goal"]["change_type"] == "added"
+    assert by_field["goal"]["old_value"] is None
+    assert by_field["goal"]["new_value"] == "实现登录"
+    assert by_field["risks"]["change_type"] == "added"
+    assert ledger["summary"]["brief_changes"] == 2
+    assert ledger["summary"]["risk_changes"] == 1
+
+
+def test_confirm_records_brief_delta_from_previous_version(conn):
+    """确认时 human 直接改简报也要做字段级 diff，不能静默漏记。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)  # 第 1 轮
+    clarification.confirm(conn, "T1", brief=_brief())
+
+    ledger = _ledger(conn)
+    [round_] = ledger["rounds"]
+    fields = {c["field"] for c in round_["brief_changes"]}
+    assert {"goal", "assumptions", "risks"} <= fields
+    assert ledger["summary"]["assumption_changes"] >= 1
+    assert ledger["summary"]["risk_changes"] >= 1
+
+
+def test_brief_delta_text_change_records_changed_type(conn):
+    """文本字段真实内容变化记为 changed，保留前后值。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    clarification.save_draft(conn, "T1", {"true_intent": "让用户能登录"})
+    clarification.save_draft(conn, "T1", {"true_intent": "让用户安全登录"})
+
+    ledger = _ledger(conn)
+    [round_] = ledger["rounds"]
+    change = [c for c in round_["brief_changes"]
+              if c["field"] == "true_intent" and c["to_version"] == 2][0]
+    assert change["change_type"] == "changed"
+    assert change["old_value"] == "让用户能登录"
+    assert change["new_value"] == "让用户安全登录"
+
+
+# ---- #354 任务级澄清指标：从 ledger 派生、可解释、无总分 -------------------
+
+
+def test_clarification_metrics_empty_task_has_zero_counts(conn):
+    _task(conn)
+    metrics = clarification.read_ledger(conn, "T1")["metrics"]
+    assert metrics["rounds"] == 0
+    assert metrics["recorded_rounds"] == 0
+    assert metrics["questions_by_dimension"] == {
+        "goal": 0, "true_intent": 0, "non_goals": 0, "constraints": 0,
+        "acceptance": 0, "assumptions": 0, "risks": 0,
+        "delivery_basis": 0, "other": 0}
+    assert metrics["answered"] == 0
+    assert metrics["unanswered"] == 0
+    assert metrics["unlinked"] == 0
+    assert metrics["recommended"]["acceptance_rate"] is None
+    assert metrics["brief_changes_by_round"] == []
+    assert metrics["unattached_brief_fields"] == []
+    assert metrics["assumptions_at_confirmation"] is None
+    assert metrics["risks_at_confirmation"] is None
+    # 可解释计数，不做总分/排行榜。
+    assert "score" not in metrics
+    assert "quality_score" not in metrics
+
+
+_LEDGER_DIMENSIONS = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"id":"scope","text":"范围？","dimension":"constraints",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A"},'
+    '{"id":"success","text":"验收？","dimension":"acceptance",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
+    '"recommend":"C"}'
+    "]}\n```")
+
+
+def test_clarification_metrics_counts_questions_by_dimension(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _LEDGER_DIMENSIONS, run_id="run-dims")
+
+    metrics = clarification.read_ledger(conn, "T1")["metrics"]
+    assert metrics["rounds"] == 1
+    assert metrics["recorded_rounds"] == 1
+    assert metrics["questions_by_dimension"] == {
+        "goal": 0, "true_intent": 0, "non_goals": 0, "constraints": 1,
+        "acceptance": 1, "assumptions": 0, "risks": 0,
+        "delivery_basis": 0, "other": 0}
+    assert metrics["answered"] == 0
+    assert metrics["unanswered"] == 2
+    assert metrics["recommended"]["acceptance_rate"] is None
+
+
+def test_clarification_metrics_report_acceptance_rate_and_brief_changes(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _LEDGER_TWO, run_id="run-1")
+    _answer(conn, answers=[
+        {"question_id": "scope", "option": "A"},      # 采纳推荐
+        {"question_id": "stack", "option": "D"},      # 未采纳推荐
+    ])
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现登录",
+        "assumptions": ["已有用户表"],
+        "risks": ["会话固定"],
+    })
+    _ask(conn, _LEDGER_MARKER, run_id="run-2")        # 第 2 轮，留一题未答
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现安全登录",
+        "assumptions": ["已有用户表", "支持 SSO"],
+        "risks": [],
+    })
+
+    metrics = clarification.read_ledger(conn, "T1")["metrics"]
+    assert metrics["rounds"] == 2
+    assert metrics["questions_by_dimension"]["other"] == 3
+    assert metrics["answered"] == 2
+    assert metrics["unanswered"] == 1
+    assert metrics["unlinked"] == 0
+    recommended = metrics["recommended"]
+    assert recommended == {
+        "questions": 3,
+        "answered": 2,
+        "accepted": 1,
+        "declined": 1,
+        "acceptance_rate": 0.5,
+    }
+    # 每轮只统计「不同的简报字段」，同一字段多次变化只算一次。
+    assert metrics["brief_changes_by_round"] == [
+        {"round": 1, "fields": ["assumptions", "goal", "risks"], "count": 3},
+        {"round": 2, "fields": ["assumptions", "goal", "risks"], "count": 3},
+    ]
+    assert metrics["unattached_brief_fields"] == []
+
+
+def test_clarification_metrics_confirmation_counts_come_from_confirmed_brief(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    clarification.save_draft(conn, "T1", _brief())
+    before = clarification.read_ledger(conn, "T1")["metrics"]
+    assert before["assumptions_at_confirmation"] is None
+    assert before["risks_at_confirmation"] is None
+
+    clarification.confirm(conn, "T1", actor="human")
+    metrics = clarification.read_ledger(conn, "T1")["metrics"]
+    assert metrics["assumptions_at_confirmation"] == 1
+    assert metrics["risks_at_confirmation"] == 1
+
+
+def test_clarification_metrics_are_task_scoped(conn):
+    _task(conn, "T1")
+    _task(conn, "T2", title="另一个任务")
+    for tid in ("T1", "T2"):
+        clarification.start(conn, tid)
+    _ask(conn, _LEDGER_DIMENSIONS, run_id="run-t1")
+    # T2 单独发一轮：指标不能跨任务混算。
+    tasks.mention(conn, "T2", "cindy", "human", _LEDGER_DIMENSIONS,
+                  run_id="run-t2")
+
+    t1 = clarification.read_ledger(conn, "T1")["metrics"]
+    t2 = clarification.read_ledger(conn, "T2")["metrics"]
+    assert t1["rounds"] == 1 and t2["rounds"] == 1
+    assert t1["questions_by_dimension"]["constraints"] == 1
+    assert t2["questions_by_dimension"]["constraints"] == 1
+    assert t1["questions_by_dimension"]["acceptance"] == 1
+    assert t2["questions_by_dimension"]["acceptance"] == 1
+
+
+def test_clarification_metrics_exposed_in_state_and_summary(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _LEDGER_DIMENSIONS, run_id="run-dims")
+    state = clarification.get_state(conn, "T1")
+    assert state["ledger"]["metrics"]["questions_by_dimension"]["constraints"] == 1
+    ledger = clarification.read_ledger(conn, "T1")
+    assert ledger["metrics"]["rounds"] == 1
+    assert ledger["summary"]["metrics"]["rounds"] == 1

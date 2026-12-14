@@ -21,7 +21,6 @@ Design constraints from the spec:
 """
 from __future__ import annotations
 
-import hashlib
 import math
 import re
 import sqlite3
@@ -29,7 +28,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
 from .. import config, lesson_identity
+from ..lesson_identity import normalize_text, text as _text, tokens
 from ..util import jdumps, jloads, now_iso
+from . import knowledge_guard
 
 MODES = ("legacy", "shadow", "relevance")
 
@@ -51,46 +52,15 @@ REPO_BOOST = 1.5
 # amount from the score. Verbatim quoted phrases are hard-excluded instead.
 COUNTEREXAMPLE_PENALTY = 0.25
 
-_ASCII_WORD = re.compile(r"[a-z0-9][a-z0-9_\-]*")
-_CJK_RUN = re.compile(r"[㐀-䶿一-鿿豈-﫿]+")
 _QUOTED = re.compile(
     r'"([^"]{2,})"|“([^”]{2,})”|‘([^’]{2,})’|\'([^\']{2,})\'|'
     r"「([^」]{2,})」|『([^』]{2,})』|`([^`]{2,})`")
-_WS = re.compile(r"\s+")
 
 
 def _mode(value: str | None = None) -> str:
     mode = str(value if value is not None else config.LESSON_RETRIEVAL_MODE)
     mode = mode.strip().lower()
     return mode if mode in MODES else "shadow"
-
-
-def _text(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, (list, tuple)):
-        return " ".join(_text(item) for item in value if _text(item))
-    if isinstance(value, dict):
-        return " ".join(
-            f"{key} {_text(val)}" for key, val in value.items() if _text(val))
-    return str(value).strip()
-
-
-def normalize_text(value) -> str:
-    """Casefold + whitespace normalization used for scoring and dedupe."""
-    return _WS.sub(" ", _text(value).casefold()).strip()
-
-
-def tokens(text) -> set[str]:
-    """ASCII words plus CJK bigrams (single-char CJK runs emit the char)."""
-    norm = normalize_text(text)
-    out = set(_ASCII_WORD.findall(norm))
-    for run in _CJK_RUN.findall(norm):
-        if len(run) == 1:
-            out.add(run)
-        else:
-            out.update(run[index:index + 2] for index in range(len(run) - 1))
-    return out
 
 
 def build_query_text(conn: sqlite3.Connection, task_id: str | None, *,
@@ -162,14 +132,10 @@ def _retrieval_dedupe_key(lesson: dict) -> str:
 
     Deliberately narrower than the storage fingerprint (#322 only asked to reuse
     tokenization/field weights). Broader fields must not silently merge two
-    retrieval cards that previously displayed separately.
+    retrieval cards that previously displayed separately. The implementation
+    now lives in :mod:`anvil.lesson_identity`; the value is byte-identical.
     """
-    fields = lesson.get("fields") or {}
-    material = "\n".join([
-        normalize_text(fields.get("lesson")),
-        normalize_text(lesson.get("content")),
-    ])
-    return hashlib.sha1(material.encode("utf-8")).hexdigest()
+    return lesson_identity.retrieval_dedupe_key(lesson)
 
 
 def _normalized_title(lesson: dict) -> str:
@@ -243,22 +209,12 @@ def query_text_for_lesson(lesson: dict) -> str:
 
 
 def lesson_document_tokens(lesson: dict) -> dict[str, set[str]]:
-    """Per-field token sets for lesson↔lesson similarity (#322)."""
-    fields = lesson.get("fields") or {}
-    tag_tokens: set[str] = set()
-    for tag in lesson.get("tags") or []:
-        tag_tokens.update(tokens(tag))
-    return {
-        "title": tokens(lesson.get("title")),
-        "tldr": tokens(lesson.get("tldr")),
-        "use_when": tokens(
-            fields.get("use_when") or fields.get("applicability")),
-        "applicability": tokens(fields.get("applicability")),
-        "lesson": tokens(fields.get("lesson")),
-        "observation": tokens(fields.get("observation")),
-        "content": tokens(lesson.get("content")),
-        "tags": tag_tokens,
-    }
+    """Per-field token sets for lesson↔lesson similarity (#322).
+
+    The token vocabulary lives in :mod:`anvil.lesson_identity` so the token
+    index and the scorer cannot drift.
+    """
+    return lesson_identity.document_tokens(lesson)
 
 
 def _jaccard(left: set[str], right: set[str]) -> float:
@@ -303,20 +259,46 @@ def lesson_similarity(left: dict, right: dict) -> float:
     return round(max(0.0, min(1.0, hybrid)), 6)
 
 
+def pinned_lesson_allowed(pinned_index, lesson: dict) -> bool:
+    """Whether a lesson is in a pinned snapshot's index with a matching hash.
+
+    ``pinned_index`` is :func:`role_space.pinned_knowledge_index`; ``None`` (an
+    unpinned run) allows everything. The current canonical identity is compared
+    to the published one, so an edited card is excluded rather than injected.
+    """
+    if pinned_index is None:
+        return True
+    from . import role_space as role_space_service
+
+    current = role_space_service.lesson_content_digest(
+        None, lesson.get("content"), lesson.get("fields") or {})
+    return role_space_service.pinned_card_allowed(
+        pinned_index, role_space_service.KNOWLEDGE_SOURCE_LESSON,
+        lesson.get("id"), current)
+
+
 def _rank_candidates(conn: sqlite3.Connection, *, query_tokens: set[str],
                      task_repo: str | None, task_tags: set[str],
                      allowed_repos: set[str] | None,
                      exclude_id: str | None = None,
                      task_text: str | None = None,
-                     min_score: float | None = None) -> list[dict]:
+                     min_score: float | None = None,
+                     run_id: str | None = None) -> list[dict]:
     """Shared candidate collection + ranking for runtime and similar reads.
 
     Hard filters: approved + active + ready, optional repo boundary, optional
     exclusion of the card being compared, and -- for runtime retrieval --
     verbatim counterexample-phrase exclusion against the task text.
+
+    ``run_id`` binds a pinned run to its published snapshot (#345): only lessons
+    present in that snapshot's retrieval index with a matching content hash may
+    be ranked. A lesson inserted or edited after publish is excluded.
     """
     from . import memory as memory_service  # lazy: avoids import cycle
+    from . import role_space as role_space_service
 
+    pinned_index = (role_space_service.pinned_knowledge_index(conn, run_id)
+                    if run_id else None)
     rows = conn.execute(
         "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active'"
     ).fetchall()
@@ -327,8 +309,11 @@ def _rank_candidates(conn: sqlite3.Connection, *, query_tokens: set[str],
             continue
         if not lesson.get("ready"):
             continue
+        if not pinned_lesson_allowed(pinned_index, lesson):
+            continue
         item_repo = lesson.get("repo") or "shared"
-        if allowed_repos is not None and item_repo not in allowed_repos:
+        if allowed_repos is not None and not knowledge_guard.repo_allowed(
+                item_repo, allowed_repos):
             continue
         if task_text is not None:
             fields = lesson.get("fields") or {}
@@ -354,31 +339,54 @@ def similar_lessons(conn: sqlite3.Connection, lesson: dict, *,
                     min_score: float | None = None) -> list[dict]:
     """Approved + active + ready cards similar to ``lesson``.
 
-    The candidate pool is the lesson's own repo plus ``shared`` and the ranking
-    is the runtime relevance scorer (own repo gets its usual boost). This is a
-    suggestion read for the approval UI; it never merges or mutates anything.
+    This is a lesson↔lesson read, so it uses the same symmetric
+    :func:`lesson_similarity` scorer as consolidation rather than the
+    query↔document relevance scorer. The candidate pool is the lesson's own
+    repo plus ``shared``; the own repo wins only as a tie-break at an equal
+    score. This is a suggestion read for the approval UI; it never merges or
+    mutates anything.
     """
+    from . import memory as memory_service  # lazy: avoids import cycle
+
     lesson_id = lesson.get("id")
     repo = str(lesson.get("repo") or "shared")
     allowed = {"shared"} if repo == "shared" else {repo, "shared"}
-    query_tokens = tokens(query_text_for_lesson(lesson))
-    if not query_tokens:
-        return []
-    task_tags = {normalize_text(tag) for tag in (lesson.get("tags") or [])}
-    cards = _rank_candidates(
-        conn, query_tokens=query_tokens, task_repo=repo, task_tags=task_tags,
-        allowed_repos=allowed, exclude_id=lesson_id, min_score=min_score)
+    threshold = (config.LESSON_CONSOLIDATION_AMBIGUOUS_SCORE
+                 if min_score is None else float(min_score))
+    rows = conn.execute(
+        "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active'"
+    ).fetchall()
+    cards: list[dict] = []
+    for row in rows:
+        item = memory_service.lesson_view(row)
+        if lesson_id and item.get("id") == lesson_id:
+            continue
+        if not item.get("ready"):
+            continue
+        item_repo = item.get("repo") or "shared"
+        if item_repo not in allowed:
+            continue
+        score = lesson_similarity(lesson, item)
+        if score < threshold:
+            continue
+        cards.append({
+            "lesson": item, "score": score, "matched_fields": []})
+    cards = _dedupe(cards)
+
+    def _key(card):
+        item_repo = card["lesson"].get("repo") or "shared"
+        return (-card["score"],
+                0 if item_repo == repo else 1,
+                -_lex(_approved_ts(card["lesson"])),
+                card["lesson"].get("id") or "")
+
+    cards.sort(key=_key)
     return cards[:max(0, int(limit))]
 
 
 def _allowed_repos(repo: str | None,
                    repos: Iterable[str] | None) -> set[str]:
-    allowed = {"shared"}
-    if repo:
-        allowed.add(str(repo))
-    if repos is not None:
-        allowed.update(str(item) for item in repos if item)
-    return allowed
+    return knowledge_guard.allowed_repos(repo, repos)
 
 
 def retrieve(conn: sqlite3.Connection, *, task_id: str | None,
@@ -388,12 +396,14 @@ def retrieve(conn: sqlite3.Connection, *, task_id: str | None,
              slice_key: str | None = None,
              step_id: str | None = None,
              query: str | None = None,
-             min_score: float | None = None) -> list[dict]:
+             min_score: float | None = None,
+             run_id: str | None = None) -> list[dict]:
     """Rank approved-active-ready lessons for the task context.
 
     Returns cards ``{"lesson", "score", "matched_fields"}`` above the relevance
     threshold, deduped and ordered by relevance. Budget/limit fitting happens in
     :func:`fit_cards` so recall can be recorded independently of injection.
+    ``run_id`` restricts a pinned run to its published snapshot's index (#345).
     """
     query = (build_query_text(conn, task_id, slice_key=slice_key,
                               step_id=step_id)
@@ -406,7 +416,8 @@ def retrieve(conn: sqlite3.Connection, *, task_id: str | None,
     allowed = _allowed_repos(repo, repos)
     return _rank_candidates(
         conn, query_tokens=query_tokens, task_repo=repo, task_tags=task_tags,
-        allowed_repos=allowed, task_text=task_text, min_score=min_score)
+        allowed_repos=allowed, task_text=task_text, min_score=min_score,
+        run_id=run_id)
 
 
 def _lex(value: str) -> int:
@@ -450,6 +461,14 @@ def render_card(card: dict) -> str:
     """
     lesson = card.get("lesson") or card
     fields = lesson.get("fields") or {}
+    # #334: retrieved knowledge is untrusted. A card that tries to act as an
+    # instruction (override the Charter, grant a tool/permission, forge a system
+    # turn) is rejected rather than rendered; safe cards have role markers
+    # neutralized before they enter the prompt.
+    if not knowledge_guard.safe_content(
+            lesson.get("title"), lesson.get("tldr"), lesson.get("content"),
+            *fields.values()):
+        return ""
     title = _text(lesson.get("title")) or _text(lesson.get("tldr"))
     lines = [f"- {title}"] if title else []
     use_when = _field_first(fields, "use_when", "applicability")
@@ -461,7 +480,7 @@ def render_card(card: dict) -> str:
     counter = _field_first(fields, "counterexamples")
     if counter:
         lines.append(f"  反例：{counter}")
-    return "\n".join(lines)
+    return knowledge_guard.neutralize("\n".join(lines))
 
 
 def render_lines(cards: Iterable[dict]) -> list[str]:
@@ -563,13 +582,29 @@ def resolve(conn: sqlite3.Connection, *, task_id: str | None,
                  if budget is None else budget)
     query = build_query_text(conn, task_id, slice_key=slice_key,
                              step_id=step_id)
-    key = wake_context.lessons_key(mode, task_id, query, repo, repos, limit)
+    key = wake_context.lessons_key(
+        mode, task_id, query, repo, repos, limit, run_id=run_id)
 
     def load() -> dict:
+        # #345: a pinned run may only inject lessons from its published
+        # snapshot. ``None`` keeps live behavior for an unpinned/legacy run.
+        from . import role_space as role_space_service
+        pinned_index = (role_space_service.pinned_knowledge_index(conn, run_id)
+                        if run_id else None)
         legacy = []
         if mode in ("legacy", "shadow"):
             legacy = memory_service.shared_lessons(
                 conn, tags, limit=8, repo=repo, repos=repos)
+            # #334: legacy/shadow rendering does not go through render_card, but
+            # it still enters the prompt. Apply the same untrusted-data gate.
+            legacy = [
+                lesson for lesson in legacy
+                if knowledge_guard.safe_content(
+                    lesson.get("title"), lesson.get("tldr"),
+                    lesson.get("content"),
+                    *(lesson.get("fields") or {}).values())
+                and pinned_lesson_allowed(pinned_index, lesson)
+            ]
         legacy_cards = [
             {"lesson": lesson, "score": 0.0, "matched_fields": []}
             for lesson in legacy]
@@ -581,7 +616,7 @@ def resolve(conn: sqlite3.Connection, *, task_id: str | None,
             }
         candidates = retrieve(
             conn, task_id=task_id, repo=repo, repos=repos, tags=tags,
-            slice_key=slice_key, step_id=step_id, query=query)
+            slice_key=slice_key, step_id=step_id, query=query, run_id=run_id)
         if mode == "shadow":
             # Shadow injects the legacy result but records only the relevance
             # candidates it computed; legacy-only cards are not recalls.

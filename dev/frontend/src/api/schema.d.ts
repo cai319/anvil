@@ -3943,6 +3943,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/lessons/consolidation/dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lesson Consolidation Dry Run
+         * @description Read-only pool consolidation plan grouped per repo (zero writes).
+         */
+        get: operations["lesson_consolidation_dry_run_api_v1_lessons_consolidation_dry_run_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/consolidation/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lesson Consolidation Apply
+         * @description Explicit human-only backlog pass: run consolidation in enforce mode.
+         *
+         *     One bounded, repo-rotating slice per call (``LESSON_CONSOLIDATION_POOL_LIMIT``
+         *     or ``limit``). Dry-run first; this is the one-off backlog migration a human
+         *     runs before the hourly job takes over.
+         */
+        post: operations["lesson_consolidation_apply_api_v1_lessons_consolidation_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/consolidation/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lesson Consolidation Review
+         * @description Human verdict for one consolidation exception: merge or keep separate.
+         */
+        post: operations["lesson_consolidation_review_api_v1_lessons_consolidation_review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/lessons/{lid}": {
         parameters: {
             query?: never;
@@ -3973,8 +4037,9 @@ export interface paths {
          * Similar Lessons
          * @description Approved active cards similar to this one for the approval UI.
          *
-         *     Same scorer as runtime retrieval; own repo plus ``shared`` only. Suggestions
-         *     never merge or mutate: the human still chooses new / replace / keep.
+         *     Uses the symmetric lesson-to-lesson scorer (the same one consolidation
+         *     uses); own repo plus ``shared`` only. Suggestions never merge or mutate:
+         *     the human still chooses new / replace / keep.
          */
         get: operations["similar_lessons_api_v1_lessons__lid__similar_get"];
         put?: never;
@@ -4093,6 +4158,26 @@ export interface paths {
          * @description 只允许 ready 的归档卡恢复；非 ready 由服务层给出明确原因。
          */
         post: operations["restore_lesson_api_v1_lessons__lid__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/{lid}/undo-supersede": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Supersede
+         * @description 撤销一次经验整合 supersede：旧卡恢复 active，canonical 标记回滚。
+         */
+        post: operations["undo_supersede_api_v1_lessons__lid__undo_supersede_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8932,6 +9017,10 @@ export interface components {
             overridden: boolean;
             /** Updated At */
             updated_at?: string | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            };
         } & {
             [key: string]: unknown;
         };
@@ -10147,6 +10236,177 @@ export interface components {
             /** Replaces Lesson Id */
             replaces_lesson_id?: string | null;
         };
+        /** LessonConsolidationApplyOut */
+        LessonConsolidationApplyOut: {
+            /** Mode */
+            mode: string;
+            /**
+             * Scanned
+             * @default 0
+             */
+            scanned: number;
+            /**
+             * Applied
+             * @default 0
+             */
+            applied: number;
+            /**
+             * Audited
+             * @default 0
+             */
+            audited: number;
+            /**
+             * Errors
+             * @default 0
+             */
+            errors: number;
+            /** Actions */
+            actions?: {
+                [key: string]: unknown;
+            };
+            /** Repos */
+            repos?: string[];
+            /** Cursor */
+            cursor?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LessonConsolidationClusterOut
+         * @description One planned consolidation cluster in the dry-run report (#326/#327).
+         */
+        LessonConsolidationClusterOut: {
+            /**
+             * Cluster Id
+             * @default
+             */
+            cluster_id: string;
+            /** Candidate Id */
+            candidate_id?: string | null;
+            /** Action */
+            action: string;
+            /**
+             * Score
+             * @default 0
+             */
+            score: number;
+            /** Candidate Ids */
+            candidate_ids?: string[];
+            /** Supersede Ids */
+            supersede_ids?: string[];
+            /** Retire Ids */
+            retire_ids?: string[];
+            /** Merged Fields */
+            merged_fields?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Auto Approve
+             * @default false
+             */
+            auto_approve: boolean;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** LessonConsolidationDryRunOut */
+        LessonConsolidationDryRunOut: {
+            /**
+             * Dry Run
+             * @default true
+             */
+            dry_run: boolean;
+            /** Mode */
+            mode: string;
+            /**
+             * Planned Mode
+             * @default enforce
+             */
+            planned_mode: string;
+            /**
+             * Limit
+             * @default 0
+             */
+            limit: number;
+            /**
+             * Scanned
+             * @default 0
+             */
+            scanned: number;
+            /**
+             * Writes
+             * @default 0
+             */
+            writes: number;
+            /** Repos */
+            repos?: components["schemas"]["LessonConsolidationRepoOut"][];
+            /** Totals */
+            totals?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** LessonConsolidationRepoOut */
+        LessonConsolidationRepoOut: {
+            /** Repo */
+            repo: string;
+            /** Clusters */
+            clusters?: components["schemas"]["LessonConsolidationClusterOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LessonConsolidationReviewIn
+         * @description Human verdict for one consolidation exception cluster.
+         */
+        LessonConsolidationReviewIn: {
+            /** Cluster Id */
+            cluster_id: string;
+            /** Verdict */
+            verdict: string;
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * LessonConsolidationReviewOut
+         * @description Result of a human merge/keep-separate verdict.
+         */
+        LessonConsolidationReviewOut: {
+            /** Cluster Id */
+            cluster_id: string;
+            /**
+             * Resolved
+             * @default false
+             */
+            resolved: boolean;
+            /**
+             * Verdict
+             * @default
+             */
+            verdict: string;
+            /**
+             * State
+             * @default
+             */
+            state: string;
+            /** Submission Id */
+            submission_id?: string | null;
+            /** Canonical Id */
+            canonical_id?: string | null;
+            /** Merged From */
+            merged_from?: string[];
+            /** Repos */
+            repos?: string[];
+        } & {
+            [key: string]: unknown;
+        };
         /** LessonHealthOut */
         LessonHealthOut: {
             /** Soft Cap */
@@ -10293,6 +10553,22 @@ export interface components {
             created_at: string;
             /** Approved At */
             approved_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** LessonUndoSupersedeOut */
+        LessonUndoSupersedeOut: {
+            /** Canonical Id */
+            canonical_id: string;
+            /** Restored Ids */
+            restored_ids?: string[];
+            /**
+             * Canonical Rolled Back
+             * @default false
+             */
+            canonical_rolled_back: boolean;
+            /** Repos */
+            repos?: string[];
         } & {
             [key: string]: unknown;
         };
@@ -24176,6 +24452,112 @@ export interface operations {
             };
         };
     };
+    lesson_consolidation_dry_run_api_v1_lessons_consolidation_dry_run_get: {
+        parameters: {
+            query?: {
+                repo?: string | null;
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonConsolidationDryRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lesson_consolidation_apply_api_v1_lessons_consolidation_apply_post: {
+        parameters: {
+            query?: {
+                repo?: string | null;
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonConsolidationApplyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lesson_consolidation_review_api_v1_lessons_consolidation_review_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LessonConsolidationReviewIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonConsolidationReviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_lesson_api_v1_lessons__lid__get: {
         parameters: {
             query?: never;
@@ -24525,6 +24907,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LessonOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    undo_supersede_api_v1_lessons__lid__undo_supersede_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                lid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonUndoSupersedeOut"];
                 };
             };
             /** @description Validation Error */

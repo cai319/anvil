@@ -203,6 +203,11 @@ describe("cardSignal", () => {
     }))).toMatchObject({ kind: "planning" });
     expect(cardSignal(task({ status: "todo", assignees: [] })))
       .toMatchObject({ kind: "unassigned" });
+    expect(cardSignal(task({
+      status: "todo",
+      assignees: [],
+      planning_active: true,
+    }))).toMatchObject({ kind: "planning" });
     expect(cardSignal(task({ status: "in_progress", assignees: ["cindy"] })))
       .toMatchObject({ kind: "running" });
     expect(cardSignal(task({ status: "todo", assignees: ["cindy"] })))
@@ -242,8 +247,18 @@ describe("cardPrimaryAction", () => {
   it("covers todo variants: Cindy analysis, stale, clarification and planning", () => {
     expect(cardPrimaryAction(task({ status: "todo", assignees: [] }))).toMatchObject({
       kind: "start",
-      label: "启动（Cindy 分析）",
+      label: "启动 Cindy 分析",
     });
+    expect(cardPrimaryAction(task({
+      status: "todo",
+      assignees: [],
+      clarification_status: "in_progress",
+    }))).toMatchObject({ kind: "waiting", label: "Cindy 正在分析…" });
+    expect(cardPrimaryAction(task({
+      status: "todo",
+      assignees: [],
+      planning_active: true,
+    }))).toMatchObject({ kind: "waiting", label: "Cindy 正在规划…" });
     expect(cardPrimaryAction(task({
       status: "todo",
       assignees: ["cindy", "blue"],
@@ -258,7 +273,7 @@ describe("cardPrimaryAction", () => {
       status: "todo",
       assignees: ["cindy", "blue"],
       planning_active: true,
-    }))).toMatchObject({ kind: "waiting", label: "规划中" });
+    }))).toMatchObject({ kind: "waiting", label: "Cindy 正在规划…" });
     expect(cardPrimaryAction(task({
       status: "todo",
       assignees: ["cindy", "blue"],

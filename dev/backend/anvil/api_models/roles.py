@@ -96,3 +96,50 @@ class ToolEstimateOut(ApiModel):
 
 class RoleSubagentsOut(ApiModel):
     items: list[SubagentRecordOut] = Field(default_factory=list)
+
+
+class RoleEvaluationScoreOut(ApiModel):
+    """Aggregate counts and score statistics for one evaluation slice."""
+
+    n: int = 0
+    scored: int = 0
+    mean: float | None = None
+    median: float | None = None
+    distribution: dict[str, int] = Field(default_factory=dict)
+    insufficient: int = 0
+    low_confidence: int = 0
+
+
+class RoleEvaluationTrendPointOut(ApiModel):
+    period: str
+    n: int = 0
+    mean: float | None = None
+
+
+class RoleEvaluationHumanOverrideOut(ApiModel):
+    """Aggregate human calibration summary (never per-task comments)."""
+
+    annotated: int = 0
+    accepted: int = 0
+    adjusted: int = 0
+    skipped: int = 0
+    override_rate: float = 0.0
+    mean_human_score: float | None = None
+    mean_delta: float | None = None
+
+
+class RoleEvaluationAggregateOut(RoleEvaluationScoreOut):
+    """Read-only role execution evaluation aggregate (REE-READ-2)."""
+
+    role_slug: str
+    enabled: bool = False
+    ui_enabled: bool = False
+    since: str | None = None
+    until: str | None = None
+    # #339: diagnostic/unpinned samples excluded at the query seam.
+    excluded_unpinned: int = 0
+    insufficient_sample: bool = False
+    by_policy_kind: dict[str, RoleEvaluationScoreOut] = Field(
+        default_factory=dict)
+    trend: list[RoleEvaluationTrendPointOut] = Field(default_factory=list)
+    human_override: RoleEvaluationHumanOverrideOut | None = None

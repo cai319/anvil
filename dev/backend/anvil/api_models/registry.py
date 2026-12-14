@@ -80,6 +80,7 @@ from .memory import (
     KnowledgeSearchOut,
     LessonConsolidationApplyOut,
     LessonConsolidationDryRunOut,
+    LessonConsolidationReviewOut,
     LessonHealthOut,
     LessonOut,
     LessonUndoSupersedeOut,
@@ -93,10 +94,17 @@ from .memory import (
     RoleSessionResetOut,
     SessionResetOut,
 )
+from .operations import (
+    OperationSwitchOut,
+    OperationsStatusOut,
+    RollbackOperationOut,
+    WorkflowOperationOut,
+)
 from .reminders import ReminderOut
 from .roles import (
     RoleCatalogOut,
     RoleEffectiveConfigOut,
+    RoleEvaluationAggregateOut,
     RoleGenerateOut,
     RoleHomeFileOut,
     RoleHomeHistoryOut,
@@ -114,6 +122,9 @@ from .rsi import (
     RetroOut,
     RoleBaselineOut,
     RoleDedupeOut,
+    RoleGcOut,
+    RolePublishOut,
+    RolePublishStatusOut,
     RoleImportOut,
     RoleImportPreviewOut,
     RolePerformanceOut,
@@ -126,9 +137,11 @@ from .rsi import (
     RoleVersionSummaryOut,
     RoleWorkingSetOut,
     RsiApproveOut,
+    RsiBackfillOut,
     RsiCandidateOut,
     RsiCandidatesOut,
     RsiObservationsOut,
+    RsiStatusOut,
     RsiTriggerOut,
     SuiteFreezeOut,
     SuiteItemOut,
@@ -167,6 +180,7 @@ from .tasks import (
     DeliverableCompletenessOut,
     DeliverableEntriesOut,
     ClarificationBriefOut,
+    ClarificationLedgerOut,
     ClarificationStateOut,
     DeliverableOut,
     PlannerRunOut,
@@ -244,6 +258,7 @@ _register("roles", {
     "rollback_role": RoleOut,
     "message_role": RunOut,
     "role_metrics": RoleMetricsOut,
+    "role_evaluations": RoleEvaluationAggregateOut,
     "role_tools": RoleToolsOut,
     "update_role_tools": RoleToolsOut,
     "effective_config": RoleEffectiveConfigOut,
@@ -303,6 +318,7 @@ _register("tasks.planning", {
 })
 _register("tasks.clarification", {
     "get_clarification": ClarificationStateOut,
+    "get_clarification_ledger": ClarificationLedgerOut,
     "start_clarification": PlannerRunOut,
     "save_clarification_draft": ClarificationStateOut,
     "confirm_clarification": PlannerRunOut,
@@ -390,6 +406,7 @@ _register("memory", {
     "lesson_health": LessonHealthOut,
     "lesson_consolidation_dry_run": LessonConsolidationDryRunOut,
     "lesson_consolidation_apply": LessonConsolidationApplyOut,
+    "lesson_consolidation_review": LessonConsolidationReviewOut,
     "undo_supersede": LessonUndoSupersedeOut,
     "propose_lesson": LessonOut,
     "list_pending_lessons": list[LessonOut],
@@ -471,6 +488,17 @@ _register("governance", {
     "get_hitl_metrics": HitlMetricsOut,
 })
 
+_register("operations", {
+    "get_operations_status": OperationsStatusOut,
+    "stop_cycles": OperationSwitchOut,
+    "resume_cycles": OperationSwitchOut,
+    "stop_publishing": OperationSwitchOut,
+    "resume_publishing": OperationSwitchOut,
+    "pause_workflow": WorkflowOperationOut,
+    "terminate_workflow": WorkflowOperationOut,
+    "rollback_role": RollbackOperationOut,
+})
+
 _register("human_todos", {
     "list_human_todos": HumanTodosOut,
     "get_human_todo": HumanTodoOut,
@@ -542,17 +570,22 @@ _register("rsi", {
     "reject_candidate": RsiCandidateOut,
     "set_role_rsi": RoleRsiOut,
     "ensure_baseline": RoleBaselineOut,
+    "publish_status": RolePublishStatusOut,
+    "publish_role": RolePublishOut,
     "switch_version": RoleSwitchOut,
     "version_diff": RoleVersionDiffOut,
     "restore_config": RoleRestoreConfigOut,
     "version_performance": RolePerformanceOut,
     "observations": RsiObservationsOut,
     "trigger": RsiTriggerOut,
+    "rsi_status": RsiStatusOut,
+    "rsi_backfill": RsiBackfillOut,
     "get_working_set": RoleWorkingSetOut,
     "versions_summary": RoleVersionSummaryOut,
     "versions_duplicates": RoleVersionDuplicatesOut,
     "dedupe_config_versions": RoleDedupeOut,
     "versions_purge": RolePurgeOut,
+    "snapshot_gc": RoleGcOut,
     "export_version": {
         "content": {"application/zip": {
             "schema": {"type": "string", "format": "binary"}}},

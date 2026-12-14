@@ -89,8 +89,14 @@ def create(conn: sqlite3.Connection, *, slug: str, display_name: str,
 
 def rollback_created(conn: sqlite3.Connection, slugs: list[str]) -> None:
     """补偿删除本批新建角色（roles.create 内部 commit，不能依赖事务回滚）。"""
+    from . import role_space as role_space_service
+    from . import rsi as rsi_service
     for slug in slugs:
+        role_space_service.delete_publish_pointer(conn, slug, commit=False)
+        rsi_service.purge_observations_for_role(conn, slug, commit=False)
         conn.execute("DELETE FROM role_tools WHERE role_slug=?", (slug,))
+        conn.execute("DELETE FROM role_snapshot_knowledge WHERE role_slug=?",
+                     (slug,))
         conn.execute("DELETE FROM role_versions WHERE slug=?", (slug,))
         conn.execute("DELETE FROM reminders WHERE role_slug=?", (slug,))
         conn.execute("DELETE FROM roles WHERE slug=?", (slug,))
@@ -669,6 +675,14 @@ def delete(conn: sqlite3.Connection, slug: str) -> bool:
     conn.execute("DELETE FROM role_sessions WHERE role_slug=?", (slug,))
     conn.execute("DELETE FROM role_task_sessions WHERE role_slug=?", (slug,))
     conn.execute("DELETE FROM reminders WHERE role_slug=?", (slug,))
+    # A sealed Role owns a publish pointer and observation identities. Clear
+    # them through their owning services before deleting the roles row, so an
+    # existing database whose pointer table still has a plain role FK does not
+    # raise FOREIGN KEY on delete.
+    from . import role_space as role_space_service
+    from . import rsi as rsi_service
+    role_space_service.delete_publish_pointer(conn, slug, commit=False)
+    rsi_service.purge_observations_for_role(conn, slug, commit=False)
     cur = conn.execute("DELETE FROM roles WHERE slug=?", (slug,))
     conn.commit()
     return cur.rowcount > 0
@@ -733,6 +747,25 @@ def get_tools(conn: sqlite3.Connection, slug: str) -> dict:
         "skills": jloads(r["skills_json"] if "skills_json" in r.keys() else None, []),
         "mcp": jloads(r["mcp_json"] if "mcp_json" in r.keys() else None, []),
         "updated_at": r["updated_at"],
+    }
+
+
+def tools_from_snapshot(raw: object) -> dict | None:
+    """Parse a ``role_versions.role_tools_json`` snapshot into the live shape.
+
+    Returns ``None`` when the version predates tools capture, so callers can
+    distinguish "no snapshot" from "captured empty tools".
+    """
+    data = jloads(raw, None) if isinstance(raw, str) else raw
+    if not isinstance(data, dict):
+        return None
+    return {
+        "preset": data.get("preset"),
+        "max_tool_tokens": data.get("max_tool_tokens"),
+        "allowlist": jloads(data.get("allowlist_json"), []),
+        "skills": jloads(data.get("skills_json"), []),
+        "mcp": jloads(data.get("mcp_json"), []),
+        "updated_at": data.get("updated_at"),
     }
 
 
@@ -889,12 +922,21 @@ def update_tools(conn: sqlite3.Connection, slug: str, preset: str | None,
     return get_tools(conn, slug), None
 
 
-def effective_config(conn: sqlite3.Connection, slug: str) -> dict | None:
+def effective_config(conn: sqlite3.Connection, slug: str, *,
+                     definition: dict | None = None,
+                     tools: dict | None = None) -> dict | None:
+    """Effective runtime projection.
+
+    ``definition``/``tools`` override the live row for a pinned run: the run
+    must project the definition and tool selection captured by its snapshot,
+    not whatever is editable now.
+    """
     role = get(conn, slug)
     if role is None:
         return None
-    definition = jloads(role["definition_json"], {})
-    tools = get_tools(conn, slug)
+    definition = definition if definition is not None \
+        else jloads(role["definition_json"], {})
+    tools = tools if tools is not None else get_tools(conn, slug)
     runtime = definition.get("runtime")
     if isinstance(runtime, dict):
         runtime = dict(runtime)

@@ -152,7 +152,7 @@ async def test_mention_continues_clarification(client, seeded):
 async def test_cindy_question_batches_consume_rounds(client, seeded):
     tid = await _create_task(client)
     await _dispatch(client, tid)
-    marker = '```anvil-questions\n{"questions":[{"text":"范围？"}]}\n```'
+    marker = _LEDGER_MARKER
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
         json={"target": "human", "message": f"请回答\n{marker}"})
@@ -795,3 +795,483 @@ async def test_edited_brief_failed_planner_is_not_auto_recovered(
     assert old["recovery_exhausted"] == 1
     assert not old["recovered_by"]
     assert recovered_of_old == 0
+
+
+# ---- #348 Clarification Ledger：写入 → 读接口 → 权限 ------------------------
+
+_LEDGER_MARKER = (
+    '```anvil-questions\n{"questions":[{"id":"scope","text":"范围？",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A","why":"先定边界"}]}\n```')
+_MALFORMED = "```anvil-questions\n{不是合法 JSON}\n```"
+
+
+async def _post_cindy_questions(client, tid: str, message: str, *, headers=None):
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention",
+        headers=headers or auth_headers("cindy"),
+        json={"target": "human", "message": f"请回答\n{message}"})
+    assert r.status_code == 200, r.text
+    return r
+
+
+async def test_clarification_ledger_visible_end_to_end(client, seeded):
+    tid = await _create_task(client, "T-LEDGER")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER)
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["round"] == 1
+    assert state["ledger"]["rounds"] == 1
+    assert state["ledger"]["questions"] == 1
+    assert state["ledger"]["has_records"] is True
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["task_id"] == tid
+    assert ledger["summary"]["rounds"] == 1
+    assert ledger["truncated"] is False
+    [round_] = ledger["rounds"]
+    assert round_["round"] == 1
+    [question] = round_["questions"]
+    assert question["question_id"] == "scope"
+    assert question["text"] == "范围？"
+    assert question["recommended"] == "A"
+    assert question["options"] == [
+        {"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]
+
+
+async def test_malformed_question_block_creates_no_ledger_round(client, seeded):
+    tid = await _create_task(client, "T-LEDGER-BAD")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _MALFORMED)
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["round"] == 0
+    assert state["ledger"]["has_records"] is False
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["rounds"] == []
+
+
+async def test_duplicate_delivery_in_same_run_is_idempotent(client, seeded, app):
+    tid = await _create_task(client, "T-LEDGER-DUP")
+    await _dispatch(client, tid)
+    from anvil.db import open_conn
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, origin, started_at) "
+            "VALUES (?,?,?,?,?,?)",
+            ("run-dup", "cindy", tid, "running", "clarify", now_iso()))
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, run_id, task_id, "
+            "created_at, expires_at) VALUES (?,?,?,?,?,?)",
+            ("tok-dup", "cindy", "run-dup", tid, now_iso(), None))
+        conn.commit()
+    finally:
+        conn.close()
+
+    headers = {"X-Anvil-Session": "tok-dup"}
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER, headers=headers)
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER, headers=headers)
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["rounds"] == 1
+    assert len(ledger["rounds"]) == 1
+
+
+async def test_structured_answer_links_choice_and_acceptance(client, seeded):
+    tid = await _create_task(client, "T-ANSWER")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER)
+
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答：A",
+              "answers": [{"question_id": "scope", "option": "A"}]})
+    assert r.status_code == 200, r.text
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["ledger"]["answered"] == 1
+    assert state["ledger"]["unanswered"] == 0
+    assert state["ledger"]["recommendations_accepted"] == 1
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    [question] = ledger["rounds"][0]["questions"]
+    assert question["answer"]["chosen_option"] == "A"
+    assert question["answer"]["accepted_recommendation"] is True
+    assert question["answer"]["unlinked"] is False
+
+
+async def test_free_text_answer_is_unlinked(client, seeded):
+    tid = await _create_task(client, "T-ANSWER-TEXT")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER)
+
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "我觉得直接用 PostgreSQL"})
+    assert r.status_code == 200, r.text
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["answered"] == 0
+    assert ledger["summary"]["unanswered"] == 1
+    assert ledger["summary"]["unlinked"] == 1
+    assert ledger["rounds"][0]["questions"][0]["answer"] is None
+    [unlinked] = ledger["rounds"][0]["unlinked_answers"]
+    assert unlinked["unlinked"] is True
+    assert "PostgreSQL" in unlinked["free_text"]
+
+
+async def test_partial_answers_leave_other_question_unanswered(client, seeded):
+    tid = await _create_task(client, "T-ANSWER-PART")
+    await _dispatch(client, tid)
+    two = (
+        "```anvil-questions\n"
+        '{"questions":['
+        '{"id":"scope","text":"范围？",'
+        '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+        '"recommend":"A"},'
+        '{"id":"stack","text":"技术栈？",'
+        '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
+        '"recommend":"C"}'
+        "]}\n```")
+    await _post_cindy_questions(client, tid, two)
+
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答：B",
+              "answers": [{"question_id": "scope", "option": "B"}]})
+    assert r.status_code == 200, r.text
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["questions"] == 2
+    assert ledger["summary"]["answered"] == 1
+    assert ledger["summary"]["unanswered"] == 1
+    assert ledger["summary"]["recommendations_accepted"] == 0
+    first, second = ledger["rounds"][0]["questions"]
+    assert first["answer"]["accepted_recommendation"] is False
+    assert second["answer"] is None
+
+
+async def test_invalid_answers_payload_is_rejected(client, seeded):
+    tid = await _create_task(client, "T-ANSWER-BAD")
+    await _dispatch(client, tid)
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "x", "answers": "not-a-list"})
+    assert r.status_code == 400, r.text
+
+
+async def test_clarification_ledger_read_is_task_scoped(client, seeded, app):
+    tid_a = await _create_task(client, "T-LEDGER-A")
+    await _dispatch(client, tid_a)
+    tid_b = await _create_task(client, "T-LEDGER-B2")
+    await _dispatch(client, tid_b)
+    await _post_cindy_questions(client, tid_a, _LEDGER_MARKER)
+
+    # 绑定到任务 A 的真实角色 token 不能读取任务 B。
+    bound = _agent_session(app, "cindy", tid_a)
+    forbidden = await client.get(
+        f"{API}/tasks/{tid_b}/clarification/ledger", headers=bound)
+    assert forbidden.status_code == 403, forbidden.text
+
+    # 未绑定任务、也不是参与者的角色 token 不能读取任务 A。
+    from anvil.db import open_conn
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, task_id, created_at, "
+            "expires_at) VALUES (?,?,?,?,?)",
+            ("tok-outsider", "tester", None, now_iso(), None))
+        conn.commit()
+    finally:
+        conn.close()
+    outsider = {"X-Anvil-Session": "tok-outsider"}
+    denied = await client.get(
+        f"{API}/tasks/{tid_a}/clarification/ledger", headers=outsider)
+    assert denied.status_code == 403, denied.text
+
+    # human 与任务参与者可读。
+    assert (await client.get(
+        f"{API}/tasks/{tid_a}/clarification/ledger",
+        headers=human_headers())).status_code == 200
+    assert (await client.get(
+        f"{API}/tasks/{tid_a}/clarification/ledger",
+        headers=bound)).status_code == 200
+
+
+# ---- #352 维度覆盖与 strict 未覆盖警告 -------------------------------------
+
+_DIMENSION_MARKER = (
+    '```anvil-questions\n'
+    '{"questions":['
+    '{"id":"goal-q","text":"目标？","dimension":"goal",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"},'
+    '{"id":"con-q","text":"约束？","dimension":"constraints",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],"recommend":"C"},'
+    '{"id":"other-q","text":"其他？","dimension":"other",'
+    '"options":[{"key":"E","text":"戊"},{"key":"F","text":"己"}],"recommend":"E"}'
+    "]}\n```")
+
+
+async def test_strict_task_coverage_warnings_are_visible_and_non_blocking(
+        client, seeded):
+    tid = await _create_task(client, "T-COVER-STRICT")
+    await _dispatch(client, tid)
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(weight="strict")})).status_code == 200
+    await _post_cindy_questions(client, tid, _DIMENSION_MARKER)
+    answer = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答：A",
+              "answers": [{"question_id": "goal-q", "option": "A"}]})
+    assert answer.status_code == 200, answer.text
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["ledger"]["covered_dimensions"] == ["goal"]
+    assert state["ledger"]["coverage_warnings"] == [
+        "constraints", "risks", "acceptance"]
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["covered_dimensions"] == ["goal"]
+    assert ledger["summary"]["coverage_warnings"] == [
+        "constraints", "risks", "acceptance"]
+
+    # 警告只提示：确认仍然成功。
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_open_questions": True})
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["clarification"]["status"] == "confirmed"
+
+
+async def test_non_strict_task_has_no_coverage_warning(client, seeded):
+    tid = await _create_task(client, "T-COVER-STANDARD")
+    await _dispatch(client, tid)
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(weight="standard")})).status_code == 200
+    await _post_cindy_questions(client, tid, _DIMENSION_MARKER)
+    answer = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答：A",
+              "answers": [{"question_id": "goal-q", "option": "A"}]})
+    assert answer.status_code == 200, answer.text
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["covered_dimensions"] == ["goal"]
+    assert ledger["summary"]["coverage_warnings"] == []
+
+
+# ---- #353 startup backfill -------------------------------------------------
+
+def test_app_startup_backfills_historical_clarification(tmp_path):
+    """An existing DB with pre-ledger history is backfilled during startup."""
+    from anvil import db
+    from anvil.services import ledger as ledger_service
+    from tests.conftest import app_factory
+
+    path = str(tmp_path / "history.db")
+    conn = db.connect(path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO tasks (id,title,type,status,created_at,updated_at,"
+            "tags_json,planner) VALUES (?,?,?,?,?,?,?,?)",
+            ("T-HIST", "历史任务", "feature", "todo", now, now, "[]", "cindy"))
+        conn.execute(
+            "INSERT INTO events (ts,event_type,task_id,actor_type,actor,"
+            "payload_json) VALUES (?,?,?,?,?,?)",
+            ("2026-01-01T00:00:00+00:00", "clarification.started", "T-HIST",
+             "human", "human", "{}"))
+        ledger_service.emit_activity(
+            conn, kind="mention", task_id="T-HIST", role_slug="cindy",
+            run_id="r1",
+            payload={"target": "human", "message": _LEDGER_MARKER},
+            now="2026-01-01T00:00:01+00:00")
+        conn.commit()
+    finally:
+        conn.close()
+
+    app = app_factory.create_app(
+        {"db_url": f"sqlite+aiosqlite:///{path}", "test_auth": True})
+    conn = open_conn(app.state.db_path)
+    try:
+        rounds = conn.execute(
+            "SELECT COUNT(*) AS n FROM clarification_rounds "
+            "WHERE task_id='T-HIST'").fetchone()["n"]
+        assert rounds == 1
+        projected = conn.execute(
+            "SELECT clarification_round FROM tasks WHERE id='T-HIST'"
+        ).fetchone()["clarification_round"]
+        assert projected == 1
+    finally:
+        conn.close()
+
+
+async def test_brief_draft_deltas_exposed_in_ledger_api(client, seeded):
+    """#350：草稿保存的字段变化通过读接口暴露，并归属当前轮次。"""
+    tid = await _create_task(client, "T-DELTA")
+    await _dispatch(client, tid)
+
+    # v1 还没有问题轮次：差异保持未归属。
+    first = await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": {
+            "goal": "实现登录",
+            "assumptions": ["已有用户表"],
+            "risks": ["会话固定"],
+        }})
+    assert first.status_code == 200, first.text
+
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER)  # 第 1 轮
+
+    second = await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": {
+            "goal": "实现登录",
+            "assumptions": ["已有用户表", "支持 SSO"],
+        }})
+    assert second.status_code == 200, second.text
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    summary = state["ledger"]
+    assert summary["brief_changes"] == 5
+    assert summary["assumption_changes"] == 2
+    assert summary["risk_changes"] == 2
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    [round_] = ledger["rounds"]
+    changes = {c["field"]: c for c in round_["brief_changes"]}
+    assert set(changes) == {"assumptions", "risks"}
+    assert changes["assumptions"]["change_type"] == "changed"
+    assert changes["assumptions"]["old_value"] == ["已有用户表"]
+    assert changes["assumptions"]["new_value"] == ["已有用户表", "支持 SSO"]
+    assert changes["risks"]["change_type"] == "removed"
+    assert changes["risks"]["new_value"] == []
+
+    # v1 的差异没有当前轮次，保持未归属。
+    unattached = {c["field"]: c for c in ledger["unattached_brief_changes"]}
+    assert set(unattached) == {"goal", "assumptions", "risks"}
+    assert unattached["goal"]["change_type"] == "added"
+    assert unattached["goal"]["new_value"] == "实现登录"
+
+
+# ---- #354 任务级澄清指标：读接口暴露、无总分、任务隔离 ---------------------
+
+_DIMENSION_QUESTIONS = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"id":"scope","text":"范围？","dimension":"constraints",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A"},'
+    '{"id":"success","text":"验收？","dimension":"acceptance",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
+    '"recommend":"C"}'
+    "]}\n```")
+
+
+async def test_clarification_metrics_exposed_with_known_fixture(client, seeded):
+    tid = await _create_task(client, "T-METRICS")
+    await _dispatch(client, tid)
+
+    # 先存一份完整简报：此时没有轮次，差异保持未归属。
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})).status_code == 200
+    await _post_cindy_questions(client, tid, _DIMENSION_QUESTIONS)
+    answered = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答",
+              "answers": [
+                  {"question_id": "scope", "option": "A"},    # 采纳推荐
+                  {"question_id": "success", "option": "D"},  # 未采纳推荐
+              ]})
+    assert answered.status_code == 200, answered.text
+    # 本轮只动 assumptions/risks；字段级差异挂到第 1 轮。
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(
+            assumptions=["已有用户表", "支持 SSO"], risks=[])})).status_code == 200
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_open_questions": True})
+    assert confirmed.status_code == 200, confirmed.text
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    metrics = ledger["metrics"]
+    assert metrics["rounds"] == 1
+    assert metrics["questions_by_dimension"]["constraints"] == 1
+    assert metrics["questions_by_dimension"]["acceptance"] == 1
+    assert metrics["answered"] == 2
+    assert metrics["unanswered"] == 0
+    assert metrics["recommended"] == {
+        "questions": 2,
+        "answered": 2,
+        "accepted": 1,
+        "declined": 1,
+        "acceptance_rate": 0.5,
+    }
+    assert metrics["brief_changes_by_round"] == [
+        {"round": 1, "fields": ["assumptions", "risks"], "count": 2}]
+    assert metrics["assumptions_at_confirmation"] == 2
+    assert metrics["risks_at_confirmation"] == 0
+    # 只暴露可解释计数，不引入总分/排行榜。
+    assert "score" not in metrics
+    assert "leaderboard" not in ledger
+    # 轻量汇总同样带指标，前端不必另算。
+    assert ledger["summary"]["metrics"]["rounds"] == 1
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["ledger"]["metrics"]["answered"] == 2
+
+
+async def test_clarification_metrics_are_task_scoped_for_readers(
+        client, seeded, app):
+    tid_a = await _create_task(client, "T-METRICS-A")
+    await _dispatch(client, tid_a)
+    tid_b = await _create_task(client, "T-METRICS-B")
+    await _dispatch(client, tid_b)
+    await _post_cindy_questions(client, tid_a, _DIMENSION_QUESTIONS)
+
+    ledger_a = (await client.get(
+        f"{API}/tasks/{tid_a}/clarification/ledger",
+        headers=human_headers())).json()
+    ledger_b = (await client.get(
+        f"{API}/tasks/{tid_b}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger_a["metrics"]["questions_by_dimension"]["constraints"] == 1
+    assert ledger_b["metrics"]["rounds"] == 0
+    assert ledger_b["metrics"]["questions_by_dimension"]["constraints"] == 0
+
+    # 与澄清记录相同的权限：非参与者角色既不能读记录，也拿不到指标。
+    bound = _agent_session(app, "cindy", tid_a)
+    denied = await client.get(
+        f"{API}/tasks/{tid_b}/clarification/ledger", headers=bound)
+    assert denied.status_code == 403, denied.text

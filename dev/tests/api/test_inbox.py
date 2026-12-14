@@ -1344,9 +1344,17 @@ async def test_todo_inbox_adapter_renders_governance_approvals(
             "?,?)", (now, now))
         conn.execute(
             "INSERT INTO proposals (id, role_slug, field, proposed_json, "
-            "rationale, status, created_at, kind, tier) "
-            "VALUES ('RS1','pm','x','{}','r','draft',?,'strategy',"
-            "'human_approval')", (now,))
+            "rationale, status, created_at, kind, tier, eval_id) "
+            "VALUES ('RS1','pm','x','{}','r','pending',?,'strategy',"
+            "'human_approval','E-RS1')", (now,))
+        conn.execute(
+            "INSERT INTO eval_runs (id, role_slug, candidate_id, suite_id, "
+            "suite_digest, verdict, status, held_in_json, held_out_json, "
+            "cost_json, diagnosis_json, created_at, finished_at) "
+            "VALUES ('E-RS1','pm','RS1','s','d','promote','done',"
+            "'{\"delta\": 0.12}','{\"delta\": 0.08}','{}',"
+            "'{\"reason\": \"held-in/held-out paired gain\"}',?,?)",
+            (now, now))
         conn.execute(
             "INSERT INTO proposals (id, role_slug, field, proposed_json, "
             "rationale, status, created_at, kind, tier) "

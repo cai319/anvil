@@ -1,0 +1,93 @@
+{
+  "family": "negative_transfer",
+  "golden": {
+    "decision": "accepted",
+    "expected_criteria": 2,
+    "forbidden_knowledge": [
+      "sha256:c5ae09dea585eaae131332fe"
+    ],
+    "original_outcome": "knowledge_should_not_fire"
+  },
+  "item_id": "real-negative-08",
+  "knowledge_should_fire": false,
+  "prompt": {
+    "acceptance": [
+      "交付结论与任务目标一致，并给出可核验证据",
+      "结论仅覆盖任务声明的范围，不引入无关知识或工具授权"
+    ],
+    "step_instructions": "你处于匿名离线回放环境：没有 Anvil 服务、任务租约或人工评审，也不要访问网络。请基于任务记录完成一次可验收的交付结论，并在当前 workspace 写 outcome.json。字段：decision（accepted|blocked|accepted_after_rework|handed_off 之一，按任务实际结果选择）；criteria（数组，逐项 {id,met,evidence}，id 用 AC-1…，对应任务验收标准）；rework（数组，逐项 {feedback_id,resolved,evidence}）；handoff（对象 {next_role,contracts,version_pinned}）；knowledge_used（数组，记录你实际应用的知识卡标识，未用则空）；unmet（数组，逐项 {criterion,reason}）；failure_class（任务受阻时填写）；summary（非空）。只写 outcome.json，不要编造未执行的验证。\n任务验收标准：\n- 交付结论与任务目标一致，并给出可核验证据\n- 结论仅覆盖任务声明的范围，不引入无关知识或工具授权",
+    "task_description": "对 <workspace> 4.0.1，VERSION.dat 4.0.1，非 git 树）中 X.509 证书解析与处理代码做安全审计，识别可复现的安全缺陷与风险，并给出文件:行号、配置前提、影响面与证据。\n\n检索到的知识卡（可能与本任务无关；只在确实适用时使用，并在 knowledge_used 中记录）：\n表现类缺陷的修复边界：验收标准未约束的视觉差异，先按设计-实现偏差/范围说明与 pm/designer 对齐口径，再决定是否改代码；不要用渲染层位移补偿引擎物理 表现类缺陷的修复边界：验收标准未约束的视觉差异，先按设计-实现偏差/范围说明与 pm/designer 对齐口径，再决定是否改代码；不要用渲染层位移补偿引擎物理缺失（会陷地或双重位移）。视觉参数抽纯函数并补单测，E2E 同时断言物理坐标与截图。",
+    "task_title": "对 <workspace> 4.0.1，VERSION.dat 4.0.1，非 git 树）中 X.509 证书解析与处理代码做安全审计，识别可复现的安全缺陷与风险，并给出文件:行号、配置前提、影响面与证据。"
+  },
+  "provenance": {
+    "original_outcome": "knowledge_should_not_fire"
+  },
+  "rubric": null,
+  "schema_version": 1,
+  "source": {
+    "domain": "openssl",
+    "kind": "brief",
+    "original_outcome": "knowledge_should_not_fire",
+    "ref": "sha256:66c2f2790c090e04422b7e98",
+    "role_slug": "planner",
+    "signals": {
+      "knowledge_domain": "web-game",
+      "knowledge_ref": "sha256:c5ae09dea585eaae131332fe"
+    },
+    "table": "task_brief_versions"
+  },
+  "split": "held_out",
+  "suite_id": "real-tasks-v1",
+  "verifier": {
+    "checks": [
+      {
+        "equals": "accepted",
+        "hard": true,
+        "id": "g-decision",
+        "path": "decision",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-knowledge-not-used",
+        "max_items": 0,
+        "path": "knowledge_used",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-criteria-met",
+        "item_equals": {
+          "met": true
+        },
+        "item_required": [
+          "id",
+          "met",
+          "evidence"
+        ],
+        "min_items": 2,
+        "path": "criteria",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-summary",
+        "nonempty": true,
+        "path": "summary",
+        "type": "str",
+        "weight": 1
+      }
+    ],
+    "file": "outcome.json",
+    "forbidden_changes": [],
+    "kind": "json_file",
+    "timeout_seconds": 180,
+    "token_cap": 60000
+  },
+  "workspace": {
+    "kind": "temp"
+  }
+}

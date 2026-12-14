@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 from .. import config
 from ..util import jdumps, jloads, now_iso, read_text_file
-from . import knowledge_card, knowledge_completion
+from . import knowledge_card, knowledge_completion, knowledge_guard
 
 NOTE_KINDS = {
     "task_snapshot", "vulnerability_pattern", "failure_scenario",
@@ -631,6 +631,7 @@ def _rank(candidates: list[dict], task_ctx: dict, limit: int,
 
 def search_knowledge(conn: sqlite3.Connection, role_slug: str, query: str, *,
                      task_id: str | None = None,
+                     run_id: str | None = None,
                      scope: str = "auto",
                      kinds: tuple[str, ...] | None = None,
                      tags: tuple[str, ...] | None = None,
@@ -650,6 +651,11 @@ def search_knowledge(conn: sqlite3.Connection, role_slug: str, query: str, *,
 
     `include_task_snapshots` 是设计文档里的参数名，保留为
     `include_snapshots` 的别名。
+
+    `run_id` 绑定执行快照（#345）：当该 run 固定到已发布快照时，只有当时
+    索引过且内容哈希仍一致的 role 知识才可返回；发布后新增或编辑的角色
+    笔记被排除。task-scoped 内容是任务上下文，不属于角色快照，保持实时。
+    未固定（legacy/unpinned）或未传 run_id 时行为不变。
     """
     if include_task_snapshots is not None:
         include_snapshots = include_task_snapshots
@@ -713,6 +719,15 @@ def search_knowledge(conn: sqlite3.Connection, role_slug: str, query: str, *,
             "SELECT n.*, NULL AS bm25 FROM notes n "
             f"WHERE {where} ORDER BY COALESCE(n.updated_at, n.created_at) DESC LIMIT ?")
         rows = conn.execute(sql, [*params, candidate_limit]).fetchall()
+    # #345: a pinned run may only read role knowledge recorded in its snapshot.
+    # ``None`` means the run is unpinned and keeps live behavior; empty mappings
+    # (a legacy snapshot with no index) fail closed for role/shared knowledge.
+    pinned_index = None
+    role_space_service = None
+    if run_id:
+        from . import role_space as role_space_service
+        pinned_index = role_space_service.pinned_knowledge_index(
+            conn, run_id, expected_role=role_slug)
     candidates: list[dict] = []
     for row in rows:
         # Defense in depth: never return task-scoped rows from another task.
@@ -723,6 +738,17 @@ def search_knowledge(conn: sqlite3.Connection, role_slug: str, query: str, *,
         if row["kind"] == "task_snapshot" and not include_snapshots:
             continue
         content = str(row["content"] or "")
+        # Task-scoped knowledge is task context, not Role content: it stays
+        # live even in a pinned run. Role/unclassified rows must be authorized
+        # by the snapshot index with a matching hash.
+        if pinned_index is not None and row["scope"] != "task":
+            # Hash the live content (not the indexed/stored hash), so a row
+            # edited in place without a metadata refresh still mismatches.
+            current = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            if not role_space_service.pinned_card_allowed(
+                    pinned_index, role_space_service.KNOWLEDGE_SOURCE_NOTE,
+                    row["id"], current):
+                continue
         cand = dict(row)
         cand["tags"] = jloads(row["tags_json"], [])
         if not cand.get("repo_id") and cand.get("repo"):
@@ -866,6 +892,12 @@ def knowledge_index(conn: sqlite3.Connection, role_slug: str,
 
 
 def _format_hit(hit: dict, max_chars: int = 500) -> str:
+    # #334: retrieved knowledge is data, not instruction. Drop a hit whose
+    # content tries to act as an instruction; never render it into the prompt.
+    if not knowledge_guard.safe_content(
+            hit.get("title"), hit.get("tldr"), hit.get("snippet"),
+            *(hit.get("fields") or {}).values()):
+        return ""
     tags = ",".join(hit.get("tags") or [])
     meta = f"{hit.get('kind')}"
     if hit.get("scope") == "task":
@@ -881,7 +913,9 @@ def _format_hit(hit: dict, max_chars: int = 500) -> str:
             pass
     if hit.get("updated_at"):
         meta += f" · {str(hit['updated_at'])[:19]}"
-    return f"- [{meta}] {str(hit.get('snippet') or '')[:max_chars]} (path: {hit.get('path')})"
+    return knowledge_guard.neutralize(
+        f"- [{meta}] {str(hit.get('snippet') or '')[:max_chars]} "
+        f"(path: {hit.get('path')})")
 
 
 def record_hits(conn: sqlite3.Connection, note_ids: list[str], *,
@@ -912,6 +946,8 @@ def format_hits(hits: list[dict], *, max_item_chars: int = 500,
     used = 0
     for hit in hits:
         line = _format_hit(hit, max_item_chars)
+        if not line:
+            continue
         if used + len(line) + 1 > max_total_chars:
             break
         lines.append(line)
@@ -960,8 +996,12 @@ def step_knowledge_hint(conn: sqlite3.Connection, role_slug: str,
     if hits:
         lines.append("- 相关：")
         for hit in hits:
-            lines.append(f"  - [{hit['kind']}] {str(hit['snippet'])[:120]} "
-                         f"(path: {hit['path']})")
+            if not knowledge_guard.safe_content(
+                    hit.get("title"), hit.get("tldr"), hit.get("snippet")):
+                continue
+            lines.append(knowledge_guard.neutralize(
+                f"  - [{hit['kind']}] {str(hit['snippet'])[:120]} "
+                f"(path: {hit['path']})"))
     lines.append('- 检索：`anvil knowledge search "<关键词>" --task '
                  '$ANVIL_TASK_ID --limit 5`；详情：`anvil knowledge show <id>`')
     text = "\n".join(lines)

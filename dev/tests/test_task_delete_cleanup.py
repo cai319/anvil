@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from anvil import config
 from anvil.db import connect
+from anvil.services import clarification_ledger
 from anvil.services import daemon as daemon_service
 from anvil.services import tasks as tasks_service
 from anvil.util import now_iso
@@ -150,4 +151,53 @@ def test_force_delete_clears_child_delegation_scope_and_runtime_rows(
         assert conn.execute(
             f"SELECT 1 FROM {table} WHERE {column}=?", (tid,)).fetchone() is None
     assert conn.execute("SELECT 1 FROM leases WHERE id='L-1'").fetchone() is None
+    conn.close()
+
+
+def test_force_delete_clears_clarification_ledger(tmp_path, monkeypatch):
+    """Hard task deletion leaves no clarification ledger rows (incl. answers
+    tied to the task's activities)."""
+    monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "agents")
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
+    conn = connect(str(tmp_path / "delete-clarify.db"))
+    task = tasks_service.create(conn, title="删除澄清记录")
+    tid = task["id"]
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO activities (task_id, kind, payload_json, created_at) "
+        "VALUES (?, 'mention', '{}', ?)", (tid, now))
+    activity_id = int(conn.execute(
+        "SELECT last_insert_rowid() AS id").fetchone()["id"])
+    clarification_ledger.record_round(
+        conn, tid,
+        questions=[{"id": "scope", "text": "范围？",
+                    "options": [{"key": "A", "text": "甲"},
+                                {"key": "B", "text": "乙"}]}],
+        run_id="run-del", source_activity_id=activity_id)
+    clarification_ledger.record_answers(
+        conn, tid, answers=[{"question_id": "scope", "option": "A"}],
+        source_activity_id=activity_id)
+    clarification_ledger.record_brief_delta(
+        conn, tid, from_version=1, to_version=2,
+        old_brief={"goal": "旧目标"}, new_brief={"goal": "新目标"})
+    conn.commit()
+
+    ledger_tables = (
+        "clarification_rounds", "clarification_questions",
+        "clarification_answers", "clarification_brief_deltas")
+    for table in ledger_tables:
+        assert conn.execute(
+            f"SELECT COUNT(*) AS n FROM {table} WHERE task_id=?", (tid,)
+        ).fetchone()["n"] > 0, table
+
+    assert tasks_service.delete(conn, tid, force=True, role="human") is True
+
+    for table in ledger_tables:
+        assert conn.execute(
+            f"SELECT COUNT(*) AS n FROM {table} WHERE task_id=?", (tid,)
+        ).fetchone()["n"] == 0, table
+    # The answer row tied to the (cascade-deleted) activity is gone too.
+    assert conn.execute(
+        "SELECT 1 FROM clarification_answers WHERE source_activity_id=?",
+        (activity_id,)).fetchone() is None
     conn.close()

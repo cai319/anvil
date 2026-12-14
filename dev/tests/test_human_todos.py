@@ -864,14 +864,20 @@ def test_sync_derives_human_governance_approvals(conn, monkeypatch):
         "VALUES ('RTP1','sig-1','skill','skill:x','提案','open','s','p',?,?)",
         (OLD, OLD))
     for pid, status, tier in (
-            ("RS1", "draft", "human_approval"),
+            ("RS1", "pending", "human_approval"),
             ("RS2", "evaluating", "human_approval"),
             ("RS3", "draft", "autonomous")):
         conn.execute(
             "INSERT INTO proposals (id, role_slug, field, proposed_json, "
-            "rationale, status, created_at, kind, tier) "
-            "VALUES (?,?,?, '{}','r',?,?,'strategy',?)",
-            (pid, "dev", "x", status, OLD, tier))
+            "rationale, status, created_at, kind, tier, eval_id) "
+            "VALUES (?,?,?, '{}','r',?,?,'strategy',?,?)",
+            (pid, "dev", "x", status, OLD, tier,
+             "E-RS1" if pid == "RS1" else None))
+    conn.execute(
+        "INSERT INTO eval_runs (id, role_slug, candidate_id, suite_id, "
+        "suite_digest, verdict, status, created_at, finished_at) "
+        "VALUES ('E-RS1','dev','RS1','s','d','promote','done',?,?)",
+        (OLD, OLD))
     conn.commit()
 
     ht.sync(conn)
@@ -1098,9 +1104,14 @@ def test_rsi_reject_resolves_todo_immediately(conn, monkeypatch):
     _shadow_task(conn, "T-GOV")
     conn.execute(
         "INSERT INTO proposals (id, role_slug, field, proposed_json, "
-        "rationale, status, created_at, kind, tier) "
-        "VALUES ('RS1','dev','x','{}','r','draft',?,'strategy',"
-        "'human_approval')", (OLD,))
+        "rationale, status, created_at, kind, tier, eval_id) "
+        "VALUES ('RS1','dev','x','{}','r','pending',?,'strategy',"
+        "'human_approval','E-RS1')", (OLD,))
+    conn.execute(
+        "INSERT INTO eval_runs (id, role_slug, candidate_id, suite_id, "
+        "suite_digest, verdict, status, created_at, finished_at) "
+        "VALUES ('E-RS1','dev','RS1','s','d','promote','done',?,?)",
+        (OLD, OLD))
     conn.commit()
     ht.sync(conn)
 

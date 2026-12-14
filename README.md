@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.84.0（v1.8x 执行模型：显式 Slice/Cycle/Loop、离线 v4→v5 转换、canonical 读模型、Context Packet/CIC、证据与发布；v1.81 增加验收落点检查、简报版本过期检测与等待人工的 workflow 保护；1.81.1–1.81.4 修复决策返工上限、委派工单去重与图谱中的运行期委派展示；1.81.5 增加「待人工确认」派生态、显式验收步骤与终止恢复；1.81.6 优化任务大厅卡片密度、列头冻结与状态胶囊，并修复人类团队任务提交收口；1.81.7 将收件箱 16 类待办收敛为筛选桶并按任务分组；1.81.8 将 @human 默认为仅通知，新增收件箱「通知」区与手动已阅，需要回复时使用 `--need-reply`，并让任意角色的问题块都能点选/文字回复；v1.82 引入提及意图（notify/ask/decide）与 @human 生命周期，v1.83 实施 HITL 治理：人工待办统一模型与 HTTP 面、证据信任边界、finding 纠错/返工闭环、动态权限矩阵、SLA 提醒与打断必要性再定位；1.83.2 引入提及投递（频道式一条消息、多收件人 delivery 状态机、线程回复与消息级编辑/撤回；v1.83.3 增加交付契约、完整性门禁与目录浏览；1.83.4 修复 loop/静态切片展开时交付声明丢失，并将运行时投影的 `.mcp.json` 排除出提交 diff；1.83.5 将收件箱接入 HumanTodo：治理审批、委派合并、RSI/runtime 状态过滤与 L3 分流；1.83.6 将「是否在等人类」的 S1–S8 信号收敛为单一信号表，标量与批量读模型共用同一份优先级；1.83.7 让 Slice canonical 进度成为唯一读源，readiness 按步骤修复陈旧 Slice 行，镜像写入可自愈并覆盖所有工作单元；1.83.8 将委派/派遣结果只回发布者上下文，人类仅在父 slice 的 gate/验收看到汇总，并修复 HITL 等待期间的唤醒丢失与派遣回切失败；1.83.9 将人类收件箱硬切换为 HumanTodo 单一事实源，删除旧 collector，并在启动与每轮 reconcile 物化待办；v1.84 引入共享经验整合（fingerprint/dedup_key 身份、自动去重/合并/supersede、例外队列与每小时 pool job）。`schema.version=5` 数据库只能由 1.8x 打开。升级必须先做离线转换，见 [从 v1.7x 升级到 v1.8x](#25-从-v17x-升级到-v18x)）
+- **当前版本**：v1.86.1（v1.8x 执行模型：显式 Slice/Cycle/Loop、离线 v4→v5 转换、canonical 读模型、Context Packet/CIC、证据与发布；v1.81 增加验收落点检查、简报版本过期检测与等待人工的 workflow 保护；1.81.1–1.81.4 修复决策返工上限、委派工单去重与图谱中的运行期委派展示；1.81.5 增加「待人工确认」派生态、显式验收步骤与终止恢复；1.81.6 优化任务大厅卡片密度、列头冻结与状态胶囊，并修复人类团队任务提交收口；1.81.7 将收件箱 16 类待办收敛为筛选桶并按任务分组；1.81.8 将 @human 默认为仅通知，新增收件箱「通知」区与手动已阅，需要回复时使用 `--need-reply`，并让任意角色的问题块都能点选/文字回复；v1.82 引入提及意图（notify/ask/decide）与 @human 生命周期，v1.83 实施 HITL 治理：人工待办统一模型与 HTTP 面、证据信任边界、finding 纠错/返工闭环、动态权限矩阵、SLA 提醒与打断必要性再定位；1.83.2 引入提及投递（频道式一条消息、多收件人 delivery 状态机、线程回复与消息级编辑/撤回；v1.83.3 增加交付契约、完整性门禁与目录浏览；1.83.4 修复 loop/静态切片展开时交付声明丢失，并将运行时投影的 `.mcp.json` 排除出提交 diff；1.83.5 将收件箱接入 HumanTodo：治理审批、委派合并、RSI/runtime 状态过滤与 L3 分流；1.83.6 将「是否在等人类」的 S1–S8 信号收敛为单一信号表，标量与批量读模型共用同一份优先级；1.83.7 让 Slice canonical 进度成为唯一读源，readiness 按步骤修复陈旧 Slice 行，镜像写入可自愈并覆盖所有工作单元；1.83.8 将委派/派遣结果只回发布者上下文，人类仅在父 slice 的 gate/验收看到汇总，并修复 HITL 等待期间的唤醒丢失与派遣回切失败；1.83.9 将人类收件箱硬切换为 HumanTodo 单一事实源，删除旧 collector，并在启动与每轮 reconcile 物化待办；v1.84 引入共享经验整合（fingerprint/dedup_key 身份、自动去重/合并/supersede、例外队列与每小时 pool job；1.84.1 增加稀疏候选索引与 exact identity 窗口修复，统一 lesson identity/scorer，补齐经验整合例外的人工闭环（合并、保留分开），并提供动态 enforce 开关与自动批准计数；1.85 引入角色执行评价；1.85.1 引入发布快照与 workflow 版本固定、unpinned 证据隔离、审批摘要绑定、真实任务晋级 suite、知识检索边界与四个独立 kill switch；1.85.2 引入澄清记录，让每轮 grill 的问题、回答与简报变化可归因，确认前展示假设/风险变化，并增加 strict 覆盖警告与任务级指标；1.85.3 清理死开关/死列，修正 strict 覆盖警告样式与多收件人结构化回答；1.86.0 将执行快照身份收敛为单一 ExecutionSnapshotRef，并修复切换/回滚的发布事实完整性、GC 保护一致性、事务与单写者边界；1.86.1 为每条 @ 请求建立持久 request 身份，答复精确结算单条请求并回到请求方提问时的上下文，多 @ 逐收件人结算，阻断中的阻塞请求不再被角色讨论释放）。`schema.version=5` 数据库只能由 1.8x 打开。升级必须先做离线转换，见 [从 v1.7x 升级到 v1.8x](#25-从-v17x-升级到-v18x)）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -537,7 +537,8 @@ anvil knowledge card-validate --file card.json --for-approval
   → 幂等 observation
   → 角色空闲窗口反思（独立 __rsi_reflect__ 上下文）
   → 经验卡 / 策略候选 / 角色提案 / 运行时提案
-  → 候选静态门（可选隐藏回放评估）
+  → 自动隐藏回放评估（held-in/held-out 配对对比，8+8 起）
+  → 仅 promote 候选进入人工评审（reject 归档；inconclusive 不进 HITL）
   → 人工批准 → active 演进版本
   → SOAKING 实际指标；退化自动回滚到上一批准版本
 ```
@@ -545,7 +546,12 @@ anvil knowledge card-validate --file card.json --for-approval
 演化页：
 
 - **当前基线 / 工作集**：每日收割但尚未固化进版本的 RSI 知识卡；
-- **候选**：draft/queued/evaluating/pending；可入队评估、批准应用、拒绝；
+- **候选**：draft/queued/evaluating/pending/inconclusive；候选创建后自动评估，
+  只有 `promote` 结论会进入人工评审；没有 suite 或数据不足时保持 `inconclusive`，
+  不会让人来判断效果；
+- **评估 suite**：默认 `data/eval/suites/default`；starter 8+8 规划套件可用
+  `dev/scripts/seed_rsi_starter_suite.py` 创建。没有 ready suite 时状态为 degraded，
+  任何候选都不会进入 HITL；
 - **版本**：演进版本（`kind=evolution`）与配置修订（`kind=config`）分开；
   - “应用”= 把该演进快照设为当前版本；“重新应用”= 对当前版本修复漂移；
     两者都会先展示文件/知识卡/Charter diff，二次确认后执行；

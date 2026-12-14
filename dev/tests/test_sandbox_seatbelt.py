@@ -23,7 +23,8 @@ def _run(profile_path: Path, script: str) -> subprocess.CompletedProcess:
         capture_output=True, text=True, timeout=30)
 
 
-def _profile(tmp_path: Path, monkeypatch) -> Path:
+def _profile(tmp_path: Path, monkeypatch, *,
+             write_allow: list[str] | None = None) -> Path:
     ws = tmp_path / "ws"; ws.mkdir()
     role = tmp_path / "role"; role.mkdir()
     inst = tmp_path / "inst"; inst.mkdir()
@@ -39,7 +40,8 @@ def _profile(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(config, "SANDBOX_INSTANCES_DIR", tmp_path / "sandbox")
     monkeypatch.setattr(config, "ROLE_EVAL_DIR", tmp_path / "eval")
     text = seatbelt.build_profile(
-        workspace=str(ws), role_home=str(role), instance_dir=str(inst))
+        workspace=str(ws), role_home=str(role), instance_dir=str(inst),
+        write_allow=write_allow)
     path = inst / "profile.sb"
     path.write_text(text, encoding="utf-8")
     return path
@@ -50,6 +52,20 @@ def test_profile_escalation_rejected():
         seatbelt.build_profile(
             workspace='/tmp/evil"\n(allow everything)',
             role_home="/tmp/role", instance_dir="/tmp/inst")
+
+
+def test_runtime_temp_spools_are_writable(tmp_path, monkeypatch):
+    """The agent CLI and role message channel need their hard-coded temp dirs."""
+    spool = tmp_path / "cindy-msgs"
+    claude_tmp = tmp_path / "claude-501"
+    profile = _profile(
+        tmp_path, monkeypatch, write_allow=[str(spool), str(claude_tmp)])
+    assert _run(profile, f"mkdir -p {spool}").returncode == 0
+    assert _run(profile, f"echo ok > {spool}/msg.txt").returncode == 0
+    assert _run(profile, f"mkdir -p {claude_tmp}/project").returncode == 0
+    # A sibling path outside the allowlist is still denied.
+    denied = _run(profile, f"mkdir -p {tmp_path}/other-tmp")
+    assert denied.returncode != 0
 
 
 def test_write_scope(tmp_path, monkeypatch):

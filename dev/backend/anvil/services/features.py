@@ -42,6 +42,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="knowledge",
     ),
     FeatureFlag(
+        key="lesson_consolidation_enforce",
+        attr="LESSON_CONSOLIDATION_ENFORCE",
+        title="共享经验整合 enforce",
+        summary="自动合并/替换相似经验并自动批准无歧义新卡；关闭则只审计（shadow）。",
+        description=(
+            "开启后：写入与每小时池任务会把相似经验自动合并/替换，质量门通过的"
+            "无歧义新卡自动批准；0.60–0.85 的歧义卡进入 lesson_consolidation 例外队列，"
+            "由 human 在收件箱选择「确认合并」或「保留分开」。关闭后：只写 "
+            "lesson.consolidation 审计，不修改 lessons 表；新卡仍走普通审批。"
+            "开关右侧显示累计自动批准数与当前待处理例外数；切换立即生效，无需重启。"
+        ),
+        category="knowledge",
+    ),
+    FeatureFlag(
         key="knowledge_harvest_reminder",
         attr="KNOWLEDGE_HARVEST_REMINDER_ENABLED",
         title="任务完成知识收割提醒",
@@ -213,7 +227,9 @@ FLAGS: tuple[FeatureFlag, ...] = (
         description=(
             "开启后：成功任务提炼的经验卡可自主写入，仍受质量、去重和实践门控制；"
             "失败/返工只写 draft。关闭后：所有知识卡都要人工批准。"
-            "不改系统提示、工具或权限。"
+            "不改系统提示、工具或权限。v1.85.1 起默认关闭：检索知识必须通过"
+            "不可信数据边界（作用域过滤、不覆盖 Charter、不授予工具权限、"
+            "提示注入拒绝）后才允许开启。"
         ),
         category="evolution",
     ),
@@ -231,13 +247,65 @@ FLAGS: tuple[FeatureFlag, ...] = (
     FeatureFlag(
         key="role_rsi_evaluation",
         attr="ROLE_RSI_EVALUATION",
-        title="RSI 隐藏回放评估",
-        summary="像一次离线考试：用真实历史任务对比候选与当前角色。",
+        title="RSI 自动评估准入（v1.85 起强制）",
+        summary="候选先跑隐藏回放对比；只有冻结的晋级 suite 的 promote 才进入人工评审。",
         description=(
-            "开启后：候选和当前版本在同一批真实任务上各跑一遍，比较通过率和成本；"
-            "需要至少 8+8 条带确定性验收的任务，数据不足只会返回 inconclusive。"
-            "默认关闭：回放耗 token、耗时间，且角色看不到评测集。"
-            "当前真正控制回放执行的是本开关。"
+            "v1.85 起评估 worker 随 RSI 总开关启动：候选创建后自动入队做隐藏回放对比。"
+            "8+8 只作为启动冒烟门，不能作为晋级证据；正式晋级需要显式标记为 promotion、"
+            "覆盖 success/failure/rework/handoff/negative_transfer 家族、"
+            "声明主指标（首次验收通过率或人工返工率）与护栏、并已冻结出 digest 的 suite。"
+            "没有合格 suite 时产品保持 shadow-only，候选不会进入生产试点。"
+            "只有合格 suite 的 promote 结论才进入 HumanTodo；reject 自动归档，"
+            "inconclusive 不进入人工评审。"
+            "该开关保留用于旧配置兼容，不再是自动评估的前置条件。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
+        key="role_evaluation_ui",
+        attr="ROLE_EVALUATION_UI",
+        title="角色执行评分（只读 UI）",
+        summary="任务详情展示各角色系统执行评分，角色页展示聚合与趋势；不做排行榜。",
+        description=(
+            "开启后：done/closed 任务详情页显示只读的「执行评分」卡片，按角色展示"
+            "系统分、置信度、policy kind、可展开的 breakdown 与证据链接；证据不足的"
+            "角色显示 insufficient_evidence，不显示 0 分。角色页展示该角色的聚合"
+            "（n、均值、中位数、分布、样本不足/低置信数量、按 policy_kind 分组、"
+            "人工校准汇总），样本少于 5 时标注“样本不足”且不展示趋势，不做跨角色"
+            "排名或对比。只读，不提供人工校准入口，也不改变评审/任务状态。"
+            "关闭后：卡片、评分面板和评分请求都不出现，页面行为不变；"
+            "已有评分记录仍可通过只读 API 读取。"
+            "与 ANVIL_ROLE_EVALUATION（计算开关）相互独立：关闭计算不会删除历史评分。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
+        key="role_evaluation_human",
+        attr="ROLE_EVALUATION_HUMAN",
+        title="角色执行评分（人工校准）",
+        summary="done 任务详情提供可选的人工采纳/调整/跳过，不覆盖系统分与任务状态。",
+        description=(
+            "开启且「角色执行评分（只读 UI）」同时开启时：done 任务详情的执行评分卡片"
+            "提供一次可选人工校准——采纳系统分、调整为 1–5 分（可附 2000 字内评论）"
+            "或跳过。人工结果写入独立 annotation，不覆盖系统分、不创建收件箱待办、"
+            "不进入评审、不改变任务状态；跳过后不再提示；closed 任务不展示校准入口。"
+            "关闭后：只读评分卡片不受影响，annotation 端点返回 404。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
+        key="role_evaluation_rsi_evidence",
+        attr="ROLE_EVALUATION_RSI_EVIDENCE",
+        title="角色执行评分（RSI 证据）",
+        summary="把脱敏的执行评价聚合接入 RSI evidence 与 rsi show；默认关闭。",
+        description=(
+            "开启且 RSI 总开关开启时：rsi_episodes.build_evidence 与 rsi show / "
+            "status 增加只读 evaluations 块，包含系统分聚合（n、均值、中位数、"
+            "分布、证据不足数、按 policy_kind 分组）、人工校准汇总（采纳率、"
+            "平均偏差）以及最近任务的 policy_kind / 分数 / 置信度。逐任务人工"
+            "评论、评分人身份与原始 annotation 文本永不进入证据。评分不进入 "
+            "soak_check、promote/reject、自动回滚或任务 readiness；关闭后不再"
+            "输出该块，历史评分仍可只读读取。"
         ),
         category="evolution",
     ),
@@ -273,6 +341,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         description=(
             "开启后：agent 直写 instruction 会被拒绝；追加准则会转成待审批候选；"
             "human 直写仍可用。正式启用 RSI 的角色建议开启，避免绕过反思与评估。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
+        key="role_rsi_strategy_publishing",
+        attr="ROLE_RSI_STRATEGY_PUBLISHING",
+        title="Strategy 发布",
+        summary="允许把 Strategy 候选/直写发布到生产；默认关闭。",
+        description=(
+            "关闭（默认）：Strategy 候选（principles、instruction.strategy、"
+            "playbook 编辑）与直接写 instruction/principles 在应用或发布入口被拒绝，"
+            "并写审计，角色内容不变；知识卡演进仍照常可用。"
+            "开启后：通过评估的 Strategy 候选与人工直写可以发布到角色内容。"
+            "该开关只控制 Strategy，不影响知识卡。"
         ),
         category="evolution",
     ),
@@ -409,6 +491,18 @@ def _setting_key(flag: FeatureFlag) -> str:
     return f"{_SETTING_PREFIX}{flag.key}"
 
 
+_LESSON_MODE_KEY = "lesson_consolidation_enforce"
+
+
+def _sync_lesson_mode(enabled: bool | None = None) -> None:
+    """Keep the env-style mode string in step with the boolean UI flag."""
+    if _LESSON_MODE_KEY not in _BY_KEY:
+        return
+    value = (bool(getattr(config, "LESSON_CONSOLIDATION_ENFORCE"))
+             if enabled is None else enabled)
+    config.LESSON_CONSOLIDATION_MODE = "enforce" if value else "shadow"
+
+
 def _stored_values(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute(
         "SELECT key, value FROM settings WHERE key LIKE ?",
@@ -416,7 +510,8 @@ def _stored_values(conn: sqlite3.Connection) -> dict[str, str]:
     return {str(row["key"])[len(_SETTING_PREFIX):]: str(row["value"]) for row in rows}
 
 
-def _flag_payload(flag: FeatureFlag, *, value: bool, overridden: bool) -> dict:
+def _flag_payload(flag: FeatureFlag, *, value: bool, overridden: bool,
+                  meta: dict | None = None) -> dict:
     return {
         "key": flag.key,
         "title": flag.title,
@@ -427,7 +522,19 @@ def _flag_payload(flag: FeatureFlag, *, value: bool, overridden: bool) -> dict:
         "value": value,
         "default": _BASE_VALUES[flag.attr],
         "overridden": overridden,
+        "meta": dict(meta or {}),
     }
+
+
+def _flag_meta(conn: sqlite3.Connection, flag: FeatureFlag) -> dict:
+    """Small read-only counters shown next to a flag in the tooling page."""
+    if flag.key == _LESSON_MODE_KEY:
+        try:
+            from . import lesson_consolidation
+            return lesson_consolidation.consolidation_stats(conn)
+        except Exception:  # noqa: BLE001 —— 计数失败不能阻断开关页
+            logger.exception("failed to read lesson consolidation stats")
+    return {}
 
 
 def list_flags(conn: sqlite3.Connection) -> list[dict]:
@@ -436,7 +543,9 @@ def list_flags(conn: sqlite3.Connection) -> list[dict]:
     for flag in FLAGS:
         overridden = flag.key in stored
         value = _bool(stored[flag.key]) if overridden else bool(getattr(config, flag.attr))
-        result.append(_flag_payload(flag, value=value, overridden=overridden))
+        result.append(_flag_payload(
+            flag, value=value, overridden=overridden,
+            meta=_flag_meta(conn, flag)))
     return result
 
 
@@ -449,6 +558,7 @@ def set_flag(conn: sqlite3.Connection, key: str, value: object, *,
     previous = bool(getattr(config, flag.attr))
     default = _BASE_VALUES[flag.attr]
     setattr(config, flag.attr, enabled)
+    _sync_lesson_mode()
     now = now_iso()
     # 切换回默认值等价于恢复默认：删除持久化覆盖，避免“值已回默认但
     # overridden 仍为 true”的隐性状态。
@@ -482,7 +592,9 @@ def set_flag(conn: sqlite3.Connection, key: str, value: object, *,
     logger.info(
         "feature toggle actor=%s key=%s previous=%s value=%s restored_default=%s",
         actor, key, previous, enabled, restored_default)
-    return _flag_payload(flag, value=enabled, overridden=not restored_default)
+    return _flag_payload(flag, value=enabled,
+                         overridden=not restored_default,
+                         meta=_flag_meta(conn, flag))
 
 
 def reset_flag(conn: sqlite3.Connection, key: str, *,
@@ -493,6 +605,7 @@ def reset_flag(conn: sqlite3.Connection, key: str, *,
     default = _BASE_VALUES[flag.attr]
     conn.execute("DELETE FROM settings WHERE key=?", (_setting_key(flag),))
     setattr(config, flag.attr, default)
+    _sync_lesson_mode()
     ledger.emit_audit(
         conn, role_slug=actor,
         task_id=None,
@@ -501,7 +614,8 @@ def reset_flag(conn: sqlite3.Connection, key: str, *,
         now=now_iso())
     conn.commit()
     logger.info("feature reset actor=%s key=%s value=%s", actor, key, default)
-    return _flag_payload(flag, value=default, overridden=False)
+    return _flag_payload(flag, value=default, overridden=False,
+                         meta=_flag_meta(conn, flag))
 
 
 def apply_overrides(conn: sqlite3.Connection) -> None:
@@ -512,9 +626,11 @@ def apply_overrides(conn: sqlite3.Connection) -> None:
             setattr(config, flag.attr, _bool(stored[flag.key]))
         else:
             setattr(config, flag.attr, _BASE_VALUES[flag.attr])
+    _sync_lesson_mode()
 
 
 def reset_runtime() -> None:
     """测试/维护用：把当前进程的开关恢复到启动默认值（不写 DB）。"""
     for flag in FLAGS:
         setattr(config, flag.attr, _BASE_VALUES[flag.attr])
+    _sync_lesson_mode()

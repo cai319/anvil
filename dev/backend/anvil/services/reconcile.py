@@ -273,6 +273,9 @@ def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
     stamp = now or now_iso()
     before = report(conn, now=stamp)
     changed = 0
+    # Terminal events whose shadow evaluation must run only after this repair
+    # commits (keeps a multi-task closeout batch atomic).
+    pending_evaluations: list[dict] = []
 
     if action == "expired_tokens":
         cur = conn.execute(
@@ -343,7 +346,8 @@ def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
             for task_id, wid in terminated:
                 tasks_service.close_after_workflow_termination(
                     conn, task_id, reason="reconcile_stale", actor=actor,
-                    workflow_id=wid)
+                    workflow_id=wid,
+                    pending_evaluations=pending_evaluations)
     elif action == "legacy_context_slots":
         cur = conn.execute(
             "DELETE FROM role_task_sessions "
@@ -385,6 +389,11 @@ def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
         payload={"action": action, "changed": changed, "at": stamp},
         now=stamp)
     conn.commit()
+    # Shadow evaluation runs only after the repair transaction commits; each
+    # event is isolated and cannot alter the committed closeout batch.
+    if pending_evaluations:
+        from . import tasks as tasks_service
+        tasks_service.run_pending_role_evaluations(conn, pending_evaluations)
     after = report(conn, now=stamp)
     return {
         "action": action,

@@ -91,14 +91,16 @@ def topic_knowledge_key(task_id: str | None, repo_ids, budget_chars: int) -> tup
 
 
 def lessons_key(mode: str, task_id: str | None, query: str,
-                repo: str | None, repos, limit: int) -> tuple:
+                repo: str | None, repos, limit: int,
+                run_id: str | None = None) -> tuple:
     """一次唤醒内共享经验检索结果的键。
 
     模式、任务和查询文本都参与键：切换 legacy/shadow/relevance 或任务上下文
-    变化时绝不复用旧候选集。
+    变化时绝不复用旧候选集。``run_id`` 也参与键：不同 run 的快照索引不同，
+    跨 run 复用会把别的快照的知识带进来（#345）。
     """
     return ("lessons", str(mode), task_id or "", str(query or ""),
-            repo or "", tuple(repos or ()), int(limit))
+            repo or "", tuple(repos or ()), int(limit), run_id or "")
 
 
 def search_key(role: str, query: str, kwargs: dict) -> tuple:

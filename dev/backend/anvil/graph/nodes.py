@@ -183,18 +183,59 @@ def _persistent_session(conn: sqlite3.Connection, effective: dict) -> dict | Non
     return {"definition": definition, "session": sess, "runtime_id": runtime_id}
 
 
-def _workspace_env(role_slug: str, workspace_path: str) -> dict:
-    """运行时目录边界：任务 workspace（可写）/ 角色 home（私有）/ 知识库（只读）。"""
+def _workspace_env(role_slug: str, workspace_path: str,
+                   run_home: Path | None = None) -> dict:
+    """运行时目录边界：任务 workspace（可写）/ 角色 home（私有）/ 知识库（只读）。
+
+    ``run_home`` is the materialized pinned snapshot for this run; the runtime
+    reads Role content from it instead of the live role home.
+    """
     return {
-        "ANVIL_ROLE_HOME": str(config.AGENTS_DIR / role_slug),
+        "ANVIL_ROLE_HOME": str(run_home or (config.AGENTS_DIR / role_slug)),
         "ANVIL_TASK_WORKSPACE": str(workspace_path),
         "ANVIL_KNOWLEDGE_ROOT": str(config.KNOWLEDGE_REPOS_DIR),
         "ANVIL_CHANNEL_ROOT": str(config.CHANNELS_DIR),
     }
 
 
+class _RunSnapshotFailure(Exception):
+    """The run's pinned snapshot cannot be used; the run was failed closed."""
+
+
+def _fail_run_for_snapshot(conn: sqlite3.Connection, run: dict, reason) -> None:
+    """Record an auditable failure and ensure no process is spawned."""
+    runs_service.set_status(
+        conn, run["id"], "failed", ended_at=now_iso(),
+        failure_class="role_snapshot_unavailable", failure_message=str(reason),
+        from_statuses=run_status.ACTIVE_RUN_STATUSES)
+    ledger.emit_audit(
+        conn, role_slug=run.get("role_slug"), task_id=run.get("task_id"),
+        action="run.snapshot_unavailable",
+        payload={"role": run.get("role_slug"), "run_id": run["id"],
+                 "version": run.get("role_snapshot_version"),
+                 "reason": str(reason)},
+        now=now_iso())
+    conn.commit()
+
+
+def _run_home_for_execution(conn: sqlite3.Connection, run: dict) -> Path | None:
+    """Materialize/verify the run's pinned published snapshot.
+
+    Returns ``None`` for a legacy/unpinned run (current live read path). A
+    pinned run whose snapshot is missing or has drifted is failed closed and
+    raises :class:`_RunSnapshotFailure`; callers must not spawn.
+    """
+    from ..services import role_space
+    try:
+        return role_space.run_home_for_row(conn, run)
+    except role_space.SnapshotUnavailable as exc:
+        _fail_run_for_snapshot(conn, run, exc)
+        raise _RunSnapshotFailure(str(exc)) from exc
+
+
 def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
-                       effective: dict, role: dict, workspace_path: str):
+                       effective: dict, role: dict, workspace_path: str,
+                       run_home: Path | None = None):
     """常驻模式的启动模板：args_new / args_resume 由 daemon 在 spawn 时按 session_id 渲染。"""
     runtime_id = _runtime_id(effective) or config.DEFAULT_RUNTIME
     definition = runtime_service.load_definitions().get(runtime_id) or {}
@@ -225,7 +266,7 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
         "session_token": "",  # daemon 注入角色级令牌
     }
     _, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
-    env.update(_workspace_env(run["role_slug"], workspace_path))
+    env.update(_workspace_env(run["role_slug"], workspace_path, run_home))
     return (
         executable,
         list(sess.get("args_new") or []),
@@ -246,7 +287,7 @@ def _task_workspace_path(conn: sqlite3.Connection, run: dict) -> str:
 
 
 def _run_workspace_path(conn: sqlite3.Connection, run: dict, role: dict,
-                        effective: dict) -> str:
+                        effective: dict, run_home: Path | None = None) -> str:
     """常驻运行：同一 (role, task) 复用第一次确定的 workspace/cwd。
 
     Claude Code 的会话按 cwd 分目录；如果每个 run 都建新 worktree，--resume 会
@@ -295,7 +336,8 @@ def _run_workspace_path(conn: sqlite3.Connection, run: dict, role: dict,
     tw = _task_workspace_path(conn, run)
     if tw:
         return tw
-    return role_home or str(config.AGENTS_DIR / run["role_slug"])
+    return str(run_home) if run_home is not None else (
+        role_home or str(config.AGENTS_DIR / run["role_slug"]))
 
 
 def _instruction_md(role: dict) -> str:
@@ -551,6 +593,15 @@ def _prompt_for_run(conn: sqlite3.Connection, run: dict, task: dict | None) -> s
     """
     prompt = run.get("prompt") or ""
     kind = _run_prompt_kind(conn, run, task)
+    if kind == "rsi_reflect":
+        # RSI 反思是一次性 no-task 工作：不能再拼通用任务协议（会要求
+        # claim/submit，和反思 schema 冲突）。提示词本身已含硬规则与 schema，
+        # 这里只补上稳定的 RSI 协议块。
+        body = (prompt[len("[anvil:rsi-reflect]"):].strip()
+                if prompt.startswith("[anvil:rsi-reflect]") else prompt)
+        return _with_wake_note(
+            run, "\n\n".join(p for p in (
+                body, _protocols_for_run(conn, run, task, kind)) if p))
     if kind == "findings":
         body = prompt[len("[anvil:findings]"):].strip()
         head = "\n".join(p for p in ((task or {}).get("title"),
@@ -625,7 +676,8 @@ def _protocol_for_run(conn: sqlite3.Connection, run: dict) -> str:
 
 
 def _render_invocation(conn: sqlite3.Connection, run: dict, task: dict | None,
-                       effective: dict, role: dict, workspace_path: str) -> tuple[str, list[str], str, dict]:
+                       effective: dict, role: dict, workspace_path: str,
+                       run_home: Path | None = None) -> tuple[str, list[str], str, dict]:
     runtime_id = _runtime_id(effective) or config.DEFAULT_RUNTIME
     definitions = runtime_service.load_definitions()
     definition = definitions.get(runtime_id) or {}
@@ -665,7 +717,7 @@ def _render_invocation(conn: sqlite3.Connection, run: dict, task: dict | None,
     inv = definition.get("invocation") or {}
     timeout = float(inv.get("timeout_seconds") or 3600)  # run 级超时冻结值（P0-2 单一真相）
     args, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
-    env.update(_workspace_env(run["role_slug"], workspace_path))
+    env.update(_workspace_env(run["role_slug"], workspace_path, run_home))
     return executable, args, cwd, env, timeout
 
 
@@ -785,12 +837,20 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
     role = roles_service.get(conn, run["role_slug"]) or {}
     task = _task(conn, run.get("task_id"))
     effective = _effective(conn, run)
-    workspace_path = _run_workspace_path(conn, run, role, effective)
+    try:
+        run_home = _run_home_for_execution(conn, run)
+    except _RunSnapshotFailure:
+        return
+    if run_home is not None:
+        # Project the pinned snapshot's instruction, never the live file.
+        role = dict(role, home_path=str(run_home))
+    workspace_path = _run_workspace_path(
+        conn, run, role, effective, run_home=run_home)
     proj = effective.get("projection") or {}
     ctx = memory_service.context_for_task(
         conn, run["role_slug"], task, memo=memo, run_id=run_id,
         slice_key=run.get("cycle_key") or run.get("slice_key"),
-        step_id=run.get("step_id"))
+        step_id=run.get("step_id"), home=run_home)
     # projection.instruction.target 由运行时 YAML 决定（Claude→CLAUDE.md，Codex→AGENTS.md…）
     target_tpl = ((proj.get("instruction") or {}).get("target")
                   or "{{workspace_path}}/CLAUDE.md")
@@ -976,6 +1036,10 @@ def spawn_node(state: dict, config) -> dict:
         role = roles_service.get(conn, run["role_slug"]) or {}
         task = _task(conn, run.get("task_id"))
         effective = _effective(conn, run)
+        try:
+            run_home = _run_home_for_execution(conn, run)
+        except _RunSnapshotFailure:
+            return {}
         from ..sandbox import policy as sandbox_policy
         sandbox_policy_dict = sandbox_policy.as_dict(
             sandbox_policy.resolve_for_run(effective, task))
@@ -996,7 +1060,8 @@ def spawn_node(state: dict, config) -> dict:
                 now=now_iso())
             conn.commit()
             return {}
-        workspace_path = _run_workspace_path(conn, run, role, effective)
+        workspace_path = _run_workspace_path(
+            conn, run, role, effective, run_home=run_home)
         # 常驻会话模式：唤醒 = 向角色进程 stdin 投递消息（进程存活则复用，不新建）
         persistent = _persistent_session(conn, effective)
         if persistent:
@@ -1004,7 +1069,7 @@ def spawn_node(state: dict, config) -> dict:
             try:
                 (exe, args_new, args_resume, cwd, env, timeout, pctx, model_pool,
                  window_floor, runtime_id, ws_path) = _render_persistent(
-                    conn, run, task, effective, role, workspace_path)
+                    conn, run, task, effective, role, workspace_path, run_home)
                 prompt = _prompt_for_run(conn, run, task)
                 delivery = daemon_service.get_manager().ensure_and_deliver(
                     conn, run["role_slug"], executable=exe, args_new=args_new,
@@ -1048,7 +1113,7 @@ def spawn_node(state: dict, config) -> dict:
             return {}
         try:
             executable, args, cwd, env, timeout = _render_invocation(
-                conn, run, task, effective, role, workspace_path)
+                conn, run, task, effective, role, workspace_path, run_home)
             pm = factory.get_platform()[0]
             spawn_kwargs = (
                 {"sandbox_policy": sandbox_policy_dict}
@@ -1278,8 +1343,13 @@ def process_exit_node(state: dict, config) -> dict:
                 failure_log_tail_ref=log_tail_ref,
                 from_statuses=run_status.EXECUTING_RUN_STATUSES)
         else:
+            # one-shot job（completion_policy='turn'）在进程正常退出时就是完成；
+            # 任务 run 仍遵守「未 submit 永不 completed」的旧契约。
+            terminal = ("completed" if str(
+                run.get("completion_policy") or "submit") == "turn"
+                else "abandoned")
             terminal_set = runs_service.set_status(
-                conn, run_id, "abandoned", ended_at=now_iso(),
+                conn, run_id, terminal, ended_at=now_iso(),
                 from_statuses=run_status.EXECUTING_RUN_STATUSES)
         # CAS 失败说明 run 已被并发写者（提交/评审/人工释放）接管；
         # 不要清理不属于本次退出终态的角色状态。

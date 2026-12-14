@@ -85,3 +85,25 @@ def test_complete_task_side_effects_covers_every_completion_effect(conn):
 
     # helper 不拥有 tasks.status：调用方负责状态迁移。
     assert tasks_service.get(conn, "T-SRC")["status"] == "done"
+
+
+def test_explicit_completion_key_is_used_for_rsi_observation(conn):
+    """An explicit completion key must flow through to the business-key
+    observation; the mutable tasks.updated_at fallback must not win."""
+    _seed(conn)
+    conn.execute(
+        "UPDATE tasks SET updated_at='1999-01-01T00:00:00+00:00' "
+        "WHERE id='T-SRC'")
+    conn.commit()
+
+    tasks_service.complete_task_side_effects(
+        conn, "T-SRC", actor="qa-role", completion_key="acceptance:42")
+
+    payloads = [json.loads(row["payload_json"]) for row in conn.execute(
+        "SELECT payload_json FROM events WHERE task_id='T-SRC' "
+        "AND event_type='rsi.observation'")]
+    assert len(payloads) == 1
+    assert payloads[0]["completion_key"] == "acceptance:42"
+    assert conn.execute(
+        "SELECT completion_key FROM rsi_observations WHERE task_id='T-SRC'"
+    ).fetchone()["completion_key"] == "acceptance:42"

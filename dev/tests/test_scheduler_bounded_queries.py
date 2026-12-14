@@ -113,8 +113,13 @@ def test_waiting_for_human_does_not_load_full_timeline(tmp_path, monkeypatch):
     monkeypatch.setattr(tasks_service, "timeline", _boom)
 
     assert tasks_service.waiting_for_human(conn, "T-B", "dev") is True
-    # A role reply after the @human releases the wait.
+    # A blocking human request is not released by another role's mention:
+    # only the human can answer it.
     tasks_service.mention(conn, "T-B", "tester", "dev", "answering for human")
+    conn.commit()
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is True
+    # The human addressing the sender back settles the wait.
+    tasks_service.mention(conn, "T-B", "human", "dev", "confirmed")
     conn.commit()
     assert tasks_service.waiting_for_human(conn, "T-B", "dev") is False
     conn.close()

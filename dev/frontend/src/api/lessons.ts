@@ -81,6 +81,23 @@ export const lessonsApi = {
   similarLessons: (id: string, limit = 3): Promise<Lesson[]> =>
     authFetch(`${BASE}/lessons/${encodeURIComponent(id)}/similar?limit=${limit}`)
       .then((r) => json<Lesson[]>(r)),
+  reviewLessonConsolidation: (
+    clusterId: string,
+    verdict: "merge" | "keep_separate",
+    note?: string,
+  ): Promise<{
+    cluster_id: string;
+    resolved: boolean;
+    verdict: string;
+    state: string;
+    submission_id?: string | null;
+    canonical_id?: string | null;
+    merged_from: string[];
+    repos: string[];
+  }> =>
+    req("POST", "/lessons/consolidation/review", {
+      cluster_id: clusterId, verdict, note,
+    }).then((r) => json(r)),
   proposeLesson: (content: string, tags: string[], repo: string, extra?: {
     title?: string; tldr?: string; fields?: Record<string, unknown>;
   }): Promise<Lesson> =>

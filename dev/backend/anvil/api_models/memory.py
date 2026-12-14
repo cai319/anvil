@@ -251,6 +251,19 @@ class LessonUndoSupersedeOut(ApiModel):
     repos: list[str] = Field(default_factory=list)
 
 
+class LessonConsolidationReviewOut(ApiModel):
+    """Result of a human merge/keep-separate verdict."""
+
+    cluster_id: str
+    resolved: bool = False
+    verdict: str = ""
+    state: str = ""
+    submission_id: str | None = None
+    canonical_id: str | None = None
+    merged_from: list[str] = Field(default_factory=list)
+    repos: list[str] = Field(default_factory=list)
+
+
 class LessonHealthRepoOut(ApiModel):
     repo: str
     active: int = 0

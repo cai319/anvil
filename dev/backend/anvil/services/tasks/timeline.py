@@ -51,6 +51,13 @@ def _resolve_mention_payload(payload: dict,
             conn, int(activity_id), task_scoped=True)
         enriched["mention_state"] = lifecycle.state.value
         enriched["mention_reason"] = lifecycle.reason
+        request = conn.execute(
+            "SELECT id FROM mention_deliveries WHERE activity_id=? "
+            "AND role_slug='human' AND reply_required=1 LIMIT 1",
+            (int(activity_id),)).fetchone()
+        if request is not None:
+            # The UI replies with this id so exactly this request is settled.
+            enriched["request_id"] = str(request["id"])
     return enriched
 
 
@@ -126,7 +133,11 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
         "NULL AS cycle_key, NULL AS execution_no "
         # #303: shadow dispatch decisions are internal governance traces, not
         # conversation events; they stay queryable without crowding the timeline.
+        # HumanTodo lifecycle audits are inbox mechanics (sync refreshes can be
+        # frequent); the business decision/mention is already represented by its
+        # own audit/activity row, so keep the conversation free of them.
         "FROM audit WHERE task_id=? AND action!='dispatch.decision' "
+        "AND action NOT LIKE 'human_todo.%' "
         "ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row("audit", r))
@@ -255,7 +266,9 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             decision: bool = False,
             context: mention_intent.MentionContext | str | None = None,
             event: str | None = None,
-            question_block: mention_intent.QuestionBlock | None = None) -> dict:
+            question_block: mention_intent.QuestionBlock | None = None,
+            answers: list[dict] | None = None,
+            free_text: str | None = None) -> dict:
     """向目标（如 `human`）发起 @提及。
 
     ``@human`` 默认是**仅通知**（不需要回复、不进待办）。调用方用
@@ -287,6 +300,27 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         need_reply=need_reply, notify=notify, park=park, decision=decision,
         decision_id=decision_id, question_block=question_block)
     payload = mention_intent.build_payload(payload, result)
+    # v1.86.1: persist the routing envelope on the message/request. The request
+    # carries the context the sender asked from; a reply must be processed
+    # there, not wherever the replier happens to be. Human senders have no run
+    # context, so their target is the task-level address.
+    source_address: dict = {"task_id": tid}
+    if slice_key:
+        source_address["cycle_id"] = slice_key
+    if step_id:
+        source_address["slice_id"] = step_id
+    if run_id:
+        run_row = conn.execute(
+            "SELECT workflow_id FROM runs WHERE id=?", (run_id,)).fetchone()
+        if run_row is not None and run_row["workflow_id"]:
+            source_address["workflow_id"] = str(run_row["workflow_id"])
+    scope = "slice" if step_id else ("cycle" if slice_key else "task")
+    target_address = (source_address if role != "human"
+                      else {"task_id": tid})
+    payload["source_context_address"] = source_address
+    payload["target_context_address"] = target_address
+    payload["reply_scope"] = scope
+    payload["target_role_slug"] = target
     event_id = ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
         step_id=step_id, run_id=run_id,
@@ -303,7 +337,27 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         "ORDER BY id DESC LIMIT 1", (event_id,)).fetchone()
     if activity is not None:
         mentions_service.record_delivery_for_activity(
-            conn, int(activity["id"]), tid, target)
+            conn, int(activity["id"]), tid, target,
+            request_required=bool(payload.get("reply_required")
+                                  or payload.get("decision_id")
+                                  or need_reply),
+            source_address=jdumps(source_address),
+            target_address=jdumps(target_address),
+            reply_scope=scope)
+        # #348: 合法问题批次与 mention 在同一个事务内写入澄清记录；写入失败
+        # 则整条 mention 回滚（Cindy 可重试），不出现「聊天有、记录没有」。
+        if target == "human" and role and role != "human":
+            from .. import clarification as clarification_service
+            clarification_service.record_question_round(
+                conn, tid, actor=role, message=message, run_id=run_id,
+                source_activity_id=int(activity["id"]))
+        # #349: human 的澄清回答与 mention 同一事务落库；结构化回答按题关联，
+        # 纯文本标 unlinked。澄清不在进行中时 wrapper 直接跳过。
+        elif role == "human" and target != "human":
+            from .. import clarification as clarification_service
+            clarification_service.record_human_answers(
+                conn, tid, target=target, answers=answers, free_text=free_text,
+                message=message, source_activity_id=int(activity["id"]))
     conn.commit()
     return get(conn, tid)
 

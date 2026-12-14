@@ -147,8 +147,8 @@ async def test_context_note_permission_and_future_prompt(client, app):
         conn.close()
 
 
-async def test_waiting_for_human_clears_when_role_is_mentioned_again(client, app):
-    """知会式 @human 默认不构成等待；显式需要回复时，新请求仍能解除等待。"""
+async def test_blocking_human_wait_survives_role_chatter(client, app):
+    """显式阻塞请求只有人类参与才能解除，角色间讨论不能代替回答。"""
     from anvil.services import tasks as tasks_service
 
     await _seed(client)
@@ -159,12 +159,15 @@ async def test_waiting_for_human_clears_when_role_is_mentioned_again(client, app
         tasks_service.mention(conn, "T-NOTE", "dev", "human", "无异议不用回复")
         assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is False
 
-        # 显式需要回复时才进入等待；后续 @本角色的新请求仍应解除等待。
+        # 显式需要回复时进入阻塞等待；其他角色 @ 回来不能解除。
         tasks_service.mention(conn, "T-NOTE", "dev", "human", "请确认口径",
                               need_reply=True)
         assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True
-
         tasks_service.mention(conn, "T-NOTE", "qa", "dev", "请处理 S2 errata")
+        assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True
+
+        # 人类本人回复发送者才解除等待。
+        tasks_service.mention(conn, "T-NOTE", "human", "dev", "同意")
         assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is False
     finally:
         conn.close()

@@ -14,7 +14,7 @@ from ._core import router  # noqa: F401 — shared router populated by imports
 _SEGMENTS = (
     "crud", "deliverables", "knowledge", "timeline", "lifecycle",
     "knowledge_repos", "claims", "delegations", "conversation", "decisions",
-    "planning", "clarification", "dispatches",
+    "planning", "clarification", "dispatches", "evaluations",
 )
 
 for _name in _SEGMENTS:

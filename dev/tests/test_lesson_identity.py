@@ -56,13 +56,17 @@ def _simulate_pre_identity_db(path: str, legacy: list[tuple[str, str, dict]]) ->
     conn = db.connect(path)
     try:
         for name in _indexes(conn):
-            if name == "uq_lessons_repo_dedup_key":
+            if name in ("uq_lessons_repo_dedup_key",
+                        "idx_lessons_repo_fingerprint"):
                 conn.execute(f"DROP INDEX {name}")
         for column in IDENTITY_COLUMNS:
             if column in _columns(conn):
                 conn.execute(f"ALTER TABLE lessons DROP COLUMN {column}")
+        conn.execute("DROP TABLE IF EXISTS lesson_tokens")
         conn.execute(
             "DELETE FROM settings WHERE key='schema.lesson_identity_v1'")
+        conn.execute(
+            "DELETE FROM settings WHERE key='schema.lesson_tokens_v1'")
         for lid, content, fields in legacy:
             conn.execute(
                 "INSERT INTO lessons (id, content, title, tldr, fields_json, "

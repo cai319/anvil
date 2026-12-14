@@ -30,7 +30,7 @@ from . import config, run_status
 from . import shutdown as shutdown_service
 from .api import (
     human_todos,
-    actions, agent_inbox, board, check_jobs, context_slots, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
+    actions, agent_inbox, board, check_jobs, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
 from .db import connect, open_conn
 from .deps import close_request_conn, token_is_valid
@@ -41,6 +41,7 @@ from .services import human_todos as human_todos_service
 from .services import knowledge_harvest as knowledge_harvest_service
 from .services import ledger as ledger_service
 from .services import mentions as mentions_service
+from .services import role_space as role_space_service
 from .services import roles as roles_service
 from .services import runs as runs_service
 from .services import sandbox as sandbox_service
@@ -314,6 +315,12 @@ def create_app(
     ledger_service.backfill_once(_init)
     # v1.84: materialise mention deliveries for legacy activities (idempotent).
     mentions_service.backfill(_init)
+    # #353: import pre-ledger clarification history into the clarification
+    # ledger (rounds/questions/answers), then project the authoritative round
+    # onto tasks. Idempotent and marker-gated; fail closed like other startup
+    # migrations so missing tables are never silently degraded.
+    from .services import clarification as clarification_service
+    clarification_service.backfill_ledger_once(_init)
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)
     # HumanTodo is the inbox source of truth: materialize after orphan cleanup,
@@ -328,6 +335,14 @@ def create_app(
         roles_service.ensure_onboarding(_init)
     # 跨平台/迁移修复：数据库里的角色 home_path 可能来自旧系统（如 macOS → Windows）。
     roles_service.repair_home_paths(_init)
+    # #339: seal each Role's currently effective content as its initial published
+    # snapshot before the pinned read path opens. This is a services-layer entry
+    # point so the db layer never imports services; a partial failure leaves the
+    # marker unset and retries on the next startup.
+    try:
+        role_space_service.ensure_initial_published_snapshots(_init)
+    except Exception:  # noqa: BLE001 —— a seal failure must not prevent startup
+        logger.exception("initial role snapshot seal failed")
     # 旧角色可能早于每日复盘功能创建；启动时为所有启用角色补齐/迁移 reminder。
     roles_service.ensure_daily_review_reminders(_init)
     # 为尚未结束的顶层任务补齐知识收割提醒（历史 done 任务不追溯，避免自动消耗 token）。
@@ -407,9 +422,12 @@ def create_app(
             if cfg_scheduler_enabled else None
         )
     if eval_worker is _UNSET:
+        # v1.85: automatic evaluation is part of RSI admission, not an
+        # optional manual feature. The worker runs whenever RSI is enabled;
+        # candidates without a promote verdict never reach HITL.
         eval_worker = (
             eval_runner_service.EvalWorker(path)
-            if config.ROLE_RSI_ENABLED and config.ROLE_RSI_EVALUATION else None
+            if config.ROLE_RSI_ENABLED else None
         )
     if sandbox_job_worker is _UNSET:
         sandbox_job_worker = (
@@ -490,6 +508,8 @@ def create_app(
     app.include_router(findings.router, prefix="/api/v1", tags=["findings"])
     app.include_router(inbox.router, prefix="/api/v1", tags=["inbox"])
     app.include_router(human_todos.router, prefix="/api/v1", tags=["human-todos"])
+    app.include_router(
+        evaluations.router, prefix="/api/v1", tags=["evaluations"])
     app.include_router(agent_inbox.router, prefix="/api/v1", tags=["agent-inbox"])
     app.include_router(actions.router, prefix="/api/v1", tags=["actions"])
     app.include_router(workflow.router, prefix="/api/v1", tags=["workflow"])
@@ -499,6 +519,8 @@ def create_app(
     app.include_router(knowledge_repos.router, prefix="/api/v1/knowledge", tags=["knowledge-repos"])
     app.include_router(workspaces.router, prefix="/api/v1", tags=["workspaces"])
     app.include_router(governance.router, prefix="/api/v1", tags=["governance"])
+    app.include_router(
+        operations.router, prefix="/api/v1", tags=["operations"])
     app.include_router(system.router, prefix="/api/v1", tags=["system"])
     app.include_router(
         context_slots.router, prefix="/api/v1", tags=["context-slots"])

@@ -154,6 +154,11 @@ def task_cmd(
         help="mention：答复某条 slice 级人工决策的 decision_id（human 可用；"
              "不传时仅在唯一 pending 时自动匹配）",
         rich_help_panel="执行 / 协作"),
+    request_id: str = typer.Option(
+        None, "--request-id",
+        help="mention：答复某条 @ 请求的 request_id（角色收到的 @ 提示里带有）；"
+             "精确结算该请求并回到请求方提问时的上下文。",
+        rich_help_panel="执行 / 协作"),
     mention_id: str = typer.Option(
         None, "--mention-id",
         help="mention-edit/mention-withdraw：要修改或撤回的 @human 提及 activity id"
@@ -576,6 +581,8 @@ def task_cmd(
             payload["park"] = True
         if reply_to:
             payload["reply_to"] = reply_to.strip()
+        if request_id:
+            payload["request_id"] = request_id.strip()
         if expect_activity:
             payload["expect_activity_id"] = expect_activity
         if force:

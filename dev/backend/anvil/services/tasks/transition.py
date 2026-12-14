@@ -7,6 +7,7 @@ live here.
 """
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -19,8 +20,14 @@ from .. import wake as wake_service
 from ._common import (LEASE_SECONDS, NON_TERMINAL_TASK_STATUSES,
                       TERMINAL_TASK_STATUSES, _audit, _collect_changed_paths,
                       _denied, _ignore_patterns, _in_scope)
+from . import role_eval_hooks
+# Re-exported for services.tasks consumers; termination paths no longer use it.
+from .role_eval_hooks import run_pending as run_pending_role_evaluations
 from .query import _role_claim, get
 from .timeline import mention, notify_downstream
+
+logger = logging.getLogger("anvil.tasks.transition")
+
 
 def _assert_can_terminate(t: dict) -> None:
     if t["status"] not in NON_TERMINAL_TASK_STATUSES:
@@ -524,13 +531,20 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
             dispatch_service.on_task_done(conn, tid)
         except Exception:  # noqa: BLE001 —— 回切/回流失败不阻断任务完成
             pass
+        # Derive the completion key once so RSI observation and the shadow
+        # evaluation share one identity for this dispatch completion.
+        completion_key = role_eval_hooks.completion_key(conn, tid, "dispatch")
         try:
-            from .. import rsi as rsi_service
-            rsi_service.observe_task_done(
+            from .. import rsi_completion_path
+            rsi_completion_path.observe_task_done(
                 conn, tid, source="dispatch_submit", trigger="task_done",
-                actor=role)
+                actor=role, completion_key=completion_key)
         except Exception:  # noqa: BLE001 —— RSI 观测失败不影响任务完成
             pass
+        # Explicit evaluation boundary: stage the rows, then commit once.
+        role_eval_hooks.done_hook(
+            conn, tid, completion_key=completion_key,
+            completion_prefix="dispatch")
         return get(conn, tid)  # type: ignore[return-value]
     if t["assignees"]:
         # 团队任务：每个角色独立提交；全部参与角色提交后才进入任务级评审。
@@ -616,7 +630,10 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
 def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
                                actor: str | None = None,
                                notify_parent: bool = True,
-                               rsi_source: str = "review") -> None:
+                               rsi_source: str = "review",
+                               completion_key: str | None = None,
+                               completion_prefix: str = "done",
+                               terminal_status: str = "done") -> None:
     """任务完成后的共享副作用；不写 ``tasks.status``。
 
     最终评审通过路径与验收步骤（#291）共用：结束活跃 runs、收口 dispatch、
@@ -641,13 +658,26 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
         experience_capture.capture_task_completion(conn, tid, actor=actor)
     except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
         pass
+    # One terminal event must yield one completion key for every consumer.
+    # Derive it once here and hand the same value to RSI observation and the
+    # shadow role evaluation; otherwise RSI hashes audit.review/audit.submit
+    # event ids while role evaluation uses prefix:tid:updated_at, splitting the
+    # same event into two identities. Historical rows are left untouched.
+    if completion_key is None:
+        completion_key = role_eval_hooks.completion_key(
+            conn, tid, completion_prefix)
     try:
-        from .. import rsi as rsi_service
-        rsi_service.observe_task_done(
-            conn, tid, source=rsi_source, trigger="task_done", actor=actor)
+        from .. import rsi_completion_path
+        rsi_completion_path.observe_task_done(
+            conn, tid, source=rsi_source, trigger="task_done", actor=actor,
+            completion_key=completion_key)
     except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
         pass
     notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
+    # Shadow role evaluation at the explicit end-of-seam commit boundary.
+    role_eval_hooks.done_hook(
+        conn, tid, completion_key=completion_key,
+        completion_prefix=completion_prefix, terminal_status=terminal_status)
 
 
 def review(conn: sqlite3.Connection, tid: str, approve: bool,
@@ -733,7 +763,8 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
             conn, tid, by=role or "human", note="final_review_approved")
         conn.commit()
         complete_task_side_effects(
-            conn, tid, actor=role, notify_parent=notify_parent)
+            conn, tid, actor=role, notify_parent=notify_parent,
+            completion_prefix="review", terminal_status="done")
     else:
         if escalate:
             fresh = get(conn, tid) or t
@@ -754,8 +785,8 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
             pass
         try:
-            from .. import rsi as rsi_service
-            rsi_service.observe_rejection(
+            from .. import rsi_completion_path
+            rsi_completion_path.observe_rejection(
                 conn, tid, reviewer=role, feedback=feedback)
         except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
             pass
@@ -878,40 +909,10 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     if t.get("parent_step_id") and t.get("parent_id"):
         from .. import child_handoff
         child_handoff.notify(conn, t, "cancelled", actor=role or "system")
-    # 父任务终止：派遣子任务随父任务终止；先关闭子任务，再由下面按 source 标记 cancelled。
-    child_ids = [r["id"] for r in conn.execute(
-        "SELECT id FROM tasks WHERE parent_id=? "
-        "AND COALESCE(type,'') IN ('dispatch','dispatched') "
-        "AND status NOT IN ('done','closed')", (tid,)).fetchall()]
-    for cid in child_ids:
-        transition_task(
-            conn, cid, "closed",
-            fields={"lease_expires_at": None}, now=now_iso())
-        _release_or_defer_claims(conn, cid, None, False, now_iso())
-        for row in conn.execute(
-                "SELECT id, source_task_id FROM task_dispatches WHERE target_task_id=? "
-                "AND status IN ('open','return_ready','returning')", (cid,)).fetchall():
-            if row["source_task_id"] != tid:
-                conn.execute(
-                    "UPDATE task_dispatches SET status='cancelled', updated_at=? WHERE id=?",
-                    (now_iso(), row["id"]))
-    # 父任务终止：delegation 子任务同样关闭，避免子任务继续等待/阻塞后续流程。
-    delegation_children = [r["id"] for r in conn.execute(
-        "SELECT id FROM tasks WHERE parent_id=? "
-        "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "
-        "AND parent_step_id IS NOT NULL "
-        "AND status NOT IN ('done','closed')", (tid,)).fetchall()]
-    for cid in delegation_children:
-        transition_task(
-            conn, cid, "closed",
-            from_statuses=("todo", "in_progress", "in_review"),
-            fields={"lease_expires_at": None}, now=now_iso())
-        conn.execute(
-            "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, "
-            "updated_at=? WHERE task_id=? AND status IN ('pending','working')",
-            (now_iso(), cid))
-        from .. import runs as runs_service  # 惰性导入避免循环
-        runs_service.abandon_active_runs_for_task(conn, cid, commit=False)
+    # 父任务终止：派遣/委派子任务随父任务终止。终止不是完成，父任务与子任务
+    # 都不产生角色执行评分（人类终止的任务没有可比较的正常终态）。
+    role_eval_hooks.close_dispatch_children(conn, tid)
+    role_eval_hooks.close_delegation_children(conn, tid)
     # closed 是失败/终止，不是成功完成：派遣任务不再自动回切。
     now = now_iso()
     target_dispatch = conn.execute(
@@ -934,12 +935,15 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     rework_closure.expire_task_escalation(
         conn, tid, by=role, note="task_closed", now=now)
     _audit(conn, role, tid, "cancel")
+    # Human/operator termination is not a completion: no shadow evaluation is
+    # recorded (and terminated tasks are excluded from the read models below).
     conn.commit()
     return get(conn, tid)
 
 def close_after_workflow_termination(
         conn: sqlite3.Connection, tid: str, *, reason: str,
-        actor: str | None = None, workflow_id: str | None = None) -> bool:
+        actor: str | None = None, workflow_id: str | None = None,
+        pending_evaluations: list[dict] | None = None) -> bool:
     """Human-confirmed workflow termination: move ``in_progress`` to ``closed``.
 
     Only the human reconcile repair path calls this (#290); background work must
@@ -947,6 +951,11 @@ def close_after_workflow_termination(
     and no other workflow is running, so a submit/review transition or a
     replacement execution is never overwritten. ``closed`` stays recoverable
     through :func:`reopen` (terminated latest workflow -> ``todo``).
+
+    ``pending_evaluations`` is the caller-owned commit boundary: when given, the
+    pending terminal event is appended and the caller evaluates it only after
+    committing the closeout batch. Without it, this call commits the closeout
+    and evaluates immediately (direct callers).
     """
     t = get(conn, tid)
     if t is None or t["status"] != "in_progress":
@@ -976,6 +985,10 @@ def close_after_workflow_termination(
         "from_status": "in_progress",
         "to_status": "closed",
     })
+    # Human-confirmed workflow termination is not a completion; it must not
+    # produce a role evaluation (see the task evaluation read-model gate). The
+    # closeout is still committed here: the evaluator used to own that commit.
+    conn.commit()
     return True
 
 
@@ -1280,6 +1293,9 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.execute("DELETE FROM wake_requests WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM action_cards WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM events WHERE task_id=?", (tid,))
+    # RSI observation identity is task-scoped: no dangling business keys.
+    from .. import rsi as rsi_service
+    rsi_service.purge_observations_for_task(conn, tid, commit=False)
     # 观测记录随任务清理（含 task_id 为空、仅 run 归属的历史行）。
     conn.execute(
         "DELETE FROM run_subagents WHERE task_id=? OR run_id IN "
@@ -1311,6 +1327,14 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
         "UPDATE board_drafts SET status='rejected', decided_at=? "
         "WHERE source_task=? AND status='pending'", (now, tid))
     conn.execute("DELETE FROM audit WHERE task_id=?", (tid,))
+    # Clarification ledger rows are append-only while the task exists; physical
+    # task deletion is the only cleanup path (answers may be tied to activities,
+    # which the cascade above already removed).
+    from .. import clarification_ledger
+    clarification_ledger.delete_for_task(conn, tid)
+    # Role evaluations are append-only while the task exists; physical task
+    # deletion is the only cleanup path.
+    role_eval_hooks.delete_for_task(conn, tid)
     conn.execute("DELETE FROM tasks WHERE id=?", (tid,))
     # 留一条删除审计（task_id 仍可读，便于知道这个 id 曾经存在）；
     # events 不再回指已删除的任务，避免 id 复用后串入新任务的时间线。

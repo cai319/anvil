@@ -20,8 +20,9 @@ from typing import Any
 
 from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
-from . import (ledger, mention_intent, roles as roles_service,
-               task_workspace, tasks as tasks_service, weights)
+from . import (clarification_ledger, ledger, mention_intent,
+               roles as roles_service, task_workspace,
+               tasks as tasks_service, weights)
 from .mention_intent import MentionContext, payload_with_intent
 
 STATUSES = ("none", "in_progress", "confirmed", "skipped", "stale")
@@ -35,6 +36,11 @@ BRIEF_CHANGED = "brief_changed"
 BRIEF_EDITED_AFTER_PLANNING = "brief_edited_after_planning"
 CLARIFICATION_STALE = "clarification_stale"
 BRIEF_MISSING = "brief_missing"
+# #353 migration/backfill: one-time startup import of pre-ledger clarification
+# history, plus durable diagnostic/audit event types.
+LEDGER_BACKFILL_MARKER = "schema.clarification_ledger_backfill_v1"
+LEDGER_BACKFILL_SOURCE = "clarification_backfill"
+ROUND_MISMATCH_EVENT = "clarification.round_mismatch"
 
 
 class BriefExpiredError(RuntimeError):
@@ -71,6 +77,17 @@ def _require_task(conn: sqlite3.Connection, task_id: str) -> dict:
     if task is None:
         raise LookupError(task_id)
     return task
+
+
+def _is_strict_weight(weight: object) -> bool:
+    """任务的有效 weight 是否为 strict（复用既有 weight 语义）。"""
+    return weights.normalize(weight) == "strict"
+
+
+def _task_effective_weight(task: dict) -> object:
+    brief = task.get("intent_brief")
+    brief = brief if isinstance(brief, dict) else {}
+    return brief.get("weight") or task.get("workflow_weight")
 
 
 def _flag_on() -> bool:
@@ -500,14 +517,26 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     can_retry = (status == "in_progress" and not has_active_run
                  and can_clarify(conn, task_id))
     # 轮次是派生值：按实际 grill 问题消息校准，兼容旧版按对话次数累计的数据。
-    round_no = (sync_question_rounds(conn, task) if status == "in_progress"
-                else int(task.get("clarification_round") or 0))
+    # sync 只在本事务内 stage 校准结果；读路径（GET）需要自己提交，否则请求
+    # 结束关闭连接时投影会被回滚。调用方已持有事务时不越界提交。
+    if status == "in_progress":
+        owned = owns_transaction(conn)
+        round_no = sync_question_rounds(conn, task)
+        if owned and conn.in_transaction:
+            conn.commit()
+    else:
+        round_no = int(task.get("clarification_round") or 0)
     open_questions = split_open_questions(raw_brief)
+    ledger_summary = clarification_ledger.summary(
+        conn, task_id, strict=_is_strict_weight(weight))
+    ledger_summary["max_rounds"] = MAX_ROUNDS
     return {
         "task_id": task_id,
         "status": status,
         "round": round_no,
         "max_rounds": MAX_ROUNDS,
+        "ledger": ledger_summary,
+        # #351：仅在 UI 开关开启且假设/风险变化时要求范围影响确认。
         "brief": brief,
         "brief_version": int(task.get("intent_brief_version") or 0),
         "ready": ready,
@@ -628,6 +657,14 @@ def save_draft(conn: sqlite3.Connection, task_id: str, brief: dict, *,
     if changed != 1:
         raise ConflictError("clarification state changed; retry")
     _record_version(conn, task_id, version, "draft", normalized, actor, reason)
+    # #350：服务端字段级 diff，挂到当前轮次（无轮次则保持未归属）。
+    previous = task.get("intent_brief")
+    clarification_ledger.record_brief_delta(
+        conn, task_id,
+        from_version=int(task.get("intent_brief_version") or 0),
+        to_version=version,
+        old_brief=previous if isinstance(previous, dict) else None,
+        new_brief=normalized)
     ledger.emit(
         conn, "clarification.brief_drafted", task_id=task_id,
         actor_type="role" if actor != "human" else "human", actor=actor,
@@ -684,6 +721,15 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
     if changed != 1:
         raise ConflictError("clarification state changed; retry")
     _record_version(conn, task_id, version, "confirmed", normalized, actor, reason)
+    # #350：确认时 human 仍可能直接改简报；与前版本做同样字段级 diff，
+    # 挂在当前轮次，避免确认时改动被静默吞掉。
+    previous = task.get("intent_brief")
+    clarification_ledger.record_brief_delta(
+        conn, task_id,
+        from_version=int(task.get("intent_brief_version") or 0),
+        to_version=version,
+        old_brief=previous if isinstance(previous, dict) else None,
+        new_brief=normalized)
     ledger.emit(
         conn, "clarification.confirmed", task_id=task_id,
         actor_type="human", actor=actor,
@@ -1030,22 +1076,24 @@ def enforce_plan_shape(conn: sqlite3.Connection, task_id: str, tree: dict) -> No
 
 
 def _question_block_questions(message: str) -> list[Any] | None:
-    """解析消息里的结构化问题块；无块或 questions 为空时返回 None。
+    """解析消息里的结构化问题块；无块或没有可渲染题时返回 None。
 
     使用 ``mention_intent`` 的共享 lenient parser，保证轮次统计与收件箱/UI
-    对「块是否存在」的理解一致：非空 raw questions 列表即使没有任何题能渲染，
-    也返回空列表（不是 None）。
+    对「块是否合法」的理解一致：一个 questions 列表若没有任何题能渲染
+    （例如缺选项），就不是合法问题批次，不计轮。
     """
     block = mention_intent.parse_question_block(message, strict=False)
-    return block.questions if block.questions_present else None
+    if block.status is not mention_intent.QuestionBlockStatus.RENDERABLE:
+        return None
+    return block.questions
 
 
 def _has_malformed_question_block(message: str) -> bool:
-    """消息带 anvil-questions 块，但块不是合法 JSON / 没有非空 questions。"""
+    """消息带 anvil-questions 块，但块无效或没有任何可渲染的问题。"""
     if QUESTION_BLOCK_RE.search(message or "") is None:
         return False
     block = mention_intent.parse_question_block(message, strict=False)
-    return not block.questions_present
+    return block.status is mention_intent.QuestionBlockStatus.INVALID
 
 
 def _rounds_any_mention() -> bool:
@@ -1106,41 +1154,332 @@ def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
     return min(count, MAX_ROUNDS)
 
 
+def read_ledger(conn: sqlite3.Connection, task_id: str) -> dict:
+    """Read the task's recorded rounds and questions (Clarification Ledger)."""
+    task = _require_task(conn, task_id)
+    return clarification_ledger.read(
+        conn, task_id, max_rounds=MAX_ROUNDS,
+        strict=_is_strict_weight(_task_effective_weight(task)))
+
+
+def question_round_count(conn: sqlite3.Connection, task: dict) -> int:
+    """权威轮次：有 ledger 记录时读记录，否则回退旧的派生算法（#348）。"""
+    if _rounds_any_mention():
+        # 回滚开关语义是「任意 mention 计轮」，与问题批次身份无关，
+        # 此时只信任派生算法，避免 ledger 覆盖回滚行为。
+        return count_question_rounds(conn, task)
+    recorded = clarification_ledger.recorded_round_count(conn, task["id"])
+    if recorded > 0:
+        return recorded
+    return count_question_rounds(conn, task)
+
+
+def _audit_round_mismatch_once(conn: sqlite3.Connection, task_id: str,
+                               ledger_rounds: int, derived_rounds: int) -> int:
+    """Record a ledger-vs-derived mismatch once per task; the ledger wins.
+
+    The event is durable evidence for migration debugging. It is emitted at
+    most once per task so a read path that keeps recomputing the projection
+    cannot spam the timeline.
+    """
+    existing = conn.execute(
+        "SELECT 1 FROM events WHERE event_type=? AND task_id=? LIMIT 1",
+        (ROUND_MISMATCH_EVENT, task_id)).fetchone()
+    if existing is not None:
+        return 0
+    ledger.emit(
+        conn, ROUND_MISMATCH_EVENT, task_id=task_id,
+        actor_type="system", actor="system",
+        payload={"ledger_rounds": int(ledger_rounds),
+                 "derived_rounds": int(derived_rounds),
+                 "authoritative": "ledger"})
+    return 1
+
+
+def _project_round_from_ledger(conn: sqlite3.Connection,
+                               task: dict) -> int | None:
+    """Make ``tasks.clarification_round`` a projection of the ledger (#353).
+
+    Tasks without ledger records keep the derived fallback untouched. When the
+    ledger is authoritative and its count differs from the old derived count,
+    an audit event is written and the ledger value is stored.
+    """
+    if _rounds_any_mention():
+        return None
+    recorded = clarification_ledger.recorded_round_count(conn, task["id"])
+    if recorded <= 0:
+        return None
+    derived = count_question_rounds(conn, task)
+    if derived != recorded:
+        _audit_round_mismatch_once(conn, task["id"], recorded, derived)
+    if int(task.get("clarification_round") or 0) != recorded:
+        tasks_service.update_task_fields(
+            conn, task["id"],
+            fields={"clarification_round": recorded},
+            touch_updated_at=False)
+    return recorded
+
+
+def owns_transaction(conn: sqlite3.Connection) -> bool:
+    """Whether the caller opened no transaction (so this seam may commit).
+
+    Read paths such as ``get_state`` stage a projection through
+    ``sync_question_rounds`` and must commit it themselves; write paths call
+    the same helper inside their own transaction and must not commit it here.
+    """
+    return not conn.in_transaction
+
+
 def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
-    """把 tasks.clarification_round 校准为实际轮次（兼容旧数据/升级）。"""
+    """把 tasks.clarification_round 校准为权威轮次（兼容旧数据/升级）。
+
+    只 stage；提交边界由调用方（mention 事务 / start_clarify_run / 读路径）
+    持有。这里绝不 commit，避免部分写入先于 mention 落库。
+    """
     current = int(task.get("clarification_round") or 0)
     if str(task.get("clarification_status") or "none") != "in_progress":
         return current
-    actual = count_question_rounds(conn, task)
+    recorded = clarification_ledger.recorded_round_count(conn, task["id"])
+    actual = question_round_count(conn, task)
+    if recorded > 0 and not _rounds_any_mention():
+        derived = count_question_rounds(conn, task)
+        if derived != recorded:
+            _audit_round_mismatch_once(conn, task["id"], recorded, derived)
     if actual != current:
         tasks_service.update_task_fields(
             conn, task["id"],
             fields={"clarification_round": actual},
             extra_where="clarification_status='in_progress'",
             touch_updated_at=False)
-        conn.commit()
     return actual
 
 
-def record_question_round(conn: sqlite3.Connection, task_id: str, *,
-                          actor: str, message: str | None = None) -> int:
-    """mention 落库后校准轮次；实际新增轮次时才写事件。
+# ---- #353 历史回填 ---------------------------------------------------------
 
-    默认只统计带合法 ``anvil-questions`` 块的问题批次；问题块格式错误时
-    本轮不新增轮次，但仍追加一条系统提醒，避免格式问题被静默忽略。
-    回滚开关 ``CLARIFY_ROUNDS_ANY_MENTION`` 打开时，任意 planner→human
-    mention 都计一轮，因此格式错误的消息仍会消耗本轮。
+
+def _answers_exist_for(conn: sqlite3.Connection,
+                       activity_id: int) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM clarification_answers WHERE source_activity_id=? LIMIT 1",
+        (int(activity_id),)).fetchone() is not None
+
+
+def _emit_backfill_diagnostic(conn: sqlite3.Connection, task_id: str,
+                              activity_id: int, diagnostic: str | None) -> int:
+    """Record a malformed historical block without creating a round.
+
+    ``(source, source_id)`` is unique in ``events``, so reruns do not duplicate
+    the diagnostic. This is deliberately not a ``clarification_rounds`` row:
+    the block did not identify a round (ADR-0004).
+    """
+    existing = conn.execute(
+        "SELECT 1 FROM events WHERE source=? AND source_id=? LIMIT 1",
+        (LEDGER_BACKFILL_SOURCE, int(activity_id))).fetchone()
+    if existing is not None:
+        return 0
+    ledger.emit(
+        conn, "clarification.backfill_diagnostic", task_id=task_id,
+        actor_type="system", actor="system",
+        source=LEDGER_BACKFILL_SOURCE, source_id=int(activity_id),
+        payload={"source_activity_id": int(activity_id),
+                 "diagnostic": diagnostic or "invalid anvil-questions block"})
+    return 1
+
+
+def _answer_cutoff(conn: sqlite3.Connection, task_id: str,
+                   since: str) -> str | None:
+    """First confirm/skip timestamp after ``since``; answers stop there."""
+    row = conn.execute(
+        "SELECT ts FROM events WHERE task_id=? AND event_type IN "
+        "('clarification.confirmed','clarification.skipped') AND ts>=? "
+        "ORDER BY ts LIMIT 1", (task_id, since)).fetchone()
+    return str(row["ts"]) if row is not None else None
+
+
+def _malformed_diagnostic(message: str) -> str:
+    block = mention_intent.parse_question_block(message, strict=False)
+    return block.diagnostic or "anvil-questions block is invalid"
+
+
+def backfill_ledger(conn: sqlite3.Connection) -> dict:
+    """Backfill pre-ledger clarification history into the clarification ledger.
+
+    Idempotent and safe to rerun: rounds dedupe by ``(task, run)`` / source
+    activity, questions are only written with a new round, answers skip a
+    source message that already has rows (including human corrections), and a
+    malformed block only writes a diagnostic event. A same-run duplicate keeps
+    the earliest valid batch. The caller owns the final commit boundary — this
+    function commits once at the end so a startup run is atomic.
+    """
+    stats = {"rounds": 0, "questions": 0, "answers": 0, "unlinked": 0,
+             "diagnostics": 0, "projected": 0}
+    if _rounds_any_mention():
+        # Rollback switch restores the legacy "any mention counts" semantics;
+        # the ledger is not authoritative in that mode.
+        return stats
+    task_rows = conn.execute(
+        "SELECT DISTINCT task_id FROM activities "
+        "WHERE kind='mention' AND task_id IS NOT NULL").fetchall()
+    for task_row in task_rows:
+        tid = str(task_row["task_id"])
+        task = tasks_service.get(conn, tid)
+        if task is None:
+            continue
+        planner = str(task.get("planner") or "cindy")
+        started = conn.execute(
+            "SELECT ts FROM events WHERE task_id=? "
+            "AND event_type='clarification.started' ORDER BY ts DESC LIMIT 1",
+            (tid,)).fetchone()
+        since = str(started["ts"]) if started is not None else ""
+        cutoff = _answer_cutoff(conn, tid, since)
+        round_seen = clarification_ledger.recorded_round_count(conn, tid) > 0
+        rows = conn.execute(
+            "SELECT id, role_slug, run_id, payload_json, created_at "
+            "FROM activities WHERE task_id=? AND kind='mention' "
+            "AND created_at>=? ORDER BY created_at, id", (tid, since)).fetchall()
+        for row in rows:
+            payload = jloads(row["payload_json"], {})
+            if not isinstance(payload, dict):
+                continue
+            message = str(payload.get("message") or "")
+            target = payload.get("target")
+            role = str(row["role_slug"] or "")
+            activity_id = int(row["id"])
+            if target == "human" and role and (
+                    role == planner or roles_service.is_onboarding(conn, role)):
+                block = mention_intent.parse_question_block(
+                    message, strict=False)
+                if block.questions:
+                    created = clarification_ledger.record_round(
+                        conn, tid, questions=list(block.questions),
+                        run_id=row["run_id"], source_activity_id=activity_id,
+                        format_valid=True,
+                        diagnostic=None,
+                        created_at=row["created_at"])
+                    if created["created"]:
+                        stats["rounds"] += 1
+                        stats["questions"] += int(created["question_count"])
+                    round_seen = True
+                    continue
+                if _has_malformed_question_block(message):
+                    stats["diagnostics"] += _emit_backfill_diagnostic(
+                        conn, tid, activity_id, _malformed_diagnostic(message))
+                continue
+            # A historical answer is a human reply to the planner after a round
+            # was asked and before confirmation/skip. Messages already recorded
+            # by the live write path (source activity present) are left alone.
+            if role != "human" or not round_seen or target != planner:
+                continue
+            if cutoff is not None and str(row["created_at"]) >= cutoff:
+                continue
+            if _answers_exist_for(conn, activity_id):
+                continue
+            recorded = clarification_ledger.record_answers(
+                conn, tid,
+                source_activity_id=activity_id,
+                created_at=row["created_at"],
+                **clarification_ledger.legacy_answer_payload(conn, tid, message))
+            stats["answers"] += int(recorded.get("recorded") or 0)
+            stats["unlinked"] += int(recorded.get("unlinked") or 0)
+        if _project_round_from_ledger(conn, task) is not None:
+            stats["projected"] += 1
+    conn.commit()
+    return stats
+
+
+def backfill_ledger_once(conn: sqlite3.Connection) -> dict:
+    """Startup entry point: run :func:`backfill_ledger` once per database.
+
+    The settings marker keeps startup cheap; rerunning the underlying backfill
+    directly is still idempotent. Rollback mode does not set the marker so the
+    backfill runs if the operator later turns the legacy semantics off.
+    """
+    zeros = {"rounds": 0, "questions": 0, "answers": 0, "unlinked": 0,
+             "diagnostics": 0, "projected": 0}
+    if _rounds_any_mention():
+        return zeros
+    marker = conn.execute(
+        "SELECT value FROM settings WHERE key=?",
+        (LEDGER_BACKFILL_MARKER,)).fetchone()
+    if marker is not None:
+        return zeros
+    stats = backfill_ledger(conn)
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+        "updated_at=excluded.updated_at",
+        (LEDGER_BACKFILL_MARKER, "1", now_iso()))
+    conn.commit()
+    return stats
+
+
+def record_human_answers(conn: sqlite3.Connection, task_id: str, *,
+                         target: str | None = None,
+                         answers: list[dict] | None = None,
+                         free_text: str | None = None,
+                         message: str | None = None,
+                         source_activity_id: int | None = None) -> dict | None:
+    """记录 human 的澄清回答（#349）；澄清不在进行中时不动。
+
+    只记录回复给任务 planner 的 mention（澄清问题由 planner 发出）；@ 其他
+    角色的旁支消息不算回答。结构化回答按题关联并计算是否采纳推荐；纯文本/
+    未知题号标 ``unlinked``，绝不猜对应题。未选中的题保持未回答。
+    写入失败时由调用方事务回滚。
+    """
+    task = _require_task(conn, task_id)
+    if str(task.get("clarification_status") or "none") != "in_progress":
+        return None
+    planner = str(task.get("planner") or "")
+    if target is not None and planner and target != planner:
+        return None
+    return clarification_ledger.record_answers(
+        conn, task_id, answers=answers, free_text=free_text,
+        message=message, source_activity_id=source_activity_id)
+
+
+def record_question_round(conn: sqlite3.Connection, task_id: str, *,
+                          actor: str, message: str | None = None,
+                          run_id: str | None = None,
+                          source_activity_id: int | None = None) -> int:
+    """mention 落库后记录问题批次并校准轮次；实际新增轮次时才写事件。
+
+    默认只记录带合法 ``anvil-questions`` 块的问题批次：同一 run 重复投递
+    幂等；块格式错误时不建轮，但仍追加一条系统提醒，避免格式问题被静默忽略。
+    回滚开关 ``CLARIFY_ROUNDS_ANY_MENTION`` 打开时恢复旧口径（任意
+    planner→human mention 计一轮），不再写 ledger。
     """
     task = _require_task(conn, task_id)
     current = int(task.get("clarification_round") or 0)
     status = str(task.get("clarification_status") or "none")
+    # 只有任务 planner / onboarding 角色的问题批次才是权威轮次；其它角色的
+    # 合法问题块（例如旁支讨论）不能建轮或抬高 must_conclude，与
+    # count_question_rounds / 回填口径保持一致。
+    planner = str(task.get("planner") or "")
+    if not (actor == planner or roles_service.is_onboarding(conn, actor)):
+        return current
+    if (status == "in_progress" and message is not None
+            and not _rounds_any_mention()):
+        block = mention_intent.parse_question_block(message, strict=False)
+        if block.questions:
+            # 记录轮次与题目；派生值包含本轮，作为轮号提示以兼容升级前的
+            # 旧数据（无回填时也不至于把轮号重置为 1）。
+            clarification_ledger.record_round(
+                conn, task_id,
+                questions=list(block.questions),
+                run_id=run_id,
+                source_activity_id=source_activity_id,
+                round_no=count_question_rounds(conn, task),
+                format_valid=True,
+                diagnostic=None)
     round_no = sync_question_rounds(conn, task)
     if round_no > current:
+        # Stage only: this runs inside the caller's mention transaction, which
+        # owns the commit boundary (#348). Committing here would persist the
+        # round projection before the mention is guaranteed to land.
         ledger.emit(
             conn, "clarification.question_round", task_id=task_id,
             actor_type="role", actor=actor,
             payload={"round": round_no, "max_rounds": MAX_ROUNDS})
-        conn.commit()
     if (status == "in_progress" and message is not None
             and _has_malformed_question_block(message)):
         if _rounds_any_mention():

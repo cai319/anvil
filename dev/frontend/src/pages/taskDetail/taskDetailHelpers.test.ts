@@ -265,4 +265,15 @@ describe("thread reply marker", () => {
 
     expect(view.replyTo).toBeUndefined();
   });
+
+  it("exposes the reply request id for an exact answer", () => {
+    const view = reply({
+      target: "human",
+      message: "请确认",
+      reply_required: true,
+      request_id: "req-123",
+    });
+
+    expect(view.requestId).toBe("req-123");
+  });
 });

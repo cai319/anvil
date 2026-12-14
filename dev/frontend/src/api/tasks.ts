@@ -3,6 +3,10 @@ import type { Schemas } from "./http";
 import type { Workflow, WorkflowWeight } from "./workflows";
 import type { Run, TimelineEvent } from "./runs";
 import type { RunStatus } from "../generated/statusVocabulary";
+import type {
+  ClarificationLedgerDeltas,
+  ClarificationLedgerSummary,
+} from "../clarifyLedger";
 
 export interface TaskRoleStatusSummary {
   task_id: string;
@@ -167,9 +171,119 @@ export interface ClarificationState {
   can_confirm: boolean;
   can_skip: boolean;
   can_edit: boolean;
+  /** #348 澄清记录轻量汇总；只用于 strict 覆盖警告等确认前投影。 */
+  ledger?: ClarificationLedgerSummary | null;
 }
 
 export type TaskRoleState = Schemas["TaskRoleStateOut"];
+
+/** 系统执行评分的一个维度（REE-SCORE breakdown）。 */
+export interface EvaluationDimension {
+  dimension: string;
+  weight: number;
+  raw: number;
+  normalized: number;
+  contribution: number;
+  evidence?: Record<string, unknown>;
+}
+
+export interface EvaluationBreakdown {
+  policy_kind?: string;
+  policy_version?: string;
+  weights?: Record<string, number>;
+  dimensions?: EvaluationDimension[];
+  insufficient_reasons?: string[];
+}
+
+export interface EvaluationStepEvidence {
+  step_id?: string | null;
+  status?: string | null;
+  kind?: string | null;
+  rework_count?: number | null;
+  tokens?: number | null;
+  reviews?: {
+    total?: number | null;
+    approved?: number | null;
+    rejected?: number | null;
+  };
+  [key: string]: unknown;
+}
+
+export interface EvaluationEvidence {
+  policy_version?: string;
+  workflow_id?: string | null;
+  owned_steps?: string[];
+  step_evidence?: EvaluationStepEvidence[];
+  /** Executor/aggregation review tallies. */
+  reviews?: { total?: number; approved?: number; rejected?: number };
+  /** Planner-only evidence. */
+  planner_evidence?: {
+    source?: string | null;
+    draft_id?: string | null;
+    draft_kind?: string | null;
+    revision_count?: number | null;
+  } | null;
+  plan_steps?: string[];
+  downstream_steps?: Array<Record<string, unknown>>;
+  tokens?: number | null;
+  task_context?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** 人工校准摘要（Phase 3）：与系统分分离，done 任务可追加。 */
+export interface HumanEvaluationAnnotation {
+  id?: string;
+  evaluation_id?: string;
+  rater?: string;
+  kind?: string;
+  score?: number | null;
+  comment?: string | null;
+  supersedes_id?: string | null;
+  created_at?: string;
+}
+
+/** 人工校准动作与请求体（ticket 09 consumes ticket 08 endpoint）。 */
+export type EvaluationAnnotationKind = "accepted" | "adjusted" | "skipped";
+
+export interface EvaluationAnnotationInput {
+  kind: EvaluationAnnotationKind;
+  /** adjusted 必填，1–5 整数；accepted/skipped 不传。 */
+  score?: number;
+  /** 可选，≤2000 字。 */
+  comment?: string;
+  supersedes_id?: string;
+}
+
+export interface RoleEvaluation {
+  evaluation_id: string;
+  role_slug: string;
+  completion_key: string;
+  completion_status: string;
+  policy_kind: string;
+  policy_version: string;
+  status: string;
+  system_score: number | null;
+  system_confidence: number;
+  low_confidence: boolean;
+  insufficient_evidence: boolean;
+  breakdown: EvaluationBreakdown;
+  evidence: EvaluationEvidence;
+  human_annotation?: HumanEvaluationAnnotation | null;
+  /** 最新人工分（接受/调整时存在，跳过为 null）。 */
+  human_score?: number | null;
+  /** human_score - system_score（读模型计算）。 */
+  delta?: number | null;
+}
+
+export interface TaskEvaluations {
+  task_id: string;
+  /** 当前进程的计算开关；UI 卡片另受 ROLE_EVALUATION_UI 控制。 */
+  enabled: boolean;
+  /** 人工终止的任务为 false：终止不是完成，不展示执行评分。 */
+  eligible?: boolean;
+  count: number;
+  evaluations: RoleEvaluation[];
+}
 
 export const tasksApi = {
   // tasks
@@ -190,6 +304,17 @@ export const tasksApi = {
   getTaskRoleStates: (id: string): Promise<{ task_id: string; roles: TaskRoleState[] }> =>
     authFetch(`${BASE}/tasks/${id}/role-states`)
       .then((r) => json<{ task_id: string; roles: TaskRoleState[] }>(r)),
+  /** 只读系统执行评分（REE-READ-1）；closed 任务也可读。 */
+  getTaskEvaluations: (id: string): Promise<TaskEvaluations> =>
+    authFetch(`${BASE}/tasks/${id}/evaluations`)
+      .then((r) => json<TaskEvaluations>(r)),
+  /** 可选人工校准（REE-HUMAN / ticket 08）；不覆盖系统分、不改任务状态。 */
+  createEvaluationAnnotation: (
+    evaluationId: string, body: EvaluationAnnotationInput,
+  ): Promise<HumanEvaluationAnnotation> =>
+    req("POST",
+      `/evaluations/${encodeURIComponent(evaluationId)}/annotations`, body)
+      .then((r) => json<HumanEvaluationAnnotation>(r)),
   getTaskRoleStatesBatch: (ids: string[]): Promise<{ tasks: Record<string, TaskRoleState[]> }> =>
     authFetch(`${BASE}/tasks/role-states?task_ids=${encodeURIComponent(ids.join(","))}`)
       .then((r) => json<{ tasks: Record<string, TaskRoleState[]> }>(r)),
@@ -272,6 +397,10 @@ export const tasksApi = {
   }> => req("POST", `/tasks/${id}/dispatch`).then((r) => json(r)),
   getClarification: (taskId: string): Promise<ClarificationState> =>
     authFetch(`${BASE}/tasks/${taskId}/clarification`).then((r) => json<ClarificationState>(r)),
+  /** 只取简报字段 diff，用于简报内高亮；完整记录仍由后端保留。 */
+  getClarificationLedger: (taskId: string): Promise<ClarificationLedgerDeltas> =>
+    authFetch(`${BASE}/tasks/${taskId}/clarification/ledger`)
+      .then((r) => json<ClarificationLedgerDeltas>(r)),
   startClarification: (taskId: string, reason?: string): Promise<{
     clarification: ClarificationState; run: Run;
   }> => req("POST", `/tasks/${taskId}/clarification/start`, { reason }).then((r) => json(r)),
@@ -334,11 +463,27 @@ export const tasksApi = {
    * request instead of looping per recipient on the client.
    */
   mentionTask: (id: string, target: string | string[], message: string,
-                role?: string): Promise<Task> => {
+                role?: string, extra?: {
+                  /** #349：逐题结构化回答；未知题号由后端标 unlinked。 */
+                  answers?: Array<{
+                    question_id?: string;
+                    option?: string;
+                    text?: string;
+                  }>;
+                  /** 本轮补充说明，不摊派到某一题（记录为 unlinked）。 */
+                  free_text?: string;
+                  /** v1.86.1：精确答复的请求 id（时间线/收件箱提供）。 */
+                  request_id?: string;
+                }): Promise<Task> => {
     const targets = Array.isArray(target) ? target : [target];
+    const extras = {
+      ...(extra?.answers ? { answers: extra.answers } : {}),
+      ...(extra?.free_text ? { free_text: extra.free_text } : {}),
+      ...(extra?.request_id ? { request_id: extra.request_id } : {}),
+    };
     const body = targets.length > 1
-      ? { mentions: targets, message }
-      : { target: targets[0], message };
+      ? { mentions: targets, message, ...extras }
+      : { target: targets[0], message, ...extras };
     return req("POST", `/tasks/${id}/mention`, body, role)
       .then((r) => json<Task>(r));
   },
