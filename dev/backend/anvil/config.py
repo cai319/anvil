@@ -496,6 +496,20 @@ if RUN_TOKEN_BUDGET_MODE not in ("shadow", "enforce"):
 RUN_TOKEN_BUDGET_WARN_RATIO = float(
     _env("ANVIL_RUN_TOKEN_BUDGET_WARN_RATIO", "0.8"))
 
+# #376: 聚合预算。0 = 关闭。SLICE 级按 (task_id, step_id) 汇总所有 Run；
+# LOGICAL_STEP 级按 (task_id, loop_id, body_step_id) 汇总所有 Cycle。
+# 模式可独立于单 Run：默认沿用 RUN_TOKEN_BUDGET_MODE（shadow → enforce）。
+STEP_TOKEN_BUDGET = int(_env("ANVIL_STEP_TOKEN_BUDGET", "0"))
+LOGICAL_STEP_TOKEN_BUDGET = int(_env("ANVIL_LOGICAL_STEP_TOKEN_BUDGET", "0"))
+STEP_TOKEN_BUDGET_MODE = _env(
+    "ANVIL_STEP_TOKEN_BUDGET_MODE", RUN_TOKEN_BUDGET_MODE).strip().lower()
+if STEP_TOKEN_BUDGET_MODE not in ("shadow", "enforce"):
+    raise RuntimeError(
+        "ANVIL_STEP_TOKEN_BUDGET_MODE must be 'shadow' or 'enforce'")
+STEP_TOKEN_BUDGET_WARN_RATIO = float(
+    _env("ANVIL_STEP_TOKEN_BUDGET_WARN_RATIO",
+         str(RUN_TOKEN_BUDGET_WARN_RATIO)))
+
 # ---- v1.70 rollback flags (new path default, old path kept for one release) ----
 # 1) 重启恢复：默认每 tick 常规阶段；关闭后回到 v1.69 的「启动后成功一次即停止」
 #    一次性恢复（被角色忙/退避跳过的 run 不再在后续 tick 重试）。
@@ -672,6 +686,11 @@ DAILY_REVIEW_ACTIVITY_GATE = _env(
     "ANVIL_DAILY_REVIEW_ACTIVITY_GATE", "1") != "0"
 DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS = float(
     _env("ANVIL_DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS", "24"))
+
+# v1.87 #364 无任务 aux Run 使用独立的 aux:<run_id> 会话槽，不再续跑
+# 几个月未更换的 __global__ 会话（每日复盘、提醒、lesson/note 补齐）。
+# 关闭后 aux 调用方回退到旧 __global__ 槽；默认开启，可一键回滚。
+AUX_FRESH_CONTEXT = _env("ANVIL_AUX_FRESH_CONTEXT", "1") != "0"
 
 # v1.30 频道/任务知识作用域。频道知识默认关闭，先按试点指标验证。
 CHANNEL_KNOWLEDGE_ENABLED = _env("ANVIL_CHANNEL_KNOWLEDGE", "0") == "1"

@@ -392,7 +392,8 @@ class ContextEngineMixin:
         )
         # v1.8x #210/#224 shadow: explicit context-slot address, workflow
         # coordinate and TTL window. ``role_task_sessions`` stays authoritative.
-        shadow_scope = slot_scope(slice_id=slice_id, task_id=task_id)
+        shadow_scope = slot_scope(
+            slice_id=slice_id, task_id=task_id, stage=stage)
         shadow_context_slot(
             conn,
             role_slug=r.role,
@@ -723,6 +724,9 @@ class ContextEngineMixin:
                 if run_id:
                     from . import run_budget
                     run_budget.evaluate(conn, run_id)
+                    # #376: the single-Run cap cannot see retries within a
+                    # Slice or the same Logical Step across Cycles.
+                    run_budget.evaluate_aggregates(conn, run_id)
             finally:
                 conn.close()
         except Exception:  # noqa: BLE001 —— 记账失败不影响会话

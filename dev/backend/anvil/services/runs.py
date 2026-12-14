@@ -19,6 +19,7 @@ from ..public_contract import strip_deprecated_cycle_fields
 from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
                     now_iso, now_utc, parse_utc, safe_repo_segment,
                     validate_repo_name)
+from . import context_policy
 from . import ledger
 from . import roles as roles_service
 from . import tasks as tasks_service
@@ -107,7 +108,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                brief_version: int | None = None,
                completion_policy: str | None = None,
                snapshot: ExecutionSnapshotRef | None = None,
-               workflow_snapshot_map: dict | None = None) -> dict:
+               workflow_snapshot_map: dict | None = None,
+               aux_context: bool = False) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
@@ -118,6 +120,10 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     `completion_policy` 是 run 的结束契约：``submit``（默认，任务 run 必须由
     提交/评审关闭）或 ``turn``（一次性 job，本轮 turn 结束即 completed）。
     未显式给出时，``origin='rsi_reflect'`` 自动落到 ``turn``。
+    `aux_context=True` 表示无任务的后台 aux run（每日复盘/提醒/lesson 补齐）：
+    在 ``AUX_FRESH_CONTEXT`` 开启且未显式给 stage 时分配 ``aux:<run_id>``
+    独立 stage 并写 ``context.aux_slot_allocated`` 审计。RSI 反思不传此参数，
+    继续使用自己的 ``__rsi_reflect__`` 槽。
     """
     policy = str(completion_policy or (
         "turn" if origin == "rsi_reflect" else "submit"))
@@ -207,6 +213,14 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     )
 
     rid = new_id()
+    # #364: taskless background aux runs get a fresh aux:<run_id> stage so they
+    # do not resume the long-lived shared __global__ session. Explicit stages
+    # and RSI reflection (which never passes aux_context) are left untouched.
+    aux_allocated = bool(
+        aux_context and not task_id and not str(stage or "").strip()
+        and getattr(config, "AUX_FRESH_CONTEXT", False))
+    if aux_allocated:
+        stage = f"{context_policy.AUX_STAGE_PREFIX}{rid}"
     worktree = _worktree_path(rid)
     log_path = _log_path(role_slug, rid)
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -247,6 +261,19 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     )
     if commit:
         conn.commit()
+
+    if aux_allocated:
+        # #364: observable allocation of a fresh taskless aux slot.
+        ledger.emit_audit(
+            conn, role_slug=role_slug, task_id=None,
+            action="context.aux_slot_allocated",
+            payload={"role": role_slug, "run_id": rid, "stage": stage,
+                     "context_key": context_policy.aux_slot(rid),
+                     "scope": "aux"},
+            now=now_iso(),
+        )
+        if commit:
+            conn.commit()
 
     if snapshot_error is not None:
         # Auditable fail-closed: the run exists, is terminal, and no process will

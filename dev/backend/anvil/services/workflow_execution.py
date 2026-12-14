@@ -498,11 +498,11 @@ def _clamp_unlimited_rework(conn: sqlite3.Connection, wid: str) -> bool:
         (wid, UNLIMITED_REWORK)).fetchall()
     clamped = False
     for row in rows:
-        cur = conn.execute(
-            "UPDATE workflow_steps SET max_rework=? "
-            "WHERE workflow_id=? AND step_id=? AND max_rework=?",
-            (ceiling, wid, row["step_id"], UNLIMITED_REWORK))
-        if cur.rowcount:
+        changed = workflow_state.update_step_fields(
+            conn, wid, row["step_id"], {"max_rework": ceiling},
+            extra_where="max_rework=?", extra_params=(UNLIMITED_REWORK,),
+            touch_updated_at=False)
+        if changed:
             clamped = True
             ledger.emit(
                 conn, REWORK_CEILING_CLAMPED_EVENT, workflow_id=wid,

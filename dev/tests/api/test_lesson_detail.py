@@ -312,13 +312,17 @@ async def test_request_completion_starts_harvesting_role_run(client, app):
     conn = open_conn(app.state.db_path)
     try:
         run = conn.execute(
-            "SELECT role_slug, prompt FROM runs WHERE id=?", (body["run_id"],)
+            "SELECT id, role_slug, prompt, completion_policy, stage "
+            "FROM runs WHERE id=?", (body["run_id"],)
         ).fetchone()
     finally:
         conn.close()
     assert run is not None and run["role_slug"] == "qa-role"
     assert "L-REQUEST" in run["prompt"]
     assert "anvil lesson fill" in run["prompt"]
+    # #364: completion runs close at turn end and use a fresh aux slot.
+    assert run["completion_policy"] == "turn"
+    assert run["stage"] == f"aux:{run['id']}"
 
 
 async def test_request_completion_queues_when_role_busy(client, app, monkeypatch):

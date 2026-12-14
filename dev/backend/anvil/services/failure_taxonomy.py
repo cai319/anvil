@@ -24,6 +24,10 @@ FAILURE_RATE_LIMITED = "rate_limited"
 #: Per-Run token budget breach (#369). A human must raise the cap or split
 #: the Slice; retrying the same Run only burns budget.
 FAILURE_TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
+#: Per-Slice budget breach aggregated across every Run (#376).
+FAILURE_SLICE_BUDGET_EXCEEDED = "slice_token_budget_exceeded"
+#: Per-Logical-Step budget breach aggregated across every Cycle (#376).
+FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED = "logical_step_token_budget_exceeded"
 
 #: Provider limit failures that automatic recovery must not retry.
 PROVIDER_LIMIT_FAILURE_CLASSES = frozenset({
@@ -34,6 +38,8 @@ PROVIDER_LIMIT_FAILURE_CLASSES = frozenset({
 #: Failures that automatic recovery (run or workflow step) must not retry.
 NON_RETRYABLE_FAILURE_CLASSES = frozenset({
     FAILURE_TOKEN_BUDGET_EXCEEDED,
+    FAILURE_SLICE_BUDGET_EXCEEDED,
+    FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED,
 })
 
 # Cap how much evidence we scan; run logs can be large.
