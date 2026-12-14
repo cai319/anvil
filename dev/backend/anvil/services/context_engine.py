@@ -723,6 +723,9 @@ class ContextEngineMixin:
                 if run_id:
                     from . import run_budget
                     run_budget.evaluate(conn, run_id)
+                    # #376: the single-Run cap cannot see retries within a
+                    # Slice or the same Logical Step across Cycles.
+                    run_budget.evaluate_aggregates(conn, run_id)
             finally:
                 conn.close()
         except Exception:  # noqa: BLE001 —— 记账失败不影响会话
