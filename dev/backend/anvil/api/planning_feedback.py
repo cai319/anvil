@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..deps import Auth, get_auth, get_db
-from ..services import context_fit_metrics, planning_feedback
+from ..services import planning_feedback
 
 router = APIRouter()
 
@@ -40,19 +40,3 @@ def update_planning_feedback_status(anomaly_id: int,
         raise HTTPException(status_code=404, detail="planning feedback not found")
     conn.commit()
     return item
-
-
-@router.get("/context-fit/metrics")
-def context_fit_metrics_summary(task_id: str | None = None,
-                                conn=Depends(get_db),
-                                auth: Auth = Depends(get_auth)):
-    return context_fit_metrics.summary(conn, task_id=task_id)
-
-
-@router.get("/context-fit/replay/{run_id}")
-def context_fit_replay(run_id: str, conn=Depends(get_db),
-                       auth: Auth = Depends(get_auth)):
-    result = context_fit_metrics.replay(conn, run_id=run_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="run not found")
-    return result
