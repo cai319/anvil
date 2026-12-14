@@ -940,3 +940,25 @@ def test_hint_is_omitted_when_the_runtime_lacks_subagents(tmp_path):
     conn.commit()
     assert "子代理调查提示" not in _wake_packet(conn, "R1", "S1").render()
     conn.close()
+
+
+def test_hint_is_omitted_for_the_codex_runtime(tmp_path):
+    """Codex exec has no native subagents today: the capability gate must hold.
+
+    The packaged codex-cli definition declares ``supports_subagents: false``.
+    If Codex gains native delegation, flip that capability and teach
+    ``runtime_process``/``subagent_tracker`` its event shape; the hint then
+    follows automatically.
+    """
+    from anvil.util import now_iso
+
+    conn, _ = _hint_env(tmp_path)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO roles (slug,display_name,home_path,definition_json,"
+        "created_at,updated_at,enabled) VALUES (?,?,?,?,?,?,1)",
+        ("dev", "dev", str(tmp_path / "dev"),
+         '{"runtime": {"id": "codex-cli"}}', now, now))
+    conn.commit()
+    assert "子代理调查提示" not in _wake_packet(conn, "R1", "S1").render()
+    conn.close()
