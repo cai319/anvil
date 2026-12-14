@@ -8,6 +8,8 @@ behaviour.
 """
 from __future__ import annotations
 
+import pytest
+
 from anvil.db import connect
 from anvil.services import context_policy as policy
 from anvil.services import human_todos as human_todos_service
@@ -43,6 +45,35 @@ def _seed_run(conn, run_id="R1", *, status="running", task_id="T1"):
 
 def _use(conn, run_id, total_tokens, *, task_id="T1"):
     tokens.record(conn, "dev", task_id, run_id, {"input_tokens": total_tokens})
+
+
+def _seed_task(conn, task_id="T1"):
+    now = now_iso()
+    conn.execute(
+        "INSERT OR IGNORE INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES (?,?,?,?,?)", (task_id, "t", "in_progress", now, now))
+    conn.commit()
+
+
+def _seed_run_row(conn, run_id, *, task_id="T1", step_id=None,
+                  workflow_id=None, status="running"):
+    _seed_task(conn, task_id)
+    conn.execute(
+        "INSERT INTO runs (id,role_slug,task_id,status,started_at,step_id,"
+        "workflow_id) VALUES (?,?,?,?,?,?,?)",
+        (run_id, "dev", task_id, status, now_iso(), step_id, workflow_id))
+    conn.commit()
+
+
+def _seed_step(conn, step_id, *, workflow_id="W1", loop_id=None,
+               body_step_id=None, slice_kind="plain"):
+    conn.execute(
+        "INSERT OR IGNORE INTO workflow_steps (workflow_id, step_id, title, "
+        "role_slug, loop_id, body_step_id, slice_kind, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (workflow_id, step_id, step_id, "dev", loop_id, body_step_id,
+         slice_kind, now_iso()))
+    conn.commit()
 
 
 def _audit_actions(conn) -> list[str]:
@@ -228,4 +259,209 @@ def test_budget_failure_does_not_retry_a_workflow_step(tmp_path):
     assert step["recovery_count"] == 1
     assert conn.execute(
         "SELECT status FROM runs WHERE id='R1'").fetchone()["status"] == "failed"
+    conn.close()
+
+
+@pytest.mark.parametrize("failure_class", [
+    "slice_token_budget_exceeded",
+    "logical_step_token_budget_exceeded",
+])
+def test_aggregate_budget_failure_does_not_retry_a_workflow_step(
+        tmp_path, failure_class):
+    conn = _conn(tmp_path)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('T1','t','todo',?,?)", (now, now))
+    wf = wf_service.create_workflow(conn, "T1", WF)
+    step_id = wf["steps"][0]["step_id"]
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', run_id='R1' "
+        "WHERE workflow_id=? AND step_id=?", (wf["id"], step_id))
+    conn.execute(
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,workflow_id,started_at) "
+        "VALUES ('R1','dev','T1','failed',?,?,?)",
+        (step_id, wf["id"], now))
+    conn.commit()
+
+    workflow_execution.fail_step(
+        conn, wf["id"], step_id, "aggregate budget exceeded", "agent_error",
+        failure_class=failure_class)
+
+    step = conn.execute(
+        "SELECT status, recovery_count FROM workflow_steps "
+        "WHERE workflow_id=? AND step_id=?", (wf["id"], step_id)).fetchone()
+    assert step["status"] == "failed"
+    assert step["recovery_count"] == 1
+    conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Aggregate usage: per Slice (all Runs) and per Logical Step (all Cycles)
+# ---------------------------------------------------------------------------
+
+
+def test_slice_usage_sums_every_run_for_the_step(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_run_row(conn, "R1", step_id="S1", workflow_id="W1")
+    _seed_run_row(conn, "R2", step_id="S1", workflow_id="W1")
+    _seed_run_row(conn, "R3", step_id="S2", workflow_id="W1")
+    _use(conn, "R1", 30)
+    _use(conn, "R2", 20)
+    _use(conn, "R3", 99)
+
+    assert run_budget.slice_total(conn, "T1", "S1") == 50
+    conn.close()
+
+
+def test_slice_usage_includes_a_loop_header_slice(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_step(conn, "L1", loop_id="L1", slice_kind="loop_header")
+    _seed_run_row(conn, "R1", step_id="L1", workflow_id="W1")
+    _use(conn, "R1", 70)
+
+    assert run_budget.slice_total(conn, "T1", "L1") == 70
+    conn.close()
+
+
+def test_logical_step_usage_sums_across_cycles(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_step(conn, "L1.c1.B1", loop_id="L1", body_step_id="B1",
+               slice_kind="loop_body")
+    _seed_step(conn, "L1.c2.B1", loop_id="L1", body_step_id="B1",
+               slice_kind="loop_body")
+    _seed_step(conn, "L1.c1.B2", loop_id="L1", body_step_id="B2",
+               slice_kind="loop_body")
+    _seed_run_row(conn, "R1", step_id="L1.c1.B1", workflow_id="W1")
+    _seed_run_row(conn, "R2", step_id="L1.c2.B1", workflow_id="W1")
+    _seed_run_row(conn, "R3", step_id="L1.c1.B2", workflow_id="W1")
+    _use(conn, "R1", 40)
+    _use(conn, "R2", 60)
+    _use(conn, "R3", 999)
+
+    assert run_budget.logical_step_total(conn, "T1", "L1", "B1") == 100
+    conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Aggregate budget: shadow audits, enforce fails and escalates once
+# ---------------------------------------------------------------------------
+
+
+def test_slice_budget_shadow_audits_but_keeps_runs_running(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_run_row(conn, "R1", step_id="S1", workflow_id="W1")
+    _seed_run_row(conn, "R2", step_id="S1", workflow_id="W1")
+    _use(conn, "R1", 60)
+    _use(conn, "R2", 60)
+
+    result = run_budget.evaluate_aggregates(
+        conn, "R2", slice_budget=100, logical_step_budget=0, mode="shadow")
+
+    assert result["slice"]["state"] == policy.RUN_BUDGET_EXCEEDED
+    assert "slice.token_budget_exceeded" in _audit_actions(conn)
+    assert conn.execute(
+        "SELECT status FROM runs WHERE id='R2'").fetchone()["status"] == "running"
+    assert human_todos_service.list_open(conn) == []
+    conn.close()
+
+
+def test_slice_budget_enforce_fails_the_run_and_escalates_once(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_run_row(conn, "R1", step_id="S1", workflow_id="W1")
+    _seed_run_row(conn, "R2", step_id="S1", workflow_id="W1")
+    _use(conn, "R1", 60)
+    _use(conn, "R2", 60)
+
+    result = run_budget.evaluate_aggregates(
+        conn, "R2", slice_budget=100, logical_step_budget=0, mode="enforce")
+
+    assert result["slice"]["state"] == policy.RUN_BUDGET_EXCEEDED
+    assert result["slice"]["failed"] is True
+    run = conn.execute(
+        "SELECT status, failure_class FROM runs WHERE id='R2'").fetchone()
+    assert run["status"] == "failed"
+    assert run["failure_class"] == "slice_token_budget_exceeded"
+    assert "slice.token_budget_exceeded" in _audit_actions(conn)
+
+    todos = [todo for todo in human_todos_service.list_open(conn)
+             if todo.source == "run_budget"]
+    assert len(todos) == 1
+    todo = todos[0]
+    assert todo.kind.value == "l3_ops"
+    assert (todo.object_type, todo.object_id, todo.action) == (
+        "slice", "T1:S1", "raise_budget")
+    assert "Slice" in todo.title
+    assert "拆分" in todo.expected_action
+
+    # A retry of the same evaluation must not duplicate the audit or the todo.
+    run_budget.evaluate_aggregates(
+        conn, "R2", slice_budget=100, logical_step_budget=0, mode="enforce")
+    assert _audit_actions(conn).count("slice.token_budget_exceeded") == 1
+    assert len([todo for todo in human_todos_service.list_open(conn)
+                if todo.source == "run_budget"]) == 1
+    conn.close()
+
+
+def test_logical_step_budget_enforce_fails_and_escalates_once(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_step(conn, "L1.c1.B1", loop_id="L1", body_step_id="B1",
+               slice_kind="loop_body")
+    _seed_step(conn, "L1.c2.B1", loop_id="L1", body_step_id="B1",
+               slice_kind="loop_body")
+    _seed_run_row(conn, "R1", step_id="L1.c1.B1", workflow_id="W1")
+    _seed_run_row(conn, "R2", step_id="L1.c2.B1", workflow_id="W1")
+    _use(conn, "R1", 60)
+    _use(conn, "R2", 60)
+
+    result = run_budget.evaluate_aggregates(
+        conn, "R2", slice_budget=0, logical_step_budget=100, mode="enforce")
+
+    assert result["logical_step"]["state"] == policy.RUN_BUDGET_EXCEEDED
+    assert result["logical_step"]["failed"] is True
+    run = conn.execute(
+        "SELECT status, failure_class FROM runs WHERE id='R2'").fetchone()
+    assert run["status"] == "failed"
+    assert run["failure_class"] == "logical_step_token_budget_exceeded"
+    assert "logical_step.token_budget_exceeded" in _audit_actions(conn)
+
+    todos = [todo for todo in human_todos_service.list_open(conn)
+             if todo.source == "run_budget"]
+    assert len(todos) == 1
+    assert (todos[0].object_type, todos[0].object_id,
+            todos[0].action) == (
+                "logical_step", "T1:L1:B1", "raise_budget")
+    assert "Logical Step" in todos[0].title
+    conn.close()
+
+
+def test_aggregate_budget_disabled_is_a_no_op(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_run_row(conn, "R1", step_id="S1", workflow_id="W1")
+    _use(conn, "R1", 10_000)
+
+    result = run_budget.evaluate_aggregates(
+        conn, "R1", slice_budget=0, logical_step_budget=0, mode="enforce")
+
+    assert result["slice"] is None
+    assert result["logical_step"] is None
+    assert conn.execute(
+        "SELECT status FROM runs WHERE id='R1'").fetchone()["status"] == "running"
+    assert _audit_actions(conn) == []
+    assert human_todos_service.list_open(conn) == []
+    conn.close()
+
+
+def test_aggregate_budget_ignores_a_run_without_a_step(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_run_row(conn, "R1")
+    _use(conn, "R1", 10_000)
+
+    result = run_budget.evaluate_aggregates(
+        conn, "R1", slice_budget=100, logical_step_budget=100, mode="enforce")
+
+    assert result["slice"] is None
+    assert result["logical_step"] is None
+    assert conn.execute(
+        "SELECT status FROM runs WHERE id='R1'").fetchone()["status"] == "running"
     conn.close()

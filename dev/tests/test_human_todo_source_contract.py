@@ -51,6 +51,8 @@ EXPECTED_VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l4_notice", "task", "acknowledge_notice"),
     ("l3_ops", "run", "repair"),
     ("l3_ops", "run", "raise_budget"),
+    ("l3_ops", "slice", "raise_budget"),
+    ("l3_ops", "logical_step", "raise_budget"),
     ("l3_ops", "workflow", "repair"),
     ("l3_ops", "task", "repair"),
     ("l3_ops", "mention_delivery", "repair"),
