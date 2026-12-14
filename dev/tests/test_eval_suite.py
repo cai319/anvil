@@ -56,6 +56,11 @@ def test_suite_roundtrip_and_minimum_ready(tmp_path, monkeypatch):
     status = eval_suite.status("s1")
     assert status["ready"] is True
     assert status["minimum"] == {"held_in": 8, "held_out": 8}
+    # Per-item digests let the evaluator key cached baseline replays without
+    # exposing prompt/verifier bodies.
+    assert set(loaded["item_digests"]) == {x["item_id"] for x in loaded["items"]}
+    assert all(digest and "check" not in digest
+               for digest in loaded["item_digests"].values())
 
 
 def test_suite_not_ready_below_minimum(tmp_path, monkeypatch):
