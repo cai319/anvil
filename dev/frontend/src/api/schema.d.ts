@@ -8663,6 +8663,66 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * ContextFitMetricsOut
+         * @description Aggregated context-fit observations; each section is free-form.
+         */
+        ContextFitMetricsOut: {
+            /** Remediations */
+            remediations?: {
+                [key: string]: unknown;
+            };
+            /** Success */
+            success?: {
+                [key: string]: unknown;
+            };
+            /** Escalations */
+            escalations?: {
+                [key: string]: unknown;
+            };
+            /** Cost */
+            cost?: {
+                [key: string]: unknown;
+            };
+            /** Recurrence */
+            recurrence?: {
+                [key: string]: unknown;
+            };
+            /** Planning Feedback */
+            planning_feedback?: {
+                [key: string]: unknown;
+            };
+            /** Resolution */
+            resolution?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ContextFitReplayOut
+         * @description Read-only replay of one historical classification.
+         */
+        ContextFitReplayOut: {
+            /** Run Id */
+            run_id: string;
+            /** Cause */
+            cause: string;
+            /** Confidence */
+            confidence: number;
+            /** Level */
+            level: string;
+            /** Reason */
+            reason: string;
+            /** Mode */
+            mode: string;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
         /** ContextManifestBlockOut */
         ContextManifestBlockOut: {
             /** Name */
@@ -11700,6 +11760,62 @@ export interface components {
             requested_assignees?: string[] | null;
             /** Message */
             message?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PlanningFeedbackListOut */
+        PlanningFeedbackListOut: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: components["schemas"]["PlanningFeedbackOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PlanningFeedbackOut
+         * @description One advisory planning anomaly; fields mirror ``context_fit_anomalies``.
+         */
+        PlanningFeedbackOut: {
+            /** Id */
+            id: number;
+            /** Task Id */
+            task_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Step Id */
+            step_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Role Slug */
+            role_slug?: string | null;
+            /** Cause */
+            cause?: string | null;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+            /** Pattern Key */
+            pattern_key?: string | null;
+            /** Severity */
+            severity?: string | null;
+            /** Trigger */
+            trigger?: string | null;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
+            /** Reasoning */
+            reasoning?: string | null;
+            /** Recommendation */
+            recommendation?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -29303,7 +29419,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PlanningFeedbackListOut"];
                 };
             };
             /** @description Validation Error */
@@ -29341,7 +29457,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PlanningFeedbackOut"];
                 };
             };
             /** @description Validation Error */
@@ -29375,7 +29491,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ContextFitMetricsOut"];
                 };
             };
             /** @description Validation Error */
@@ -29409,7 +29525,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ContextFitReplayOut"];
                 };
             };
             /** @description Validation Error */

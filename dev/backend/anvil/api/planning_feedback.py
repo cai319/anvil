@@ -8,13 +8,17 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from ..api_models.context_fit import (
+    PlanningFeedbackListOut, PlanningFeedbackOut,
+)
 from ..deps import Auth, get_auth, get_db
 from ..services import planning_feedback
 
 router = APIRouter()
 
 
-@router.get("/tasks/{task_id}/planning-feedback")
+@router.get("/tasks/{task_id}/planning-feedback",
+            response_model=PlanningFeedbackListOut)
 def list_task_planning_feedback(task_id: str, limit: int = 10,
                                 conn=Depends(get_db),
                                 auth: Auth = Depends(get_auth)):
@@ -26,7 +30,8 @@ class PlanningFeedbackStatusIn(BaseModel):
     status: str
 
 
-@router.post("/planning-feedback/{anomaly_id}/status")
+@router.post("/planning-feedback/{anomaly_id}/status",
+             response_model=PlanningFeedbackOut)
 def update_planning_feedback_status(anomaly_id: int,
                                     body: PlanningFeedbackStatusIn,
                                     conn=Depends(get_db),

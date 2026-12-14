@@ -164,13 +164,16 @@ def _subagent_rows(conn: sqlite3.Connection, run_id: str) -> list:
 
 
 def _supports_subagents(conn: sqlite3.Connection, run, role_slug) -> bool:
-    """Best-effort runtime capability check; unknown counts as unsupported."""
-    try:
-        from ..graph import nodes as graph_nodes
-        from . import roles as roles_service
+    """Best-effort runtime capability check; unknown counts as unsupported.
 
-        effective = roles_service.effective_config(conn, role_slug) or {}
-        return bool(graph_nodes._supports_subagents(conn, dict(run), effective))
+    Uses the service-level seam so this layer never imports ``anvil.graph``.
+    """
+    try:
+        from . import subagent_hint
+
+        payload = dict(run)
+        payload.setdefault("role_slug", role_slug)
+        return bool(subagent_hint.supports_subagents(conn, payload))
     except Exception:  # noqa: BLE001 — shadow evidence must not depend on it
         return False
 
