@@ -838,6 +838,28 @@ def _allow_entries(allowlist: list[dict]) -> list[str]:
     return entries
 
 
+def _deferred_to_cold_packet(conn: sqlite3.Connection, run: dict,
+                             task: dict | None, effective: dict) -> bool:
+    """#373: 常驻会话的冷唤醒是否会由 Context Packet 投递易变上下文。
+
+    只有常驻会话走 daemon 投递链（``_send_locked`` 冷包）；one-shot 运行把完整
+    prompt 交给 CLI，不能把易变内容从投影里拿掉。``CONTEXT_PACKET_DEDUPE``
+    关闭时保持旧投影。
+    """
+    if not getattr(app_config, "CONTEXT_PACKET_DEDUPE", False):
+        return False
+    if not _persistent_session(conn, effective):
+        return False
+    kind = _run_prompt_kind(conn, run, task)
+    if getattr(app_config, "CONTEXT_ASSEMBLER_V2", False):
+        from ..services import context_assembler
+        if kind in context_assembler.PACKET_STAGES:
+            return True
+    if getattr(app_config, "CONTEXT_PACKET_V18X", False):
+        return bool(str(run.get("step_id") or "").strip())
+    return False
+
+
 def _project_run(conn: sqlite3.Connection, run: dict, *,
                  mark_status: bool = True, memo=None) -> None:
     """执行一次投影（CLAUDE.md/AGENTS.md + skills/MCP）；幂等。
@@ -858,6 +880,10 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
     workspace_path = _run_workspace_path(
         conn, run, role, effective, run_home=run_home)
     proj = effective.get("projection") or {}
+    # #373: 冷包会单独投递易变知识；投影只写 L0，避免同一事实出现两次。
+    stable_projection = bool(getattr(app_config, "PROJECTION_STABLE_ONLY", False))
+    if _deferred_to_cold_packet(conn, run, task, effective):
+        stable_projection = True
     ctx = memory_service.context_for_task(
         conn, run["role_slug"], task, memo=memo, run_id=run_id,
         slice_key=run.get("cycle_key") or run.get("slice_key"),
@@ -882,6 +908,7 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         # 工作区 CLAUDE.md 只写稳定角色/任务契约；阶段协议由上下文包在唤醒时
         # 注入一次，不再在投影里重复一份（冷包含协议，warm 包只给增量）。
         protocol="",
+        stable_only=stable_projection,
     )
     _project_catalog(conn, effective, workspace_path, run["role_slug"])
     if app_config.CONTEXT_MANIFEST_ENABLED:
@@ -911,9 +938,9 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
              "chars": len(str((task or {}).get("description") or ""))},
             # 阶段协议不在投影里（由上下文包注入），manifest 不再记 protocol 块。
         ]
-        # #363: 稳定投影下易变块不进指令文件，改为 Context Packet / 唤醒增量投递；
-        # manifest 只统计真正写入 L0 前缀的块，避免虚报注入。
-        stable_only = bool(getattr(app_config, "PROJECTION_STABLE_ONLY", False))
+        # #363/#373: 稳定投影下易变块不进指令文件，改为 Context Packet / 唤醒
+        # 增量投递；manifest 只统计真正写入 L0 前缀的块，避免虚报注入。
+        stable_only = stable_projection
         deferred = {
             "related_knowledge", "topic_knowledge", "shared_lessons",
             "channel_knowledge", "task_knowledge", "task",

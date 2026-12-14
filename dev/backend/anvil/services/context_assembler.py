@@ -24,7 +24,11 @@ STAGE_PLANNING = "planning"
 STAGE_CLARIFY = "clarify"
 STAGE_STEP = "step"
 STAGE_REPLY = "reply"
+# #373：非阶段 run 的热唤醒同样只发增量；冷唤醒仍只对 PACKET_STAGES 建包。
+STAGE_TASK = "task"
+STAGE_FINDINGS = "findings"
 PACKET_STAGES = (STAGE_PLANNING, STAGE_CLARIFY, STAGE_STEP, STAGE_REPLY)
+WARM_PACKET_STAGES = PACKET_STAGES + (STAGE_TASK, STAGE_FINDINGS)
 
 # 只有规划/澄清阶段需要简报草稿与 Roster；步骤/回复包不重复这些规划专属区块。
 _BRIEF_STAGES = (STAGE_PLANNING, STAGE_CLARIFY)
@@ -35,6 +39,9 @@ _KNOWLEDGE_KINDS = {
     "task_snapshot", "knowledge", "lesson", "principles", "index",
 }
 _TIMELINE_KINDS = {"dispatch", "workflow", "inbox", "messages", "actions"}
+
+# #373: 这些块已经写入 L0 指令前缀（系统提示/角色准则/能力），冷包不得重复注入。
+_PROJECTION_L0_BLOCKS = frozenset({"role_principles", "capabilities"})
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,27 @@ def packet_stage_for_run(conn: sqlite3.Connection, run_id: str | None) -> str | 
     from ..graph import nodes
     kind = nodes._run_prompt_kind(conn, run)
     return kind if kind in PACKET_STAGES else None
+
+
+def warm_packet_stage_for_run(conn: sqlite3.Connection,
+                              run_id: str | None) -> str | None:
+    """识别非阶段 run 的热唤醒增量包阶段（task/findings）。
+
+    冷唤醒仍只用 :func:`packet_stage_for_run` 的 PACKET_STAGES；这里额外允许
+    task/findings，使已有 Native Session 的普通任务/问题板 run 也只收增量。
+    """
+    if not run_id:
+        return None
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+    if row is None:
+        return None
+    run = dict(row)
+    stage = str(run.get("stage") or "").strip().lower()
+    if stage in WARM_PACKET_STAGES:
+        return stage
+    from ..graph import nodes
+    kind = nodes._run_prompt_kind(conn, run)
+    return kind if kind in WARM_PACKET_STAGES else None
 
 
 def stage_from_prompt(prompt: str) -> str | None:
@@ -181,6 +209,37 @@ def _roster_block(conn: sqlite3.Connection, task_id: str | None) -> str:
     return "## 参与角色（Roster）\n" + planning.render_roster(conn, task_id, roster)
 
 
+def _normalize_message(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _drop_duplicate_message_lines(text: str, duplicate_text: str) -> str:
+    """从时间线块里删掉已在阶段输入中出现的同一条消息（#373）。
+
+    时间线单行形如 ``- [role] 正文`` 或 ``- [role] @target: 正文``；只比较
+    消息正文（必要时去掉 ``@target:`` 前缀），并要求长度足够，避免误删
+    “好”“ok” 之类的短行。
+    """
+    needle = _normalize_message(duplicate_text)
+    if not needle:
+        return text
+    header, _, body = str(text or "").partition("\n")
+    if not body:
+        return text
+    kept: list[str] = []
+    for line in body.splitlines():
+        payload = line.split("] ", 1)[1] if "] " in line else line
+        if payload.lstrip().startswith("@") and ": " in payload:
+            payload = payload.split(": ", 1)[1]
+        payload = _normalize_message(payload)
+        if len(payload) >= 8 and payload[:200] in needle:
+            continue
+        kept.append(line)
+    if not kept:
+        return ""
+    return header + "\n" + "\n".join(kept)
+
+
 def _dedupe_blocks_by_name(blocks) -> list[dict]:
     """同一 name 的上下文块只保留首个，避免知识/时间线在包内重复。"""
     unique: list[dict] = []
@@ -199,7 +258,9 @@ def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                   slice_key: str | None, budget_chars: int,
                   *, memo=None, slice_id: str | None = None,
                   run_id: str | None = None,
-                  home=None) -> tuple[str, str]:
+                  home=None,
+                  skip_names: frozenset[str] = frozenset(),
+                  dedupe_text: str = "") -> tuple[str, str]:
     """知识/时间线各打包一次，复用 CIC 的块构建逻辑。
 
     知识块与时间线块先按 name 去重，再从同一个 ``budget_chars`` 预算里分配：
@@ -219,11 +280,18 @@ def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
     blocks = _dedupe_blocks_by_name(
         block for block in build_context_blocks(
             conn, role, task_id, **kwargs)
-        if block.get("name") != "current_task")  # 任务契约单独构建，避免重复
+        if block.get("name") != "current_task"  # 任务契约单独构建，避免重复
+        and block.get("name") not in skip_names)
     knowledge_blocks: list[dict] = []
     timeline_blocks: list[dict] = []
     for block in blocks:
         if block.get("kind") in _TIMELINE_KINDS:
+            if dedupe_text:
+                deduped = _drop_duplicate_message_lines(
+                    block.get("text") or "", dedupe_text)
+                if not deduped:
+                    continue
+                block = dict(block, text=deduped)
             timeline_blocks.append(block)
         else:
             knowledge_blocks.append(block)
@@ -483,7 +551,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
                       slice_id: str | None = None,
                       wake_note: str | None = None,
                       budget_chars: int | None = None,
-                      memo=None) -> WakePacket:
+                      memo=None,
+                      dedupe_projection: bool = False) -> WakePacket:
     """装配一次唤醒的上下文包。
 
     简报、Roster、知识、时间线、任务契约都在调用时从 DB 实时读取。
@@ -491,7 +560,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     wake note + 新未读 + 简报/workflow 状态摘要；不带阶段协议、简报全文、
     Roster、知识、时间线或 transcript，避免重复阅读与双份注入。
     """
-    if stage not in PACKET_STAGES:
+    allowed_stages = WARM_PACKET_STAGES if warm else PACKET_STAGES
+    if stage not in allowed_stages:
         raise ValueError(f"unsupported packet stage: {stage!r}")
     from . import tasks as tasks_service
 
@@ -600,10 +670,15 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
             section.pop("text") for section in sections if section["text"])
         return sections, text
 
+    skip_names = _PROJECTION_L0_BLOCKS if dedupe_projection else frozenset()
+    # reply 的阶段输入就是触发消息；时间线里同一条不再重复出现。
+    dedupe_text = (
+        stage_input if (dedupe_projection and stage == STAGE_REPLY) else "")
     # 第一遍沿用历史分配（知识+时间线共享全部预算），保证未超预算时内容不变。
     knowledge_text, timeline_text = _pack_context(
         conn, role, task_id, slice_key, budget, memo=memo, slice_id=slice_id,
-        run_id=run_id, home=home)
+        run_id=run_id, home=home, skip_names=skip_names,
+        dedupe_text=dedupe_text)
     sections, text = _assemble(knowledge_text, timeline_text)
     overrun = max(0, len(text) - budget)
     if overrun:
@@ -613,7 +688,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         remaining = max(0, budget - fixed_len - reserve)
         knowledge_text, timeline_text = _pack_context(
             conn, role, task_id, slice_key, remaining, memo=memo,
-            slice_id=slice_id, run_id=run_id, home=home)
+            slice_id=slice_id, run_id=run_id, home=home,
+            skip_names=skip_names, dedupe_text=dedupe_text)
         sections, text = _assemble(knowledge_text, timeline_text)
         overrun = max(0, len(text) - budget)
 
@@ -640,13 +716,17 @@ def record_packet(conn: sqlite3.Connection, packet: WakePacket) -> int | None:
 __all__ = [
     "PACKET_STAGES",
     "STAGE_CLARIFY",
+    "STAGE_FINDINGS",
     "STAGE_PLANNING",
     "STAGE_REPLY",
     "STAGE_STEP",
+    "STAGE_TASK",
+    "WARM_PACKET_STAGES",
     "WakePacket",
     "build_wake_packet",
     "packet_stage_for_run",
     "record_packet",
     "stage_from_prompt",
     "stage_protocol",
+    "warm_packet_stage_for_run",
 ]

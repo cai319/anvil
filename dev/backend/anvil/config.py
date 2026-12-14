@@ -707,6 +707,13 @@ PROJECTION_STABLE_ONLY = _env("ANVIL_PROJECTION_STABLE_ONLY", "0") == "1"
 # 单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。
 CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
     "ANVIL_CONTEXT_ASSEMBLER_V2", "1") != "0"
+# #373：已有 Native Session 的非阶段 run（task/findings）热唤醒只发增量
+# （wake note / 未读 / 状态），不再重发通用协议、任务正文与时间线。默认开启，
+# 设为 0 可回退到旧的完整 prompt 路径。
+WARM_DELTA_GENERIC = _env("ANVIL_WARM_DELTA_GENERIC", "1") != "0"
+# #373：冷包投递时投影只写 L0 稳定层，并在包内跳过投影已注入的原则；reply
+# 触发消息只保留在阶段输入里。设为 0 可回退到旧投影 + 完整包。
+CONTEXT_PACKET_DEDUPE = _env("ANVIL_CONTEXT_PACKET_DEDUPE", "1") != "0"
 # v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。
 # 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。
 CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
