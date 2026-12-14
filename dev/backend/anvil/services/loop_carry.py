@@ -294,7 +294,7 @@ def _previous_logical_step(conn: sqlite3.Connection, current: dict,
             conn,
             "SELECT step_id, summary, evidence_json, status, run_id "
             "FROM workflow_steps WHERE workflow_id=? "
-            "AND COALESCE(NULLIF(cycle_key,''), slice_key)=? "
+            "AND cycle_key=? "
             "AND body_step_id=? "
             f"AND loop_id IN ({marks}) "
             "ORDER BY rowid LIMIT 1",

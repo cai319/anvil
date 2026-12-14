@@ -84,6 +84,32 @@ def _replay_result(side: object) -> dict:
     return side
 
 
+def _replay_identity(replay_fn: object) -> str:
+    """Stable digest of the baseline replay implementation.
+
+    The baseline cache is only valid for the same replay behavior. Tests and
+    non-default runtimes can pass different ``replay_fn`` callables for the
+    same suite/version; without this identity the cache would leak a baseline
+    from one scenario into another.
+    """
+    code = getattr(replay_fn, "__code__", None)
+    if code is None:
+        return hashlib.sha256(
+            repr(replay_fn).encode("utf-8", "replace")).hexdigest()[:16]
+    constants = tuple(
+        c for c in code.co_consts
+        if isinstance(c, (str, int, float, bool, bytes, type(None))))
+    payload = repr((
+        getattr(replay_fn, "__module__", ""),
+        getattr(replay_fn, "__qualname__", ""),
+        code.co_code,
+        constants,
+        code.co_names,
+        code.co_varnames,
+    ))
+    return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:16]
+
+
 def _working_set_identity(value: str | None) -> str:
     # SQLite PRIMARY KEY columns are NOT NULL; "no working set" is one identity.
     return str(value or "")
@@ -346,12 +372,17 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
     forbidden = False
     cache_enabled = bool(getattr(config, "ROLE_RSI_EVAL_BASELINE_CACHE", False))
     item_digests = suite.get("item_digests") or {}
+    replay_identity = _replay_identity(replay_fn)
     baseline_cache_hits = 0
     baseline_cache_misses = 0
     baseline_cached_tokens = 0
     for item in suite["items"]:
         split = item["split"]
         item_digest = str(item_digests.get(item.get("item_id")) or "")
+        if item_digest:
+            # Replay behavior is part of the cache identity; the same
+            # suite/version replay can differ by runtime or test scenario.
+            item_digest = f"{item_digest}:{replay_identity}"
         cache_key_ok = cache_enabled and bool(item_digest)
         baseline = None
         if cache_key_ok:
