@@ -184,7 +184,8 @@ from anvil import api_models
 # Re-captured for v1.86.1: termination eligibility on task evaluations.
 # Re-captured for v1.87.1 context-fit remediation: additive GET /tokens
 # breakdown/top_runs/metrics query fields, plus version-pinned info.version.
-OPENAPI_SHA256 = "423eac8acecb18234f782187df1b0cf0b5375d0c59c93346cbc868c0b40ed205"
+# Re-captured for v1.87.2 version bump: info.version only.
+OPENAPI_SHA256 = "535fec9ba52a1828278d60e0650c4f24a4865afafb58a060b2a2f15e0edecefd"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

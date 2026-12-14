@@ -28,8 +28,6 @@ SHARED_TEMPLATES = {
     "human-communication": "HUMAN_COMMUNICATION_PROTOCOL",
     "collaboration": "COLLABORATION_PROTOCOL",
     "delegation": "DELEGATION_PROTOCOL",
-    "subagent": "SUBAGENT_PROTOCOL",
-    "subagent-audit": "SUBAGENT_AUDIT_PROTOCOL",
     "dispatch": "DISPATCH_PROTOCOL",
     "reply-delegation": "REPLY_DELEGATION_PROTOCOL",
     "finding-write": "FINDING_WRITE_PROTOCOL",
@@ -63,7 +61,7 @@ def test_templates_are_importlib_resources():
 
 
 def test_shared_templates_are_packaged():
-    """十个共享协议片段以 Markdown 形式随包发布在 shared/ 下。"""
+    """共享协议片段以 Markdown 形式随包发布在 shared/ 下。"""
     shared = resources.files("anvil.prompts").joinpath("shared")
     names = {entry.name for entry in shared.iterdir()}
     assert set(f"{name}.md" for name in SHARED_TEMPLATES) <= names

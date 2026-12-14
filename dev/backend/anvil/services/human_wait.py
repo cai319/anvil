@@ -275,74 +275,23 @@ def completed_boards_with_submitted_findings(
         task_statuses: tuple[str, ...] | None = None) -> list[dict]:
     """S7: completed issue boards with at least one *gating* submitted finding.
 
-    A board with a finding still in ``changes_requested`` means role rework is
-    pending, so it is not a human confirmation wait even if a stale completed
-    flag (or a direct DB edit) leaves the board marked completed.
-
-    H6: non-gating low/info findings do not create a human wait; they are
-    batch/board-coverable and must not delay final review. Gating is computed by
-    the findings module's single ``gates_task`` seam.
-
-    Terminal (``done``/``closed``) and archived tasks never wait on a human,
-    regardless of which caller asks (inbox, reconcile, read model).
+    Delegates the wait predicate to :mod:`services.board_facts`, the single
+    owner of board-wait facts (task status, board status, gating submitted
+    findings, changes_requested, archived/terminal state). Kept as a thin
+    compatibility adapter for callers that still read the legacy dict shape.
     """
-    from . import findings as findings_service
+    from . import board_facts
 
-    sql = (
-        "SELECT b.task_id, b.completed_at, b.summary, t.title, "
-        "       t.status AS task_status "
-        "FROM task_finding_boards b "
-        "JOIN tasks t ON t.id=b.task_id "
-        "WHERE b.status='completed' "
-        "  AND t.archived_at IS NULL "
-        "  AND t.status NOT IN ('done','closed') "
-        "  AND NOT EXISTS ("
-        "      SELECT 1 FROM task_findings x WHERE x.task_id=b.task_id "
-        "      AND x.status='changes_requested')"
-    )
-    params: list = []
+    ids = None
     if task_ids is not None:
-        ids = list(task_ids)
+        ids = [str(t) for t in task_ids]
         if not ids:
             return []
-        sql += " AND b.task_id IN (" + ",".join("?" for _ in ids) + ")"
-        params.extend(ids)
-    if task_statuses:
-        sql += " AND t.status IN (" + ",".join("?" for _ in task_statuses) + ")"
-        params.extend(task_statuses)
-    sql += " ORDER BY b.completed_at"
-    boards = [dict(r) for r in conn.execute(sql, params).fetchall()]
-    if not boards:
-        return []
-    board_ids = [str(b["task_id"]) for b in boards]
-    gating = findings_service.gating_pending_batch(
-        conn, board_ids, statuses=("submitted",))
-    counts: dict[str, dict[str, int]] = {}
-    for chunk in _chunks(board_ids):
-        marks = ",".join("?" for _ in chunk)
-        for row in conn.execute(
-                "SELECT task_id, status, COUNT(*) AS n FROM task_findings "
-                f"WHERE task_id IN ({marks}) "
-                "AND status IN ('confirmed','false_positive') "
-                "GROUP BY task_id, status", chunk).fetchall():
-            counts.setdefault(str(row["task_id"]), {})[str(row["status"])] = (
-                int(row["n"]))
-    out: list[dict] = []
-    for board in boards:
-        tid = str(board["task_id"])
-        pending = len(gating.get(tid) or [])
-        if not pending:
-            continue
-        board["pending"] = pending
-        board["confirmed"] = counts.get(tid, {}).get("confirmed", 0)
-        board["false_positive"] = counts.get(tid, {}).get("false_positive", 0)
-        out.append(board)
-    return out
-
-
-def _chunks(items: list[str], size: int = 500):
-    for start in range(0, len(items), size):
-        yield items[start:start + size]
+    return [
+        fact.as_board_dict()
+        for fact in board_facts.waiting_boards(
+            conn, task_ids=ids, task_statuses=task_statuses)
+    ]
 
 
 # ---------------------------------------------------------------------------

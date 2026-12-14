@@ -56,102 +56,76 @@ def test_track_subagent_start_and_result(tmp_path):
     conn.close()
 
 
-def test_subagent_protocol_is_injected_only_for_capable_runtime(tmp_path):
-    from anvil.graph import nodes
+def test_supports_subagents_reads_db_capability_by_runtime(tmp_path):
+    from anvil.services import runtime as runtime_service, subagent_hint
 
     conn = connect(str(tmp_path / "sub.db"))
-    from anvil.services import runtime as runtime_service
-
     runtime_service.register(
         conn, id="cap", display_name="cap", executable_path="/bin/true",
         status="ready", capabilities={"supports_subagents": True})
     runtime_service.register(
         conn, id="nocap", display_name="nocap", executable_path="/bin/true",
         status="ready", capabilities={"supports_subagents": False})
-    run = {"profile_snapshot": None, "role_slug": "dev"}
-    effective = {"projection": {"runtime": {"id": "cap"}}}
-    assert nodes._supports_subagents(conn, run, effective) is True
-    effective["projection"]["runtime"]["id"] = "nocap"
-    assert nodes._supports_subagents(conn, run, effective) is False
+    assert subagent_hint.supports_subagents_for_runtime(conn, "cap") is True
+    assert subagent_hint.supports_subagents_for_runtime(conn, "nocap") is False
+    assert subagent_hint.supports_subagents_for_runtime(conn, None) is False
+
+    _insert_role_with_runtime(conn, "dev", "cap")
+    assert subagent_hint.supports_subagents(
+        conn, {"role_slug": "dev", "profile_snapshot": None}) is True
+    _insert_role_with_runtime(conn, "dev", "nocap")
+    assert subagent_hint.supports_subagents(
+        conn, {"role_slug": "dev", "profile_snapshot": None}) is False
     conn.close()
 
 
-def test_projection_protocol_injects_only_for_marked_step_and_capable_runtime(tmp_path):
-    from anvil.graph import nodes, render
-    from anvil.services import runtime as runtime_service
+def test_supports_subagents_falls_back_to_yaml_definition(tmp_path):
+    from anvil import config
+    from anvil.services import subagent_hint
+
+    conn = connect(str(tmp_path / "yaml-cap.db"))
+    _insert_role_with_runtime(conn, "dev", "codex-cli")
+    assert subagent_hint.supports_subagents_for_runtime(conn, "codex-cli") is False
+    assert subagent_hint.supports_subagents_for_role(conn, "dev") is False
+    _insert_role_with_runtime(conn, "dev", "claude-code")
+    assert subagent_hint.supports_subagents_for_runtime(conn, "claude-code") is True
+    assert subagent_hint.supports_subagents_for_role(conn, "dev") is True
+    # 未绑定角色回退默认 runtime 的 YAML 能力。
+    assert subagent_hint.supports_subagents_for_role(conn, "ghost") is (
+        subagent_hint.supports_subagents_for_runtime(conn, config.DEFAULT_RUNTIME))
+    conn.close()
+
+
+def test_step_hinted_reads_workflow_step_flag(tmp_path):
+    from anvil.services import subagent_hint
     from anvil.services import workflow as wf_service
     from anvil.util import now_iso
 
-    conn = connect(str(tmp_path / "hint.db"))
+    conn = connect(str(tmp_path / "hinted.db"))
     now = now_iso()
-    conn.execute("INSERT INTO tasks (id,title,description,status,created_at,updated_at) "
-                 "VALUES ('T1','审计','有描述的审计任务','todo',?,?)", (now, now))
+    conn.execute("INSERT INTO tasks (id,title,status,created_at,updated_at) "
+                 "VALUES ('T1','审计','todo',?,?)", (now, now))
     conn.commit()
     wf = wf_service.create_workflow(conn, "T1", {
         "steps": [{"id": "S1", "title": "复核", "role": "auditor",
-                   "subagent_hint": True}]})
-    runtime_service.register(
-        conn, id="cap", display_name="cap", executable_path="/bin/true",
-        status="ready", capabilities={"supports_subagents": True})
-    runtime_service.register(
-        conn, id="nocap", display_name="nocap", executable_path="/bin/true",
-        status="ready", capabilities={"supports_subagents": False})
-
-    run = {"role_slug": "auditor", "task_id": "T1", "workflow_id": wf["id"],
-           "step_id": "S1", "prompt": "复核上一角色提出的多个 condition",
-           "profile_snapshot": None}
-    effective = {"projection": {"runtime": {"id": "cap"}}}
-    protocol = nodes._projection_protocol(conn, run, effective)
-    assert render.SUBAGENT_PROTOCOL in protocol
-    assert "条件化只读调查" in protocol
-    # 普通步骤不注入安全审计 checker 话术。
-    assert render.SUBAGENT_AUDIT_PROTOCOL not in protocol
-
-    # 问题板 reviewer 的 hint step 才追加审计 checker 协议。
-    conn.execute("UPDATE tasks SET issue_board_enabled=1 WHERE id='T1'")
-    conn.execute(
-        "INSERT INTO task_reviewers (task_id, role_slug, source, added_at) "
-        "VALUES ('T1','auditor','human',?)", (now_iso(),))
-    conn.commit()
-    reviewer_protocol = nodes._projection_protocol(conn, run, effective)
-    assert render.SUBAGENT_AUDIT_PROTOCOL in reviewer_protocol
-    assert "verdict" in reviewer_protocol
-
-    # 未标记的 step 不注入。
-    conn.execute("UPDATE workflow_steps SET subagent_hint=0 WHERE workflow_id=? AND step_id='S1'",
-                 (wf["id"],))
-    conn.commit()
-    assert render.SUBAGENT_PROTOCOL not in nodes._projection_protocol(conn, run, effective)
-
-    # 标记但当运行时能力不足时不注入。
-    conn.execute("UPDATE workflow_steps SET subagent_hint=1 WHERE workflow_id=? AND step_id='S1'",
-                 (wf["id"],))
-    conn.commit()
-    unsupported = {"projection": {"runtime": {"id": "nocap"}}}
-    assert render.SUBAGENT_PROTOCOL not in nodes._projection_protocol(conn, run, unsupported)
-
-    # 非 step run 不注入。
-    reply_run = {**run, "step_id": None}
-    assert render.SUBAGENT_PROTOCOL not in nodes._projection_protocol(conn, reply_run, effective)
+                   "subagent_hint": True},
+                  {"id": "S2", "title": "普通", "role": "auditor"}]})
+    assert subagent_hint.step_hinted(
+        conn, workflow_id=wf["id"], step_id="S1") is True
+    assert subagent_hint.step_hinted(
+        conn, workflow_id=wf["id"], step_id="S2") is False
+    assert subagent_hint.step_hinted(
+        conn, workflow_id=None, step_id="S1") is True
+    assert subagent_hint.step_hinted(
+        conn, workflow_id=wf["id"], step_id=None) is False
+    assert subagent_hint.step_hinted(
+        conn, workflow_id=wf["id"], step_id="missing") is False
     conn.close()
 
 
-def test_subagent_protocol_text_is_condition_based():
+def test_live_protocols_reference_subagent_hint_rules():
     from anvil.graph import render
 
-    text = render.SUBAGENT_PROTOCOL
-    for needle in ("拆", "不拆", "单一明确问题", "conclusion", "confidence",
-                   "evidence", "open_questions", "LSP", "tree-sitter", "grep",
-                   "turn 级", "不会跨 turn"):
-        assert needle in text, needle
-    # 非审计步骤不被 checker 的 verdict/TP/FP 话术绑死。
-    assert "verdict" not in text
-    assert "TP" not in text
-
-    audit = render.SUBAGENT_AUDIT_PROTOCOL
-    for needle in ("condition_id", "verdict", "call_chain", "TP", "FP", "不投票"):
-        assert needle in audit, needle
-    assert "局部实现" not in text
     assert "并行实现" not in render.DELEGATION_PROTOCOL
     assert "subagent_hint" in render.PLANNING_PROTOCOL
     assert "verify/verify2/fix" in render.PLANNING_PROTOCOL
@@ -297,24 +271,32 @@ def test_human_loop_draft_may_omit_subagent_decision(tmp_path):
     conn.close()
 
 
-def test_supports_subagents_prefers_effective_snapshot(tmp_path):
-    from anvil.graph import nodes
-    from anvil.services import runtime as runtime_service
+def test_supports_subagents_prefers_pinned_snapshot_over_live_runtime(tmp_path):
+    from anvil.services import runtime as runtime_service, subagent_hint
+    from anvil.util import jdumps, now_iso
 
     conn = connect(str(tmp_path / "cap.db"))
     runtime_service.register(
         conn, id="cap", display_name="cap", executable_path="/bin/true",
         status="ready", capabilities={"supports_subagents": False})
-    run = {"role_slug": "dev", "profile_snapshot": None}
-    effective = {"projection": {
-        "runtime": {"id": "cap"},
-        "runtime_capabilities": {"supports_subagents": True},
-    }}
-    assert nodes._supports_subagents(conn, run, effective) is True
+    _insert_role_with_runtime(conn, "dev", "cap")
+    conn.execute(
+        "INSERT INTO config_snapshots (digest,payload_json,created_at) "
+        "VALUES ('snap-1',?,?)",
+        (jdumps({"projection": {
+            "runtime": {"id": "cap"},
+            "runtime_capabilities": {"supports_subagents": True},
+        }}), now_iso()))
+    conn.commit()
+
+    live = {"role_slug": "dev", "profile_snapshot": None}
+    assert subagent_hint.supports_subagents(conn, live) is False
+    pinned = {"role_slug": "dev", "profile_snapshot": "snap-1"}
+    assert subagent_hint.supports_subagents(conn, pinned) is True
     conn.close()
 
 
-def test_subagent_protocol_survives_task_description_in_projection(tmp_path):
+def test_protocol_survives_task_description_in_projection(tmp_path):
     """协议走 ## 协议 段，不依赖会被 task.description 覆盖的 prompt 正文。"""
     from anvil.graph import render
 
@@ -324,12 +306,11 @@ def test_subagent_protocol_survives_task_description_in_projection(tmp_path):
         "",
         {"title": "审计", "description": "任务有描述，不能吞掉协议"},
         prompt="普通任务正文",
-        protocol=render.SUBAGENT_PROTOCOL,
+        protocol=render.DELEGATION_PROTOCOL,
     )
     text = target.read_text(encoding="utf-8")
     assert "## 协议" in text
-    assert "条件化只读调查" in text
-    assert "conclusion" in text
+    assert render.DELEGATION_PROTOCOL in text
 
 
 def _seed_run(conn, *, run_id="R1", status="running", session="sess-1",
@@ -683,6 +664,53 @@ def test_planner_roster_exposes_subagent_capability(tmp_path):
     conn.close()
 
 
+def test_planner_roster_uses_yaml_capability_when_runtime_not_registered(tmp_path):
+    """DB 未登记 runtime 时规划期能力判断回退到打包 YAML 定义。"""
+    from anvil.services import planning
+
+    conn = connect(str(tmp_path / "roster-yaml.db"))
+    _insert_role_with_runtime(conn, "dev", "codex-cli")
+    roster = planning.build_roster(conn, "T1", ["dev"])
+    assert roster[0]["runtime"]["supports_subagents"] is False
+    _insert_role_with_runtime(conn, "dev", "claude-code")
+    roster = planning.build_roster(conn, "T1", ["dev"])
+    assert roster[0]["runtime"]["supports_subagents"] is True
+    conn.close()
+
+
+def test_workflow_definition_uses_yaml_capability_when_runtime_not_registered(tmp_path):
+    """定义层能力门：DB 无记录时按打包 YAML 的 supports_subagents 降级/保留。"""
+    from anvil.services import workflow as wf_service
+    from anvil.util import now_iso
+
+    conn = connect(str(tmp_path / "yaml-hint.db"))
+    now = now_iso()
+    _insert_role_with_runtime(conn, "dev", "codex-cli")
+    for task_id in ("T1", "T2"):
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+            "VALUES (?,'t','todo',?,?)", (task_id, now, now))
+    conn.commit()
+
+    codex_wf = wf_service.create_workflow(conn, "T1", {"steps": [{
+        "id": "S1", "title": "x", "role": "dev", "subagent_hint": True}]},
+        enforce_role_coverage=False)
+    row = conn.execute(
+        "SELECT subagent_hint FROM workflow_steps "
+        "WHERE workflow_id=? AND step_id='S1'", (codex_wf["id"],)).fetchone()
+    assert row["subagent_hint"] == 0
+
+    _insert_role_with_runtime(conn, "dev", "claude-code")
+    claude_wf = wf_service.create_workflow(conn, "T2", {"steps": [{
+        "id": "S1", "title": "x", "role": "dev", "subagent_hint": True}]},
+        enforce_role_coverage=False)
+    row = conn.execute(
+        "SELECT subagent_hint FROM workflow_steps "
+        "WHERE workflow_id=? AND step_id='S1'", (claude_wf["id"],)).fetchone()
+    assert row["subagent_hint"] == 1
+    conn.close()
+
+
 def test_revision_steps_downgrade_unsupported_hint(tmp_path):
     from anvil.services import runtime as runtime_service
     from anvil.services import workflow as wf_service
@@ -714,34 +742,6 @@ def test_revision_steps_downgrade_unsupported_hint(tmp_path):
     assert conn.execute(
         "SELECT 1 FROM events WHERE event_type='subagent_hint.downgraded' "
         "AND workflow_id=?", (wf["id"],)).fetchone() is not None
-    conn.close()
-
-
-def test_hint_true_with_runtime_drift_audits_skip_once(tmp_path):
-    """执行侧 runtime 不再支持时不注入协议，并写一次性 subagent_hint.skipped。"""
-    from anvil.graph import nodes, render
-    from anvil.services import workflow as wf_service
-    from anvil.util import now_iso
-
-    conn = connect(str(tmp_path / "drift.db"))
-    now = now_iso()
-    conn.execute("INSERT INTO tasks (id,title,status,created_at,updated_at) "
-                 "VALUES ('T1','t','todo',?,?)", (now, now))
-    conn.commit()
-    wf = wf_service.create_workflow(conn, "T1", {"steps": [{
-        "id": "S1", "title": "x", "role": "dev", "subagent_hint": True}]},
-        enforce_role_coverage=False)
-    run = {"id": "R1", "role_slug": "dev", "task_id": "T1",
-           "workflow_id": wf["id"], "step_id": "S1"}
-    effective = {"projection": {"runtime": {"id": "nocap"}}}
-
-    protocol = nodes._projection_protocol(conn, run, effective)
-    assert render.SUBAGENT_PROTOCOL not in protocol
-    nodes._projection_protocol(conn, run, effective)
-    count = conn.execute(
-        "SELECT COUNT(*) AS n FROM events "
-        "WHERE event_type='subagent_hint.skipped'").fetchone()["n"]
-    assert count == 1
     conn.close()
 
 
@@ -961,4 +961,26 @@ def test_hint_is_omitted_for_the_codex_runtime(tmp_path):
          '{"runtime": {"id": "codex-cli"}}', now, now))
     conn.commit()
     assert "子代理调查提示" not in _wake_packet(conn, "R1", "S1").render()
+    conn.close()
+
+
+@pytest.mark.parametrize("run_id,step_id,runtime_id,expect_hint", [
+    ("R1", "S1", "cap", True),
+    ("R2", "S2", "cap", False),
+    ("R1", "S1", "nocap", False),
+    ("R2", "S2", "nocap", False),
+])
+def test_default_wake_packet_hint_matrix(
+        tmp_path, run_id, step_id, runtime_id, expect_hint):
+    """默认冷包：hinted/unhinted × capable/incapable 的只读提示矩阵。"""
+    from anvil.services import runtime as runtime_service
+
+    conn, _ = _hint_env(tmp_path)
+    runtime_service.register(
+        conn, id=runtime_id, display_name=runtime_id,
+        executable_path="/bin/true", status="ready",
+        capabilities={"supports_subagents": runtime_id == "cap"})
+    _insert_role_with_runtime(conn, "dev", runtime_id)
+    text = _wake_packet(conn, run_id, step_id).render()
+    assert ("子代理调查提示（只读）" in text) is expect_hint
     conn.close()

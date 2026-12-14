@@ -13,11 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 
-from .context_window_policy import DEFAULT_CONTEXT_WINDOW
-
-
-def _normalized(value) -> str:
-    return str(value).strip().lower() if value is not None else ""
+from .context_window_policy import DEFAULT_CONTEXT_WINDOW, normalized_text
 
 # ---- Context-fit remediation (#380 / #381) ---------------------------------
 
@@ -219,7 +215,7 @@ def parse_context_fit_flags(
     plain mapping. Invalid values fall back to conservative defaults.
     """
     env = os.environ if environ is None else environ
-    mode = _normalized(env.get("CONTEXT_FIT_REMEDIATION",
+    mode = normalized_text(env.get("CONTEXT_FIT_REMEDIATION",
                                CONTEXT_FIT_MODE_SHADOW))
     if mode not in {CONTEXT_FIT_MODE_SHADOW, CONTEXT_FIT_MODE_ENFORCE}:
         mode = CONTEXT_FIT_MODE_SHADOW

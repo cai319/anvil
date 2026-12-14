@@ -412,44 +412,16 @@ def _derive_gates(conn: sqlite3.Connection) -> list[TodoDraft]:
     return out
 
 
-#: Task statuses that surface a finding-board confirmation card. A completed
-#: board is a final-review gate, so only ``in_review`` tasks need the human to
-#: confirm it; an ``in_progress`` task is still being worked and the human has
-#: nothing actionable yet (#289). Other callers (legacy per-finding cards,
-#: delegation/task-review suppression) keep their broader status set.
-_BOARD_TASK_STATUSES: tuple[str, ...] = ("in_review",)
-
-
-def _submitted_boards(
-        conn: sqlite3.Connection,
-        task_statuses: tuple[str, ...] = ("in_review", "in_progress")) -> list:
-    from . import human_wait
-
-    return human_wait.completed_boards_with_submitted_findings(
-        conn, task_statuses=task_statuses)
-
-
 def _derive_findings(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from . import board_facts
     from . import findings as findings_service
 
     # A task with an issue-board row confirms its findings *inside the board*:
     # the single ``finding_board`` card is the human action, and per-finding
     # cards would duplicate it. Only legacy tasks with no board row (unit
     # fixtures / old data) still get one ``finding_item`` card per finding.
-    try:
-        board_task_ids = {
-            str(row["task_id"]) for row in conn.execute(
-                "SELECT task_id FROM task_finding_boards").fetchall()}
-    except sqlite3.OperationalError:
-        board_task_ids = set()
-    submitted_tasks = [str(row["task_id"]) for row in conn.execute(
-        "SELECT DISTINCT f.task_id FROM task_findings f "
-        "JOIN tasks t ON t.id=f.task_id "
-        "WHERE f.status='submitted' AND t.status NOT IN ('done','closed') "
-        "AND t.archived_at IS NULL").fetchall()]
     eligible_tasks = [
-        task_id for task_id in submitted_tasks
-        if task_id not in board_task_ids]
+        fact.task_id for fact in board_facts.legacy_finding_facts(conn)]
     gating_by_task = findings_service.gating_pending_batch(
         conn, eligible_tasks, statuses=("submitted",))
     out: list[TodoDraft] = []
@@ -470,8 +442,10 @@ def _derive_findings(conn: sqlite3.Connection) -> list[TodoDraft]:
 
 
 def _derive_finding_boards(conn: sqlite3.Connection) -> list[TodoDraft]:
-    boards = _submitted_boards(conn, task_statuses=_BOARD_TASK_STATUSES)
-    board_task_ids = {str(board["task_id"]) for board in boards}
+    from . import board_facts
+
+    boards = board_facts.inbox_board_facts(conn)
+    board_task_ids = {board.task_id for board in boards}
     reviewers_by_task: dict[str, list[str]] = {}
     if board_task_ids:
         marks = ",".join("?" for _ in board_task_ids)
@@ -483,26 +457,25 @@ def _derive_finding_boards(conn: sqlite3.Connection) -> list[TodoDraft]:
                 str(row["role_slug"]))
     out: list[TodoDraft] = []
     for board in boards:
-        task_id = str(board["task_id"])
+        task_id = board.task_id
         reviewers = reviewers_by_task.get(task_id, [])
-        pending = int(board.get("pending") or 0)
+        pending = board.gating_submitted
         detail = f"{pending} 条 finding 待确认" + (
             f" · reviewer: {', '.join(reviewers)}" if reviewers else "")
         out.append(_draft(
             object_type="finding_board", object_id=task_id,
             action="confirm_board", kind="l1_gate",
-            title=f"问题板待确认 — {board['title']}",
+            title=f"问题板待确认 — {board.title}",
             task_id=task_id,
             expected_action="确认问题板",
             context={"pending": pending,
-                     "confirmed": int(board.get("confirmed") or 0),
-                     "false_positive": int(board.get("false_positive") or 0),
+                     "confirmed": board.confirmed,
+                     "false_positive": board.false_positive,
                      # Legacy inbox field names survive the adapter.
                      "finding_pending": pending,
-                     "finding_confirmed": int(board.get("confirmed") or 0),
-                     "finding_false_positive": int(
-                         board.get("false_positive") or 0),
-                     "finding_summary": board.get("summary") or "",
+                     "finding_confirmed": board.confirmed,
+                     "finding_false_positive": board.false_positive,
+                     "finding_summary": board.summary,
                      "reviewers": reviewers, "detail": detail}))
     return out
 
@@ -550,10 +523,11 @@ def _review_candidate_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def _derive_delegations(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from . import board_facts
     from . import child_handoff
 
-    board_task_ids = {str(board["task_id"])
-                      for board in _submitted_boards(conn)}
+    board_task_ids = {
+        fact.task_id for fact in board_facts.waiting_boards(conn)}
     out: list[TodoDraft] = []
     for row in _review_candidate_rows(conn):
         if str(row["id"]) in board_task_ids:
@@ -588,8 +562,10 @@ def _derive_delegations(conn: sqlite3.Connection) -> list[TodoDraft]:
 
 
 def _derive_task_reviews(conn: sqlite3.Connection) -> list[TodoDraft]:
-    board_task_ids = {str(board["task_id"])
-                      for board in _submitted_boards(conn)}
+    from . import board_facts
+
+    board_task_ids = {
+        fact.task_id for fact in board_facts.waiting_boards(conn)}
     out: list[TodoDraft] = []
     for row in _review_candidate_rows(conn):
         if str(row["id"]) in board_task_ids:
