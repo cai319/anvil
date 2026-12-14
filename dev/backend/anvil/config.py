@@ -476,6 +476,13 @@ RUN_AUTO_RECOVER_MAX_ATTEMPTS = int(
 RUN_AUTO_RECOVER_MAX_AGE_SECONDS = float(
     _env("ANVIL_RUN_AUTO_RECOVER_MAX_AGE_SECONDS", "86400"))
 
+# v1.87 #368：技术失败（超时/进程丢失/环境错误/崩溃/供应商错误）在重试前清空该
+# Slice 的 Native Session，并注入 ≤500 token 的结构化失败注记；人工驳回/返工/澄清
+# 保留原会话，后端重启（system_restart）不算 agent 失败。默认开启，设 0 可回滚到
+# 旧行为（沿用原会话重试，不注入技术失败注记）。
+TECHNICAL_FAILURE_FRESH_CONTEXT = _env(
+    "ANVIL_TECHNICAL_FAILURE_FRESH_CONTEXT", "1") != "0"
+
 # #369: 单 Run token 预算。0 = 关闭。试点上限按已完成 Run 的 P95 推导：
 # 参考 workload 的 P95 ≈ 17.5M，取约 1.7 倍即 30M 作为首批试点上限。
 RUN_TOKEN_BUDGET = int(_env("ANVIL_RUN_TOKEN_BUDGET", "0"))

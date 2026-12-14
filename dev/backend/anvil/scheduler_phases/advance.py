@@ -39,7 +39,8 @@ class AdvancePhases:
         for row in expired:
             workflow_service.fail_step(
                 conn, row["workflow_id"], row["step_id"],
-                "lease_expired", "environment", failure_class="lease_expired")
+                "lease_expired", "environment", failure_class="lease_expired",
+                daemon=self._get_daemon())
         for wf in conn.execute(
                 "SELECT w.id FROM workflows w JOIN tasks t ON t.id=w.task_id "
                 "WHERE w.status='running' "
@@ -75,7 +76,7 @@ class AdvancePhases:
                 if fc in ("platform_timeout", "spawn_error", "runtime_env_error")
                 else "agent_error")
             workflow_service.fail_step(conn, r["workflow_id"], r["step_id"], fc, category,
-                                       failure_class=fc)
+                                       failure_class=fc, daemon=self._get_daemon())
         self._nudge_stalled(conn)
 
     def _waiting_for_busy_role(self, conn, task_id: str, role: str,
@@ -268,7 +269,7 @@ class AdvancePhases:
                 workflow_service.fail_step(
                     conn, r["workflow_id"], r["step_id"],
                     f"步骤停滞：{r['nudge_count']} 次唤醒后仍未提交", "environment",
-                    failure_class="step_stalled")
+                    failure_class="step_stalled", daemon=self._get_daemon())
                 continue
             # 放行 nudge 前再清一次过期标记，避免 resolver 与本路径双投递。
             dispatch_service.expire_stale_context_returns(conn, r["run_id"])

@@ -14,6 +14,7 @@ matched, never executed or interpreted.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,11 @@ NON_RETRYABLE_FAILURE_CLASSES = frozenset({
 
 # Cap how much evidence we scan; run logs can be large.
 MAX_EVIDENCE_CHARS = 200_000
+
+#: A technical-failure retry note is injected into a fresh cold CIC (#368).
+#: Hard character and token ceilings; larger logs are clipped, never injected raw.
+FAILURE_NOTE_MAX_CHARS = 2000
+FAILURE_NOTE_MAX_TOKENS = 500
 
 # Daily/token quota exhaustion. Mapped to ``quota_exhausted`` even when the
 # message does not carry an explicit 429.
@@ -108,6 +114,92 @@ def classify_failure(exit_code: int | None, *,
     if exit_code is None:
         return "agent_exit_process"
     return f"agent_exit_{exit_code}"
+
+
+def _clip(value: Any, limit: int) -> str:
+    text = str(value or "").strip()
+    if limit <= 0:
+        return ""
+    return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
+
+
+def estimate_failure_note_tokens(text: str) -> int:
+    """Deterministic conservative token estimate (CJK=1, ASCII≈4 chars/token).
+
+    Same structural proxy as the planning evaluation path: the note must be
+    bounded in tokens without needing a live tokenizer.
+    """
+    cjk = 0
+    other = 0
+    for char in text or "":
+        if ord(char) >= 0x2E80:
+            cjk += 1
+        else:
+            other += 1
+    return cjk + math.ceil(other / 4) if other else cjk
+
+
+def _clip_to_tokens(text: str, max_tokens: int) -> str:
+    """Trim ``text`` so its estimated token count does not exceed ``max_tokens``."""
+    if max_tokens <= 0:
+        return ""
+    tokens = 0
+    other = 0
+    out: list[str] = []
+    for char in text or "":
+        if ord(char) >= 0x2E80:
+            cost = 1
+            other = 0
+        else:
+            # Every 4th ASCII char opens a new token.
+            cost = 1 if other % 4 == 0 else 0
+            other += 1
+        if tokens + cost > max_tokens:
+            break
+        tokens += cost
+        out.append(char)
+    return "".join(out)
+
+
+def format_failure_note(*, failure_class: Any = None, last_action: Any = "",
+                        error_tail: Any = "", files: Any = (),
+                        attempted_fixes: Any = "") -> str:
+    """Render the bounded structured note injected into a cold retry CIC (#368).
+
+    The note is *evidence for the next attempt*, not a transcript: failure class,
+    the last recorded action, the tail of the error, involved files and what was
+    already tried. It is capped at ``FAILURE_NOTE_MAX_CHARS`` and
+    ``FAILURE_NOTE_MAX_TOKENS`` so a runaway log cannot refill the fresh context
+    that the failure just cleared.
+    """
+    failure_class = _clip_to_tokens(
+        _clip(failure_class or "unknown", 120), 40)
+    last_action = _clip_to_tokens(
+        _clip(last_action or "（未记录）", 240), 60)
+    if isinstance(files, str):
+        paths = [files]
+    elif files is None:
+        paths = []
+    else:
+        paths = [str(item) for item in files if str(item or "").strip()]
+    files_text = _clip_to_tokens(
+        _clip("、".join(paths) or "（未记录）", 320), 80)
+    attempted = _clip_to_tokens(
+        _clip(attempted_fixes or "（未记录）", 240), 60)
+    prefix = (f"失败分类：{failure_class}\n"
+              f"最后动作：{last_action}\n"
+              "错误尾部：\n")
+    suffix = f"\n涉及文件：{files_text}\n已尝试修复：{attempted}"
+    # Reserve the fixed labels in both chars and tokens; the error tail gets
+    # whatever is left of the ~500-token budget.
+    fixed = prefix + suffix
+    tail_chars = max(200, FAILURE_NOTE_MAX_CHARS - len(fixed))
+    tail_tokens = max(50, FAILURE_NOTE_MAX_TOKENS
+                      - estimate_failure_note_tokens(fixed))
+    tail = _clip(error_tail or "（无日志）", tail_chars)
+    tail = _clip_to_tokens(tail, tail_tokens)
+    note = (prefix + tail + suffix)[:FAILURE_NOTE_MAX_CHARS]
+    return _clip_to_tokens(note, FAILURE_NOTE_MAX_TOKENS)
 
 
 def build_log_tail_reference(run_id: str, log_path: str | None, *,

@@ -3022,6 +3022,21 @@ def _migrate_schema_v172(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_workflow_failure_note_v1(conn: sqlite3.Connection) -> None:
+    """#368: add ``workflow_steps.failure_note`` for technical-failure retries.
+
+    Additive only: legacy rows keep NULL. The note is written by ``fail_step``
+    when a technical failure clears the Slice session, rendered once into the
+    retry Run's cold CIC by ``step_prompt``, then consumed. Does not bump
+    ``SCHEMA_VERSION`` and does not edit the base DDL.
+    """
+    if _setting(conn, "schema.workflow_failure_note_v1"):
+        return
+    _add_column(conn, "workflow_steps", "failure_note TEXT")
+    _set_setting(conn, "schema.workflow_failure_note_v1", "1")
+    conn.commit()
+
+
 def _migrate_brief_pin_v1(conn: sqlite3.Connection) -> None:
     """v1.81 #282: nullable ``runs.brief_version`` for planner provenance/expiry.
 
