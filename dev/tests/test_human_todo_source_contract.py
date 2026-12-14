@@ -46,6 +46,7 @@ EXPECTED_VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l1_gate", "runtime_proposal", "transition"),
     ("l2_request", "mention", "reply"),
     ("l2_request", "blocker", "escalate"),
+    ("l2_request", "workflow_step", "escalate"),
     ("l3_ops", "blocker", "escalate"),
     ("l4_notice", "mention", "acknowledge_notice"),
     ("l4_notice", "task", "acknowledge_notice"),
@@ -89,6 +90,7 @@ EXPECTED_SOURCE_OWNERSHIP: dict[str, str] = {
     "closeout_repair": "producer",
     "run_budget": "producer",
     "step_wake_budget": "producer",
+    "context_fit_r4": "producer",
     "sla_overdue": "producer",
 }
 
@@ -114,6 +116,7 @@ EXPECTED_INBOX_KINDS: dict[str, str] = {
     "mention_reply": "mention",
     "notice": "notification",
     "rework_escalation": "gate",
+    "context_fit_r4": "blocker",
     "sla_overdue": "notification",
 }
 

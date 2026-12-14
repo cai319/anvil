@@ -1145,6 +1145,12 @@ def _project_rework_escalation(conn, todo) -> InboxProjection:
         evidence=_workflow_step_evidence(conn, todo, context))
 
 
+def _project_context_fit_r4(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"context-fit:{todo.object_id}",
+        inbox_kind="blocker")
+
+
 def _project_sla_overdue(conn, todo) -> InboxProjection:
     # Legacy fallback id: the pre-extraction adapter had no explicit branch
     # for this producer source, so the id is ``<kind>:<todo id>``.
@@ -1472,6 +1478,15 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
         id="step_wake_budget",
         ownership=PRODUCER,
         shapes=(TodoShape("l3_ops", "workflow_step", "escalate", False, None),)),
+    SourceDef(
+        id="context_fit_r4",
+        ownership=PRODUCER,
+        shapes=(
+            TodoShape("l2_request", "workflow_step", "escalate", False,
+                      "blocker"),
+            TodoShape("l3_ops", "workflow_step", "escalate", False, None),
+        ),
+        project=_project_context_fit_r4),
     SourceDef(
         id="sla_overdue",
         ownership=PRODUCER,
