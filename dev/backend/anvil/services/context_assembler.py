@@ -60,6 +60,9 @@ class WakePacket:
     text: str
     budget_chars: int
     overrun_chars: int = 0
+    # #374: per-block tier/source/char metadata for the packet manifest. Empty
+    # unless memory tiering is enabled, so the legacy manifest shape is intact.
+    manifest_blocks: tuple[dict, ...] = ()
 
     def render(self) -> str:
         return self.text
@@ -260,7 +263,7 @@ def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                   run_id: str | None = None,
                   home=None,
                   skip_names: frozenset[str] = frozenset(),
-                  dedupe_text: str = "") -> tuple[str, str]:
+                  dedupe_text: str = "") -> tuple[str, str, list[dict]]:
     """知识/时间线各打包一次，复用 CIC 的块构建逻辑。
 
     知识块与时间线块先按 name 去重，再从同一个 ``budget_chars`` 预算里分配：
@@ -298,13 +301,26 @@ def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
     total = max(0, int(budget_chars))
     knowledge_budget = int(total * 0.7)
     timeline_budget = total - knowledge_budget
-    knowledge_text = (
-        knowledge_service.pack_blocks(knowledge_blocks, knowledge_budget)
-        if knowledge_blocks and knowledge_budget > 0 else "")
-    timeline_text = (
-        knowledge_service.pack_blocks(timeline_blocks, timeline_budget)
-        if timeline_blocks and timeline_budget > 0 else "")
-    return knowledge_text, timeline_text
+    if knowledge_blocks and knowledge_budget > 0:
+        knowledge_text, knowledge_manifest = (
+            knowledge_service.pack_blocks_with_manifest(
+                knowledge_blocks, knowledge_budget))
+    else:
+        knowledge_text, knowledge_manifest = "", []
+    if timeline_blocks and timeline_budget > 0:
+        timeline_text, timeline_manifest = (
+            knowledge_service.pack_blocks_with_manifest(
+                timeline_blocks, timeline_budget))
+    else:
+        timeline_text, timeline_manifest = "", []
+    # #374: only tiered builds emit per-block manifest metadata; the legacy
+    # packet manifest keeps its exact section-only shape on rollback.
+    manifest_blocks: list[dict] = []
+    if bool(getattr(config, "JIT_MEMORY_TIERS", False)):
+        manifest_blocks = [
+            dict(entry) for entry in (*knowledge_manifest, *timeline_manifest)
+            if entry.get("injected")]
+    return knowledge_text, timeline_text, manifest_blocks
 
 
 _STAGE_MARKERS = {
@@ -621,6 +637,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
             stage=stage, warm=True, protocol="", contract="",
             sections=tuple(sections), text=text, budget_chars=budget,
             overrun_chars=max(0, len(text) - budget),
+            manifest_blocks=(),
         )
 
     protocol = stage_protocol(stage, conn=conn, run=run, task=task)
@@ -675,7 +692,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     dedupe_text = (
         stage_input if (dedupe_projection and stage == STAGE_REPLY) else "")
     # 第一遍沿用历史分配（知识+时间线共享全部预算），保证未超预算时内容不变。
-    knowledge_text, timeline_text = _pack_context(
+    knowledge_text, timeline_text, manifest_blocks = _pack_context(
         conn, role, task_id, slice_key, budget, memo=memo, slice_id=slice_id,
         run_id=run_id, home=home, skip_names=skip_names,
         dedupe_text=dedupe_text)
@@ -686,7 +703,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         # 知识/时间线。每个新增区块的 "\n\n" 分隔符按 2 字符预留。
         reserve = 4 if fixed_texts else 2
         remaining = max(0, budget - fixed_len - reserve)
-        knowledge_text, timeline_text = _pack_context(
+        knowledge_text, timeline_text, manifest_blocks = _pack_context(
             conn, role, task_id, slice_key, remaining, memo=memo,
             slice_id=slice_id, run_id=run_id, home=home,
             skip_names=skip_names, dedupe_text=dedupe_text)
@@ -697,7 +714,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         run_id=run_id, role=role, task_id=task_id, slice_key=slice_key,
         stage=stage, warm=warm, protocol=protocol, contract=contract,
         sections=tuple(sections), text=text, budget_chars=budget,
-        overrun_chars=overrun,
+        overrun_chars=overrun, manifest_blocks=tuple(manifest_blocks),
     )
 
 
@@ -705,12 +722,13 @@ def record_packet(conn: sqlite3.Connection, packet: WakePacket) -> int | None:
     """写入 ``context_manifests(kind=packet)``：stage、区块与预算。"""
     from . import context_manifest
 
+    blocks = list(packet.sections) + list(packet.manifest_blocks)
     return context_manifest.record(
         conn, run_id=packet.run_id, role_slug=packet.role,
         task_id=packet.task_id, slice_key=packet.slice_key, kind="packet",
         stage=packet.stage, budget_chars=packet.budget_chars,
         total_chars=len(packet.text), overrun_chars=packet.overrun_chars,
-        blocks=list(packet.sections))
+        blocks=blocks)
 
 
 __all__ = [
