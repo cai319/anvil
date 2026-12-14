@@ -39,6 +39,24 @@ def test_protocol_blocks_are_byte_stable():
     assert actual == PROTOCOL_HASHES
 
 
+# Restored packaged subagent templates (spec #404 review): graph render no
+# longer exposes dead shadow constants, but the template bytes stay pinned.
+RESTORED_SHARED_TEMPLATE_HASHES = {
+    "shared/subagent": "3889d3a194d9ba895891dc5b890163ceae462c3e3ca1df9956ad8a6ff851daa7",
+    "shared/subagent-audit": "9a9fd0072406f8406eb93a6f6ada4e87cc0556bb62a308fe88c01951bbcdec12",
+}
+
+
+def test_restored_subagent_templates_are_byte_stable():
+    from anvil.prompts import prompt_text
+
+    actual = {
+        name: hashlib.sha256(prompt_text(name).encode()).hexdigest()
+        for name in RESTORED_SHARED_TEMPLATE_HASHES
+    }
+    assert actual == RESTORED_SHARED_TEMPLATE_HASHES
+
+
 STEP_GOLDEN = (
     "## 工作流步骤 S2：验证\n所属任务：任务\n工作流 ID：W1\n你的角色：tester\n"
     "依赖步骤（已完成）：S1\n验收标准：\n- 测试通过\n- 覆盖边界\n\n"

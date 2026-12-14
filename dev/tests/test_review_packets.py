@@ -402,6 +402,8 @@ def test_stale_current_step_evidence_blocks_ai_until_escalated_with_fresh(tmp_pa
     assert len(pytest_entries) == 1
     assert pytest_entries[0]["fresh"] is True
     assert pytest_entries[0]["origin"] == "step"
+    assert pytest_entries[0]["source_step_id"] == "D1"
+    assert pytest_entries[0]["captured_at"] != old
     wf = wf_service.decide_step(
         conn, wf["id"], "D1", "human", True, "接受",
         override_reason="人工确认新鲜证据后通过")
@@ -418,7 +420,8 @@ def test_attach_evidence_replaces_upstream_copy_and_refreshes(tmp_path):
         {"id": "ev_2", "kind": "file", "ref": "reports/a.txt", "fresh": True,
          "captured_at": now_iso(), "origin": "step", "source_step_id": "D1"},
     ]
-    now = now_iso()
+    moment = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    now = moment.isoformat()
     conn.execute(
         "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
         "step_id, kind, authority, question, evidence_json, upstream_json, "
@@ -432,7 +435,7 @@ def test_attach_evidence_replaces_upstream_copy_and_refreshes(tmp_path):
         {"id": "ev_1", "kind": "test", "ref": "pytest", "fresh": True,
          "captured_at": now},
         {"id": "ev_3", "kind": "url", "ref": "https://example.com/x"},
-    ])
+    ], now=moment)
 
     row = conn.execute(
         "SELECT evidence_json, evidence_digest FROM gate_packets WHERE id='P1'"

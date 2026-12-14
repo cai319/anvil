@@ -164,21 +164,21 @@ def _entry(item: dict, *, digest: str | None,
     captured_at, fresh = _captured(raw)
     summary = raw.get("summary")
     label = str(summary or raw.get("label") or raw.get("title")
-                or item["ref"])[:240]
-    entry = {
-        "id": str(raw.get("id") or f"ev_{item['index'] + 1}"),
-        "kind": item["kind"],
-        "ref": item["ref"],
-        "label": label,
-        "digest": digest,
-        "sha256": digest,
-        "captured_at": captured_at,
-        "fresh": fresh,
-        "source": source,
-    }
+                or item["ref"])
+    extra = {"sha256": digest, "source": source}
     if summary:
-        entry["summary"] = str(summary)[:240]
-    return entry
+        extra["summary"] = str(summary)[:240]
+    return decision_packet.build_entry(
+        entry_id=str(raw.get("id") or f"ev_{item['index'] + 1}"),
+        kind=item["kind"],
+        ref=item["ref"],
+        label=label,
+        label_limit=240,
+        digest=digest,
+        captured_at=captured_at,
+        fresh=fresh,
+        extra=extra,
+    )
 
 
 # ---- path helpers --------------------------------------------------------

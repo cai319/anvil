@@ -19,6 +19,7 @@ from . import ledger
 from . import roles as roles_service
 from . import runs as runs_service
 from . import runtime as runtime_service
+from . import subagent_hint
 from . import tasks as tasks_service
 
 PLAN_MARKER = "[anvil:plan]"
@@ -26,14 +27,6 @@ PLAN_MARKER = "[anvil:plan]"
 
 def _assignees(conn: sqlite3.Connection, task_id: str) -> list[str]:
     return tasks_service.roster_roles(conn, task_id)
-
-
-def _runtime_supports_subagents(conn: sqlite3.Connection,
-                                runtime_id: str | None) -> bool:
-    """规划期能力：让 Cindy 知道该角色是否真能使用运行时原生 subagent。"""
-    from . import subagent_hint
-
-    return subagent_hint.supports_subagents_for_runtime(conn, runtime_id)
 
 
 def build_roster(conn: sqlite3.Connection, task_id: str,
@@ -78,8 +71,9 @@ def build_roster(conn: sqlite3.Connection, task_id: str,
             "runtime": {
                 "id": effective_runtime,
                 "status": (runtime_row or {}).get("status") or "unknown",
-                "supports_subagents": _runtime_supports_subagents(
-                    conn, effective_runtime),
+                "supports_subagents":
+                    subagent_hint.supports_subagents_for_runtime(
+                        conn, effective_runtime),
             },
             "max_parallel": max_parallel,
             "active_runs": active_runs,

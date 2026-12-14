@@ -234,7 +234,7 @@ def _runtime_auto_compact_window(conn, run) -> int:
     override = _run_step_override(conn, run) or {}
     budget = context_budget_service.resolve_context_budget(
         override_window=override.get("window_tokens") or 0,
-        config=context_budget_service.process_budget_config())
+        cfg=context_budget_service.process_budget_config())
     return budget.runtime_window
 
 

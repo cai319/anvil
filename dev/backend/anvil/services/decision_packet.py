@@ -142,6 +142,53 @@ def entry_is_upstream(entry: dict, upstream_ids: set[str]) -> bool:
 # ---- entry construction --------------------------------------------------
 
 
+def build_entry(
+    *,
+    entry_id: str,
+    kind: str,
+    ref: str,
+    label: str | None = None,
+    digest: str | None = None,
+    captured_at=None,
+    fresh: bool | None = None,
+    marked_fresh: bool = True,
+    origin: str | None = None,
+    source_step_id: str | None = None,
+    now: datetime | None = None,
+    label_limit: int | None = None,
+    extra: Mapping | None = None,
+) -> dict:
+    """Build one canonical decision-packet evidence entry.
+
+    The single owner for entry shape: id, kind, ref, label, digest,
+    captured_at, fresh, origin and source_step_id. Callers that carry
+    builder-specific fields (``sha256``, ``source``, ``summary``) pass them via
+    ``extra``. ``fresh`` is computed from ``captured_at`` via the shared 24h
+    TTL rule unless the caller supplies an explicit frozen marker.
+    """
+    moment = _moment(now)
+    text = str(label if label is not None else ref or "")
+    if label_limit is not None:
+        text = text[:label_limit]
+    if fresh is None:
+        fresh = captured_is_fresh(
+            captured_at, marked_fresh=marked_fresh, now=moment)
+    out = {
+        "id": str(entry_id),
+        "kind": str(kind),
+        "ref": str(ref),
+        "label": text,
+        "digest": digest,
+        "captured_at": captured_at,
+        "fresh": bool(fresh),
+        "origin": origin,
+        "source_step_id": source_step_id,
+    }
+    if extra:
+        out.update(extra)
+    return out
+
+
 def entries_for_step(step: dict, *, origin: str | None = None,
                      source_step_id: str | None = None,
                      now: datetime | None = None) -> list[dict]:
@@ -161,33 +208,33 @@ def entries_for_step(step: dict, *, origin: str | None = None,
             item = {"kind": "note", "ref": item}
         if not isinstance(item, dict):
             continue
-        captured = item.get("captured_at")
-        fresh = captured_is_fresh(
-            captured, marked_fresh=item.get("fresh", True), now=moment)
-        out.append({
-            "id": str(item.get("id") or f"ev_{index + 1}"),
-            "kind": str(item.get("kind") or "note"),
-            "ref": str(item.get("ref") or item.get("path") or ""),
-            "label": str(item.get("label") or item.get("ref") or ""),
-            "digest": item.get("digest") or item.get("sha256"),
-            "captured_at": captured,
-            "fresh": fresh,
-            "origin": origin,
-            "source_step_id": source_step_id,
-        })
+        out.append(build_entry(
+            entry_id=str(item.get("id") or f"ev_{index + 1}"),
+            kind=str(item.get("kind") or "note"),
+            ref=str(item.get("ref") or item.get("path") or ""),
+            label=str(item.get("label") or item.get("ref") or ""),
+            digest=item.get("digest") or item.get("sha256"),
+            captured_at=item.get("captured_at"),
+            marked_fresh=item.get("fresh", True),
+            origin=origin,
+            source_step_id=source_step_id,
+            now=moment,
+        ))
     summary = str(step.get("summary") or "").strip()
     if summary:
-        out.append({
-            "id": "summary",
-            "kind": "summary",
-            "ref": "step.summary",
-            "label": summary[:240],
-            "digest": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
-            "captured_at": step.get("ended_at") or step.get("updated_at"),
-            "fresh": True,
-            "origin": origin,
-            "source_step_id": source_step_id,
-        })
+        out.append(build_entry(
+            entry_id="summary",
+            kind="summary",
+            ref="step.summary",
+            label=summary,
+            label_limit=240,
+            digest=hashlib.sha256(summary.encode("utf-8")).hexdigest(),
+            captured_at=step.get("ended_at") or step.get("updated_at"),
+            fresh=True,
+            origin=origin,
+            source_step_id=source_step_id,
+            now=moment,
+        ))
     return out
 
 
@@ -343,31 +390,40 @@ def packet_trigger_facts(step: dict, packet: Mapping | None, *,
 # ---- attach / refresh ----------------------------------------------------
 
 
-def refresh_entry(entry: dict, *, now: datetime | None = None) -> dict:
+def refresh_entry(entry: dict, *, now: datetime | None = None,
+                  source_step_id: str | None = None) -> dict:
     """Explicitly re-supplied evidence is current-step evidence.
 
-    Recompute freshness from ``captured_at`` (defaulting to now) so the packet
-    reflects the refresh instead of the old copy, and drop any inherited
-    upstream tag from the replaced entry.
+    A supplied copy is a fresh capture now: ignore any stale ``captured_at``
+    it carried, recompute ``fresh`` through the shared TTL rule (still
+    honouring an explicit ``fresh=False`` marker), tag it as current-step
+    evidence and record the deciding step as ``source_step_id``. The replaced
+    entry's upstream ``source_step_id`` is never retained.
     """
     moment = _moment(now)
     refreshed = dict(entry)
-    captured = refreshed.get("captured_at") or moment.isoformat()
+    captured = moment.isoformat()
     refreshed["captured_at"] = captured
     refreshed["fresh"] = captured_is_fresh(
         captured, marked_fresh=refreshed.get("fresh", True), now=moment)
     refreshed["origin"] = "step"
+    if source_step_id is not None:
+        refreshed["source_step_id"] = source_step_id
+    else:
+        refreshed.pop("source_step_id", None)
     return refreshed
 
 
-def _supplied_map(entries: list,
-                  now: datetime | None = None) -> dict[tuple[str, str], dict]:
+def _supplied_map(entries: list, now: datetime | None = None,
+                  source_step_id: str | None = None
+                  ) -> dict[tuple[str, str], dict]:
     supplied: dict[tuple[str, str], dict] = {}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         key = (str(entry.get("kind")), str(entry.get("ref")))
-        supplied[key] = refresh_entry(entry, now=now)
+        supplied[key] = refresh_entry(
+            entry, now=now, source_step_id=source_step_id)
     return supplied
 
 
@@ -393,16 +449,19 @@ def _merge(current: list, supplied: dict[tuple[str, str], dict]) -> list:
 
 
 def merge_entries(current: list, entries: list, *,
-                  now: datetime | None = None) -> list:
+                  now: datetime | None = None,
+                  source_step_id: str | None = None) -> list:
     """Replace matching ``(kind, ref)`` entries in place; append new refs."""
-    supplied = _supplied_map(entries, now=now)
+    supplied = _supplied_map(
+        entries, now=now, source_step_id=source_step_id)
     if not supplied:
         return list(current)
     return _merge(current, supplied)
 
 
 def attach_evidence(conn: sqlite3.Connection, packet_id: str,
-                    entries: list[dict], *, now: datetime | None = None) -> None:
+                    entries: list[dict], *, now: datetime | None = None,
+                    source_step_id: str | None = None) -> None:
     """Merge resolved evidence into an existing packet row.
 
     A supplied entry sharing ``(kind, ref)`` with an existing entry replaces
@@ -416,7 +475,8 @@ def attach_evidence(conn: sqlite3.Connection, packet_id: str,
     if row is None:
         return
     current = jloads(row["evidence_json"] or "[]", [])
-    supplied = _supplied_map(entries, now=now)
+    supplied = _supplied_map(
+        entries, now=now, source_step_id=source_step_id)
     if not supplied:
         return
     merged = _merge(current, supplied)

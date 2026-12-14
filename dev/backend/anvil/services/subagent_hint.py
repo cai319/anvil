@@ -143,10 +143,7 @@ def _role_runtime_id(conn: sqlite3.Connection,
 def supports_subagents_for_role(conn: sqlite3.Connection,
                                 role_slug: str | None) -> bool:
     """Role oriented capability gate for planning-time hint downgrades."""
-    try:
-        runtime_id = _role_runtime_id(conn, role_slug)
-    except Exception:  # noqa: BLE001 — capability lookup failure means "no"
-        return False
+    runtime_id = _role_runtime_id(conn, role_slug)
     return supports_subagents_for_runtime(conn, runtime_id)
 
 

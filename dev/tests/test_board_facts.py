@@ -400,4 +400,6 @@ def test_wait_conclusions_agree_across_inbox_human_wait_and_reconcile(
     assert default_single.awaiting is expected_default
     assert default_batch.awaiting is expected_default
 
-    assert reconcile._workflow_waiting_human(conn, "W-none", "T1") is waiting
+    # Reconcile consumes workflow-scoped RECONCILE_SIGNALS only: a board-only
+    # wait never exempts a trailing workflow (ADR-0015).
+    assert reconcile._workflow_waiting_human(conn, "W-none", "T1") is False

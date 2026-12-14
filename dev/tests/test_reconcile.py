@@ -542,8 +542,11 @@ def test_report_excludes_workflow_with_submitted_gate_step(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# #409: reconcile's wait judgment reads BoardFacts, so a completed finding
-# board waiting on a human is not a stale workflow.
+# #409 / spec #404 review: reconcile stays workflow-scoped. BoardFacts owns
+# "is this issue board waiting on a human" for the inbox and human_wait, while
+# reconcile keeps the workflow-scoped RECONCILE_SIGNALS subset (ADR-0015):
+# S7 deliberately does not exempt a trailing workflow. Task-activity filtering
+# still agrees across inbox, human_wait and reconcile.
 # ---------------------------------------------------------------------------
 
 def _seed_board(conn, *, task_id="T1", status="completed") -> None:
@@ -564,64 +567,50 @@ def _seed_finding(conn, fid="F1", *, task_id="T1", status="submitted",
     conn.commit()
 
 
-def test_workflow_waiting_human_recognizes_board_wait(tmp_path):
+def test_workflow_waiting_human_keeps_reconcile_workflow_signals(tmp_path):
+    """Board-only waits are not in RECONCILE_SIGNALS; workflow waits still are."""
     conn = connect(str(tmp_path / "r.db"))
     try:
         _seed_workflow(conn)
         _seed_board(conn)
         _seed_finding(conn)
+        assert reconcile._workflow_waiting_human(conn, "W1", "T1") is False
 
+        _seed_step(conn, status="running", kind="decision")
+        _seed_packet(conn)
         assert reconcile._workflow_waiting_human(conn, "W1", "T1") is True
     finally:
         conn.close()
 
 
-BOARD_WAIT_CASES = [
-    pytest.param("in_progress", None, "completed",
-                 [("submitted", "high")], 0, id="in_progress-waiting"),
-    pytest.param("in_review", None, "completed",
-                 [("submitted", "high")], 0, id="in_review-waiting"),
-    pytest.param("in_progress", None, "completed",
-                 [("submitted", "high"), ("changes_requested", "high")], 1,
+@pytest.mark.parametrize("board_status,findings", [
+    pytest.param("completed", [("submitted", "high")], id="waiting-board"),
+    pytest.param("completed",
+                 [("submitted", "high"), ("changes_requested", "high")],
                  id="changes-requested"),
-    pytest.param("in_progress", None, "completed",
-                 [("submitted", "low")], 1, id="non-gating"),
-    pytest.param("in_progress", None, "in_progress",
-                 [("submitted", "high")], 1, id="reopened-board"),
-    pytest.param("in_progress", OLD, "completed",
-                 [("submitted", "high")], 1, id="archived"),
-    pytest.param("done", None, "completed",
-                 [("submitted", "high")], 1, id="done"),
-    pytest.param("closed", None, "completed",
-                 [("submitted", "high")], 1, id="closed"),
-    pytest.param("in_progress", None, None,
-                 [("submitted", "high")], 1, id="legacy-boardless"),
-]
-
-
-@pytest.mark.parametrize(
-    "task_status,archived_at,board_status,findings,expected_stale",
-    BOARD_WAIT_CASES)
-def test_report_board_wait_matrix_for_stale_workflows(
-        tmp_path, task_status, archived_at, board_status, findings,
-        expected_stale):
+    pytest.param("completed", [("submitted", "low")], id="non-gating"),
+    pytest.param("in_progress", [("submitted", "high")], id="reopened-board"),
+    pytest.param(None, [("submitted", "high")], id="legacy-boardless"),
+])
+def test_report_board_wait_does_not_exempt_stale_workflow(
+        tmp_path, board_status, findings):
     conn = connect(str(tmp_path / "r.db"))
     try:
-        _seed_workflow(conn, task_status=task_status, archived_at=archived_at)
+        _seed_workflow(conn)
         if board_status is not None:
             _seed_board(conn, status=board_status)
         for index, (status, severity) in enumerate(findings):
             _seed_finding(conn, f"F{index}", status=status, severity=severity)
 
-        assert reconcile.report(conn)["counts"]["stale_workflows"] == (
-            expected_stale)
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 1
         assert reconcile.report(
             conn, include_waiting_human=True)["counts"]["stale_workflows"] == 1
     finally:
         conn.close()
 
 
-def test_repair_stale_workflows_skips_board_wait_by_default(tmp_path):
+def test_repair_stale_workflows_terminates_board_wait_workflow_by_default(
+        tmp_path):
     conn = connect(str(tmp_path / "r.db"))
     try:
         _seed_workflow(conn)
@@ -630,26 +619,47 @@ def test_repair_stale_workflows_skips_board_wait_by_default(tmp_path):
 
         result = reconcile.repair(conn, "stale_workflows")
 
-        assert result["changed"] == 0
-        assert _workflow_status(conn) == "running"
+        assert result["changed"] == 1
+        assert _workflow_status(conn) == "terminated"
     finally:
         conn.close()
 
 
-def test_repair_stale_workflows_rejects_changes_requested_board(tmp_path):
+TASK_ACTIVITY_CASES = [
+    pytest.param("in_progress", None, True, id="in_progress"),
+    pytest.param("in_review", None, True, id="in_review"),
+    pytest.param("done", None, False, id="done"),
+    pytest.param("closed", None, False, id="closed"),
+    pytest.param("in_progress", OLD, False, id="archived"),
+]
+
+
+@pytest.mark.parametrize(
+    "task_status,archived_at,expected_awaiting", TASK_ACTIVITY_CASES)
+def test_task_activity_filtering_agrees_across_inbox_human_wait_and_reconcile(
+        tmp_path, task_status, archived_at, expected_awaiting):
+    from anvil.services import human_wait
+    from tests.inbox_support import collect_inbox
+
     conn = connect(str(tmp_path / "r.db"))
     try:
-        _seed_workflow(conn)
+        _seed_workflow(conn, task_status=task_status, archived_at=archived_at)
+        _seed_step(conn, status="submitted", gate=1)
         _seed_board(conn)
-        _seed_finding(conn, "F1", status="submitted")
-        _seed_finding(conn, "F2", status="changes_requested")
+        _seed_finding(conn)
 
-        report = reconcile.report(conn)
-
-        assert report["counts"]["stale_workflows"] == 1
-        result = reconcile.repair(conn, "stale_workflows")
-        assert result["changed"] == 1
-        assert _workflow_status(conn) == "terminated"
+        items = collect_inbox(conn)["items"]
+        board_cards = [i for i in items if i["kind"] == "finding_board"]
+        assert [i["task_id"] for i in board_cards] == (
+            ["T1"] if task_status == "in_review" and not archived_at else [])
+        task_row = dict(conn.execute(
+            "SELECT id, title, status, archived_at FROM tasks WHERE id='T1'"
+        ).fetchone())
+        assert human_wait.task_awaiting_human(
+            conn, task_row, require_in_progress=False).awaiting is (
+                expected_awaiting)
+        assert reconcile._workflow_waiting_human(
+            conn, "W1", "T1") is expected_awaiting
     finally:
         conn.close()
 

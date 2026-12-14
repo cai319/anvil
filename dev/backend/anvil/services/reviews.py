@@ -64,12 +64,13 @@ def _file_digest(path: Path) -> str | None:
         return None
 
 
-def normalize_evidence(items) -> list[dict]:
+def normalize_evidence(items, *, origin: str | None = None,
+                       source_step_id: str | None = None) -> list[dict]:
     """Validate/normalize evidence submitted by a role.
 
     Relative file paths only (no absolute paths, no ``..``); files that exist
     under the configured repo/agent roots get a sha256 digest. Evidence older
-    than the TTL is marked stale.
+    than the TTL is marked stale. Entry shape is owned by DecisionPacket.
     """
     if items is None:
         return []
@@ -101,17 +102,19 @@ def normalize_evidence(items) -> list[dict]:
             if path is not None and not digest:
                 digest = _file_digest(path)
         captured = _iso(raw.get("captured_at")) or now.isoformat()
-        fresh = decision_packet.captured_is_fresh(
-            captured, marked_fresh=raw.get("fresh", True), now=now)
-        out.append({
-            "id": str(raw.get("id") or f"ev_{index + 1}"),
-            "kind": kind,
-            "ref": ref,
-            "label": str(raw.get("label") or raw.get("title") or ref)[:240],
-            "digest": str(digest)[:128] if digest else None,
-            "captured_at": captured,
-            "fresh": fresh,
-        })
+        out.append(decision_packet.build_entry(
+            entry_id=str(raw.get("id") or f"ev_{index + 1}"),
+            kind=kind,
+            ref=ref,
+            label=str(raw.get("label") or raw.get("title") or ref),
+            label_limit=240,
+            digest=str(digest)[:128] if digest else None,
+            captured_at=captured,
+            marked_fresh=raw.get("fresh", True),
+            origin=origin,
+            source_step_id=source_step_id,
+            now=now,
+        ))
     return out
 
 
@@ -154,19 +157,23 @@ def _dependency_integrity(conn: sqlite3.Connection, wf: dict,
         return None
 
 
-def _dependency_evidence(report: dict) -> dict:
+def _dependency_evidence(report: dict, *, origin: str | None = None,
+                         source_step_id: str | None = None) -> dict:
     from . import env_integrity
 
     label = env_integrity.describe(report)
-    return {
-        "id": "engine:dependency_integrity",
-        "kind": "note",
-        "ref": "slice_lock.dependency_integrity",
-        "label": label[:240],
-        "digest": hashlib.sha256(jdumps(report).encode("utf-8")).hexdigest(),
-        "captured_at": report.get("checked_at") or now_iso(),
-        "fresh": True,
-    }
+    return decision_packet.build_entry(
+        entry_id="engine:dependency_integrity",
+        kind="note",
+        ref="slice_lock.dependency_integrity",
+        label=label,
+        label_limit=240,
+        digest=hashlib.sha256(jdumps(report).encode("utf-8")).hexdigest(),
+        captured_at=report.get("checked_at") or now_iso(),
+        fresh=True,
+        origin=origin,
+        source_step_id=source_step_id,
+    )
 
 
 def authority_of(step: dict) -> str:
@@ -353,7 +360,8 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
                 risks.append(risk)
         if integrity.get("pytest11") and "dependency_pytest11_plugin" not in risks:
             risks.append("dependency_pytest11_plugin")
-        evidence.append(_dependency_evidence(integrity))
+        evidence.append(_dependency_evidence(
+            integrity, origin="step", source_step_id=step["step_id"]))
         evidence = evidence[:MAX_EVIDENCE_ITEMS]
     # 运行上限（diff 行数 / 任务时长）超限作为评审触发项与证据展示（v1.62 #13）。
     from . import run_caps
@@ -362,7 +370,8 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
         for signal in cap_report["signals"]:
             if signal not in risks:
                 risks.append(signal)
-        evidence.append(run_caps.evidence_entry(cap_report))
+        evidence.append(run_caps.evidence_entry(
+            cap_report, origin="step", source_step_id=step["step_id"]))
         evidence = evidence[:MAX_EVIDENCE_ITEMS]
     # 引擎绿跑证据与 manual 占比随评审包展示，供逐项 verdict 引用。
     from . import slice_verdicts
@@ -417,7 +426,8 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
         actor=created_by,
         payload={"packet_id": packet_id, "revision": revision,
                  "authority": authority, "evidence_count": len(evidence),
-                 "stale": any(not e.get("fresh", True) for e in evidence)},
+                 "stale": decision_packet.packet_has_marked_stale_evidence(
+                     {"evidence": evidence, "upstream": upstream})},
     )
     if commit:
         conn.commit()

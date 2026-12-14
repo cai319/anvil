@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from ... import config
 from ...definition_schema import (
     entry_texts,
 )
 from ...util import (
-    ConflictError, jloads,
+    ConflictError,
 )
 from .. import ledger
+from ..subagent_hint import _role_runtime_id
 from ..workflow_common import (
     logger,
 )
@@ -60,21 +60,6 @@ def _validated_verifier(conn: sqlite3.Connection, verifier: object,
         raise ConflictError(
             f"{where}: verifier must differ from executor ({executor_slug})")
     return slug
-
-
-def _role_runtime_id(conn: sqlite3.Connection, role_slug: str | None) -> str | None:
-    """角色绑定的 runtime id；未绑定时回退系统默认 runtime。"""
-    if role_slug:
-        row = conn.execute(
-            "SELECT definition_json FROM roles WHERE slug=?", (role_slug,)).fetchone()
-        if row is not None:
-            definition = jloads(row["definition_json"], {})
-            runtime = definition.get("runtime")
-            if isinstance(runtime, dict):
-                runtime = runtime.get("id")
-            if runtime:
-                return str(runtime)
-    return config.DEFAULT_RUNTIME
 
 
 def _runtime_supports_subagents(conn: sqlite3.Connection,

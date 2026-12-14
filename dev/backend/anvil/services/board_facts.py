@@ -249,10 +249,14 @@ def waiting_boards(
 
 
 def inbox_board_facts(conn: sqlite3.Connection) -> list[BoardFacts]:
-    """Board facts that derive the single inbox ``finding_board`` card."""
+    """Board facts that derive the single inbox ``finding_board`` card.
+
+    ``waiting_boards`` already filtered to ``waiting_for_human``; only the
+    card task-status rule remains.
+    """
     return [
         fact for fact in waiting_boards(conn)
-        if fact.inbox_board_card
+        if fact.task_status in BOARD_CARD_TASK_STATUSES
     ]
 
 
