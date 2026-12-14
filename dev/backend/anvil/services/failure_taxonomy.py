@@ -20,11 +20,19 @@ from typing import Any
 
 FAILURE_QUOTA_EXHAUSTED = "quota_exhausted"
 FAILURE_RATE_LIMITED = "rate_limited"
+#: Per-Run token budget breach (#369). A human must raise the cap or split
+#: the Slice; retrying the same Run only burns budget.
+FAILURE_TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
 
 #: Provider limit failures that automatic recovery must not retry.
 PROVIDER_LIMIT_FAILURE_CLASSES = frozenset({
     FAILURE_QUOTA_EXHAUSTED,
     FAILURE_RATE_LIMITED,
+})
+
+#: Failures that automatic recovery (run or workflow step) must not retry.
+NON_RETRYABLE_FAILURE_CLASSES = frozenset({
+    FAILURE_TOKEN_BUDGET_EXCEEDED,
 })
 
 # Cap how much evidence we scan; run logs can be large.

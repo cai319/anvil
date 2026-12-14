@@ -186,6 +186,42 @@ def hard_threshold(window: int, *, reset_ratio: float = HARD_RESET_RATIO,
     return max(1, limit)
 
 
+# ---- Per-Run token budget (#369) -------------------------------------------
+
+RUN_BUDGET_DISABLED = "disabled"
+RUN_BUDGET_OK = "ok"
+RUN_BUDGET_WARNING = "warning"
+RUN_BUDGET_EXCEEDED = "exceeded"
+
+#: Distinct failure class for an enforced per-Run budget breach. It is not a
+#: technical failure (the role did nothing wrong), and auto-recovery must not
+#: retry it: a human decides whether to raise the cap or split the Slice.
+RUN_BUDGET_FAILURE_CLASS = "token_budget_exceeded"
+
+
+def run_budget_state(total_tokens: int, budget_tokens: int, *,
+                     warn_ratio: float = 0.8) -> str:
+    """Classify cumulative Run usage against a token budget.
+
+    A non-positive budget disables the check. ``warning`` is emitted at or
+    above ``budget * warn_ratio``; ``exceeded`` only once usage reaches the
+    budget itself. Negative usage is treated as zero.
+    """
+    budget = int(budget_tokens)
+    if budget <= 0:
+        return RUN_BUDGET_DISABLED
+    used = max(0, int(total_tokens))
+    if used >= budget:
+        return RUN_BUDGET_EXCEEDED
+    try:
+        ratio = float(warn_ratio)
+    except (TypeError, ValueError):
+        ratio = 0.8
+    if ratio > 0 and used >= budget * ratio:
+        return RUN_BUDGET_WARNING
+    return RUN_BUDGET_OK
+
+
 # ---- Failure classification ------------------------------------------------
 
 
@@ -283,6 +319,11 @@ __all__ = [
     "RESTART",
     "RESTART_CLASSES",
     "REPLY_STAGE",
+    "RUN_BUDGET_DISABLED",
+    "RUN_BUDGET_EXCEEDED",
+    "RUN_BUDGET_FAILURE_CLASS",
+    "RUN_BUDGET_OK",
+    "RUN_BUDGET_WARNING",
     "TASK_CONTEXT_BUDGET_TOKENS",
     "TECHNICAL",
     "UNKNOWN",
@@ -302,5 +343,6 @@ __all__ = [
     "model_window",
     "model_window_info",
     "reply_slot",
+    "run_budget_state",
     "strategy_context_window",
 ]

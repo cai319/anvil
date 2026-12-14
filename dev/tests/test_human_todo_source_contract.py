@@ -50,6 +50,7 @@ EXPECTED_VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l4_notice", "mention", "acknowledge_notice"),
     ("l4_notice", "task", "acknowledge_notice"),
     ("l3_ops", "run", "repair"),
+    ("l3_ops", "run", "raise_budget"),
     ("l3_ops", "workflow", "repair"),
     ("l3_ops", "task", "repair"),
     ("l3_ops", "mention_delivery", "repair"),
@@ -83,6 +84,7 @@ EXPECTED_SOURCE_OWNERSHIP: dict[str, str] = {
     "child_handoff": "producer",
     "reconcile_self_heal": "producer",
     "closeout_repair": "producer",
+    "run_budget": "producer",
     "sla_overdue": "producer",
 }
 
@@ -125,6 +127,7 @@ L3_ONLY_SOURCES: frozenset[str] = frozenset({
     "child_handoff",
     "reconcile_self_heal",
     "closeout_repair",
+    "run_budget",
 })
 
 

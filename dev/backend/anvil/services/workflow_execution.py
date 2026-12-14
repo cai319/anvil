@@ -10,6 +10,7 @@ from ..util import ConflictError, jdumps, jloads, now_iso
 from ..workflow_limits import (
     REWORK_CEILING_CLAMPED_EVENT, UNLIMITED_REWORK, rework_ceiling,
 )
+from .failure_taxonomy import NON_RETRYABLE_FAILURE_CLASSES
 from . import leases, ledger, reviews, slice_decisions, workflow_state
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done,
@@ -1430,7 +1431,10 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
                       failure_message=reason)
     recovery = int(step.get("recovery_count") or 0) + 1
     max_attempts = max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
-    if config.AUTO_RECOVER_ENABLED and recovery <= max_attempts:
+    # #369: a Run that exhausted its token budget must not be retried
+    # automatically; a human raises the cap or splits the Slice first.
+    retryable = str(failure_class or "") not in NON_RETRYABLE_FAILURE_CLASSES
+    if config.AUTO_RECOVER_ENABLED and retryable and recovery <= max_attempts:
         delay = _retry_backoff_seconds(recovery)
         next_at = (datetime.now(timezone.utc)
                    + timedelta(seconds=delay)).isoformat()
