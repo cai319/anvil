@@ -342,3 +342,62 @@ def test_inbox_one_board_card_per_task(conn):
         "finding:T-A", "finding:T-B"]
     assert all(card["kind"] == "finding_board" for card in cards)
     assert all(card["meta"]["finding_pending"] == 2 for card in cards)
+
+
+# ---------------------------------------------------------------------------
+# Cross-surface parity: inbox, human_wait and reconcile reach the same wait
+# conclusion from the same BoardFacts derivation (#409).
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "task_status,board_status,findings,archived", [
+        pytest.param(*case[1:], id=case[0]) for case in MATRIX_CASES])
+def test_wait_conclusions_agree_across_inbox_human_wait_and_reconcile(
+        conn, task_status, board_status, findings, archived):
+    from anvil.services import human_wait, reconcile
+
+    _seed_state(conn, task_status=task_status, board_status=board_status,
+                findings=findings, archived=archived)
+    waiting = _expected_waiting(
+        task_status=task_status, board_status=board_status,
+        findings=findings, archived=archived)
+
+    fact = board_facts.derive_facts(conn, task_ids=["T1"])[0]
+    assert fact.waiting_for_human is waiting
+
+    items = collect_inbox(conn)["items"]
+    board_cards = [i for i in items if i["kind"] == "finding_board"]
+    assert [i["task_id"] for i in board_cards] == (
+        ["T1"] if fact.inbox_board_card else [])
+    finding_cards = [i for i in items if i["kind"] == "finding"]
+    assert bool(finding_cards) is fact.legacy_finding_card
+
+    task_row = dict(conn.execute(
+        "SELECT id, title, status, archived_at FROM tasks WHERE id='T1'"
+    ).fetchone())
+    task_signals = {human_wait.SIGNAL_FINDINGS}
+    matched = human_wait.evaluate_task_signals(
+        conn, ["T1"], signals=task_signals)
+    assert ("T1" in matched) is waiting
+    if waiting:
+        assert matched["T1"].id == "findings"
+
+    single = human_wait.task_awaiting_human(
+        conn, task_row, require_in_progress=False)
+    assert single.awaiting is waiting
+    assert single.reason == ("findings" if waiting else None)
+    batch = human_wait.task_awaiting_human_batch(
+        conn, [task_row], require_in_progress=False)["T1"]
+    assert (batch.awaiting, batch.reason, batch.signal) == (
+        single.awaiting, single.reason, single.signal)
+
+    # The default read-model scope still only derives S7 for in_progress
+    # tasks; in_review is already the task-level human review gate.
+    default_single = human_wait.task_awaiting_human(conn, task_row)
+    default_batch = human_wait.task_awaiting_human_batch(
+        conn, [task_row])["T1"]
+    expected_default = waiting and task_status == "in_progress"
+    assert default_single.awaiting is expected_default
+    assert default_batch.awaiting is expected_default
+
+    assert reconcile._workflow_waiting_human(conn, "W-none", "T1") is waiting

@@ -81,15 +81,13 @@ def _as_dict(value) -> dict | None:
 
 
 def _task_active(task: dict | sqlite3.Row | None) -> bool:
+    from . import board_facts
+
     task = _as_dict(task)
     if not task:
         return False
-    status = str(task.get("status") or "")
-    if status in ("done", "closed"):
-        return False
-    if task.get("archived_at"):
-        return False
-    return True
+    return board_facts.task_is_active(
+        task.get("status"), task.get("archived_at"))
 
 
 def latest_workflow(conn: sqlite3.Connection, task_id: str) -> dict | None:
@@ -394,9 +392,13 @@ def _detect_legacy_mention(conn: sqlite3.Connection,
 
 def _detect_findings(conn: sqlite3.Connection,
                      task_ids: list[str]) -> set[str]:
-    return {str(b["task_id"]) for b in
-            completed_boards_with_submitted_findings(
-                conn, task_ids=[str(t) for t in task_ids])}
+    from . import board_facts
+
+    ids = [str(t) for t in task_ids if t]
+    if not ids:
+        return set()
+    return {fact.task_id for fact in board_facts.waiting_boards(
+        conn, task_ids=ids)}
 
 
 # ---------------------------------------------------------------------------
