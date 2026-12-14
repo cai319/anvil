@@ -400,7 +400,7 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 fields={"run_id": None, "started_at": None, "ended_at": None,
                         "summary": None, "feedback": note,
                         "rework_count": count, "lease_id": None,
-                        "fence_token": 0}, now=now)
+                        "fence_token": 0, "failure_note": None}, now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "rework", note, extra={"rework_count": count})
         slice_decisions.cancel_for_slice(
@@ -549,7 +549,7 @@ def _reset_rework_steps(conn: sqlite3.Connection, wf: dict, by_id: dict,
             fields={"run_id": None, "started_at": None, "ended_at": None,
                     "summary": None, "failure_reason": None, "recovery_count": 0,
                     "next_retry_at": None, "nudge_count": 0, "last_nudge_at": None,
-                    "lease_id": None, "fence_token": 0},
+                    "lease_id": None, "fence_token": 0, "failure_note": None},
             expressions=(("feedback=COALESCE(?, feedback)", (feedback,)),),
             now=now)
         conn.execute(

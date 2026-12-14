@@ -11,7 +11,9 @@ from ..workflow_limits import (
     REWORK_CEILING_CLAMPED_EVENT, UNLIMITED_REWORK, rework_ceiling,
 )
 from .failure_taxonomy import NON_RETRYABLE_FAILURE_CLASSES
-from . import leases, ledger, reviews, slice_decisions, workflow_state
+from . import (
+    context_policy, leases, ledger, reviews, slice_decisions, workflow_state,
+)
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done,
     _step_activity, close_step_delegations, get_workflow,
@@ -142,6 +144,14 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             f"上次失败原因：{failure_reason}\n"
             "先确认该原因是否已消除；环境/进程类问题可直接继续，"
             "任务本身的问题请在 comment 中说明并调整方案。\n")
+    # #368: a technical failure clears the Slice Native Session; the retry CIC
+    # carries a bounded structured note of the failed attempt instead of a
+    # resumed conversation.
+    failure_note = (step.get("failure_note") or "").strip()
+    if failure_note:
+        recovery_block += (
+            "\n## 上次技术失败注记（本次从新的空会话重试，原会话已清空）\n"
+            f"{failure_note}\n")
 
     # 平铺步骤自成一个 cycle（cycle_key == step_id），不是切片闭环。
     slice_key = _step_cycle(step)
@@ -668,6 +678,12 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         if run_id:
             workflow_state.bind_step_run(conn, wid, s["step_id"], run_id)
             leases.bind_run(conn, lease["id"], run_id)
+        # #368: the technical-failure note was rendered into this run's cold CIC
+        # by ``step_prompt``; consume it so later retries do not replay it.
+        if str(s.get("failure_note") or "").strip():
+            workflow_state.update_step_fields(
+                conn, wid, s["step_id"], {"failure_note": None},
+                from_statuses=("running",))
         _step_activity(
             conn, wf["task_id"], role, s, "running",
             extra={"rework_count": int(s.get("rework_count") or 0),
@@ -1271,7 +1287,8 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
             fields={"run_id": None, "started_at": None, "ended_at": None,
                     "summary": None, "recovery_count": 0, "next_retry_at": None,
                     "nudge_count": 0, "last_nudge_at": None,
-                    "lease_id": None, "fence_token": 0}, now=now)
+                    "lease_id": None, "fence_token": 0, "failure_note": None},
+            now=now)
         slice_decisions.cancel_for_slice(conn, wid, step_id, reason="slice_rework")
         if step:
             # H9 continue path: a human retry ends the escalation and gives the
@@ -1409,14 +1426,113 @@ def _end_run_for_step(conn: sqlite3.Connection, wf: dict, step: dict, *,
         activity_role=step["role_slug"], clear_suspend_kind=False)
 
 
+def _run_row_for_step(conn: sqlite3.Connection, step: dict) -> dict | None:
+    run_id = str(step.get("run_id") or "").strip()
+    if not run_id:
+        return None
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _last_run_action(conn: sqlite3.Connection, run_id: str | None) -> str:
+    if not run_id:
+        return ""
+    row = conn.execute(
+        "SELECT kind, payload_json FROM activities WHERE run_id=? "
+        "ORDER BY id DESC LIMIT 1", (run_id,)).fetchone()
+    if row is None:
+        return ""
+    kind = str(row["kind"] or "").strip()
+    payload = jloads(row["payload_json"], {}) or {}
+    detail = ""
+    if isinstance(payload, dict):
+        detail = str(payload.get("body") or payload.get("summary")
+                     or payload.get("status") or "").strip()
+    return f"{kind}: {detail}" if detail else kind
+
+
+def _technical_failure_note(conn: sqlite3.Connection, step: dict,
+                            run_row: dict | None,
+                            failure_class: str | None) -> str:
+    """Build the bounded evidence note injected into the cold retry CIC (#368)."""
+    from . import runs as runs_service
+    from .failure_taxonomy import format_failure_note
+
+    row = run_row or {}
+    log_tail = ""
+    try:
+        log_tail = runs_service.read_log_tail_text(
+            row.get("log_path"), limit=8000).strip()
+    except Exception:  # noqa: BLE001 —— 证据缺失不阻断失败处理
+        log_tail = ""
+    message = str(row.get("failure_message") or "").strip()
+    error_tail = "\n".join(part for part in (message, log_tail) if part)
+    files = [str(path) for path in (step.get("scope_paths") or [])
+             if str(path).strip()]
+    artifact = step.get("artifact") or {}
+    if isinstance(artifact, dict):
+        for item in artifact.get("files") or []:
+            if isinstance(item, dict) and item.get("path"):
+                files.append(str(item["path"]))
+    attempted = (
+        f"自动恢复 {int(step.get('recovery_count') or 0)} 次；"
+        f"返工 {int(step.get('rework_count') or 0)} 次")
+    return format_failure_note(
+        failure_class=failure_class or step.get("failure_reason"),
+        last_action=_last_run_action(conn, row.get("id") or step.get("run_id")),
+        error_tail=error_tail, files=files, attempted_fixes=attempted)
+
+
+def _clear_technical_failure_session(conn: sqlite3.Connection, wf: dict,
+                                     step: dict, note: str, *,
+                                     daemon=None) -> None:
+    """Drop the failed Slice Native Session before the retry Run (#368).
+
+    Clears both the in-memory daemon slot (so a live process cannot ``--resume``)
+    and the persisted ``role_task_sessions`` row (so the next spawn starts cold
+    even after a backend restart). Only the failed ``(slice, stage)`` slot is
+    touched; other stages/slices keep their own sessions.
+    """
+    from . import daemon as daemon_service
+    from . import daemon_common
+
+    role = step["role_slug"]
+    task_id = wf["task_id"]
+    slice_id = str(step.get("step_id") or "") or None
+    stage = step.get("stage")
+    mgr = daemon
+    if mgr is None:
+        try:
+            mgr = daemon_service.get_manager()
+        except Exception:  # noqa: BLE001 —— 无 manager 时仍清持久槽
+            mgr = None
+    if mgr is not None:
+        try:
+            mgr.mark_needs_fresh_context(
+                role, note, task_id=task_id, slice_id=slice_id, stage=stage)
+        except Exception:  # noqa: BLE001 —— 内存清理失败不阻断 DB 清理
+            pass
+    key = daemon_common.context_key(
+        task_id, step.get("cycle_key"), stage=stage, slice_id=slice_id)
+    daemon_common.clear_session(
+        conn, role, note, task_key_value=key, task_id=task_id,
+        slice_id=slice_id, stage=stage)
+
+
 def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
               category: str = "agent_error",
-              failure_class: str | None = None) -> None:
+              failure_class: str | None = None, *,
+              daemon=None) -> None:
     """run 失败/失联：先指数退避自动重试，不 @human；预算耗尽才判失败并留非阻塞通知。
 
     业界实践（Kubernetes restart backoff / Temporal activity retry / GitHub Actions
     rerun）都是“有限次重试 + 指数退避 + 非阻塞告警”，而不是把恢复挂在人工在场。
     评审、gate、审批等 HITL 确认点不在此路径，仍必须自然人处理。
+
+    #368：技术失败（超时/进程丢失/环境错误/崩溃/供应商错误）在重试前清空该
+    Slice 的 Native Session，并把 ≤500 token 的结构化失败注记写入下一次冷 CIC。
+    人工驳回/返工/澄清保留会话；``system_restart``（ADR-0007）不消耗失败预算、
+    不清上下文；``token_budget_exceeded`` 不是技术失败。
     """
     wf = get_workflow(conn, wid)
     if wf is None:
@@ -1425,33 +1541,54 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     if step is None or step["status"] != "running":
         return
     now = now_iso()
+    run_row = _run_row_for_step(conn, step)
+    fc = str(failure_class or category or "")
+    suspend_kind = (run_row or {}).get("suspend_kind")
+    technical = bool(getattr(
+        config, "TECHNICAL_FAILURE_FRESH_CONTEXT", True)) and (
+        context_policy.is_technical_failure(fc, suspend_kind=suspend_kind))
+    restart = context_policy.is_system_restart(
+        fc, suspend_kind=suspend_kind)
     # 先结束旧 run 再清 run_id：否则旧 run 仍是活跃态，advance 会一直跳过该角色。
     _end_run_for_step(conn, wf, step, now=now,
                       failure_class=failure_class or category,
                       failure_message=reason)
-    recovery = int(step.get("recovery_count") or 0) + 1
+    base_recovery = int(step.get("recovery_count") or 0)
+    # ADR-0007: a backend restart is not agent failure and consumes no budget.
+    recovery = base_recovery if restart else base_recovery + 1
     max_attempts = max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
     # #369: a Run that exhausted its token budget must not be retried
     # automatically; a human raises the cap or splits the Slice first.
     retryable = str(failure_class or "") not in NON_RETRYABLE_FAILURE_CLASSES
-    if config.AUTO_RECOVER_ENABLED and retryable and recovery <= max_attempts:
-        delay = _retry_backoff_seconds(recovery)
+    retry_allowed = (config.AUTO_RECOVER_ENABLED and retryable
+                     and (restart or recovery <= max_attempts))
+    if retry_allowed:
+        delay = _retry_backoff_seconds(recovery if not restart
+                                       else max(1, base_recovery + 1))
         next_at = (datetime.now(timezone.utc)
                    + timedelta(seconds=delay)).isoformat()
+        failure_note = (
+            _technical_failure_note(conn, step, run_row, fc)
+            if technical else None)
         retried = workflow_state.reset_step(
             conn, wid, step_id, from_statuses=("running",),
             fields={"run_id": None, "started_at": None, "ended_at": None,
                     "summary": reason, "failure_reason": category,
                     "recovery_count": recovery, "next_retry_at": next_at,
                     "lease_id": None, "fence_token": 0, "nudge_count": 0,
-                    "last_nudge_at": None}, now=now)
+                    "last_nudge_at": None, "failure_note": failure_note},
+            now=now)
         if not retried:
             # 步骤已被提交/决策抢先推进：保留旧 run 收尾，但不再改写新状态。
             conn.commit()
             return
+        if failure_note:
+            _clear_technical_failure_session(
+                conn, wf, step, failure_note, daemon=daemon)
         _step_activity(conn, wf["task_id"], step["role_slug"], step, "retrying", reason,
                        extra={"failure_reason": category, "attempt": recovery,
-                              "retry_at": next_at, "backoff_seconds": int(delay)})
+                              "retry_at": next_at, "backoff_seconds": int(delay),
+                              "context_cleared": bool(failure_note)})
         leases.release(conn, step.get("lease_id"), commit=False)
         conn.commit()
         return
@@ -1459,7 +1596,8 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         conn, wid, step_id, "failed", from_statuses=("running",),
         fields={"summary": reason, "failure_reason": category,
                 "recovery_count": recovery, "next_retry_at": None,
-                "lease_id": None, "fence_token": 0, "ended_at": now}, now=now)
+                "lease_id": None, "fence_token": 0, "ended_at": now,
+                "failure_note": None}, now=now)
     if not failed:
         conn.commit()
         return
