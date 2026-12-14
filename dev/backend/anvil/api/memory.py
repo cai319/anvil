@@ -596,6 +596,15 @@ def request_role_knowledge_completion(
     if active and active.get("active"):
         return {"status": "already_queued", "role": role_slug, "completion": active}
     prompt = _role_note_completion_prompt(row)
+    request_hash = services.knowledge_completion.request_hash(prompt, errors)
+    deduped = services.knowledge_completion.completed_match(
+        conn, "role_note", note_id, request_hash)
+    if deduped is not None:
+        return {
+            "status": "deduped", "deduped": True, "role": role_slug,
+            "completion": services.knowledge_completion.effective_state(
+                conn, deduped, ready=False),
+        }
     queued = _role_queued(role_slug)
     context_task = row["task_id"] or row["source_task"]
     task = services.tasks.get(conn, context_task) if context_task else None
@@ -619,7 +628,8 @@ def request_role_knowledge_completion(
             reason=f"knowledge.complete.{note_id}", note=prompt)
         services.knowledge_completion.create_job(
             conn, target_type="role_note", target_id=note_id,
-            role_slug=role_slug, wake_request_id=req_id)
+            role_slug=role_slug, wake_request_id=req_id,
+            request_hash=request_hash)
         conn.commit()
         return {
             "status": "requested", "role": role_slug,
@@ -632,7 +642,7 @@ def request_role_knowledge_completion(
         conn, role_slug, None, prompt=prompt, origin="knowledge_complete")
     services.knowledge_completion.create_job(
         conn, target_type="role_note", target_id=note_id,
-        role_slug=role_slug, run_id=run["id"])
+        role_slug=role_slug, run_id=run["id"], request_hash=request_hash)
     orch = getattr(request.app.state, "orchestrator", None)
     if orch and not queued:
         try:
@@ -890,6 +900,16 @@ def request_lesson_completion(lid: str, request: Request, conn=Depends(get_db),
         return bool(st.get("busy") or st.get("queue_len"))
 
     message = services.memory.lesson_completion_message(lesson)
+    request_hash = services.knowledge_completion.request_hash(message, missing)
+    deduped = services.knowledge_completion.completed_match(
+        conn, "lesson", lid, request_hash)
+    if deduped is not None:
+        return {
+            "status": "deduped", "deduped": True, "role": role,
+            "lesson": lesson, "missing": missing,
+            "completion": services.knowledge_completion.effective_state(
+                conn, deduped, ready=False),
+        }
     source_task = lesson.get("source_task")
     task = services.tasks.get(conn, source_task) if source_task else None
     role_bound = bool(task) and (
@@ -912,7 +932,7 @@ def request_lesson_completion(lid: str, request: Request, conn=Depends(get_db),
             reason=f"lesson.complete.{lid}", note=message)
         services.knowledge_completion.create_job(
             conn, target_type="lesson", target_id=lid, role_slug=role,
-            wake_request_id=req_id)
+            wake_request_id=req_id, request_hash=request_hash)
         conn.commit()
         return {
             "status": "requested", "role": role, "task_id": source_task,
@@ -926,7 +946,7 @@ def request_lesson_completion(lid: str, request: Request, conn=Depends(get_db),
         conn, role, None, prompt=message, origin="lesson_complete")
     services.knowledge_completion.create_job(
         conn, target_type="lesson", target_id=lid, role_slug=role,
-        run_id=run["id"])
+        run_id=run["id"], request_hash=request_hash)
     orch = getattr(request.app.state, "orchestrator", None)
     if orch and not queued:
         try:

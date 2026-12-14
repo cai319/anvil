@@ -179,7 +179,9 @@ export function LessonDetailModal({
           ? "字段已经完整，无需补全。"
           : result.status === "already_queued"
             ? "补全请求已在排队/处理中，完成后会更新状态。"
-            : result.queued
+            : result.status === "deduped"
+              ? "内容与上次已完成的补全请求一致，已复用上次结果，不会重复补全。"
+              : result.queued
               ? `收割角色 ${result.role || lesson.source_role || ""} 正在工作，补全请求已排队；`
                 + "它会在当前工作结束后使用来源任务上下文补全。"
               : `已通知收割角色 ${result.role || lesson.source_role || ""} 补全；`
