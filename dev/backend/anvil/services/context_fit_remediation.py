@@ -22,6 +22,7 @@ TRIGGER_BY_FAILURE = {
 }
 
 SHAPING_HEADER = "## Context shaping (R0)"
+STRATEGY_HEADER = "## Strategy change (R1)"
 
 
 def _get(row, key, default=None):
@@ -80,6 +81,119 @@ def build_shaping_note(conn: sqlite3.Connection, run_id: str, cause,
     return "\n".join(lines)
 
 
+def _manifest_paths(conn: sqlite3.Connection, run_id: str,
+                    limit: int = 8) -> list[str]:
+    row = conn.execute(
+        "SELECT blocks_json FROM context_manifests WHERE run_id=? "
+        "ORDER BY id DESC LIMIT 1", (run_id,)).fetchone()
+    if row is None:
+        return []
+    blocks = jloads(row["blocks_json"], [])
+    paths: list[str] = []
+    for block in blocks if isinstance(blocks, list) else []:
+        if not isinstance(block, dict):
+            continue
+        value = block.get("path") or block.get("source_id") or block.get("name")
+        if not value:
+            continue
+        text = str(value)
+        if text not in paths:
+            paths.append(text)
+        if len(paths) >= limit:
+            break
+    return paths
+
+
+def _step_files(step: dict, limit: int = 8) -> list[str]:
+    files = [str(path) for path in (step.get("scope_paths") or [])
+             if str(path).strip()]
+    artifact = step.get("artifact") or {}
+    if isinstance(artifact, dict):
+        for item in artifact.get("files") or []:
+            if isinstance(item, dict) and item.get("path"):
+                files.append(str(item["path"]))
+    out: list[str] = []
+    for path in files:
+        if path not in out:
+            out.append(path)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def build_strategy_note(conn: sqlite3.Connection, run_id: str,
+                        decision, wf: dict, step: dict,
+                        run_row) -> str:
+    """Five-line ledger + already-read pointers + a subagent delta."""
+    task = None
+    task_id = wf.get("task_id")
+    if task_id:
+        task = conn.execute(
+            "SELECT title FROM tasks WHERE id=?", (task_id,)).fetchone()
+    objective = str(_get(task, "title") or step.get("title") or "").strip()
+    done = str(step.get("summary") or "上一步产出见 evidence").strip()
+    next_step = str(step.get("title") or step.get("instructions") or "").strip()
+    blockers = str(
+        _get(run_row, "failure_message") or step.get("failure_reason")
+        or "上下文装不下").strip()
+    files = _step_files(step)
+    paths = _manifest_paths(conn, run_id)
+    for path in paths:
+        if path not in files:
+            files.append(path)
+    action = decision.subagent_action
+    lines = [
+        STRATEGY_HEADER,
+        f"上次上下文装不下的原因：{getattr(decision.cause, 'value', decision.cause)}。",
+        "",
+        "## 进度便签",
+        f"目标：{objective[:300]}",
+        f"已完成：{done[:300]}",
+        f"下一步：{next_step[:300]}",
+        f"阻塞：{blockers[:300]}",
+        f"文件：{', '.join(files[:8])[:500] or '见 context manifest'}",
+        "",
+        "## 已读清单（不要整段重读）",
+    ]
+    if paths:
+        lines.extend(f"- {path}" for path in paths[:8])
+    else:
+        lines.append("- 无可用 manifest；先列目录/摘要再读。")
+    if action == context_policy.SUBAGENT_ENABLE:
+        lines.extend([
+            "",
+            "## 子代理（本次启用）",
+            "把跨模块调查拆成 2–3 个单问题只读子代理；"
+            "只回传 ≤2K 结论 + 文件/证据指针。",
+        ])
+    elif action == context_policy.SUBAGENT_DELTA_ONLY:
+        lines.extend([
+            "",
+            "## 子代理（上次已启用，本次只改用法）",
+            "禁止父角色读整文件/整日志；只接收路径 + 行范围 + 结论；"
+            "收紧摘要到 ≤2K，减少子代理数量。",
+        ])
+    elif action == context_policy.SUBAGENT_SKIP:
+        lines.extend([
+            "",
+            "## 子代理",
+            "本运行时未声明子代理能力；串行处理，先检索/摘要。",
+        ])
+    lines.extend([
+        "",
+        "## 检索与卸载",
+        "- 先看路径/摘要，按需 head/tail/grep，不要整文件读取。",
+        "- 大工具输出先写入文件，只回传路径 + 行范围 + 结论。",
+        "- 附件/长材料用文件引用，不要内联。",
+        "- 验收项、依赖边和 HITL 不变。",
+    ])
+    human = str(
+        _get(run_row, "wake_note") or _get(run_row, "prompt") or "").strip()
+    if human:
+        lines.append("\n## 人工补充（保留）\n" + human[:1500])
+    return "\n".join(lines)
+
+
 def _clear_session(conn: sqlite3.Connection, wf: dict, step: dict,
                    note: str, *, daemon=None) -> None:
     """Drop only the failed Slice slot so the retry cannot resume it."""
@@ -124,15 +238,14 @@ def _emit_once(conn: sqlite3.Connection, action: str, object_id: str,
         action=action, payload={**payload, "object_id": object_id}, now=now)
 
 
-def try_r0(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
-           step: dict, run_row, failure_class: str | None,
-           reason: str, category: str, now: str | None = None,
-           daemon=None) -> str:
+def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
+                    step: dict, run_row, failure_class: str | None,
+                    reason: str, category: str, now: str | None = None,
+                    daemon=None) -> str:
     """Return ``retried`` / ``exhausted`` / ``noop`` for a context-fit failure.
 
-    Only R0 causes are executed here. R1/R2 decisions are left to the normal
-    retry path (later tickets); PlanningFeedback/R4 decisions stop automatic
-    retries for this step.
+    R0 and R1 are executed here; R2 is owned by its own ticket.
+    PlanningFeedback and R4 stop automatic retries for this step.
     """
     trigger = TRIGGER_BY_FAILURE.get(str(failure_class or ""))
     if trigger is None:
@@ -165,11 +278,15 @@ def try_r0(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
              "attempt": _get(run_row, "context_rotation_count")},
             stamp)
         return "exhausted"
-    if decision.level != context_policy.CONTEXT_FIT_R0:
-        # R1/R2 are owned by their own tickets; do not double-retry here.
+    if decision.level == context_policy.CONTEXT_FIT_R0:
+        note = build_shaping_note(
+            conn, run_id, decision.cause, run_row=run_row)
+    elif decision.level == context_policy.CONTEXT_FIT_R1:
+        note = build_strategy_note(
+            conn, run_id, decision, wf, step, run_row)
+    else:
+        # R2 is owned by its own ticket; do not double-retry here.
         return "noop"
-
-    note = build_shaping_note(conn, run_id, decision.cause, run_row=run_row)
     recovery = int(step.get("recovery_count") or 0) + 1
     delay = context_policy.remediation_backoff_seconds(
         recovery,
@@ -218,9 +335,10 @@ def note_succeeded(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         return
     row = conn.execute(
         "SELECT cause, suggested_level, attempt FROM context_remediations "
-        "WHERE task_id=? AND step_id=? AND suggested_level=? "
+        "WHERE task_id=? AND step_id=? AND suggested_level IN (?,?) "
         "ORDER BY id DESC LIMIT 1",
-        (task_id, step_id, context_policy.CONTEXT_FIT_R0)).fetchone()
+        (task_id, step_id, context_policy.CONTEXT_FIT_R0,
+         context_policy.CONTEXT_FIT_R1)).fetchone()
     if row is None:
         return
     _emit_once(

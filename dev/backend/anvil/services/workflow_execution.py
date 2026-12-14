@@ -1585,16 +1585,16 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # the step with a cold, shaped retry or stops the automatic path.
     try:
         from . import context_fit_remediation
-        r0 = context_fit_remediation.try_r0(
+        remediation = context_fit_remediation.try_remediation(
             conn, workflow_id=wid, wf=wf, step=step, run_row=run_row,
             failure_class=fc, reason=reason, category=category,
             now=now, daemon=daemon)
-    except Exception:  # noqa: BLE001 — R0 must not break the failure path
-        r0 = "noop"
-    if r0 == "retried":
+    except Exception:  # noqa: BLE001 — remediation must not break the failure path
+        remediation = "noop"
+    if remediation == "retried":
         conn.commit()
         return
-    if r0 == "exhausted":
+    if remediation == "exhausted":
         retryable = False
     retry_allowed = (config.AUTO_RECOVER_ENABLED and retryable
                      and (restart or recovery <= max_attempts))
