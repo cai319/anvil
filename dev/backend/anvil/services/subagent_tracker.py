@@ -7,6 +7,44 @@ from ..db import open_conn
 from ..util import now_iso
 from .daemon_common import _Role, slice_key_of
 
+# #372 子代理回传契约：只回传结论摘要 + 文件/证据指针，原始工具输出留在子上下文。
+# 运行时已经把原始 tool_result 交给父角色，Anvil 只观测；落库/展示前按此契约裁剪，
+# 避免观测面再次放大长输出。超限时截断并提示把完整结果写入文件后回传指针。
+SUBAGENT_SUMMARY_MAX_TOKENS = 2000
+SUBAGENT_SUMMARY_TRUNCATION_HINT = (
+    "\n\n[anvil] 子代理输出超过 2K token 上限，已截断；"
+    "完整结果请写入文件，并以文件/证据指针回传。"
+)
+
+
+def estimate_text_tokens(text: str) -> int:
+    """保守估算 token：非 ASCII 约 1 token/字符，ASCII 约 4 字符/token。"""
+    text = str(text or "")
+    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    return (ascii_chars + 3) // 4 + (len(text) - ascii_chars)
+
+
+def _truncate_to_token_budget(text: str, max_tokens: int) -> str:
+    ascii_chars = 0
+    other_chars = 0
+    for i, ch in enumerate(text):
+        if ord(ch) < 128:
+            ascii_chars += 1
+        else:
+            other_chars += 1
+        if (ascii_chars + 3) // 4 + other_chars > max_tokens:
+            return text[:i]
+    return text
+
+
+def enforce_subagent_summary(content: str) -> str:
+    """按 ≤2K token 摘要契约裁剪子代理回传；超限追加写文件提示。"""
+    text = str(content or "")
+    if estimate_text_tokens(text) <= SUBAGENT_SUMMARY_MAX_TOKENS:
+        return text
+    body = _truncate_to_token_budget(text, SUBAGENT_SUMMARY_MAX_TOKENS)
+    return body + SUBAGENT_SUMMARY_TRUNCATION_HINT
+
 
 class SubagentTrackerMixin:
     def _track_subagent(self, r: _Role, ev: dict, proc=None) -> None:
@@ -88,7 +126,8 @@ class SubagentTrackerMixin:
                             str(x.get("text") or "")
                             for x in content if isinstance(x, dict))
                     self._late_subagent_result(
-                        run_id, tool_id, str(content or "")[:1200],
+                        run_id, tool_id, enforce_subagent_summary(
+                            str(content or "")),
                         generation=generation, session_id=session_id)
                     continue
                 content = block.get("content")
@@ -96,7 +135,8 @@ class SubagentTrackerMixin:
                     content = "\n".join(
                         str(x.get("text") or "") for x in content if isinstance(x, dict))
                 info = {**info, "status": "completed", "ended_at": now_iso(),
-                        "result_summary": str(content or "")[:1200],
+                        "result_summary": enforce_subagent_summary(
+                            str(content or "")),
                         "context_available": int(bool(parent_tool_use_id)
                                                  or info.get("context_available"))}
                 with r.lock:

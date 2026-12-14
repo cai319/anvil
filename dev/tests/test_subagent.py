@@ -765,6 +765,60 @@ def test_replayed_tool_use_does_not_reenter_active_after_terminal(tmp_path):
     conn.close()
 
 
+def test_subagent_summary_contract_passes_short_output():
+    """≤2K token 的摘要 + 指针原样保留。"""
+    from anvil.services import subagent_tracker
+
+    text = ('{"question":"q","conclusion":"短结论",'
+            '"evidence":[{"file":"a.py","line":3}]}')
+    assert subagent_tracker.enforce_subagent_summary(text) == text
+    assert subagent_tracker.SUBAGENT_SUMMARY_MAX_TOKENS == 2000
+
+
+def test_subagent_summary_contract_truncates_and_hints_file():
+    """超限输出被截断到 2K token，并提示写文件后回传指针。"""
+    from anvil.services import subagent_tracker
+
+    text = "结论" * 3000  # 中文约 1 token/字，明显超过 2K token。
+    out = subagent_tracker.enforce_subagent_summary(text)
+
+    hint = subagent_tracker.SUBAGENT_SUMMARY_TRUNCATION_HINT
+    assert hint in out
+    assert "2K token" in hint and "文件" in hint
+    body = out.split(hint, 1)[0]
+    assert body
+    assert (
+        subagent_tracker.estimate_text_tokens(body)
+        <= subagent_tracker.SUBAGENT_SUMMARY_MAX_TOKENS
+    )
+    assert len(out) < len(text)
+
+
+def test_tracker_stores_bounded_contract_summary(tmp_path):
+    """既有 subagent 结果落库路径也执行契约裁剪，而不是只截 1200 字符。"""
+    from anvil.services import subagent_tracker
+
+    conn, mgr = _manager(tmp_path)
+    _seed_run(conn)
+    role = mgr._role("dev")
+    role.current_run_id = "R1"
+    role.current_task_id = "T1"
+    mgr._track_subagent(role, _tool_use())  # noqa: SLF001
+    mgr._track_subagent(  # noqa: SLF001
+        role, _tool_result(text="证据" * 5000))
+
+    stored = conn.execute(
+        "SELECT result_summary FROM run_subagents WHERE run_id='R1'"
+    ).fetchone()["result_summary"]
+    assert subagent_tracker.SUBAGENT_SUMMARY_TRUNCATION_HINT in stored
+    body = stored.split(subagent_tracker.SUBAGENT_SUMMARY_TRUNCATION_HINT, 1)[0]
+    assert (
+        subagent_tracker.estimate_text_tokens(body)
+        <= subagent_tracker.SUBAGENT_SUMMARY_MAX_TOKENS
+    )
+    conn.close()
+
+
 def test_late_result_requires_matching_generation_and_session(tmp_path):
     """旧会话/旧进程的迟到 tool_result 不能污染新记录。"""
     from anvil.util import now_iso
