@@ -50,6 +50,7 @@ from .migrations import (
     _migrate_dispatch_child_v1,
     _migrate_dispatch_notify_v1,
     _migrate_eval_digest_binding_v1,
+    _migrate_eval_replay_cache_v1,
     _migrate_finding_evidence_v1,
     _migrate_finding_external_submit_v1,
     _migrate_human_todos_v1,
@@ -523,6 +524,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_role_snapshot_knowledge_v1(conn)
     # #342: approval/evaluation digest binding (baseline/candidate/suite/config).
     _migrate_eval_digest_binding_v1(conn)
+    # #367: additive baseline replay cache for paired RSI evaluation.
+    _migrate_eval_replay_cache_v1(conn)
     # #339: label unreproducible legacy rows. The initial publish seal itself
     # is a services-layer startup entry point (db must not import services).
     _migrate_unpinned_legacy_v1(conn)

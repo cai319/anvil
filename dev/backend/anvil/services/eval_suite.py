@@ -320,6 +320,7 @@ def load_suite(suite_id: str) -> dict:
     index = _load_index(suite_id)
     root = suite_root(suite_id)
     items: list[dict] = []
+    item_digests: dict[str, str] = {}
     for entry in index["items"]:
         path = root / entry["path"]
         if not path.is_file():
@@ -330,6 +331,9 @@ def load_suite(suite_id: str) -> dict:
         if item.get("item_id") != entry["item_id"]:
             raise ValueError(f"item id mismatch: {entry['item_id']}")
         items.append(item)
+        # The index hash identifies the exact item file. Expose it so the
+        # evaluator can key cached baseline replays without reading bodies.
+        item_digests[entry["item_id"]] = entry["sha256"]
     digest = index.get("digest") or _digest(index)
     promotion = _gate_report(index)
     return {
@@ -352,6 +356,7 @@ def load_suite(suite_id: str) -> dict:
         "required_families": promotion["required_families"],
         "families": sorted(_families_all(index)),
         "items": items,
+        "item_digests": item_digests,
     }
 
 
