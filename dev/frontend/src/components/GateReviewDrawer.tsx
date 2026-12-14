@@ -608,8 +608,7 @@ export function GateReviewDrawer({
                     我已确认本步骤证据过期，仍按当前材料决策
                   </label>
                   <p className="muted">
-                    推荐先补齐本步骤的新鲜证据（decide/escalate --evidence-file）或勾选确认接受；
-                    刷新证据只重建证据包，不能复活上游的旧证据。
+                    推荐先补齐本步骤的新鲜证据（decide/escalate --evidence-file）或勾选确认接受；刷新证据只重建证据包，不能复活上游的旧证据。
                   </p>
                 </>
               )}
