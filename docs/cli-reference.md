@@ -168,6 +168,7 @@ anvil task note <id> --for-step <step-id> "正文"  # 系统备注：带入未�
 anvil task mention <id> --to <role|human> "正文"  # 也可 --message
   [--cycle-id <cycle-id>] [--context-mode auto|reuse|switch|dispatch]
   [--need-reply] [--notify] [--park] [--decision] [--reply-to <decision-id>]
+  [--request-id <request-id>]
   # @human 默认仅通知（进收件箱「通知」区，可手动已阅）；
   # 需要人类回复/推进时必须加 --need-reply（普通问答）或 --decision（正式拍板）。
   # --to 可重复：`--to a --to b --to c` 只写一条消息，每个收件人独立投递；
@@ -207,6 +208,15 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
 - **@human 回复语义（v1.82）**：默认仅通知（收件箱「通知」区，可手动已阅）；
   需要人类回复时加 `--need-reply`，正式拍板用 `--decision`；草案就绪但不需要
   文字回复时用 `--park` 让 run 继续停住等待审批。
+- **@ 请求身份与答复路由（v1.86.1）**：每个收件人的 delivery 行是一个独立请求，
+  系统在 @ 提示与 wake note 中给出 `request_id`。答复用
+  `anvil task mention <id> --to <请求作者> --request-id <request-id> "答复"`：
+  只结算该请求，回到请求方提问时的 slice/cycle 上下文；多收件人 @ 时各收件人
+  分别结算。只有请求收件人可以答复，且必须发给请求作者（冒充 403、答错人 400）。
+  不传 `--request-id` 时只在唯一 open 请求下自动匹配；多条 open 时不猜测，写
+  `mention.reply.ambiguous` 审计并保持 pending。存在 pending decision 时回复在
+  写入前返回 409。阻塞请求不会被其他角色的讨论释放，只有人类本人回复发送者或
+  发送者以新的需回复请求重问才会解除。
 - **规划前澄清**：只有 Cindy 的首次规划阶段会触发。Cindy 用
   `anvil task clarify <id> --file brief.json` 更新简报草稿，再用
   `anvil task mention <id> --to human --need-reply` 通知。`--file` 只接受任务简报 JSON，
@@ -869,7 +879,7 @@ anvil migrate-stuck-tasks --db data/anvil.db \
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.81.8
+anvil --version             # 预期 anvil 1.86.1
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿
