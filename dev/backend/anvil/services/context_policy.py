@@ -738,6 +738,8 @@ def _decision(level: str, cause: ContextFitCause, confidence: float,
             "step_cap": flags.step_cap,
             "task_cap": flags.task_cap,
             "global_cap": flags.global_cap,
+            "backoff_base_seconds": flags.backoff_base_seconds,
+            "backoff_max_seconds": flags.backoff_max_seconds,
         },
     )
 

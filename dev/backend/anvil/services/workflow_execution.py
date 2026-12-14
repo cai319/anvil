@@ -1177,6 +1177,12 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         runs_service.set_status(
             conn, step["run_id"], "completed", ended_at=now,
             from_statuses=("created", "projecting", "running", "suspended"))
+    try:
+        from . import context_fit_remediation
+        context_fit_remediation.note_succeeded(
+            conn, workflow_id=wid, wf=wf, step=step, now=now)
+    except Exception:  # noqa: BLE001 — success audit is best-effort
+        pass
     if step["gate"]:
         # 审核门条目由收件箱聚合（kind=gate），这里只记时间线，不重复发 mention
         _step_activity(conn, wf["task_id"], role, step, "submitted", summary)
@@ -1575,6 +1581,21 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     _end_run_for_step(conn, wf, step, now=now,
                       failure_class=fc,
                       failure_message=reason)
+    # #384: R0 shaping runs before the generic auto-recovery. It either resets
+    # the step with a cold, shaped retry or stops the automatic path.
+    try:
+        from . import context_fit_remediation
+        r0 = context_fit_remediation.try_r0(
+            conn, workflow_id=wid, wf=wf, step=step, run_row=run_row,
+            failure_class=fc, reason=reason, category=category,
+            now=now, daemon=daemon)
+    except Exception:  # noqa: BLE001 — R0 must not break the failure path
+        r0 = "noop"
+    if r0 == "retried":
+        conn.commit()
+        return
+    if r0 == "exhausted":
+        retryable = False
     retry_allowed = (config.AUTO_RECOVER_ENABLED and retryable
                      and (restart or recovery <= max_attempts))
     if retry_allowed:

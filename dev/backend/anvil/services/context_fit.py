@@ -272,7 +272,8 @@ def record_shadow_classification(
         conn: sqlite3.Connection, *, run_id: str | None, trigger: str,
         workflow_id: str | None = None, step_id: str | None = None,
         task_id: str | None = None, role_slug: str | None = None,
-        now: str | None = None) -> context_policy.ContextFitDecision | None:
+        now: str | None = None,
+        return_existing: bool = False) -> context_policy.ContextFitDecision | None:
     """Record one classification; the caller owns the transaction.
 
     Returns ``None`` when the run is missing or the observation already
@@ -329,7 +330,7 @@ def record_shadow_classification(
             stamp,
         ))
     if cur.rowcount == 0:
-        return None
+        return decision if return_existing else None
     ledger.emit_audit(
         conn, role_slug=role, task_id=task, action=AUDIT_ACTION,
         payload={
