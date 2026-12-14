@@ -7,7 +7,7 @@ from anvil.db import connect
 from anvil.services import context_fit
 from anvil.services import context_budget
 from anvil.services import context_fit_remediation
-from anvil.services import context_policy
+from anvil.services import context_fit_policy
 from anvil.services import workflow as wf_service
 from anvil.util import jdumps, now_iso
 
@@ -54,13 +54,13 @@ def _seed_evidence(conn, wid, cause, evidence):
 
 
 def _decision(cause):
-    return context_policy.ContextFitDecision(
-        level=context_policy.CONTEXT_FIT_R0,
+    return context_fit_policy.ContextFitDecision(
+        level=context_fit_policy.CONTEXT_FIT_R0,
         cause=cause,
         confidence=0.95,
         reason="config mismatch",
         parameters={
-            "mode": context_policy.CONTEXT_FIT_MODE_ENFORCE,
+            "mode": context_fit_policy.CONTEXT_FIT_MODE_ENFORCE,
             "global_cap": 400_000,
             "backoff_base_seconds": 1,
             "backoff_max_seconds": 2,
@@ -69,21 +69,21 @@ def _decision(cause):
 
 
 def test_window_override_is_corrected_up_and_capped():
-    assert context_policy.fit_window_override(
+    assert context_fit_policy.fit_window_override(
         300_000, 200_000, global_cap=400_000) == 300_000
-    assert context_policy.fit_window_override(
+    assert context_fit_policy.fit_window_override(
         500_000, 200_000, global_cap=400_000) == 400_000
-    assert context_policy.fit_window_override(
+    assert context_fit_policy.fit_window_override(
         0, 200_000, global_cap=400_000) == 200_000
-    assert context_policy.fit_window_override(
+    assert context_fit_policy.fit_window_override(
         0, 0, global_cap=400_000) == 400_000
 
 
 def test_tool_catalog_reduction_is_bounded_and_deduped():
-    assert context_policy.reduce_tool_catalog(
+    assert context_fit_policy.reduce_tool_catalog(
         ["a", "b", "a", "c"], 2) == ("a", "b")
-    assert context_policy.reduce_tool_catalog([], 3) == ()
-    assert context_policy.reduce_tool_catalog(
+    assert context_fit_policy.reduce_tool_catalog([], 3) == ()
+    assert context_fit_policy.reduce_tool_catalog(
         [f"t{i}" for i in range(25)], 20) == tuple(
             f"t{i}" for i in range(20))
 
@@ -115,7 +115,7 @@ def test_window_mismatch_sets_next_retry_override(env, monkeypatch):
     })
     conn.commit()
     decision = _decision(
-        context_policy.ContextFitCause.MODEL_WINDOW_MISMATCH)
+        context_fit_policy.ContextFitCause.MODEL_WINDOW_MISMATCH)
     monkeypatch.setattr(
         context_fit, "record_shadow_classification",
         lambda *args, **kwargs: decision)
@@ -144,7 +144,7 @@ def test_tool_catalog_oversize_sets_next_retry_catalog(env, monkeypatch):
     })
     conn.commit()
     decision = _decision(
-        context_policy.ContextFitCause.TOOL_CATALOG_OVERSIZE)
+        context_fit_policy.ContextFitCause.TOOL_CATALOG_OVERSIZE)
     monkeypatch.setattr(
         context_fit, "record_shadow_classification",
         lambda *args, **kwargs: decision)
@@ -180,7 +180,7 @@ def test_remediation_override_agrees_across_engine_and_runtime(env, monkeypatch)
     })
     conn.commit()
     decision = _decision(
-        context_policy.ContextFitCause.MODEL_WINDOW_MISMATCH)
+        context_fit_policy.ContextFitCause.MODEL_WINDOW_MISMATCH)
     monkeypatch.setattr(
         context_fit, "record_shadow_classification",
         lambda *args, **kwargs: decision)

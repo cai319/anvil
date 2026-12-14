@@ -7,7 +7,7 @@ from anvil.db import connect
 from anvil.services import context_fit
 from anvil.services import context_budget
 from anvil.services import context_fit_remediation
-from anvil.services import context_policy
+from anvil.services import context_fit_policy
 from anvil.services import workflow as wf_service
 from anvil.services.context_engine import ContextEngineMixin
 from anvil.services.daemon_common import _Role
@@ -56,13 +56,13 @@ def _seed_r2_row(conn, wid):
 
 
 def _decision():
-    return context_policy.ContextFitDecision(
-        level=context_policy.CONTEXT_FIT_R2,
-        cause=context_policy.ContextFitCause.INTRINSIC_SCOPE,
+    return context_fit_policy.ContextFitDecision(
+        level=context_fit_policy.CONTEXT_FIT_R2,
+        cause=context_fit_policy.ContextFitCause.INTRINSIC_SCOPE,
         confidence=0.9,
         reason="intrinsic scope",
         parameters={
-            "mode": context_policy.CONTEXT_FIT_MODE_ENFORCE,
+            "mode": context_fit_policy.CONTEXT_FIT_MODE_ENFORCE,
             "global_cap": 400_000,
             "backoff_base_seconds": 1,
             "backoff_max_seconds": 2,
@@ -86,10 +86,10 @@ def _make_running(conn, wid):
 
 
 def test_next_r2_budget_ladder():
-    assert context_policy.next_r2_budget(200_000) == 240_000
-    assert context_policy.next_r2_budget(240_000) == 280_000
-    assert context_policy.next_r2_budget(280_000) == 280_000
-    assert context_policy.next_r2_budget(0) == 240_000
+    assert context_fit_policy.next_r2_budget(200_000) == 240_000
+    assert context_fit_policy.next_r2_budget(240_000) == 280_000
+    assert context_fit_policy.next_r2_budget(280_000) == 280_000
+    assert context_fit_policy.next_r2_budget(0) == 240_000
 
 
 def test_r2_raises_window_one_step_then_exhausts(env, monkeypatch):

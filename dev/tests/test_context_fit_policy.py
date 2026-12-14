@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from anvil.services import context_policy as policy
-from anvil.services.context_policy import (
+from anvil.services import context_fit_policy as policy
+from anvil.services.context_fit_policy import (
     ContextFitCause,
     ContextFitEvidence,
     ContextFitFlags,

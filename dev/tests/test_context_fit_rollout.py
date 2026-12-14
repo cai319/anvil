@@ -6,7 +6,7 @@ import pytest
 from anvil.db import connect
 from anvil.services import context_fit
 from anvil.services import context_fit_remediation
-from anvil.services import context_policy
+from anvil.services import context_fit_policy
 from anvil.services import workflow as wf_service
 from anvil.util import jdumps, now_iso
 
@@ -60,11 +60,11 @@ def _run(conn, wid):
         category="context_overflow", now=now_iso())
 
 
-def _decision(level, *, mode=context_policy.CONTEXT_FIT_MODE_ENFORCE,
+def _decision(level, *, mode=context_fit_policy.CONTEXT_FIT_MODE_ENFORCE,
               **params):
-    return context_policy.ContextFitDecision(
+    return context_fit_policy.ContextFitDecision(
         level=level,
-        cause=context_policy.ContextFitCause.INTRINSIC_SCOPE,
+        cause=context_fit_policy.ContextFitCause.INTRINSIC_SCOPE,
         confidence=0.9,
         reason="rollout test",
         parameters={"mode": mode, **params},
@@ -77,8 +77,8 @@ def test_shadow_records_planning_feedback_without_todo(env, monkeypatch):
     monkeypatch.setattr(
         context_fit, "record_shadow_classification",
         lambda *args, **kwargs: _decision(
-            context_policy.CONTEXT_FIT_PLANNING_FEEDBACK,
-            mode=context_policy.CONTEXT_FIT_MODE_SHADOW))
+            context_fit_policy.CONTEXT_FIT_PLANNING_FEEDBACK,
+            mode=context_fit_policy.CONTEXT_FIT_MODE_SHADOW))
 
     assert _run(conn, wid) == "noop"
     row = conn.execute(
@@ -110,11 +110,11 @@ def test_disabling_r0_falls_back_to_ops(env, monkeypatch):
 
 
 def test_enforce_and_r2_flags_parse():
-    flags = context_policy.parse_context_fit_flags({
+    flags = context_fit_policy.parse_context_fit_flags({
         "CONTEXT_FIT_REMEDIATION": "enforce",
         "CONTEXT_FIT_R2": "1",
     })
-    assert flags.mode == context_policy.CONTEXT_FIT_MODE_ENFORCE
+    assert flags.mode == context_fit_policy.CONTEXT_FIT_MODE_ENFORCE
     assert flags.r2_enabled is True
     assert flags.r0_enabled is True
     assert flags.r1_enabled is True

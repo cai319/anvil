@@ -30,7 +30,7 @@ from ..platform import factory
 from ..services import (
     context_budget as context_budget_service,
     context_manifest as context_manifest_service,
-    context_policy as context_policy_service,
+    context_fit_policy as context_fit_policy_service,
     failure_taxonomy,
     knowledge as knowledge_service,
     ledger,
@@ -318,7 +318,7 @@ def _runtime_auto_compact_window(conn, run) -> int:
         override_window=override.get("window_tokens") or 0,
         config=context_budget_service.ContextBudgetConfig(
             auto_compact_default=int(config.CLAUDE_AUTO_COMPACT_WINDOW),
-            global_cap=context_policy_service.parse_context_fit_flags().global_cap))
+            global_cap=context_fit_policy_service.parse_context_fit_flags().global_cap))
     return budget.runtime_window
 
 
