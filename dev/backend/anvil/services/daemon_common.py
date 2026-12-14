@@ -20,7 +20,7 @@ from ..db import open_conn
 from ..sandbox.env import HOST_SESSION_ENV, host_session_keys
 from ..util import (decode_child_output, force_utf8_stdio, jdumps, jloads, now_iso,
                     scrub_agent_env)
-from . import context_policy, ledger
+from . import context_budget, context_policy, ledger
 
 # 兼容旧导入（daemon.py 仍按这个名字导入）；实际清洗以 host_session_keys 为准，
 # 以便同时覆盖 ANVIL_SANDBOX_STRIP_ENV 与 CODEX_SANDBOX*。
@@ -465,10 +465,10 @@ class _Role:
     served_model_id: str | None = None
     model_pool: list[str] = field(default_factory=list)
     context_window_floor: int | None = None
-    # R2 (#387): per-run effective-window override, keyed by run id so a new
-    # run re-reads the step override instead of reusing a stale value.
-    context_fit_budget_tokens: int | None = None
-    context_fit_budget_run_id: str | None = None
+    # R2 (#387/#395): the per-run override is owned by ContextBudget; the
+    # cache is keyed by run id, so a new run re-reads the step override.
+    context_budget_cache: context_budget.RunOverrideCache = field(
+        default_factory=context_budget.RunOverrideCache)
     busy: bool = False
     busy_since: float | None = None
     last_active: float = 0.0

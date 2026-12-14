@@ -127,7 +127,7 @@ def test_engine_reads_r2_override(env):
     engine = ContextEngineMixin()
     engine.db_path = str(conn.execute("PRAGMA database_list").fetchone()["file"])
     role = _Role(role="dev", current_run_id="R1")
-    assert engine._context_fit_budget(role) == 240_000
+    assert engine._resolved_budget(role).override_window == 240_000
     assert engine._context_window(role) == 240_000
 
 
