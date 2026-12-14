@@ -10,8 +10,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from ..util import jdumps
-from . import context_policy, context_router
+from ..util import jdumps, now_iso
+from . import context_policy, context_router, ledger
 from . import runs as runs_service
 from . import session_slots
 
@@ -253,16 +253,16 @@ def _resumable_target(conn: sqlite3.Connection, *, task_id: str,
 
 
 def _bind_reply_slot(conn: sqlite3.Connection, *, run_id: str,
-                     target_role: str, task_id: str, target: dict,
+                     target_role: str, task_id: str,
                      source_slot: dict | None) -> None:
-    """Bind the ephemeral reply slot, never the target work slot."""
+    """Bind the ephemeral Task-level reply slot, never the target work slot."""
     source_slot = source_slot or {}
     session_slots.bind(
         conn,
         role_slug=target_role,
         task_id=task_id,
-        workflow_id=target.get("workflow_id"),
-        slice_id=target.get("slice_id"),
+        # The reply slot is ``(task_id, stage='reply')``. Slice/Cycle
+        # coordinates belong to the recorded reply address, not the slot.
         stage=context_policy.REPLY_STAGE,
         reply_run_id=run_id,
         session_id=str(source_slot.get("session_id") or ""),
@@ -276,11 +276,16 @@ def _bind_reply_slot(conn: sqlite3.Connection, *, run_id: str,
 
 
 def _create_run(conn: sqlite3.Connection, *, target_role: str, task_id: str,
-                workflow_id: str | None, cycle_key: str | None,
-                message: str) -> dict:
+                workflow_id: str | None, message: str) -> dict:
+    """Create the reply run in the Task-level reply slot.
+
+    The run deliberately carries ``cycle_key=None``: a reply is addressed by
+    ``(task_id, stage='reply')``, so a Cycle key must never become the runtime
+    context identity or race the Slice work slot (ADR-0006/0011/0015).
+    """
     return runs_service.create_run(
         conn, target_role, task_id, prompt=message or None,
-        workflow_id=workflow_id, step_id=None, slice_key=cycle_key,
+        workflow_id=workflow_id, step_id=None, slice_key=None,
         stage=context_policy.REPLY_STAGE, origin="mention", commit=False)
 
 
@@ -376,9 +381,7 @@ def create_reply_run(conn: sqlite3.Connection, *,
 
     run = _create_run(
         conn, target_role=target_role, task_id=task_id,
-        workflow_id=target.get("workflow_id"),
-        cycle_key=target.get("cycle_id"),
-        message=message)
+        workflow_id=target.get("workflow_id"), message=message)
     if handled_address is not None:
         handled = _canonical_address(handled_address, task_id=task_id)
     elif temporary:
@@ -399,7 +402,22 @@ def create_reply_run(conn: sqlite3.Connection, *,
     if not queued:
         _bind_reply_slot(
             conn, run_id=run["id"], target_role=target_role, task_id=task_id,
-            target=target, source_slot=source_slot)
+            source_slot=source_slot)
+    # #375: one audit per resolved reply slot. The Slot is Task-level; the
+    # Cycle coordinate (if any) is only a recorded address, never the identity.
+    ledger.emit_audit(
+        conn, role_slug=target_role, task_id=task_id,
+        action="context.reply_slot_resolved",
+        payload=jdumps({
+            "run_id": run["id"],
+            "context_key": context_policy.reply_slot(task_id),
+            "target_role_slug": target_role,
+            "reply_scope": reply_scope,
+            "ignored_cycle_key": target.get("cycle_id"),
+            "queued": queued,
+            "temporary": temporary,
+        }),
+        now=now_iso())
     conn.commit()
     return {
         "run": runs_service.get_run(conn, run["id"]),
