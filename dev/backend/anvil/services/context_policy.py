@@ -14,6 +14,11 @@ from __future__ import annotations
 from .failure_attribution import (
     HARNESS, INFRASTRUCTURE, ROLE, attribute,
 )
+from .failure_taxonomy import (
+    FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED,
+    FAILURE_SLICE_BUDGET_EXCEEDED,
+    FAILURE_TOKEN_BUDGET_EXCEEDED,
+)
 
 # ---- Slot vocabulary -------------------------------------------------------
 
@@ -196,7 +201,11 @@ RUN_BUDGET_EXCEEDED = "exceeded"
 #: Distinct failure class for an enforced per-Run budget breach. It is not a
 #: technical failure (the role did nothing wrong), and auto-recovery must not
 #: retry it: a human decides whether to raise the cap or split the Slice.
-RUN_BUDGET_FAILURE_CLASS = "token_budget_exceeded"
+RUN_BUDGET_FAILURE_CLASS = FAILURE_TOKEN_BUDGET_EXCEEDED
+#: Aggregate levels (#376). Both are non-retryable for the same reason; the
+#: Slice level spans Runs, the Logical Step level spans Cycles.
+SLICE_BUDGET_FAILURE_CLASS = FAILURE_SLICE_BUDGET_EXCEEDED
+LOGICAL_STEP_BUDGET_FAILURE_CLASS = FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED
 
 
 def run_budget_state(total_tokens: int, budget_tokens: int, *,
@@ -315,6 +324,7 @@ __all__ = [
     "HINT_RATIO",
     "HUMAN",
     "HUMAN_FAILURE_CLASSES",
+    "LOGICAL_STEP_BUDGET_FAILURE_CLASS",
     "OUTPUT_RESERVE_TOKENS",
     "RESTART",
     "RESTART_CLASSES",
@@ -324,6 +334,7 @@ __all__ = [
     "RUN_BUDGET_FAILURE_CLASS",
     "RUN_BUDGET_OK",
     "RUN_BUDGET_WARNING",
+    "SLICE_BUDGET_FAILURE_CLASS",
     "TASK_CONTEXT_BUDGET_TOKENS",
     "TECHNICAL",
     "UNKNOWN",

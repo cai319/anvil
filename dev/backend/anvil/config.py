@@ -489,6 +489,20 @@ if RUN_TOKEN_BUDGET_MODE not in ("shadow", "enforce"):
 RUN_TOKEN_BUDGET_WARN_RATIO = float(
     _env("ANVIL_RUN_TOKEN_BUDGET_WARN_RATIO", "0.8"))
 
+# #376: 聚合预算。0 = 关闭。SLICE 级按 (task_id, step_id) 汇总所有 Run；
+# LOGICAL_STEP 级按 (task_id, loop_id, body_step_id) 汇总所有 Cycle。
+# 模式可独立于单 Run：默认沿用 RUN_TOKEN_BUDGET_MODE（shadow → enforce）。
+STEP_TOKEN_BUDGET = int(_env("ANVIL_STEP_TOKEN_BUDGET", "0"))
+LOGICAL_STEP_TOKEN_BUDGET = int(_env("ANVIL_LOGICAL_STEP_TOKEN_BUDGET", "0"))
+STEP_TOKEN_BUDGET_MODE = _env(
+    "ANVIL_STEP_TOKEN_BUDGET_MODE", RUN_TOKEN_BUDGET_MODE).strip().lower()
+if STEP_TOKEN_BUDGET_MODE not in ("shadow", "enforce"):
+    raise RuntimeError(
+        "ANVIL_STEP_TOKEN_BUDGET_MODE must be 'shadow' or 'enforce'")
+STEP_TOKEN_BUDGET_WARN_RATIO = float(
+    _env("ANVIL_STEP_TOKEN_BUDGET_WARN_RATIO",
+         str(RUN_TOKEN_BUDGET_WARN_RATIO)))
+
 # ---- v1.70 rollback flags (new path default, old path kept for one release) ----
 # 1) 重启恢复：默认每 tick 常规阶段；关闭后回到 v1.69 的「启动后成功一次即停止」
 #    一次性恢复（被角色忙/退避跳过的 run 不再在后续 tick 重试）。

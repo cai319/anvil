@@ -83,6 +83,8 @@ UNIQUE_SHAPE_SOURCES: dict[tuple[str, str, str], str] = {
     ("l3_ops", "mention_delivery", "repair"): "mention_delivery",
     ("l3_ops", "run", "repair"): "reconcile_self_heal",
     ("l3_ops", "run", "raise_budget"): "run_budget",
+    ("l3_ops", "slice", "raise_budget"): "run_budget",
+    ("l3_ops", "logical_step", "raise_budget"): "run_budget",
     ("l3_ops", "workflow", "repair"): "reconcile_self_heal",
     ("l4_notice", "task", "acknowledge_notice"): "sla_overdue",
 }
