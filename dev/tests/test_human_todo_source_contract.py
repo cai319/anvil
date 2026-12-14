@@ -56,6 +56,7 @@ EXPECTED_VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l3_ops", "workflow", "repair"),
     ("l3_ops", "task", "repair"),
     ("l3_ops", "mention_delivery", "repair"),
+    ("l3_ops", "workflow_step", "escalate"),
 })
 
 # Swept sources are materialized by ``human_todos.sync``; producers upsert
@@ -87,6 +88,7 @@ EXPECTED_SOURCE_OWNERSHIP: dict[str, str] = {
     "reconcile_self_heal": "producer",
     "closeout_repair": "producer",
     "run_budget": "producer",
+    "step_wake_budget": "producer",
     "sla_overdue": "producer",
 }
 
@@ -130,6 +132,7 @@ L3_ONLY_SOURCES: frozenset[str] = frozenset({
     "reconcile_self_heal",
     "closeout_repair",
     "run_budget",
+    "step_wake_budget",
 })
 
 

@@ -28,6 +28,10 @@ FAILURE_TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
 FAILURE_SLICE_BUDGET_EXCEEDED = "slice_token_budget_exceeded"
 #: Per-Logical-Step budget breach aggregated across every Cycle (#376).
 FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED = "logical_step_token_budget_exceeded"
+#: Step-level total wake budget breach (#370): nudges + automatic recoveries
+#: exhausted the cap. A human decides how to unstick the Slice; retrying the
+#: same step would only produce more wakes.
+FAILURE_STEP_WAKE_BUDGET_EXHAUSTED = "step_wake_budget_exhausted"
 
 #: Provider limit failures that automatic recovery must not retry.
 PROVIDER_LIMIT_FAILURE_CLASSES = frozenset({
@@ -40,6 +44,7 @@ NON_RETRYABLE_FAILURE_CLASSES = frozenset({
     FAILURE_TOKEN_BUDGET_EXCEEDED,
     FAILURE_SLICE_BUDGET_EXCEEDED,
     FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED,
+    FAILURE_STEP_WAKE_BUDGET_EXHAUSTED,
 })
 
 # Cap how much evidence we scan; run logs can be large.

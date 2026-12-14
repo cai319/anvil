@@ -17,6 +17,7 @@ from .failure_attribution import (
 from .failure_taxonomy import (
     FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED,
     FAILURE_SLICE_BUDGET_EXCEEDED,
+    FAILURE_STEP_WAKE_BUDGET_EXHAUSTED,
     FAILURE_TOKEN_BUDGET_EXCEEDED,
 )
 
@@ -206,6 +207,43 @@ RUN_BUDGET_FAILURE_CLASS = FAILURE_TOKEN_BUDGET_EXCEEDED
 #: Slice level spans Runs, the Logical Step level spans Cycles.
 SLICE_BUDGET_FAILURE_CLASS = FAILURE_SLICE_BUDGET_EXCEEDED
 LOGICAL_STEP_BUDGET_FAILURE_CLASS = FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED
+#: Step-level total wake budget (#370). Non-retryable: another nudge or
+#: automatic recovery is exactly what the budget forbids.
+STEP_WAKE_BUDGET_FAILURE_CLASS = FAILURE_STEP_WAKE_BUDGET_EXHAUSTED
+
+
+def step_wake_units(nudge_count, recovery_count, *,
+                    nudges_per_recovery: int) -> int:
+    """Wake units a step already spent.
+
+    Each watchdog nudge costs one unit; each automatic recovery costs the
+    maximum nudges of one attempt (``STEP_MAX_NUDGES``), because it respawns
+    the attempt. Counts are clamped at zero so bad stored values cannot make a
+    step look cheaper than it is.
+    """
+    nudges = max(1, int(nudges_per_recovery))
+    return (max(0, int(nudge_count))
+            + max(0, int(recovery_count)) * nudges)
+
+
+def step_wake_exhausted(nudge_count, recovery_count, *, budget: int,
+                        nudges_per_recovery: int,
+                        extra_nudges: int = 0,
+                        extra_recoveries: int = 0) -> bool:
+    """Whether spending ``extra_nudges``/``extra_recoveries`` would exceed cap.
+
+    A non-positive budget disables the check (legacy behaviour). The decision
+    is inclusive: landing exactly on the budget is allowed; one more wake unit
+    is not.
+    """
+    budget = int(budget)
+    if budget <= 0:
+        return False
+    units = step_wake_units(
+        max(0, int(nudge_count)) + max(0, int(extra_nudges)),
+        max(0, int(recovery_count)) + max(0, int(extra_recoveries)),
+        nudges_per_recovery=nudges_per_recovery)
+    return units > budget
 
 
 def run_budget_state(total_tokens: int, budget_tokens: int, *,
@@ -335,6 +373,9 @@ __all__ = [
     "RUN_BUDGET_OK",
     "RUN_BUDGET_WARNING",
     "SLICE_BUDGET_FAILURE_CLASS",
+    "STEP_WAKE_BUDGET_FAILURE_CLASS",
+    "step_wake_exhausted",
+    "step_wake_units",
     "TASK_CONTEXT_BUDGET_TOKENS",
     "TECHNICAL",
     "UNKNOWN",
