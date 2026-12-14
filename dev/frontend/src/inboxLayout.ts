@@ -77,6 +77,8 @@ const TITLE_PREFIXES: Record<string, string[]> = {
   slice_decision: ["待决策："],
   action: ["操作申请："],
   delegation_request: ["待创建委派："],
+  finding: ["确认 finding："],
+  finding_board: ["问题板待确认 — "],
   rsi_candidate: ["角色演化候选 — "],
   runtime_proposal: ["运行时提案 — "],
   poc_job: ["PoC 作业待批准 — "],
@@ -101,8 +103,6 @@ export function primaryTextOf(item: InboxItem): string {
       return "评审待通过";
     case "delegation":
       return "子任务待验收";
-    case "finding":
-      return "问题板待确认";
     case "governance_block":
       return "委派被阻塞";
     case "mention":
@@ -156,7 +156,8 @@ export function secondaryOf(item: InboxItem): string | null {
     }
     case "action":
       return meta?.reason || null;
-    case "finding": {
+    case "finding":
+    case "finding_board": {
       const pending = meta?.finding_pending ?? 0;
       return pending > 0 ? `${pending} 条待确认` : null;
     }
@@ -360,7 +361,8 @@ export function signalsOf(item: InboxItem, now: number): InboxSignal[] {
       });
     }
   }
-  if (item.kind === "finding" && (meta?.finding_pending ?? 0) > 0) {
+  if ((item.kind === "finding" || item.kind === "finding_board")
+      && (meta?.finding_pending ?? 0) > 0) {
     out.push({ label: `${meta?.finding_pending} 条待确认`, tone: "amber" });
   }
   if (item.kind === "mention") out.push({ label: "等你回复", tone: "blue" });

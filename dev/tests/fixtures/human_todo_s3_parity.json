@@ -167,27 +167,6 @@
       "blocking": true,
       "context": {
         "detail": "high · injection",
-        "finding_id": "F-1",
-        "risk_type": "injection",
-        "severity": "high"
-      },
-      "evidence_refs": [],
-      "expected_action": "确认或标记误报",
-      "key": [
-        "finding",
-        "F-1",
-        "confirm"
-      ],
-      "kind": "l1_gate",
-      "provenance": "human_todo_sync:finding",
-      "source": "finding",
-      "task_id": "T-BOARD",
-      "title": "确认 finding：F-1"
-    },
-    {
-      "blocking": true,
-      "context": {
-        "detail": "high · injection",
         "finding_id": "F-HIGH",
         "risk_type": "injection",
         "severity": "high"
@@ -878,75 +857,6 @@
       "todo_kind": "l1_gate"
     },
     {
-      "action": "confirm_board",
-      "actor": null,
-      "actor_kind": "agent",
-      "blocking": true,
-      "detail": "1 条 finding 待确认",
-      "evidence_refs": [],
-      "expected_action": "确认问题板",
-      "history": [],
-      "id": "finding:T-BOARD",
-      "kind": "finding",
-      "meta_keys": [
-        "action",
-        "blocking",
-        "confirmed",
-        "detail",
-        "expected_action",
-        "false_positive",
-        "finding_confirmed",
-        "finding_false_positive",
-        "finding_pending",
-        "finding_summary",
-        "object_id",
-        "object_type",
-        "pending",
-        "reviewers",
-        "todo_id",
-        "todo_kind"
-      ],
-      "object_id": "T-BOARD",
-      "object_type": "finding_board",
-      "recommended_default": null,
-      "role_slug": null,
-      "task_id": "T-BOARD",
-      "title": "问题板待确认 — task T-BOARD",
-      "todo_kind": "l1_gate"
-    },
-    {
-      "action": "confirm",
-      "actor": null,
-      "actor_kind": "agent",
-      "blocking": true,
-      "detail": "high · injection",
-      "evidence_refs": [],
-      "expected_action": "确认或标记误报",
-      "history": [],
-      "id": "finding_item:F-1",
-      "kind": "finding",
-      "meta_keys": [
-        "action",
-        "blocking",
-        "detail",
-        "expected_action",
-        "finding_id",
-        "object_id",
-        "object_type",
-        "risk_type",
-        "severity",
-        "todo_id",
-        "todo_kind"
-      ],
-      "object_id": "F-1",
-      "object_type": "finding",
-      "recommended_default": null,
-      "role_slug": null,
-      "task_id": "T-BOARD",
-      "title": "确认 finding：F-1",
-      "todo_kind": "l1_gate"
-    },
-    {
       "action": "confirm",
       "actor": null,
       "actor_kind": "agent",
@@ -981,6 +891,43 @@
       "role_slug": null,
       "task_id": "T-FIND",
       "title": "确认 finding：F-HIGH",
+      "todo_kind": "l1_gate"
+    },
+    {
+      "action": "confirm_board",
+      "actor": null,
+      "actor_kind": "agent",
+      "blocking": true,
+      "detail": "1 条 finding 待确认",
+      "evidence_refs": [],
+      "expected_action": "确认问题板",
+      "history": [],
+      "id": "finding:T-BOARD",
+      "kind": "finding_board",
+      "meta_keys": [
+        "action",
+        "blocking",
+        "confirmed",
+        "detail",
+        "expected_action",
+        "false_positive",
+        "finding_confirmed",
+        "finding_false_positive",
+        "finding_pending",
+        "finding_summary",
+        "object_id",
+        "object_type",
+        "pending",
+        "reviewers",
+        "todo_id",
+        "todo_kind"
+      ],
+      "object_id": "T-BOARD",
+      "object_type": "finding_board",
+      "recommended_default": null,
+      "role_slug": null,
+      "task_id": "T-BOARD",
+      "title": "问题板待确认 — task T-BOARD",
       "todo_kind": "l1_gate"
     },
     {
@@ -1590,11 +1537,6 @@
     },
     "finding": {
       "derive_keys": [
-        [
-          "finding",
-          "F-1",
-          "confirm"
-        ],
         [
           "finding",
           "F-HIGH",

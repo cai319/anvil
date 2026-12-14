@@ -527,6 +527,18 @@ export function Inbox() {
           </>
         );
       }
+      case "finding_board":
+        // 问题板是整任务唯一的人工确认入口；板内 gating finding 仍需逐条确认，
+        // 这里只负责把人带到问题板，不自动批量确认。
+        return (
+          <>
+            {it.task_id && (
+              <a className="primary small button-like"
+                href={taskTabHref(it.task_id, "findings")}>打开问题板</a>
+            )}
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
+          </>
+        );
       case "finding":
         return (
           <>

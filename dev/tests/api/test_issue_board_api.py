@@ -307,8 +307,12 @@ async def test_inbox_lists_pending_finding_board(client, app):
     inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
     item = next((i for i in inbox["items"] if i["id"] == "finding:T-IB-INBOX"), None)
     assert item is not None
-    assert item["kind"] == "finding"
+    assert item["kind"] == "finding_board"
     assert item["meta"]["finding_pending"] == 1
+    # 一个问题板只出一条卡；逐条 finding 在板内确认，不重复出卡。
+    assert not any(i["object_type"] == "finding" for i in inbox["items"])
+    assert len([i for i in inbox["items"]
+                if i["object_type"] == "finding_board"]) == 1
     # 有待确认 finding 时不再生成一个点进去也会 409 的普通评审项
     assert not any(i["id"] == "review:T-IB-INBOX" for i in inbox["items"])
 
