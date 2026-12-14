@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from .. import config, run_status
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
+from ..services import failure_taxonomy
 from ..services import leases
 from ..services import ledger
 from ..services import runs as runs_service
@@ -182,6 +183,7 @@ class AdvancePhases:
                       r.cycle_key AS run_cycle_key,
                       r.suspend_kind AS run_suspend_kind,
                       r.recovery_exhausted AS run_recovery_exhausted,
+                      r.log_path AS run_log_path,
                       w.task_id AS task_id,
                       (SELECT MAX(a.created_at) FROM activities a WHERE a.run_id=s.run_id) AS last_act,
                       s.started_at
@@ -275,19 +277,32 @@ class AdvancePhases:
             if (config.STEP_WAKE_BUDGET_ENFORCE
                     and step_wake_budget.nudge_exhausted(
                         nudge_count, recovery_count)):
+                # P3: the stalled run may have died on a provider quota limit
+                # while the CLI still exited 0/None. Prefer the real class over
+                # the mechanical "wake budget exhausted" one so the runtime
+                # circuit opens and the failure is diagnosable.
+                real_class = failure_taxonomy.provider_limit_failure(
+                    runs_service.read_log_tail_text(r["run_log_path"]))
+                failure_class = real_class or step_wake_budget.FAILURE_CLASS
                 workflow_service.fail_step(
                     conn, r["workflow_id"], r["step_id"],
                     f"步骤唤醒预算耗尽：{step_wake_budget.units(nudge_count, recovery_count)}"
                     f"/{config.STEP_WAKE_BUDGET} 次唤醒后仍未提交",
-                    step_wake_budget.FAILURE_CLASS,
-                    failure_class=step_wake_budget.FAILURE_CLASS,
+                    failure_class, failure_class=failure_class,
                     daemon=self._get_daemon())
                 continue
             if nudge_count >= config.STEP_MAX_NUDGES:
+                # Same evidence re-read for the plain nudge cap: a quota/TPD
+                # failure must surface as quota_exhausted/rate_limited instead
+                # of an opaque step_stalled.
+                real_class = failure_taxonomy.provider_limit_failure(
+                    runs_service.read_log_tail_text(r["run_log_path"]))
+                failure_class = real_class or "step_stalled"
                 workflow_service.fail_step(
                     conn, r["workflow_id"], r["step_id"],
-                    f"步骤停滞：{nudge_count} 次唤醒后仍未提交", "environment",
-                    failure_class="step_stalled", daemon=self._get_daemon())
+                    f"步骤停滞：{nudge_count} 次唤醒后仍未提交",
+                    failure_class, failure_class=failure_class,
+                    daemon=self._get_daemon())
                 continue
             # 放行 nudge 前再清一次过期标记，避免 resolver 与本路径双投递。
             dispatch_service.expire_stale_context_returns(conn, r["run_id"])

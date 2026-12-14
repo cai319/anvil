@@ -546,6 +546,35 @@ export function Inbox() {
           </>
         );
       }
+      case "blocker": {
+        // P3: the provider-limit escalation card carries the runtime id (and
+        // the failing workflow step); the step_failure card carries them
+        // directly. One click resumes the runtime and retries the failed step
+        // so execution continues from there (approved steps are not rerun).
+        const incident = it.meta?.runtime_quota_incident;
+        const runtimeId = incident?.runtime_id || it.meta?.runtime_id || "";
+        const retryWid = incident?.workflow_id || it.meta?.workflow_id || "";
+        const retrySid = incident?.step_id || it.meta?.step_id || "";
+        const canRetry = Boolean(runtimeId && retryWid && retrySid);
+        return (
+          <>
+            {canRetry && (
+              <button className="primary small" disabled={disabled}
+                onClick={() => act(it.id, () => api.resumeRuntimeCircuit(runtimeId, {
+                  reason: "inbox_resume_and_retry",
+                  retry: { workflow_id: retryWid, step_id: retrySid },
+                }))}>恢复运行时并重试</button>
+            )}
+            {runtimeId && !canRetry && (
+              <button className="small" disabled={disabled}
+                onClick={() => act(it.id, () => api.resumeRuntimeCircuit(runtimeId, {
+                  reason: "inbox_resume",
+                }))}>恢复运行时</button>
+            )}
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
+          </>
+        );
+      }
       case "governance_block":
         return (
           <>

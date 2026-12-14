@@ -89,6 +89,7 @@ EXPECTED_SOURCE_OWNERSHIP: dict[str, str] = {
     "reconcile_self_heal": "producer",
     "closeout_repair": "producer",
     "run_budget": "producer",
+    "step_failure": "producer",
     "step_wake_budget": "producer",
     "context_fit_r4": "producer",
     "sla_overdue": "producer",
@@ -117,6 +118,7 @@ EXPECTED_INBOX_KINDS: dict[str, str] = {
     "notice": "notification",
     "rework_escalation": "gate",
     "context_fit_r4": "blocker",
+    "step_failure": "blocker",
     "sla_overdue": "notification",
 }
 

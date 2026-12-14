@@ -90,6 +90,82 @@ async def test_runtime_circuit_status_and_manual_resume(client, app):
     assert decision.json()["outcome"] == "allow"
 
 
+async def _seed_failed_step(app, *, status="failed"):
+    from anvil.services import workflow as wf_service
+
+    conn = open_conn(app.state.db_path)
+    try:
+        wf = wf_service.create_workflow(
+            conn, "T-QUOTA",
+            {"steps": [{"id": "S1", "title": "x", "role": ROLE}]})
+        conn.execute(
+            "UPDATE workflow_steps SET status=?, failure_reason='step_stalled' "
+            "WHERE workflow_id=? AND step_id='S1'", (status, wf["id"]))
+        conn.commit()
+        return wf["id"]
+    finally:
+        conn.close()
+
+
+def _step_row(app, wid):
+    conn = open_conn(app.state.db_path)
+    try:
+        return dict(conn.execute(
+            "SELECT status, failure_reason FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id='S1'", (wid,)).fetchone())
+    finally:
+        conn.close()
+
+
+async def test_manual_resume_can_retry_the_failed_step(client, app):
+    """P3: resume-and-retry clears the circuit and re-queues the failed step."""
+    _seed(app)
+    wid = await _seed_failed_step(app, status="failed")
+    from anvil.services import step_failure
+
+    conn = open_conn(app.state.db_path)
+    try:
+        step_failure.escalate(
+            conn, workflow_id=wid, step_id="S1", task_id="T-QUOTA",
+            role_slug=ROLE, reason="stalled", runtime_id=RUNTIME)
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await client.post(
+        f"{API}/control/runtime-circuits/{RUNTIME}/resume",
+        json={"reason": "provider recovered",
+              "retry": {"workflow_id": wid, "step_id": "S1"}},
+        headers=human_headers())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["resumed"] is True
+    assert body["retry"]["requested"] is True
+    assert body["retry"]["retried"] is True
+    assert _step_row(app, wid)["status"] == "pending"
+    # The step_failure inbox card is closed once the human retries the step.
+    conn = open_conn(app.state.db_path)
+    try:
+        state = conn.execute(
+            "SELECT state FROM human_todos WHERE source='step_failure'").fetchone()
+    finally:
+        conn.close()
+    assert state["state"] == "resolved"
+
+
+async def test_retry_is_a_noop_for_a_non_failed_step(client, app):
+    _seed(app)
+    wid = await _seed_failed_step(app, status="running")
+
+    r = await client.post(
+        f"{API}/control/runtime-circuits/{RUNTIME}/resume",
+        json={"retry": {"workflow_id": wid, "step_id": "S1"}},
+        headers=human_headers())
+    assert r.status_code == 200, r.text
+    assert r.json()["retry"]["retried"] is False
+    assert _step_row(app, wid)["status"] == "running"
+
+
 async def test_manual_resume_unknown_runtime_is_404(client):
     r = await client.post(
         f"{API}/control/runtime-circuits/no-such-runtime/resume",

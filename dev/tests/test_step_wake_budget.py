@@ -201,7 +201,7 @@ def test_non_retryable_budget_failure_is_not_overridden(env):
     step = _step(conn, wid)
     assert step["status"] == "failed"
     # #369/#376 keep their own class; wake-budget escalation does not fire.
-    assert step["failure_reason"] == "agent_error"
+    assert step["failure_reason"] == "token_budget_exceeded"
     assert _todos(conn) == []
 
 
