@@ -372,7 +372,8 @@ async def test_acceptance_decision_on_s3_blocks_only_s3_path(client, app):
 # ---------------------------------------------------------------------------
 
 
-async def test_acceptance_restart_mid_run_auto_resumes(client, app):
+async def test_acceptance_restart_mid_run_auto_resumes(
+        client, app, requires_supported_platform):
     await _seed(client, app)
     await _task(client, "T-E2E-RESTART")
     wf = _create_workflow(app, "T-E2E-RESTART", delivery_definition())
@@ -421,7 +422,8 @@ async def test_acceptance_restart_mid_run_auto_resumes(client, app):
     assert (await _running(client, wf["id"])) == {"deliver.S1.review"}
 
 
-async def test_acceptance_restart_recovery_cap_enforced(client, app):
+async def test_acceptance_restart_recovery_cap_enforced(
+        client, app, requires_supported_platform):
     await _seed(client, app)
     await _task(client, "T-E2E-CAP")
     wf = _create_workflow(app, "T-E2E-CAP", delivery_definition())

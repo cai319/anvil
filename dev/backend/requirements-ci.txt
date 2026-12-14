@@ -18,6 +18,8 @@ langgraph==1.2.16
 langgraph-checkpoint-sqlite==3.1.2
 aiosqlite==0.22.1
 python-multipart==0.0.32
+# Build backend for tests/test_prompt_templates.py's `pip wheel --no-build-isolation`.
+setuptools==84.0.0
 pytest==9.1.1
 pytest-asyncio==1.4.0
 PyYAML==6.0.3

@@ -65,6 +65,14 @@ def _reset_feature_flags():
 
 
 @pytest.fixture
+def requires_supported_platform():
+    import platform
+
+    if platform.system() not in ("Darwin", "Windows"):
+        pytest.skip("agent process manager supports macOS/Windows only")
+
+
+@pytest.fixture
 def app(tmp_path):
     """构建一个隔离的 FastAPI app（临时 SQLite + 测试鉴权旁路）。"""
     cfg = {"db_url": f"sqlite+aiosqlite:///{tmp_path}/test.db", "test_auth": True}

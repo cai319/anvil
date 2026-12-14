@@ -181,7 +181,8 @@ async def test_task_delete_cascades(client):
                              headers=auth_headers())).status_code == 404
 
 
-async def test_task_delete_requires_force_with_active_run(client):
+async def test_task_delete_requires_force_with_active_run(
+        client, requires_supported_platform):
     await _seed(client)
     await client.post(f"{API}/tasks", json={"id": "T-DEL2", "title": "活动任务"},
                       headers=auth_headers())
@@ -205,7 +206,8 @@ async def test_task_cancel_and_reopen(client):
     assert reopened.json()["status"] == "todo"
 
 
-async def test_run_restart_full_reset_and_release(client):
+async def test_run_restart_full_reset_and_release(
+        client, requires_supported_platform):
     await _seed(client)
     await client.post(f"{API}/me/memory", json={"content": "会被清掉的记忆"}, headers=auth_headers())
     run = (await client.post(f"{API}/runs", json={"role_slug": "qa-role"}, headers=auth_headers())).json()
