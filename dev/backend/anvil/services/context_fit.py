@@ -208,6 +208,15 @@ def _evidence(conn: sqlite3.Connection, run, *, workflow_id=None,
          for row in subagent_rows), default=0)
     supports = _supports_subagents(conn, run, role) if run else False
     protocol_present = bool(subagent_hint and supports)
+    catalog_items: tuple[str, ...] = ()
+    try:
+        from . import roles as roles_service
+        tools = roles_service.get_tools(conn, role) or {}
+        catalog_items = tuple(
+            [str(item) for item in (tools.get("skills") or [])]
+            + [f"mcp:{item}" for item in (tools.get("mcp") or [])])
+    except Exception:  # noqa: BLE001 — catalog evidence is best-effort
+        catalog_items = ()
 
     evidence = context_policy.ContextFitEvidence(
         rotation_count=_as_int(_row_get(run, "context_rotation_count"), 0),
@@ -222,6 +231,9 @@ def _evidence(conn: sqlite3.Connection, run, *, workflow_id=None,
         effective_window=config.TASK_CONTEXT_BUDGET_TOKENS,
         tool_catalog_tokens=0,
         tool_catalog_limit_tokens=0,
+        tool_catalog_items=catalog_items,
+        tool_catalog_limit_items=(
+            context_policy.DEFAULT_TOOL_CATALOG_LIMIT_ITEMS),
         repeated_file_signatures=repeated,
         repeated_tool_signatures=repeated,
         acceptance_item_count=acceptance,

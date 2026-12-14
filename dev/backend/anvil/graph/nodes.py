@@ -28,6 +28,7 @@ from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..platform import factory
 from ..services import (
+    context_fit_config as context_fit_config_service,
     context_manifest as context_manifest_service,
     context_policy as context_policy_service,
     failure_taxonomy,
@@ -274,10 +275,17 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
         env.setdefault(
             "CLAUDE_CODE_DISABLE_1M_CONTEXT",
             "1" if config.CLAUDE_DISABLE_1M_CONTEXT else "0")
-        env.setdefault(
-            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-            str(context_policy_service.auto_compact_window(
-                config.CLAUDE_AUTO_COMPACT_WINDOW)))
+        window = config.CLAUDE_AUTO_COMPACT_WINDOW
+        try:
+            override = context_fit_config_service.get_step_override(
+                conn, run.get("workflow_id"), run.get("step_id"))
+            if override and override.get("window_tokens"):
+                cap = context_policy_service.parse_context_fit_flags().global_cap
+                window = min(int(override["window_tokens"]), int(cap))
+        except Exception:  # noqa: BLE001 — the override is additive
+            pass
+        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(
+            context_policy_service.auto_compact_window(window))
     return (
         executable,
         list(sess.get("args_new") or []),
@@ -732,7 +740,7 @@ def _render_invocation(conn: sqlite3.Connection, run: dict, task: dict | None,
     return executable, args, cwd, env, timeout
 
 
-def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: str, role_slug: str) -> None:
+def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: str, role_slug: str, *, run=None) -> None:
     """投影角色勾选的 skill/MCP + 工具 allowlist（design §3.5 步骤 3–4）。
 
     优先用 run 冻结快照中的 tools（配置快照语义：中途改配置不影响已开始的运行），
@@ -741,6 +749,17 @@ def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: 
     tools = (effective.get("projection") or {}).get("tools") or roles_service.get_tools(conn, role_slug)
     selected_skills = tools.get("skills", [])
     selected_mcp = tools.get("mcp", [])
+    if run is not None:
+        try:
+            override = context_fit_config_service.get_step_override(
+                conn, run.get("workflow_id"), run.get("step_id"))
+        except Exception:  # noqa: BLE001
+            override = None
+        if override:
+            if override.get("skills") is not None:
+                selected_skills = list(override["skills"])
+            if override.get("mcp") is not None:
+                selected_mcp = list(override["mcp"])
     runtime_id = _runtime_id(effective) or config.DEFAULT_RUNTIME
     definition = runtime_service.load_definitions().get(runtime_id) or {}
     cat = definition.get("catalog") or {}
@@ -913,7 +932,7 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         protocol="",
         stable_only=stable_projection,
     )
-    _project_catalog(conn, effective, workspace_path, run["role_slug"])
+    _project_catalog(conn, effective, workspace_path, run["role_slug"], run=run)
     if app_config.CONTEXT_MANIFEST_ENABLED:
         memory = str(ctx.get("memory") or "")
         notes = "\n".join(str(x) for x in (ctx.get("notes") or []))
