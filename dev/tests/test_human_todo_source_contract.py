@@ -101,7 +101,7 @@ EXPECTED_INBOX_KINDS: dict[str, str] = {
     "acceptance": "decision",
     "gate": "gate",
     "finding": "finding",
-    "finding_board": "finding",
+    "finding_board": "finding_board",
     "board_draft": "draft",
     "delegation": "delegation",
     "task_review": "review",

@@ -79,10 +79,11 @@ async def test_inbox_review_survives_non_gating_findings_only(
 
     items = (await _inbox(client))["items"]
     assert any(item["id"] == "review:T-NONGATE" for item in items)
-    assert not any(item["kind"] == "finding" for item in items)
+    assert not any(
+        item["kind"] in ("finding", "finding_board") for item in items)
 
 
-async def test_inbox_finding_board_surfaces_only_for_gating_finding(
+async def test_inbox_finding_board_is_one_card_without_per_finding_duplicate(
         client, seeded, app):
     await client.post("/api/v1/tasks", json=task_payload(
         id="T-GATE-F"), headers=auth_headers())
@@ -106,14 +107,15 @@ async def test_inbox_finding_board_surfaces_only_for_gating_finding(
 
     items = (await _inbox(client))["items"]
     assert not any(item["id"] == "review:T-GATE-F" for item in items)
-    # H6: the gating finding gets its own card, and the board keeps the summary.
-    per_finding = next(item for item in items
-                       if item["object_type"] == "finding")
-    assert per_finding["object_id"] == "F-HIGH"
-    board = next(item for item in items
-                 if item["object_type"] == "finding_board")
-    assert board["task_id"] == "T-GATE-F"
-    assert board["meta"]["finding_pending"] == 1
+    # One board card is the confirmation gate; the gating finding is confirmed
+    # inside the board, not as a separate inbox item.
+    boards = [item for item in items
+              if item["object_type"] == "finding_board"]
+    assert [item["id"] for item in boards] == ["finding:T-GATE-F"]
+    assert boards[0]["kind"] == "finding_board"
+    assert boards[0]["task_id"] == "T-GATE-F"
+    assert boards[0]["meta"]["finding_pending"] == 1
+    assert not any(item["object_type"] == "finding" for item in items)
 
 
 async def test_inbox_items_carry_task_title_and_actor(client, seeded):

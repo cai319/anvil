@@ -412,32 +412,36 @@ def _derive_gates(conn: sqlite3.Connection) -> list[TodoDraft]:
     return out
 
 
-def _submitted_boards(conn: sqlite3.Connection) -> list:
+#: Task statuses that surface a finding-board confirmation card. A completed
+#: board is a final-review gate, so only ``in_review`` tasks need the human to
+#: confirm it; an ``in_progress`` task is still being worked and the human has
+#: nothing actionable yet (#289). Other callers (legacy per-finding cards,
+#: delegation/task-review suppression) keep their broader status set.
+_BOARD_TASK_STATUSES: tuple[str, ...] = ("in_review",)
+
+
+def _submitted_boards(
+        conn: sqlite3.Connection,
+        task_statuses: tuple[str, ...] = ("in_review", "in_progress")) -> list:
     from . import human_wait
 
     return human_wait.completed_boards_with_submitted_findings(
-        conn, task_statuses=("in_review", "in_progress"))
+        conn, task_statuses=task_statuses)
 
 
 def _derive_findings(conn: sqlite3.Connection) -> list[TodoDraft]:
     from . import findings as findings_service
 
-    board_task_ids = {str(board["task_id"])
-                      for board in _submitted_boards(conn)}
-    # A per-finding todo needs the board to be confirmable. With no board row
-    # (unit fixtures / legacy tasks) the finding itself is the signal; with a
-    # board, it must be completed and free of role rework.
+    # A task with an issue-board row confirms its findings *inside the board*:
+    # the single ``finding_board`` card is the human action, and per-finding
+    # cards would duplicate it. Only legacy tasks with no board row (unit
+    # fixtures / old data) still get one ``finding_item`` card per finding.
     try:
-        board_state = {
-            str(row["task_id"]): str(row["status"])
-            for row in conn.execute(
-                "SELECT task_id, status FROM task_finding_boards").fetchall()}
-        rework_tasks = {
+        board_task_ids = {
             str(row["task_id"]) for row in conn.execute(
-                "SELECT DISTINCT task_id FROM task_findings "
-                "WHERE status='changes_requested'").fetchall()}
+                "SELECT task_id FROM task_finding_boards").fetchall()}
     except sqlite3.OperationalError:
-        board_state, rework_tasks = {}, set()
+        board_task_ids = set()
     submitted_tasks = [str(row["task_id"]) for row in conn.execute(
         "SELECT DISTINCT f.task_id FROM task_findings f "
         "JOIN tasks t ON t.id=f.task_id "
@@ -445,9 +449,7 @@ def _derive_findings(conn: sqlite3.Connection) -> list[TodoDraft]:
         "AND t.archived_at IS NULL").fetchall()]
     eligible_tasks = [
         task_id for task_id in submitted_tasks
-        if task_id not in board_state
-        or (board_state[task_id] == "completed"
-            and task_id not in rework_tasks)]
+        if task_id not in board_task_ids]
     gating_by_task = findings_service.gating_pending_batch(
         conn, eligible_tasks, statuses=("submitted",))
     out: list[TodoDraft] = []
@@ -468,7 +470,7 @@ def _derive_findings(conn: sqlite3.Connection) -> list[TodoDraft]:
 
 
 def _derive_finding_boards(conn: sqlite3.Connection) -> list[TodoDraft]:
-    boards = _submitted_boards(conn)
+    boards = _submitted_boards(conn, task_statuses=_BOARD_TASK_STATUSES)
     board_task_ids = {str(board["task_id"]) for board in boards}
     reviewers_by_task: dict[str, list[str]] = {}
     if board_task_ids:
@@ -994,7 +996,10 @@ _project_decision = _project_decision_packet
 _project_acceptance = _project_decision_packet
 
 _project_slice_decision = _simple_project("slice_decision")
-_project_finding_board = _simple_project("finding")
+# Keep the legacy ``finding:<task_id>`` item-id prefix for confirmation/dedup
+# compatibility, but expose a distinct inbox kind so the UI can tell a board
+# from a per-finding card.
+_project_finding_board = _simple_project("finding", "finding_board")
 _project_board_draft = _simple_project("draft")
 _project_delegation = _simple_project("delegation")
 _project_task_review = _simple_project("review")
@@ -1324,7 +1329,7 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
         id="finding_board",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "finding_board", "confirm_board",
-                          True, "finding"),),
+                          True, "finding_board"),),
         derive=_derive_finding_boards,
         project=_project_finding_board),
     SourceDef(
