@@ -503,13 +503,16 @@ def escalate_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
         wf = services.workflow.escalate_step(
             conn, wid, sid, auth.role, str(body.get("reason") or ""),
             body.get("triggers"), body.get("proposed_decision"),
-            body.get("proposed_feedback"), auth.run_id)
+            body.get("proposed_feedback"), auth.run_id,
+            evidence=body.get("evidence"))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except services.evidence.EvidenceResolutionError as exc:
+        raise HTTPException(status_code=422, detail=exc.as_dict())
     events.publish("task", {"id": wf["task_id"], "kind": "step_escalated", "slice_id": sid, "workflow_id": wid})
     return strip_deprecated_cycle_fields(wf)
 

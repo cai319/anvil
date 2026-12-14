@@ -152,7 +152,7 @@ export function GateReviewDrawer({
       return;
     }
     if (approve && stale && !acknowledgeStale) {
-      setError("证据已过期，请先确认接受过期证据或刷新证据");
+      setError("本步骤证据已过期：请附新鲜证据（decide/escalate）或勾选确认接受");
       return;
     }
     if (isDecision && manualItems.some((item) => !manualVerdicts[item.id!]?.status)) {
@@ -259,7 +259,11 @@ export function GateReviewDrawer({
                   <span className={`badge ${packet.status === "pending_human" ? "badge-in_review" : packet.status === "pending_ai" ? "badge-in_progress" : "badge-todo"}`}>
                     {packet.status === "pending_human" ? "等待人工" : packet.status === "pending_ai" ? "等待 AI" : "已决策"}
                   </span>
-                  {stale && <span className="badge gate-stale">证据过期</span>}
+                  {stale && (
+                    <span className="badge gate-stale" title="TTL 只约束本步骤自己的证据；上游证据不计入">
+                      本步骤证据过期
+                    </span>
+                  )}
                   {taskId && (
                     <a className="small" href={taskDeliverablesHref(taskId)}>查看交付件</a>
                   )}
@@ -597,11 +601,17 @@ export function GateReviewDrawer({
               )}
 
               {stale && (
-                <label className="gate-check-line">
-                  <input type="checkbox" checked={acknowledgeStale}
-                    onChange={(e) => setAcknowledgeStale(e.target.checked)} />
-                  我已确认证据可能过期，仍按当前材料决策
-                </label>
+                <>
+                  <label className="gate-check-line">
+                    <input type="checkbox" checked={acknowledgeStale}
+                      onChange={(e) => setAcknowledgeStale(e.target.checked)} />
+                    我已确认本步骤证据过期，仍按当前材料决策
+                  </label>
+                  <p className="muted">
+                    推荐先补齐本步骤的新鲜证据（decide/escalate --evidence-file）或勾选确认接受；
+                    刷新证据只重建证据包，不能复活上游的旧证据。
+                  </p>
+                </>
               )}
 
               {reworkChoices.length > 0 && (

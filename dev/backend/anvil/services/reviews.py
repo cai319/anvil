@@ -117,11 +117,50 @@ def normalize_evidence(items) -> list[dict]:
     return out
 
 
+def _upstream_step_ids(packet: dict | None) -> set[str]:
+    """Step ids whose evidence was merged into this packet as upstream.
+
+    Historical packets predate the ``origin`` tag; they are recognised by the
+    ``<step_id>:<evidence_id>`` prefix convention or the raw ``upstream_json``
+    column (e.g. when callers build a packet straight from a DB row).
+    """
+    packet = packet or {}
+    raw = packet.get("upstream")
+    if raw is None:
+        raw = jloads(packet.get("upstream_json") or "[]", [])
+    out: set[str] = set()
+    for item in raw or []:
+        if isinstance(item, dict) and item.get("step_id"):
+            out.add(str(item["step_id"]))
+    return out
+
+
+def _entry_is_upstream(entry: dict, upstream_ids: set[str]) -> bool:
+    """Upstream evidence never ages out this step's decision packet.
+
+    ``origin`` is the explicit tag on new packets; for historical packets fall
+    back to the id prefix baked in by ``ensure_packet``.
+    """
+    origin = entry.get("origin")
+    if origin is not None:
+        return str(origin) == "upstream"
+    entry_id = str(entry.get("id") or "")
+    prefix = entry_id.split(":", 1)[0] if ":" in entry_id else ""
+    return bool(prefix) and prefix in upstream_ids
+
+
 def packet_has_stale_evidence(packet: dict | None) -> bool:
-    """按当前时间重新判断证据新鲜度，不能只依赖建包时冻结的 fresh 标记。"""
+    """按当前时间重新判断证据新鲜度，不能只依赖建包时冻结的 fresh 标记。
+
+    TTL 只约束本步骤自己的证据；上游（depends_on）证据由上游自己的审批门
+    负责，不能因为它已停留超过 24h 就把下游决策反复升级人工。
+    """
     now = datetime.now(timezone.utc)
+    upstream_ids = _upstream_step_ids(packet)
     for entry in (packet or {}).get("evidence") or []:
         if not isinstance(entry, dict):
+            continue
+        if _entry_is_upstream(entry, upstream_ids):
             continue
         if not entry.get("fresh", True):
             return True
@@ -189,7 +228,10 @@ def escalation_triggers(step: dict, packet: dict | None, *,
     if step.get("evidence_required") and not _evidence_resolves(
             conn, step, packet, task_id=task_id, run_id=run_id):
         triggers.add("evidence_missing")
-    if any(not e.get("fresh", True) for e in evidence):
+    # 上游证据只用于解析 evidence_missing；过期只算本步骤自己的证据。
+    upstream_ids = _upstream_step_ids(packet)
+    if any(not e.get("fresh", True) for e in evidence
+           if isinstance(e, dict) and not _entry_is_upstream(e, upstream_ids)):
         triggers.add("evidence_stale")
     if any(a.get("status") == "unmet" for a in (packet or {}).get("acceptance") or []):
         triggers.add("acceptance_unmet")
@@ -280,7 +322,8 @@ def _acceptance(conn: sqlite3.Connection, wf: dict, step: dict,
     return out
 
 
-def _evidence(step: dict) -> list[dict]:
+def _evidence(step: dict, *, origin: str | None = None,
+              source_step_id: str | None = None) -> list[dict]:
     provided = step.get("evidence")
     raw = provided if isinstance(provided, list) else jloads(
         step.get("evidence_json") or "[]", [])
@@ -309,6 +352,8 @@ def _evidence(step: dict) -> list[dict]:
             "digest": item.get("digest") or item.get("sha256"),
             "captured_at": captured,
             "fresh": fresh,
+            "origin": origin,
+            "source_step_id": source_step_id,
         })
     summary = str(step.get("summary") or "").strip()
     if summary:
@@ -320,6 +365,8 @@ def _evidence(step: dict) -> list[dict]:
             "digest": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
             "captured_at": step.get("ended_at") or step.get("updated_at"),
             "fresh": True,
+            "origin": origin,
+            "source_step_id": source_step_id,
         })
     return out
 
@@ -405,13 +452,38 @@ def set_packet_artifact(conn: sqlite3.Connection, packet_id: str,
         (jdumps(bundle), jdumps(entries), _digest(entries), packet_id))
 
 
+def _refreshed_entry(entry: dict) -> dict:
+    """Explicitly re-supplied evidence is current-step evidence.
+
+    Recompute freshness from ``captured_at`` (defaulting to now) so the packet
+    reflects the refresh instead of the old copy, and drop any inherited
+    upstream tag from the replaced entry.
+    """
+    refreshed = dict(entry)
+    captured = refreshed.get("captured_at") or now_iso()
+    refreshed["captured_at"] = captured
+    try:
+        captured_dt = datetime.fromisoformat(str(captured))
+        if captured_dt.tzinfo is None:
+            captured_dt = captured_dt.replace(tzinfo=timezone.utc)
+        within_ttl = (datetime.now(timezone.utc) - captured_dt
+                      <= timedelta(hours=EVIDENCE_TTL_HOURS))
+    except (TypeError, ValueError):
+        within_ttl = True
+    refreshed["fresh"] = bool(refreshed.get("fresh", True)) and within_ttl
+    refreshed["origin"] = "step"
+    return refreshed
+
+
 def attach_packet_evidence(conn: sqlite3.Connection, packet_id: str,
                            entries: list[dict]) -> None:
-    """Append resolved evidence refs to an existing packet (additive).
+    """Merge resolved evidence into an existing packet.
 
-    Used when a decider supplies evidence at answer time: the packet keeps one
-    evidence list and digest, so the decision record can reference exactly what
-    it was deciding on.
+    Used when a decider supplies evidence at answer time. A supplied entry that
+    shares ``(kind, ref)`` with an existing entry REPLACES it in place (including
+    an upstream copy) and refreshes ``captured_at``/``fresh``/digest, so
+    ``decide/escalate --evidence-file`` is a real refresh rather than a no-op.
+    New refs are appended.
     """
     row = conn.execute(
         "SELECT evidence_json FROM gate_packets WHERE id=?", (packet_id,)
@@ -419,23 +491,39 @@ def attach_packet_evidence(conn: sqlite3.Connection, packet_id: str,
     if row is None:
         return
     current = jloads(row["evidence_json"] or "[]", [])
-    seen = {(str(e.get("kind")), str(e.get("ref")))
-            for e in current if isinstance(e, dict)}
-    changed = False
+    supplied: dict[tuple[str, str], dict] = {}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         key = (str(entry.get("kind")), str(entry.get("ref")))
-        if key in seen:
+        supplied[key] = _refreshed_entry(entry)
+    if not supplied:
+        return
+    merged: list[dict] = []
+    replaced: set[tuple[str, str]] = set()
+    changed = False
+    for existing in current:
+        if not isinstance(existing, dict):
+            merged.append(existing)
             continue
-        seen.add(key)
-        current.append(entry)
+        key = (str(existing.get("kind")), str(existing.get("ref")))
+        if key not in supplied:
+            merged.append(existing)
+            continue
         changed = True
+        if key in replaced:
+            continue  # drop duplicate copies (e.g. upstream + current-step)
+        merged.append(supplied[key])
+        replaced.add(key)
+    for key, entry in supplied.items():
+        if key not in replaced:
+            merged.append(entry)
+            changed = True
     if not changed:
         return
     conn.execute(
         "UPDATE gate_packets SET evidence_json=?, evidence_digest=? WHERE id=?",
-        (jdumps(current), _digest(current), packet_id))
+        (jdumps(merged), _digest(merged), packet_id))
 
 
 def decisions_for_step(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> list[dict]:
@@ -465,7 +553,8 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
     if current and current["revision"] >= revision:
         revision = current["revision"] + 1
     authority = authority_of(step)
-    evidence = _evidence(step)
+    evidence = _evidence(step, origin="step",
+                         source_step_id=step.get("step_id"))
     upstream = []
     by_id = {s["step_id"]: s for s in wf.get("steps") or []}
     for dep in step.get("depends_on") or []:
@@ -476,7 +565,8 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
                 "summary": up.get("summary"), "decision": up.get("status"),
             })
             # Decision packets must show the evidence they are deciding on.
-            for item in _evidence(up):
+            # Tag it upstream: its TTL belongs to the upstream step's own gate.
+            for item in _evidence(up, origin="upstream", source_step_id=dep):
                 tagged = {**item, "id": f"{dep}:{item['id']}"}
                 if tagged not in evidence:
                     evidence.append(tagged)
