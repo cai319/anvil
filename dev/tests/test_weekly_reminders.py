@@ -191,6 +191,27 @@ def test_daily_review_fires_when_role_has_recent_activity(conn, source):
     assert _skip_audits(conn) == []
 
 
+def test_reminder_run_uses_fresh_aux_slot(conn):
+    """#364: reminder/daily-review runs get their own aux:<run_id> slot."""
+    _create_dev(conn)
+    _seed_activity(conn, "activity", NOW - timedelta(hours=1))
+    _make_daily_due(conn)
+
+    assert reminders_service.fire_due_reminders(conn, now=NOW) == 1
+
+    run = conn.execute(
+        "SELECT * FROM runs WHERE role_slug='dev' AND prompt=?",
+        (roles_service.DAILY_REVIEW_PROMPT,)).fetchone()
+    assert run is not None
+    assert run["completion_policy"] == "turn"
+    assert run["stage"] == f"aux:{run['id']}"
+    audit = conn.execute(
+        "SELECT payload_json FROM audit WHERE action='context.aux_slot_allocated'"
+        " AND role_slug='dev'").fetchone()
+    assert audit is not None
+    assert jloads(audit["payload_json"], {})["run_id"] == run["id"]
+
+
 def test_prior_daily_review_run_does_not_count_as_activity(conn):
     """上一次自动复盘自身的 Run 不算活动，否则门控每天都会误触发。"""
     _create_dev(conn)
