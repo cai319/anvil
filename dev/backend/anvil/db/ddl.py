@@ -1240,6 +1240,29 @@ CREATE INDEX IF NOT EXISTS idx_role_evaluation_annotations_eval
     ON role_evaluation_annotations(evaluation_id, created_at);
 """
 
+# #367: baseline replay cache for paired RSI evaluation. Keyed by the immutable
+# identity of the comparison; candidate replays are never stored here. The
+# role slug is part of the key because a baseline replay materializes a
+# role-specific home even when two roles share one suite/version number.
+EVAL_REPLAY_CACHE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS eval_replay_cache (
+    role_slug                 TEXT NOT NULL,
+    suite_digest              TEXT NOT NULL,
+    baseline_version          INTEGER NOT NULL,
+    item_digest               TEXT NOT NULL,
+    eval_config_digest        TEXT NOT NULL,
+    baseline_working_set_hash TEXT NOT NULL,
+    result_json               TEXT NOT NULL,
+    created_at                TEXT NOT NULL,
+    PRIMARY KEY (
+        role_slug, suite_digest, baseline_version, item_digest,
+        eval_config_digest, baseline_working_set_hash
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_eval_replay_cache_suite
+    ON eval_replay_cache(role_slug, suite_digest, baseline_version);
+"""
+
 # RSI observation business-key identity (#332 / v1.85.1). The observation stays
 # the `rsi.observation` event; this table is the unique identity
 # `(role, task, completion_key)` so retries/repeated closeout cannot inflate
