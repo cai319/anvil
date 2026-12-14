@@ -26,6 +26,201 @@ def record(conn: sqlite3.Connection, role: str | None, task_id: str | None,
     conn.commit()
 
 
+#: Token attribution dimensions accepted by :func:`breakdown`.
+BREAKDOWN_GROUPS = ("origin", "status", "role", "stage", "day")
+
+_SUM_COLUMNS = """COALESCE(SUM({t}input_tokens),0) AS input,
+                     COALESCE(SUM({t}output_tokens),0) AS output,
+                     COALESCE(SUM({t}cache_read_tokens),0) AS cache_read,
+                     COALESCE(SUM({t}cache_creation_tokens),0) AS cache_creation,
+                     COUNT(*) AS records"""
+
+
+def _agg(row) -> dict:
+    """Same accounting as :func:`summary`: input includes cache read/creation."""
+    inp_raw = int(row["input"] or 0)
+    cache_read = int(row["cache_read"] or 0)
+    cache_creation = int(row["cache_creation"] or 0)
+    inp = inp_raw + cache_read + cache_creation
+    out = int(row["output"] or 0)
+    prompt = inp
+    return {"input_tokens": inp, "output_tokens": out, "total_tokens": inp + out,
+            "cache_read_tokens": cache_read,
+            "cache_creation_tokens": cache_creation,
+            "cache_hit_rate": round(cache_read / prompt, 4) if prompt else 0.0}
+
+
+def _filters(conn: sqlite3.Connection, *, prefix: str = "",
+             scope: str | None = None, date_from: str | None = None,
+             date_to: str | None = None,
+             since_reset: bool = False) -> tuple[list[str], list, str | None]:
+    clauses: list[str] = []
+    params: list = []
+    reset = reset_at(conn) if since_reset else None
+    col = f"{prefix}recorded_at" if prefix else "recorded_at"
+    if reset:
+        clauses.append(f"{col} >= ?")
+        params.append(reset)
+    if scope:
+        clauses.append(f"{prefix}role_slug=?")
+        params.append(scope)
+    if date_from:
+        clauses.append(f"{col} >= ?")
+        params.append(date_from)
+    if date_to:
+        clauses.append(f"{col} <= ?")
+        params.append(date_to)
+    return clauses, params, reset
+
+
+def breakdown(conn: sqlite3.Connection, group_by: str, *, scope: str | None = None,
+              date_from: str | None = None, date_to: str | None = None,
+              since_reset: bool = False) -> dict:
+    """Aggregate ``token_usage`` by origin/status/role/stage/day.
+
+    Rows whose ``run_id`` has no matching ``runs`` row (or is NULL) fall into
+    the ``unknown`` group rather than being dropped.
+    """
+    if group_by not in BREAKDOWN_GROUPS:
+        raise ValueError(f"unsupported breakdown group: {group_by}")
+    expressions = {
+        "origin": "COALESCE(r.origin, 'unknown')",
+        "status": "COALESCE(r.status, 'unknown')",
+        "role": "COALESCE(t.role_slug, r.role_slug, 'unknown')",
+        "stage": "COALESCE(r.stage, 'unknown')",
+        "day": "substr(t.recorded_at,1,10)",
+    }
+    clauses, params, _ = _filters(
+        conn, prefix="t.", scope=scope, date_from=date_from, date_to=date_to,
+        since_reset=since_reset)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    order = ("grp ASC" if group_by == "day"
+             else "(SUM(t.input_tokens)+SUM(t.output_tokens)+"
+                  "SUM(t.cache_read_tokens)+SUM(t.cache_creation_tokens)) DESC, grp")
+    rows = conn.execute(
+        f"""SELECT {expressions[group_by]} AS grp,
+                   {_SUM_COLUMNS.format(t="t.")},
+                   COUNT(DISTINCT t.run_id) AS runs
+              FROM token_usage t LEFT JOIN runs r ON r.id = t.run_id{where}
+             GROUP BY grp ORDER BY {order}""", params)
+    groups = [{
+        group_by: r["grp"] or "unknown",
+        **_agg(r),
+        "records": int(r["records"] or 0),
+        "runs": int(r["runs"] or 0),
+    } for r in rows]
+    return {"group_by": group_by, "groups": groups}
+
+
+def top_runs(conn: sqlite3.Connection, limit: int = 20, since: str | None = None,
+             *, scope: str | None = None, date_to: str | None = None,
+             since_reset: bool = False) -> list[dict]:
+    """Top Runs by cache-read tokens (the runaway-session signal)."""
+    clauses, params, reset = _filters(
+        conn, prefix="t.", scope=scope, date_from=since, date_to=date_to,
+        since_reset=since_reset)
+    clauses.insert(0, "t.run_id IS NOT NULL")
+    where = " WHERE " + " AND ".join(clauses)
+    rows = conn.execute(
+        f"""SELECT t.run_id,
+                   COALESCE(t.role_slug, r.role_slug, 'unknown') AS role,
+                   COALESCE(r.task_id, t.task_id) AS task_id,
+                   COALESCE(r.origin, 'unknown') AS origin,
+                   COALESCE(r.status, 'unknown') AS status,
+                   COALESCE(r.stage, 'unknown') AS stage,
+                   r.started_at, r.ended_at,
+                   {_SUM_COLUMNS.format(t="t.")},
+                   COUNT(DISTINCT t.run_id) AS runs
+              FROM token_usage t LEFT JOIN runs r ON r.id = t.run_id{where}
+             GROUP BY t.run_id
+             ORDER BY SUM(t.cache_read_tokens) DESC,
+                      (SUM(t.input_tokens)+SUM(t.output_tokens)+
+                       SUM(t.cache_read_tokens)+SUM(t.cache_creation_tokens)) DESC,
+                      t.run_id
+             LIMIT ?""", (*params, int(limit)))
+    return [{
+        "run_id": r["run_id"], "role": r["role"], "task_id": r["task_id"],
+        "origin": r["origin"], "status": r["status"], "stage": r["stage"],
+        "started_at": r["started_at"], "ended_at": r["ended_at"],
+        **_agg(r), "records": int(r["records"] or 0),
+        "runs": int(r["runs"] or 0),
+    } for r in rows]
+
+
+def run_total(conn: sqlite3.Connection, run_id: str) -> dict | None:
+    """Token attribution for a single Run; ``None`` when nothing is recorded."""
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+    usage = conn.execute(
+        f"""SELECT {_SUM_COLUMNS.format(t="")} FROM token_usage
+             WHERE run_id=?""", (run_id,)).fetchone()
+    if row is None and int(usage["records"] or 0) == 0:
+        return None
+    return {
+        "run_id": run_id,
+        "role": (row["role_slug"] if row is not None else None),
+        "task_id": (row["task_id"] if row is not None else None),
+        "origin": (row["origin"] if row is not None else None),
+        "status": (row["status"] if row is not None else None),
+        "stage": (row["stage"] if row is not None else None),
+        "started_at": (row["started_at"] if row is not None else None),
+        "ended_at": (row["ended_at"] if row is not None else None),
+        **_agg(usage), "records": int(usage["records"] or 0),
+    }
+
+
+def observability(conn: sqlite3.Connection, *, scope: str | None = None,
+                  date_from: str | None = None, date_to: str | None = None,
+                  since_reset: bool = False) -> dict:
+    """Cost-health metrics: cache hit rate, per-wake size and dedupe availability.
+
+    Per-wake context is read from ``context_manifests(kind='packet')``. Only
+    character counts are recorded today, so ``avg_tokens`` is an explicit null
+    placeholder instead of a fabricated estimate. Duplicate injection likewise
+    has no write-side source yet; the read-side shape is exposed unavailable.
+    """
+    clauses, params, reset = _filters(
+        conn, scope=scope, date_from=date_from, date_to=date_to,
+        since_reset=since_reset)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    usage = conn.execute(
+        f"""SELECT {_SUM_COLUMNS.format(t="")} FROM token_usage{where}""",
+        params).fetchone()
+    agg = _agg(usage)
+
+    cm_clauses = ["kind='packet'"]
+    cm_params: list = []
+    if scope:
+        cm_clauses.append("role_slug=?")
+        cm_params.append(scope)
+    for lower in (date_from, reset):
+        if lower:
+            cm_clauses.append("created_at >= ?")
+            cm_params.append(lower)
+    if date_to:
+        cm_clauses.append("created_at <= ?")
+        cm_params.append(date_to)
+    wake = conn.execute(
+        "SELECT COUNT(*) AS wakes, COALESCE(AVG(total_chars),0) AS avg_chars, "
+        "COALESCE(MAX(total_chars),0) AS max_chars FROM context_manifests "
+        "WHERE " + " AND ".join(cm_clauses), cm_params).fetchone()
+    wakes = int(wake["wakes"] or 0)
+    return {
+        **agg,
+        "per_wake_context": {
+            "source": "context_manifests.total_chars",
+            "wakes": wakes,
+            "avg_chars": round(float(wake["avg_chars"] or 0), 1),
+            "max_chars": int(wake["max_chars"] or 0),
+            "avg_tokens": None,  # no token-count source recorded yet
+        },
+        "duplicate_injection": {
+            "ratio": None,
+            "available": False,
+            "source": "not_recorded",
+        },
+    }
+
+
 def reset_at(conn: sqlite3.Connection) -> str | None:
     row = conn.execute(
         "SELECT value FROM settings WHERE key='token_reset_at'").fetchone()
