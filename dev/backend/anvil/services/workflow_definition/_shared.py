@@ -79,20 +79,10 @@ def _role_runtime_id(conn: sqlite3.Connection, role_slug: str | None) -> str | N
 
 def _runtime_supports_subagents(conn: sqlite3.Connection,
                                 role_slug: str | None) -> bool:
-    """与 `graph.nodes._supports_subagents` 同口径：DB capabilities → YAML 定义。"""
-    from .. import runtime as runtime_service
+    """能力门唯一 owner 在 ``subagent_hint``：DB capabilities → YAML 定义。"""
+    from .. import subagent_hint
 
-    runtime_id = _role_runtime_id(conn, role_slug)
-    if not runtime_id:
-        return False
-    row = runtime_service.get(conn, runtime_id) or {}
-    caps = row.get("capabilities") or {}
-    if isinstance(caps, str):
-        caps = jloads(caps, {})
-    if isinstance(caps, dict) and "supports_subagents" in caps:
-        return bool(caps["supports_subagents"])
-    definition = runtime_service.load_definitions().get(runtime_id) or {}
-    return bool((definition.get("capabilities") or {}).get("supports_subagents"))
+    return subagent_hint.supports_subagents_for_role(conn, role_slug)
 
 
 def _effective_hint(conn: sqlite3.Connection, role_slug: str | None, value,

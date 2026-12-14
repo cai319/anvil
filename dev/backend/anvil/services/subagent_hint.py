@@ -54,6 +54,42 @@ def _runtime_id(effective: dict) -> str | None:
     return runtime or None
 
 
+def _db_capability(conn: sqlite3.Connection, runtime_id: str) -> bool | None:
+    """``supports_subagents`` from the registered runtime row, if declared."""
+    from . import runtime as runtime_service
+
+    row = runtime_service.get(conn, runtime_id) or {}
+    db_caps = row.get("capabilities") or {}
+    if isinstance(db_caps, str):
+        db_caps = jloads(db_caps, {})
+    if isinstance(db_caps, dict) and "supports_subagents" in db_caps:
+        return bool(db_caps["supports_subagents"])
+    return None
+
+
+def _yaml_capability(runtime_id: str | None) -> bool:
+    """``supports_subagents`` from the packaged/user YAML definition."""
+    from . import runtime as runtime_service
+
+    definition = runtime_service.load_definitions().get(runtime_id) or {}
+    return bool((definition.get("capabilities") or {}).get(
+        "supports_subagents"))
+
+
+def _supports_from_effective(conn: sqlite3.Connection, effective: dict) -> bool:
+    caps = (effective.get("projection") or {}).get("runtime_capabilities")
+    if isinstance(caps, dict) and "supports_subagents" in caps:
+        return bool(caps["supports_subagents"])
+    runtime_id = _runtime_id(effective)
+    if runtime_id:
+        db_value = _db_capability(conn, runtime_id)
+        if db_value is not None:
+            return db_value
+    from .. import config
+
+    return _yaml_capability(runtime_id or config.DEFAULT_RUNTIME)
+
+
 def supports_subagents(conn: sqlite3.Connection, run: dict) -> bool:
     """Whether the run's runtime declares native subagent support.
 
@@ -62,28 +98,56 @@ def supports_subagents(conn: sqlite3.Connection, run: dict) -> bool:
     packaged YAML definition.
     """
     try:
-        from . import runtime as runtime_service
-
-        effective = _effective(conn, run)
-        caps = (effective.get("projection") or {}).get("runtime_capabilities")
-        if isinstance(caps, dict) and "supports_subagents" in caps:
-            return bool(caps["supports_subagents"])
-        runtime_id = _runtime_id(effective)
-        if runtime_id:
-            row = runtime_service.get(conn, runtime_id) or {}
-            db_caps = row.get("capabilities") or {}
-            if isinstance(db_caps, str):
-                db_caps = jloads(db_caps, {})
-            if isinstance(db_caps, dict) and "supports_subagents" in db_caps:
-                return bool(db_caps["supports_subagents"])
-        from .. import config
-
-        runtime_id = runtime_id or config.DEFAULT_RUNTIME
-        definition = runtime_service.load_definitions().get(runtime_id) or {}
-        return bool((definition.get("capabilities") or {}).get(
-            "supports_subagents"))
+        return _supports_from_effective(conn, _effective(conn, run))
     except Exception:  # noqa: BLE001 — capability lookup failure means "no"
         return False
+
+
+def supports_subagents_for_runtime(conn: sqlite3.Connection,
+                                   runtime_id: str | None) -> bool:
+    """Runtime-id oriented capability gate: DB capabilities → YAML definition.
+
+    Planning-time callers address an explicit runtime instead of a run
+    snapshot; an unknown or missing runtime means unsupported.
+    """
+    if not runtime_id:
+        return False
+    try:
+        db_value = _db_capability(conn, runtime_id)
+        if db_value is not None:
+            return db_value
+        return _yaml_capability(runtime_id)
+    except Exception:  # noqa: BLE001 — capability lookup failure means "no"
+        return False
+
+
+def _role_runtime_id(conn: sqlite3.Connection,
+                     role_slug: str | None) -> str | None:
+    """Role's bound runtime id, falling back to the system default runtime."""
+    if role_slug:
+        row = conn.execute(
+            "SELECT definition_json FROM roles WHERE slug=?",
+            (role_slug,)).fetchone()
+        if row is not None:
+            definition = jloads(row["definition_json"], {})
+            runtime = definition.get("runtime")
+            if isinstance(runtime, dict):
+                runtime = runtime.get("id")
+            if runtime:
+                return str(runtime)
+    from .. import config
+
+    return config.DEFAULT_RUNTIME
+
+
+def supports_subagents_for_role(conn: sqlite3.Connection,
+                                role_slug: str | None) -> bool:
+    """Role oriented capability gate for planning-time hint downgrades."""
+    try:
+        runtime_id = _role_runtime_id(conn, role_slug)
+    except Exception:  # noqa: BLE001 — capability lookup failure means "no"
+        return False
+    return supports_subagents_for_runtime(conn, runtime_id)
 
 
 def enabled(conn: sqlite3.Connection, run: dict | None) -> bool:
