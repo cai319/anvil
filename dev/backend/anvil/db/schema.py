@@ -88,6 +88,7 @@ from .migrations import (
     _migrate_run_completion_policy_v1,
     _migrate_run_recovery_v1,
     _migrate_run_snapshot_pin_v1,
+    _migrate_workflow_failure_note_v1,
     _migrate_workflow_snapshot_map_v1,
     _migrate_unpinned_legacy_v1,
     _migrate_runtime_canary_v162,
@@ -482,6 +483,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_run_snapshot_pin_v1(conn)
     # #338: workflow-fixed role -> published snapshot version map (additive).
     _migrate_workflow_snapshot_map_v1(conn)
+    # #368: technical-failure retry note injected into the cold retry CIC.
+    _migrate_workflow_failure_note_v1(conn)
     _migrate_dispatch_child_v1(conn)
     _migrate_delegation_scope_v1(conn)
     _migrate_delegation_request_v1(conn)

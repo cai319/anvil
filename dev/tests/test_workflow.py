@@ -1833,3 +1833,185 @@ def test_workflow_payload_exposes_canonical_progress(conn):
     assert payload["done_count"] == 2
     assert payload["total_count"] == 3
     assert payload["aggregate_status"] == "pending"
+
+
+class _FreshContextManager:
+    """Capture fresh-context requests without touching a real daemon."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def mark_needs_fresh_context(self, role, note="", task_id=None,
+                                 slice_key=None, slice_id=None, stage=None,
+                                 all_slices=False):
+        self.calls.append({
+            "role": role, "note": note, "task_id": task_id,
+            "slice_key": slice_key, "slice_id": slice_id, "stage": stage,
+            "all_slices": all_slices,
+        })
+
+
+def _insert_slice_session(conn, task_id, step, session_id="native-1"):
+    """Persist a Slice Native Session row for the step's work slot."""
+    from anvil.services import daemon_common
+
+    key = daemon_common.context_key(
+        task_id, step.get("cycle_key"), stage=step.get("stage"),
+        slice_id=step["step_id"])
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO role_task_sessions "
+        "(role_slug,task_key,task_id,slice_key,slice_id,stage,session_id,"
+        " status,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?, 'idle', ?, ?)",
+        (step["role_slug"], key, task_id, step.get("cycle_key"),
+         step["step_id"], step.get("stage"), session_id, now, now))
+    conn.commit()
+    return key
+
+
+def _start_failed_step(conn, tmp_path, log_text="boom: provider timeout\n"):
+    """Create a running step with a bound failed run that has a log tail."""
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "x", "role": "dev"}]})
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
+    log_path = tmp_path / "r1.log"
+    log_path.write_text(log_text, encoding="utf-8")
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, step_id, workflow_id, "
+        "log_path, started_at) VALUES ('r1','dev','T1','running','S1',?,?,?)",
+        (wf["id"], str(log_path), now_iso()))
+    conn.commit()
+    step = _step(wf_service.get_workflow(conn, wf["id"]), "S1")
+    return wf, step
+
+
+def test_technical_failure_clears_slice_session_and_injects_failure_note(
+        conn, tmp_path, monkeypatch):
+    """#368: a technical failure clears the Slice session and retries cold."""
+    monkeypatch.setattr(config, "AUTO_RECOVER_BACKOFF_SECONDS", 1.0)
+    wf, step = _start_failed_step(conn, tmp_path)
+    key = _insert_slice_session(conn, "T1", step)
+    mgr = _FreshContextManager()
+
+    wf_service.fail_step(
+        conn, wf["id"], "S1", "platform_timeout", "environment",
+        failure_class="platform_timeout", daemon=mgr)
+
+    step = _step(wf_service.get_workflow(conn, wf["id"]), "S1")
+    # The Slice Native Session is gone before the retry Run.
+    assert conn.execute(
+        "SELECT 1 FROM role_task_sessions WHERE role_slug=? AND task_key=?",
+        (step["role_slug"], key)).fetchone() is None
+    assert mgr.calls and mgr.calls[0]["task_id"] == "T1"
+    assert mgr.calls[0]["slice_id"] == "S1"
+    # A structured, bounded failure note is stored for the cold retry CIC.
+    assert step["failure_note"]
+    assert len(step["failure_note"]) <= 2000
+    assert "platform_timeout" in step["failure_note"]
+    assert "错误尾部" in step["failure_note"]
+    assert "boom: provider timeout" in step["failure_note"]
+    assert step["status"] == "pending" and step["recovery_count"] == 1
+    prompt = wf_service.step_prompt(
+        wf_service.get_workflow(conn, wf["id"]), step,
+        {"title": "t", "description": "d"})
+    assert "上次技术失败注记" in prompt
+    assert "platform_timeout" in prompt
+    # The next advance renders that note into the retry Run's cold CIC once.
+    conn.execute(
+        "UPDATE workflow_steps SET next_retry_at='2000-01-01T00:00:00+00:00' "
+        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+    conn.commit()
+    started: list[str] = []
+    wf_service.advance(
+        conn, wf["id"],
+        starter=lambda role, task_id, text, s: started.append(text) or {"id": "r2"})
+    assert started and "上次技术失败注记" in started[0]
+    assert "platform_timeout" in started[0]
+    retried = _step(wf_service.get_workflow(conn, wf["id"]), "S1")
+    assert not retried["failure_note"]
+
+
+def test_technical_failure_flag_rolls_back_to_session_reuse(conn, tmp_path, monkeypatch):
+    """Env rollback: disabling the change preserves the session (old behavior)."""
+    monkeypatch.setattr(config, "TECHNICAL_FAILURE_FRESH_CONTEXT", False)
+    wf, step = _start_failed_step(conn, tmp_path)
+    key = _insert_slice_session(conn, "T1", step)
+    mgr = _FreshContextManager()
+
+    wf_service.fail_step(
+        conn, wf["id"], "S1", "platform_timeout", "environment",
+        failure_class="platform_timeout", daemon=mgr)
+
+    step = _step(wf_service.get_workflow(conn, wf["id"]), "S1")
+    assert conn.execute(
+        "SELECT 1 FROM role_task_sessions WHERE role_slug=? AND task_key=?",
+        (step["role_slug"], key)).fetchone() is not None
+    assert mgr.calls == []
+    assert not step["failure_note"]
+    assert step["status"] == "pending"
+
+
+def test_human_failure_preserves_slice_session_and_never_injects_note(conn, tmp_path):
+    """Human rejection/rework/clarification keep the existing session."""
+    wf, step = _start_failed_step(conn, tmp_path)
+    key = _insert_slice_session(conn, "T1", step)
+    mgr = _FreshContextManager()
+
+    wf_service.fail_step(
+        conn, wf["id"], "S1", "human_rejected", "agent_error",
+        failure_class="human_rejected", daemon=mgr)
+
+    step = _step(wf_service.get_workflow(conn, wf["id"]), "S1")
+    assert conn.execute(
+        "SELECT 1 FROM role_task_sessions WHERE role_slug=? AND task_key=?",
+        (step["role_slug"], key)).fetchone() is not None
+    assert mgr.calls == []
+    assert not step["failure_note"]
+
+
+def test_token_budget_exceeded_is_not_a_technical_failure(conn, tmp_path):
+    """#369: a budget breach waits for a human and must not clear the session."""
+    wf, step = _start_failed_step(conn, tmp_path)
+    key = _insert_slice_session(conn, "T1", step)
+    mgr = _FreshContextManager()
+
+    wf_service.fail_step(
+        conn, wf["id"], "S1", "token_budget_exceeded", "agent_error",
+        failure_class="token_budget_exceeded", daemon=mgr)
+
+    step = _step(wf_service.get_workflow(conn, wf["id"]), "S1")
+    assert conn.execute(
+        "SELECT 1 FROM role_task_sessions WHERE role_slug=? AND task_key=?",
+        (step["role_slug"], key)).fetchone() is not None
+    assert mgr.calls == []
+    assert not step["failure_note"]
+    # Non-retryable: the step fails for a human decision instead of respawning.
+    assert step["status"] == "failed"
+
+
+def test_system_restart_does_not_consume_failure_budget_or_clear_session(
+        conn, tmp_path, monkeypatch):
+    """ADR-0007: backend restart is not agent failure."""
+    monkeypatch.setattr(config, "AUTO_RECOVER_BACKOFF_SECONDS", 1.0)
+    wf, step = _start_failed_step(conn, tmp_path)
+    conn.execute(
+        "UPDATE workflow_steps SET recovery_count=2 "
+        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+    conn.commit()
+    step = _step(wf_service.get_workflow(conn, wf["id"]), "S1")
+    key = _insert_slice_session(conn, "T1", step)
+    mgr = _FreshContextManager()
+
+    wf_service.fail_step(
+        conn, wf["id"], "S1", "system_restart", "environment",
+        failure_class="system_restart", daemon=mgr)
+
+    step = _step(wf_service.get_workflow(conn, wf["id"]), "S1")
+    assert conn.execute(
+        "SELECT 1 FROM role_task_sessions WHERE role_slug=? AND task_key=?",
+        (step["role_slug"], key)).fetchone() is not None
+    assert mgr.calls == []
+    assert not step["failure_note"]
+    assert step["recovery_count"] == 2  # no failure budget consumed
+    assert step["status"] == "pending"
