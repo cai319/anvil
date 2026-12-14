@@ -696,11 +696,19 @@ class DeliveryQueueMixin:
                     stage = context_assembler.packet_stage_for_run(
                         conn, item.run_id)
                 if stage:
+                    # 只有本 run 的 L0 投影确实写过，才从包里省略重复原则；
+                    # 投影失败/未执行时仍保留完整包，避免丢内容。
+                    projected = (
+                        item.run_id is not None
+                        and r.last_projected_run_id == item.run_id)
                     packet = context_assembler.build_wake_packet(
                         conn, run_id=item.run_id, role=r.role,
                         task_id=item.task_id, stage=stage, warm=False,
                         slice_key=item.slice_key, wake_note=rendered_note,
-                        memo=memo)
+                        memo=memo,
+                        dedupe_projection=bool(
+                            projected and getattr(
+                                config, "CONTEXT_PACKET_DEDUPE", False)))
                     if memo is not None:
                         # 命中批量写与包的 manifest 落库共用同一次提交。
                         memo.flush(conn, commit=False)
@@ -743,6 +751,12 @@ class DeliveryQueueMixin:
                 if getattr(config, "CONTEXT_ASSEMBLER_V2", True):
                     stage = context_assembler.packet_stage_for_run(
                         conn, item.run_id)
+                    # #373：非阶段 task/findings run 的热唤醒同样只投递增量；
+                    # 仅限任务级 run，避免把无任务 run 的实际载荷当成可丢弃描述。
+                    if (stage is None and item.task_id
+                            and getattr(config, "WARM_DELTA_GENERIC", False)):
+                        stage = context_assembler.warm_packet_stage_for_run(
+                            conn, item.run_id)
                 has_native_session = (
                     row is not None and bool(row["native_session_id"]))
                 if (stage and context_policy.delivery_mode(

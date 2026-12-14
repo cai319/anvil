@@ -121,6 +121,83 @@ def test_resume_failure_retries_with_new_session(tmp_path, monkeypatch):
         mgr.shutdown()
 
 
+def _warm_task_env(tmp_path, monkeypatch):
+    import io
+
+    from anvil.db import connect
+    from anvil.services import daemon as daemon_service
+    from anvil.services import runs as runs_service
+    from anvil.services.daemon_common import _Role, _SpawnSpec
+    from anvil.util import now_iso
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "data" / "agents")
+    db_path = str(tmp_path / "warm.db")
+    conn = connect(db_path)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,description,status,created_at,updated_at) "
+        "VALUES ('T1','普通任务','TASKDESCRIPTION 不应重发','in_progress',?,?)",
+        (now, now))
+    conn.commit()
+    run = runs_service.create_run(
+        conn, "qa", "T1", prompt="GENERICTASK 完整任务说明与协议")
+    runs_service.set_native_session(conn, run["id"], "sess-warm")
+    conn.execute("UPDATE runs SET wake_note=? WHERE id=?",
+                 ("WAKENOTE 增量唤醒", run["id"]))
+    conn.commit()
+    mgr = daemon_service.DaemonManager(db_path, enabled=False)
+    r = _Role(role="qa")
+    r.context_key = "T1"
+    r.session_id = "sess-warm"
+    r.cic_pending = False
+    r.proc = SimpleNamespace(pid=1, poll=lambda: None, stdin=io.BytesIO())
+    spec = _SpawnSpec(
+        executable="claude", args_new=[], args_resume=[], ctx={},
+        cwd=str(tmp_path), env={})
+    return conn, mgr, run, r, spec
+
+
+def test_warm_task_delivery_uses_delta_only(tmp_path, monkeypatch):
+    """#373: 已有 Native Session 的普通任务热唤醒只投递增量。"""
+    from anvil.graph import render
+    from anvil.services.daemon_common import _Queued
+
+    conn, mgr, run, r, spec = _warm_task_env(tmp_path, monkeypatch)
+    try:
+        item = _Queued(
+            text="GENERICTASK 完整任务说明与协议", run_id=run["id"],
+            task_id="T1", spec=spec, wake_note="WAKENOTE 增量唤醒")
+        assert mgr._send_locked(conn, r, item) is True
+        sent = r.proc.stdin.getvalue().decode("utf-8")
+        assert "WAKENOTE 增量唤醒" in sent
+        assert "GENERICTASK 完整任务说明与协议" not in sent
+        assert "TASKDESCRIPTION 不应重发" not in sent
+        assert render.PROTOCOL not in sent
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+def test_warm_task_delivery_generic_flag_off_keeps_full_prompt(
+        tmp_path, monkeypatch):
+    """#373 回滚路径：关闭 WARM_DELTA_GENERIC 恢复旧的完整 prompt 投递。"""
+    from anvil.services.daemon_common import _Queued
+
+    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", False)
+    conn, mgr, run, r, spec = _warm_task_env(tmp_path, monkeypatch)
+    try:
+        item = _Queued(
+            text="GENERICTASK 完整任务说明与协议", run_id=run["id"],
+            task_id="T1", spec=spec, wake_note="WAKENOTE 增量唤醒")
+        assert mgr._send_locked(conn, r, item) is True
+        sent = r.proc.stdin.getvalue().decode("utf-8")
+        assert "GENERICTASK 完整任务说明与协议" in sent
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
 def test_new_session_id_is_not_persisted_before_cli_confirmation(
         tmp_path, monkeypatch):
     from anvil.services.daemon_common import _Role
