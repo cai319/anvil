@@ -1123,6 +1123,66 @@ def test_task_review_rejects_running_workflow(conn):
         tasks_service.review(conn, "T1", True)
 
 
+def test_max_rework_ceiling_defaults_to_off(conn):
+    """#371: default config leaves unlimited (-1) rework untouched."""
+    assert config.MAX_REWORK_CEILING == 0
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "决策", "role": "lead", "kind": "decision",
+         "depends_on": ["S1"], "on_reject": ["S1"], "max_rework": -1},
+    ]})
+    assert _steps_by_id(conn, wf["id"])["D1"]["max_rework"] == -1
+
+
+def test_max_rework_ceiling_clamps_unlimited_on_create(conn, monkeypatch):
+    """#371: a configured ceiling rewrites -1 to the ceiling at creation time."""
+    monkeypatch.setattr(config, "MAX_REWORK_CEILING", 2)
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "决策", "role": "lead", "kind": "decision",
+         "depends_on": ["S1"], "on_reject": ["S1"], "max_rework": -1},
+    ]})
+    assert _steps_by_id(conn, wf["id"])["D1"]["max_rework"] == 2
+    event = conn.execute(
+        "SELECT payload_json FROM events WHERE event_type='workflow.rework_ceiling_clamped' "
+        "AND workflow_id=? AND step_id='D1'", (wf["id"],)).fetchone()
+    assert event is not None
+    payload = json.loads(event["payload_json"])
+    assert payload["requested_max_rework"] == -1
+    assert payload["effective_max_rework"] == 2
+
+
+def test_max_rework_ceiling_does_not_touch_finite_limits(conn, monkeypatch):
+    """#371: the ceiling only clamps unlimited (-1), never finite budgets."""
+    monkeypatch.setattr(config, "MAX_REWORK_CEILING", 2)
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "决策", "role": "lead", "kind": "decision",
+         "depends_on": ["S1"], "on_reject": ["S1"], "max_rework": 5},
+    ]})
+    assert _steps_by_id(conn, wf["id"])["D1"]["max_rework"] == 5
+
+
+def test_max_rework_ceiling_clamps_existing_unlimited_on_advance(conn, monkeypatch):
+    """#371: existing -1 rows are clamped when the workflow next advances."""
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "决策", "role": "lead", "kind": "decision",
+         "depends_on": ["S1"], "on_reject": ["S1"], "max_rework": -1},
+    ]})
+    assert _steps_by_id(conn, wf["id"])["D1"]["max_rework"] == -1
+
+    monkeypatch.setattr(config, "MAX_REWORK_CEILING", 2)
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
+
+    assert _steps_by_id(conn, wf["id"])["D1"]["max_rework"] == 2
+    event = conn.execute(
+        "SELECT payload_json FROM events WHERE event_type='workflow.rework_ceiling_clamped' "
+        "AND workflow_id=? AND step_id='D1'", (wf["id"],)).fetchone()
+    assert event is not None
+    assert json.loads(event["payload_json"])["effective_max_rework"] == 2
+
+
 def test_unlimited_rework_never_exhausts(conn, monkeypatch):
     """max_rework=-1 表示不限次数：关闭 H9 阈值后一直自动打回返工。"""
     monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 0)

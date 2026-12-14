@@ -391,6 +391,17 @@ HITL_SELF_HEAL_FAILURE_THRESHOLD = int(
 # raised. 0 disables the threshold (per-step max_rework still applies).
 HITL_REWORK_ESCALATE_AFTER = int(
     _env("ANVIL_HITL_REWORK_ESCALATE_AFTER", "3"))
+# #371: clarification round budget. The legacy hard-coded value was 10; keep it
+# as the default so existing behaviour is unchanged, while allowing smaller
+# budgets (recommended: 6) to bound automatic clarification loops. The final
+# configured round still forces a complete draft (must_conclude).
+CLARIFY_MAX_ROUNDS = max(
+    1, int(_env("ANVIL_CLARIFY_MAX_ROUNDS", "10")))
+# #371: when > 0, clamp unlimited decision rework (-1) to this ceiling at
+# workflow creation/advance so an automatic reject -> rework loop cannot grow
+# without bound. 0 (default) disables clamping and preserves -1 semantics.
+MAX_REWORK_CEILING = max(
+    0, int(_env("ANVIL_MAX_REWORK_CEILING", "0")))
 
 # H11: SLA defaults and overrides for human todos. ``due_at`` is derived on
 # upsert when the producer does not supply one. The defaults live in
