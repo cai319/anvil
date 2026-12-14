@@ -30,7 +30,7 @@ from . import config, run_status
 from . import shutdown as shutdown_service
 from .api import (
     human_todos,
-    actions, agent_inbox, board, check_jobs, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
+    actions, agent_inbox, board, check_jobs, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, planning_feedback, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
 from .db import connect, open_conn
 from .deps import close_request_conn, token_is_valid
@@ -524,6 +524,9 @@ def create_app(
     app.include_router(system.router, prefix="/api/v1", tags=["system"])
     app.include_router(
         context_slots.router, prefix="/api/v1", tags=["context-slots"])
+    app.include_router(
+        planning_feedback.router, prefix="/api/v1",
+        tags=["planning-feedback"])
     app.include_router(
         replies.router, prefix="/api/v1", tags=["mentions"])
     app.include_router(feature_flags.router, prefix="/api/v1/features", tags=["features"])
