@@ -561,13 +561,53 @@ class ContextEngineMixin:
             window = min(window, int(r.adaptive_window))
         return window
 
+    def _context_fit_budget(self, r: _Role) -> int:
+        """Read the per-step R2 window override for the current run.
+
+        The value is cached on the role by run id, so repeated threshold checks
+        do not hit the DB. Missing/zero means "use the global budget".
+        """
+        run_id = r.current_run_id
+        if not run_id:
+            return 0
+        if r.context_fit_budget_run_id == run_id:
+            return int(r.context_fit_budget_tokens or 0)
+        budget = 0
+        try:
+            from . import context_fit_config
+            conn = open_conn(self.db_path)
+            try:
+                run = conn.execute(
+                    "SELECT workflow_id, step_id FROM runs WHERE id=?",
+                    (run_id,)).fetchone()
+                if run is not None:
+                    override = context_fit_config.get_step_override(
+                        conn, run["workflow_id"], run["step_id"])
+                    if override and override.get("window_tokens"):
+                        budget = int(override["window_tokens"])
+            finally:
+                conn.close()
+        except Exception:  # noqa: BLE001 — fall back to the global budget
+            budget = 0
+        r.context_fit_budget_tokens = budget or None
+        r.context_fit_budget_run_id = run_id
+        return budget
+
     def _context_window(self, r: _Role) -> int:
         """有效窗口：min(策略窗口, 单任务预算)。
 
         策略窗口取「当前模型、角色下限、全局下限、模型池」中的最小值；角色可能
         从 pro 切到 flash，若只按当前模型窗口算阈值，大上下文会超出小模型窗口。
         #362：单任务预算（默认 200K）对有效窗口生效，CIC 与单轮硬断都受其约束。
+        #387：R2 的 per-step override 直接抬高本 run 的有效窗口；它由
+        context_fit_remediation 限制在 280K/全局 cap 内。
         """
+        override = self._context_fit_budget(r)
+        if override > 0:
+            cap = context_policy.parse_context_fit_flags().global_cap
+            window = max(1, min(override, int(cap)))
+            return context_policy.effective_context_window(
+                window, task_context_budget=window)
         candidates = [self._active_context_window(r)]
         candidates.extend(self._model_window(model) for model in r.model_pool)
         floors = (
@@ -589,12 +629,13 @@ class ContextEngineMixin:
         `ANVIL_TASK_CONTEXT_BUDGET_TOKENS > 0` 时仍作为绝对上限，确保显式 override
         也不会超过单任务预算。
         """
+        budget = self._context_fit_budget(r) or int(
+            getattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 0) or 0)
         return context_policy.cic_threshold(
             self._context_window(r),
             override=int(config.CIC_THRESHOLD_TOKENS),
             reset_ratio=float(config.CIC_RESET_RATIO),
-            task_context_budget=int(
-                getattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 0) or 0))
+            task_context_budget=budget)
 
     def _hint_threshold(self, r: _Role) -> int:
         return context_policy.hint_threshold(

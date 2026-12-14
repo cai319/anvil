@@ -371,6 +371,9 @@ DEFAULT_CONTEXT_FIT_BACKOFF_BASE_SECONDS = 2.0
 DEFAULT_CONTEXT_FIT_BACKOFF_MAX_SECONDS = 60.0
 DEFAULT_SUBAGENT_SUMMARY_MAX_TOKENS = 2_000
 DEFAULT_TOOL_CATALOG_LIMIT_ITEMS = 20
+R2_BUDGET_STEP_TOKENS = 40_000
+R2_BUDGET_MAX_TOKENS = 280_000
+R2_BUDGET_START_TOKENS = 200_000
 
 #: Evidence below this confidence never selects a high-cost level.
 MIN_CONTEXT_FIT_CONFIDENCE = 0.5
@@ -764,6 +767,19 @@ def reduce_tool_catalog(items, keep) -> tuple[str, ...]:
     return tuple(out)
 
 
+def next_r2_budget(current_tokens, *,
+                   start_tokens: int = R2_BUDGET_START_TOKENS,
+                   step_tokens: int = R2_BUDGET_STEP_TOKENS,
+                   max_tokens: int = R2_BUDGET_MAX_TOKENS) -> int:
+    """One R2 step: 200K → 240K → 280K, then stop."""
+    start = max(1, int(start_tokens))
+    ceiling = max(start, int(max_tokens))
+    base = max(start, _cf_int(current_tokens) or start)
+    if base >= ceiling:
+        return ceiling
+    return min(ceiling, base + max(1, int(step_tokens)))
+
+
 def _decision(level: str, cause: ContextFitCause, confidence: float,
               reason: str, flags: ContextFitFlags,
               action: str = SUBAGENT_SKIP) -> ContextFitDecision:
@@ -998,4 +1014,8 @@ __all__ = [
     "reduce_tool_catalog",
     "remediation_backoff_seconds",
     "remediation_caps_exceeded",
+    "R2_BUDGET_MAX_TOKENS",
+    "R2_BUDGET_START_TOKENS",
+    "R2_BUDGET_STEP_TOKENS",
+    "next_r2_budget",
 ]

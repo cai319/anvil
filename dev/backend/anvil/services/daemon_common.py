@@ -465,6 +465,10 @@ class _Role:
     served_model_id: str | None = None
     model_pool: list[str] = field(default_factory=list)
     context_window_floor: int | None = None
+    # R2 (#387): per-run effective-window override, keyed by run id so a new
+    # run re-reads the step override instead of reusing a stale value.
+    context_fit_budget_tokens: int | None = None
+    context_fit_budget_run_id: str | None = None
     busy: bool = False
     busy_since: float | None = None
     last_active: float = 0.0
