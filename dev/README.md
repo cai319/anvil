@@ -87,6 +87,8 @@ cd dev
 ./.venv/bin/python scripts/sync_openapi.py --check  # 只校验，不改文件（CI 使用）
 ```
 
+CI 使用 `backend/requirements-ci.txt` 锁定 FastAPI/Pydantic/Starlette 等版本，保证 OpenAPI 输出可复现；如果有意改变契约，先更新锁文件并重跑 `sync_openapi.py`。
+
 ### 导入依赖检查
 
 后端模块分层（core → infra → services → graph → api → compose）由

@@ -1,0 +1,23 @@
+# CI/test lockfile.
+#
+# The OpenAPI contract digest (tests/test_api_models_split.py::OPENAPI_SHA256)
+# is produced by FastAPI/Pydantic/Starlette. Pinning them here keeps CI and
+# local runs byte-identical. Update these pins together with OPENAPI_SHA256.
+#
+# The full test suite was verified against this set; keep langgraph pinned too
+# so graph imports/behavior do not drift underneath the tests.
+-r requirements.txt
+
+fastapi==0.141.1
+pydantic==2.13.5
+starlette==1.6.0
+uvicorn==0.53.0
+typer==0.27.2
+httpx==0.28.1
+langgraph==1.2.16
+langgraph-checkpoint-sqlite==3.1.2
+aiosqlite==0.22.1
+python-multipart==0.0.32
+pytest==9.1.1
+pytest-asyncio==1.4.0
+PyYAML==6.0.3
