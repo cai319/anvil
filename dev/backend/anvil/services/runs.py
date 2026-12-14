@@ -835,6 +835,13 @@ def note_context_rotation(conn: sqlite3.Connection, run_id: str, *,
                 action="session.context_rotation_failed",
                 payload=jdumps({"run_id": run_id, "count": count}),
                 now=now_iso())
+            try:
+                from . import context_fit
+                context_fit.observe_shadow(
+                    conn, run_id=run_id,
+                    trigger=context_fit.TRIGGER_ROTATION_LOOP)
+            except Exception:  # noqa: BLE001 — shadow must not affect failure
+                pass
             conn.commit()
         return "failed"
     conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
@@ -866,6 +873,13 @@ def reset_run_for_redelivery(conn: sqlite3.Connection, run_id: str, *,
                 action="session.context_rotation_failed",
                 payload=jdumps({"run_id": run_id, "reason": reason, "count": count}),
                 now=now_iso())
+            try:
+                from . import context_fit
+                context_fit.observe_shadow(
+                    conn, run_id=run_id,
+                    trigger=context_fit.TRIGGER_ROTATION_LOOP)
+            except Exception:  # noqa: BLE001 — shadow must not affect failure
+                pass
             conn.commit()
         return "failed"
     # 更新 started_at，使 reset 前被 monitor 捕获的 process_exit 因 observed_started_at
@@ -997,6 +1011,12 @@ def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
         payload=jdumps({"run_id": run_id, "reason": reason, "attempt": attempt,
                  "outcome": outcome}),
         now=now_iso())
+    try:
+        from . import context_fit
+        context_fit.observe_shadow(
+            conn, run_id=run_id, trigger=context_fit.TRIGGER_OVERFLOW)
+    except Exception:  # noqa: BLE001 — shadow must not affect retry/failure
+        pass
     conn.commit()
     return outcome
 

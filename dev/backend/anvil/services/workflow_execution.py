@@ -1627,6 +1627,17 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             nudge_count=step_nudges, recovery_count=step_recoveries,
             used=step_wake_budget.units(step_nudges, step_recoveries),
             budget=config.STEP_WAKE_BUDGET, now=now)
+        try:
+            from . import context_fit
+            if run_row is not None:
+                context_fit.observe_shadow(
+                    conn, run_id=run_row["id"],
+                    trigger=context_fit.TRIGGER_WAKE_BUDGET,
+                    workflow_id=wid, step_id=step_id,
+                    task_id=wf["task_id"], role_slug=step["role_slug"],
+                    now=now)
+        except Exception:  # noqa: BLE001 — shadow must not affect escalation
+            pass
     # 非阻塞通知：写 comment 而不是 @human。human 回来后在任务时间线能看到；
     # 但系统不等待人工确认才能继续（依赖此步骤的其它步骤仍按依赖规则等待）。
     ledger.emit_activity(
