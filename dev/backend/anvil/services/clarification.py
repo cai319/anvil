@@ -27,7 +27,6 @@ from .mention_intent import MentionContext, payload_with_intent
 
 STATUSES = ("none", "in_progress", "confirmed", "skipped", "stale")
 ACTIVE_STATUSES = ("in_progress", "stale")
-MAX_ROUNDS = 10
 CLARIFY_MARKER = "[anvil:clarify]"
 BLOCKING_OPEN_PREFIX = "[阻塞]"
 ACCEPTED_OPEN_PREFIX = "[已接受]"
@@ -67,6 +66,16 @@ BASIS_FIELDS = (
     "title", "description", "type", "repo", "scope_paths", "acceptance", "base_branch")
 CONFIRM_REQUIRED_TEXT = ("goal", "true_intent")
 CONFIRM_REQUIRED_LIST = ("acceptance",)
+
+
+def _max_rounds() -> int:
+    """#371: configured clarification round budget (legacy default 10).
+
+    Read at call time so tests and runtime overrides take effect without a
+    process restart; the configured maximum is always the final round that
+    forces a complete draft (``must_conclude``).
+    """
+    return max(1, int(getattr(config, "CLARIFY_MAX_ROUNDS", 10) or 10))
 
 
 # ---- 触发条件 -------------------------------------------------------------
@@ -527,14 +536,15 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     else:
         round_no = int(task.get("clarification_round") or 0)
     open_questions = split_open_questions(raw_brief)
+    max_rounds = _max_rounds()
     ledger_summary = clarification_ledger.summary(
         conn, task_id, strict=_is_strict_weight(weight))
-    ledger_summary["max_rounds"] = MAX_ROUNDS
+    ledger_summary["max_rounds"] = max_rounds
     return {
         "task_id": task_id,
         "status": status,
         "round": round_no,
-        "max_rounds": MAX_ROUNDS,
+        "max_rounds": max_rounds,
         "ledger": ledger_summary,
         # #351：仅在 UI 开关开启且假设/风险变化时要求范围影响确认。
         "brief": brief,
@@ -1151,14 +1161,14 @@ def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
             continue
         seen_turns.add(turn)
         count += 1
-    return min(count, MAX_ROUNDS)
+    return min(count, _max_rounds())
 
 
 def read_ledger(conn: sqlite3.Connection, task_id: str) -> dict:
     """Read the task's recorded rounds and questions (Clarification Ledger)."""
     task = _require_task(conn, task_id)
     return clarification_ledger.read(
-        conn, task_id, max_rounds=MAX_ROUNDS,
+        conn, task_id, max_rounds=_max_rounds(),
         strict=_is_strict_weight(_task_effective_weight(task)))
 
 
@@ -1479,7 +1489,7 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
         ledger.emit(
             conn, "clarification.question_round", task_id=task_id,
             actor_type="role", actor=actor,
-            payload={"round": round_no, "max_rounds": MAX_ROUNDS})
+            payload={"round": round_no, "max_rounds": _max_rounds()})
     if (status == "in_progress" and message is not None
             and _has_malformed_question_block(message)):
         if _rounds_any_mention():
@@ -1505,7 +1515,7 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
 
     每次 human 回复都新建 run（replace_active=True abandon 旧的 suspended run），
     但 run 本身不消耗轮次；轮次按 Cindy 实际发出的 grill 问题批次派生并校准。
-    第 MAX_ROUNDS 轮起 prompt 带 must_conclude。
+    第 CLARIFY_MAX_ROUNDS 轮起 prompt 带 must_conclude。
     run 以 `[anvil:clarify]` 开头，graph/nodes 据此注入 CLARIFY_PROTOCOL。
     """
     from ..graph.render import CLARIFY_PROTOCOL
@@ -1546,7 +1556,8 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
         raise ConflictError("clarification state changed; retry")
     task = _require_task(conn, task_id)
     round_no = sync_question_rounds(conn, task)
-    must_conclude = round_no >= MAX_ROUNDS
+    max_rounds = _max_rounds()
+    must_conclude = round_no >= max_rounds
     if assignees is None:
         assignees = planning_service._assignees(conn, task_id)
 
@@ -1556,9 +1567,9 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     prompt = CLARIFY_MARKER + "\n" + CLARIFY_PROTOCOL
     prompt += (
         "\n\n## 当前澄清状态\n"
-        f"- 已消耗的澄清轮次：{round_no}/{MAX_ROUNDS}\n"
+        f"- 已消耗的澄清轮次：{round_no}/{max_rounds}\n"
         f"- {'下一次 mention' if any_mention else '下一批合法问题'}将记为第 "
-        f"{min(round_no + 1, MAX_ROUNDS)} 轮；"
+        f"{min(round_no + 1, max_rounds)} 轮；"
         f"{'同一回合多条只计一轮' if any_mention else '普通 mention/最终确认不计轮'}\n"
         f"- 轮次统计：{'任意 mention 计轮（同一回合多条只计一轮）' if any_mention else '仅合法问题批次计轮'}\n"
         f"- must_conclude：{'true' if must_conclude else 'false'}\n")
