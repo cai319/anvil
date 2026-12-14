@@ -83,8 +83,9 @@ def test_auto_compact_window_has_150k_floor():
 def test_failure_classification_separates_restart_technical_and_human():
     for failure_class in (
             "platform_timeout", "runtime_env_error", "environment",
-            "agent_exit_process", "agent_error", "quota_exhausted",
-            "rate_limited"):
+            "platform_env", "spawn_error", "lease_expired",
+            "agent_exit_process", "agent_exit_1", "agent_error",
+            "quota_exhausted", "rate_limited"):
         assert policy.failure_category(failure_class) == policy.TECHNICAL
         assert policy.is_technical_failure(failure_class) is True
 

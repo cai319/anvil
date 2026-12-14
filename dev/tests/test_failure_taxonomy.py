@@ -81,3 +81,54 @@ def test_provider_limit_classes_are_non_retryable():
     assert taxonomy.PROVIDER_LIMIT_FAILURE_CLASSES == {
         "quota_exhausted", "rate_limited"}
     assert {"quota_exhausted", "rate_limited"} <= RecoveryHelpersMixin._RUN_NON_RETRYABLE
+
+
+def test_technical_failure_note_is_structured_and_bounded():
+    """#368: the retry note carries the failure evidence in <=500 tokens."""
+    note = taxonomy.format_failure_note(
+        failure_class="platform_timeout",
+        last_action="verify: pytest -q",
+        error_tail="Error: connect timed out after 60s",
+        files=["src/auth/login.py", "tests/test_login.py"],
+        attempted_fixes="自动恢复 2 次；返工 1 次")
+    assert "platform_timeout" in note
+    assert "verify: pytest -q" in note
+    assert "connect timed out" in note
+    assert "src/auth/login.py" in note
+    assert "自动恢复 2 次" in note
+    assert len(note) <= taxonomy.FAILURE_NOTE_MAX_CHARS
+    # ≤500 tokens: never let runaway logs flood the fresh context.
+    assert taxonomy.estimate_failure_note_tokens(note) <= (
+        taxonomy.FAILURE_NOTE_MAX_TOKENS)
+    assert taxonomy.FAILURE_NOTE_MAX_TOKENS == 500
+
+
+def test_technical_failure_note_truncates_oversized_log_tail():
+    note = taxonomy.format_failure_note(
+        failure_class="agent_exit_1",
+        last_action="x" * 5000,
+        error_tail="y" * 50_000,
+        files=["z" * 5000],
+        attempted_fixes="w" * 5000)
+    assert len(note) <= taxonomy.FAILURE_NOTE_MAX_CHARS
+    assert taxonomy.estimate_failure_note_tokens(note) <= (
+        taxonomy.FAILURE_NOTE_MAX_TOKENS)
+    assert "失败分类：" in note
+    assert "错误尾部：" in note
+    assert "涉及文件：" in note
+    assert "已尝试修复：" in note
+
+
+def test_technical_failure_note_bounds_cjk_fields_and_log_tail_in_tokens():
+    note = taxonomy.format_failure_note(
+        failure_class="超时错误" * 200,
+        last_action="验证" * 500,
+        error_tail="错" * 5000,
+        files=["文件" * 500],
+        attempted_fixes="已尝试" * 500)
+    assert len(note) <= taxonomy.FAILURE_NOTE_MAX_CHARS
+    assert taxonomy.estimate_failure_note_tokens(note) <= (
+        taxonomy.FAILURE_NOTE_MAX_TOKENS)
+    assert "失败分类：" in note
+    assert "涉及文件：" in note
+    assert "已尝试修复：" in note
