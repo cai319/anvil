@@ -253,15 +253,20 @@ def _evidence(conn: sqlite3.Connection, run, *, workflow_id=None,
 
 def _attempt_counts(conn: sqlite3.Connection, *, run_id: str, step_id,
                     task_id) -> tuple[int, int, bool, bool]:
-    step_attempts = 0
-    if step_id:
-        row = conn.execute(
-            "SELECT COUNT(*) FROM context_remediations "
-            "WHERE run_id=? AND step_id=?", (run_id, step_id)).fetchone()
+    # Caps are per Slice, not per Run: an R0/R1/R2 retry creates a new run, so
+    # counting by run_id would reset the budget on every retry.
+    if step_id and task_id:
+        scope_clause = "task_id=? AND step_id=?"
+        scope_params = (task_id, step_id)
+    elif step_id:
+        scope_clause = "step_id=?"
+        scope_params = (step_id,)
     else:
-        row = conn.execute(
-            "SELECT COUNT(*) FROM context_remediations WHERE run_id=?",
-            (run_id,)).fetchone()
+        scope_clause = "run_id=?"
+        scope_params = (run_id,)
+    row = conn.execute(
+        "SELECT COUNT(*) FROM context_remediations WHERE " + scope_clause,
+        scope_params).fetchone()
     step_attempts = _as_int(row[0] if row else 0, 0)
     task_attempts = 0
     if task_id:
@@ -270,13 +275,13 @@ def _attempt_counts(conn: sqlite3.Connection, *, run_id: str, step_id,
             (task_id,)).fetchone()
         task_attempts = _as_int(row[0] if row else 0, 0)
     r1 = conn.execute(
-        "SELECT 1 FROM context_remediations WHERE run_id=? "
-        "AND suggested_level=? LIMIT 1",
-        (run_id, context_policy.CONTEXT_FIT_R1)).fetchone() is not None
+        "SELECT 1 FROM context_remediations WHERE " + scope_clause +
+        " AND suggested_level=? LIMIT 1",
+        (*scope_params, context_policy.CONTEXT_FIT_R1)).fetchone() is not None
     r2 = conn.execute(
-        "SELECT 1 FROM context_remediations WHERE run_id=? "
-        "AND suggested_level=? LIMIT 1",
-        (run_id, context_policy.CONTEXT_FIT_R2)).fetchone() is not None
+        "SELECT 1 FROM context_remediations WHERE " + scope_clause +
+        " AND suggested_level=? LIMIT 1",
+        (*scope_params, context_policy.CONTEXT_FIT_R2)).fetchone() is not None
     return step_attempts, task_attempts, r1, r2
 
 

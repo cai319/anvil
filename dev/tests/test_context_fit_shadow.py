@@ -179,6 +179,29 @@ def test_observe_shadow_swallows_observation_errors():
         None, run_id="R1", trigger=context_fit.TRIGGER_ROTATION_LOOP) is None
 
 
+def test_caps_count_across_runs_for_the_same_step(env):
+    conn, wid = env
+    stamp = now_iso()
+    for attempt, run_id in enumerate(("R0a", "R0b", "R0c"), start=1):
+        conn.execute(
+            "INSERT INTO context_remediations "
+            "(run_id, task_id, workflow_id, step_id, role_slug, trigger, "
+            " cause, confidence, suggested_level, attempt, mode, evidence_json, "
+            " decision_json, created_at) "
+            "VALUES (?, 'T1', ?, 'S1','dev','context_rotation_loop', "
+            "'cic_oversize',0.9,'R0',?,'shadow','{}','{}',?)",
+            (run_id, wid, attempt, stamp))
+    _rotation_event(conn, "R1", 170_000)
+    conn.commit()
+
+    decision = context_fit.record_shadow_classification(
+        conn, run_id="R1", trigger=context_fit.TRIGGER_ROTATION_LOOP)
+    assert decision is not None
+    # Three prior Slice attempts spend the per-step cap even though each ran in
+    # a different Run; the fourth must stop automatic shaping.
+    assert decision.level == "R4"
+
+
 def test_migration_is_additive_and_idempotent(tmp_path):
     from anvil.db.migrations import _migrate_context_remediations_v1
 

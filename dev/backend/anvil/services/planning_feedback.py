@@ -241,14 +241,18 @@ def summary(conn: sqlite3.Connection, *, task_id: str | None = None) -> dict:
         "SELECT trigger, severity, status, COUNT(*) AS n "
         "FROM context_fit_anomalies " + clause +
         "GROUP BY trigger, severity, status", params).fetchall()
+    severities = {str(row["severity"]) for row in rows}
+    triggers = {str(row["trigger"]) for row in rows}
     return {
         "by_trigger": {
-            row["trigger"]: row["n"] for row in rows
+            trigger: sum(row["n"] for row in rows
+                         if str(row["trigger"]) == trigger)
+            for trigger in triggers
         },
         "by_severity": {
-            row["severity"]: sum(r["n"] for r in rows
-                                 if r["severity"] == row["severity"])
-            for row in rows
+            severity: sum(row["n"] for row in rows
+                          if str(row["severity"]) == severity)
+            for severity in severities
         },
         "total": sum(row["n"] for row in rows),
     }

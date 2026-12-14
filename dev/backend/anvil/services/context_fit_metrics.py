@@ -84,20 +84,16 @@ def summary(conn: sqlite3.Connection, *, task_id: str | None = None) -> dict:
             continue
         escalations += 1
 
-    run_ids = [row[0] for row in conn.execute(
-        "SELECT DISTINCT run_id FROM context_remediations " + clause,
-        params).fetchall() if row[0]]
     cache_read = input_tokens = output_tokens = 0
-    if run_ids:
-        marks = ",".join("?" for _ in run_ids)
-        usage = conn.execute(
-            "SELECT SUM(cache_read_tokens), SUM(input_tokens), "
-            "SUM(output_tokens) FROM token_usage "
-            f"WHERE run_id IN ({marks})", run_ids).fetchone()
-        if usage is not None:
-            cache_read = _as_int(usage[0])
-            input_tokens = _as_int(usage[1])
-            output_tokens = _as_int(usage[2])
+    usage = conn.execute(
+        "SELECT SUM(cache_read_tokens), SUM(input_tokens), "
+        "SUM(output_tokens) FROM token_usage WHERE run_id IN ("
+        "SELECT run_id FROM context_remediations " + clause + ")",
+        params).fetchone()
+    if usage is not None:
+        cache_read = _as_int(usage[0])
+        input_tokens = _as_int(usage[1])
+        output_tokens = _as_int(usage[2])
     step_row = conn.execute(
         "SELECT COUNT(DISTINCT step_id) FROM context_remediations " + clause,
         params).fetchone()
