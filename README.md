@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.86.1（v1.8x 执行模型：显式 Slice/Cycle/Loop、离线 v4→v5 转换、canonical 读模型、Context Packet/CIC、证据与发布；v1.81 增加验收落点检查、简报版本过期检测与等待人工的 workflow 保护；1.81.1–1.81.4 修复决策返工上限、委派工单去重与图谱中的运行期委派展示；1.81.5 增加「待人工确认」派生态、显式验收步骤与终止恢复；1.81.6 优化任务大厅卡片密度、列头冻结与状态胶囊，并修复人类团队任务提交收口；1.81.7 将收件箱 16 类待办收敛为筛选桶并按任务分组；1.81.8 将 @human 默认为仅通知，新增收件箱「通知」区与手动已阅，需要回复时使用 `--need-reply`，并让任意角色的问题块都能点选/文字回复；v1.82 引入提及意图（notify/ask/decide）与 @human 生命周期，v1.83 实施 HITL 治理：人工待办统一模型与 HTTP 面、证据信任边界、finding 纠错/返工闭环、动态权限矩阵、SLA 提醒与打断必要性再定位；1.83.2 引入提及投递（频道式一条消息、多收件人 delivery 状态机、线程回复与消息级编辑/撤回；v1.83.3 增加交付契约、完整性门禁与目录浏览；1.83.4 修复 loop/静态切片展开时交付声明丢失，并将运行时投影的 `.mcp.json` 排除出提交 diff；1.83.5 将收件箱接入 HumanTodo：治理审批、委派合并、RSI/runtime 状态过滤与 L3 分流；1.83.6 将「是否在等人类」的 S1–S8 信号收敛为单一信号表，标量与批量读模型共用同一份优先级；1.83.7 让 Slice canonical 进度成为唯一读源，readiness 按步骤修复陈旧 Slice 行，镜像写入可自愈并覆盖所有工作单元；1.83.8 将委派/派遣结果只回发布者上下文，人类仅在父 slice 的 gate/验收看到汇总，并修复 HITL 等待期间的唤醒丢失与派遣回切失败；1.83.9 将人类收件箱硬切换为 HumanTodo 单一事实源，删除旧 collector，并在启动与每轮 reconcile 物化待办；v1.84 引入共享经验整合（fingerprint/dedup_key 身份、自动去重/合并/supersede、例外队列与每小时 pool job；1.84.1 增加稀疏候选索引与 exact identity 窗口修复，统一 lesson identity/scorer，补齐经验整合例外的人工闭环（合并、保留分开），并提供动态 enforce 开关与自动批准计数；1.85 引入角色执行评价；1.85.1 引入发布快照与 workflow 版本固定、unpinned 证据隔离、审批摘要绑定、真实任务晋级 suite、知识检索边界与四个独立 kill switch；1.85.2 引入澄清记录，让每轮 grill 的问题、回答与简报变化可归因，确认前展示假设/风险变化，并增加 strict 覆盖警告与任务级指标；1.85.3 清理死开关/死列，修正 strict 覆盖警告样式与多收件人结构化回答；1.86.0 将执行快照身份收敛为单一 ExecutionSnapshotRef，并修复切换/回滚的发布事实完整性、GC 保护一致性、事务与单写者边界；1.86.1 为每条 @ 请求建立持久 request 身份，答复精确结算单条请求并回到请求方提问时的上下文，多 @ 逐收件人结算，阻断中的阻塞请求不再被角色讨论释放；同一任务工作区改为单写者租约，人工终止的任务不再产生评分）。`schema.version=5` 数据库只能由 1.8x 打开。升级必须先做离线转换，见 [从 v1.7x 升级到 v1.8x](#25-从-v17x-升级到-v18x)）
+- **当前版本**：v1.87.2（v1.8x 执行模型：显式 Slice/Cycle/Loop、离线 v4→v5 转换、canonical 读模型、Context Packet/CIC、证据与发布；v1.81 增加验收落点检查、简报版本过期检测与等待人工的 workflow 保护；1.81.1–1.81.4 修复决策返工上限、委派工单去重与图谱中的运行期委派展示；1.81.5 增加「待人工确认」派生态、显式验收步骤与终止恢复；1.81.6 优化任务大厅卡片密度、列头冻结与状态胶囊，并修复人类团队任务提交收口；1.81.7 将收件箱 16 类待办收敛为筛选桶并按任务分组；1.81.8 将 @human 默认为仅通知，新增收件箱「通知」区与手动已阅，需要回复时使用 `--need-reply`，并让任意角色的问题块都能点选/文字回复；v1.82 引入提及意图（notify/ask/decide）与 @human 生命周期，v1.83 实施 HITL 治理：人工待办统一模型与 HTTP 面、证据信任边界、finding 纠错/返工闭环、动态权限矩阵、SLA 提醒与打断必要性再定位；1.83.2 引入提及投递（频道式一条消息、多收件人 delivery 状态机、线程回复与消息级编辑/撤回；v1.83.3 增加交付契约、完整性门禁与目录浏览；1.83.4 修复 loop/静态切片展开时交付声明丢失，并将运行时投影的 `.mcp.json` 排除出提交 diff；1.83.5 将收件箱接入 HumanTodo：治理审批、委派合并、RSI/runtime 状态过滤与 L3 分流；1.83.6 将「是否在等人类」的 S1–S8 信号收敛为单一信号表，标量与批量读模型共用同一份优先级；1.83.7 让 Slice canonical 进度成为唯一读源，readiness 按步骤修复陈旧 Slice 行，镜像写入可自愈并覆盖所有工作单元；1.83.8 将委派/派遣结果只回发布者上下文，人类仅在父 slice 的 gate/验收看到汇总，并修复 HITL 等待期间的唤醒丢失与派遣回切失败；1.83.9 将人类收件箱硬切换为 HumanTodo 单一事实源，删除旧 collector，并在启动与每轮 reconcile 物化待办；v1.84 引入共享经验整合（fingerprint/dedup_key 身份、自动去重/合并/supersede、例外队列与每小时 pool job；1.84.1 增加稀疏候选索引与 exact identity 窗口修复，统一 lesson identity/scorer，补齐经验整合例外的人工闭环（合并、保留分开），并提供动态 enforce 开关与自动批准计数；1.85 引入角色执行评价；1.85.1 引入发布快照与 workflow 版本固定、unpinned 证据隔离、审批摘要绑定、真实任务晋级 suite、知识检索边界与四个独立 kill switch；1.85.2 引入澄清记录，让每轮 grill 的问题、回答与简报变化可归因，确认前展示假设/风险变化，并增加 strict 覆盖警告与任务级指标；1.85.3 清理死开关/死列，修正 strict 覆盖警告样式与多收件人结构化回答；1.86.0 将执行快照身份收敛为单一 ExecutionSnapshotRef，并修复切换/回滚的发布事实完整性、GC 保护一致性、事务与单写者边界；1.86.1 为每条 @ 请求建立持久 request 身份，答复精确结算单条请求并回到请求方提问时的上下文，多 @ 逐收件人结算，阻断中的阻塞请求不再被角色讨论释放；同一任务工作区改为单写者租约，人工终止的任务不再产生评分；v1.87.0 实施上下文成本治理：200K 有效预算与原生自动压缩、稳定前缀与增量上下文、JIT 检索与记忆分层、后台辅助 Run 独立上下文槽、运行/唤醒预算与观测；v1.87.1 实施 ContextFitRemediation（R0/R1/R2/R4 自动修复阶梯与 PlanningFeedback、context-fit 指标与只读回放 API），并补齐三项生产修复：收件箱每个 `in_review` 任务至多一条 `finding_board` 卡且归档/终态不出卡、决策包上游证据免 24h TTL 且 `decide`/`escalate --evidence-file` 真正刷新或附带新鲜证据、429/TPD 配额失败在退出码 0/None 与看门狗停滞路径分类并打开运行时熔断、支持收件箱恢复并重试失败步骤；v1.87.2 完成架构深化第二轮：ContextBudget、DecisionPacket、BoardFacts、subagent_hint 各有单一 owner，删除 graph 的 subagent-hint 影子投影，新增确定性验收入口 `dev/scripts/verify-acceptance.sh`，行为/API/schema 保持不变）。`schema.version=5` 数据库只能由 1.8x 打开。升级必须先做离线转换，见 [从 v1.7x 升级到 v1.8x](#25-从-v17x-升级到-v18x)）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -30,6 +30,8 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **角色**：独立私有 home（`instruction.md`、`PRINCIPLES.md`、`memory/cards/`、`notes/`、日志），绑定自己的运行时和技能/MCP。角色级思考强度 `low | medium | high | max`：Cindy 默认 `max`，其他角色默认 `high`，通过 Claude Code `--effort` 注入。
 - **常驻会话**：每个角色一个长期存活的 CLI 进程；唤醒 = 投递消息；空闲 15 分钟退出，下次 `--resume` 恢复。
 - **上下文与模型窗口**：自动识别实际模型与窗口；支持 `model_pool` / 窗口下限；角色可自主重置上下文。
+- **上下文成本治理（v1.87.0）**：网关 `[1m]` 别名默认按 200K 有效预算处理并启用原生自动压缩；冷唤醒使用完整授权包、热唤醒只发增量；知识按 L0–L3 分层与 JIT 检索；后台辅助 Run 使用独立 `aux:<run_id>` 槽；运行/唤醒/切片/逻辑步骤预算与 Token 统计可观测、可封顶。
+- **上下文自动修复（v1.87.1）**：ContextFitRemediation 按原因分类走 R0 整形重试、R1 工作方式切换、R2 预算阶梯与 R4 结构化人工升级；规划/划分问题只记录 PlanningFeedback 交给 Cindy，不自动拆步骤；提供 `GET /api/v1/context-fit/metrics`、`GET /api/v1/context-fit/replay/{run_id}` 与 planning-feedback 查询/状态接口（完整 runbook 见 [docs/context-fit-remediation.md](docs/context-fit-remediation.md)）。
 - **规划前澄清**：Cindy 首次规划前分轮提问（每轮 1–3 问，Cindy 主动提问最多 10 轮，第 10 轮后收束；human 的追问与修正不消耗轮次），产出可确认的任务简报；未确认或过期时服务端拒绝 workflow / workflow_revision 草案。已有 workflow、已执行、非 `todo` 任务不进入澄清。
 - **任务与工作流**：任务板、认领/租约、多角色协作；Cindy 规划 workflow，人类批准后按依赖执行。角色建议必须先于 workflow 审批解决：pending 建议阻塞审批，`authorize` 建议批准后由 planner 创建/绑定角色，完成前审批保持锁定。
 - **切片闭环**：`plan_slices + loop`。Cindy 定义 loop 的角色/阶段；运行期切片只决定粒度与轮数，不能覆盖角色。
@@ -66,7 +68,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
   共享经验、演化提案和总体效果评估；主题知识库页提供待审批队列、批量批准/拒绝、
   晋升/收割入口；具体知识条目显示单条命中次数/最近命中，评估页展示命中覆盖率、零命中、
   治理待处理与任务知识覆盖率。
-- **HITL 与收件箱**：评审、审批、删除、重置等只接受自然人身份，Agent 令牌返回 403。`@human` 提醒按 `(任务, 发送角色)` 各自保留最新一条，只有人类回复/审批才清除；简报确认、board 决策、任务关闭/归档后自动隐藏。同一发送者的多条需回复请求按 `request_id` 独立保留，答复只结算指定的一条；角色之间的讨论不会清除阻塞请求。
+- **HITL 与收件箱**：评审、审批、删除、重置等只接受自然人身份，Agent 令牌返回 403。`@human` 提醒按 `(任务, 发送角色)` 各自保留最新一条，只有人类回复/审批才清除；简报确认、board 决策、任务关闭/归档后自动隐藏。同一发送者的多条需回复请求按 `request_id` 独立保留，答复只结算指定的一条；角色之间的讨论不会清除阻塞请求。问题板待确认每个 `in_review` 任务最多一条 `finding_board` 卡（有板任务的逐条 finding 在问题板内确认，遗留无板任务保留逐条卡，archived/done/closed 不出卡）。决策包只对本步骤证据应用 24h TTL，上游（`depends_on`）证据免 TTL；`decide`/`escalate --evidence-file` 会刷新或附带新鲜证据。
 - **工具治理**：`/tooling` 拆为「工具配置 / 工具导入 / 功能开关 / 运行时提案」四个子页；`?tab=` 记忆当前页，兼容旧 `?rip=` 深链；功能开关切回默认值会自动清除覆盖记录。
 - **大厅与界面**：任务大厅两阶段加载、批量 SQL、200 条分片、gzip 与 SSE 节流；控件密度收紧，新建任务为单列表单，字段说明使用即时 `?` 浮层。
 - **角色 RSI（自进化，默认关闭）**：任务完成写回执，角色在空闲窗口复盘并产出经验卡/
@@ -78,6 +80,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
   运行时问题，只生成带证据和修复建议的 Markdown 提案；human 独占流转、导出和实施。
   可选确定性巡检器扫描缺失运行时与超时/启动失败/上下文溢出 run，自动建 draft。
 - **可观测**：SSE 事件、审计、运行日志、Token 统计、全场冻结。
+- **配额失败熔断与恢复（v1.87.1）**：429/TPD 等配额失败即使进程退出码为 0/None、或看门狗判定停滞，也会分类为 `quota_exhausted` / `rate_limited`、打开运行时熔断并只保留一张升级卡，不再自动反复重试；配额恢复后可在收件箱「恢复运行时并重试」，或调用 `POST /api/v1/control/runtime-circuits/{runtime_id}/resume` 附带 `retry: {workflow_id, step_id}`，从失败步骤继续，已批准步骤不重跑。非配额、非唤醒预算的停滞另产生一条非阻塞 `step_failure` 待办。
 
 ## 2. 快速开始
 
@@ -641,6 +644,7 @@ anvil runtime export <RTP-id>
 | `ANVIL_PAYLOAD_HARD_RESET_CHARS` | `24000000` | 累计图片/附件字符数硬阈值；超过换新会话（0=关闭） |
 | `ANVIL_PAYLOAD_HINT_CHARS` | `8000000` | 累计附件达到该值时在唤醒提示里要求角色自律（0=关闭） |
 | `ANVIL_CONTEXT_RESET_MAX_RETRIES` | `3` | 同一 run 因上下文溢出自动换会话的最大次数 |
+| `CONTEXT_FIT_REMEDIATION` | `shadow` | 上下文自动修复模式：`shadow` 只记录/`enforce` 执行（阶梯与其余 `CONTEXT_FIT_*` 见 [docs/context-fit-remediation.md](docs/context-fit-remediation.md)） |
 | `ANVIL_RUN_DEAD_GRACE_SECONDS` | `60` | 常驻进程死亡后，卡在 running 的 run 回收宽限期 |
 | `ANVIL_RUN_PHASE_STALL_SECONDS` | `60` | run 卡在 `projecting` 时重新投递的宽限期 |
 | `ANVIL_AUTO_RECOVER` | `1` | 技术性失败是否自动退避重试（不 @human）；`0`=关闭 |
@@ -729,7 +733,10 @@ cd dev
 ```
 
 完整套件以 CI 结果为准；CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`，未设置时相关用例跳过。v1.70.0 覆盖重启恢复/CAS/终态
+`ANVIL_COLLAB_EVAL_CMD`，未设置时相关用例跳过。v1.87.2 新增确定性验收入口
+`dev/scripts/verify-acceptance.sh`（覆盖 subagent_hint、问题板收件箱、证据 TTL、
+配额失败与契约/CI 守卫，含 180+ backend 与 454 frontend 用例）；v1.87.1 覆盖
+context-fit 全链路与三项生产修复；v1.87.0 覆盖上下文成本治理；v1.70.0 覆盖重启恢复/CAS/终态
 守卫/对账只读/stage 重置/读接口授权/canary 版本化、热路径索引与有界查询、SSE 事件
 驱动、前端刷新门控与缓存、模块拆分与契约类型；v1.68.6 覆盖 WSL2 直跑、
 按需 `inputs` 与取消/残留清理；v1.68.5 覆盖 WSL2 provisioning apt 代理回退；
@@ -858,6 +865,9 @@ Remove-Item -Recurse -Force dev\dist, dev\build -ErrorAction SilentlyContinue
 | 403 | 该操作只接受自然人身份；Agent 改用 `mention --to human` 或 `action prepare` |
 | Agent 调不到 `anvil` | 后端与 CLI 装在同一个 venv；运行时允许 `Bash(anvil:*)` |
 | 上下文/模型窗口不对 | `anvil whoami --json` 查看 `model_id`/窗口；配置 `ANVIL_MODEL_CONTEXT_WINDOWS` 或角色 `model_pool` |
+| 收件箱历史任务反复出现「问题板待确认」 | 升级到 v1.87.1+ 并重建前端/重启后端；问题板卡仅对 `in_review` 任务每任务派发一条 `finding_board`，有板任务不再派生逐条 finding 卡，归档/终态不出卡 |
+| 证据过期导致反复升级人工 | 上游（`depends_on`）证据已免 24h TTL；只对本步骤过期证据需确认，或用 `decide`/`escalate --evidence-file` 附新鲜证据刷新决策包（刷新只重建包，不复活上游旧证据） |
+| 429/TPD 配额失败后步骤停住 | 收件箱会出现运行时配额升级卡且熔断打开；配额恢复后点「恢复运行时并重试」（或 `POST /api/v1/control/runtime-circuits/{runtime_id}/resume` 带 `retry`），从失败步骤继续，已批准步骤不重跑 |
 | 想清空角色上下文 | `anvil self reset-context --task <id> --reason "..."`；人类可在运行详情重置 |
 | 删除任务后进程还在 | 确认后端已重启到最新版本；删除会回收该任务的常驻进程，取消不会 |
 
@@ -938,10 +948,14 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
-- [docs/v1.86.0-release.md](docs/v1.86.0-release.md)：v1.82–v1.86 发布线（当前 v1.86.1）@ 请求身份与精确答复、任务工作区单写者、终止任务不评分、ExecutionSnapshotRef、角色执行评价与发布快照、澄清记录、经验整合与 HITL 治理
+- [docs/v1.87.2-release.md](docs/v1.87.2-release.md)：v1.87.2 架构深化第二轮（ContextBudget/DecisionPacket/BoardFacts/subagent_hint 单一 owner、删除影子投影、确定性验收基线）
+- [docs/v1.87.1-release.md](docs/v1.87.1-release.md)：v1.87.1 ContextFitRemediation 与三项 Windows 生产修复（收件箱问题板、上游证据 TTL、配额失败熔断与恢复重试）
+- [docs/v1.87.0-release.md](docs/v1.87.0-release.md)：v1.87.0 上下文成本治理（200K 预算与原生压缩、稳定前缀/增量上下文、JIT 检索与记忆分层、预算与观测）
+- [docs/v1.86.0-release.md](docs/v1.86.0-release.md)：v1.82–v1.86 发布线（v1.86.1 收尾）@ 请求身份与精确答复、任务工作区单写者、终止任务不评分、ExecutionSnapshotRef、角色执行评价与发布快照、澄清记录、经验整合与 HITL 治理
 - [docs/v1.81.0-release.md](docs/v1.81.0-release.md)：v1.81 发布线验收落点、简报版本过期检测、回放基线、reconcile、返工/委派修复、HITL 验收步骤、收件箱信息架构与 @human 通知语义
 - [docs/v1.80.0-release.md](docs/v1.80.0-release.md)：v1.80.0 v1.8x 执行模型、破坏性变更、升级与回退边界
 - [docs/compatibility-v1.8x.md](docs/compatibility-v1.8x.md)：v1.8x 兼容性矩阵（DB/API/CLI/事件/Manifest/离线转换）
+- [docs/context-fit-remediation.md](docs/context-fit-remediation.md)：ContextFitRemediation runbook（R0–R4、flags、metrics/replay 与排查）
 - [docs/v1.80.0-acceptance.md](docs/v1.80.0-acceptance.md)：v1.80.0 验收报告（CTX/R/P、迁移、Windows、性能门禁）
 - [docs/migration-v1.8x.md](docs/migration-v1.8x.md)：离线 v4→v5 转换、对账与回退边界
 - [docs/v1.72.1-release.md](docs/v1.72.1-release.md)：v1.72.1 WSL 直跑/产物导出/Codex 自检修复、升级与冒烟清单
