@@ -474,6 +474,33 @@ FLAGS: tuple[FeatureFlag, ...] = (
         ),
         category="security",
     ),
+    FeatureFlag(
+        key="daily_review_activity_gate",
+        attr="DAILY_REVIEW_ACTIVITY_GATE",
+        title="每日复盘活动门控（v1.87）",
+        summary="角色最近 lookback 内无 Run/活动/笔记时跳过当次每日复盘。",
+        description=(
+            "开启（默认）：每日复盘 reminder 仍为所有启用角色创建；触发时若角色在"
+            "最近 24 小时（ANVIL_DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS 可调）内没有"
+            "任何 Run、活动或笔记，则跳过本次唤醒，只推进 next_fire_at 并写 "
+            "reminder.daily_review_skipped 审计。自动复盘自身的 Run 不算活动；"
+            "用户自定义 prompt 的 reminder 不受门控。关闭：恢复每天固定触发。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
+        key="daily_review",
+        attr="DAILY_REVIEW_ENABLED",
+        title="自动每日复盘（v1.87）",
+        summary="为所有启用角色自动创建并触发每日复盘 reminder。",
+        description=(
+            "开启（默认）：新建/回填角色时自动维护一条每日 09:00 复盘 reminder，"
+            "并在到期时创建唤醒。关闭：不再自动创建复盘 reminder；已存在的自动复盘"
+            " reminder 到期时只推进下次触发时间、不创建 Run，并写跳过审计。"
+            "用于整体回滚自动复盘。"
+        ),
+        category="context",
+    ),
 )
 
 _BY_KEY = {flag.key: flag for flag in FLAGS}

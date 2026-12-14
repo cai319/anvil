@@ -329,7 +329,10 @@ def _ensure_daily_review_reminder(conn: sqlite3.Connection, slug: str) -> bool:
 
     兼容旧版「周复盘」条目：识别旧文案/旧默认 cron，迁移为每天 09:00；
     用户自定义过的 cron 保留，只升级 prompt。历史重复条目会清理。
+    #365：整体开关关闭时不再自动创建/迁移；已有 reminder 保持原样。
     """
+    if not bool(getattr(config, "DAILY_REVIEW_ENABLED", True)):
+        return False
     rows = conn.execute(
         "SELECT id, status, next_fire_at, cron_expr FROM reminders "
         "WHERE role_slug=? AND kind='cron' "
