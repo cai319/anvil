@@ -41,6 +41,7 @@ from .migrations import (
     _migrate_context_packet_v2,
     _migrate_context_remediations_v1,
     _migrate_context_fit_step_overrides_v1,
+    _migrate_context_fit_anomalies_v1,
     _migrate_context_return_v1,
     _migrate_context_return_v2,
     _migrate_context_return_v3,
@@ -538,6 +539,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_context_remediations_v1(conn)
     # #386: additive per-step window/catalog override.
     _migrate_context_fit_step_overrides_v1(conn)
+    # #391: additive PlanningFeedback ledger.
+    _migrate_context_fit_anomalies_v1(conn)
     # #339: label unreproducible legacy rows. The initial publish seal itself
     # is a services-layer startup entry point (db must not import services).
     _migrate_unpinned_legacy_v1(conn)

@@ -542,7 +542,8 @@ def _build_warm_sections(conn: sqlite3.Connection, *, role: str,
                          task: dict | None, task_id: str | None,
                          slice_key: str | None, wake_note: str | None,
                          slice_id: str | None = None,
-                         recitation_text: str = "") -> list[dict]:
+                         recitation_text: str = "",
+                         planning_feedback_text: str = "") -> list[dict]:
     """warm 包只含增量区块：wake note、新未读、简报/workflow 状态、进度便签。"""
     sections: list[dict] = []
     if wake_note and str(wake_note).strip():
@@ -559,6 +560,10 @@ def _build_warm_sections(conn: sqlite3.Connection, *, role: str,
     if recitation_text and str(recitation_text).strip():
         sections.append(_section(
             "recitation", "recitation", str(recitation_text)))
+    if planning_feedback_text and str(planning_feedback_text).strip():
+        sections.append(_section(
+            "planning_feedback", "planning_feedback",
+            str(planning_feedback_text)))
     return sections
 
 
@@ -642,12 +647,23 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         except Exception:  # noqa: BLE001 —— 便签失败不阻断唤醒
             recitation_text = ""
 
+    # #391：Cindy 的规划/修订包 JIT 注入 top-k 未处理 PlanningFeedback。
+    planning_feedback_text = ""
+    if stage == STAGE_PLANNING and task_id:
+        from . import planning_feedback
+        try:
+            planning_feedback_text = planning_feedback.render_block(
+                conn, task_id)
+        except Exception:  # noqa: BLE001 —— 反馈失败不阻断规划
+            planning_feedback_text = ""
+
     if warm:
         # warm 唤醒：只投递增量，不重复完整上下文包。
         sections = _build_warm_sections(
             conn, role=role, task=task, task_id=task_id,
             slice_key=slice_key, wake_note=wake_note, slice_id=slice_id,
-            recitation_text=recitation_text)
+            recitation_text=recitation_text,
+            planning_feedback_text=planning_feedback_text)
         text = "\n\n".join(
             section.pop("text") for section in sections if section["text"])
         return WakePacket(
@@ -682,7 +698,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     # 固定区块不受知识/时间线预算挪动，先算出它们占用的字符数。
     # #377：进度便签是固定小区块，计入整包预算但放在上下文末尾。
     fixed_texts = [t for t in (wake_text, stage_input, protocol,
-                               brief, roster, contract, recitation_text) if t]
+                               brief, roster, contract, recitation_text,
+                               planning_feedback_text) if t]
     fixed_len = len("\n\n".join(fixed_texts))
 
     def _assemble(knowledge: str, timeline: str) -> tuple[list[dict], str]:
@@ -702,6 +719,10 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
             sections.append(_section("timeline", "timeline", timeline))
         if contract:
             sections.append(_section("contract", "task_contract", contract))
+        if planning_feedback_text:
+            sections.append(_section(
+                "planning_feedback", "planning_feedback",
+                planning_feedback_text))
         # #377：便签固定放在上下文末尾，减少目标漂移与重复探索。
         if recitation_text:
             sections.append(_section(

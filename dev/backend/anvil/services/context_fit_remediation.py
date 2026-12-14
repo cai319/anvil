@@ -14,7 +14,10 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from ..util import jloads, now_iso
-from . import context_fit, context_fit_config, context_policy, ledger, workflow_state
+from . import (
+    context_fit, context_fit_config, context_policy, ledger,
+    planning_feedback, workflow_state,
+)
 
 TRIGGER_BY_FAILURE = {
     "context_rotation_loop": context_fit.TRIGGER_ROTATION_LOOP,
@@ -267,10 +270,23 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
     cause = getattr(decision.cause, "value", decision.cause)
     object_id = f"{workflow_id}:{step.get('step_id')}"
     extra: dict = {}
+    planning_feedback.note_repeat(
+        conn, task_id=wf.get("task_id"), workflow_id=workflow_id,
+        step_id=step.get("step_id"), role_slug=step.get("role_slug"),
+        cause=cause, confidence=decision.confidence, now=stamp)
     if decision.level in {
             context_policy.CONTEXT_FIT_PLANNING_FEEDBACK,
             context_policy.CONTEXT_FIT_R4,
     }:
+        planning_feedback.record(
+            conn, cause=cause,
+            trigger=planning_feedback.TRIGGER_PLANNING_EXHAUSTED,
+            task_id=wf.get("task_id"), workflow_id=workflow_id,
+            step_id=step.get("step_id"), role_slug=step.get("role_slug"),
+            run_id=run_id, confidence=decision.confidence,
+            severity=planning_feedback.SEVERITY_ELEVATED,
+            evidence={"level": decision.level, "reason": decision.reason},
+            now=stamp)
         _emit_once(
             conn, "context.remediation_exhausted", object_id,
             {"task_id": wf.get("task_id"), "workflow_id": workflow_id,
@@ -331,6 +347,16 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         if next_budget <= current:
             context_fit_config.clear_step_override(
                 conn, workflow_id, str(step.get("step_id")))
+            planning_feedback.record(
+                conn, cause=cause,
+                trigger=planning_feedback.TRIGGER_R2_EXHAUSTED,
+                task_id=wf.get("task_id"), workflow_id=workflow_id,
+                step_id=step.get("step_id"), role_slug=step.get("role_slug"),
+                run_id=run_id, confidence=decision.confidence,
+                severity=planning_feedback.SEVERITY_ELEVATED,
+                evidence={"window_tokens": current,
+                          "reason": "r2_exhausted_or_disabled"},
+                now=stamp)
             _emit_once(
                 conn, "context.remediation_exhausted", object_id,
                 {"task_id": wf.get("task_id"), "workflow_id": workflow_id,
@@ -342,6 +368,19 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         context_fit_config.set_step_override(
             conn, workflow_id, str(step.get("step_id")),
             window_tokens=next_budget, now=stamp)
+        evidence = _latest_evidence(conn, run_id)
+        planning_feedback.record(
+            conn, cause=cause, trigger=planning_feedback.TRIGGER_R2_USED,
+            task_id=wf.get("task_id"), workflow_id=workflow_id,
+            step_id=step.get("step_id"), role_slug=step.get("role_slug"),
+            run_id=run_id, confidence=decision.confidence,
+            severity=planning_feedback.SEVERITY_LOW,
+            evidence={
+                "window_before": current,
+                "window_after": next_budget,
+                "acceptance_item_count": evidence.get("acceptance_item_count"),
+                "artifact_count": evidence.get("artifact_count"),
+            }, now=stamp)
         extra["window_before"] = current
         extra["window_after"] = next_budget
         note = (

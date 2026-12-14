@@ -1321,6 +1321,32 @@ CREATE TABLE IF NOT EXISTS context_fit_step_overrides (
 );
 """
 
+# #391: additive PlanningFeedback ledger for Cindy's later planning/revision.
+CONTEXT_FIT_ANOMALIES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS context_fit_anomalies (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id         TEXT,
+    workflow_id     TEXT,
+    step_id         TEXT,
+    slice_id        TEXT NOT NULL,
+    role_slug       TEXT,
+    cause           TEXT NOT NULL,
+    confidence      REAL NOT NULL DEFAULT 0,
+    pattern_key     TEXT NOT NULL,
+    severity        TEXT NOT NULL,
+    trigger         TEXT NOT NULL,
+    evidence_json   TEXT NOT NULL DEFAULT '{}',
+    reasoning       TEXT NOT NULL DEFAULT '',
+    recommendation  TEXT NOT NULL DEFAULT 'keep_watching',
+    status          TEXT NOT NULL DEFAULT 'open',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    UNIQUE (slice_id, cause, trigger)
+);
+CREATE INDEX IF NOT EXISTS idx_context_fit_anomalies_task
+    ON context_fit_anomalies(task_id, status, updated_at DESC);
+"""
+
 # FTS5 is M4 (memory search); create it now if the build supports it, otherwise
 # search degrades to LIKE.
 FTS_SCHEMA = (
