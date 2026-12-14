@@ -12,7 +12,7 @@ from ..workflow_limits import (
 )
 from .failure_taxonomy import NON_RETRYABLE_FAILURE_CLASSES
 from . import (
-    context_policy, leases, ledger, reviews, slice_decisions, step_wake_budget,
+    context_window_policy, leases, ledger, reviews, slice_decisions, step_wake_budget,
     workflow_state,
 )
 from .workflow_common import (
@@ -1555,8 +1555,8 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     suspend_kind = (run_row or {}).get("suspend_kind")
     technical = bool(getattr(
         config, "TECHNICAL_FAILURE_FRESH_CONTEXT", True)) and (
-        context_policy.is_technical_failure(fc, suspend_kind=suspend_kind))
-    restart = context_policy.is_system_restart(
+        context_window_policy.is_technical_failure(fc, suspend_kind=suspend_kind))
+    restart = context_window_policy.is_system_restart(
         fc, suspend_kind=suspend_kind)
     base_recovery = int(step.get("recovery_count") or 0)
     # ADR-0007: a backend restart is not agent failure and consumes no budget.
