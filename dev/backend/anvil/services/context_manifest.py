@@ -14,7 +14,7 @@ from ..util import jdumps, jloads, now_iso
 
 
 _ALLOWED = {
-    "name", "layer", "kind", "source_id", "source_ids", "path", "scope",
+    "name", "layer", "tier", "kind", "source_id", "source_ids", "path", "scope",
     "tags", "score", "chars", "injected", "reason", "priority", "order",
     "truncated", "required", "source", "version", "digest", "delivery",
     "address_type",

@@ -284,7 +284,7 @@
     },
     "context_slots": {
       "fact": "explicit per-Slice/Task/global session binding, resume fields, TTL and reaping",
-      "guard": "slot keyed by (workflow_id,slice_id,work) / (role,task,stage) / role-global; resume predicate + TTL; active slots never reaped",
+      "guard": "slot keyed by (workflow_id,slice_id,work) / (role,task,stage) / role-global / (role,aux-stage); resume predicate + TTL; active slots never reaped",
       "tests": [
         "tests/test_v18x_session_slots.py",
         "tests/api/test_v18x_session_slots_api.py"

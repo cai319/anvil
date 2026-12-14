@@ -78,14 +78,84 @@ def stratified_bootstrap(by_family: dict[str, list[float]], *,
     return (mean(values), _percentile(samples, 0.025), _percentile(samples, 0.975))
 
 
-def _replay_pair(item: dict, replay_fn, baseline_version: int,
-                 candidate_version: int) -> tuple[dict, dict]:
-    baseline = replay_fn(item, baseline_version)
-    candidate = replay_fn(item, candidate_version)
-    for side in (baseline, candidate):
-        if not isinstance(side, dict) or "score" not in side:
-            raise ValueError("replay_fn must return {score,...}")
-    return baseline, candidate
+def _replay_result(side: object) -> dict:
+    if not isinstance(side, dict) or "score" not in side:
+        raise ValueError("replay_fn must return {score,...}")
+    return side
+
+
+def _replay_identity(replay_fn: object) -> str:
+    """Stable digest of the baseline replay implementation.
+
+    The baseline cache is only valid for the same replay behavior. Tests and
+    non-default runtimes can pass different ``replay_fn`` callables for the
+    same suite/version; without this identity the cache would leak a baseline
+    from one scenario into another.
+    """
+    code = getattr(replay_fn, "__code__", None)
+    if code is None:
+        return hashlib.sha256(
+            repr(replay_fn).encode("utf-8", "replace")).hexdigest()[:16]
+    constants = tuple(
+        c for c in code.co_consts
+        if isinstance(c, (str, int, float, bool, bytes, type(None))))
+    payload = repr((
+        getattr(replay_fn, "__module__", ""),
+        getattr(replay_fn, "__qualname__", ""),
+        code.co_code,
+        constants,
+        code.co_names,
+        code.co_varnames,
+    ))
+    return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _working_set_identity(value: str | None) -> str:
+    # SQLite PRIMARY KEY columns are NOT NULL; "no working set" is one identity.
+    return str(value or "")
+
+
+def _cached_baseline(conn: sqlite3.Connection, *, role_slug: str,
+                     suite_digest: str, baseline_version: int,
+                     item_digest: str, eval_config_digest: str,
+                     baseline_working_set_hash: str | None) -> dict | None:
+    """Return a cached baseline replay for the immutable comparison identity."""
+    if not item_digest:
+        return None
+    row = conn.execute(
+        "SELECT result_json FROM eval_replay_cache WHERE role_slug=? "
+        "AND suite_digest=? AND baseline_version=? AND item_digest=? "
+        "AND eval_config_digest=? AND baseline_working_set_hash=?",
+        (role_slug, suite_digest, int(baseline_version), item_digest,
+         eval_config_digest,
+         _working_set_identity(baseline_working_set_hash))).fetchone()
+    if row is None:
+        return None
+    try:
+        result = json.loads(row["result_json"] or "")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(result, dict) or "score" not in result:
+        return None
+    return result
+
+
+def _store_baseline(conn: sqlite3.Connection, *, role_slug: str,
+                    suite_digest: str, baseline_version: int,
+                    item_digest: str, eval_config_digest: str,
+                    baseline_working_set_hash: str | None,
+                    result: dict) -> None:
+    """Persist one baseline replay; the candidate side is never stored."""
+    conn.execute(
+        "INSERT OR IGNORE INTO eval_replay_cache (role_slug, suite_digest, "
+        "baseline_version, item_digest, eval_config_digest, "
+        "baseline_working_set_hash, result_json, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (role_slug, suite_digest, int(baseline_version), item_digest,
+         eval_config_digest,
+         _working_set_identity(baseline_working_set_hash),
+         jdumps(result), now_iso()))
+    conn.commit()
 
 
 def _split_report(deltas: list[float], by_family: dict[str, list[float]],
@@ -300,10 +370,45 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
     candidate_tokens = 0
     hard_failure = False
     forbidden = False
+    cache_enabled = bool(getattr(config, "ROLE_RSI_EVAL_BASELINE_CACHE", False))
+    item_digests = suite.get("item_digests") or {}
+    replay_identity = _replay_identity(replay_fn)
+    baseline_cache_hits = 0
+    baseline_cache_misses = 0
+    baseline_cached_tokens = 0
     for item in suite["items"]:
         split = item["split"]
-        baseline, candidate = _replay_pair(
-            item, replay_fn, baseline_version, candidate_version)
+        item_digest = str(item_digests.get(item.get("item_id")) or "")
+        if item_digest:
+            # Replay behavior is part of the cache identity; the same
+            # suite/version replay can differ by runtime or test scenario.
+            item_digest = f"{item_digest}:{replay_identity}"
+        cache_key_ok = cache_enabled and bool(item_digest)
+        baseline = None
+        if cache_key_ok:
+            baseline = _cached_baseline(
+                conn, role_slug=role_slug, suite_digest=suite["digest"],
+                baseline_version=baseline_version, item_digest=item_digest,
+                eval_config_digest=config_digest,
+                baseline_working_set_hash=baseline_working_set_hash)
+        if baseline is None:
+            baseline = _replay_result(replay_fn(item, baseline_version))
+            # Transient replay errors are not a stable baseline result; retry
+            # them for the next candidate instead of propagating a cache miss.
+            if cache_key_ok and "error" not in baseline:
+                _store_baseline(
+                    conn, role_slug=role_slug, suite_digest=suite["digest"],
+                    baseline_version=baseline_version, item_digest=item_digest,
+                    eval_config_digest=config_digest,
+                    baseline_working_set_hash=baseline_working_set_hash,
+                    result=baseline)
+            if cache_key_ok:
+                baseline_cache_misses += 1
+        else:
+            baseline_cache_hits += 1
+            baseline_cached_tokens += int(baseline.get("tokens") or 0)
+        # Candidate replays always execute; they are never cached.
+        candidate = _replay_result(replay_fn(item, candidate_version))
         delta = float(candidate["score"]) - float(baseline["score"])
         per_split.setdefault(split, []).append(delta)
         by_family.setdefault(split, {}).setdefault(item["family"], []).append(delta)
@@ -325,6 +430,12 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
             round(candidate_tokens / baseline_tokens, 4)
             if baseline_tokens else (0.0 if candidate_tokens == 0 else 999.0)
         ),
+        "baseline_cache": {
+            "enabled": cache_enabled,
+            "hits": baseline_cache_hits,
+            "misses": baseline_cache_misses,
+            "cached_tokens": baseline_cached_tokens,
+        },
     }
     reason = ""
     if hard_failure:

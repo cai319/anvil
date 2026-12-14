@@ -533,6 +533,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/roles/{slug}/evaluations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Role Evaluations
+         * @description 只读角色执行评分聚合（REE-READ-2 / REE-READ-4）。
+         *
+         *     human 可读任意角色；角色 token 只能读自己。响应只含聚合统计，绝不返回
+         *     逐任务人工评论。历史数据在评分开关关闭后仍可读。
+         */
+        get: operations["role_evaluations_api_v1_roles__slug__evaluations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/roles/{slug}/tools": {
         parameters: {
             query?: never;
@@ -1711,6 +1734,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/clarification/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Clarification Ledger
+         * @description 读取任务的澄清记录（轮次 + 题目）；权限与任务时间线一致。
+         */
+        get: operations["get_clarification_ledger_api_v1_tasks__tid__clarification_ledger_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/clarification/start": {
         parameters: {
             query?: never;
@@ -1907,6 +1950,26 @@ export interface paths {
          *     工作，来源 task 只保留软关联，不阻塞、不共享对话。
          */
         post: operations["create_dispatch_api_v1_tasks__tid__dispatches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/evaluations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Task Evaluations
+         * @description System execution evaluations per role; human or task role self.
+         */
+        get: operations["get_task_evaluations_api_v1_tasks__tid__evaluations_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2459,6 +2522,23 @@ export interface paths {
          * @description Acknowledge an L4 notice (resolves it); other kinds are a 409.
          */
         post: operations["ack_human_todo_api_v1_human_todos__todo_id__ack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluations/{evaluation_id}/annotations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Evaluation Annotation */
+        post: operations["create_evaluation_annotation_api_v1_evaluations__evaluation_id__annotations_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5104,7 +5184,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Token Summary */
+        /**
+         * Token Summary
+         * @description Token totals plus optional additive attribution views (#360).
+         *
+         *     Default response is unchanged; ``breakdown``, ``top_runs`` and ``metrics``
+         *     are only added when explicitly requested.
+         */
         get: operations["token_summary_api_v1_tokens_get"];
         put?: never;
         post?: never;
@@ -5185,6 +5271,160 @@ export interface paths {
         get: operations["list_audit_api_v1_audit_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Operations Status
+         * @description Current state of the two global switches (workflow ops are per-id).
+         */
+        get: operations["get_operations_status_api_v1_operations_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/cycles/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Cycles
+         * @description Stop new RSI cycles/evaluation; publishing and workflows keep working.
+         */
+        post: operations["stop_cycles_api_v1_operations_cycles_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/cycles/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume Cycles */
+        post: operations["resume_cycles_api_v1_operations_cycles_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/publishing/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Publishing
+         * @description Stop new snapshot publishes; in-flight workflows are not terminated.
+         */
+        post: operations["stop_publishing_api_v1_operations_publishing_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/publishing/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume Publishing */
+        post: operations["resume_publishing_api_v1_operations_publishing_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/workflows/{wid}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause Workflow
+         * @description Pause one workflow; its role->snapshot map is never switched.
+         */
+        post: operations["pause_workflow_api_v1_operations_workflows__wid__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/workflows/{wid}/terminate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Terminate Workflow
+         * @description Terminate one workflow; other workflows and versions are untouched.
+         */
+        post: operations["terminate_workflow_api_v1_operations_workflows__wid__terminate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/roles/{slug}/rollback/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rollback Role
+         * @description Roll new-workflow defaults back to a prior published snapshot.
+         */
+        post: operations["rollback_role_api_v1_operations_roles__slug__rollback__version__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6145,6 +6385,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/roles/{slug}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Publish Status */
+        get: operations["publish_status_api_v1_roles__slug__publish_get"];
+        put?: never;
+        /** Publish Role */
+        post: operations["publish_role_api_v1_roles__slug__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/roles/{slug}/versions/{version}/switch": {
         parameters: {
             query?: never;
@@ -6247,6 +6505,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/rsi/roles/{slug}/backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rsi Backfill
+         * @description Replay valid reflection artifacts from previously failed runs.
+         */
+        post: operations["rsi_backfill_api_v1_rsi_roles__slug__backfill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rsi/roles/{slug}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Rsi Status
+         * @description RSI health: last reflection cycles, outcomes, errors, next due.
+         */
+        get: operations["rsi_status_api_v1_rsi_roles__slug__status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/roles/{slug}/working-set": {
         parameters: {
             query?: never;
@@ -6326,6 +6624,26 @@ export interface paths {
         put?: never;
         /** Versions Purge */
         post: operations["versions_purge_api_v1_roles__slug__versions_purge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/roles/{slug}/versions/gc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Snapshot Gc
+         * @description Reclaim unreferenced published snapshots (human, explicit only).
+         */
+        post: operations["snapshot_gc_api_v1_roles__slug__versions_gc_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7831,6 +8149,53 @@ export interface components {
             /** Work Class */
             work_class?: ("execution" | "closeout" | "verification") | null;
         };
+        /** ClarificationAnswerOut */
+        ClarificationAnswerOut: {
+            /** Question Id */
+            question_id?: string | null;
+            /** Chosen Option */
+            chosen_option?: string | null;
+            /** Free Text */
+            free_text?: string | null;
+            /** Accepted Recommendation */
+            accepted_recommendation?: boolean | null;
+            /**
+             * Unlinked
+             * @default false
+             */
+            unlinked: boolean;
+            /** Source Activity Id */
+            source_activity_id?: number | null;
+            /** Created At */
+            created_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationBriefDeltaOut */
+        ClarificationBriefDeltaOut: {
+            /** Field */
+            field: string;
+            /** Change Type */
+            change_type: string;
+            /** Old Value */
+            old_value?: unknown;
+            /** New Value */
+            new_value?: unknown;
+            /**
+             * From Version
+             * @default 0
+             */
+            from_version: number;
+            /**
+             * To Version
+             * @default 0
+             */
+            to_version: number;
+            /** Created At */
+            created_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationBriefOut */
         ClarificationBriefOut: {
             /** Goal */
@@ -7866,6 +8231,252 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ClarificationBriefRoundChangesOut */
+        ClarificationBriefRoundChangesOut: {
+            /**
+             * Round
+             * @default 0
+             */
+            round: number;
+            /** Fields */
+            fields?: string[];
+            /**
+             * Count
+             * @default 0
+             */
+            count: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationLedgerOut */
+        ClarificationLedgerOut: {
+            /** Task Id */
+            task_id: string;
+            summary: components["schemas"]["ClarificationLedgerSummaryOut"];
+            metrics?: components["schemas"]["ClarificationMetricsOut"] | null;
+            /** Rounds */
+            rounds?: components["schemas"]["ClarificationRoundOut"][];
+            /** Unattached Brief Changes */
+            unattached_brief_changes?: components["schemas"]["ClarificationBriefDeltaOut"][];
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationLedgerSummaryOut */
+        ClarificationLedgerSummaryOut: {
+            /**
+             * Rounds
+             * @default 0
+             */
+            rounds: number;
+            /**
+             * Recorded Rounds
+             * @default 0
+             */
+            recorded_rounds: number;
+            /**
+             * Questions
+             * @default 0
+             */
+            questions: number;
+            /**
+             * Has Records
+             * @default false
+             */
+            has_records: boolean;
+            /** Max Rounds */
+            max_rounds?: number | null;
+            /**
+             * Answered
+             * @default 0
+             */
+            answered: number;
+            /**
+             * Unanswered
+             * @default 0
+             */
+            unanswered: number;
+            /**
+             * Unlinked
+             * @default 0
+             */
+            unlinked: number;
+            /**
+             * Recommended Questions
+             * @default 0
+             */
+            recommended_questions: number;
+            /**
+             * Recommendations Answered
+             * @default 0
+             */
+            recommendations_answered: number;
+            /**
+             * Recommendations Accepted
+             * @default 0
+             */
+            recommendations_accepted: number;
+            /** Covered Dimensions */
+            covered_dimensions?: string[];
+            /** Coverage Warnings */
+            coverage_warnings?: string[];
+            /**
+             * Recommendations Declined
+             * @default 0
+             */
+            recommendations_declined: number;
+            /**
+             * Brief Changes
+             * @default 0
+             */
+            brief_changes: number;
+            /**
+             * Assumption Changes
+             * @default 0
+             */
+            assumption_changes: number;
+            /**
+             * Risk Changes
+             * @default 0
+             */
+            risk_changes: number;
+            metrics?: components["schemas"]["ClarificationMetricsOut"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ClarificationMetricsOut
+         * @description Explainable task-level counts; deliberately no composite score.
+         */
+        ClarificationMetricsOut: {
+            /** Task Id */
+            task_id?: string | null;
+            /**
+             * Rounds
+             * @default 0
+             */
+            rounds: number;
+            /**
+             * Recorded Rounds
+             * @default 0
+             */
+            recorded_rounds: number;
+            /** Questions By Dimension */
+            questions_by_dimension?: {
+                [key: string]: number;
+            };
+            /**
+             * Answered
+             * @default 0
+             */
+            answered: number;
+            /**
+             * Unanswered
+             * @default 0
+             */
+            unanswered: number;
+            /**
+             * Unlinked
+             * @default 0
+             */
+            unlinked: number;
+            recommended?: components["schemas"]["ClarificationRecommendedMetricsOut"];
+            /** Brief Changes By Round */
+            brief_changes_by_round?: components["schemas"]["ClarificationBriefRoundChangesOut"][];
+            /** Unattached Brief Fields */
+            unattached_brief_fields?: string[];
+            /** Assumptions At Confirmation */
+            assumptions_at_confirmation?: number | null;
+            /** Risks At Confirmation */
+            risks_at_confirmation?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationQuestionOut */
+        ClarificationQuestionOut: {
+            /** Question Id */
+            question_id: string;
+            /**
+             * Ordinal
+             * @default 0
+             */
+            ordinal: number;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /** Dimension */
+            dimension?: string | null;
+            /** Options */
+            options?: {
+                [key: string]: unknown;
+            }[];
+            /** Recommended */
+            recommended?: string | null;
+            /** Why */
+            why?: string | null;
+            answer?: components["schemas"]["ClarificationAnswerOut"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationRecommendedMetricsOut */
+        ClarificationRecommendedMetricsOut: {
+            /**
+             * Questions
+             * @default 0
+             */
+            questions: number;
+            /**
+             * Answered
+             * @default 0
+             */
+            answered: number;
+            /**
+             * Accepted
+             * @default 0
+             */
+            accepted: number;
+            /**
+             * Declined
+             * @default 0
+             */
+            declined: number;
+            /** Acceptance Rate */
+            acceptance_rate?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationRoundOut */
+        ClarificationRoundOut: {
+            /** Round */
+            round: number;
+            /** Run Id */
+            run_id?: string | null;
+            /** Source Activity Id */
+            source_activity_id?: number | null;
+            /**
+             * Format Valid
+             * @default true
+             */
+            format_valid: boolean;
+            /** Diagnostic */
+            diagnostic?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Questions */
+            questions?: components["schemas"]["ClarificationQuestionOut"][];
+            /** Unlinked Answers */
+            unlinked_answers?: components["schemas"]["ClarificationAnswerOut"][];
+            /** Brief Changes */
+            brief_changes?: components["schemas"]["ClarificationBriefDeltaOut"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationStateOut */
         ClarificationStateOut: {
             /** Task Id */
@@ -7879,6 +8490,7 @@ export interface components {
             round: number;
             /** Max Rounds */
             max_rounds?: number | null;
+            ledger?: components["schemas"]["ClarificationLedgerSummaryOut"] | null;
             brief?: components["schemas"]["ClarificationBriefOut"] | null;
             /**
              * Brief Version
@@ -9664,6 +10276,18 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** GcIn */
+        GcIn: {
+            /** Retention Days */
+            retention_days?: number | null;
+            /** Limit */
+            limit?: number | null;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -10915,6 +11539,34 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** OperationSwitchOut */
+        OperationSwitchOut: {
+            /** Operation */
+            operation: string;
+            /** Stopped */
+            stopped: boolean;
+            /** Changed */
+            changed?: boolean | null;
+            /** Reason */
+            reason?: string | null;
+            /** Actor */
+            actor?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** OperationsStatusOut */
+        OperationsStatusOut: {
+            /** Cycles */
+            cycles: {
+                [key: string]: unknown;
+            };
+            /** Publishing */
+            publishing: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
         /** PacketRefreshOut */
         PacketRefreshOut: {
             packet?: components["schemas"]["GatePacketOut"] | null;
@@ -11533,6 +12185,267 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * RoleEvaluationAggregateOut
+         * @description Read-only role execution evaluation aggregate (REE-READ-2).
+         */
+        RoleEvaluationAggregateOut: {
+            /**
+             * N
+             * @default 0
+             */
+            n: number;
+            /**
+             * Scored
+             * @default 0
+             */
+            scored: number;
+            /** Mean */
+            mean?: number | null;
+            /** Median */
+            median?: number | null;
+            /** Distribution */
+            distribution?: {
+                [key: string]: number;
+            };
+            /**
+             * Insufficient
+             * @default 0
+             */
+            insufficient: number;
+            /**
+             * Low Confidence
+             * @default 0
+             */
+            low_confidence: number;
+            /** Role Slug */
+            role_slug: string;
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Ui Enabled
+             * @default false
+             */
+            ui_enabled: boolean;
+            /** Since */
+            since?: string | null;
+            /** Until */
+            until?: string | null;
+            /**
+             * Excluded Unpinned
+             * @default 0
+             */
+            excluded_unpinned: number;
+            /**
+             * Insufficient Sample
+             * @default false
+             */
+            insufficient_sample: boolean;
+            /** By Policy Kind */
+            by_policy_kind?: {
+                [key: string]: components["schemas"]["RoleEvaluationScoreOut"];
+            };
+            /** Trend */
+            trend?: components["schemas"]["RoleEvaluationTrendPointOut"][];
+            human_override?: components["schemas"]["RoleEvaluationHumanOverrideOut"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RoleEvaluationAnnotationOut
+         * @description One append-only human calibration annotation (REE-HUMAN / PERSIST).
+         */
+        RoleEvaluationAnnotationOut: {
+            /** Id */
+            id: string;
+            /** Evaluation Id */
+            evaluation_id: string;
+            /** Rater */
+            rater: string;
+            /** Kind */
+            kind: string;
+            /** Score */
+            score?: number | null;
+            /** Comment */
+            comment?: string | null;
+            /** Supersedes Id */
+            supersedes_id?: string | null;
+            /** Created At */
+            created_at: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RoleEvaluationHumanOverrideOut
+         * @description Aggregate human calibration summary (never per-task comments).
+         */
+        RoleEvaluationHumanOverrideOut: {
+            /**
+             * Annotated
+             * @default 0
+             */
+            annotated: number;
+            /**
+             * Accepted
+             * @default 0
+             */
+            accepted: number;
+            /**
+             * Adjusted
+             * @default 0
+             */
+            adjusted: number;
+            /**
+             * Skipped
+             * @default 0
+             */
+            skipped: number;
+            /**
+             * Override Rate
+             * @default 0
+             */
+            override_rate: number;
+            /** Mean Human Score */
+            mean_human_score?: number | null;
+            /** Mean Delta */
+            mean_delta?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RoleEvaluationOut
+         * @description One role's shadow system evaluation at a task terminal event.
+         */
+        RoleEvaluationOut: {
+            /** Evaluation Id */
+            evaluation_id: string;
+            /** Role Slug */
+            role_slug: string;
+            /** Completion Key */
+            completion_key: string;
+            /** Completion Status */
+            completion_status: string;
+            /** Policy Kind */
+            policy_kind: string;
+            /** Policy Version */
+            policy_version: string;
+            /** Status */
+            status: string;
+            /** System Score */
+            system_score?: number | null;
+            /**
+             * System Confidence
+             * @default 0
+             */
+            system_confidence: number;
+            /**
+             * Low Confidence
+             * @default false
+             */
+            low_confidence: boolean;
+            /**
+             * Insufficient Evidence
+             * @default false
+             */
+            insufficient_evidence: boolean;
+            /** Breakdown */
+            breakdown?: {
+                [key: string]: unknown;
+            };
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
+            /** Role Snapshot Status */
+            role_snapshot_status?: string | null;
+            human_annotation?: components["schemas"]["RoleEvaluationAnnotationOut"] | null;
+            /** Human Score */
+            human_score?: number | null;
+            /** Delta */
+            delta?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RoleEvaluationScoreOut
+         * @description Aggregate counts and score statistics for one evaluation slice.
+         */
+        RoleEvaluationScoreOut: {
+            /**
+             * N
+             * @default 0
+             */
+            n: number;
+            /**
+             * Scored
+             * @default 0
+             */
+            scored: number;
+            /** Mean */
+            mean?: number | null;
+            /** Median */
+            median?: number | null;
+            /** Distribution */
+            distribution?: {
+                [key: string]: number;
+            };
+            /**
+             * Insufficient
+             * @default 0
+             */
+            insufficient: number;
+            /**
+             * Low Confidence
+             * @default 0
+             */
+            low_confidence: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** RoleEvaluationTrendPointOut */
+        RoleEvaluationTrendPointOut: {
+            /** Period */
+            period: string;
+            /**
+             * N
+             * @default 0
+             */
+            n: number;
+            /** Mean */
+            mean?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** RoleGcOut */
+        RoleGcOut: {
+            /** Role */
+            role?: string | null;
+            /** Dry Run */
+            dry_run?: boolean | null;
+            /** Retention Days */
+            retention_days?: number | null;
+            /** Limit */
+            limit?: number | null;
+            /** Deleted */
+            deleted?: unknown[] | null;
+            /** Skipped */
+            skipped?: unknown[] | null;
+            /** Counts */
+            counts?: {
+                [key: string]: unknown;
+            } | null;
+            /** Truncated */
+            truncated?: boolean | null;
+            /** Retained Unpinned */
+            retained_unpinned?: {
+                [key: string]: unknown;
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** RoleGenerateOut */
         RoleGenerateOut: {
             /** Working Mode */
@@ -11755,6 +12668,52 @@ export interface components {
             system_prompt: string;
             /** Responsibilities */
             responsibilities?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** RolePublishOut */
+        RolePublishOut: {
+            /** Role */
+            role?: string | null;
+            /** Version */
+            version?: number | null;
+            /** Manifest Digest */
+            manifest_digest?: string | null;
+            /** Previous Version */
+            previous_version?: number | null;
+            /** Created */
+            created?: boolean | null;
+            /** Published At */
+            published_at?: string | null;
+            /** Published By */
+            published_by?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** RolePublishPointerOut */
+        RolePublishPointerOut: {
+            /** Version */
+            version?: number | null;
+            /** Manifest Digest */
+            manifest_digest?: string | null;
+            /** Published At */
+            published_at?: string | null;
+            /** Published By */
+            published_by?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** RolePublishStatusOut */
+        RolePublishStatusOut: {
+            /** Role */
+            role?: string | null;
+            /** Active Evolution */
+            active_evolution?: number | null;
+            published?: components["schemas"]["RolePublishPointerOut"] | null;
+            /** Draft */
+            draft?: {
+                [key: string]: unknown;
+            } | null;
         } & {
             [key: string]: unknown;
         };
@@ -12111,6 +13070,8 @@ export interface components {
         RoleVersionSummaryOut: {
             /** Slug */
             slug?: string | null;
+            /** Role */
+            role?: string | null;
             /** Total */
             total?: number | null;
             /** By Kind */
@@ -12123,6 +13084,17 @@ export interface components {
             } | null;
             /** Latest */
             latest?: {
+                [key: string]: unknown;
+            } | null;
+            /** Active Evolution */
+            active_evolution?: number | null;
+            published?: components["schemas"]["RolePublishPointerOut"] | null;
+            /** Draft */
+            draft?: {
+                [key: string]: unknown;
+            } | null;
+            /** Counts */
+            counts?: {
                 [key: string]: unknown;
             } | null;
         } & {
@@ -12141,12 +13113,42 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** RollbackOperationOut */
+        RollbackOperationOut: {
+            /** Operation */
+            operation: string;
+            /** Role */
+            role?: string | null;
+            /** Version */
+            version?: number | null;
+            /** Previous Version */
+            previous_version?: number | null;
+            /** Manifest Digest */
+            manifest_digest?: string | null;
+            /** Created */
+            created?: boolean | null;
+            /** Published At */
+            published_at?: string | null;
+            /** Published By */
+            published_by?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** RsiApproveOut */
         RsiApproveOut: {
             /** Candidate Id */
             candidate_id: string;
             /** Version */
             version?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** RsiBackfillOut */
+        RsiBackfillOut: {
+            /** Items */
+            items?: {
+                [key: string]: unknown;
+            }[];
         } & {
             [key: string]: unknown;
         };
@@ -12186,6 +13188,35 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** RsiCycleOut */
+        RsiCycleOut: {
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Started At */
+            started_at?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Run Status */
+            run_status?: string | null;
+            /** Failure Class */
+            failure_class?: string | null;
+            /** Preempted At */
+            preempted_at?: string | null;
+            /** Ingested At */
+            ingested_at?: string | null;
+            /** Outcome */
+            outcome?: string | null;
+            /** Knowledge Cards */
+            knowledge_cards?: number | null;
+            /** Candidates */
+            candidates?: number | null;
+            /** Recovered From Status */
+            recovered_from_status?: string | null;
+            /** Errors */
+            errors?: unknown[] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** RsiObservationsOut */
         RsiObservationsOut: {
             /** Items */
@@ -12197,6 +13228,57 @@ export interface components {
              * @default 0
              */
             count: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** RsiStatusOut */
+        RsiStatusOut: {
+            /** Role */
+            role: string;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Role Enabled */
+            role_enabled?: boolean | null;
+            /** Health */
+            health?: string | null;
+            /** Counts */
+            counts?: {
+                [key: string]: unknown;
+            };
+            /** Latest Ingest */
+            latest_ingest?: {
+                [key: string]: unknown;
+            } | null;
+            /** Last Error */
+            last_error?: {
+                [key: string]: unknown;
+            } | null;
+            /** Active Reflection */
+            active_reflection?: {
+                [key: string]: unknown;
+            } | null;
+            /** Last Deferred */
+            last_deferred?: {
+                [key: string]: unknown;
+            } | null;
+            /** Cycles */
+            cycles?: components["schemas"]["RsiCycleOut"][];
+            /** Observations */
+            observations?: {
+                [key: string]: unknown;
+            };
+            /** Performance */
+            performance?: {
+                [key: string]: unknown;
+            };
+            /** Evaluation */
+            evaluation?: {
+                [key: string]: unknown;
+            };
+            /** Next Due */
+            next_due?: {
+                [key: string]: unknown;
+            };
         } & {
             [key: string]: unknown;
         };
@@ -12262,6 +13344,12 @@ export interface components {
             workflow_id?: string | null;
             /** Timeout Seconds */
             timeout_seconds?: number | null;
+            /** Role Snapshot Version */
+            role_snapshot_version?: number | null;
+            /** Role Snapshot Digest */
+            role_snapshot_digest?: string | null;
+            /** Role Snapshot Status */
+            role_snapshot_status?: string | null;
             /** Failure Class */
             failure_class?: string | null;
             /** Failure Message */
@@ -12355,6 +13443,12 @@ export interface components {
             workflow_id?: string | null;
             /** Timeout Seconds */
             timeout_seconds?: number | null;
+            /** Role Snapshot Version */
+            role_snapshot_version?: number | null;
+            /** Role Snapshot Digest */
+            role_snapshot_digest?: string | null;
+            /** Role Snapshot Status */
+            role_snapshot_status?: string | null;
             /** Failure Class */
             failure_class?: string | null;
             /** Failure Message */
@@ -13610,6 +14704,30 @@ export interface components {
             created_at: string;
             /** Updated At */
             updated_at: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TaskEvaluationsOut */
+        TaskEvaluationsOut: {
+            /** Task Id */
+            task_id: string;
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Eligible
+             * @default true
+             */
+            eligible: boolean;
+            /**
+             * Count
+             * @default 0
+             */
+            count: number;
+            /** Evaluations */
+            evaluations?: components["schemas"]["RoleEvaluationOut"][];
         } & {
             [key: string]: unknown;
         };
@@ -15117,6 +16235,23 @@ export interface components {
              */
             active_seconds: number;
         };
+        /** WorkflowOperationOut */
+        WorkflowOperationOut: {
+            /** Operation */
+            operation: string;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Task Id */
+            task_id?: string | null;
+            /** Paused Runs */
+            paused_runs?: string[] | null;
+            /** Terminated */
+            terminated?: boolean | null;
+            /** Status */
+            status?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** WorkflowOut */
         WorkflowOut: {
             /** Id */
@@ -15162,6 +16297,12 @@ export interface components {
             /** Template Version */
             template_version?: number | null;
             definition?: components["schemas"]["WorkflowDefinitionOut"];
+            /** Role Snapshot Map */
+            role_snapshot_map?: {
+                [key: string]: unknown;
+            } | null;
+            /** Role Snapshot Status */
+            role_snapshot_status?: string | null;
             /** Steps */
             steps?: components["schemas"]["WorkflowStepOut"][];
             /**
@@ -16945,6 +18086,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RoleMetricsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    role_evaluations_api_v1_roles__slug__evaluations_get: {
+        parameters: {
+            query?: {
+                since?: string | null;
+                until?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleEvaluationAggregateOut"];
                 };
             };
             /** @description Validation Error */
@@ -19561,6 +20739,40 @@ export interface operations {
             };
         };
     };
+    get_clarification_ledger_api_v1_tasks__tid__clarification_ledger_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClarificationLedgerOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     start_clarification_api_v1_tasks__tid__clarification_start_post: {
         parameters: {
             query?: never;
@@ -19970,6 +21182,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskDispatchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_task_evaluations_api_v1_tasks__tid__evaluations_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskEvaluationsOut"];
                 };
             };
             /** @description Validation Error */
@@ -21145,6 +22391,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HumanTodoAckOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_evaluation_annotation_api_v1_evaluations__evaluation_id__annotations_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                evaluation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleEvaluationAnnotationOut"];
                 };
             };
             /** @description Validation Error */
@@ -27196,6 +28482,9 @@ export interface operations {
                 scope?: string | null;
                 from?: string | null;
                 to?: string | null;
+                breakdown?: ("origin" | "status" | "role" | "stage" | "day") | null;
+                top_runs?: number | null;
+                metrics?: boolean;
             };
             header?: never;
             path?: never;
@@ -27356,6 +28645,311 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuditRowOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_operations_status_api_v1_operations_status_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationsStatusOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_cycles_api_v1_operations_cycles_stop_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationSwitchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_cycles_api_v1_operations_cycles_resume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationSwitchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_publishing_api_v1_operations_publishing_stop_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationSwitchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_publishing_api_v1_operations_publishing_resume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationSwitchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_workflow_api_v1_operations_workflows__wid__pause_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowOperationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    terminate_workflow_api_v1_operations_workflows__wid__terminate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowOperationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rollback_role_api_v1_operations_roles__slug__rollback__version__post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                slug: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RollbackOperationOut"];
                 };
             };
             /** @description Validation Error */
@@ -29361,6 +30955,80 @@ export interface operations {
             };
         };
     };
+    publish_status_api_v1_roles__slug__publish_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolePublishStatusOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publish_role_api_v1_roles__slug__publish_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolePublishOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     switch_version_api_v1_roles__slug__versions__version__switch_post: {
         parameters: {
             query?: {
@@ -29575,6 +31243,76 @@ export interface operations {
             };
         };
     };
+    rsi_backfill_api_v1_rsi_roles__slug__backfill_post: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RsiBackfillOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rsi_status_api_v1_rsi_roles__slug__status_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RsiStatusOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_working_set_api_v1_roles__slug__working_set_get: {
         parameters: {
             query?: never;
@@ -29740,6 +31478,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RolePurgeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    snapshot_gc_api_v1_roles__slug__versions_gc_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GcIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleGcOut"];
                 };
             };
             /** @description Validation Error */

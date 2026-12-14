@@ -21,6 +21,9 @@ from . import knowledge_card, knowledge_completion, knowledge_guard
 NOTE_KINDS = {
     "task_snapshot", "vulnerability_pattern", "failure_scenario",
     "module_knowledge", "decision", "note", "personal_lesson",
+    # #377: wake-time progress recitation. Stored in the same notes store but
+    # injected explicitly by the context assembler, never as generic knowledge.
+    "recitation",
 }
 NOTE_SCOPES = {"task", "role", "unclassified"}
 
@@ -294,8 +297,16 @@ def _base_where(role: str, task_id: str | None, scope: str,
             params.append(task_id)
     else:
         clauses.append("n.scope<>'unclassified'")
-    if not include_snapshots:
-        clauses.append("n.kind<>'task_snapshot'")
+    if include_snapshots:
+        # #377: snapshots may be retrieved on request, but wake-time recitations
+        # are context state the assembler injects explicitly; never duplicate
+        # them as generic "related knowledge".
+        clauses.append("n.kind<>'recitation'")
+    else:
+        # #377: recitations are wake-time state, not retrievable knowledge; the
+        # context assembler injects them explicitly so they must not show up as
+        # duplicate "related knowledge".
+        clauses.append("n.kind NOT IN ('task_snapshot','recitation')")
     if kinds:
         clauses.append("n.kind IN (" + ",".join("?" * len(kinds)) + ")")
         params.extend(kinds)
@@ -851,14 +862,19 @@ def get_knowledge(conn: sqlite3.Connection, role_slug: str, note_id: str, *,
 
 def knowledge_index(conn: sqlite3.Connection, role_slug: str,
                     task_id: str | None = None) -> dict:
+    # #377: task snapshots and wake-time recitations are internal context, not
+    # knowledge entries. They must not inflate the index counts or appear here.
+    hidden_kinds = "kind NOT IN ('task_snapshot','recitation')"
+    hidden_n_kinds = "n.kind NOT IN ('task_snapshot','recitation')"
     role_counts = {r["kind"]: r["n"] for r in conn.execute(
         "SELECT kind, COUNT(*) AS n FROM notes WHERE role_slug=? AND scope='role' "
-        "GROUP BY kind", (role_slug,)).fetchall()}
+        f"AND {hidden_kinds} GROUP BY kind",
+        (role_slug,)).fetchall()}
     task_counts = {}
     if task_id:
         task_counts = {r["kind"]: r["n"] for r in conn.execute(
             "SELECT kind, COUNT(*) AS n FROM notes WHERE role_slug=? "
-            "AND scope='task' AND task_id=? GROUP BY kind",
+            f"AND scope='task' AND task_id=? AND {hidden_kinds} GROUP BY kind",
             (role_slug, task_id)).fetchall()}
     top = conn.execute(
         "SELECT n.id, n.path, n.kind, n.repo, n.repo_id, "
@@ -867,6 +883,7 @@ def knowledge_index(conn: sqlite3.Connection, role_slug: str,
         "n.title, n.tldr, n.content, n.fields_json "
         "FROM notes n LEFT JOIN knowledge_repos kr ON kr.id=n.repo_id "
         "WHERE n.role_slug=? AND n.scope='role' "
+        f"AND {hidden_n_kinds} "
         "ORDER BY COALESCE(n.updated_at, n.created_at) DESC LIMIT 8",
         (role_slug,)).fetchall()
     recent = []
@@ -1038,6 +1055,10 @@ def pack_blocks_with_manifest(blocks: list[dict], max_chars: int,
             "source_ids": block.get("source_ids") or [],
             "path": block.get("path"),
         }
+        # #374: tier is recorded only when memory tiering is active, so older
+        # manifests keep their exact shape on rollback.
+        if block.get("tier"):
+            entry["tier"] = block["tier"]
         if not raw:
             entry.update({"chars": 0, "injected": False, "reason": "empty"})
             manifest.append(entry)

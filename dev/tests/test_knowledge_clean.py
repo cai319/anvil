@@ -102,3 +102,45 @@ def test_utility_failure_propagates(env, monkeypatch):
     monkeypatch.setattr(utility, "generate", fail)
     with pytest.raises(utility.UtilityError):
         knowledge_clean.build_preview(conn, card["id"])
+
+
+def test_preview_reuses_applied_result_for_unchanged_card(env, monkeypatch):
+    """应用后卡片内容未变：再次预览复用上次结果，不再调用 LLM。"""
+    conn, card = env
+    calls = {"n": 0}
+
+    def gen(*args, **kwargs):
+        calls["n"] += 1
+        return _llm_json()
+
+    monkeypatch.setattr(utility, "generate", gen)
+    preview = knowledge_clean.build_preview(conn, card["id"])
+    applied = knowledge_clean.apply_preview(conn, card["id"], preview)
+    assert calls["n"] == 1
+
+    again = knowledge_clean.build_preview(conn, card["id"])
+    assert calls["n"] == 1, "unchanged card must not be cleaned twice"
+    assert again["reused"] is True
+    assert again["title"] == applied["title"]
+    assert again["fields"]["use_when"] == preview["fields"]["use_when"]
+    assert again["source_hash"] == applied["quality"]["llm"]["source_hash"]
+
+
+def test_preview_reruns_after_card_content_changes(env, monkeypatch):
+    """卡片内容变化后 source_hash 不再匹配，重新调用 LLM 清洗。"""
+    conn, card = env
+    calls = {"n": 0}
+
+    def gen(*args, **kwargs):
+        calls["n"] += 1
+        return _llm_json()
+
+    monkeypatch.setattr(utility, "generate", gen)
+    preview = knowledge_clean.build_preview(conn, card["id"])
+    knowledge_clean.apply_preview(conn, card["id"], preview)
+    assert calls["n"] == 1
+
+    repo_knowledge.update(conn, card["id"], title="人工修改后的标题")
+    again = knowledge_clean.build_preview(conn, card["id"])
+    assert calls["n"] == 2, "changed card must be cleaned again"
+    assert not again.get("reused")

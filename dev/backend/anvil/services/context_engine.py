@@ -13,7 +13,7 @@ from ..db.v18x_context import (
     resolve_workflow_id, shadow_context_slot, slot_expiry, slot_scope,
 )
 from ..util import jdumps, jloads, now_iso
-from . import ledger
+from . import context_policy, ledger
 from . import wake_context
 from .daemon_common import (
     _ALL_SLOTS, _MODEL_VARIANT_SUFFIX, _Role, _hard_limit_for, clear_session,
@@ -33,11 +33,13 @@ class ContextEngineMixin:
                 "model_pool": [], "context_window_floor": None,
                 "active_context_window": window, "context_window": window,
                 "context_fit": True, "context_safe_fit": True,
-                "cic_threshold_tokens": (
-                    int(config.CIC_THRESHOLD_TOKENS) if config.CIC_THRESHOLD_TOKENS > 0
-                    else int(window * config.CIC_RESET_RATIO)),
+                "cic_threshold_tokens": context_policy.cic_threshold(
+                    window, override=int(config.CIC_THRESHOLD_TOKENS),
+                    reset_ratio=float(config.CIC_RESET_RATIO),
+                    task_context_budget=0),
                 "hard_limit_tokens": _hard_limit_for(window),
-                "hint_tokens": int(window * config.CONTEXT_HINT_RATIO),
+                "hint_tokens": context_policy.hint_threshold(
+                    window, hint_ratio=float(config.CONTEXT_HINT_RATIO)),
                 "payload_chars": 0,
                 "payload_limit_chars": int(config.PAYLOAD_HARD_RESET_CHARS),
                 "current_task_id": None,
@@ -390,7 +392,8 @@ class ContextEngineMixin:
         )
         # v1.8x #210/#224 shadow: explicit context-slot address, workflow
         # coordinate and TTL window. ``role_task_sessions`` stays authoritative.
-        shadow_scope = slot_scope(slice_id=slice_id, task_id=task_id)
+        shadow_scope = slot_scope(
+            slice_id=slice_id, task_id=task_id, stage=stage)
         shadow_context_slot(
             conn,
             role_slug=r.role,
@@ -542,18 +545,11 @@ class ContextEngineMixin:
 
     def _model_window_info(self, model_id: str | None) -> tuple[int, bool]:
         """返回 (窗口, 是否来自显式配置/名称推断)；默认值不算 known。"""
-        model = (model_id or "").strip()
-        mapped = config.MODEL_CONTEXT_WINDOWS.get(model)
-        if mapped:
-            return int(mapped), True
-        low = model.lower()
-        if "1m" in low:
-            return 1_000_000, True
-        if "200k" in low:
-            return 200_000, True
-        if "128k" in low:
-            return 128_000, True
-        return int(config.DEFAULT_CONTEXT_WINDOW), False
+        # #362：网关 [1m] 别名是 200K 标签；只有显式配置的模型窗口才是真 1M。
+        return context_policy.model_window_info(
+            model_id,
+            configured=config.MODEL_CONTEXT_WINDOWS,
+            default_window=int(config.DEFAULT_CONTEXT_WINDOW))
 
     def _model_window(self, model_id: str | None) -> int:
         """解析单个模型 id 的上下文窗口（配置映射/名称推断/默认）。"""
@@ -566,35 +562,44 @@ class ContextEngineMixin:
         return window
 
     def _context_window(self, r: _Role) -> int:
-        """策略窗口：取「当前模型、角色下限、全局下限、模型池」中的最小值。
+        """有效窗口：min(策略窗口, 单任务预算)。
 
-        角色可能从 pro 切到 flash；若只按当前模型窗口算阈值，大上下文会超出
-        小模型的窗口。这里用保守最小值，保证任何候选模型都放得下。
+        策略窗口取「当前模型、角色下限、全局下限、模型池」中的最小值；角色可能
+        从 pro 切到 flash，若只按当前模型窗口算阈值，大上下文会超出小模型窗口。
+        #362：单任务预算（默认 200K）对有效窗口生效，CIC 与单轮硬断都受其约束。
         """
-        windows = [self._active_context_window(r)]
-        if r.context_window_floor and int(r.context_window_floor) > 0:
-            windows.append(int(r.context_window_floor))
-        if config.CONTEXT_WINDOW_FLOOR > 0:
-            windows.append(int(config.CONTEXT_WINDOW_FLOOR))
-        for model in r.model_pool:
-            windows.append(self._model_window(model))
-        return max(1, min(windows))
+        candidates = [self._active_context_window(r)]
+        candidates.extend(self._model_window(model) for model in r.model_pool)
+        floors = (
+            r.context_window_floor,
+            config.CONTEXT_WINDOW_FLOOR,
+        )
+        strategy = context_policy.strategy_context_window(
+            candidates, floors=floors)
+        # #362：单任务预算对*有效窗口*生效，而不只是 CIC 阈值。这样 CIC
+        # (0.8×) 与单轮硬断 (0.9× - reserve) 都落在 200K 预算之内。
+        return context_policy.effective_context_window(
+            strategy,
+            task_context_budget=int(
+                getattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 0) or 0))
 
     def _cic_threshold(self, r: _Role) -> int:
-        """冷唤醒/CIC 重置阈值：显式配置优先，否则按策略窗口比例。
+        """冷唤醒/CIC 重置阈值：显式配置优先，否则按有效窗口比例（0.8×）。
 
-        Phase 3：`ANVIL_TASK_CONTEXT_BUDGET_TOKENS > 0` 时把单任务预算作为上限，
-        避免 1M 窗口下单个任务积累几十万 token 的历史。
+        `ANVIL_TASK_CONTEXT_BUDGET_TOKENS > 0` 时仍作为绝对上限，确保显式 override
+        也不会超过单任务预算。
         """
-        if config.CIC_THRESHOLD_TOKENS > 0:
-            base = int(config.CIC_THRESHOLD_TOKENS)
-        else:
-            base = max(1, int(self._context_window(r) * config.CIC_RESET_RATIO))
-        budget = int(getattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 0) or 0)
-        return min(base, budget) if budget > 0 else base
+        return context_policy.cic_threshold(
+            self._context_window(r),
+            override=int(config.CIC_THRESHOLD_TOKENS),
+            reset_ratio=float(config.CIC_RESET_RATIO),
+            task_context_budget=int(
+                getattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 0) or 0))
 
     def _hint_threshold(self, r: _Role) -> int:
-        return max(1, int(self._context_window(r) * config.CONTEXT_HINT_RATIO))
+        return context_policy.hint_threshold(
+            self._context_window(r),
+            hint_ratio=float(config.CONTEXT_HINT_RATIO))
 
     def _hard_threshold(self, r: _Role) -> int:
         """单轮内主动换会话的硬阈值。"""
@@ -714,10 +719,22 @@ class ContextEngineMixin:
             conn = open_conn(self.db_path)
             try:
                 tokens_service.record(conn, r.role, task_id, run_id, usage)
+                # #369: 每轮 usage 落库后按 Run 累计用量检查预算。shadow 只审计；
+                # enforce 失败 Run、跳过自动恢复并由人决定提高预算/拆分 Slice。
+                if run_id:
+                    from . import run_budget
+                    run_budget.evaluate(conn, run_id)
+                    # #376: the single-Run cap cannot see retries within a
+                    # Slice or the same Logical Step across Cycles.
+                    run_budget.evaluate_aggregates(conn, run_id)
             finally:
                 conn.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:  # noqa: BLE001 —— 记账失败不影响会话
+            try:
+                self._log(r.role, "[anvil] token usage/budget check failed:\n"
+                                  + traceback.format_exc())
+            except Exception:  # noqa: BLE001
+                pass
 
     def _begin_context_overflow(self, r: _Role, reason: str,
                                 proc: subprocess.Popen | None = None) -> None:
@@ -752,6 +769,13 @@ class ContextEngineMixin:
                 conn = open_conn(self.db_path)
                 try:
                     self._consolidate_context(conn, r, reason)
+                    # #362：硬阈值/API/附件的压缩决策也要可观测。
+                    self._audit_session(
+                        conn, r.role, r.current_task_id,
+                        "session.context_compaction",
+                        {"run_id": r.current_run_id, "reason": reason,
+                         "context_tokens": int(r.context_tokens or 0),
+                         "payload_chars": int(r.payload_chars or 0)})
                 finally:
                     conn.close()
             r.cic_pending = True
@@ -867,15 +891,18 @@ class ContextEngineMixin:
                     return
                 # turn 边界先把当前任务槽固化（session/水位/最后活跃时间）。
                 self._slot_persist(r, status="idle", conn=conn)
-                # 轮次边界是唯一安全的“换会话”时机：上下文已过高水位且没有排队消息时，
-                # 释放进程，下一次唤醒由 _spawn 用 CIC 新建会话。否则一条大上下文会被
-                # 后续消息继续 --resume，直到单轮内撞上 API 硬上限。
+                # 轮次边界是唯一安全的“换会话”时机：上下文已过高水位时释放进程，
+                # 下一次唤醒由 _spawn 用 CIC 新建会话。#362：队列非空不再豁免轮换，
+                # 否则后续消息会继续 --resume 大上下文，直到撞上 API 硬上限。
                 payload_high = (
                     config.PAYLOAD_HARD_RESET_CHARS > 0
                     and int(r.payload_chars or 0) >= config.PAYLOAD_HARD_RESET_CHARS)
-                if (not r.queue and r.proc is not None
+                queued = len(r.queue)
+                if (r.proc is not None
                         and (int(r.context_tokens or 0) >= self._cic_threshold(r)
                              or payload_high)):
+                    reason = "payload-high" if payload_high else "context-high"
+                    threshold = self._cic_threshold(r)
                     if run_id:
                         rotation = runs_service.note_context_rotation(
                             conn, run_id,
@@ -885,15 +912,25 @@ class ContextEngineMixin:
                                 r.role,
                                 "[anvil] consecutive context rotations exhausted; "
                                 "run marked failed")
-                    self._consolidate_context(
-                        conn, r, "payload-high" if payload_high else "context-high")
+                    self._consolidate_context(conn, r, reason)
+                    # 轮换/压缩决策必须可观测（父 spec #358 的审计事件）。
+                    self._audit_session(
+                        conn, r.role, task_id, "session.context_rotation",
+                        {"run_id": run_id, "reason": reason,
+                         "context_tokens": int(r.context_tokens or 0),
+                         "cic_threshold": threshold,
+                         "queue_len": queued,
+                         # Rotation releases the session and sets cic_pending,
+                         # so the next wake is cold whether or not a queued
+                         # message is flushed immediately.
+                         "cold_next": True})
                     r.cic_pending = True
                     r.suppress_exit = True
                     key = r.context_key
                     self._log(
                         r.role,
                         f"[anvil] context {r.context_tokens} >= CIC threshold "
-                        f"{self._cic_threshold(r)} at turn end → release session")
+                        f"{threshold} at turn end → release session")
                     self._kill_locked(r, graceful=True)
                     r.suppress_exit = False
                     # 只清当前任务的槽；其它任务上下文保持可恢复。
@@ -908,6 +945,9 @@ class ContextEngineMixin:
                     r.current_step_id = None
                     r.current_log_path = None
                     self._db_upsert(conn, r, status="idle")
+                    # 队列非空：立刻 flush 下一条，让它以新会话冷启动。
+                    if r.queue:
+                        self._flush_next_locked(conn, r)
                 else:
                     # 正常结束且未触发轮换：连续计数归零。
                     if run_id:
@@ -1145,6 +1185,19 @@ class ContextEngineMixin:
                         "name": "workflow", "layer": "L1", "kind": "workflow",
                         "scope": "task", "source_ids": [wf["id"]],
                     })
+            # #378: opt-in Loop summary handoff. Scoped to the previous Cycle's
+            # same Logical Step via canonical loop_item_id/cycle_id; it never
+            # reads sibling Slice conversations and never changes the per-Slice
+            # Native Session identity.
+            if bool(getattr(config, "LOOP_CARRY_SUMMARY", False)):
+                try:
+                    from . import loop_carry
+                    carry = loop_carry.carry_block(
+                        conn, slice_id=slice_id, run_id=run_id)
+                except Exception:  # noqa: BLE001 —— 交接失败不阻断 CIC
+                    carry = None
+                if carry:
+                    blocks.append(carry)
         else:
             # 无任务（reminder/直聊）：只取 role-scoped 的最近知识，不碰 task scope。
             hits = wake_context.search(
@@ -1321,7 +1374,11 @@ class ContextEngineMixin:
                 "scope": "role_or_task",
             })
 
-        return blocks
+        # #374: CIC / Context Packet / v1.8x packet all consume these blocks;
+        # tier classification and budgets are applied once here. The flag is
+        # read at call time and disabled means the blocks pass through as-is.
+        from . import memory_tiers
+        return memory_tiers.apply_tiers(blocks)
 
     def _build_cic(self, conn, role: str, task_id: str | None,
                    run_id: str | None = None,
@@ -1333,6 +1390,23 @@ class ContextEngineMixin:
         blocks = self._context_blocks(
             conn, role, task_id, slice_key=slice_key, memo=memo,
             slice_id=slice_id, run_id=run_id)
+        # #377：冷唤醒非 Context Packet 路径（CIC 回退）也带五行进度便签。
+        # order 靠后使其出现在上下文末尾；priority 靠前保证小预算下不被裁掉。
+        if getattr(config, "RECITATION_ENABLED", False) and task_id:
+            from . import recitation
+            try:
+                note = recitation.render_for_wake(
+                    conn, role=role, task_id=task_id, run_id=run_id,
+                    slice_key=slice_key, slice_id=slice_id)
+            except Exception:  # noqa: BLE001 —— 便签失败不阻断 CIC
+                note = ""
+            if note:
+                blocks = list(blocks) + [{
+                    "priority": 7, "order": 95, "cap": 1200, "min": 200,
+                    "text": note, "name": "recitation", "layer": "L1",
+                    "kind": "state", "scope": "task",
+                    "source_ids": [task_id],
+                }]
         budget_chars = max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000))
         text, manifest = knowledge_service.pack_blocks_with_manifest(
             blocks, budget_chars)

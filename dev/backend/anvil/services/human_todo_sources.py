@@ -1461,6 +1461,18 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
         ownership=PRODUCER,
         shapes=(TodoShape("l3_ops", "task", "repair", False, None),)),
     SourceDef(
+        id="run_budget",
+        ownership=PRODUCER,
+        shapes=(
+            TodoShape("l3_ops", "run", "raise_budget", False, None),
+            TodoShape("l3_ops", "slice", "raise_budget", False, None),
+            TodoShape("l3_ops", "logical_step", "raise_budget", False, None),
+        )),
+    SourceDef(
+        id="step_wake_budget",
+        ownership=PRODUCER,
+        shapes=(TodoShape("l3_ops", "workflow_step", "escalate", False, None),)),
+    SourceDef(
         id="sla_overdue",
         ownership=PRODUCER,
         shapes=(TodoShape("l4_notice", "task", "acknowledge_notice",

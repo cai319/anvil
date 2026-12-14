@@ -6,7 +6,7 @@ import time
 from .. import config, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso
-from . import ledger
+from . import context_policy, ledger
 from .wake_context import WakeMemo
 from .daemon_common import (
     _DeliveryError, _Queued, _Role, _SpawnSpec, clear_session, context_key,
@@ -650,7 +650,7 @@ class DeliveryQueueMixin:
                             "（本切片的会话上下文与其他切片隔离）\n\n")
         packet_text = None
         rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
-        if r.cic_pending:
+        if context_policy.is_cold_delivery(r.cic_pending):
             # v1.8x #221：Slice 冷唤醒优先使用公开 context_packet（按地址
             # 必选/可选区块）。默认关闭；必选输入缺失时记录 blocked 清单并
             # 回退旧链路，避免阻塞存量执行。
@@ -696,11 +696,19 @@ class DeliveryQueueMixin:
                     stage = context_assembler.packet_stage_for_run(
                         conn, item.run_id)
                 if stage:
+                    # 只有本 run 的 L0 投影确实写过，才从包里省略重复原则；
+                    # 投影失败/未执行时仍保留完整包，避免丢内容。
+                    projected = (
+                        item.run_id is not None
+                        and r.last_projected_run_id == item.run_id)
                     packet = context_assembler.build_wake_packet(
                         conn, run_id=item.run_id, role=r.role,
                         task_id=item.task_id, stage=stage, warm=False,
                         slice_key=item.slice_key, wake_note=rendered_note,
-                        memo=memo)
+                        memo=memo,
+                        dedupe_projection=bool(
+                            projected and getattr(
+                                config, "CONTEXT_PACKET_DEDUPE", False)))
                     if memo is not None:
                         # 命中批量写与包的 manifest 落库共用同一次提交。
                         memo.flush(conn, commit=False)
@@ -743,7 +751,18 @@ class DeliveryQueueMixin:
                 if getattr(config, "CONTEXT_ASSEMBLER_V2", True):
                     stage = context_assembler.packet_stage_for_run(
                         conn, item.run_id)
-                if stage and row is not None and row["native_session_id"]:
+                    # #373：非阶段 task/findings run 的热唤醒同样只投递增量；
+                    # 仅限任务级 run，避免把无任务 run 的实际载荷当成可丢弃描述。
+                    if (stage is None and item.task_id
+                            and getattr(config, "WARM_DELTA_GENERIC", False)):
+                        stage = context_assembler.warm_packet_stage_for_run(
+                            conn, item.run_id)
+                has_native_session = (
+                    row is not None and bool(row["native_session_id"]))
+                if (stage and context_policy.delivery_mode(
+                        cic_pending=False,
+                        has_native_session=has_native_session)
+                        == context_policy.WARM):
                     packet = context_assembler.build_wake_packet(
                         conn, run_id=item.run_id, role=r.role,
                         task_id=item.task_id, stage=stage, warm=True,

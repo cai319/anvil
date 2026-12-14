@@ -90,6 +90,25 @@ def test_planning_packet_contains_each_section_once(conn):
     assert "TIMELINEUNIQUE" in text
 
 
+def test_stable_projection_defers_volatile_knowledge_to_packet(conn, tmp_path):
+    """#363：易变知识只进入 Context Packet，不写进 L0 指令文件。"""
+    task = _task(conn)
+    packet_text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert "SNAPSHOTUNIQUE" in packet_text
+
+    target = tmp_path / "CLAUDE.md"
+    render.project_instruction(
+        target, "# 角色指令", task, system_prompt="SYS",
+        notes=["SNAPSHOTUNIQUE"], task_knowledge="SNAPSHOTUNIQUE",
+        stable_only=True)
+    text = target.read_text(encoding="utf-8")
+    assert "SYS" in text
+    assert "SNAPSHOTUNIQUE" not in text
+    assert "## 任务" not in text
+
+
 def test_brief_is_read_live_from_db(conn):
     task = _task(conn)
     first = context_assembler.build_wake_packet(
@@ -339,6 +358,84 @@ def test_warm_packet_is_delta_only(conn):
     assert "task_state" in names
 
 
+def test_cold_packet_dedupes_projection_l0_blocks(conn):
+    """#373: L0 已由投影写入的原则/能力不再在冷包里重复注入。"""
+    task = _task(conn)
+    home = config.AGENTS_DIR / "dev"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "PRINCIPLES.md").write_text(
+        "PRINCIPLEUNIQUE 始终先验证再提交。\n", encoding="utf-8")
+
+    full = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert "PRINCIPLEUNIQUE" in full
+    assert "## 可用能力" in full
+
+    deduped = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        dedupe_projection=True).render()
+    assert "PRINCIPLEUNIQUE" not in deduped
+    assert "## 可用能力" not in deduped
+    # 契约/验收等冷唤醒必选内容仍然完整。
+    assert "## 任务契约" in deduped
+    assert "覆盖 alg=none" in deduped
+
+
+def test_cold_reply_packet_trigger_message_appears_once(conn):
+    """#373: reply 触发消息只在阶段输入出现，不在时间线再重复一次。"""
+    task = _task(conn)
+    tasks_service.comment(
+        conn, task["id"], "pm", "TRIGGERUNIQUE 请确认验收口径")
+    run = runs_service.create_run(
+        conn, "dev", task["id"],
+        prompt=("[anvil:reply]你在任务会话中被 pm @：\n"
+                "TRIGGERUNIQUE 请确认验收口径\n\n请评估该反馈并回复你的判断与依据。"))
+    text = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"],
+        stage="reply", dedupe_projection=True).render()
+    assert text.count("TRIGGERUNIQUE 请确认验收口径") == 1
+    # 触发消息仍作为回复阶段输入保留。
+    assert "请评估该反馈并回复你的判断与依据" in text
+
+
+def test_warm_generic_task_packet_is_delta_only(conn):
+    """#373: 非阶段 task run 的热唤醒也只给增量，不再重发通用协议/任务正文/时间线。"""
+    task = _task(conn)
+    run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="GENERICTASK 普通任务正文")
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"], stage="task",
+        warm=True, wake_note="WAKENOTE 增量")
+    text = packet.render()
+
+    assert packet.warm is True
+    assert packet.protocol == ""
+    assert render.PROTOCOL not in text
+    assert "GENERICTASK 普通任务正文" not in text
+    assert "## 最近 25 条消息" not in text
+    assert "WAKENOTE 增量" in text
+    names = {section["name"] for section in packet.sections}
+    assert names <= {"wake_note", "unread", "task_state"}
+
+
+def test_warm_generic_findings_packet_is_delta_only(conn):
+    """#373: findings run 的热唤醒同样不重发 findings 协议与正文。"""
+    task = _task(conn)
+    run = runs_service.create_run(
+        conn, "dev", task["id"],
+        prompt="[anvil:findings]FINDINGSTRIGGER 请复核问题板")
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"],
+        stage="findings", warm=True, wake_note="WAKENOTE 增量")
+    text = packet.render()
+
+    assert packet.protocol == ""
+    assert render.FINDING_PROTOCOL not in text
+    assert "FINDINGSTRIGGER 请复核问题板" not in text
+    assert "WAKENOTE 增量" in text
+
+
 def test_warm_packet_reports_workflow_state_without_body(conn):
     """warm 包给出当前 workflow 状态摘要，但不带简报正文。"""
     from anvil.services import workflow as workflow_service
@@ -549,3 +646,177 @@ def test_blocker_history_window_starts_at_latest_clarification(conn):
     history = context_assembler._planning_blocker_history(conn, task, task["id"])
     assert "B1 [阻塞] 澄清后的新问题" in history
     assert "B0 [阻塞] 澄清前的旧问题" not in history
+
+
+def _recitation_task(conn):
+    """带已完成/进行中/待开始步骤的任务，供进度便签测试复用。"""
+    from anvil.services import workflow as workflow_service
+
+    task = _task(conn)
+    wf = workflow_service.create_workflow(conn, task["id"], {"steps": [
+        {"id": "S1", "title": "梳理验收口径", "role": "dev"},
+        {"id": "S2", "title": "实现 JWT 校验", "role": "dev"},
+        {"id": "S3", "title": "回归验证", "role": "dev"},
+    ]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved', summary='S1DONE 口径已确认' "
+        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', summary='S2DOING 已写校验', "
+        "feedback='S2BLOCK 等待证书', scope_paths_json='[\"src/jwt.py\"]', "
+        "diff_stats_json='{\"src/jwt.py\": [10, 2]}' "
+        "WHERE workflow_id=? AND step_id='S2'", (wf["id"],))
+    conn.commit()
+    return tasks_service.get(conn, task["id"]), wf
+
+
+def test_cold_packet_injects_five_line_recitation_and_persists(conn, monkeypatch):
+    """#377: 每次唤醒注入 5 行进度便签，并落盘为可由 notes 恢复的便签。"""
+    monkeypatch.setattr(config, "RECITATION_ENABLED", True, raising=False)
+    from anvil.services import recitation
+
+    task, wf = _recitation_task(conn)
+    run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="## 工作流步骤 S2：实现 JWT 校验",
+        step_id="S2", workflow_id=wf["id"])
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"], stage="step",
+        slice_key="S2", prompt="## 工作流步骤 S2：实现 JWT 校验")
+    text = packet.render()
+
+    for label in ("当前目标", "已完成", "下一步", "阻塞", "涉及文件"):
+        assert text.count(f"- {label}：") == 1
+    assert "S2" in text and "实现 JWT 校验" in text
+    assert "S1DONE" in text
+    assert "S2BLOCK" in text
+    assert "src/jwt.py" in text
+    # 便签落盘：不依赖 run/session 即可恢复。
+    note = recitation.load(conn, "dev", task["id"], slice_key="S2")
+    assert note is not None
+    assert "当前目标：" in note["content"]
+
+
+def test_warm_packet_injects_recitation_without_protocol_or_transcript(
+        conn, monkeypatch):
+    """#377: warm 增量末尾带五行便签，但不重发协议/知识/时间线。"""
+    monkeypatch.setattr(config, "RECITATION_ENABLED", True, raising=False)
+
+    task, _wf = _recitation_task(conn)
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="step",
+        warm=True, slice_key="S2", wake_note="WAKENOTE 增量")
+    text = packet.render()
+
+    for label in ("当前目标", "已完成", "下一步", "阻塞", "涉及文件"):
+        assert text.count(f"- {label}：") == 1
+    assert render.STEP_PROTOCOL not in text
+    assert "## 最近 25 条消息" not in text
+    assert "## 最近知识快照" not in text
+    names = {section["name"] for section in packet.sections}
+    assert "recitation" in names
+    assert names <= {"wake_note", "unread", "task_state", "recitation"}
+    assert packet.sections[-1]["name"] == "recitation"
+
+
+def test_recitation_survives_run_and_session_reset(conn, monkeypatch):
+    """#377: 轮换/换会话删除 run 后，便签仍能从 notes 恢复并再次注入。"""
+    monkeypatch.setattr(config, "RECITATION_ENABLED", True, raising=False)
+    from anvil.services import recitation
+
+    task, wf = _recitation_task(conn)
+    run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="## 工作流步骤 S2：实现 JWT 校验",
+        step_id="S2", workflow_id=wf["id"])
+    context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"], stage="step",
+        slice_key="S2", prompt="## 工作流步骤 S2：实现 JWT 校验")
+
+    # 模拟会话轮换：run 与其 native session 都不再存在。
+    conn.execute("DELETE FROM runs WHERE id=?", (run["id"],))
+    conn.commit()
+
+    note = recitation.load(conn, "dev", task["id"], slice_key="S2")
+    assert note is not None
+    assert note["kind"] == "recitation"
+    assert note["scope"] == "task"
+    assert "当前目标：" in note["content"]
+    # 文件也真实落盘在角色 notes 目录。
+    files = list(config.AGENTS_DIR.rglob("recitation-S2.md"))
+    assert files and "当前目标：" in files[0].read_text(encoding="utf-8")
+
+    warm = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="step",
+        warm=True, slice_key="S2")
+    assert "当前目标：" in warm.render()
+
+
+def test_recitation_flag_off_keeps_legacy_wake_layout(conn, monkeypatch):
+    """#377: 关闭 flag 时冷/热唤醒布局与 v1.86 一致（可一键回滚）。"""
+    monkeypatch.setattr(config, "RECITATION_ENABLED", False)
+
+    task, _wf = _recitation_task(conn)
+    cold = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="step",
+        slice_key="S2", prompt="## 工作流步骤 S2：实现 JWT 校验")
+    assert "进度便签" not in cold.render()
+
+    warm = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="step",
+        warm=True, slice_key="S2")
+    assert "进度便签" not in warm.render()
+    assert "recitation" not in {s["name"] for s in warm.sections}
+
+
+def test_persisted_recitation_is_not_injected_as_related_knowledge(
+        conn, monkeypatch):
+    """#377: 便签只作为显式区块出现一次，不被知识检索当成相关记忆重复注入。"""
+    monkeypatch.setattr(config, "RECITATION_ENABLED", True, raising=False)
+
+    task, _wf = _recitation_task(conn)
+    first = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="step",
+        slice_key="S2", prompt="## 工作流步骤 S2：实现 JWT 校验").render()
+    assert first.count("- 当前目标：") == 1
+
+    # 第二次唤醒时便签已落盘；它不得再从 related_knowledge 进入一次。
+    second = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="step",
+        slice_key="S2", prompt="## 工作流步骤 S2：实现 JWT 校验").render()
+    assert second.count("- 当前目标：") == 1
+
+
+def test_recitation_stays_within_500_token_target(conn, monkeypatch):
+    """#377: 文案再长，五行便签也保持在 ≤500 token（CJK 1 字≈1 token）。"""
+    monkeypatch.setattr(config, "RECITATION_ENABLED", True, raising=False)
+    from anvil.services import memory_tiers, recitation
+
+    task, wf = _recitation_task(conn)
+    long_text = "很长的进度描述" * 300
+    conn.execute(
+        "UPDATE workflow_steps SET title=?||step_id, summary=?, feedback=?, "
+        "instructions=?, scope_paths_json=? WHERE workflow_id=?",
+        (long_text, long_text, long_text, long_text,
+         json.dumps([f"src/very/long/path/{i}.py" for i in range(50)]),
+         wf["id"]))
+    conn.commit()
+
+    note = recitation.build(
+        conn, role="dev", task_id=task["id"], slice_key="S2")
+    assert memory_tiers.estimate_tokens(note["text"]) <= 500
+    assert note["text"].count("- 当前目标：") == 1
+
+
+def test_recitation_counts_toward_cold_packet_budget(conn, monkeypatch):
+    """#377: 便签是固定小区块，计入整包预算且自身有界。"""
+    monkeypatch.setattr(config, "RECITATION_ENABLED", True, raising=False)
+
+    task, _wf = _recitation_task(conn)
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="step",
+        slice_key="S2", prompt="## 工作流步骤 S2：实现 JWT 校验",
+        budget_chars=1_000_000)
+    assert packet.overrun_chars == 0
+    section = next(
+        s for s in packet.sections if s["name"] == "recitation")
+    assert 0 < section["chars"] <= 1200
+    assert len(packet.text) <= packet.budget_chars

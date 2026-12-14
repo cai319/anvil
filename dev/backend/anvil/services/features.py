@@ -153,6 +153,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="context",
     ),
     FeatureFlag(
+        key="projection_stable_only",
+        attr="PROJECTION_STABLE_ONLY",
+        title="冻结 L0 指令前缀",
+        summary="指令文件只保留会话内稳定的 L0 前缀，易变知识改由消息投递。",
+        description=(
+            "开启后：工作区指令文件（CLAUDE.md/AGENTS.md）的 managed block 只写入系统提示、"
+            "职责、instruction、工作流与角色准则等会话内稳定内容；任务/频道/主题知识、"
+            "笔记、共享经验与任务正文改为通过 Context Packet 与唤醒增量投递，保证 prompt "
+            "cache 前缀字节稳定。无任务后台 Run 不再把整段 prompt 抄进指令文件。"
+            "关闭后：恢复旧的完整投影。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
         key="task_workspace",
         attr="TASK_WORKSPACE_ENABLED",
         title="任务独立工作空间",
@@ -258,6 +272,21 @@ FLAGS: tuple[FeatureFlag, ...] = (
             "只有合格 suite 的 promote 结论才进入 HumanTodo；reject 自动归档，"
             "inconclusive 不进入人工评审。"
             "该开关保留用于旧配置兼容，不再是自动评估的前置条件。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
+        key="role_rsi_eval_baseline_cache",
+        attr="ROLE_RSI_EVAL_BASELINE_CACHE",
+        title="RSI 评估 baseline 重放缓存",
+        summary="同一 baseline 套件在多个候选间只重放一次；候选重放永不缓存。",
+        description=(
+            "开启（默认）：评估器按 suite digest、baseline version、item digest、"
+            "eval config digest 与 baseline working set hash 缓存 baseline 重放结果。"
+            "相同 key 的后续候选直接复用，任一 digest 变化即失效；候选回放始终重新执行，"
+            "不会写入缓存。缓存只复用 baseline 评分/费用数据，不改变评估结论；"
+            "eval 用量仍只记在 eval_runs.cost_json，不写入 token_usage。"
+            "关闭：每次候选评估都重新重放 baseline，回到 v1.86 行为，仅用于回滚排障。"
         ),
         category="evolution",
     ),
@@ -473,6 +502,91 @@ FLAGS: tuple[FeatureFlag, ...] = (
             "环境变量 ANVIL_SANDBOX=host-unsafe 优先于本开关。"
         ),
         category="security",
+    ),
+    FeatureFlag(
+        key="daily_review_activity_gate",
+        attr="DAILY_REVIEW_ACTIVITY_GATE",
+        title="每日复盘活动门控（v1.87）",
+        summary="角色最近 lookback 内无 Run/活动/笔记时跳过当次每日复盘。",
+        description=(
+            "开启（默认）：每日复盘 reminder 仍为所有启用角色创建；触发时若角色在"
+            "最近 24 小时（ANVIL_DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS 可调）内没有"
+            "任何 Run、活动或笔记，则跳过本次唤醒，只推进 next_fire_at 并写 "
+            "reminder.daily_review_skipped 审计。自动复盘自身的 Run 不算活动；"
+            "用户自定义 prompt 的 reminder 不受门控。关闭：恢复每天固定触发。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
+        key="daily_review",
+        attr="DAILY_REVIEW_ENABLED",
+        title="自动每日复盘（v1.87）",
+        summary="为所有启用角色自动创建并触发每日复盘 reminder。",
+        description=(
+            "开启（默认）：新建/回填角色时自动维护一条每日 09:00 复盘 reminder，"
+            "并在到期时创建唤醒。关闭：不再自动创建复盘 reminder；已存在的自动复盘"
+            " reminder 到期时只推进下次触发时间、不创建 Run，并写跳过审计。"
+            "用于整体回滚自动复盘。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
+        key="aux_fresh_context",
+        attr="AUX_FRESH_CONTEXT",
+        title="后台 Run 独立 aux 上下文（v1.87）",
+        summary="每日复盘、提醒、lesson/note 补齐等无任务 Run 各自使用 aux:<run_id> 短会话。",
+        description=(
+            "开启（默认）：无任务 aux Run 分配独立的 __global__::stage::aux:<run_id> "
+            "上下文槽，不再续跑共享的 __global__ 长会话；每次分配写 "
+            "context.aux_slot_allocated 审计。关闭：aux 调用方回退到旧 __global__ 槽，"
+            "行为与 v1.86 一致。RSI 反思使用自己的 __rsi_reflect__ 槽，不受此开关影响。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
+        key="jit_memory_tiers",
+        attr="JIT_MEMORY_TIERS",
+        title="JIT 知识检索 + 记忆分层（v1.87）",
+        summary="notes/lessons/频道/任务/主题知识改为 L0–L3 分层与 top-k 指针注入。",
+        description=(
+            "开启：L0 常驻合同永不裁剪；L1 每次唤醒工作集（前次摘要、未读、"
+            "决策/阻塞、top-3 笔记）≤2K token；L2 每个来源只给 top-3 条、每条 "
+            "≤300 token，并附文件/检索命令指针；L3 归档（完整日志/动作）只给指针，"
+            "绝不批量注入。零相关命中时只保留知识索引与搜索命令。Context Manifest "
+            "记录每个区块的 tier、来源与字符数。关闭（默认）：恢复 v1.86 的批量注入，"
+            "用于一键回滚；预算可用 ANVIL_MEMORY_L1_TOKEN_BUDGET、"
+            "ANVIL_MEMORY_L2_MAX_ITEMS、ANVIL_MEMORY_L2_ITEM_TOKEN_BUDGET 调整。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
+        key="loop_carry_summary",
+        attr="LOOP_CARRY_SUMMARY",
+        title="Loop 摘要接力（v1.87）",
+        summary="跨 Cycle 只交接上一 Cycle 同一 Logical Step 的 ≤500 token 摘要与证据指针。",
+        description=(
+            "开启：每个物理 Slice 仍使用独立的 Native Session，跨 Cycle 不共享完整"
+            "会话；下一 Cycle 的冷 CIC 只注入上一 Cycle 同一 Logical Step 的摘要、"
+            "上一 Slice/run 与证据指针，最多 500 token，避免每个 Cycle 重新冷启动，"
+            "又避免整段会话平方增长。嵌套 Loop 按 canonical loop_item_id/cycle_id "
+            "解析，不会借用其它 Loop 的 Cycle。关闭（默认）：恢复 v1.86 的纯冷启动。"
+            "预算可用 ANVIL_LOOP_CARRY_SUMMARY_MAX_TOKENS 调整。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
+        key="recitation",
+        attr="RECITATION_ENABLED",
+        title="唤醒进度便签（v1.87）",
+        summary="每次唤醒在上下文末尾注入 5 行进度便签（目标/已完成/下一步/阻塞/文件）。",
+        description=(
+            "开启：冷唤醒与热唤醒增量末尾都会注入 5 行进度便签，内容由任务/工作流"
+            "持久状态确定性重建，并写入 notes 存储（kind=recitation），因此轮换或"
+            "换会话后仍可恢复，不必重新探索。便签不计入知识检索，不会重复注入。"
+            "关闭（默认）：唤醒布局与 v1.86 一致，用于一键回滚；可用环境变量 "
+            "ANVIL_RECITATION=1/0 设置默认值。"
+        ),
+        category="context",
     ),
 )
 

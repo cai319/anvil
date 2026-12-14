@@ -67,15 +67,27 @@ npm run rebuild        # clean + build，发布前推荐
 ### 测试
 
 ```bash
-cd dev
-source .venv/bin/activate
-pip install pytest pytest-asyncio
-pytest tests/ -q
+dev/scripts/test.sh -q                 # 从仓库根
+dev/scripts/test.sh tests/test_tokens.py -q
 ```
 
-当前基线：**2921 passed / 79 skipped**。`dev/.venv` 必须安装 `langgraph`，否则
+脚本会自动：
+- 优先使用当前 checkout 的 `dev/.venv`；在 git worktree 中回退到主 checkout 的 `.venv`；
+- 从 `dev/` 运行 pytest，并把当前 checkout 的 `backend` / `agentcli` 放在 `PYTHONPATH` 最前面，确保测的是当前分支代码。
+
+依赖：`pip install pytest pytest-asyncio`；`dev/.venv` 必须安装 `langgraph`，否则
 `conftest` 的 `importorskip` 会静默跳过全部用例；CLI 契约测试需要 `ANVIL_BIN`，
 模型评测需要 `ANVIL_COLLAB_EVAL_CMD`。
+
+### OpenAPI 契约同步
+
+```bash
+cd dev
+./.venv/bin/python scripts/sync_openapi.py          # 导出 openapi.json + 重算 OPENAPI_SHA256 + 生成前端类型
+./.venv/bin/python scripts/sync_openapi.py --check  # 只校验，不改文件（CI 使用）
+```
+
+CI 使用 `backend/requirements-ci.txt` 锁定 FastAPI/Pydantic/Starlette 等版本，保证 OpenAPI 输出可复现；如果有意改变契约，先更新锁文件并重跑 `sync_openapi.py`。
 
 ### 导入依赖检查
 

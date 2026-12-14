@@ -1,6 +1,8 @@
 """治理端点（M2）：租约回收 tick / 全场冻结 / Token 用量与预算 / 审计。"""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from .. import services
@@ -117,10 +119,33 @@ def resume_runtime_circuit(runtime_id: str, body: dict | None = None,
 def token_summary(scope: str | None = None,
                   date_from: str | None = Query(default=None, alias="from"),
                   date_to: str | None = Query(default=None, alias="to"),
+                  breakdown: Literal["origin", "status", "role", "stage", "day"]
+                  | None = None,
+                  top_runs: int | None = Query(default=None, ge=1, le=200),
+                  metrics: bool = False,
                   conn=Depends(get_db)):
-    return tokens_service.summary(
+    """Token totals plus optional additive attribution views (#360).
+
+    Default response is unchanged; ``breakdown``, ``top_runs`` and ``metrics``
+    are only added when explicitly requested.
+    """
+    since_reset = scope is None
+    result = tokens_service.summary(
         conn, scope=scope, date_from=date_from, date_to=date_to,
-        since_reset=scope is None)
+        since_reset=since_reset)
+    if breakdown:
+        result["breakdown"] = tokens_service.breakdown(
+            conn, breakdown, scope=scope, date_from=date_from, date_to=date_to,
+            since_reset=since_reset)
+    if top_runs:
+        result["top_runs"] = tokens_service.top_runs(
+            conn, limit=top_runs, since=date_from, scope=scope,
+            date_to=date_to, since_reset=since_reset)
+    if metrics:
+        result["metrics"] = tokens_service.observability(
+            conn, scope=scope, date_from=date_from, date_to=date_to,
+            since_reset=since_reset)
+    return result
 
 
 @router.post("/tokens/reset")

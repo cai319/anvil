@@ -20,7 +20,7 @@ from ..db import open_conn
 from ..sandbox.env import HOST_SESSION_ENV, host_session_keys
 from ..util import (decode_child_output, force_utf8_stdio, jdumps, jloads, now_iso,
                     scrub_agent_env)
-from . import ledger
+from . import context_policy, ledger
 
 # 兼容旧导入（daemon.py 仍按这个名字导入）；实际清洗以 host_session_keys 为准，
 # 以便同时覆盖 ANVIL_SANDBOX_STRIP_ENV 与 CODEX_SANDBOX*。
@@ -51,12 +51,10 @@ def _clean_env(extra: dict[str, str]) -> dict[str, str]:
 
 def _hard_limit_for(window: int) -> int:
     """给定窗口的硬阈值；0 比例表示关闭（返回窗口+1）。"""
-    ratio = float(config.CONTEXT_HARD_RESET_RATIO)
-    if ratio <= 0:
-        return window + 1
-    reserve = max(0, int(config.CONTEXT_OUTPUT_RESERVE_TOKENS))
-    # API 上限按 input+max_tokens 计：既要留出响应额度，也要留出比例余量。
-    return max(1, min(int(window * min(ratio, 1.0)), max(1, window - reserve)))
+    return context_policy.hard_threshold(
+        window,
+        reset_ratio=float(config.CONTEXT_HARD_RESET_RATIO),
+        output_reserve=int(config.CONTEXT_OUTPUT_RESERVE_TOKENS))
 
 
 _CONTEXT_OVERFLOW_MARKERS = (
@@ -192,14 +190,15 @@ def frame_user_message(text: str) -> str:
     ) + "\n"
 
 
-GLOBAL_TASK_KEY = "__global__"
+# 槽格式由 ContextPolicy 统一定义；旧键逐字节保持不变。
+GLOBAL_TASK_KEY = context_policy.GLOBAL_TASK_KEY
 RSI_REFLECT_TASK_KEY = "__rsi_reflect__"
 
 
-CONTEXT_SEP = "::slice::"
+CONTEXT_SEP = context_policy.CONTEXT_SEP
 # 可选 stage 维度：追加在 task/slice 之后，例如 T1::slice::A::stage::verify。
 # 旧键没有该后缀，解析与输出保持完全一致。
-CONTEXT_STAGE_SEP = "::stage::"
+CONTEXT_STAGE_SEP = context_policy.CONTEXT_STAGE_SEP
 
 
 _ALL_SLOTS = object()
@@ -218,7 +217,10 @@ def context_key(task_id: str | None, slice_key: str | None = None,
     if origin == "rsi_reflect":
         return RSI_REFLECT_TASK_KEY
     if not task_id:
-        return GLOBAL_TASK_KEY
+        # #364: a staged no-task slot is its own address
+        # (__global__::stage::<stage>); without a stage the legacy global key
+        # stays byte-identical.
+        return context_policy.global_slot(stage=stage)
     component = str(slice_id or "").strip() or slice_key
     key = f"{task_id}{CONTEXT_SEP}{component}" if component else str(task_id)
     stage_text = str(stage or "").strip()
@@ -239,6 +241,9 @@ def context_parts_full(
     if CONTEXT_STAGE_SEP in text:
         text, stage = text.split(CONTEXT_STAGE_SEP, 1)
         stage = stage or None
+    if text == GLOBAL_TASK_KEY:
+        # #364: __global__::stage::<stage> is still a taskless slot.
+        return (None, None, stage)
     if CONTEXT_SEP in text:
         task_id, slice_key = text.split(CONTEXT_SEP, 1)
         return (task_id or None, slice_key or None, stage)

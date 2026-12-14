@@ -26,6 +26,7 @@ class _Orch:
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "STEP_NUDGE_SECONDS", 60)
     monkeypatch.setattr(config, "STEP_MAX_NUDGES", 3)
+    monkeypatch.setattr(config, "STEP_WAKE_BUDGET", 6)
     db_path = str(tmp_path / "t.db")
     conn = connect(db_path)
     now = now_iso()
@@ -232,7 +233,9 @@ def test_nudge_limit_exhausted_fails_without_human(env, monkeypatch):
     row = conn.execute("SELECT status, failure_reason FROM workflow_steps WHERE workflow_id=?",
                        (wid,)).fetchone()
     assert row["status"] == "failed"
-    assert row["failure_reason"] == "environment"
+    # #370: 3 nudges + 1 recovery already spent 6 wake units, so the total
+    # wake budget (not only the recovery attempt cap) is exhausted.
+    assert row["failure_reason"] == "step_wake_budget_exhausted"
     assert conn.execute(
         "SELECT 1 FROM activities WHERE task_id='T1' AND kind='mention'").fetchone() is None
 

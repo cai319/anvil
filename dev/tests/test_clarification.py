@@ -641,6 +641,39 @@ def test_start_clarify_run_must_conclude(conn, tmp_path):
     assert "若仍有 [阻塞]" in run["prompt"]
 
 
+def test_clarify_max_rounds_defaults_to_ten(conn):
+    """#371: without env override the round budget stays at the legacy 10."""
+    assert config.CLARIFY_MAX_ROUNDS == 10
+    _task(conn)
+    clarification.start(conn, "T1")
+    assert clarification.get_state(conn, "T1")["max_rounds"] == 10
+
+
+def test_clarify_max_rounds_is_configurable(conn, tmp_path, monkeypatch):
+    """#371: the configured budget drives state and the final-round draft."""
+    monkeypatch.setattr(config, "CLARIFY_MAX_ROUNDS", 6)
+    _task(conn)
+    clarification.start(conn, "T1")
+
+    assert clarification.get_state(conn, "T1")["max_rounds"] == 6
+
+    for _ in range(5):
+        tasks.mention(conn, "T1", "cindy", "human", _VALID_BATCH)
+    run = clarification.start_clarify_run(
+        conn, str(tmp_path / "c.db"), None, "T1", "cindy")
+    assert "已消耗的澄清轮次：5/6" in run["prompt"]
+    assert "must_conclude：false" in run["prompt"]
+
+    # The configured maximum is still the last round that must produce a
+    # complete draft (must_conclude), not a truncated 10th.
+    tasks.mention(conn, "T1", "cindy", "human", _VALID_BATCH)
+    run = clarification.start_clarify_run(
+        conn, str(tmp_path / "c.db"), None, "T1", "cindy")
+    assert "已消耗的澄清轮次：6/6" in run["prompt"]
+    assert "must_conclude：true" in run["prompt"]
+    assert "已达 grill 问题上限" in run["prompt"]
+
+
 def test_thinking_stops_when_waiting_for_human(conn, tmp_path):
     _task(conn)
     clarification.start(conn, "T1")

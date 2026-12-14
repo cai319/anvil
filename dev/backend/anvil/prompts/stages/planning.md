@@ -12,6 +12,7 @@
   · **只写进 instructions 的范围**：决定本步能否通过的条件必须写进 `acceptance`，不得只写进 instructions 后提交；`[已接受]` 风险、阻塞解除结论仍按开头要求写入 instructions，不得改写成 acceptance。
   · **先写验证方案再选格式**：先按简报 acceptance 逐条写出验证方案（命令/可观察证据/裁决角色），再决定 flat 或 loop 以及 body 阶段顺序。
   先判断任务规模再选格式：
+  · **按规模伸缩角色投入（小任务不得拉起全员并跑）**：先按简报规模决定角色数——简单任务（单文件/单点修改、验证路径短）只安排 1 个角色完成闭环，不额外召集角色；中等任务安排 2–4 个角色，按实现/验证/决策分工；复杂任务（跨模块、多交付物、需并行核实）才按里程碑拆并行阶段，每个里程碑只启用必要角色。Roster 强制绑定的角色仍须覆盖；不得为了凑角色数增加无关步骤。
   · 工作流节点的 title 会直接显示在图谱卡片的 3 行区域内，单个 title 控制在 36 个字符以内；目标、约束、验收等长内容写入 instructions / acceptance，不要塞进 title。
   · 小型/单角色任务：可直接用 flat steps，按依赖排列即可。
   · **交付 loop（需要按 cycle 迭代时才用）**：一个 step 产出多个独立交付物（sub-issues、迁移项、审计单元等）时，把它规划成 step-level loop，而不是平铺或预先切片；cycles 来自 sub-issues 或 task-split artifact（任务拆分，如 {"artifact":"latest"}），body 是**为该任务设计的**阶段序列，服务端按 cycles × body 展开为 slice。JSON 形状：{"id":"deliver","title":"<≤36字>","loop":{"entry":["<整轮迭代开始前必须满足的条件>"],"acceptance":["<整轮迭代完成时必须满足的可验证标准>"],"cycles":["<sub-issue>",...] 或 {"artifact":"latest"},"concurrency":"serial","body":[{"id":"<阶段id>","role":"<执行角色>"},{"id":"<下一阶段>","role":"<角色>","depends_on":["<阶段id>"]}, ...]}}。

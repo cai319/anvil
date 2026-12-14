@@ -16,6 +16,7 @@ from ..services import leases
 from ..services import ledger
 from ..services import runs as runs_service
 from ..services import slice_decisions
+from ..services import step_wake_budget
 from ..services import tasks as tasks_service
 from ..services import workflow as workflow_service
 from ..services import workflow_state
@@ -39,7 +40,8 @@ class AdvancePhases:
         for row in expired:
             workflow_service.fail_step(
                 conn, row["workflow_id"], row["step_id"],
-                "lease_expired", "environment", failure_class="lease_expired")
+                "lease_expired", "environment", failure_class="lease_expired",
+                daemon=self._get_daemon())
         for wf in conn.execute(
                 "SELECT w.id FROM workflows w JOIN tasks t ON t.id=w.task_id "
                 "WHERE w.status='running' "
@@ -75,7 +77,7 @@ class AdvancePhases:
                 if fc in ("platform_timeout", "spawn_error", "runtime_env_error")
                 else "agent_error")
             workflow_service.fail_step(conn, r["workflow_id"], r["step_id"], fc, category,
-                                       failure_class=fc)
+                                       failure_class=fc, daemon=self._get_daemon())
         self._nudge_stalled(conn)
 
     def _waiting_for_busy_role(self, conn, task_id: str, role: str,
@@ -176,7 +178,7 @@ class AdvancePhases:
         now = datetime.now(timezone.utc)
         rows = conn.execute(
             f"""SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
-                      s.nudge_count, r.status AS run_status,
+                      s.nudge_count, s.recovery_count, r.status AS run_status,
                       r.cycle_key AS run_cycle_key,
                       r.suspend_kind AS run_suspend_kind,
                       r.recovery_exhausted AS run_recovery_exhausted,
@@ -264,11 +266,28 @@ class AdvancePhases:
                     since = nudge_seconds
                 if since < nudge_seconds:
                     continue
-            if int(r["nudge_count"] or 0) >= config.STEP_MAX_NUDGES:
+            nudge_count = int(r["nudge_count"] or 0)
+            recovery_count = int(r["recovery_count"] or 0)
+            # #370: one total wake budget per step. Before nudging again,
+            # refuse when the nudge would exceed it; the step fails with a
+            # non-retryable class and one human escalation, and the watchdog
+            # never touches it again (it is no longer running).
+            if (config.STEP_WAKE_BUDGET_ENFORCE
+                    and step_wake_budget.nudge_exhausted(
+                        nudge_count, recovery_count)):
                 workflow_service.fail_step(
                     conn, r["workflow_id"], r["step_id"],
-                    f"步骤停滞：{r['nudge_count']} 次唤醒后仍未提交", "environment",
-                    failure_class="step_stalled")
+                    f"步骤唤醒预算耗尽：{step_wake_budget.units(nudge_count, recovery_count)}"
+                    f"/{config.STEP_WAKE_BUDGET} 次唤醒后仍未提交",
+                    step_wake_budget.FAILURE_CLASS,
+                    failure_class=step_wake_budget.FAILURE_CLASS,
+                    daemon=self._get_daemon())
+                continue
+            if nudge_count >= config.STEP_MAX_NUDGES:
+                workflow_service.fail_step(
+                    conn, r["workflow_id"], r["step_id"],
+                    f"步骤停滞：{nudge_count} 次唤醒后仍未提交", "environment",
+                    failure_class="step_stalled", daemon=self._get_daemon())
                 continue
             # 放行 nudge 前再清一次过期标记，避免 resolver 与本路径双投递。
             dispatch_service.expire_stale_context_returns(conn, r["run_id"])

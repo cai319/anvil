@@ -312,13 +312,17 @@ async def test_request_completion_starts_harvesting_role_run(client, app):
     conn = open_conn(app.state.db_path)
     try:
         run = conn.execute(
-            "SELECT role_slug, prompt FROM runs WHERE id=?", (body["run_id"],)
+            "SELECT id, role_slug, prompt, completion_policy, stage "
+            "FROM runs WHERE id=?", (body["run_id"],)
         ).fetchone()
     finally:
         conn.close()
     assert run is not None and run["role_slug"] == "qa-role"
     assert "L-REQUEST" in run["prompt"]
     assert "anvil lesson fill" in run["prompt"]
+    # #364: completion runs close at turn end and use a fresh aux slot.
+    assert run["completion_policy"] == "turn"
+    assert run["stage"] == f"aux:{run['id']}"
 
 
 async def test_request_completion_queues_when_role_busy(client, app, monkeypatch):
@@ -385,6 +389,62 @@ async def test_request_completion_uses_source_task_context(client, app):
         conn.close()
     assert wake is not None and "L-TASK" in wake["note"]
     assert mention is not None and "L-TASK" in mention["payload_json"]
+
+
+async def test_request_completion_dedupes_identical_content(client, app):
+    """相同内容的上一次补全已完成：直接返回 deduped，不再新建 Run。"""
+    from anvil.db import open_conn
+    from anvil.services import knowledge_completion, memory
+
+    await _seed_role(client)
+    _insert_legacy_lesson(app, "L-IDEM", source_role="qa-role")
+
+    conn = open_conn(app.state.db_path)
+    try:
+        lesson = memory.get_lesson(conn, "L-IDEM")
+        request_hash = knowledge_completion.request_hash(
+            memory.lesson_completion_message(lesson),
+            memory.lesson_missing_fields(lesson))
+        knowledge_completion.create_job(
+            conn, target_type="lesson", target_id="L-IDEM",
+            request_hash=request_hash)
+        knowledge_completion.complete(conn, "lesson", "L-IDEM")
+        conn.commit()
+    finally:
+        conn.close()
+
+    first = await client.post(
+        f"{API}/lessons/L-IDEM/request-completion", headers=human_headers())
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["status"] == "deduped"
+    assert body["deduped"] is True
+    assert body["completion"]["state"] == "completed"
+
+    conn = open_conn(app.state.db_path)
+    try:
+        runs = conn.execute(
+            "SELECT COUNT(*) AS n FROM runs WHERE prompt LIKE '%L-IDEM%'"
+        ).fetchone()["n"]
+    finally:
+        conn.close()
+    assert runs == 0, "deduped request must not create a run"
+
+    # 内容变化后 hash 不同：允许创建新的补全 Run。
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute("UPDATE lessons SET content=? WHERE id=?",
+                     ("内容已经变化", "L-IDEM"))
+        conn.commit()
+    finally:
+        conn.close()
+
+    second = await client.post(
+        f"{API}/lessons/L-IDEM/request-completion", headers=human_headers())
+    assert second.status_code == 200, second.text
+    changed = second.json()
+    assert changed["status"] == "requested"
+    assert changed["run_id"]
 
 
 async def test_approved_legacy_lesson_can_be_completed_by_human(client, app):

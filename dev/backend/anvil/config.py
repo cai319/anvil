@@ -167,6 +167,11 @@ INTERRUPT_POLICY_REVISION_ENFORCE = (
 
 # Utility LLM 调用（AI 生成画像/角色）经默认 CLI 运行时执行；同步请求的超时（秒）。
 UTILITY_TIMEOUT_SECONDS = float(_env("ANVIL_UTILITY_TIMEOUT", "120"))
+# 一次性辅助调用的思考强度 / 模型 / 单次预算（美元）。保守默认：low effort，
+# 不覆盖模型，不设预算（<=0 表示不传 --max-budget-usd）。
+UTILITY_EFFORT = _env("ANVIL_UTILITY_EFFORT", "low")
+UTILITY_MODEL = _env("ANVIL_UTILITY_MODEL", "")
+UTILITY_MAX_BUDGET_USD = float(_env("ANVIL_UTILITY_MAX_BUDGET_USD", "0") or "0")
 
 # 问题板 → 外部问题跟踪服务器。测试只发空 list，给较短超时；正式提交可能批量较大。
 # connect 单独限制：DNS/TCP 建连慢时不必耗掉整个读超时，报错也能区分阶段。
@@ -240,6 +245,12 @@ CIC_THRESHOLD_TOKENS = int(_env("ANVIL_CIC_THRESHOLD_TOKENS", "0"))
 # 冷唤醒 CIC 首屏字符预算（Raft 借鉴：只注入有限摘要，其余走拉模式）。
 CIC_COLD_BUDGET_CHARS = int(_env("ANVIL_CIC_COLD_BUDGET_CHARS", "32000"))
 CIC_RESET_RATIO = float(_env("ANVIL_CIC_RESET_RATIO", "0.8"))
+# #362：Claude Code 原生 auto-compact。网关 [1m] 别名按 200K 预算处理时，同时
+# 告知运行时不要按 1M 撑大会话；窗口下限由 context_policy 钳制到 150K。
+CLAUDE_AUTO_COMPACT_WINDOW = int(
+    _env("ANVIL_CLAUDE_AUTO_COMPACT_WINDOW", "200000"))
+CLAUDE_DISABLE_1M_CONTEXT = _env(
+    "ANVIL_CLAUDE_DISABLE_1M_CONTEXT", "1") != "0"
 # 模型上下文窗口：优先 ANVIL_MODEL_CONTEXT_WINDOWS（JSON: {"model-id": 1000000}），
 # 否则按模型名中的 1m/200k/128k 推断，最后退回默认值。
 DEFAULT_CONTEXT_WINDOW = int(_env("ANVIL_DEFAULT_CONTEXT_WINDOW", "200000"))
@@ -329,15 +340,26 @@ TASK_DURATION_CAP_SECONDS = float(
 STEP_NUDGE_SECONDS = float(_env("ANVIL_STEP_NUDGE_SECONDS", "600"))
 # 空闲挂起的步骤 run（agent 结束 turn 但步骤仍未提交）很快就补一次继续，
 # 不必等满 10 分钟；等待人类/外部工作的挂起不走这条路径。
+# #370：30 秒会把「仍在正常推进」的步骤也频繁唤醒，放宽到 120 秒。
 STEP_IDLE_NUDGE_SECONDS = float(
-    _env("ANVIL_STEP_IDLE_NUDGE_SECONDS", "30"))
+    _env("ANVIL_STEP_IDLE_NUDGE_SECONDS", "120"))
 STEP_MAX_NUDGES = int(_env("ANVIL_STEP_MAX_NUDGES", "3"))
+# #370：步骤级总唤醒预算。每次 watchdog nudge 记 1 个唤醒，每次自动恢复记
+# STEP_MAX_NUDGES 个（恢复会重开一次尝试）。预算 = nudge_count +
+# recovery_count * STEP_MAX_NUDGES；在再 nudge / 再恢复之前检查，超限则用
+# 非可重试的 step_wake_budget_exhausted 失败步骤、升级一次人工，此后不再
+# nudge 或自动恢复。<=0 关闭预算；ANVIL_STEP_WAKE_BUDGET_ENFORCE=0 回滚整个
+# 新行为（保留旧的 nudge/恢复上限）。
+STEP_WAKE_BUDGET = int(_env("ANVIL_STEP_WAKE_BUDGET", "6"))
+STEP_WAKE_BUDGET_ENFORCE = (
+    _env("ANVIL_STEP_WAKE_BUDGET_ENFORCE", "1") != "0")
 
 # 自动可靠性恢复：进程崩溃/超时/上下文溢出/步骤停滞等技术性失败，先按指数退避自动
 # 重排队重试，不 @human（人类可能不在场）；超过预算才判失败并留非阻塞通知。
 # 人工确认点（评审/gate/审批）不受影响，仍走 HITL。
 AUTO_RECOVER_ENABLED = _env("ANVIL_AUTO_RECOVER", "1") != "0"
-AUTO_RECOVER_MAX_ATTEMPTS = int(_env("ANVIL_AUTO_RECOVER_MAX_ATTEMPTS", "10"))
+# #370：10 次自动恢复会在同一 Slice 上反复重读上下文；收紧到 3 次。
+AUTO_RECOVER_MAX_ATTEMPTS = int(_env("ANVIL_AUTO_RECOVER_MAX_ATTEMPTS", "3"))
 
 # v1.82 P2a：replan 升级人工前咨询打断必要性。默认关闭（shadow，只记录
 # interrupt.decision 审计）；置 1 后，可逆且 retry 预算未耗尽时以本地 retry
@@ -380,6 +402,17 @@ HITL_SELF_HEAL_FAILURE_THRESHOLD = int(
 # raised. 0 disables the threshold (per-step max_rework still applies).
 HITL_REWORK_ESCALATE_AFTER = int(
     _env("ANVIL_HITL_REWORK_ESCALATE_AFTER", "3"))
+# #371: clarification round budget. The legacy hard-coded value was 10; keep it
+# as the default so existing behaviour is unchanged, while allowing smaller
+# budgets (recommended: 6) to bound automatic clarification loops. The final
+# configured round still forces a complete draft (must_conclude).
+CLARIFY_MAX_ROUNDS = max(
+    1, int(_env("ANVIL_CLARIFY_MAX_ROUNDS", "10")))
+# #371: when > 0, clamp unlimited decision rework (-1) to this ceiling at
+# workflow creation/advance so an automatic reject -> rework loop cannot grow
+# without bound. 0 (default) disables clamping and preserves -1 semantics.
+MAX_REWORK_CEILING = max(
+    0, int(_env("ANVIL_MAX_REWORK_CEILING", "0")))
 
 # H11: SLA defaults and overrides for human todos. ``due_at`` is derived on
 # upsert when the producer does not supply one. The defaults live in
@@ -453,6 +486,40 @@ RUN_AUTO_RECOVER_MAX_ATTEMPTS = int(
     _env("ANVIL_RUN_AUTO_RECOVER_MAX_ATTEMPTS", "3"))
 RUN_AUTO_RECOVER_MAX_AGE_SECONDS = float(
     _env("ANVIL_RUN_AUTO_RECOVER_MAX_AGE_SECONDS", "86400"))
+
+# v1.87 #368：技术失败（超时/进程丢失/环境错误/崩溃/供应商错误）在重试前清空该
+# Slice 的 Native Session，并注入 ≤500 token 的结构化失败注记；人工驳回/返工/澄清
+# 保留原会话，后端重启（system_restart）不算 agent 失败。默认开启，设 0 可回滚到
+# 旧行为（沿用原会话重试，不注入技术失败注记）。
+TECHNICAL_FAILURE_FRESH_CONTEXT = _env(
+    "ANVIL_TECHNICAL_FAILURE_FRESH_CONTEXT", "1") != "0"
+
+# #369: 单 Run token 预算。0 = 关闭。试点上限按已完成 Run 的 P95 推导：
+# 参考 workload 的 P95 ≈ 17.5M，取约 1.7 倍即 30M 作为首批试点上限。
+RUN_TOKEN_BUDGET = int(_env("ANVIL_RUN_TOKEN_BUDGET", "0"))
+# shadow（默认）：只写 warning/exceeded 审计；enforce：失败 Run、跳过自动恢复并
+# 创建 l3_ops HumanTodo，由人决定提高预算或拆分 Slice。
+RUN_TOKEN_BUDGET_MODE = _env(
+    "ANVIL_RUN_TOKEN_BUDGET_MODE", "shadow").strip().lower()
+if RUN_TOKEN_BUDGET_MODE not in ("shadow", "enforce"):
+    raise RuntimeError(
+        "ANVIL_RUN_TOKEN_BUDGET_MODE must be 'shadow' or 'enforce'")
+RUN_TOKEN_BUDGET_WARN_RATIO = float(
+    _env("ANVIL_RUN_TOKEN_BUDGET_WARN_RATIO", "0.8"))
+
+# #376: 聚合预算。0 = 关闭。SLICE 级按 (task_id, step_id) 汇总所有 Run；
+# LOGICAL_STEP 级按 (task_id, loop_id, body_step_id) 汇总所有 Cycle。
+# 模式可独立于单 Run：默认沿用 RUN_TOKEN_BUDGET_MODE（shadow → enforce）。
+STEP_TOKEN_BUDGET = int(_env("ANVIL_STEP_TOKEN_BUDGET", "0"))
+LOGICAL_STEP_TOKEN_BUDGET = int(_env("ANVIL_LOGICAL_STEP_TOKEN_BUDGET", "0"))
+STEP_TOKEN_BUDGET_MODE = _env(
+    "ANVIL_STEP_TOKEN_BUDGET_MODE", RUN_TOKEN_BUDGET_MODE).strip().lower()
+if STEP_TOKEN_BUDGET_MODE not in ("shadow", "enforce"):
+    raise RuntimeError(
+        "ANVIL_STEP_TOKEN_BUDGET_MODE must be 'shadow' or 'enforce'")
+STEP_TOKEN_BUDGET_WARN_RATIO = float(
+    _env("ANVIL_STEP_TOKEN_BUDGET_WARN_RATIO",
+         str(RUN_TOKEN_BUDGET_WARN_RATIO)))
 
 # ---- v1.70 rollback flags (new path default, old path kept for one release) ----
 # 1) 重启恢复：默认每 tick 常规阶段；关闭后回到 v1.69 的「启动后成功一次即停止」
@@ -588,6 +655,12 @@ ROLE_RSI_EVALUATION = _env("ANVIL_ROLE_RSI_EVALUATION", "0") == "1"
 ROLE_RSI_EVAL_AUTO = _env("ANVIL_ROLE_RSI_EVAL_AUTO", "1") == "1"
 ROLE_RSI_EVAL_SUITE = (
     _env("ANVIL_ROLE_RSI_EVAL_SUITE", "default").strip() or "default")
+# #367: reuse a baseline replay across candidates when the suite, baseline
+# version, item, eval config and baseline working set are all unchanged.
+# Candidate replays are never cached. Default on; roll back via
+# ANVIL_ROLE_RSI_EVAL_BASELINE_CACHE=0 or the matching feature flag.
+ROLE_RSI_EVAL_BASELINE_CACHE = _env(
+    "ANVIL_ROLE_RSI_EVAL_BASELINE_CACHE", "1") == "1"
 ROLE_RSI_AUTO_ROLLBACK = _env("ANVIL_ROLE_RSI_AUTO_ROLLBACK", "1") == "1"
 ROLE_RSI_RUBRIC_JUDGE = _env("ANVIL_ROLE_RSI_RUBRIC_JUDGE", "0") == "1"
 ROLE_RSI_LOCK_STRATEGY = _env("ANVIL_ROLE_RSI_LOCK_STRATEGY", "0") == "1"
@@ -616,6 +689,20 @@ KNOWLEDGE_CINDY_MODE = _env("ANVIL_KNOWLEDGE_CINDY_MODE", "tagless")
 # 无任务上下文（reminder/直聊）的知识范围：all（现状）或 shared。
 KNOWLEDGE_TASKLESS_SCOPE = _env("ANVIL_KNOWLEDGE_TASKLESS_SCOPE", "all")
 
+# v1.87 #365 每日复盘活动门控。整体开关关闭后不再自动创建复盘 reminder；
+# 活动门控关闭后恢复「每天固定触发」的旧行为。lookback 内没有任何
+# Run/活动/笔记时，自动复盘 reminder 只推进 next_fire_at，不创建 Run。
+DAILY_REVIEW_ENABLED = _env("ANVIL_DAILY_REVIEW", "1") != "0"
+DAILY_REVIEW_ACTIVITY_GATE = _env(
+    "ANVIL_DAILY_REVIEW_ACTIVITY_GATE", "1") != "0"
+DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS = float(
+    _env("ANVIL_DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS", "24"))
+
+# v1.87 #364 无任务 aux Run 使用独立的 aux:<run_id> 会话槽，不再续跑
+# 几个月未更换的 __global__ 会话（每日复盘、提醒、lesson/note 补齐）。
+# 关闭后 aux 调用方回退到旧 __global__ 槽；默认开启，可一键回滚。
+AUX_FRESH_CONTEXT = _env("ANVIL_AUX_FRESH_CONTEXT", "1") != "0"
+
 # v1.30 频道/任务知识作用域。频道知识默认关闭，先按试点指标验证。
 CHANNEL_KNOWLEDGE_ENABLED = _env("ANVIL_CHANNEL_KNOWLEDGE", "0") == "1"
 CHANNEL_KNOWLEDGE_CIC_CHARS = int(_env("ANVIL_CHANNEL_KNOWLEDGE_CIC_CHARS", "1200"))
@@ -631,9 +718,41 @@ TASK_WORKSPACE_CLEANUP_ENABLED = _env(
     "ANVIL_TASK_WORKSPACE_CLEANUP", "1") != "0"
 DEFERRED_PROJECTION = _env("ANVIL_DEFERRED_PROJECTION", "1") != "0"
 CONTEXT_MANIFEST_ENABLED = _env("ANVIL_CONTEXT_MANIFEST", "1") != "0"
+# #363：工作区指令文件只写 L0 稳定前缀（系统提示/职责/instruction/workflow/原则），
+# 易变的任务/频道/主题知识、笔记、经验与任务正文改由 Context Packet 与唤醒增量投递，
+# 保证 prompt cache 前缀在会话内字节稳定。默认关闭（保守上线），关闭即恢复旧投影。
+PROJECTION_STABLE_ONLY = _env("ANVIL_PROJECTION_STABLE_ONLY", "0") == "1"
 # 单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。
 CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
     "ANVIL_CONTEXT_ASSEMBLER_V2", "1") != "0"
+# #373：已有 Native Session 的非阶段 run（task/findings）热唤醒只发增量
+# （wake note / 未读 / 状态），不再重发通用协议、任务正文与时间线。默认开启，
+# 设为 0 可回退到旧的完整 prompt 路径。
+WARM_DELTA_GENERIC = _env("ANVIL_WARM_DELTA_GENERIC", "1") != "0"
+# #377：每次唤醒在上下文末尾注入 5 行进度便签（目标/已完成/下一步/阻塞/文件），
+# 并从任务状态重建后写入 notes 存储，使轮换/换会话后仍可恢复。默认关闭（先
+# shadow）；设 ANVIL_RECITATION=1 开启，设为 0 即回退到 v1.86 的唤醒布局。
+RECITATION_ENABLED = _env("ANVIL_RECITATION", "0") == "1"
+# #373：冷包投递时投影只写 L0 稳定层，并在包内跳过投影已注入的原则；reply
+# 触发消息只保留在阶段输入里。设为 0 可回退到旧投影 + 完整包。
+CONTEXT_PACKET_DEDUPE = _env("ANVIL_CONTEXT_PACKET_DEDUPE", "1") != "0"
+# #374：JIT 知识检索 + L0–L3 记忆分层。开启后 notes/lessons/channel/task/topic
+# 的批量注入改为分层预算：L0 常驻合同、L1 每次唤醒工作集 ≤2K token、L2 每个
+# 来源 top-3 条 ×300 token 并带路径/命令指针、L3 归档只给指针；零相关命中时
+# 只保留知识索引与检索命令。默认关闭（保守上线），关闭即恢复 v1.86 的批量注入。
+JIT_MEMORY_TIERS = _env("ANVIL_JIT_MEMORY_TIERS", "0") == "1"
+MEMORY_L1_TOKEN_BUDGET = int(
+    _env("ANVIL_MEMORY_L1_TOKEN_BUDGET", "2000"))
+MEMORY_L2_MAX_ITEMS = int(_env("ANVIL_MEMORY_L2_MAX_ITEMS", "3"))
+MEMORY_L2_ITEM_TOKEN_BUDGET = int(
+    _env("ANVIL_MEMORY_L2_ITEM_TOKEN_BUDGET", "300"))
+# #378：Loop 摘要接力。每个物理 Slice 仍使用独立的 Native Session（跨 Cycle 不共享
+# 完整会话）；开启后，下一 Cycle 的冷 CIC 只注入上一 Cycle **同一 Logical Step** 的
+# 摘要与证据指针（≤500 token），避免每个 Cycle 重新冷启动，又避免整段会话平方增长。
+# 默认关闭（保守上线），关闭即恢复 v1.86 的纯冷启动行为。
+LOOP_CARRY_SUMMARY = _env("ANVIL_LOOP_CARRY_SUMMARY", "0") == "1"
+LOOP_CARRY_SUMMARY_MAX_TOKENS = int(
+    _env("ANVIL_LOOP_CARRY_SUMMARY_MAX_TOKENS", "500"))
 # v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。
 # 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。
 CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"

@@ -16,6 +16,53 @@ from anvil.util import now_iso
 pytest.importorskip("anvil.graph")
 
 
+def test_cic_includes_five_line_recitation_when_enabled(tmp_path, monkeypatch):
+    """#377: CIC 回退冷唤醒同样带五行进度便签，并落盘到 notes。"""
+    data = tmp_path / "data"
+    (data / "agents" / "dev").mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    monkeypatch.setattr(config, "RECITATION_ENABLED", True)
+
+    db_path = str(tmp_path / "t.db")
+    conn = connect(db_path)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('T1','便签任务','in_progress',?,?)", (now, now))
+    conn.commit()
+
+    text = DaemonManager(db_path, enabled=False)._build_cic(conn, "dev", "T1")
+    for label in ("当前目标", "已完成", "下一步", "阻塞", "涉及文件"):
+        assert f"- {label}：" in text
+    assert "便签任务" in text
+
+    from anvil.services import recitation
+    assert recitation.load(conn, "dev", "T1") is not None
+    conn.close()
+
+
+def test_cic_omits_recitation_when_disabled(tmp_path, monkeypatch):
+    """#377: flag 关闭时 CIC 布局回到 v1.86。"""
+    data = tmp_path / "data"
+    (data / "agents" / "dev").mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    monkeypatch.setattr(config, "RECITATION_ENABLED", False)
+
+    db_path = str(tmp_path / "t.db")
+    conn = connect(db_path)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('T1','便签任务','in_progress',?,?)", (now, now))
+    conn.commit()
+
+    text = DaemonManager(db_path, enabled=False)._build_cic(conn, "dev", "T1")
+    assert "进度便签" not in text
+    conn.close()
+
+
 def test_build_cic_blocks_real(tmp_path, monkeypatch):
     data = tmp_path / "data"
     (data / "agents" / "dev").mkdir(parents=True)

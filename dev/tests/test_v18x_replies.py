@@ -20,10 +20,13 @@ import pytest
 
 from anvil import config
 from anvil.db import connect
-from anvil.services import context_packet
+from anvil.services import context_assembler
+from anvil.services import context_packet, context_policy, daemon_common
+from anvil.services import mention_wake
 from anvil.services import replies
 from anvil.services import roles as roles_service
 from anvil.services import session_slots
+from anvil.services import tasks as tasks_service
 from anvil.services import workflow as wf_service
 from anvil.util import now_iso
 
@@ -320,3 +323,177 @@ def test_reply_is_blocked_while_human_decision_pending(env):
     with pytest.raises(replies.ReplyBlocked):
         _run(conn, source_address=_addr(workflow_id=wid),
              target_address=_addr(workflow_id=wid))
+
+
+# ---- #375: reply runs use the Task-level reply slot, never a Cycle slot -----
+
+
+class _FakeOrchestrator:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def pump(self, db_path, run_id, action, payload):
+        self.calls.append((run_id, action))
+
+
+def _task_row(conn) -> dict:
+    return dict(conn.execute("SELECT * FROM tasks WHERE id='T1'").fetchone())
+
+
+def _workflow_row(conn, wid: str) -> dict:
+    return dict(conn.execute(
+        "SELECT * FROM workflows WHERE id=?", (wid,)).fetchone())
+
+
+def _reply_slot_audit(conn) -> dict | None:
+    row = conn.execute(
+        "SELECT payload_json FROM audit "
+        "WHERE action='context.reply_slot_resolved' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return json.loads(row["payload_json"]) if row else None
+
+
+def test_reply_run_uses_task_reply_slot_and_ignores_cycle_key(env):
+    """#375: a Slice reply whose Cycle differs from the step id still runs in
+    the Task-level ``(task_id, stage='reply')`` slot and leaves the work slot
+    untouched."""
+    conn, wid = env
+    # Same physical Slice (step id S1) belongs to Cycle CYC-A: the identity
+    # used by reply routing must not be the step id.
+    conn.execute(
+        "UPDATE workflow_steps SET cycle_key='CYC-A' "
+        "WHERE workflow_id=? AND step_id='S1'", (wid,))
+    conn.commit()
+    work_slot = session_slots.bind(
+        conn, role_slug="dev", task_id="T1", workflow_id=wid, slice_id="S1",
+        stage="work", session_id="sess-work", runtime_id="rt", cwd="/tmp/ws",
+        model_id="m")
+    conn.commit()
+
+    target = {"task_id": "T1", "workflow_id": wid, "slice_id": "S1",
+              "cycle_id": "CYC-A", "stage": "work"}
+    result = replies.create_reply_run(
+        conn, task_id="T1", target_role="dev", reply_scope="slice",
+        source_address=_addr(workflow_id=wid, slice_id="SRC"),
+        target_address=target, message="REPLYUNIQUE 请补充复现步骤",
+        reply_to="M-1", allow_temporary=True)
+    run = result["run"]
+
+    assert run["run_kind"] == "reply"
+    assert run["step_id"] is None
+    assert run["cycle_key"] is None
+    assert run["stage"] == context_policy.REPLY_STAGE
+    resolved = daemon_common.context_key(
+        run["task_id"], run.get("cycle_key"), stage=run.get("stage"),
+        slice_id=str(run.get("step_id") or "").strip() or None)
+    assert resolved == context_policy.reply_slot("T1") == "T1::stage::reply"
+    # The Cycle coordinate stays in the recorded reply address for audit.
+    assert json.loads(run["target_context_address"])["cycle_id"] == "CYC-A"
+
+    work = conn.execute(
+        "SELECT * FROM context_slots WHERE slot_id=?", (work_slot,)).fetchone()
+    assert work["scope"] == "slice"
+    assert work["session_id"] == "sess-work"
+    assert work["status"] == "idle"
+
+    audit = _reply_slot_audit(conn)
+    assert audit is not None
+    assert audit["run_id"] == run["id"]
+    assert audit["context_key"] == "T1::stage::reply"
+    assert audit["ignored_cycle_key"] == "CYC-A"
+
+
+def test_mention_reuses_suspended_slice_work_run(env):
+    """#375: an active/suspended Slice work Run is resumed, not replaced."""
+    conn, wid = env
+    now = now_iso()
+    conn.execute(
+        "UPDATE workflow_steps SET cycle_key='CYC-A', status='running', "
+        "run_id='R-WORK' WHERE workflow_id=? AND step_id='S1'", (wid,))
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, workflow_id, step_id, "
+        "cycle_key, stage, started_at) VALUES "
+        "('R-WORK','dev','T1','suspended',?,'S1','CYC-A','work',?)",
+        (wid, now))
+    conn.commit()
+
+    orch = _FakeOrchestrator()
+    assert mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn), "dev", "补充说明", "human",
+        _workflow_row(conn, wid), source_slice_key="CYC-A",
+        source_step_id="S1") is True
+
+    assert orch.calls == [("R-WORK", "resume")]
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM runs WHERE task_id='T1'").fetchone()["n"] == 1
+
+
+def test_mention_without_active_run_uses_task_reply_slot(env):
+    """#375: with no work Run, the reply Run lands in the Task reply slot and
+    never binds the Slice work slot."""
+    conn, wid = env
+    conn.execute(
+        "UPDATE workflow_steps SET cycle_key='CYC-A', status='pending', "
+        "run_id=NULL WHERE workflow_id=? AND step_id='S1'", (wid,))
+    conn.commit()
+    work_slot = session_slots.bind(
+        conn, role_slug="dev", task_id="T1", workflow_id=wid, slice_id="S1",
+        stage="work", session_id="sess-work", runtime_id="rt", cwd="/tmp/ws",
+        model_id="m")
+    conn.commit()
+
+    orch = _FakeOrchestrator()
+    assert mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn), "dev", "补充说明", "human",
+        _workflow_row(conn, wid), source_slice_key="CYC-A",
+        source_step_id="S1") is True
+
+    assert len(orch.calls) == 1 and orch.calls[0][1] == "wake"
+    run = conn.execute(
+        "SELECT * FROM runs WHERE task_id='T1' ORDER BY started_at DESC "
+        "LIMIT 1").fetchone()
+    run = dict(run)
+    assert run["stage"] == context_policy.REPLY_STAGE
+    assert run["cycle_key"] is None
+    assert run["step_id"] is None
+    assert daemon_common.context_key(
+        run["task_id"], run.get("cycle_key"), stage=run.get("stage")) == (
+            context_policy.reply_slot("T1"))
+
+    work = conn.execute(
+        "SELECT * FROM context_slots WHERE slot_id=?", (work_slot,)).fetchone()
+    assert work["scope"] == "slice"
+    assert work["session_id"] == "sess-work"
+    assert work["status"] == "idle"
+
+    audit = _reply_slot_audit(conn)
+    assert audit is not None
+    assert audit["run_id"] == run["id"]
+    assert audit["context_key"] == "T1::stage::reply"
+
+
+def test_task_reply_slot_packet_keeps_trigger_message_once(env):
+    """#375 keeps #373: the mention trigger appears once in the reply packet."""
+    conn, wid = env
+    conn.execute(
+        "UPDATE workflow_steps SET cycle_key='CYC-A', status='pending', "
+        "run_id=NULL WHERE workflow_id=? AND step_id='S1'", (wid,))
+    conn.commit()
+    message = "TRIGGERUNIQUE 请补充复现步骤"
+    tasks_service.comment(conn, "T1", "human", message)
+    conn.commit()
+
+    orch = _FakeOrchestrator()
+    assert mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn), "dev", message, "human",
+        _workflow_row(conn, wid), source_slice_key="CYC-A",
+        source_step_id="S1") is True
+    run = conn.execute(
+        "SELECT * FROM runs WHERE task_id='T1' ORDER BY started_at DESC "
+        "LIMIT 1").fetchone()
+    run = dict(run)
+
+    text = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id="T1", stage="reply",
+        warm=False, dedupe_projection=True).render()
+    assert text.count(message) == 1

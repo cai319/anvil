@@ -32,7 +32,7 @@ def test_summarize_shape():
 
 
 def test_scheduler_tick_benchmark_records_phases_without_phase_failures(
-        tmp_path, caplog):
+        tmp_path, caplog, requires_supported_platform):
     db_path = tmp_path / "seed.db"
     seed_mod.build_seed_db(db_path, runs=6, steps=12)
 
@@ -62,7 +62,7 @@ def test_wake_delivery_benchmark_measures_enqueue_to_delivery(tmp_path):
     assert result["delivered"] == 2
 
 
-def test_run_benchmarks_emits_gate_report(tmp_path):
+def test_run_benchmarks_emits_gate_report(tmp_path, requires_supported_platform):
     db_path = tmp_path / "seed.db"
     seed_mod.build_seed_db(db_path, runs=3, steps=6)
 
@@ -79,7 +79,7 @@ def test_run_benchmarks_emits_gate_report(tmp_path):
         "thresholds", "gate"}
 
 
-def test_read_api_benchmark_hits_key_endpoints(tmp_path):
+def test_read_api_benchmark_hits_key_endpoints(tmp_path, requires_supported_platform):
     db_path = tmp_path / "seed.db"
     seed_mod.build_seed_db(db_path, runs=4, steps=8)
 

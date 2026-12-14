@@ -50,6 +50,7 @@ from .migrations import (
     _migrate_dispatch_child_v1,
     _migrate_dispatch_notify_v1,
     _migrate_eval_digest_binding_v1,
+    _migrate_eval_replay_cache_v1,
     _migrate_finding_evidence_v1,
     _migrate_finding_external_submit_v1,
     _migrate_human_todos_v1,
@@ -57,6 +58,7 @@ from .migrations import (
     _migrate_inbox_cursor_cycle_v1,
     _migrate_issue_board_v1,
     _migrate_knowledge_completion_v1,
+    _migrate_knowledge_completion_v2,
     _migrate_knowledge_hits_v1,
     _migrate_knowledge_quality_v1,
     _migrate_knowledge_repos_v1,
@@ -86,6 +88,7 @@ from .migrations import (
     _migrate_run_completion_policy_v1,
     _migrate_run_recovery_v1,
     _migrate_run_snapshot_pin_v1,
+    _migrate_workflow_failure_note_v1,
     _migrate_workflow_snapshot_map_v1,
     _migrate_unpinned_legacy_v1,
     _migrate_runtime_canary_v162,
@@ -480,6 +483,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_run_snapshot_pin_v1(conn)
     # #338: workflow-fixed role -> published snapshot version map (additive).
     _migrate_workflow_snapshot_map_v1(conn)
+    # #368: technical-failure retry note injected into the cold retry CIC.
+    _migrate_workflow_failure_note_v1(conn)
     _migrate_dispatch_child_v1(conn)
     _migrate_delegation_scope_v1(conn)
     _migrate_delegation_request_v1(conn)
@@ -504,6 +509,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_task_knowledge_version_v1(conn)
     _migrate_repo_split_v1(conn)
     _migrate_knowledge_completion_v1(conn)
+    # #366: content-level completion idempotency (request hash; additive).
+    _migrate_knowledge_completion_v2(conn)
     # Ticket #267: lessons lifecycle columns; archive approved-but-incomplete legacy cards.
     _migrate_lessons_lifecycle_v1(conn)
     # Ticket #268: rebuild lessons.md exports from the DB (clears append drift).
@@ -523,6 +530,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_role_snapshot_knowledge_v1(conn)
     # #342: approval/evaluation digest binding (baseline/candidate/suite/config).
     _migrate_eval_digest_binding_v1(conn)
+    # #367: additive baseline replay cache for paired RSI evaluation.
+    _migrate_eval_replay_cache_v1(conn)
     # #339: label unreproducible legacy rows. The initial publish seal itself
     # is a services-layer startup entry point (db must not import services).
     _migrate_unpinned_legacy_v1(conn)
