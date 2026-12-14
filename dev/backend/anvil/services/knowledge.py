@@ -1038,6 +1038,10 @@ def pack_blocks_with_manifest(blocks: list[dict], max_chars: int,
             "source_ids": block.get("source_ids") or [],
             "path": block.get("path"),
         }
+        # #374: tier is recorded only when memory tiering is active, so older
+        # manifests keep their exact shape on rollback.
+        if block.get("tier"):
+            entry["tier"] = block["tier"]
         if not raw:
             entry.update({"chars": 0, "injected": False, "reason": "empty"})
             manifest.append(entry)

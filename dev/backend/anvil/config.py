@@ -721,6 +721,16 @@ WARM_DELTA_GENERIC = _env("ANVIL_WARM_DELTA_GENERIC", "1") != "0"
 # #373：冷包投递时投影只写 L0 稳定层，并在包内跳过投影已注入的原则；reply
 # 触发消息只保留在阶段输入里。设为 0 可回退到旧投影 + 完整包。
 CONTEXT_PACKET_DEDUPE = _env("ANVIL_CONTEXT_PACKET_DEDUPE", "1") != "0"
+# #374：JIT 知识检索 + L0–L3 记忆分层。开启后 notes/lessons/channel/task/topic
+# 的批量注入改为分层预算：L0 常驻合同、L1 每次唤醒工作集 ≤2K token、L2 每个
+# 来源 top-3 条 ×300 token 并带路径/命令指针、L3 归档只给指针；零相关命中时
+# 只保留知识索引与检索命令。默认关闭（保守上线），关闭即恢复 v1.86 的批量注入。
+JIT_MEMORY_TIERS = _env("ANVIL_JIT_MEMORY_TIERS", "0") == "1"
+MEMORY_L1_TOKEN_BUDGET = int(
+    _env("ANVIL_MEMORY_L1_TOKEN_BUDGET", "2000"))
+MEMORY_L2_MAX_ITEMS = int(_env("ANVIL_MEMORY_L2_MAX_ITEMS", "3"))
+MEMORY_L2_ITEM_TOKEN_BUDGET = int(
+    _env("ANVIL_MEMORY_L2_ITEM_TOKEN_BUDGET", "300"))
 # v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。
 # 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。
 CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"

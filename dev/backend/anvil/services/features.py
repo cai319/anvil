@@ -543,6 +543,22 @@ FLAGS: tuple[FeatureFlag, ...] = (
         ),
         category="context",
     ),
+    FeatureFlag(
+        key="jit_memory_tiers",
+        attr="JIT_MEMORY_TIERS",
+        title="JIT 知识检索 + 记忆分层（v1.87）",
+        summary="notes/lessons/频道/任务/主题知识改为 L0–L3 分层与 top-k 指针注入。",
+        description=(
+            "开启：L0 常驻合同永不裁剪；L1 每次唤醒工作集（前次摘要、未读、"
+            "决策/阻塞、top-3 笔记）≤2K token；L2 每个来源只给 top-3 条、每条 "
+            "≤300 token，并附文件/检索命令指针；L3 归档（完整日志/动作）只给指针，"
+            "绝不批量注入。零相关命中时只保留知识索引与搜索命令。Context Manifest "
+            "记录每个区块的 tier、来源与字符数。关闭（默认）：恢复 v1.86 的批量注入，"
+            "用于一键回滚；预算可用 ANVIL_MEMORY_L1_TOKEN_BUDGET、"
+            "ANVIL_MEMORY_L2_MAX_ITEMS、ANVIL_MEMORY_L2_ITEM_TOKEN_BUDGET 调整。"
+        ),
+        category="context",
+    ),
 )
 
 _BY_KEY = {flag.key: flag for flag in FLAGS}
