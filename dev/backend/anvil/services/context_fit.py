@@ -17,7 +17,7 @@ from dataclasses import asdict, replace
 
 from .. import config
 from ..util import jdumps, jloads, now_iso
-from . import context_policy, ledger
+from . import context_fit_policy, context_window_policy, ledger
 
 log = logging.getLogger(__name__)
 
@@ -177,7 +177,7 @@ def _supports_subagents(conn: sqlite3.Connection, run, role_slug) -> bool:
 
 def _evidence(conn: sqlite3.Connection, run, *, workflow_id=None,
               step_id=None, task_id=None, role_slug=None,
-              ) -> tuple[context_policy.ContextFitEvidence, int, int]:
+              ) -> tuple[context_fit_policy.ContextFitEvidence, int, int]:
     run_id = str(_row_get(run, "id") or "")
     role = role_slug or _row_get(run, "role_slug")
     task = task_id or _row_get(run, "task_id")
@@ -192,7 +192,7 @@ def _evidence(conn: sqlite3.Connection, run, *, workflow_id=None,
     # `context_tokens` audit when present; otherwise use a conservative proxy.
     cold_tokens = rotation_tokens or (manifest_chars // 2)
 
-    hard = context_policy.hard_threshold(config.TASK_CONTEXT_BUDGET_TOKENS)
+    hard = context_window_policy.hard_threshold(config.TASK_CONTEXT_BUDGET_TOKENS)
     tool_tokens = _tool_output_tokens(blocks)
     repeated = _repeated_signatures(blocks)
     step_row = _step_row(conn, workflow, step)
@@ -218,7 +218,7 @@ def _evidence(conn: sqlite3.Connection, run, *, workflow_id=None,
     except Exception:  # noqa: BLE001 — catalog evidence is best-effort
         catalog_items = ()
 
-    evidence = context_policy.ContextFitEvidence(
+    evidence = context_fit_policy.ContextFitEvidence(
         rotation_count=_as_int(_row_get(run, "context_rotation_count"), 0),
         cold_cic_tokens=cold_tokens,
         hard_threshold_tokens=hard,
@@ -233,7 +233,7 @@ def _evidence(conn: sqlite3.Connection, run, *, workflow_id=None,
         tool_catalog_limit_tokens=0,
         tool_catalog_items=catalog_items,
         tool_catalog_limit_items=(
-            context_policy.DEFAULT_TOOL_CATALOG_LIMIT_ITEMS),
+            context_fit_policy.DEFAULT_TOOL_CATALOG_LIMIT_ITEMS),
         repeated_file_signatures=repeated,
         repeated_tool_signatures=repeated,
         acceptance_item_count=acceptance,
@@ -277,11 +277,11 @@ def _attempt_counts(conn: sqlite3.Connection, *, run_id: str, step_id,
     r1 = conn.execute(
         "SELECT 1 FROM context_remediations WHERE " + scope_clause +
         " AND suggested_level=? LIMIT 1",
-        (*scope_params, context_policy.CONTEXT_FIT_R1)).fetchone() is not None
+        (*scope_params, context_fit_policy.CONTEXT_FIT_R1)).fetchone() is not None
     r2 = conn.execute(
         "SELECT 1 FROM context_remediations WHERE " + scope_clause +
         " AND suggested_level=? LIMIT 1",
-        (*scope_params, context_policy.CONTEXT_FIT_R2)).fetchone() is not None
+        (*scope_params, context_fit_policy.CONTEXT_FIT_R2)).fetchone() is not None
     return step_attempts, task_attempts, r1, r2
 
 
@@ -293,7 +293,7 @@ def record_shadow_classification(
         return_existing: bool = False,
         requires_acceptance_change: bool = False,
         unattributable_ops: bool = False,
-        ) -> context_policy.ContextFitDecision | None:
+        ) -> context_fit_policy.ContextFitDecision | None:
     """Record one classification; the caller owns the transaction.
 
     Returns ``None`` when the run is missing or the observation already
@@ -314,13 +314,13 @@ def record_shadow_classification(
     evidence, _, _ = _evidence(
         conn, run, workflow_id=workflow, step_id=step,
         task_id=task, role_slug=role)
-    cause, confidence = context_policy.classify_context_fit_with_confidence(
+    cause, confidence = context_fit_policy.classify_context_fit_with_confidence(
         evidence)
     step_attempts, task_attempts, r1_attempted, r2_attempted = (
         _attempt_counts(conn, run_id=str(run["id"]), step_id=step,
                         task_id=task))
-    flags = context_policy.parse_context_fit_flags()
-    state = context_policy.ContextFitState(
+    flags = context_fit_policy.parse_context_fit_flags()
+    state = context_fit_policy.ContextFitState(
         confidence=confidence,
         evidence=evidence,
         flags=flags,
@@ -331,7 +331,7 @@ def record_shadow_classification(
         requires_acceptance_change=bool(requires_acceptance_change),
         unattributable_ops=bool(unattributable_ops),
     )
-    decision = context_policy.choose_context_fit_remediation(cause, state)
+    decision = context_fit_policy.choose_context_fit_remediation(cause, state)
     parameters = dict(decision.parameters or {})
     parameters["requires_acceptance_change"] = bool(
         requires_acceptance_change)
@@ -377,7 +377,7 @@ def record_shadow_classification(
 
 
 def observe_shadow(conn: sqlite3.Connection, *, run_id: str | None,
-                   trigger: str, **coords) -> context_policy.ContextFitDecision | None:
+                   trigger: str, **coords) -> context_fit_policy.ContextFitDecision | None:
     """Never let a shadow observation affect the failure path."""
     try:
         return record_shadow_classification(
@@ -420,12 +420,12 @@ def replay_classification(conn: sqlite3.Connection, *, run_id: str,
     if run is None:
         return None
     evidence, _, _ = _evidence(conn, run)
-    cause, confidence = context_policy.classify_context_fit_with_confidence(
+    cause, confidence = context_fit_policy.classify_context_fit_with_confidence(
         evidence)
-    flags = context_policy.parse_context_fit_flags()
-    state = context_policy.ContextFitState(
+    flags = context_fit_policy.parse_context_fit_flags()
+    state = context_fit_policy.ContextFitState(
         confidence=confidence, evidence=evidence, flags=flags)
-    decision = context_policy.choose_context_fit_remediation(cause, state)
+    decision = context_fit_policy.choose_context_fit_remediation(cause, state)
     return {
         "run_id": run_id,
         "cause": cause.value,

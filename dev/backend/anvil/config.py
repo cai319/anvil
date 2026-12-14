@@ -246,7 +246,7 @@ CIC_THRESHOLD_TOKENS = int(_env("ANVIL_CIC_THRESHOLD_TOKENS", "0"))
 CIC_COLD_BUDGET_CHARS = int(_env("ANVIL_CIC_COLD_BUDGET_CHARS", "32000"))
 CIC_RESET_RATIO = float(_env("ANVIL_CIC_RESET_RATIO", "0.8"))
 # #362：Claude Code 原生 auto-compact。网关 [1m] 别名按 200K 预算处理时，同时
-# 告知运行时不要按 1M 撑大会话；窗口下限由 context_policy 钳制到 150K。
+# 告知运行时不要按 1M 撑大会话；窗口下限由 context_window_policy 钳制到 150K。
 CLAUDE_AUTO_COMPACT_WINDOW = int(
     _env("ANVIL_CLAUDE_AUTO_COMPACT_WINDOW", "200000"))
 CLAUDE_DISABLE_1M_CONTEXT = _env(

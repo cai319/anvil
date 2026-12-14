@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from ..util import jloads, now_iso
 from . import (
-    context_budget, context_fit, context_fit_escalation, context_policy,
+    context_budget, context_fit, context_fit_escalation, context_fit_policy,
     ledger, planning_feedback, workflow_state,
 )
 
@@ -162,21 +162,21 @@ def build_strategy_note(conn: sqlite3.Connection, run_id: str,
         lines.extend(f"- {path}" for path in paths[:8])
     else:
         lines.append("- 无可用 manifest；先列目录/摘要再读。")
-    if action == context_policy.SUBAGENT_ENABLE:
+    if action == context_fit_policy.SUBAGENT_ENABLE:
         lines.extend([
             "",
             "## 子代理（本次启用）",
             "把跨模块调查拆成 2–3 个单问题只读子代理；"
             "只回传 ≤2K 结论 + 文件/证据指针。",
         ])
-    elif action == context_policy.SUBAGENT_DELTA_ONLY:
+    elif action == context_fit_policy.SUBAGENT_DELTA_ONLY:
         lines.extend([
             "",
             "## 子代理（上次已启用，本次只改用法）",
             "禁止父角色读整文件/整日志；只接收路径 + 行范围 + 结论；"
             "收紧摘要到 ≤2K，减少子代理数量。",
         ])
-    elif action == context_policy.SUBAGENT_SKIP:
+    elif action == context_fit_policy.SUBAGENT_SKIP:
         lines.extend([
             "",
             "## 子代理",
@@ -271,7 +271,7 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         step_id=step.get("step_id"), role_slug=step.get("role_slug"),
         cause=cause, confidence=decision.confidence, now=stamp)
     # PlanningFeedback is observational: record it in shadow and enforce.
-    if decision.level == context_policy.CONTEXT_FIT_PLANNING_FEEDBACK:
+    if decision.level == context_fit_policy.CONTEXT_FIT_PLANNING_FEEDBACK:
         planning_feedback.record(
             conn, cause=cause,
             trigger=planning_feedback.TRIGGER_PLANNING_EXHAUSTED,
@@ -282,16 +282,16 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
             evidence={"level": decision.level, "reason": decision.reason},
             now=stamp)
     params = dict(decision.parameters or {})
-    if params.get("mode") != context_policy.CONTEXT_FIT_MODE_ENFORCE:
+    if params.get("mode") != context_fit_policy.CONTEXT_FIT_MODE_ENFORCE:
         return "noop"
     if not params.get("enabled", True):
         return "noop"
 
     if decision.level in {
-            context_policy.CONTEXT_FIT_PLANNING_FEEDBACK,
-            context_policy.CONTEXT_FIT_R4,
+            context_fit_policy.CONTEXT_FIT_PLANNING_FEEDBACK,
+            context_fit_policy.CONTEXT_FIT_R4,
     }:
-        if decision.level == context_policy.CONTEXT_FIT_R4:
+        if decision.level == context_fit_policy.CONTEXT_FIT_R4:
             if params.get("requires_acceptance_change"):
                 planning_feedback.record(
                     conn, cause=cause,
@@ -316,14 +316,14 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
              "attempt": _get(run_row, "context_rotation_count")},
             stamp)
         return "exhausted"
-    if decision.level == context_policy.CONTEXT_FIT_R0:
+    if decision.level == context_fit_policy.CONTEXT_FIT_R0:
         note = build_shaping_note(
             conn, run_id, decision.cause, run_row=run_row)
         evidence = _latest_evidence(conn, run_id)
-        if decision.cause == context_policy.ContextFitCause.MODEL_WINDOW_MISMATCH:
+        if decision.cause == context_fit_policy.ContextFitCause.MODEL_WINDOW_MISMATCH:
             reported = int(evidence.get("runtime_reported_window") or 0)
             if reported > 0:
-                window = context_policy.fit_window_override(
+                window = context_fit_policy.fit_window_override(
                     reported,
                     evidence.get("model_window") or 0,
                     global_cap=int(params.get("global_cap") or 0))
@@ -334,13 +334,13 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
                 note += (
                     f"\n\n## 窗口纠正\n本次重试的有效窗口调整为 {window} tokens"
                     "（不超过全局上限）。")
-        elif decision.cause == context_policy.ContextFitCause.TOOL_CATALOG_OVERSIZE:
+        elif decision.cause == context_fit_policy.ContextFitCause.TOOL_CATALOG_OVERSIZE:
             items = list(evidence.get("tool_catalog_items") or [])
             if items:
                 keep = int(
                     evidence.get("tool_catalog_limit_items")
-                    or context_policy.DEFAULT_TOOL_CATALOG_LIMIT_ITEMS)
-                reduced = context_policy.reduce_tool_catalog(items, keep)
+                    or context_fit_policy.DEFAULT_TOOL_CATALOG_LIMIT_ITEMS)
+                reduced = context_fit_policy.reduce_tool_catalog(items, keep)
                 skills = [item for item in reduced
                           if not item.startswith("mcp:")]
                 mcp = [item[4:] for item in reduced
@@ -352,10 +352,10 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
                 note += (
                     f"\n\n## 工具目录\n本次重试只投影 {len(reduced)} 个目录项；"
                     "角色权限与授权不变。")
-    elif decision.level == context_policy.CONTEXT_FIT_R1:
+    elif decision.level == context_fit_policy.CONTEXT_FIT_R1:
         note = build_strategy_note(
             conn, run_id, decision, wf, step, run_row)
-    elif decision.level == context_policy.CONTEXT_FIT_R2:
+    elif decision.level == context_fit_policy.CONTEXT_FIT_R2:
         try:
             override = context_budget.get_step_override(
                 conn, workflow_id, str(step.get("step_id")))
@@ -363,8 +363,8 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
             override = None
         current = int((override or {}).get("window_tokens") or 0)
         if not current:
-            current = context_policy.R2_BUDGET_START_TOKENS
-        next_budget = context_policy.next_r2_budget(current)
+            current = context_fit_policy.R2_BUDGET_START_TOKENS
+        next_budget = context_fit_policy.next_r2_budget(current)
         if next_budget <= current:
             context_budget.clear_step_override(
                 conn, workflow_id, str(step.get("step_id")))
@@ -414,14 +414,14 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
     else:
         return "noop"
     recovery = int(step.get("recovery_count") or 0) + 1
-    delay = context_policy.remediation_backoff_seconds(
+    delay = context_fit_policy.remediation_backoff_seconds(
         recovery,
         base_seconds=float(
             params.get("backoff_base_seconds")
-            or context_policy.DEFAULT_CONTEXT_FIT_BACKOFF_BASE_SECONDS),
+            or context_fit_policy.DEFAULT_CONTEXT_FIT_BACKOFF_BASE_SECONDS),
         max_seconds=float(
             params.get("backoff_max_seconds")
-            or context_policy.DEFAULT_CONTEXT_FIT_BACKOFF_MAX_SECONDS),
+            or context_fit_policy.DEFAULT_CONTEXT_FIT_BACKOFF_MAX_SECONDS),
         jitter=random.random())
     next_at = (datetime.now(timezone.utc)
                + timedelta(seconds=delay)).isoformat()
@@ -463,9 +463,9 @@ def note_succeeded(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         "SELECT cause, suggested_level, attempt FROM context_remediations "
         "WHERE task_id=? AND step_id=? AND suggested_level IN (?,?,?) "
         "ORDER BY id DESC LIMIT 1",
-        (task_id, step_id, context_policy.CONTEXT_FIT_R0,
-         context_policy.CONTEXT_FIT_R1,
-         context_policy.CONTEXT_FIT_R2)).fetchone()
+        (task_id, step_id, context_fit_policy.CONTEXT_FIT_R0,
+         context_fit_policy.CONTEXT_FIT_R1,
+         context_fit_policy.CONTEXT_FIT_R2)).fetchone()
     if row is None:
         return
     _emit_once(

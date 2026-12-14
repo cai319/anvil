@@ -6,7 +6,7 @@ import pytest
 from anvil.db import connect
 from anvil.services import context_fit
 from anvil.services import context_fit_remediation
-from anvil.services import context_policy
+from anvil.services import context_fit_policy
 from anvil.services import workflow as wf_service
 from anvil.util import jloads, now_iso
 
@@ -42,12 +42,12 @@ def _step_dict(conn, wid):
 
 
 def _decision(level, *, cause=None, **params):
-    return context_policy.ContextFitDecision(
+    return context_fit_policy.ContextFitDecision(
         level=level,
-        cause=cause or context_policy.ContextFitCause.INTRINSIC_SCOPE,
+        cause=cause or context_fit_policy.ContextFitCause.INTRINSIC_SCOPE,
         confidence=0.9,
         reason="test decision",
-        parameters={"mode": context_policy.CONTEXT_FIT_MODE_ENFORCE,
+        parameters={"mode": context_fit_policy.CONTEXT_FIT_MODE_ENFORCE,
                     **params},
     )
 
@@ -75,7 +75,7 @@ def _events(conn, action):
 def test_acceptance_change_creates_one_structured_todo(env, monkeypatch):
     conn, wid = env
     decision = _decision(
-        context_policy.CONTEXT_FIT_R4, requires_acceptance_change=True)
+        context_fit_policy.CONTEXT_FIT_R4, requires_acceptance_change=True)
     monkeypatch.setattr(
         context_fit, "record_shadow_classification",
         lambda *args, **kwargs: decision)
@@ -103,7 +103,7 @@ def test_acceptance_change_creates_one_structured_todo(env, monkeypatch):
 def test_ops_r4_uses_l3_ops(env, monkeypatch):
     conn, wid = env
     decision = _decision(
-        context_policy.CONTEXT_FIT_R4, unattributable_ops=True)
+        context_fit_policy.CONTEXT_FIT_R4, unattributable_ops=True)
     monkeypatch.setattr(
         context_fit, "record_shadow_classification",
         lambda *args, **kwargs: decision)
@@ -116,7 +116,7 @@ def test_ops_r4_uses_l3_ops(env, monkeypatch):
 
 def test_planning_exhaustion_creates_feedback_not_a_todo(env, monkeypatch):
     conn, wid = env
-    decision = _decision(context_policy.CONTEXT_FIT_PLANNING_FEEDBACK)
+    decision = _decision(context_fit_policy.CONTEXT_FIT_PLANNING_FEEDBACK)
     monkeypatch.setattr(
         context_fit, "record_shadow_classification",
         lambda *args, **kwargs: decision)
