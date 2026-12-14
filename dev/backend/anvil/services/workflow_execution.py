@@ -7,6 +7,10 @@ from fnmatch import fnmatch
 
 from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, now_iso
+from ..workflow_limits import (
+    REWORK_CEILING_CLAMPED_EVENT, UNLIMITED_REWORK, rework_ceiling,
+)
+from .failure_taxonomy import NON_RETRYABLE_FAILURE_CLASSES
 from . import leases, ledger, reviews, slice_decisions, workflow_state
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done,
@@ -469,6 +473,36 @@ def advance(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         return result
 
 
+def _clamp_unlimited_rework(conn: sqlite3.Connection, wid: str) -> bool:
+    """#371: tighten existing ``max_rework=-1`` rows to the configured ceiling.
+
+    Creation already persists the effective limit; this covers workflows created
+    before the ceiling was enabled (or inserted by a revision/slice plan) so the
+    guard applies before the next automatic reject -> rework decision.
+    """
+    ceiling = rework_ceiling()
+    if ceiling <= 0:
+        return False
+    rows = conn.execute(
+        "SELECT step_id FROM workflow_steps WHERE workflow_id=? AND max_rework=?",
+        (wid, UNLIMITED_REWORK)).fetchall()
+    clamped = False
+    for row in rows:
+        cur = conn.execute(
+            "UPDATE workflow_steps SET max_rework=? "
+            "WHERE workflow_id=? AND step_id=? AND max_rework=?",
+            (ceiling, wid, row["step_id"], UNLIMITED_REWORK))
+        if cur.rowcount:
+            clamped = True
+            ledger.emit(
+                conn, REWORK_CEILING_CLAMPED_EVENT, workflow_id=wid,
+                step_id=row["step_id"], actor_type="system", actor="workflow",
+                payload={"requested_max_rework": UNLIMITED_REWORK,
+                         "effective_max_rework": ceiling,
+                         "source": "advance"})
+    return clamped
+
+
 def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
     """推进工作流：为依赖满足且角色空闲的步骤创建 run。
 
@@ -478,6 +512,8 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
     wf = get_workflow(conn, wid)
     if not wf or wf["status"] != "running":
         return {"started": [], "done": wf is not None and wf["status"] == "done"}
+    if _clamp_unlimited_rework(conn, wid):
+        wf = get_workflow(conn, wid)
     # loop header 是聚合节点：先按 slice 状态收口，再让依赖它的下游步骤可派发。
     if reconcile_loop_headers(conn, wid):
         wf = get_workflow(conn, wid)
@@ -1395,7 +1431,10 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
                       failure_message=reason)
     recovery = int(step.get("recovery_count") or 0) + 1
     max_attempts = max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
-    if config.AUTO_RECOVER_ENABLED and recovery <= max_attempts:
+    # #369: a Run that exhausted its token budget must not be retried
+    # automatically; a human raises the cap or splits the Slice first.
+    retryable = str(failure_class or "") not in NON_RETRYABLE_FAILURE_CLASSES
+    if config.AUTO_RECOVER_ENABLED and retryable and recovery <= max_attempts:
         delay = _retry_backoff_seconds(recovery)
         next_at = (datetime.now(timezone.utc)
                    + timedelta(seconds=delay)).isoformat()

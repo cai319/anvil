@@ -719,10 +719,19 @@ class ContextEngineMixin:
             conn = open_conn(self.db_path)
             try:
                 tokens_service.record(conn, r.role, task_id, run_id, usage)
+                # #369: 每轮 usage 落库后按 Run 累计用量检查预算。shadow 只审计；
+                # enforce 失败 Run、跳过自动恢复并由人决定提高预算/拆分 Slice。
+                if run_id:
+                    from . import run_budget
+                    run_budget.evaluate(conn, run_id)
             finally:
                 conn.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:  # noqa: BLE001 —— 记账失败不影响会话
+            try:
+                self._log(r.role, "[anvil] token usage/budget check failed:\n"
+                                  + traceback.format_exc())
+            except Exception:  # noqa: BLE001
+                pass
 
     def _begin_context_overflow(self, r: _Role, reason: str,
                                 proc: subprocess.Popen | None = None) -> None:

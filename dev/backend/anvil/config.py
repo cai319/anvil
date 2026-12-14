@@ -391,6 +391,17 @@ HITL_SELF_HEAL_FAILURE_THRESHOLD = int(
 # raised. 0 disables the threshold (per-step max_rework still applies).
 HITL_REWORK_ESCALATE_AFTER = int(
     _env("ANVIL_HITL_REWORK_ESCALATE_AFTER", "3"))
+# #371: clarification round budget. The legacy hard-coded value was 10; keep it
+# as the default so existing behaviour is unchanged, while allowing smaller
+# budgets (recommended: 6) to bound automatic clarification loops. The final
+# configured round still forces a complete draft (must_conclude).
+CLARIFY_MAX_ROUNDS = max(
+    1, int(_env("ANVIL_CLARIFY_MAX_ROUNDS", "10")))
+# #371: when > 0, clamp unlimited decision rework (-1) to this ceiling at
+# workflow creation/advance so an automatic reject -> rework loop cannot grow
+# without bound. 0 (default) disables clamping and preserves -1 semantics.
+MAX_REWORK_CEILING = max(
+    0, int(_env("ANVIL_MAX_REWORK_CEILING", "0")))
 
 # H11: SLA defaults and overrides for human todos. ``due_at`` is derived on
 # upsert when the producer does not supply one. The defaults live in
@@ -464,6 +475,19 @@ RUN_AUTO_RECOVER_MAX_ATTEMPTS = int(
     _env("ANVIL_RUN_AUTO_RECOVER_MAX_ATTEMPTS", "3"))
 RUN_AUTO_RECOVER_MAX_AGE_SECONDS = float(
     _env("ANVIL_RUN_AUTO_RECOVER_MAX_AGE_SECONDS", "86400"))
+
+# #369: 单 Run token 预算。0 = 关闭。试点上限按已完成 Run 的 P95 推导：
+# 参考 workload 的 P95 ≈ 17.5M，取约 1.7 倍即 30M 作为首批试点上限。
+RUN_TOKEN_BUDGET = int(_env("ANVIL_RUN_TOKEN_BUDGET", "0"))
+# shadow（默认）：只写 warning/exceeded 审计；enforce：失败 Run、跳过自动恢复并
+# 创建 l3_ops HumanTodo，由人决定提高预算或拆分 Slice。
+RUN_TOKEN_BUDGET_MODE = _env(
+    "ANVIL_RUN_TOKEN_BUDGET_MODE", "shadow").strip().lower()
+if RUN_TOKEN_BUDGET_MODE not in ("shadow", "enforce"):
+    raise RuntimeError(
+        "ANVIL_RUN_TOKEN_BUDGET_MODE must be 'shadow' or 'enforce'")
+RUN_TOKEN_BUDGET_WARN_RATIO = float(
+    _env("ANVIL_RUN_TOKEN_BUDGET_WARN_RATIO", "0.8"))
 
 # ---- v1.70 rollback flags (new path default, old path kept for one release) ----
 # 1) 重启恢复：默认每 tick 常规阶段；关闭后回到 v1.69 的「启动后成功一次即停止」

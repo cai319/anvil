@@ -13,6 +13,9 @@ from ...definition_schema import (
 from ...util import (
     ConflictError, jdumps, new_id, now_iso,
 )
+from ...workflow_limits import (
+    REWORK_CEILING_CLAMPED_EVENT, effective_rework_limit,
+)
 from .. import dossier, leases, ledger, weights, workflow_state
 from ..workflow_common import (
     close_step_delegations, get_workflow, workflow_lifecycle_lock,
@@ -365,6 +368,17 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     )
     for sid, role, kind, reviewer, gate, on_reject, max_rework, meta in plan:
         s = raw[sid]
+        # #371: persist the normalized effective limit. Unlimited (-1) becomes
+        # the configured ceiling when one is set; finite values are unchanged.
+        effective_rework = effective_rework_limit(max_rework)
+        if effective_rework != max_rework:
+            ledger.emit(
+                conn, REWORK_CEILING_CLAMPED_EVENT, task_id=task_id,
+                workflow_id=wid, step_id=sid, actor_type="system",
+                actor="workflow",
+                payload={"requested_max_rework": max_rework,
+                         "effective_max_rework": effective_rework,
+                         "source": "create"})
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, instructions, "
             "depends_on_json, acceptance_json, gate, reviewer, contract, kind, on_reject_json, "
@@ -380,7 +394,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                  s.get("entry")),
              jdumps(s.get("depends_on") or []), jdumps(s.get("acceptance") or []),
              gate, reviewer or None, str(s.get("contract") or "") or None,
-             kind, jdumps(on_reject), max_rework, 0,
+             kind, jdumps(on_reject), effective_rework, 0,
              meta["decision_authority"], meta["risk_level"], meta["reversible"],
              jdumps(meta["escalate"]), meta["decision_question"],
              jdumps(meta["decision_options"]),
