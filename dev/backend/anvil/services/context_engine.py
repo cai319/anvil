@@ -13,7 +13,7 @@ from ..db.v18x_context import (
     resolve_workflow_id, shadow_context_slot, slot_expiry, slot_scope,
 )
 from ..util import jdumps, jloads, now_iso
-from . import ledger
+from . import context_policy, ledger
 from . import wake_context
 from .daemon_common import (
     _ALL_SLOTS, _MODEL_VARIANT_SUFFIX, _Role, _hard_limit_for, clear_session,
@@ -33,11 +33,13 @@ class ContextEngineMixin:
                 "model_pool": [], "context_window_floor": None,
                 "active_context_window": window, "context_window": window,
                 "context_fit": True, "context_safe_fit": True,
-                "cic_threshold_tokens": (
-                    int(config.CIC_THRESHOLD_TOKENS) if config.CIC_THRESHOLD_TOKENS > 0
-                    else int(window * config.CIC_RESET_RATIO)),
+                "cic_threshold_tokens": context_policy.cic_threshold(
+                    window, override=int(config.CIC_THRESHOLD_TOKENS),
+                    reset_ratio=float(config.CIC_RESET_RATIO),
+                    task_context_budget=0),
                 "hard_limit_tokens": _hard_limit_for(window),
-                "hint_tokens": int(window * config.CONTEXT_HINT_RATIO),
+                "hint_tokens": context_policy.hint_threshold(
+                    window, hint_ratio=float(config.CONTEXT_HINT_RATIO)),
                 "payload_chars": 0,
                 "payload_limit_chars": int(config.PAYLOAD_HARD_RESET_CHARS),
                 "current_task_id": None,
@@ -542,18 +544,13 @@ class ContextEngineMixin:
 
     def _model_window_info(self, model_id: str | None) -> tuple[int, bool]:
         """返回 (窗口, 是否来自显式配置/名称推断)；默认值不算 known。"""
-        model = (model_id or "").strip()
-        mapped = config.MODEL_CONTEXT_WINDOWS.get(model)
-        if mapped:
-            return int(mapped), True
-        low = model.lower()
-        if "1m" in low:
-            return 1_000_000, True
-        if "200k" in low:
-            return 200_000, True
-        if "128k" in low:
-            return 128_000, True
-        return int(config.DEFAULT_CONTEXT_WINDOW), False
+        # #359 预重构：解析规则统一到 ContextPolicy。#362 才会把网关 [1m]
+        # 别名切到 200K；在这之前显式传入旧的 1M 推断，保持现有行为不变。
+        return context_policy.model_window_info(
+            model_id,
+            configured=config.MODEL_CONTEXT_WINDOWS,
+            default_window=int(config.DEFAULT_CONTEXT_WINDOW),
+            gateway_1m_window=1_000_000)
 
     def _model_window(self, model_id: str | None) -> int:
         """解析单个模型 id 的上下文窗口（配置映射/名称推断/默认）。"""
@@ -571,14 +568,14 @@ class ContextEngineMixin:
         角色可能从 pro 切到 flash；若只按当前模型窗口算阈值，大上下文会超出
         小模型的窗口。这里用保守最小值，保证任何候选模型都放得下。
         """
-        windows = [self._active_context_window(r)]
-        if r.context_window_floor and int(r.context_window_floor) > 0:
-            windows.append(int(r.context_window_floor))
-        if config.CONTEXT_WINDOW_FLOOR > 0:
-            windows.append(int(config.CONTEXT_WINDOW_FLOOR))
-        for model in r.model_pool:
-            windows.append(self._model_window(model))
-        return max(1, min(windows))
+        candidates = [self._active_context_window(r)]
+        candidates.extend(self._model_window(model) for model in r.model_pool)
+        floors = (
+            r.context_window_floor,
+            config.CONTEXT_WINDOW_FLOOR,
+        )
+        return context_policy.strategy_context_window(
+            candidates, floors=floors)
 
     def _cic_threshold(self, r: _Role) -> int:
         """冷唤醒/CIC 重置阈值：显式配置优先，否则按策略窗口比例。
@@ -586,15 +583,17 @@ class ContextEngineMixin:
         Phase 3：`ANVIL_TASK_CONTEXT_BUDGET_TOKENS > 0` 时把单任务预算作为上限，
         避免 1M 窗口下单个任务积累几十万 token 的历史。
         """
-        if config.CIC_THRESHOLD_TOKENS > 0:
-            base = int(config.CIC_THRESHOLD_TOKENS)
-        else:
-            base = max(1, int(self._context_window(r) * config.CIC_RESET_RATIO))
-        budget = int(getattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 0) or 0)
-        return min(base, budget) if budget > 0 else base
+        return context_policy.cic_threshold(
+            self._context_window(r),
+            override=int(config.CIC_THRESHOLD_TOKENS),
+            reset_ratio=float(config.CIC_RESET_RATIO),
+            task_context_budget=int(
+                getattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 0) or 0))
 
     def _hint_threshold(self, r: _Role) -> int:
-        return max(1, int(self._context_window(r) * config.CONTEXT_HINT_RATIO))
+        return context_policy.hint_threshold(
+            self._context_window(r),
+            hint_ratio=float(config.CONTEXT_HINT_RATIO))
 
     def _hard_threshold(self, r: _Role) -> int:
         """单轮内主动换会话的硬阈值。"""

@@ -1,0 +1,285 @@
+"""Pure context policy: windows, thresholds, failures, slots and delivery.
+
+This module is the single, dependency-free seam for context cost decisions.
+It performs no DB access and no I/O: callers pass the relevant config values,
+which keeps every decision unit-testable with plain values.
+
+Semantics follow ADR-0006 (per-Slice context, no Cycle slot), ADR-0007 (a
+backend restart is not an agent failure) and ADR-0011/0015 (Task-level reply
+slot). Callers that must temporarily preserve legacy behaviour pass an explicit
+compatibility argument rather than forking the policy.
+"""
+from __future__ import annotations
+
+from .failure_attribution import (
+    HARNESS, INFRASTRUCTURE, ROLE, attribute,
+)
+
+# ---- Slot vocabulary -------------------------------------------------------
+
+GLOBAL_TASK_KEY = "__global__"
+CONTEXT_SEP = "::slice::"
+CONTEXT_STAGE_SEP = "::stage::"
+REPLY_STAGE = "reply"
+AUX_STAGE_PREFIX = "aux:"
+
+# ---- Window / budget defaults ---------------------------------------------
+
+#: Conservative default; matches Anvil's task context budget.
+DEFAULT_CONTEXT_WINDOW = 200_000
+#: A gateway ``[1m]`` alias is a label, not a real 1M model window.
+GATEWAY_ALIAS_WINDOW = 200_000
+CIC_RESET_RATIO = 0.8
+HARD_RESET_RATIO = 0.9
+OUTPUT_RESERVE_TOKENS = 32_000
+HINT_RATIO = 0.5
+TASK_CONTEXT_BUDGET_TOKENS = 200_000
+
+# ---- Failure categories ----------------------------------------------------
+
+TECHNICAL = "technical"
+HUMAN = "human"
+RESTART = "restart"
+UNKNOWN = "unknown"
+
+#: Human decisions preserve the Slice session; they are never technical.
+HUMAN_FAILURE_CLASSES = frozenset({
+    "human_rejected", "human_rework", "rework", "rejected",
+    "cancelled", "canceled", "out_of_scope", "abandoned_by_user",
+    "clarification", "waiting_human",
+})
+
+#: ADR-0007: backend restart is not agent failure.
+RESTART_CLASSES = frozenset({"system_restart"})
+
+# ---- Delivery modes --------------------------------------------------------
+
+COLD = "cold"
+WARM = "warm"
+
+
+def _positive(value) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _normalized(value) -> str:
+    return str(value).strip().lower() if value is not None else ""
+
+
+# ---- Model window / effective window --------------------------------------
+
+
+def model_window_info(model_id: str | None, *,
+                      configured: dict | None = None,
+                      default_window: int = DEFAULT_CONTEXT_WINDOW,
+                      gateway_1m_window: int = GATEWAY_ALIAS_WINDOW,
+                      ) -> tuple[int, bool]:
+    """Return ``(window, known)`` for one model id.
+
+    Explicit configuration wins. Name inference treats ``1m`` as a gateway alias
+    (200K by default) rather than a real 1M window; a genuine 1M model must be
+    configured explicitly. ``known`` is False only for the fallback default.
+    """
+    model = (model_id or "").strip()
+    mapped = (configured or {}).get(model)
+    if mapped:
+        return int(mapped), True
+    low = model.lower()
+    if "1m" in low:
+        return int(gateway_1m_window), True
+    if "200k" in low:
+        return 200_000, True
+    if "128k" in low:
+        return 128_000, True
+    return int(default_window), False
+
+
+def model_window(model_id: str | None, *, configured: dict | None = None,
+                 default_window: int = DEFAULT_CONTEXT_WINDOW,
+                 gateway_1m_window: int = GATEWAY_ALIAS_WINDOW) -> int:
+    """Resolve a single model id's effective model window."""
+    return model_window_info(
+        model_id, configured=configured, default_window=default_window,
+        gateway_1m_window=gateway_1m_window)[0]
+
+
+def effective_context_window(model_window_value: int, *,
+                             task_context_budget: int = 0) -> int:
+    """Effective window = ``min(model_window, task_context_budget)``.
+
+    A non-positive budget means "no task budget": the model window stands.
+    """
+    window = max(1, int(model_window_value))
+    budget = _positive(task_context_budget)
+    return min(window, budget) if budget is not None else window
+
+
+def strategy_context_window(candidates, *, floors=()) -> int:
+    """Conservative window: smallest positive candidate or floor.
+
+    The engine may route to any model in its pool, so it must budget for the
+    smallest one. Non-positive / missing entries are ignored.
+    """
+    windows = [n for n in (_positive(c) for c in candidates) if n is not None]
+    windows.extend(n for n in (_positive(f) for f in floors) if n is not None)
+    if not windows:
+        return DEFAULT_CONTEXT_WINDOW
+    return max(1, min(windows))
+
+
+# ---- Thresholds ------------------------------------------------------------
+
+
+def cic_threshold(window: int, *, override: int = 0,
+                  reset_ratio: float = CIC_RESET_RATIO,
+                  task_context_budget: int = TASK_CONTEXT_BUDGET_TOKENS) -> int:
+    """Cold-wake / CIC rotation threshold.
+
+    An explicit absolute override wins; otherwise it is ``window * ratio``.
+    A positive task budget caps the result, so a 1M model still rotates at the
+    200K task budget.
+    """
+    if override > 0:
+        base = int(override)
+    else:
+        base = max(1, int(int(window) * float(reset_ratio)))
+    budget = _positive(task_context_budget)
+    return min(base, budget) if budget is not None else base
+
+
+def hint_threshold(window: int, *, hint_ratio: float = HINT_RATIO) -> int:
+    """Warn the role once this fraction of the window is in use."""
+    return max(1, int(int(window) * float(hint_ratio)))
+
+
+def hard_threshold(window: int, *, reset_ratio: float = HARD_RESET_RATIO,
+                   output_reserve: int = OUTPUT_RESERVE_TOKENS) -> int:
+    """Single-turn hard limit; ``0`` ratio disables it (window + 1)."""
+    window = int(window)
+    if reset_ratio <= 0:
+        return window + 1
+    reserve = max(0, int(output_reserve))
+    return max(1, min(int(window * min(float(reset_ratio), 1.0)),
+                      max(1, window - reserve)))
+
+
+# ---- Failure classification ------------------------------------------------
+
+
+def failure_category(failure_class=None, *, suspend_kind=None) -> str:
+    """Classify stored failure evidence deterministically.
+
+    Returns ``restart``, ``human``, ``technical`` or ``unknown``. Restart is
+    checked first so ``system_restart`` never counts as agent failure
+    (ADR-0007). Human decisions preserve the Slice session.
+    """
+    failure_class = _normalized(failure_class)
+    suspend_kind = _normalized(suspend_kind)
+    evidence = (failure_class, suspend_kind)
+    if any(value in RESTART_CLASSES for value in evidence):
+        return RESTART
+    if any(value in HUMAN_FAILURE_CLASSES for value in evidence):
+        return HUMAN
+    attribution = attribute(failure_class, suspend_kind=suspend_kind)
+    if attribution in (INFRASTRUCTURE, HARNESS, ROLE):
+        return TECHNICAL
+    return UNKNOWN
+
+
+def is_technical_failure(failure_class=None, *, suspend_kind=None) -> bool:
+    """Whether a failure should clear the Slice session and retry cold."""
+    return failure_category(
+        failure_class, suspend_kind=suspend_kind) == TECHNICAL
+
+
+def is_system_restart(failure_class=None, *, suspend_kind=None) -> bool:
+    """Whether the evidence is a backend restart (ADR-0007), not agent failure."""
+    return failure_category(
+        failure_class, suspend_kind=suspend_kind) == RESTART
+
+
+# ---- Context Slot resolution ----------------------------------------------
+
+
+def global_slot(*, stage: str | None = None) -> str:
+    """No-task slot; byte-identical to ``__global__`` when no stage is given."""
+    stage_text = str(stage or "").strip()
+    if stage_text:
+        return f"{GLOBAL_TASK_KEY}{CONTEXT_STAGE_SEP}{stage_text}"
+    return GLOBAL_TASK_KEY
+
+
+def aux_slot(run_id: str, *, stage: str | None = None) -> str:
+    """Fresh no-task aux slot: ``aux:<run_id>`` stage on ``__global__``."""
+    stage_text = str(stage or "").strip()
+    if not stage_text:
+        stage_text = f"{AUX_STAGE_PREFIX}{run_id}"
+    return global_slot(stage=stage_text)
+
+
+def reply_slot(task_id: str) -> str:
+    """Task-level reply slot ``(task_id, stage='reply')``.
+
+    Slice/cycle identity is intentionally ignored: there is no Cycle-level
+    reply slot (ADR-0006/0011/0015).
+    """
+    text = str(task_id or "").strip()
+    if not text:
+        return global_slot(stage=REPLY_STAGE)
+    return f"{text}{CONTEXT_STAGE_SEP}{REPLY_STAGE}"
+
+
+# ---- Warm vs cold delivery -------------------------------------------------
+
+
+def delivery_mode(*, cic_pending: bool, has_native_session: bool) -> str:
+    """Cold when a new session is pending or the session cannot be resumed."""
+    return COLD if (cic_pending or not has_native_session) else WARM
+
+
+def is_cold_delivery(cic_pending: bool) -> bool:
+    """Legacy queue branch: a pending CIC always means a cold delivery."""
+    return bool(cic_pending)
+
+
+__all__ = [
+    "AUX_STAGE_PREFIX",
+    "CIC_RESET_RATIO",
+    "COLD",
+    "CONTEXT_SEP",
+    "CONTEXT_STAGE_SEP",
+    "DEFAULT_CONTEXT_WINDOW",
+    "GATEWAY_ALIAS_WINDOW",
+    "GLOBAL_TASK_KEY",
+    "HARD_RESET_RATIO",
+    "HINT_RATIO",
+    "HUMAN",
+    "HUMAN_FAILURE_CLASSES",
+    "OUTPUT_RESERVE_TOKENS",
+    "RESTART",
+    "RESTART_CLASSES",
+    "REPLY_STAGE",
+    "TASK_CONTEXT_BUDGET_TOKENS",
+    "TECHNICAL",
+    "UNKNOWN",
+    "WARM",
+    "aux_slot",
+    "cic_threshold",
+    "delivery_mode",
+    "effective_context_window",
+    "failure_category",
+    "global_slot",
+    "hard_threshold",
+    "hint_threshold",
+    "is_cold_delivery",
+    "is_system_restart",
+    "is_technical_failure",
+    "model_window",
+    "model_window_info",
+    "reply_slot",
+    "strategy_context_window",
+]

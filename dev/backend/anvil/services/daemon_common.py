@@ -20,7 +20,7 @@ from ..db import open_conn
 from ..sandbox.env import HOST_SESSION_ENV, host_session_keys
 from ..util import (decode_child_output, force_utf8_stdio, jdumps, jloads, now_iso,
                     scrub_agent_env)
-from . import ledger
+from . import context_policy, ledger
 
 # 兼容旧导入（daemon.py 仍按这个名字导入）；实际清洗以 host_session_keys 为准，
 # 以便同时覆盖 ANVIL_SANDBOX_STRIP_ENV 与 CODEX_SANDBOX*。
@@ -51,12 +51,10 @@ def _clean_env(extra: dict[str, str]) -> dict[str, str]:
 
 def _hard_limit_for(window: int) -> int:
     """给定窗口的硬阈值；0 比例表示关闭（返回窗口+1）。"""
-    ratio = float(config.CONTEXT_HARD_RESET_RATIO)
-    if ratio <= 0:
-        return window + 1
-    reserve = max(0, int(config.CONTEXT_OUTPUT_RESERVE_TOKENS))
-    # API 上限按 input+max_tokens 计：既要留出响应额度，也要留出比例余量。
-    return max(1, min(int(window * min(ratio, 1.0)), max(1, window - reserve)))
+    return context_policy.hard_threshold(
+        window,
+        reset_ratio=float(config.CONTEXT_HARD_RESET_RATIO),
+        output_reserve=int(config.CONTEXT_OUTPUT_RESERVE_TOKENS))
 
 
 _CONTEXT_OVERFLOW_MARKERS = (
@@ -192,14 +190,15 @@ def frame_user_message(text: str) -> str:
     ) + "\n"
 
 
-GLOBAL_TASK_KEY = "__global__"
+# 槽格式由 ContextPolicy 统一定义；旧键逐字节保持不变。
+GLOBAL_TASK_KEY = context_policy.GLOBAL_TASK_KEY
 RSI_REFLECT_TASK_KEY = "__rsi_reflect__"
 
 
-CONTEXT_SEP = "::slice::"
+CONTEXT_SEP = context_policy.CONTEXT_SEP
 # 可选 stage 维度：追加在 task/slice 之后，例如 T1::slice::A::stage::verify。
 # 旧键没有该后缀，解析与输出保持完全一致。
-CONTEXT_STAGE_SEP = "::stage::"
+CONTEXT_STAGE_SEP = context_policy.CONTEXT_STAGE_SEP
 
 
 _ALL_SLOTS = object()
