@@ -101,20 +101,20 @@ def process_budget_config() -> ContextBudgetConfig:
 
 
 def resolve_conservative_budget(
-        config: ContextBudgetConfig | None = None) -> ContextBudget:
+        cfg: ContextBudgetConfig | None = None) -> ContextBudget:
     """Conservative budget for a role with no live process or Run.
 
     A dead role has no model, pool, floor, task budget or override to
     consult: only the process default window and threshold ratios apply.
     """
-    base = config or process_budget_config()
+    base = cfg or process_budget_config()
     conservative = replace(
         base,
         model_windows=None,
         global_floor=0,
         task_context_budget=0,
     )
-    return resolve_context_budget(model_id=None, config=conservative)
+    return resolve_context_budget(model_id=None, cfg=conservative)
 
 
 def _cap(value) -> int:
@@ -124,9 +124,9 @@ def _cap(value) -> int:
 
 def model_window_info(
         model_id: str | None, *,
-        config: ContextBudgetConfig | None = None) -> tuple[int, bool]:
+        cfg: ContextBudgetConfig | None = None) -> tuple[int, bool]:
     """Resolve one model id's ``(window, known)`` from the process config."""
-    cfg = config or process_budget_config()
+    cfg = cfg or process_budget_config()
     return context_window_policy.model_window_info(
         model_id,
         configured=cfg.model_windows,
@@ -141,7 +141,7 @@ def resolve_context_budget(
         adaptive_window=None,
         context_window_floor=None,
         override_window=0,
-        config: ContextBudgetConfig | None = None,
+        cfg: ContextBudgetConfig | None = None,
 ) -> ContextBudget:
     """Resolve one Run's effective window, thresholds and runtime window.
 
@@ -152,7 +152,7 @@ def resolve_context_budget(
     strategy window is the smallest of the active model, the model pool and the
     role/global floors.
     """
-    cfg = config or ContextBudgetConfig()
+    cfg = cfg or ContextBudgetConfig()
     model_window, known = context_window_policy.model_window_info(
         model_id,
         configured=cfg.model_windows,
@@ -341,7 +341,7 @@ def resolve_for_run(
         model_pool=(),
         adaptive_window=None,
         context_window_floor=None,
-        config: ContextBudgetConfig | None = None,
+        cfg: ContextBudgetConfig | None = None,
         cache: RunOverrideCache | None = None,
 ) -> ContextBudget:
     """Adapter: read the Run's override once, then resolve its budget."""
@@ -353,4 +353,4 @@ def resolve_for_run(
         adaptive_window=adaptive_window,
         context_window_floor=context_window_floor,
         override_window=override.get("window_tokens") or 0,
-        config=config)
+        cfg=cfg)

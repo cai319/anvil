@@ -544,18 +544,9 @@ class ContextEngineMixin:
         """去掉 [1m]/[200k]/[128k] 变体后缀，用于判断 init 别名与 served 名称是否同族。"""
         return _MODEL_VARIANT_SUFFIX.sub("", (model_id or "").strip().lower())
 
-    def _model_window_info(self, model_id: str | None) -> tuple[int, bool]:
-        """返回 (窗口, 是否来自显式配置/名称推断)；默认值不算 known。"""
-        # #362：网关 [1m] 别名是 200K 标签；只有显式配置的模型窗口才是真 1M。
-        return context_budget.model_window_info(model_id)
-
     def _model_window(self, model_id: str | None) -> int:
-        """解析单个模型 id 的上下文窗口（配置映射/名称推断/默认）。"""
-        return self._model_window_info(model_id)[0]
-
-    def _budget_config(self) -> context_budget.ContextBudgetConfig:
-        """The process config snapshot shared by engine, status and runtime."""
-        return context_budget.process_budget_config()
+        """解析单个模型 id 的上下文窗口（ContextBudget 单一 owner）。"""
+        return context_budget.model_window_info(model_id)[0]
 
     def _run_override(self, r: _Role) -> dict | None:
         """Read the current Run's step override through ContextBudget.
@@ -591,7 +582,7 @@ class ContextEngineMixin:
             adaptive_window=r.adaptive_window,
             context_window_floor=r.context_window_floor,
             override_window=override.get("window_tokens") or 0,
-            config=self._budget_config())
+            cfg=context_budget.process_budget_config())
 
     def _active_context_window(self, r: _Role) -> int:
         return self._resolved_budget(r).active_window

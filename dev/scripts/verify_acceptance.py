@@ -91,6 +91,16 @@ def _summary_line(output: str) -> str:
     return ""
 
 
+def _run_subprocess(cmd: list[str], *, cwd: Path | None = None,
+                    env: dict | None = None
+                    ) -> tuple[subprocess.CompletedProcess, str]:
+    proc = subprocess.run(
+        cmd, cwd=str(cwd or ROOT), env=env, capture_output=True, text=True)
+    output = (proc.stdout or "") + (
+        "\n" + proc.stderr if proc.stderr else "")
+    return proc, output
+
+
 def _run_pytest(targets: list[str], tmp_dir: Path) -> dict:
     xml_path = tmp_dir / f"junit-{uuid.uuid4().hex}.xml"
     cmd = [
@@ -99,11 +109,8 @@ def _run_pytest(targets: list[str], tmp_dir: Path) -> dict:
         f"--junitxml={xml_path}",
         *targets,
     ]
-    proc = subprocess.run(
-        cmd, cwd=str(ROOT), capture_output=True, text=True)
+    proc, output = _run_subprocess(cmd)
     counts = _junit_counts(xml_path)
-    output = (proc.stdout or "") + (
-        "\n" + proc.stderr if proc.stderr else "")
     passed = proc.returncode == 0
     return {
         "passed": passed,
@@ -120,11 +127,7 @@ def _run_command(cmd: list[str], cwd: Path) -> dict:
     existing = env.get("PYTHONPATH")
     env["PYTHONPATH"] = (
         f"{path_prefix}:{existing}" if existing else path_prefix)
-    proc = subprocess.run(
-        [python_bin, *cmd], cwd=str(cwd), env=env,
-        capture_output=True, text=True)
-    output = (proc.stdout or "") + (
-        "\n" + proc.stderr if proc.stderr else "")
+    proc, output = _run_subprocess([python_bin, *cmd], cwd=cwd, env=env)
     return {
         "passed": proc.returncode == 0,
         "counts": None,
@@ -134,10 +137,7 @@ def _run_command(cmd: list[str], cwd: Path) -> dict:
 
 
 def _run_script(script: Path) -> dict:
-    proc = subprocess.run(
-        [str(script)], cwd=str(ROOT), capture_output=True, text=True)
-    output = (proc.stdout or "") + (
-        "\n" + proc.stderr if proc.stderr else "")
+    proc, output = _run_subprocess([str(script)])
     clean = ANSI_RE.sub("", proc.stdout or "")
     match = re.search(r"Tests\s+(\d+)\s+passed", clean)
     frontend_tests = int(match.group(1)) if match else None

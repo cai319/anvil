@@ -150,7 +150,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 run_id=run_id or step.get("run_id"))
             entries = resolved.as_entries()
             if entries:
-                decision_packet.attach_evidence(conn, packet["id"], entries)
+                decision_packet.attach_evidence(
+                    conn, packet["id"], entries, source_step_id=step_id)
                 packet = reviews.latest_packet(conn, wid, step_id) or packet
         approval_triggers = reviews.escalation_triggers(
             step, packet, conn=conn, task_id=wf["task_id"],
@@ -485,7 +486,8 @@ def _escalate_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             run_id=run_id or step.get("run_id"))
         entries = resolved.as_entries()
         if entries:
-            decision_packet.attach_evidence(conn, packet["id"], entries)
+            decision_packet.attach_evidence(
+                conn, packet["id"], entries, source_step_id=step_id)
             packet = reviews.latest_packet(conn, wid, step_id) or packet
     triggers = sorted(set(triggers or []) | set(
         reviews.escalation_triggers(

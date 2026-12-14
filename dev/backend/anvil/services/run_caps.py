@@ -269,23 +269,29 @@ def evaluate(conn: sqlite3.Connection, wf: dict, step: dict) -> dict:
     }
 
 
-def evidence_entry(report: dict) -> dict:
+def evidence_entry(report: dict, *, origin: str | None = None,
+                   source_step_id: str | None = None) -> dict:
+    from . import decision_packet
+
     diff = report.get("diff") or {}
     label = (f"运行上限检查：diff +{diff.get('added', 0)}/-{diff.get('deleted', 0)} 行"
              f"（上限 {report.get('diff_cap', 0)}），任务时长 "
              f"{report.get('duration_seconds', 0)}s（上限 "
              f"{report.get('duration_cap_seconds', 0)}s）；"
              f"超限信号：{', '.join(report.get('signals') or []) or '无'}")
-    return {
-        "id": "engine:run_caps",
-        "kind": "note",
-        "ref": "step.diff_stats",
-        "label": label[:240],
-        "digest": "sha256:" + hashlib.sha256(
+    return decision_packet.build_entry(
+        entry_id="engine:run_caps",
+        kind="note",
+        ref="step.diff_stats",
+        label=label,
+        label_limit=240,
+        digest="sha256:" + hashlib.sha256(
             jdumps(report).encode("utf-8")).hexdigest(),
-        "captured_at": report.get("checked_at") or now_iso(),
-        "fresh": True,
-    }
+        captured_at=report.get("checked_at") or now_iso(),
+        fresh=True,
+        origin=origin,
+        source_step_id=source_step_id,
+    )
 
 
 def escalate(conn: sqlite3.Connection, wf: dict, step: dict, report: dict) -> bool:

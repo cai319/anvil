@@ -226,16 +226,30 @@ def test_refresh_entry_defaults_captured_at_and_marks_step():
     assert refreshed["fresh"] is True
 
 
-def test_refresh_entry_recomputes_freshness_from_captured_at():
+def test_refresh_entry_refreshes_captured_at_and_recomputes_freshness():
     moment = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
     old = (moment - timedelta(hours=48)).isoformat()
     refreshed = dp.refresh_entry(
         {"kind": "test", "ref": "pytest", "captured_at": old,
          "fresh": True, "origin": "upstream", "source_step_id": "S1"},
+        now=moment, source_step_id="D1")
+    assert refreshed["captured_at"] == moment.isoformat()
+    assert refreshed["fresh"] is True
+    assert refreshed["origin"] == "step"
+    assert refreshed["source_step_id"] == "D1"
+
+
+def test_refresh_entry_respects_explicit_fresh_false_marker():
+    moment = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    refreshed = dp.refresh_entry(
+        {"kind": "test", "ref": "pytest", "fresh": False,
+         "captured_at": moment.isoformat(),
+         "origin": "upstream", "source_step_id": "S1"},
         now=moment)
-    assert refreshed["captured_at"] == old
+    assert refreshed["captured_at"] == moment.isoformat()
     assert refreshed["fresh"] is False
     assert refreshed["origin"] == "step"
+    assert "source_step_id" not in refreshed
 
 
 def test_merge_entries_replaces_upstream_copy_and_dedups():
@@ -248,12 +262,12 @@ def test_merge_entries_replaces_upstream_copy_and_dedups():
         {"id": "ev_1", "kind": "test", "ref": "pytest", "fresh": False,
          "captured_at": old, "origin": "step", "source_step_id": "D1"},
     ]
-    now = now_iso()
+    moment = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
     merged = dp.merge_entries(current, [
         {"id": "ev_1", "kind": "test", "ref": "pytest", "fresh": True,
-         "captured_at": now},
+         "captured_at": old},
         {"id": "ev_3", "kind": "url", "ref": "https://example.com/x"},
-    ])
+    ], now=moment)
     assert [(e["kind"], e["ref"]) for e in merged] == [
         ("test", "pytest"),
         ("file", "reports/a.txt"),
@@ -263,7 +277,7 @@ def test_merge_entries_replaces_upstream_copy_and_dedups():
     assert refreshed["origin"] == "step"
     assert "source_step_id" not in refreshed
     assert refreshed["fresh"] is True
-    assert refreshed["captured_at"] == now
+    assert refreshed["captured_at"] == moment.isoformat()
     assert merged[1]["id"] == "ev_2"
 
 
@@ -276,7 +290,8 @@ def test_attach_evidence_persists_merged_entries_and_digest(tmp_path):
         {"id": "ev_2", "kind": "file", "ref": "reports/a.txt", "fresh": True,
          "captured_at": now_iso(), "origin": "step", "source_step_id": "D1"},
     ]
-    now = now_iso()
+    moment = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    now = moment.isoformat()
     conn.execute(
         "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
         "step_id, kind, authority, question, evidence_json, upstream_json, "
@@ -288,9 +303,9 @@ def test_attach_evidence_persists_merged_entries_and_digest(tmp_path):
 
     dp.attach_evidence(conn, "P1", [
         {"id": "ev_1", "kind": "test", "ref": "pytest", "fresh": True,
-         "captured_at": now},
+         "captured_at": old},
         {"id": "ev_3", "kind": "url", "ref": "https://example.com/x"},
-    ])
+    ], now=moment, source_step_id="D1")
 
     row = conn.execute(
         "SELECT evidence_json, evidence_digest FROM gate_packets WHERE id='P1'"
@@ -302,7 +317,7 @@ def test_attach_evidence_persists_merged_entries_and_digest(tmp_path):
         ("url", "https://example.com/x"),
     ]
     assert entries[0]["origin"] == "step"
-    assert "source_step_id" not in entries[0]
+    assert entries[0]["source_step_id"] == "D1"
     assert entries[0]["fresh"] is True
     assert entries[0]["captured_at"] == now
     assert row["evidence_digest"] == dp.entries_digest(entries)
@@ -564,6 +579,9 @@ def test_escalate_with_fresh_evidence_refreshes_decide_and_interrupt(tmp_path):
         evidence=[{"kind": "test", "ref": "pytest"}])
     packet = reviews.latest_packet(conn, wf["id"], "D1")
     assert dp.packet_has_stale_evidence(packet) is False
+    refreshed = [e for e in packet["evidence"] if e.get("ref") == "pytest"]
+    assert len(refreshed) == 1
+    assert refreshed[0]["source_step_id"] == "D1"
 
     decision = _interrupt(conn, wf["id"], "D1", packet["id"])
     assert "evidence_stale" not in decision.evidence["gating_facts"]
@@ -598,3 +616,45 @@ def test_decide_with_fresh_evidence_refreshes_stale_packet(tmp_path):
     assert dp.packet_has_stale_evidence(packet) is False
     assert "evidence_stale" not in _interrupt(
         conn, wf["id"], "D1", packet["id"]).evidence["gating_facts"]
+
+
+def test_packet_created_event_marks_only_current_step_stale(tmp_path):
+    """The packet_created ``stale`` flag uses DecisionPacket's upstream-exempt rule."""
+    conn = connect(str(tmp_path / "c-event-stale.db"))
+    _task(conn)
+    _seed_roles(conn)
+    wf = _consistency_workflow(conn)
+    old = _old()
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved', evidence_json=? "
+        "WHERE workflow_id=? AND step_id='S1'",
+        (json.dumps([{"kind": "test", "ref": "pytest",
+                      "captured_at": old}]), wf["id"]))
+    conn.execute(
+        "UPDATE workflow_steps SET status='submitted' "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+
+    step = _step_of(conn, wf["id"], "D1")
+    reviews.ensure_packet(
+        conn, wf_service.get_workflow(conn, wf["id"]), step,
+        created_by="test", force=True)
+    row = conn.execute(
+        "SELECT payload_json FROM events WHERE event_type='gate.packet_created' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert json.loads(row["payload_json"])["stale"] is False
+
+    conn.execute(
+        "UPDATE workflow_steps SET evidence_json=? "
+        "WHERE workflow_id=? AND step_id='D1'",
+        (json.dumps([{"kind": "test", "ref": "pytest-self",
+                      "captured_at": old}]), wf["id"]))
+    conn.commit()
+    step = _step_of(conn, wf["id"], "D1")
+    reviews.ensure_packet(
+        conn, wf_service.get_workflow(conn, wf["id"]), step,
+        created_by="test", force=True)
+    row = conn.execute(
+        "SELECT payload_json FROM events WHERE event_type='gate.packet_created' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert json.loads(row["payload_json"])["stale"] is True

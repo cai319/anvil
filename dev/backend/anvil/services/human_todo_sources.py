@@ -522,12 +522,17 @@ def _review_candidate_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         "ORDER BY t.updated_at").fetchall()
 
 
-def _derive_delegations(conn: sqlite3.Connection) -> list[TodoDraft]:
+def _board_wait_task_ids(conn: sqlite3.Connection) -> set[str]:
+    """Tasks whose issue board is waiting on a human (shared by review sources)."""
     from . import board_facts
+
+    return {fact.task_id for fact in board_facts.waiting_boards(conn)}
+
+
+def _derive_delegations(conn: sqlite3.Connection) -> list[TodoDraft]:
     from . import child_handoff
 
-    board_task_ids = {
-        fact.task_id for fact in board_facts.waiting_boards(conn)}
+    board_task_ids = _board_wait_task_ids(conn)
     out: list[TodoDraft] = []
     for row in _review_candidate_rows(conn):
         if str(row["id"]) in board_task_ids:
@@ -562,10 +567,7 @@ def _derive_delegations(conn: sqlite3.Connection) -> list[TodoDraft]:
 
 
 def _derive_task_reviews(conn: sqlite3.Connection) -> list[TodoDraft]:
-    from . import board_facts
-
-    board_task_ids = {
-        fact.task_id for fact in board_facts.waiting_boards(conn)}
+    board_task_ids = _board_wait_task_ids(conn)
     out: list[TodoDraft] = []
     for row in _review_candidate_rows(conn):
         if str(row["id"]) in board_task_ids:

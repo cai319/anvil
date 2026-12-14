@@ -42,19 +42,15 @@ def _workflow_waiting_human(conn: sqlite3.Connection, workflow_id: str,
     判定统一由 ``services.human_wait`` 提供；本调用方声明它关心的信号子集
     （``RECONCILE_SIGNALS``），覆盖 pending_human 决策包、submitted 的
     decision/gate 步骤、suspended run、slice 决策与旧式 @human 提及（#288）。
-    任务级的问题板等待事实由 ``services.board_facts`` 提供，与收件箱、
-    ``human_wait`` 共享同一谓词（#409）。任务已结束或归档时不豁免，避免
-    等待中的 workflow 永久残留。
+    信号目录（ADR-0015）只声明一次 reconcile 资格：问题板 S7 是 task 级信号，
+    故意不适用于 running workflow，因此不会豁免尾部 workflow。任务已结束或
+    归档时不豁免，避免等待中的 workflow 永久残留。
     """
-    from . import board_facts, human_wait
+    from . import human_wait
 
-    if human_wait.workflow_awaiting_human(
-            conn, workflow_id, task_id,
-            signals=human_wait.RECONCILE_SIGNALS).awaiting:
-        return True
-    if not task_id:
-        return False
-    return bool(board_facts.waiting_boards(conn, task_ids=[str(task_id)]))
+    return human_wait.workflow_awaiting_human(
+        conn, workflow_id, task_id,
+        signals=human_wait.RECONCILE_SIGNALS).awaiting
 
 
 def _parse(value) -> datetime | None:

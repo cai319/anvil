@@ -240,11 +240,14 @@ def blocking_verdicts(verdicts: list[dict] | None, *, approve: bool) -> str | No
 def engine_evidence(conn: sqlite3.Connection, wf: dict,
                     step: dict) -> list[dict]:
     """评审包里的绿跑证据与 manual 占比说明。"""
+    from . import decision_packet
+
     found = slice_spec_for(conn, wf["id"], step)
     if found is None:
         return []
     scope, spec = found
     slice_key = _step_cycle(step)
+    step_id = step.get("step_id")
     runs = _green_runs(conn, str(wf["task_id"]), wf["id"], slice_key)
     out: list[dict] = []
     kind_label = {"test": "test", "command": "command", "file_assert": "artifact"}
@@ -255,26 +258,30 @@ def engine_evidence(conn: sqlite3.Connection, wf: dict,
         evidence_kind = kind_label.get(check["kind"], "note")
         outcome = _green_outcome(job)
         provenance = (job.get("check") or {}).get("classification") or job.get("status")
-        out.append({
-            "id": f"check:{check['check_id']}",
-            "kind": evidence_kind,
-            "ref": job["id"],
-            "label": f"{provenance} · {check['criterion']}"[:240],
-            "digest": None,
-            "captured_at": job.get("finished_at") or now_iso(),
-            "fresh": True,
-        })
+        out.append(decision_packet.build_entry(
+            entry_id=f"check:{check['check_id']}",
+            kind=evidence_kind,
+            ref=job["id"],
+            label=f"{provenance} · {check['criterion']}",
+            label_limit=240,
+            captured_at=job.get("finished_at") or now_iso(),
+            fresh=True,
+            origin="step",
+            source_step_id=step_id,
+        ))
     summary = manual_ratio(spec)
     if summary["total"]:
         percent = round(summary["ratio"] * 100)
-        out.append({
-            "id": "engine:manual_ratio",
-            "kind": "note",
-            "ref": "slice_lock.manual",
-            "label": (f"manual {summary['manual']}/{summary['total']} "
-                      f"({percent}%) · decide authority {summary['authority']}")[:240],
-            "digest": None,
-            "captured_at": now_iso(),
-            "fresh": True,
-        })
+        out.append(decision_packet.build_entry(
+            entry_id="engine:manual_ratio",
+            kind="note",
+            ref="slice_lock.manual",
+            label=(f"manual {summary['manual']}/{summary['total']} "
+                   f"({percent}%) · decide authority {summary['authority']}"),
+            label_limit=240,
+            captured_at=now_iso(),
+            fresh=True,
+            origin="step",
+            source_step_id=step_id,
+        ))
     return out

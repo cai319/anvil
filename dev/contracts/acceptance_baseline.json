@@ -43,7 +43,7 @@
     {
       "id": "2",
       "title": "issue-board inbox",
-      "summary": "One finding_board card per in_review task, board suppresses per-finding cards, legacy boardless tasks keep per-finding cards, archived/done/closed hidden, kind/title correct, human_wait/reconcile agree.",
+      "summary": "One finding_board card per in_review task, board suppresses per-finding cards, legacy boardless tasks keep per-finding cards, archived/done/closed hidden, kind/title correct, inbox/human_wait consume BoardFacts while reconcile keeps workflow-scoped RECONCILE_SIGNALS.",
       "criteria": [
         "一任务一条 finding_board 卡",
         "仅 in_review 任务派生问题板卡",
@@ -51,11 +51,11 @@
         "遗留/无板任务保留逐条卡",
         "archived/done/closed 隐藏",
         "inbox_kind（kind）与标题正确",
-        "human_wait 与 reconcile 使用同一 BoardFacts 结论"
+        "收件箱与 human_wait 使用同一 BoardFacts 结论；reconcile 保持 workflow-scoped RECONCILE_SIGNALS"
       ],
       "checks": [
         {
-          "label": "BoardFacts matrix + inbox card matrix + human_wait/reconcile consistency",
+          "label": "BoardFacts matrix + inbox card matrix + task-activity parity",
           "kind": "pytest",
           "targets": [
             "tests/test_board_facts.py::test_board_facts_state_matrix",
@@ -69,10 +69,10 @@
             "tests/test_human_wait.py::test_inbox_board_is_one_card_only_when_task_in_review",
             "tests/test_human_wait.py::test_inbox_board_card_hidden_for_archived_or_done_task",
             "tests/test_human_wait.py::test_inbox_legacy_task_without_board_keeps_per_finding_card",
-            "tests/test_reconcile.py::test_workflow_waiting_human_recognizes_board_wait",
-            "tests/test_reconcile.py::test_report_board_wait_matrix_for_stale_workflows",
-            "tests/test_reconcile.py::test_repair_stale_workflows_skips_board_wait_by_default",
-            "tests/test_reconcile.py::test_repair_stale_workflows_rejects_changes_requested_board",
+            "tests/test_reconcile.py::test_workflow_waiting_human_keeps_reconcile_workflow_signals",
+            "tests/test_reconcile.py::test_report_board_wait_does_not_exempt_stale_workflow",
+            "tests/test_reconcile.py::test_repair_stale_workflows_terminates_board_wait_workflow_by_default",
+            "tests/test_reconcile.py::test_task_activity_filtering_agrees_across_inbox_human_wait_and_reconcile",
             "tests/api/test_inbox.py::test_inbox_finding_board_is_one_card_without_per_finding_duplicate",
             "tests/api/test_issue_board_api.py::test_inbox_lists_pending_finding_board"
           ]
@@ -116,7 +116,9 @@
             "tests/test_decision_packet.py::test_evidence_missing_resolves_upstream_with_connection",
             "tests/test_decision_packet.py::test_packet_trigger_facts_resolves_missing_evidence_via_upstream",
             "tests/test_decision_packet.py::test_refresh_entry_defaults_captured_at_and_marks_step",
-            "tests/test_decision_packet.py::test_refresh_entry_recomputes_freshness_from_captured_at",
+            "tests/test_decision_packet.py::test_refresh_entry_refreshes_captured_at_and_recomputes_freshness",
+            "tests/test_decision_packet.py::test_refresh_entry_respects_explicit_fresh_false_marker",
+            "tests/test_decision_packet.py::test_packet_created_event_marks_only_current_step_stale",
             "tests/test_decision_packet.py::test_merge_entries_replaces_upstream_copy_and_dedups",
             "tests/test_decision_packet.py::test_attach_evidence_persists_merged_entries_and_digest",
             "tests/test_decision_packet.py::test_decide_and_interrupt_policy_agree_upstream_stale_is_exempt",

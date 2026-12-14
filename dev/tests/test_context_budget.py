@@ -27,7 +27,7 @@ CFG = budget.ContextBudgetConfig(
 
 
 def _resolve(**kwargs):
-    return budget.resolve_context_budget(config=CFG, **kwargs)
+    return budget.resolve_context_budget(cfg=CFG, **kwargs)
 
 
 def test_gateway_alias_budget_matches_engine_thresholds():
@@ -64,7 +64,7 @@ def test_explicit_1m_configuration_is_not_capped_without_a_task_budget():
         auto_compact_default=200_000,
     )
     got = budget.resolve_context_budget(
-        model_id="big-model", config=cfg)
+        model_id="big-model", cfg=cfg)
     assert got.effective_window == 1_000_000
     assert got.cic_threshold == 800_000
     assert got.hint_threshold == 500_000
@@ -84,13 +84,13 @@ def test_role_and_global_floors_are_the_smallest_candidate():
         task_context_budget=0,
     )
     assert budget.resolve_context_budget(
-        model_id="big-model", config=cfg).effective_window == 96_000
+        model_id="big-model", cfg=cfg).effective_window == 96_000
 
 
 def test_adaptive_window_limits_the_active_model():
     got = budget.resolve_context_budget(
         model_id="big-model", adaptive_window=100_000,
-        config=budget.ContextBudgetConfig(
+        cfg=budget.ContextBudgetConfig(
             model_windows={"big-model": 1_000_000},
             task_context_budget=200_000))
     assert got.active_window == 100_000
@@ -100,7 +100,7 @@ def test_adaptive_window_limits_the_active_model():
 def test_task_budget_caps_effective_window_and_thresholds():
     cfg = budget.ContextBudgetConfig(task_context_budget=100_000)
     got = budget.resolve_context_budget(
-        model_id="deepseek-flash[1m]", config=cfg)
+        model_id="deepseek-flash[1m]", cfg=cfg)
     assert got.effective_window == 100_000
     assert got.cic_threshold == 80_000
     assert got.hint_threshold == 50_000
@@ -198,27 +198,27 @@ def test_resolve_for_run_reads_once_and_caches_per_run(env):
 
     first = budget.resolve_for_run(
         conn, run_id="R1", model_id="deepseek-flash[1m]",
-        config=CFG, cache=cache)
+        cfg=CFG, cache=cache)
     assert first.effective_window == 300_000
 
     # A second read must not hit the DB: the cache serves the same row.
     budget.set_step_override(conn, wid, "S1", window_tokens=240_000)
     cached = budget.resolve_for_run(
         conn, run_id="R1", model_id="deepseek-flash[1m]",
-        config=CFG, cache=cache)
+        cfg=CFG, cache=cache)
     assert cached.effective_window == 300_000
 
     cache.invalidate()
     fresh = budget.resolve_for_run(
         conn, run_id="R1", model_id="deepseek-flash[1m]",
-        config=CFG, cache=cache)
+        cfg=CFG, cache=cache)
     assert fresh.effective_window == 240_000
 
 
 def test_resolve_for_run_without_override_uses_defaults(env):
     conn, _ = env
     got = budget.resolve_for_run(
-        conn, run_id="R1", model_id="deepseek-flash[1m]", config=CFG)
+        conn, run_id="R1", model_id="deepseek-flash[1m]", cfg=CFG)
     assert got.has_override is False
     assert got.effective_window == 200_000
     assert got.cic_threshold == 160_000
@@ -274,11 +274,19 @@ def test_process_budget_config_reads_config_and_flags(monkeypatch):
     )
 
 
-def test_engine_budget_config_delegates_to_the_process_config():
+def test_engine_resolution_reads_the_process_budget_config(monkeypatch):
     from anvil.services.context_engine import ContextEngineMixin
+    from anvil.services.daemon_common import _Role
 
     engine = ContextEngineMixin()
-    assert engine._budget_config() == budget.process_budget_config()
+    engine.db_path = ":memory:"
+    custom = budget.ContextBudgetConfig(
+        model_windows={"m": 100_000}, task_context_budget=0, global_cap=400_000)
+    monkeypatch.setattr(
+        budget, "process_budget_config", lambda: custom)
+    role = _Role(role="dev", model_id="m")
+    assert engine._resolved_budget(role) == budget.resolve_context_budget(
+        model_id="m", cfg=custom)
 
 
 @pytest.mark.parametrize(
@@ -349,7 +357,7 @@ def test_engine_budget_config_delegates_to_the_process_config():
 )
 def test_resolve_context_budget_table(cfg_kwargs, resolve_kwargs, expected):
     got = budget.resolve_context_budget(
-        config=budget.ContextBudgetConfig(**cfg_kwargs), **resolve_kwargs)
+        cfg=budget.ContextBudgetConfig(**cfg_kwargs), **resolve_kwargs)
     for field, value in expected.items():
         assert getattr(got, field) == value, field
 
@@ -366,7 +374,7 @@ def test_resolve_conservative_budget_ignores_run_and_task_shaping():
         hard_reset_ratio=0.9,
         output_reserve=32_000,
     )
-    got = budget.resolve_conservative_budget(config=cfg)
+    got = budget.resolve_conservative_budget(cfg=cfg)
     assert got.active_window == 300_000
     assert got.effective_window == 300_000
     assert got.cic_threshold == 128_000
@@ -474,7 +482,7 @@ def test_engine_without_override_uses_the_resolved_budget(env):
     role = Role(role="dev", model_id="deepseek-flash[1m]")
 
     assert engine._resolved_budget(role) == budget.resolve_context_budget(
-        model_id="deepseek-flash[1m]", config=engine._budget_config())
+        model_id="deepseek-flash[1m]", cfg=budget.process_budget_config())
     assert engine._context_window(role) == 200_000
     assert engine._cic_threshold(role) == 160_000
     assert engine._hard_threshold(role) == 148_000
@@ -512,7 +520,7 @@ def test_override_above_the_cap_keeps_the_legacy_cic_budget():
         global_cap=400_000,
     )
     got = budget.resolve_context_budget(
-        model_id="deepseek-flash[1m]", override_window=500_000, config=cfg)
+        model_id="deepseek-flash[1m]", override_window=500_000, cfg=cfg)
     assert got.override_window == 400_000
     assert got.effective_window == 400_000
     assert got.cic_threshold == 450_000

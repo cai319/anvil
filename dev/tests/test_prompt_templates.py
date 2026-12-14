@@ -33,6 +33,9 @@ SHARED_TEMPLATES = {
     "finding-write": "FINDING_WRITE_PROTOCOL",
 }
 
+# Restored packaged templates without render constants (spec #404 review).
+RESTORED_SHARED_TEMPLATES = ("subagent", "subagent-audit")
+
 # T03：阶段协议外置到 stages/ 与 workflow/；搬迁后常量必须字节一致。
 STAGE_TEMPLATES = {
     "stages/task": "PROTOCOL",
@@ -65,6 +68,17 @@ def test_shared_templates_are_packaged():
     shared = resources.files("anvil.prompts").joinpath("shared")
     names = {entry.name for entry in shared.iterdir()}
     assert set(f"{name}.md" for name in SHARED_TEMPLATES) <= names
+    assert set(
+        f"{name}.md" for name in RESTORED_SHARED_TEMPLATES) <= names
+
+
+def test_restored_subagent_templates_are_readable_without_render_constants():
+    from anvil.graph import render
+
+    assert not hasattr(render, "SUBAGENT_PROTOCOL")
+    assert not hasattr(render, "SUBAGENT_AUDIT_PROTOCOL")
+    for name in RESTORED_SHARED_TEMPLATES:
+        assert prompt_text(f"shared/{name}")
 
 
 def test_shared_templates_match_render_constants():
