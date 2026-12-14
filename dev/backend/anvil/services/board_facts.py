@@ -27,6 +27,12 @@ TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({"done", "closed"})
 BOARD_CARD_TASK_STATUSES: tuple[str, ...] = ("in_review",)
 
 
+def task_is_active(task_status: str | None, archived_at) -> bool:
+    """Shared active-task predicate: not archived and not terminal."""
+    return (not archived_at
+            and str(task_status or "") not in TERMINAL_TASK_STATUSES)
+
+
 @dataclass(frozen=True)
 class BoardFacts:
     """Derived board facts for one task."""
@@ -51,8 +57,7 @@ class BoardFacts:
     @property
     def active(self) -> bool:
         """Not archived and not in a terminal task status."""
-        return (not self.archived
-                and self.task_status not in TERMINAL_TASK_STATUSES)
+        return task_is_active(self.task_status, self.archived)
 
     @property
     def waiting_for_human(self) -> bool:
