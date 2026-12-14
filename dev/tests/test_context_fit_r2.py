@@ -5,7 +5,7 @@ import pytest
 
 from anvil.db import connect
 from anvil.services import context_fit
-from anvil.services import context_fit_config
+from anvil.services import context_budget
 from anvil.services import context_fit_remediation
 from anvil.services import context_policy
 from anvil.services import workflow as wf_service
@@ -101,18 +101,18 @@ def test_r2_raises_window_one_step_then_exhausts(env, monkeypatch):
         lambda *args, **kwargs: _decision())
 
     assert _run(conn, wid) == "retried"
-    assert context_fit_config.get_step_override(
+    assert context_budget.get_step_override(
         conn, wid, "S1")["window_tokens"] == 240_000
     assert "Budget ladder (R2)" in (_step_dict(conn, wid)["failure_note"] or "")
 
     _make_running(conn, wid)
     assert _run(conn, wid) == "retried"
-    assert context_fit_config.get_step_override(
+    assert context_budget.get_step_override(
         conn, wid, "S1")["window_tokens"] == 280_000
 
     _make_running(conn, wid)
     assert _run(conn, wid) == "exhausted"
-    assert context_fit_config.get_step_override(conn, wid, "S1") is None
+    assert context_budget.get_step_override(conn, wid, "S1") is None
     assert conn.execute(
         "SELECT 1 FROM events WHERE event_type="
         "'audit.context.remediation_exhausted'").fetchone() is not None
@@ -120,7 +120,7 @@ def test_r2_raises_window_one_step_then_exhausts(env, monkeypatch):
 
 def test_engine_reads_r2_override(env):
     conn, wid = env
-    context_fit_config.set_step_override(
+    context_budget.set_step_override(
         conn, wid, "S1", window_tokens=240_000)
     conn.commit()
 
@@ -134,7 +134,7 @@ def test_engine_reads_r2_override(env):
 def test_success_reverts_override(env):
     conn, wid = env
     _seed_r2_row(conn, wid)
-    context_fit_config.set_step_override(
+    context_budget.set_step_override(
         conn, wid, "S1", window_tokens=240_000)
     conn.commit()
 
@@ -142,7 +142,7 @@ def test_success_reverts_override(env):
         conn, workflow_id=wid, wf={"task_id": "T1"},
         step={"step_id": "S1", "role_slug": "dev"})
 
-    assert context_fit_config.get_step_override(conn, wid, "S1") is None
+    assert context_budget.get_step_override(conn, wid, "S1") is None
     assert conn.execute(
         "SELECT 1 FROM events WHERE event_type="
         "'audit.context.remediation_succeeded'").fetchone() is not None
