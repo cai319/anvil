@@ -920,7 +920,10 @@ class ContextEngineMixin:
                          "context_tokens": int(r.context_tokens or 0),
                          "cic_threshold": threshold,
                          "queue_len": queued,
-                         "cold_next": bool(queued)})
+                         # Rotation releases the session and sets cic_pending,
+                         # so the next wake is cold whether or not a queued
+                         # message is flushed immediately.
+                         "cold_next": True})
                     r.cic_pending = True
                     r.suppress_exit = True
                     key = r.context_key

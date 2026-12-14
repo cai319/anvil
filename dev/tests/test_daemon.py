@@ -437,6 +437,21 @@ def test_high_context_after_turn_starts_fresh_session_next_wake(env, monkeypatch
     assert _wait(lambda: mgr.status("qa-role")["alive"] is False), "高水位应释放进程"
     assert mgr._role("qa-role").cic_pending is True
 
+    # #362/#358: rotation releases the session, so the next wake is cold even
+    # with an empty queue; the audit must not report cold_next=False then.
+    audit_conn = open_conn(mgr.db_path)
+    try:
+        row = audit_conn.execute(
+            "SELECT payload_json FROM audit WHERE role_slug='qa-role' "
+            "AND action='session.context_rotation' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    finally:
+        audit_conn.close()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["queue_len"] == 0
+    assert payload["cold_next"] is True
+
     _deliver(mgr, conn, fake, log, run["id"], "second",
              extra_env={"FAKE_CONTEXT_TOKENS": "120000"})
     assert _wait(lambda: _run_status(mgr.db_path, run["id"]) == "suspended")

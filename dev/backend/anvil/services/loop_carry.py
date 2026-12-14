@@ -161,6 +161,29 @@ def resolve_current_slice(conn: sqlite3.Connection, *, slice_id: str | None,
     return None
 
 
+def _blocker_cycle_ids(workflow_id: str, loop_item_id: str,
+                       blockers: list) -> list[str]:
+    """Resolve ``cycles.blocked_by_json`` entries to canonical cycle ids.
+
+    A split-plan publish stores the readable cycle **keys** (``["c1"]``), while
+    ``cycles.cycle_id`` holds canonical ``cyc_...`` hashes (the same values
+    ``loop_slices.instantiate_cycle_slices`` resolves). Accept both so a key
+    never silently falls through to rowid order.
+    """
+    resolved: list[str] = []
+    for blocker in blockers:
+        text = str(blocker).strip()
+        if not text:
+            continue
+        if text not in resolved:
+            resolved.append(text)
+        if not text.startswith("cyc_"):
+            canonical = _hid("cyc_", workflow_id, loop_item_id, text)
+            if canonical not in resolved:
+                resolved.append(canonical)
+    return resolved
+
+
 def _previous_cycle(conn: sqlite3.Connection, current: dict) -> dict | None:
     """Previous Cycle in the **same loop**, by dependency then declaration order.
 
@@ -185,9 +208,8 @@ def _previous_cycle(conn: sqlite3.Connection, current: dict) -> dict | None:
             "ORDER BY rowid DESC LIMIT 1",
             (workflow_id, loop_item_id, current["cycle_key"]))
     if row is not None:
-        blockers = [
-            str(blocker) for blocker in _json_list(row["blocked_by_json"])
-            if str(blocker).strip()]
+        blockers = _blocker_cycle_ids(
+            workflow_id, loop_item_id, _json_list(row["blocked_by_json"]))
         if blockers:
             marks = ",".join("?" for _ in blockers)
             previous = _row(

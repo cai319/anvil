@@ -136,17 +136,38 @@ def test_knowledge_index_counts_role_and_current_task(env):
     _write_task_snapshot(conn, "TA", "TA-SNAPSHOT-MARKER")
     memory.write_note(conn, "dev", "knowledge/TA/decision.md", "TA decision",
                       kind="decision", scope="task", task_id="TA")
+    # #377: wake-time recitation lives in the same notes store but is not
+    # knowledge; it must not inflate the task kind counts.
+    memory.write_note(conn, "dev", "knowledge/TA/recitation.md",
+                      "RECITATION-MARKER", kind="recitation", scope="task",
+                      task_id="TA")
     _write_role_pattern(conn)
 
     idx_a = knowledge.knowledge_index(conn, "dev", "TA")
     assert idx_a["role_counts"].get("vulnerability_pattern") == 1
-    assert idx_a["task_counts"].get("task_snapshot") == 1
+    # task_snapshot and recitation are internal context, not knowledge entries.
+    assert "task_snapshot" not in idx_a["task_counts"]
+    assert "recitation" not in idx_a["task_counts"]
     assert idx_a["task_counts"].get("decision") == 1
-    assert idx_a["total_role"] == 1 and idx_a["total_task"] == 2
+    assert idx_a["total_role"] == 1 and idx_a["total_task"] == 1
 
     idx_b = knowledge.knowledge_index(conn, "dev", "TB")
     assert idx_b["task_counts"] == {}
     assert idx_b["role_counts"].get("vulnerability_pattern") == 1
+
+
+def test_recitation_never_retrievable_even_with_snapshots(env):
+    conn, _, _ = env
+    snapshot = _write_task_snapshot(conn, "TA", "TA-SNAPSHOT-MARKER")
+    recite = memory.write_note(
+        conn, "dev", "knowledge/TA/recitation.md", "jwt RECITATION-MARKER",
+        kind="recitation", scope="task", task_id="TA", tags=["jwt"])
+    hits = knowledge.search_knowledge(
+        conn, "dev", "jwt", task_id="TA", scope="task",
+        include_snapshots=True)
+    ids = {hit["id"] for hit in hits}
+    assert snapshot["id"] in ids
+    assert recite["id"] not in ids
 
 
 def test_like_fallback_when_fts_unavailable(env):

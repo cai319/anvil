@@ -74,6 +74,12 @@ _ITEM_SOURCES = frozenset({
     "related_knowledge",
 })
 
+# Non-card bullets that are a legend/preamble, not content. They must not
+# consume one of the top-k card slots (e.g. the channel authority legend).
+_PREAMBLE_BULLETS = (
+    "- 标记为「约束（必须遵守）」的条目必须执行",
+)
+
 # L1 allocation order: actionable state first, then knowledge, summary, dispatch.
 _L1_ORDER = {
     "loop_carry": -1,  # previous Cycle's handoff is the first working-set item
@@ -184,7 +190,10 @@ def _split_items(text: str) -> tuple[str, list[str], list[str]]:
     preamble: list[str] = []
     current: list[str] | None = None
     for line in lines[start:]:
-        if line.startswith("- "):
+        if current is None and any(
+                line.startswith(prefix) for prefix in _PREAMBLE_BULLETS):
+            preamble.append(line)
+        elif line.startswith("- "):
             if current is not None:
                 items.append("\n".join(current))
             current = [line]
@@ -198,9 +207,15 @@ def _split_items(text: str) -> tuple[str, list[str], list[str]]:
 
 
 def _shape_items(text: str, *, max_items: int, item_tokens: int,
-                 pointer: str) -> str:
-    """Keep the top ``max_items`` items, truncate each to ``item_tokens``.
+                 pointer: str, keep_tail: bool = False,
+                 skip_oversized: bool = False) -> str:
+    """Keep ``max_items`` items, truncate each to ``item_tokens``.
 
+    ``keep_tail`` honours a block's ``truncate: "tail"`` marker: the source is
+    ordered oldest-to-newest, so the *last* items (the newest messages) are the
+    ones worth keeping. ``skip_oversized`` matches ``fit_cards``: a card that
+    exceeds the item budget is skipped whole and the next candidate is tried,
+    never clipped mid-text (lesson counterexamples must reach the model intact).
     A heading-only block (no items) collapses to ``""`` so zero-hit sources do
     not produce empty headings. A pointer line is appended when items were
     dropped or truncated.
@@ -209,9 +224,21 @@ def _shape_items(text: str, *, max_items: int, item_tokens: int,
     if not items:
         return ""
     max_items = max(0, int(max_items))
+    if max_items == 0:
+        candidates: list[str] = []
+    elif keep_tail:
+        candidates = items[-max_items:]
+    elif skip_oversized:
+        candidates = items  # scan all; keep the first max_items that fit
+    else:
+        candidates = items[:max_items]
     kept: list[str] = []
     truncated = False
-    for item in items[:max_items]:
+    for item in candidates:
+        if len(kept) >= max_items:
+            break
+        if skip_oversized and estimate_tokens(item) > item_tokens:
+            continue
         # Reserve one token for the ellipsis so the clipped item still fits the
         # per-item budget after the marker is appended.
         clipped = truncate_tokens(item, max(1, item_tokens - 1))
@@ -238,7 +265,9 @@ def _shape_l2(block: dict) -> dict:
     if name in _ITEM_SOURCES:
         block["text"] = _shape_items(
             block.get("text") or "", max_items=max_items,
-            item_tokens=item_tokens, pointer=_pointer_for(name))
+            item_tokens=item_tokens, pointer=_pointer_for(name),
+            keep_tail=str(block.get("truncate") or "") == "tail",
+            skip_oversized=name == "shared_lessons")
     elif name != "knowledge_index":
         block["text"] = truncate_tokens(
             block.get("text") or "", max_items * item_tokens)

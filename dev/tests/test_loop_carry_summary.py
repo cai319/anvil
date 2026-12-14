@@ -172,6 +172,60 @@ def test_large_previous_summary_is_clipped_to_token_limit(
         conn.close()
 
 
+def _canonical_cycles(conn):
+    """Cycles published from a split plan store ``blocked_by_json`` as keys."""
+    from anvil.services.loop_carry import _hid
+
+    wid, loop_item_id = "W-CANON", "loop-canon"
+    now = now_iso()
+    cycle_ids = {
+        key: _hid("cyc_", wid, loop_item_id, key)
+        for key in ("c1", "c2", "c3")
+    }
+    for key in ("c1", "c2", "c3"):
+        conn.execute(
+            "INSERT INTO cycles (cycle_id, workflow_id, loop_item_id, cycle_key, "
+            "title, blocked_by_json, split_plan_id, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (cycle_ids[key], wid, loop_item_id, key, key,
+             '["c1"]' if key == "c3" else "[]", "plan-canon", now))
+        slice_id = f"S-{key}"
+        conn.execute(
+            "INSERT INTO workflow_slices (id, workflow_id, slice_id, step_id, "
+            "logical_step_id, cycle_id, cycle_key, loop_item_id, slice_kind, "
+            "title, role_slug, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (f"ws-{key}", wid, slice_id, slice_id, "impl", cycle_ids[key], key,
+             loop_item_id, "loop_body", key, "dev", now, now))
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+            "status, summary, body_step_id, cycle_key, slice_kind, loop_id, "
+            "updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (wid, slice_id, key, "dev", "approved", f"SUMMARY-{key}", "impl",
+             key, "loop_body", loop_item_id, now))
+    conn.commit()
+    return wid, loop_item_id
+
+
+def test_blocked_by_keys_resolve_to_the_declared_predecessor(
+        tmp_path, monkeypatch):
+    """published ``blocked_by_json`` holds cycle keys (c1), not canonical ids.
+
+    With rowid order c1, c2, c3 the c3 handoff must come from its declared
+    blocker c1, never the rowid-adjacent c2.
+    """
+    monkeypatch.setattr(config, "LOOP_CARRY_SUMMARY", True)
+    conn = _env(tmp_path, monkeypatch)
+    try:
+        _canonical_cycles(conn)
+        block = _carry_block(conn, slice_id="S-c3", slice_key="c3")
+        assert block is not None
+        assert "SUMMARY-c1" in block["text"]
+        assert "SUMMARY-c2" not in block["text"]
+    finally:
+        conn.close()
+
+
 def test_cycles_keep_distinct_native_session_context_keys():
     """The handoff adds text, never a shared Cycle/Slice session identity."""
     assert context_key("T1", "c1", slice_id="L.c1.impl") != context_key(
