@@ -79,6 +79,15 @@ dev/scripts/test.sh tests/test_tokens.py -q
 `conftest` 的 `importorskip` 会静默跳过全部用例；CLI 契约测试需要 `ANVIL_BIN`，
 模型评测需要 `ANVIL_COLLAB_EVAL_CMD`。
 
+改 API / 模型 / OpenAPI 后先跑快速契约检查（OpenAPI digest、import layering、契约测试、前端 tsc + vitest）：
+
+```bash
+dev/scripts/check-contracts.sh
+dev/scripts/frontend-check.sh   # 仅前端；worktree 会自动复用主 checkout 的 node_modules
+```
+
+CI 的 frontend job 同时运行 `npm run build` 与 `npm test`。
+
 真实运行时验证规划期 `subagent_hint`（不在 CI 中，会消耗一次真实模型 turn）：
 
 ```bash
