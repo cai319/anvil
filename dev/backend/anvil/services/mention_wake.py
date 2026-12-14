@@ -12,7 +12,7 @@ import sqlite3
 
 from .. import config
 from ..util import jdumps, now_iso
-from . import context_router, ledger
+from . import context_policy, context_router, ledger
 from . import dispatch as dispatch_service
 from . import findings as findings_service
 from . import roles as roles_service
@@ -261,11 +261,32 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                     f"{sender} @：\n{source_note}{message}\n\n"
                     "请评估该反馈并回复你的判断与依据。"),
             workflow_id=(wf.get("id") if wf else None),
-            slice_key=target_slice, origin="mention")
+            # #375: no active Slice work Run -> Task-level reply slot. The run
+            # must not carry a Cycle key: that would address a Cycle slot and
+            # can race/overwrite the Slice work slot.
+            slice_key=None, stage=context_policy.REPLY_STAGE, origin="mention")
     else:
         run = runs_service.create_run(
             conn, target, target_task_id, workflow_id=(wf.get("id") if wf else None),
-            slice_key=target_slice, origin="mention")
+            slice_key=None, stage=context_policy.REPLY_STAGE, origin="mention")
+    if not findings_mode:
+        # #375: record the resolved Task-level reply slot. The source Cycle is
+        # kept only as an ignored coordinate for audit.
+        try:
+            ledger.emit_audit(
+                conn, role_slug=target, task_id=target_task_id,
+                action="context.reply_slot_resolved",
+                payload=jdumps({
+                    "run_id": run["id"],
+                    "context_key": context_policy.reply_slot(target_task_id),
+                    "target_role_slug": target,
+                    "reply_scope": "mention",
+                    "ignored_cycle_key": target_slice,
+                }),
+                now=now_iso())
+            conn.commit()
+        except Exception:  # noqa: BLE001 —— 审计失败不阻断唤醒
+            pass
     # 回复 run 结束后应回到步骤 run：即使 mode=reuse（同 task+slice），只要
     # 已找到 running step 的 run 也要 arm 回切，而不是只写一条 activity。
     return_run_id = step_run["id"] if step_run else decision.get("current_run_id")

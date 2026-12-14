@@ -1358,7 +1358,11 @@ class ContextEngineMixin:
                 "scope": "role_or_task",
             })
 
-        return blocks
+        # #374: CIC / Context Packet / v1.8x packet all consume these blocks;
+        # tier classification and budgets are applied once here. The flag is
+        # read at call time and disabled means the blocks pass through as-is.
+        from . import memory_tiers
+        return memory_tiers.apply_tiers(blocks)
 
     def _build_cic(self, conn, role: str, task_id: str | None,
                    run_id: str | None = None,
