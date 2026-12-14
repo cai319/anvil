@@ -10,6 +10,13 @@ export const governanceApi = {
   getFreeze: (): Promise<{ frozen: boolean }> => authFetch(`${BASE}/control/freeze`).then((r) => json(r)),
   freezeAll: (): Promise<{ frozen: boolean }> => req("POST", "/control/freeze-all").then((r) => json(r)),
   resumeAll: (): Promise<{ frozen: boolean }> => req("POST", "/control/resume-all").then((r) => json(r)),
+  /** P3: resume a runtime quota circuit, optionally retrying the failed step. */
+  resumeRuntimeCircuit: (
+    runtimeId: string,
+    body?: { reason?: string; retry?: { workflow_id: string; step_id: string } },
+  ): Promise<Record<string, unknown>> =>
+    req("POST", `/control/runtime-circuits/${encodeURIComponent(runtimeId)}/resume`,
+      body ?? {}).then((r) => json(r)),
   getTokens: (): Promise<{
     input_tokens: number; output_tokens: number; total_tokens: number;
     today_total_tokens: number;

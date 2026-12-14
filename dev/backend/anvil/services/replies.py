@@ -11,7 +11,7 @@ import json
 import sqlite3
 
 from ..util import jdumps, now_iso
-from . import context_policy, context_router, ledger
+from . import context_window_policy, context_router, ledger
 from . import runs as runs_service
 from . import session_slots
 
@@ -263,7 +263,7 @@ def _bind_reply_slot(conn: sqlite3.Connection, *, run_id: str,
         task_id=task_id,
         # The reply slot is ``(task_id, stage='reply')``. Slice/Cycle
         # coordinates belong to the recorded reply address, not the slot.
-        stage=context_policy.REPLY_STAGE,
+        stage=context_window_policy.REPLY_STAGE,
         reply_run_id=run_id,
         session_id=str(source_slot.get("session_id") or ""),
         runtime_id=source_slot.get("runtime_id"),
@@ -286,7 +286,7 @@ def _create_run(conn: sqlite3.Connection, *, target_role: str, task_id: str,
     return runs_service.create_run(
         conn, target_role, task_id, prompt=message or None,
         workflow_id=workflow_id, step_id=None, slice_key=None,
-        stage=context_policy.REPLY_STAGE, origin="mention", commit=False)
+        stage=context_window_policy.REPLY_STAGE, origin="mention", commit=False)
 
 
 def preflight_reply(conn: sqlite3.Connection, *, task_id: str,
@@ -301,7 +301,7 @@ def preflight_reply(conn: sqlite3.Connection, *, task_id: str,
     target = _canonical_address(target_address, task_id=task_id) or {
         "task_id": task_id}
     target.setdefault(
-        "stage", "work" if reply_scope == "slice" else context_policy.REPLY_STAGE)
+        "stage", "work" if reply_scope == "slice" else context_window_policy.REPLY_STAGE)
     _validate_scope(reply_scope, target)
     if not _authorized(conn, task_id, target_role, target):
         raise UnauthorizedReply(
@@ -339,8 +339,8 @@ def create_reply_run(conn: sqlite3.Connection, *,
     """
     source = _canonical_address(
         source_address, task_id=task_id,
-        default_stage=context_policy.REPLY_STAGE) or {
-        "task_id": task_id, "stage": context_policy.REPLY_STAGE}
+        default_stage=context_window_policy.REPLY_STAGE) or {
+        "task_id": task_id, "stage": context_window_policy.REPLY_STAGE}
     target = _canonical_address(target_address, task_id=task_id) or {
         "task_id": task_id}
     for key, value in (("workflow_id", workflow_id), ("cycle_id", cycle_id),
@@ -348,7 +348,7 @@ def create_reply_run(conn: sqlite3.Connection, *,
         if value:
             target[key] = str(value)
     target.setdefault(
-        "stage", "work" if reply_scope == "slice" else context_policy.REPLY_STAGE)
+        "stage", "work" if reply_scope == "slice" else context_window_policy.REPLY_STAGE)
     _validate_scope(reply_scope, target)
 
     target_slice = target.get("slice_id")
@@ -386,7 +386,7 @@ def create_reply_run(conn: sqlite3.Connection, *,
         handled = _canonical_address(handled_address, task_id=task_id)
     elif temporary:
         # Ephemeral reply: its own address, never the target work address.
-        handled = {"task_id": task_id, "stage": context_policy.REPLY_STAGE,
+        handled = {"task_id": task_id, "stage": context_window_policy.REPLY_STAGE,
                    "reply_run_id": run["id"]}
     else:
         handled = target
@@ -410,7 +410,7 @@ def create_reply_run(conn: sqlite3.Connection, *,
         action="context.reply_slot_resolved",
         payload=jdumps({
             "run_id": run["id"],
-            "context_key": context_policy.reply_slot(task_id),
+            "context_key": context_window_policy.reply_slot(task_id),
             "target_role_slug": target_role,
             "reply_scope": reply_scope,
             "ignored_cycle_key": target.get("cycle_id"),

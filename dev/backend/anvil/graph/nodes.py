@@ -28,8 +28,9 @@ from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..platform import factory
 from ..services import (
+    context_budget as context_budget_service,
     context_manifest as context_manifest_service,
-    context_policy as context_policy_service,
+    context_fit_policy as context_fit_policy_service,
     failure_taxonomy,
     knowledge as knowledge_service,
     ledger,
@@ -274,10 +275,8 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
         env.setdefault(
             "CLAUDE_CODE_DISABLE_1M_CONTEXT",
             "1" if config.CLAUDE_DISABLE_1M_CONTEXT else "0")
-        env.setdefault(
-            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-            str(context_policy_service.auto_compact_window(
-                config.CLAUDE_AUTO_COMPACT_WINDOW)))
+        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(
+            _runtime_auto_compact_window(conn, run))
     return (
         executable,
         list(sess.get("args_new") or []),
@@ -285,6 +284,42 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
         cwd, env, timeout, ctx, model_pool, context_window_floor,
         runtime_id, workspace_path,
     )
+
+
+def _run_field(run, key):
+    """Read one field from a run dict or sqlite Row; missing means None."""
+    try:
+        return run[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _run_step_override(conn, run) -> dict | None:
+    """The Run's per-step override, owned and read by ContextBudget (#396)."""
+    if run is None:
+        return None
+    override = context_budget_service.override_for_run(
+        conn, _run_field(run, "id"))
+    if override is not None:
+        return override
+    return context_budget_service.get_step_override(
+        conn, _run_field(run, "workflow_id"), _run_field(run, "step_id"))
+
+
+def _runtime_auto_compact_window(conn, run) -> int:
+    """Runtime auto-compact window for one Run, resolved by ContextBudget.
+
+    The engine and the runtime now derive the same window: a per-step override
+    raises it for the retry, the auto-compact floor stops it from thrashing,
+    and no override keeps the conservative 200K default.
+    """
+    override = _run_step_override(conn, run) or {}
+    budget = context_budget_service.resolve_context_budget(
+        override_window=override.get("window_tokens") or 0,
+        config=context_budget_service.ContextBudgetConfig(
+            auto_compact_default=int(config.CLAUDE_AUTO_COMPACT_WINDOW),
+            global_cap=context_fit_policy_service.parse_context_fit_flags().global_cap))
+    return budget.runtime_window
 
 
 def _task_workspace_path(conn: sqlite3.Connection, run: dict) -> str:
@@ -732,7 +767,7 @@ def _render_invocation(conn: sqlite3.Connection, run: dict, task: dict | None,
     return executable, args, cwd, env, timeout
 
 
-def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: str, role_slug: str) -> None:
+def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: str, role_slug: str, *, run=None) -> None:
     """投影角色勾选的 skill/MCP + 工具 allowlist（design §3.5 步骤 3–4）。
 
     优先用 run 冻结快照中的 tools（配置快照语义：中途改配置不影响已开始的运行），
@@ -741,6 +776,16 @@ def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: 
     tools = (effective.get("projection") or {}).get("tools") or roles_service.get_tools(conn, role_slug)
     selected_skills = tools.get("skills", [])
     selected_mcp = tools.get("mcp", [])
+    if run is not None:
+        try:
+            override = _run_step_override(conn, run)
+        except Exception:  # noqa: BLE001
+            override = None
+        if override:
+            if override.get("skills") is not None:
+                selected_skills = list(override["skills"])
+            if override.get("mcp") is not None:
+                selected_mcp = list(override["mcp"])
     runtime_id = _runtime_id(effective) or config.DEFAULT_RUNTIME
     definition = runtime_service.load_definitions().get(runtime_id) or {}
     cat = definition.get("catalog") or {}
@@ -913,7 +958,7 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         protocol="",
         stable_only=stable_projection,
     )
-    _project_catalog(conn, effective, workspace_path, run["role_slug"])
+    _project_catalog(conn, effective, workspace_path, run["role_slug"], run=run)
     if app_config.CONTEXT_MANIFEST_ENABLED:
         memory = str(ctx.get("memory") or "")
         notes = "\n".join(str(x) for x in (ctx.get("notes") or []))
@@ -1378,14 +1423,15 @@ def process_exit_node(state: dict, config) -> dict:
             return {}
         # §7.4：退出但未 submit 永不 completed；非零→failed，否则 abandoned。
         # 失败分类（P0-4）：优先用泵入的分类（如 platform_timeout），否则按退出码归因。
+        explicit = str(payload_failure) if payload_failure else None
+        # #301/P3: always read the bounded log tail on a terminal exit, not only
+        # for a non-zero code. A provider quota/TPD failure frequently ends the
+        # CLI with exit 0 (or None) after the provider refuses the request; the
+        # evidence is in the log, not the exit code.
+        log_tail = runs_service.read_log_tail_text(run.get("log_path"))
         if exit_code not in (None, 0):
             # 失败分类（#301）：显式分类优先；否则用运行时输出/日志尾部证据
             # 归一化 quota/rate-limit，未知证据仍按 agent_exit_<code>。
-            explicit = str(payload_failure) if payload_failure else None
-            # 只对没有平台分类、或仅有 agent_exit_* 兜底分类的 run 读日志取证。
-            log_tail = None
-            if explicit is None or explicit.startswith("agent_exit_"):
-                log_tail = runs_service.read_log_tail_text(run.get("log_path"))
             failure_class = failure_taxonomy.classify_failure(
                 exit_code, explicit=explicit, log_tail=log_tail,
                 structured_evidence=payload.get("failure_evidence"))
@@ -1400,12 +1446,29 @@ def process_exit_node(state: dict, config) -> dict:
         else:
             # one-shot job（completion_policy='turn'）在进程正常退出时就是完成；
             # 任务 run 仍遵守「未 submit 永不 completed」的旧契约。
-            terminal = ("completed" if str(
+            turn_completion = str(
                 run.get("completion_policy") or "submit") == "turn"
-                else "abandoned")
-            terminal_set = runs_service.set_status(
-                conn, run_id, terminal, ended_at=now_iso(),
-                from_statuses=run_status.EXECUTING_RUN_STATUSES)
+            # P3: a zero/None exit can still be a provider limit. Only fail when
+            # the evidence proves it and this is not a successful turn
+            # completion; otherwise keep the legacy completed/abandoned outcome.
+            provider_limit = (None if turn_completion else
+                              failure_taxonomy.provider_limit_failure(
+                                  log_tail,
+                                  payload.get("failure_evidence")))
+            if provider_limit is not None:
+                log_tail_ref = failure_taxonomy.build_log_tail_reference(
+                    run_id, run.get("log_path"))
+                terminal_set = runs_service.set_status(
+                    conn, run_id, "failed", ended_at=now_iso(),
+                    failure_class=provider_limit,
+                    failure_message=payload.get("failure_message"),
+                    failure_log_tail_ref=log_tail_ref,
+                    from_statuses=run_status.EXECUTING_RUN_STATUSES)
+            else:
+                terminal = "completed" if turn_completion else "abandoned"
+                terminal_set = runs_service.set_status(
+                    conn, run_id, terminal, ended_at=now_iso(),
+                    from_statuses=run_status.EXECUTING_RUN_STATUSES)
         # CAS 失败说明 run 已被并发写者（提交/评审/人工释放）接管；
         # 不要清理不属于本次退出终态的角色状态。
         if terminal_set:

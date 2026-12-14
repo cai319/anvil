@@ -282,6 +282,9 @@ def completed_boards_with_submitted_findings(
     H6: non-gating low/info findings do not create a human wait; they are
     batch/board-coverable and must not delay final review. Gating is computed by
     the findings module's single ``gates_task`` seam.
+
+    Terminal (``done``/``closed``) and archived tasks never wait on a human,
+    regardless of which caller asks (inbox, reconcile, read model).
     """
     from . import findings as findings_service
 
@@ -291,6 +294,8 @@ def completed_boards_with_submitted_findings(
         "FROM task_finding_boards b "
         "JOIN tasks t ON t.id=b.task_id "
         "WHERE b.status='completed' "
+        "  AND t.archived_at IS NULL "
+        "  AND t.status NOT IN ('done','closed') "
         "  AND NOT EXISTS ("
         "      SELECT 1 FROM task_findings x WHERE x.task_id=b.task_id "
         "      AND x.status='changes_requested')"

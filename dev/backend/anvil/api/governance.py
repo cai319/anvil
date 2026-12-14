@@ -9,6 +9,7 @@ from .. import services
 from ..services import tokens as tokens_service
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import TaskOut
+from ..util import ConflictError
 from . import events
 
 from ..api_models import ContractRouter
@@ -21,6 +22,49 @@ def _actor(auth: Auth) -> str:
     if auth.test_bypass or auth.role in (None, "", "human"):
         return "human"
     return str(auth.role)
+
+
+def _retry_failed_step(conn, retry) -> dict:
+    """Retry the failed workflow step after a manual runtime resume (P3).
+
+    ``retry`` is ``{"workflow_id": ..., "step_id": ...}``. Only a step that is
+    already ``failed`` is retried; any other state is left untouched so the
+    endpoint stays a no-op (and never resurrects a running/approved step).
+    """
+    retry = retry if isinstance(retry, dict) else {}
+    workflow_id = str(retry.get("workflow_id") or "").strip()
+    step_id = str(retry.get("step_id") or "").strip()
+    if not workflow_id or not step_id:
+        raise HTTPException(
+            status_code=400,
+            detail="retry requires workflow_id and step_id")
+    wf = services.workflow.get_workflow(conn, workflow_id)
+    if wf is None:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    step = next((s for s in wf.get("steps") or []
+                 if s["step_id"] == step_id), None)
+    if step is None:
+        raise HTTPException(status_code=404, detail="step not found")
+    if step.get("status") != "failed":
+        return {"requested": True, "retried": False,
+                "workflow_id": workflow_id, "step_id": step_id,
+                "reason": f"step is {step.get('status')}"}
+    try:
+        services.workflow.retry_step(conn, workflow_id, step_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    # The human acted on the step_failure card; close it so it does not linger
+    # after the step is queued again (no-op when there is no such card).
+    from ..services import step_failure
+    try:
+        step_failure.resolve(conn, workflow_id=workflow_id, step_id=step_id)
+        conn.commit()
+    except (ValueError, LookupError):
+        pass
+    return {"requested": True, "retried": True,
+            "workflow_id": workflow_id, "step_id": step_id}
 
 
 @router.post("/control/tick")
@@ -108,11 +152,17 @@ def resume_runtime_circuit(runtime_id: str, body: dict | None = None,
     runtimes are untouched.
     """
     reason = body.get("reason") if isinstance(body, dict) else None
+    retry = body.get("retry") if isinstance(body, dict) else None
     try:
-        return services.runtime_quota.resume_runtime(
+        result = services.runtime_quota.resume_runtime(
             conn, runtime_id, actor=_actor(auth), reason=reason)
     except LookupError:
         raise HTTPException(status_code=404, detail="runtime not found")
+    # P3: optional resume-and-retry. Backward compatible: without ``retry``
+    # the response is exactly the #308 resume result.
+    if retry is not None:
+        result["retry"] = _retry_failed_step(conn, retry)
+    return result
 
 
 @router.get("/tokens")

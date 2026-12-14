@@ -10,6 +10,9 @@ from datetime import datetime, timezone
 
 from .constants import _add_column, _has_column, _set_setting, _setting
 from .ddl import (
+    CONTEXT_FIT_ANOMALIES_SCHEMA,
+    CONTEXT_FIT_STEP_OVERRIDES_SCHEMA,
+    CONTEXT_REMEDIATIONS_SCHEMA,
     EVAL_REPLAY_CACHE_SCHEMA,
     HUMAN_TODOS_SCHEMA,
     ISSUE_BOARD_SCHEMA,
@@ -344,6 +347,38 @@ def _migrate_role_evaluations_v1(conn: sqlite3.Connection) -> None:
         return
     conn.executescript(ROLE_EVALUATIONS_SCHEMA)
     _set_setting(conn, "schema.role_evaluations_v1", "1")
+    conn.commit()
+
+
+def _migrate_context_remediations_v1(conn: sqlite3.Connection) -> None:
+    """#382: additive shadow ledger for context-fit classification.
+
+    Stores one observation per ``(run, cause, attempt)``; it never mutates a
+    run, step or session, so shadow mode cannot change behaviour. Idempotent;
+    ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.context_remediations_v1"):
+        return
+    conn.executescript(CONTEXT_REMEDIATIONS_SCHEMA)
+    _set_setting(conn, "schema.context_remediations_v1", "1")
+    conn.commit()
+
+
+def _migrate_context_fit_step_overrides_v1(conn: sqlite3.Connection) -> None:
+    """#386: additive per-step window/catalog override for the next retry."""
+    if _setting(conn, "schema.context_fit_step_overrides_v1"):
+        return
+    conn.executescript(CONTEXT_FIT_STEP_OVERRIDES_SCHEMA)
+    _set_setting(conn, "schema.context_fit_step_overrides_v1", "1")
+    conn.commit()
+
+
+def _migrate_context_fit_anomalies_v1(conn: sqlite3.Connection) -> None:
+    """#391: additive PlanningFeedback ledger; advisory only."""
+    if _setting(conn, "schema.context_fit_anomalies_v1"):
+        return
+    conn.executescript(CONTEXT_FIT_ANOMALIES_SCHEMA)
+    _set_setting(conn, "schema.context_fit_anomalies_v1", "1")
     conn.commit()
 
 

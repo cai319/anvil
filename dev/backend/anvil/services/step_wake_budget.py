@@ -5,7 +5,7 @@ ten automatic recoveries, each recovery starting the same Native Session again.
 This module applies one total budget per step: every nudge costs one wake and
 every automatic recovery costs ``STEP_MAX_NUDGES`` wakes (a recovery respawns
 a whole attempt). The threshold decision stays in
-:func:`anvil.services.context_policy.step_wake_exhausted`; this module only
+:func:`anvil.services.context_window_policy.step_wake_exhausted`; this module only
 turns an exhausted budget into the user-visible outcome: one non-retryable
 ``step_wake_budget_exhausted`` failure plus exactly one ``l3_ops`` HumanTodo.
 
@@ -18,7 +18,7 @@ import sqlite3
 
 from .. import config
 from ..util import now_iso
-from . import context_policy, human_todos, ledger
+from . import context_window_policy, human_todos, ledger
 from .failure_taxonomy import FAILURE_STEP_WAKE_BUDGET_EXHAUSTED
 
 FAILURE_CLASS = FAILURE_STEP_WAKE_BUDGET_EXHAUSTED
@@ -29,14 +29,14 @@ AUDIT_ACTION = "step.wake_budget_exhausted"
 
 def units(nudge_count, recovery_count) -> int:
     """Wake units spent so far, using the live ``STEP_MAX_NUDGES`` weight."""
-    return context_policy.step_wake_units(
+    return context_window_policy.step_wake_units(
         nudge_count, recovery_count,
         nudges_per_recovery=config.STEP_MAX_NUDGES)
 
 
 def nudge_exhausted(nudge_count, recovery_count) -> bool:
     """Whether one more watchdog nudge would exceed the budget."""
-    return context_policy.step_wake_exhausted(
+    return context_window_policy.step_wake_exhausted(
         nudge_count, recovery_count,
         budget=config.STEP_WAKE_BUDGET,
         nudges_per_recovery=config.STEP_MAX_NUDGES,
@@ -45,7 +45,7 @@ def nudge_exhausted(nudge_count, recovery_count) -> bool:
 
 def recovery_exhausted(nudge_count, recovery_count) -> bool:
     """Whether one more automatic recovery would exceed the budget."""
-    return context_policy.step_wake_exhausted(
+    return context_window_policy.step_wake_exhausted(
         nudge_count, recovery_count,
         budget=config.STEP_WAKE_BUDGET,
         nudges_per_recovery=config.STEP_MAX_NUDGES,

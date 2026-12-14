@@ -215,7 +215,9 @@ def test_nudge_limit_requeues_for_auto_recovery(env):
         "SELECT status, failure_reason, recovery_count, next_retry_at "
         "FROM workflow_steps WHERE workflow_id=?", (wid,)).fetchone()
     assert row["status"] == "pending"
-    assert row["failure_reason"] == "environment"
+    # P3: the real failure class (step_stalled) is recorded, not the coarse
+    # "environment" category.
+    assert row["failure_reason"] == "step_stalled"
     assert row["recovery_count"] == 1
     assert row["next_retry_at"]
     assert conn.execute(
@@ -238,6 +240,79 @@ def test_nudge_limit_exhausted_fails_without_human(env, monkeypatch):
     assert row["failure_reason"] == "step_wake_budget_exhausted"
     assert conn.execute(
         "SELECT 1 FROM activities WHERE task_id='T1' AND kind='mention'").fetchone() is None
+
+
+def _attach_run_log(conn, tmp_path, text: str) -> None:
+    path = tmp_path / "watchdog-run.log"
+    path.write_text(text + "\n", encoding="utf-8")
+    conn.execute("UPDATE runs SET log_path=? WHERE id='R1'", (str(path),))
+    conn.commit()
+
+
+def test_nudge_limit_prefers_provider_limit_from_run_log(env, tmp_path):
+    """P3: a quota/TPD log class wins over the mechanical step_stalled."""
+    conn, sched, orch, wid = env
+    _attach_run_log(
+        conn, tmp_path,
+        "[assistant] 429 Too Many Requests: daily token quota exhausted (TPD)")
+    conn.execute(
+        "UPDATE workflow_steps SET nudge_count=3, recovery_count=0 "
+        "WHERE workflow_id=?", (wid,))
+    conn.commit()
+
+    sched._nudge_stalled(conn)
+
+    row = conn.execute(
+        "SELECT status, failure_reason FROM workflow_steps WHERE workflow_id=?",
+        (wid,)).fetchone()
+    assert row["status"] == "failed"
+    assert row["failure_reason"] == "quota_exhausted"
+    # Non-retryable provider limit: no automatic re-queue/nudge.
+    assert orch.pumped == []
+
+
+def test_wake_budget_limit_prefers_provider_limit_from_run_log(env, tmp_path):
+    conn, sched, orch, wid = env
+    _attach_run_log(conn, tmp_path, "HTTP 429 Too Many Requests")
+    conn.execute(
+        "UPDATE workflow_steps SET recovery_count=2, nudge_count=0 "
+        "WHERE workflow_id=?", (wid,))
+    conn.commit()
+
+    sched._nudge_stalled(conn)
+
+    row = conn.execute(
+        "SELECT status, failure_reason FROM workflow_steps WHERE workflow_id=?",
+        (wid,)).fetchone()
+    assert row["status"] == "failed"
+    assert row["failure_reason"] == "rate_limited"
+
+
+def test_stalled_step_without_provider_evidence_escalates_step_failure(
+        env, tmp_path, monkeypatch):
+    """P3: terminal step_stalled raises one non-blocking step_failure card."""
+    monkeypatch.setattr(config, "STEP_WAKE_BUDGET", 20)
+    monkeypatch.setattr(config, "AUTO_RECOVER_MAX_ATTEMPTS", 1)
+    conn, sched, orch, wid = env
+    _attach_run_log(conn, tmp_path, "plain crash: TypeError")
+    # Nudges exhausted and the automatic recovery budget is spent, so the
+    # step reaches its terminal ``failed`` state instead of being requeued.
+    conn.execute(
+        "UPDATE workflow_steps SET nudge_count=3, recovery_count=1 "
+        "WHERE workflow_id=?", (wid,))
+    conn.commit()
+
+    sched._nudge_stalled(conn)
+
+    todo = conn.execute(
+        "SELECT * FROM human_todos WHERE source='step_failure'").fetchone()
+    assert todo is not None
+    assert todo["kind"] == "l2_request"
+    assert todo["blocking"] == 0
+    import json
+    context = json.loads(todo["context"])
+    assert context["workflow_id"] == wid
+    assert context["step_id"] == "S1"
 
 
 def _add_delegation(conn, wid: str, *, child_id: str = "C1",

@@ -10,9 +10,11 @@ from ..util import ConflictError, jdumps, jloads, now_iso
 from ..workflow_limits import (
     REWORK_CEILING_CLAMPED_EVENT, UNLIMITED_REWORK, rework_ceiling,
 )
-from .failure_taxonomy import NON_RETRYABLE_FAILURE_CLASSES
+from .failure_taxonomy import (
+    NON_RETRYABLE_FAILURE_CLASSES, PROVIDER_LIMIT_FAILURE_CLASSES,
+)
 from . import (
-    context_policy, leases, ledger, reviews, slice_decisions, step_wake_budget,
+    context_window_policy, leases, ledger, reviews, slice_decisions, step_wake_budget,
     workflow_state,
 )
 from .workflow_common import (
@@ -1177,6 +1179,12 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         runs_service.set_status(
             conn, step["run_id"], "completed", ended_at=now,
             from_statuses=("created", "projecting", "running", "suspended"))
+    try:
+        from . import context_fit_remediation
+        context_fit_remediation.note_succeeded(
+            conn, workflow_id=wid, wf=wf, step=step, now=now)
+    except Exception:  # noqa: BLE001 — success audit is best-effort
+        pass
     if step["gate"]:
         # 审核门条目由收件箱聚合（kind=gate），这里只记时间线，不重复发 mention
         _step_activity(conn, wf["task_id"], role, step, "submitted", summary)
@@ -1549,8 +1557,8 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     suspend_kind = (run_row or {}).get("suspend_kind")
     technical = bool(getattr(
         config, "TECHNICAL_FAILURE_FRESH_CONTEXT", True)) and (
-        context_policy.is_technical_failure(fc, suspend_kind=suspend_kind))
-    restart = context_policy.is_system_restart(
+        context_window_policy.is_technical_failure(fc, suspend_kind=suspend_kind))
+    restart = context_window_policy.is_system_restart(
         fc, suspend_kind=suspend_kind)
     base_recovery = int(step.get("recovery_count") or 0)
     # ADR-0007: a backend restart is not agent failure and consumes no budget.
@@ -1558,7 +1566,11 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     max_attempts = max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
     # #369: a Run that exhausted its token budget must not be retried
     # automatically; a human raises the cap or splits the Slice first.
-    retryable = fc not in NON_RETRYABLE_FAILURE_CLASSES
+    # P3: a provider quota/rate-limit failure is not retryable either — the
+    # runtime circuit pauses dispatch and a human resumes when the provider
+    # recovers, then retries this exact step.
+    retryable = (fc not in NON_RETRYABLE_FAILURE_CLASSES
+                 and fc not in PROVIDER_LIMIT_FAILURE_CLASSES)
     step_nudges = int(step.get("nudge_count") or 0)
     step_recoveries = int(step.get("recovery_count") or 0)
     # #370: an automatic recovery costs STEP_MAX_NUDGES wake units. If the
@@ -1575,6 +1587,21 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     _end_run_for_step(conn, wf, step, now=now,
                       failure_class=fc,
                       failure_message=reason)
+    # #384: R0 shaping runs before the generic auto-recovery. It either resets
+    # the step with a cold, shaped retry or stops the automatic path.
+    try:
+        from . import context_fit_remediation
+        remediation = context_fit_remediation.try_remediation(
+            conn, workflow_id=wid, wf=wf, step=step, run_row=run_row,
+            failure_class=fc, reason=reason, category=category,
+            now=now, daemon=daemon)
+    except Exception:  # noqa: BLE001 — remediation must not break the failure path
+        remediation = "noop"
+    if remediation == "retried":
+        conn.commit()
+        return
+    if remediation == "exhausted":
+        retryable = False
     retry_allowed = (config.AUTO_RECOVER_ENABLED and retryable
                      and (restart or recovery <= max_attempts))
     if retry_allowed:
@@ -1588,7 +1615,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         retried = workflow_state.reset_step(
             conn, wid, step_id, from_statuses=("running",),
             fields={"run_id": None, "started_at": None, "ended_at": None,
-                    "summary": reason, "failure_reason": category,
+                    "summary": reason, "failure_reason": fc,
                     "recovery_count": recovery, "next_retry_at": next_at,
                     "lease_id": None, "fence_token": 0, "nudge_count": 0,
                     "last_nudge_at": None, "failure_note": failure_note},
@@ -1601,7 +1628,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             _clear_technical_failure_session(
                 conn, wf, step, failure_note, daemon=daemon)
         _step_activity(conn, wf["task_id"], step["role_slug"], step, "retrying", reason,
-                       extra={"failure_reason": category, "attempt": recovery,
+                       extra={"failure_reason": fc, "attempt": recovery,
                               "retry_at": next_at, "backoff_seconds": int(delay),
                               "context_cleared": bool(failure_note)})
         leases.release(conn, step.get("lease_id"), commit=False)
@@ -1609,7 +1636,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         return
     failed = workflow_state.transition_step(
         conn, wid, step_id, "failed", from_statuses=("running",),
-        fields={"summary": reason, "failure_reason": category,
+        fields={"summary": reason, "failure_reason": fc,
                 "recovery_count": recovery, "next_retry_at": None,
                 "lease_id": None, "fence_token": 0, "ended_at": now,
                 "failure_note": None}, now=now)
@@ -1617,7 +1644,23 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         conn.commit()
         return
     _step_activity(conn, wf["task_id"], step["role_slug"], step, "failed", reason,
-                   extra={"failure_reason": category, "attempt": recovery})
+                   extra={"failure_reason": fc, "attempt": recovery})
+    # P3: a terminal, non-provider, non-wake-budget ``step_stalled`` failure
+    # would otherwise be invisible (no automatic nudge/recovery, no card). One
+    # non-blocking inbox card carries the workflow/step ids so the human can
+    # resume the runtime and retry this exact step.
+    if fc == "step_stalled":
+        try:
+            from . import runtime_quota, step_failure
+            step_failure.escalate(
+                conn, workflow_id=wid, step_id=step_id,
+                task_id=wf["task_id"], role_slug=step.get("role_slug"),
+                reason=reason,
+                runtime_id=runtime_quota.runtime_of_role(
+                    conn, step.get("role_slug")),
+                now=now)
+        except Exception:  # noqa: BLE001 —— escalation must not break failure path
+            pass
     # #370: the step's total wake budget is exhausted — escalate exactly once
     # and never nudge or auto-recover this step again (it is terminal).
     if fc == step_wake_budget.FAILURE_CLASS and config.STEP_WAKE_BUDGET_ENFORCE:
@@ -1627,6 +1670,17 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             nudge_count=step_nudges, recovery_count=step_recoveries,
             used=step_wake_budget.units(step_nudges, step_recoveries),
             budget=config.STEP_WAKE_BUDGET, now=now)
+        try:
+            from . import context_fit
+            if run_row is not None:
+                context_fit.observe_shadow(
+                    conn, run_id=run_row["id"],
+                    trigger=context_fit.TRIGGER_WAKE_BUDGET,
+                    workflow_id=wid, step_id=step_id,
+                    task_id=wf["task_id"], role_slug=step["role_slug"],
+                    now=now)
+        except Exception:  # noqa: BLE001 — shadow must not affect escalation
+            pass
     # 非阻塞通知：写 comment 而不是 @human。human 回来后在任务时间线能看到；
     # 但系统不等待人工确认才能继续（依赖此步骤的其它步骤仍按依赖规则等待）。
     ledger.emit_activity(

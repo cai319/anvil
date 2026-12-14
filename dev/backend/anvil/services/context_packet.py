@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 from .. import config
 from ..util import jloads
+from . import subagent_hint
 
 ADDRESS_FLAT_SLICE = "flat_slice"
 ADDRESS_LOOP_FIRST_SLICE = "loop_first_slice"
@@ -800,35 +801,6 @@ def _optional_context(conn: sqlite3.Connection, role: str,
     return "\n\n".join(knowledge), "\n\n".join(timeline)
 
 
-def _subagent_hint_enabled(conn: sqlite3.Connection, *,
-                           workflow_id: str | None,
-                           slice_id: str | None) -> bool:
-    """Cindy 是否在 workflow step 标记了 subagent_hint（spec §4.8）。"""
-    if not slice_id:
-        return False
-    if workflow_id:
-        row = conn.execute(
-            "SELECT subagent_hint FROM workflow_steps "
-            "WHERE workflow_id=? AND step_id=?", (workflow_id, slice_id)).fetchone()
-        if row is not None:
-            return bool(row["subagent_hint"])
-    row = conn.execute(
-        "SELECT subagent_hint FROM workflow_steps WHERE step_id=? "
-        "ORDER BY updated_at DESC LIMIT 1", (slice_id,)).fetchone()
-    return bool(row and row["subagent_hint"])
-
-
-def _render_subagent_hint() -> str:
-    """只读 Subagent Hint 区块；绝不复用兄弟片的 raw subagent 输出。"""
-    lines = [
-        "## 子代理调查提示（只读）",
-        "- 本步骤允许运行时启动子代理做只读调查（检索、取证、审计）。",
-        "- 只能使用委派任务与本次地址允许的物料；不得读取兄弟 Slice 历史或整目录。",
-        "- 子代理产出只以摘要/证据进入 Working Set；后续 Slice 不复用原始输出。",
-    ]
-    return "\n".join(lines)
-
-
 # ---- 组装 -----------------------------------------------------------------
 
 
@@ -1215,10 +1187,11 @@ def build_context_packet(
 
     # Subagent Hint: read-only block for hinted Slice addresses only. It never
     # carries raw sibling/subagent output (spec §4.8).
-    if _subagent_hint_enabled(
-            conn, workflow_id=address.workflow_id, slice_id=address.slice_id):
+    if subagent_hint.step_hinted(
+            conn, workflow_id=address.workflow_id,
+            step_id=address.slice_id):
         blocks.append(_Block(
-            "subagent_hint", _render_subagent_hint(), required=True,
+            "subagent_hint", subagent_hint.render_block(), required=True,
             kind="subagent_hint", scope="slice", source=address.slice_id,
             read_only=True))
 

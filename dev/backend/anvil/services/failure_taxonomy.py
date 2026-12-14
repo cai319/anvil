@@ -99,6 +99,24 @@ def _evidence_text(log_tail: str | None,
     return "\n".join(parts)[-MAX_EVIDENCE_CHARS:]
 
 
+def provider_limit_failure(log_tail: str | None,
+                           structured_evidence: Any = None) -> str | None:
+    """Return the provider-limit class carried by run evidence, if any.
+
+    A quota/TPD signal maps to ``quota_exhausted``; a bare 429/rate-limit
+    signal maps to ``rate_limited``. Evidence is only pattern matched, never
+    executed. Returns ``None`` when no provider-limit signal is present, so
+    callers that merely want to *recognize* a quota failure (watchdog, exit-0
+    process exit) do not need to synthesize an ``agent_exit_*`` class.
+    """
+    evidence = _evidence_text(log_tail, structured_evidence)
+    if any(pattern.search(evidence) for pattern in _QUOTA_PATTERNS):
+        return FAILURE_QUOTA_EXHAUSTED
+    if any(pattern.search(evidence) for pattern in _RATE_LIMIT_PATTERNS):
+        return FAILURE_RATE_LIMITED
+    return None
+
+
 def classify_failure(exit_code: int | None, *,
                      explicit: str | None = None,
                      log_tail: str | None = None,
@@ -115,11 +133,9 @@ def classify_failure(exit_code: int | None, *,
     explicit = str(explicit) if explicit else ""
     if explicit and not explicit.startswith("agent_exit_"):
         return explicit
-    evidence = _evidence_text(log_tail, structured_evidence)
-    if any(pattern.search(evidence) for pattern in _QUOTA_PATTERNS):
-        return FAILURE_QUOTA_EXHAUSTED
-    if any(pattern.search(evidence) for pattern in _RATE_LIMIT_PATTERNS):
-        return FAILURE_RATE_LIMITED
+    provider_limit = provider_limit_failure(log_tail, structured_evidence)
+    if provider_limit is not None:
+        return provider_limit
     if explicit:
         return explicit
     if exit_code is None:

@@ -47,6 +47,9 @@ capabilities:
   tool_level_grant: inherit
   session_resume: false
   streaming_output: true
+  # 规划期 subagent_hint 以此能力位为门。Codex exec 目前没有原生子代理，
+  # 因此不注入提示；未来支持后在此置 true，并在 runtime_process/
+  # subagent_tracker 中解析它的子代理事件。
   supports_subagents: false
   model_selection: true
   thinking_effort: false

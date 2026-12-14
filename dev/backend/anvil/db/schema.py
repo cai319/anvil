@@ -39,6 +39,9 @@ from .migrations import (
     _migrate_clarification_scope_ack_v1,
     _migrate_context_packet_v1,
     _migrate_context_packet_v2,
+    _migrate_context_remediations_v1,
+    _migrate_context_fit_step_overrides_v1,
+    _migrate_context_fit_anomalies_v1,
     _migrate_context_return_v1,
     _migrate_context_return_v2,
     _migrate_context_return_v3,
@@ -532,6 +535,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_eval_digest_binding_v1(conn)
     # #367: additive baseline replay cache for paired RSI evaluation.
     _migrate_eval_replay_cache_v1(conn)
+    # #382: additive context-fit shadow observation ledger.
+    _migrate_context_remediations_v1(conn)
+    # #386: additive per-step window/catalog override.
+    _migrate_context_fit_step_overrides_v1(conn)
+    # #391: additive PlanningFeedback ledger.
+    _migrate_context_fit_anomalies_v1(conn)
     # #339: label unreproducible legacy rows. The initial publish seal itself
     # is a services-layer startup entry point (db must not import services).
     _migrate_unpinned_legacy_v1(conn)

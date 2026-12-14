@@ -12,7 +12,7 @@ import sqlite3
 
 from .. import config
 from ..util import jdumps, now_iso
-from . import context_policy, context_router, ledger
+from . import context_window_policy, context_router, ledger
 from . import dispatch as dispatch_service
 from . import findings as findings_service
 from . import roles as roles_service
@@ -264,11 +264,11 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
             # #375: no active Slice work Run -> Task-level reply slot. The run
             # must not carry a Cycle key: that would address a Cycle slot and
             # can race/overwrite the Slice work slot.
-            slice_key=None, stage=context_policy.REPLY_STAGE, origin="mention")
+            slice_key=None, stage=context_window_policy.REPLY_STAGE, origin="mention")
     else:
         run = runs_service.create_run(
             conn, target, target_task_id, workflow_id=(wf.get("id") if wf else None),
-            slice_key=None, stage=context_policy.REPLY_STAGE, origin="mention")
+            slice_key=None, stage=context_window_policy.REPLY_STAGE, origin="mention")
     if not findings_mode:
         # #375: record the resolved Task-level reply slot. The source Cycle is
         # kept only as an ignored coordinate for audit.
@@ -278,7 +278,7 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                 action="context.reply_slot_resolved",
                 payload=jdumps({
                     "run_id": run["id"],
-                    "context_key": context_policy.reply_slot(target_task_id),
+                    "context_key": context_window_policy.reply_slot(target_task_id),
                     "target_role_slug": target,
                     "reply_scope": "mention",
                     "ignored_cycle_key": target_slice,

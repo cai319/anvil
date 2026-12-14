@@ -233,6 +233,43 @@ async def test_decision_step_api_approve_and_reject(client, seeded, app):
     assert steps["D"]["status"] == "approved"
 
 
+async def test_escalate_api_forwards_evidence(client, seeded, app, monkeypatch):
+    """POST /escalate must forward body.evidence to the service refresh."""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-ESC", assignees=["pm", "developer"]), headers=auth_headers())
+    r = await client.post("/api/v1/board/drafts", headers=auth_headers("pm"), json={
+        "goal": "升级", "source_task": "T-ESC", "kind": "workflow",
+        "tree": DECISION_TREE})
+    assert r.status_code == 201, r.text
+    did = r.json()["id"]
+    await client.post("/api/v1/board/drafts/approve", headers=human_headers(),
+                      json={"draft_ids": [did]})
+    wid = (await client.get("/api/v1/tasks/T-ESC/workflow",
+                            headers=auth_headers())).json()["id"]
+
+    import anvil.api.workflow as workflow_api
+    captured: dict = {}
+
+    def fake_escalate(conn, wid_, sid, role, reason, triggers=None,
+                      proposed_decision=None, proposed_feedback=None,
+                      run_id=None, evidence=None):
+        captured.update({"wid": wid_, "sid": sid, "evidence": evidence,
+                         "reason": reason})
+        return {"id": wid_, "task_id": "T-ESC", "steps": []}
+
+    monkeypatch.setattr(
+        workflow_api.services.workflow, "escalate_step", fake_escalate)
+    evidence = [{"kind": "test", "ref": "pytest"}]
+    r = await client.post(
+        f"/api/v1/workflows/{wid}/steps/D/escalate",
+        headers=auth_headers("developer"),
+        json={"reason": "附证据升级", "evidence": evidence})
+    assert r.status_code == 200, r.text
+    assert captured["wid"] == wid and captured["sid"] == "D"
+    assert captured["reason"] == "附证据升级"
+    assert captured["evidence"] == evidence
+
+
 DYNAMIC_TREE = {
     "steps": [
         {"id": "P1", "title": "项目盘点与切片", "role": "pm", "kind": "plan_slices",

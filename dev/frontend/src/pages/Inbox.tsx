@@ -527,6 +527,18 @@ export function Inbox() {
           </>
         );
       }
+      case "finding_board":
+        // 问题板是整任务唯一的人工确认入口；板内 gating finding 仍需逐条确认，
+        // 这里只负责把人带到问题板，不自动批量确认。
+        return (
+          <>
+            {it.task_id && (
+              <a className="primary small button-like"
+                href={taskTabHref(it.task_id, "findings")}>打开问题板</a>
+            )}
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
+          </>
+        );
       case "finding":
         return (
           <>
@@ -543,6 +555,35 @@ export function Inbox() {
             <button className="primary small" disabled={disabled}
               onClick={() => setReviewTarget({ wid, sid, taskId: it.task_id })}>打开审查材料</button>
             {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看工作流</a>}
+          </>
+        );
+      }
+      case "blocker": {
+        // P3: the provider-limit escalation card carries the runtime id (and
+        // the failing workflow step); the step_failure card carries them
+        // directly. One click resumes the runtime and retries the failed step
+        // so execution continues from there (approved steps are not rerun).
+        const incident = it.meta?.runtime_quota_incident;
+        const runtimeId = incident?.runtime_id || it.meta?.runtime_id || "";
+        const retryWid = incident?.workflow_id || it.meta?.workflow_id || "";
+        const retrySid = incident?.step_id || it.meta?.step_id || "";
+        const canRetry = Boolean(runtimeId && retryWid && retrySid);
+        return (
+          <>
+            {canRetry && (
+              <button className="primary small" disabled={disabled}
+                onClick={() => act(it.id, () => api.resumeRuntimeCircuit(runtimeId, {
+                  reason: "inbox_resume_and_retry",
+                  retry: { workflow_id: retryWid, step_id: retrySid },
+                }))}>恢复运行时并重试</button>
+            )}
+            {runtimeId && !canRetry && (
+              <button className="small" disabled={disabled}
+                onClick={() => act(it.id, () => api.resumeRuntimeCircuit(runtimeId, {
+                  reason: "inbox_resume",
+                }))}>恢复运行时</button>
+            )}
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
           </>
         );
       }

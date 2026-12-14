@@ -654,35 +654,66 @@ def test_reconcile_exempts_pending_packets(conn):
     assert reconcile._workflow_waiting_human(conn, "W1", "T1") is True
 
 
-def test_inbox_finding_item_uses_shared_board_signal(conn):
-    """Completed board + submitted finding surfaces for both review/in_progress."""
-    from anvil.services import inbox
+def _finding_cards(conn):
+    return [i for i in collect_inbox(conn)["items"]
+            if i["kind"] in ("finding", "finding_board")]
 
+
+def test_inbox_board_is_one_card_only_when_task_in_review(conn):
+    """Completed board + pending submitted finding = exactly one board card.
+
+    An ``in_progress`` task has no human action yet (#289); once it enters
+    ``in_review`` the single ``finding_board`` card is the confirmation gate.
+    Individual findings are confirmed inside the board, so no per-finding
+    ``finding_item`` card may duplicate it.
+    """
+    _task(conn, status="in_progress")
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, status="submitted")
+
+    assert _finding_cards(conn) == []
+
+    conn.execute("UPDATE tasks SET status='in_review' WHERE id='T1'")
+    conn.commit()
+    items = _finding_cards(conn)
+    assert [i["id"] for i in items] == ["finding:T1"]
+    assert items[0]["kind"] == "finding_board"
+    assert items[0]["object_type"] == "finding_board"
+    assert items[0]["task_id"] == "T1"
+    assert items[0]["meta"]["finding_pending"] == 1
+    # Exactly one card: the board replaces the per-finding duplicate.
+    assert not any(i["object_type"] == "finding" for i in items)
+
+
+def test_inbox_board_card_hidden_for_archived_or_done_task(conn):
     _task(conn, status="in_review")
     _workflow(conn, status="done")
     _board(conn)
     _finding(conn, status="submitted")
-    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "finding"]
-    boards = [i for i in items if i["object_type"] == "finding_board"]
-    per_finding = [i for i in items if i["object_type"] == "finding"]
-    assert [i["id"] for i in boards] == ["finding:T1"]
-    assert [i["id"] for i in per_finding] == ["finding_item:F1"]
 
-    # #289: task still in_progress but board completed with submitted findings
-    # must also appear, so the human can confirm without hunting for the task.
-    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    conn.execute("UPDATE tasks SET archived_at=? WHERE id='T1'", (OLD,))
     conn.commit()
-    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "finding"]
-    boards = [i for i in items if i["object_type"] == "finding_board"]
-    per_finding = [i for i in items if i["object_type"] == "finding"]
-    assert [i["id"] for i in boards] == ["finding:T1"]
-    assert [i["id"] for i in per_finding] == ["finding_item:F1"]
+    assert _finding_cards(conn) == []
+
+    conn.execute(
+        "UPDATE tasks SET archived_at=NULL, status='done' WHERE id='T1'")
+    conn.commit()
+    assert _finding_cards(conn) == []
+
+
+def test_inbox_legacy_task_without_board_keeps_per_finding_card(conn):
+    """Legacy/board-less tasks still confirm findings one by one."""
+    _task(conn, status="in_progress")
+    _finding(conn, status="submitted")
+
+    items = _finding_cards(conn)
+    assert [i["id"] for i in items] == ["finding_item:F1"]
+    assert items[0]["kind"] == "finding"
 
 
 def test_inbox_finding_item_hidden_for_reopened_or_changes_requested(conn):
     """Reopened boards / changes_requested findings are role rework, not a wait."""
-    from anvil.services import inbox
-
     _task(conn, status="in_progress")
     _workflow(conn, status="done")
     _board(conn)
@@ -691,8 +722,7 @@ def test_inbox_finding_item_hidden_for_reopened_or_changes_requested(conn):
 
     # A completed board with a finding still in changes_requested is role
     # rework, not a human confirmation wait.
-    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "finding"]
-    assert items == []
+    assert _finding_cards(conn) == []
 
     # Reopened board (completed_at cleared) with only a submitted finding is
     # likewise out of the waiting list.
@@ -701,8 +731,29 @@ def test_inbox_finding_item_hidden_for_reopened_or_changes_requested(conn):
         "UPDATE task_finding_boards SET status='in_progress', completed_at=NULL "
         "WHERE task_id='T1'")
     conn.commit()
-    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "finding"]
-    assert items == []
+    assert _finding_cards(conn) == []
+
+
+def test_completed_board_wait_ignores_archived_and_terminal_tasks(conn):
+    """The shared S7 query protects every caller from stale terminal rows."""
+    _task(conn, status="in_review")
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, status="submitted")
+    assert [b["task_id"] for b in
+            human_wait.completed_boards_with_submitted_findings(
+                conn, task_ids=["T1"])] == ["T1"]
+
+    conn.execute("UPDATE tasks SET archived_at=? WHERE id='T1'", (OLD,))
+    conn.commit()
+    assert human_wait.completed_boards_with_submitted_findings(
+        conn, task_ids=["T1"]) == []
+
+    conn.execute(
+        "UPDATE tasks SET archived_at=NULL, status='done' WHERE id='T1'")
+    conn.commit()
+    assert human_wait.completed_boards_with_submitted_findings(
+        conn, task_ids=["T1"]) == []
 
 
 def test_inbox_gate_and_decision_items_still_surface(conn):

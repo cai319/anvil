@@ -5565,6 +5565,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{task_id}/planning-feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Task Planning Feedback */
+        get: operations["list_task_planning_feedback_api_v1_tasks__task_id__planning_feedback_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/planning-feedback/{anomaly_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update Planning Feedback Status */
+        post: operations["update_planning_feedback_status_api_v1_planning_feedback__anomaly_id__status_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/context-fit/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Context Fit Metrics Summary */
+        get: operations["context_fit_metrics_summary_api_v1_context_fit_metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/context-fit/replay/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Context Fit Replay */
+        get: operations["context_fit_replay_api_v1_context_fit_replay__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/replies": {
         parameters: {
             query?: never;
@@ -8592,6 +8660,66 @@ export interface components {
             /** Queued */
             queued?: boolean | null;
             completion?: components["schemas"]["KnowledgeCompletionOut"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ContextFitMetricsOut
+         * @description Aggregated context-fit observations; each section is free-form.
+         */
+        ContextFitMetricsOut: {
+            /** Remediations */
+            remediations?: {
+                [key: string]: unknown;
+            };
+            /** Success */
+            success?: {
+                [key: string]: unknown;
+            };
+            /** Escalations */
+            escalations?: {
+                [key: string]: unknown;
+            };
+            /** Cost */
+            cost?: {
+                [key: string]: unknown;
+            };
+            /** Recurrence */
+            recurrence?: {
+                [key: string]: unknown;
+            };
+            /** Planning Feedback */
+            planning_feedback?: {
+                [key: string]: unknown;
+            };
+            /** Resolution */
+            resolution?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ContextFitReplayOut
+         * @description Read-only replay of one historical classification.
+         */
+        ContextFitReplayOut: {
+            /** Run Id */
+            run_id: string;
+            /** Cause */
+            cause: string;
+            /** Confidence */
+            confidence: number;
+            /** Level */
+            level: string;
+            /** Reason */
+            reason: string;
+            /** Mode */
+            mode: string;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
         } & {
             [key: string]: unknown;
         };
@@ -11634,6 +11762,67 @@ export interface components {
             message?: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /** PlanningFeedbackListOut */
+        PlanningFeedbackListOut: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: components["schemas"]["PlanningFeedbackOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PlanningFeedbackOut
+         * @description One advisory planning anomaly; fields mirror ``context_fit_anomalies``.
+         */
+        PlanningFeedbackOut: {
+            /** Id */
+            id: number;
+            /** Task Id */
+            task_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Step Id */
+            step_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Role Slug */
+            role_slug?: string | null;
+            /** Cause */
+            cause?: string | null;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+            /** Pattern Key */
+            pattern_key?: string | null;
+            /** Severity */
+            severity?: string | null;
+            /** Trigger */
+            trigger?: string | null;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
+            /** Reasoning */
+            reasoning?: string | null;
+            /** Recommendation */
+            recommendation?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PlanningFeedbackStatusIn */
+        PlanningFeedbackStatusIn: {
+            /** Status */
+            status: string;
         };
         /** PrinciplesOut */
         PrinciplesOut: {
@@ -29195,6 +29384,148 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContextSlotReapOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_task_planning_feedback_api_v1_tasks__task_id__planning_feedback_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanningFeedbackListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_planning_feedback_status_api_v1_planning_feedback__anomaly_id__status_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                anomaly_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanningFeedbackStatusIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanningFeedbackOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    context_fit_metrics_summary_api_v1_context_fit_metrics_get: {
+        parameters: {
+            query?: {
+                task_id?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextFitMetricsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    context_fit_replay_api_v1_context_fit_replay__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextFitReplayOut"];
                 };
             };
             /** @description Validation Error */

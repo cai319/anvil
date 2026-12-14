@@ -125,6 +125,15 @@ export interface InboxDraftMeta {
   failure_class?: string | null;
   blocker_fingerprint?: string;
   contributors?: { sender?: string | null; at?: string | null; reason?: string | null }[];
+  /** P3: runtime quota incident carried by a provider-limit blocker card. */
+  runtime_quota_incident?: {
+    runtime_id?: string;
+    failure_class?: string | null;
+    run_id?: string | null;
+    workflow_id?: string | null;
+    step_id?: string | null;
+    task_id?: string | null;
+  };
 }
 
 export interface InboxItem {

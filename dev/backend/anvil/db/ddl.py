@@ -1282,6 +1282,71 @@ CREATE INDEX IF NOT EXISTS idx_rsi_observations_event
     ON rsi_observations(event_id);
 """
 
+# #382: shadow observation ledger for context-fit failures. One row per
+# (run, cause, trigger attempt); additive, no SCHEMA_VERSION bump.
+CONTEXT_REMEDIATIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS context_remediations (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id          TEXT NOT NULL,
+    task_id         TEXT,
+    workflow_id     TEXT,
+    step_id         TEXT,
+    role_slug       TEXT,
+    trigger         TEXT NOT NULL,
+    cause           TEXT NOT NULL,
+    confidence      REAL NOT NULL,
+    suggested_level TEXT NOT NULL,
+    attempt         INTEGER NOT NULL,
+    mode            TEXT NOT NULL,
+    evidence_json   TEXT NOT NULL DEFAULT '{}',
+    decision_json   TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL,
+    UNIQUE (run_id, cause, attempt)
+);
+CREATE INDEX IF NOT EXISTS idx_context_remediations_run
+    ON context_remediations(run_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_context_remediations_task
+    ON context_remediations(task_id, created_at DESC);
+"""
+
+# #386: per-step window/catalog overrides applied to the next retry only.
+CONTEXT_FIT_STEP_OVERRIDES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS context_fit_step_overrides (
+    workflow_id   TEXT NOT NULL,
+    step_id       TEXT NOT NULL,
+    window_tokens INTEGER,
+    catalog_json  TEXT NOT NULL DEFAULT '{}',
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (workflow_id, step_id)
+);
+"""
+
+# #391: additive PlanningFeedback ledger for Cindy's later planning/revision.
+CONTEXT_FIT_ANOMALIES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS context_fit_anomalies (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id         TEXT,
+    workflow_id     TEXT,
+    step_id         TEXT,
+    slice_id        TEXT NOT NULL,
+    role_slug       TEXT,
+    cause           TEXT NOT NULL,
+    confidence      REAL NOT NULL DEFAULT 0,
+    pattern_key     TEXT NOT NULL,
+    severity        TEXT NOT NULL,
+    trigger         TEXT NOT NULL,
+    evidence_json   TEXT NOT NULL DEFAULT '{}',
+    reasoning       TEXT NOT NULL DEFAULT '',
+    recommendation  TEXT NOT NULL DEFAULT 'keep_watching',
+    status          TEXT NOT NULL DEFAULT 'open',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    UNIQUE (slice_id, cause, trigger)
+);
+CREATE INDEX IF NOT EXISTS idx_context_fit_anomalies_task
+    ON context_fit_anomalies(task_id, status, updated_at DESC);
+"""
+
 # FTS5 is M4 (memory search); create it now if the build supports it, otherwise
 # search degrades to LIKE.
 FTS_SCHEMA = (

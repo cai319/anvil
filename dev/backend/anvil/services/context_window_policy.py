@@ -1,13 +1,13 @@
-"""Pure context policy: windows, thresholds, failures, slots and delivery.
+"""Pure window policy: windows, thresholds, failures, slots and delivery.
 
-This module is the single, dependency-free seam for context cost decisions.
-It performs no DB access and no I/O: callers pass the relevant config values,
-which keeps every decision unit-testable with plain values.
+Half of the old ``context_policy`` grab bag (#398). This module owns the
+decisions tied to a model/task window: the effective window, CIC/hint/hard
+thresholds, per-Run budget classification, failure categories, Context Slot
+names and warm-vs-cold delivery. It performs no DB access and no I/O.
 
 Semantics follow ADR-0006 (per-Slice context, no Cycle slot), ADR-0007 (a
 backend restart is not an agent failure) and ADR-0011/0015 (Task-level reply
-slot). Callers that must temporarily preserve legacy behaviour pass an explicit
-compatibility argument rather than forking the policy.
+slot).
 """
 from __future__ import annotations
 
@@ -374,8 +374,6 @@ __all__ = [
     "RUN_BUDGET_WARNING",
     "SLICE_BUDGET_FAILURE_CLASS",
     "STEP_WAKE_BUDGET_FAILURE_CLASS",
-    "step_wake_exhausted",
-    "step_wake_units",
     "TASK_CONTEXT_BUDGET_TOKENS",
     "TECHNICAL",
     "UNKNOWN",
@@ -396,5 +394,7 @@ __all__ = [
     "model_window_info",
     "reply_slot",
     "run_budget_state",
+    "step_wake_exhausted",
+    "step_wake_units",
     "strategy_context_window",
 ]

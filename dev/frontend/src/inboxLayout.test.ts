@@ -51,8 +51,9 @@ function lesson(overrides: Partial<Lesson> = {}): Lesson {
 
 describe("category buckets", () => {
   it("maps every kind to exactly one bucket", () => {
-    expect(Object.keys(INBOX_KIND_META)).toHaveLength(19);
+    expect(Object.keys(INBOX_KIND_META)).toHaveLength(20);
     expect(bucketOf("clarification")).toBe("decide");
+    expect(bucketOf("finding_board")).toBe("decide");
     expect(bucketOf("blocker")).toBe("follow");
     expect(bucketOf("review")).toBe("decide");
     expect(bucketOf("mention")).toBe("respond");
@@ -158,6 +159,11 @@ describe("row copy", () => {
     expect(primaryTextOf(item({
       id: "4", kind: "mention", title: "pm：复审范围需要加入禁手规则", actor: "pm",
     }))).toBe("复审范围需要加入禁手规则");
+    // 问题板卡显示任务名，而不是硬编码的动作文案。
+    expect(primaryTextOf(item({
+      id: "5", kind: "finding_board", title: "问题板待确认 — 登录页修复",
+      task_id: "T-5", task_title: "登录页修复",
+    }))).toBe("登录页修复");
   });
 
   it("uses an action label for reviews in both solo and grouped rows", () => {

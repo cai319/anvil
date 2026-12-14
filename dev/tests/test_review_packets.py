@@ -255,16 +255,21 @@ def test_gate_review_requires_ack_for_stale_evidence(tmp_path):
     assert step["status"] == "approved"
 
 
-def test_human_decision_requires_ack_for_stale_evidence(tmp_path):
+def _decision_workflow(conn, authority: str = "human"):
+    return wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "人工验收", "role": "lead", "kind": "decision",
+         "decision_authority": authority, "depends_on": ["S1"],
+         "on_reject": ["S1"]},
+    ]})
+
+
+def test_human_decision_ignores_upstream_stale_evidence(tmp_path):
+    """上游 S1 的证据停留超过 TTL 不能拖住 D1：TTL 只算本步骤证据。"""
     conn = connect(str(tmp_path / "p3.db"))
     _task(conn)
     _seed_roles(conn)
-    wf = wf_service.create_workflow(conn, "T1", {"steps": [
-        {"id": "S1", "title": "实现", "role": "dev"},
-        {"id": "D1", "title": "人工验收", "role": "lead", "kind": "decision",
-         "decision_authority": "human", "depends_on": ["S1"],
-         "on_reject": ["S1"]},
-    ]})
+    wf = _decision_workflow(conn)
     old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
     conn.execute(
         "UPDATE workflow_steps SET status='approved', evidence_json=? "
@@ -274,6 +279,32 @@ def test_human_decision_requires_ack_for_stale_evidence(tmp_path):
     conn.execute(
         "UPDATE workflow_steps SET status='submitted' "
         "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+    # No acknowledge needed: the stale entry belongs to the upstream step.
+    wf = wf_service.decide_step(conn, wf["id"], "D1", "human", True)
+    step = next(s for s in wf["steps"] if s["step_id"] == "D1")
+    assert step["status"] == "approved"
+    packet = reviews.latest_packet(conn, wf["id"], "D1")
+    assert reviews.packet_has_stale_evidence(packet) is False
+    upstream = [e for e in packet["evidence"] if e.get("origin") == "upstream"]
+    assert upstream and all(e.get("source_step_id") == "S1" for e in upstream)
+
+
+def test_human_decision_requires_ack_for_current_step_stale_evidence(tmp_path):
+    """本步骤自己的过期证据仍必须显式确认接受。"""
+    conn = connect(str(tmp_path / "p3b.db"))
+    _task(conn)
+    _seed_roles(conn)
+    wf = _decision_workflow(conn)
+    old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' "
+        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='submitted', evidence_json=? "
+        "WHERE workflow_id=? AND step_id='D1'",
+        (json.dumps([{"kind": "test", "ref": "pytest",
+                      "captured_at": old}]), wf["id"]))
     conn.commit()
     with pytest.raises(ConflictError) as exc:
         wf_service.decide_step(conn, wf["id"], "D1", "human", True)
@@ -331,7 +362,8 @@ def test_supersede_pending_packets_persists_reason(tmp_path):
     ).fetchone()[0] == 1
 
 
-def test_stale_evidence_blocks_ai_approve_and_escalates(tmp_path):
+def test_stale_current_step_evidence_blocks_ai_until_escalated_with_fresh(tmp_path):
+    """本步骤证据过期时 AI 不能直接通过；升级时附新鲜同 (kind, ref) 证据可刷新包。"""
     conn = connect(str(tmp_path / "s.db"))
     _task(conn)
     _seed_roles(conn)
@@ -342,22 +374,78 @@ def test_stale_evidence_blocks_ai_approve_and_escalates(tmp_path):
     ]})
     old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
-    wf_service.submit_step(
-        conn, wf["id"], "S1", "dev", "完成",
-        evidence=[{"kind": "test", "ref": "pytest", "captured_at": old}])
+    wf_service.submit_step(conn, wf["id"], "S1", "dev", "完成")
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r2"})
+    conn.execute(
+        "UPDATE workflow_steps SET evidence_json=? "
+        "WHERE workflow_id=? AND step_id='D1'",
+        (json.dumps([{"kind": "test", "ref": "pytest",
+                      "captured_at": old}]), wf["id"]))
+    conn.commit()
     with pytest.raises(ConflictError) as exc:
         wf_service.decide_step(conn, wf["id"], "D1", "lead", True, "通过")
     assert "evidence_stale" in str(exc.value)
+
+    # Re-supplying the same ref with fresh evidence replaces the stale copy.
     wf = wf_service.escalate_step(
-        conn, wf["id"], "D1", "lead", "证据已过期，请人工确认",
-        triggers=["evidence_stale"], proposed_decision="approve")
+        conn, wf["id"], "D1", "lead", "附本步骤新鲜证据后升级",
+        proposed_decision="approve",
+        evidence=[{"kind": "test", "ref": "pytest"}])
     d1 = next(s for s in wf["steps"] if s["step_id"] == "D1")
     assert d1["status"] == "submitted"
     packet = reviews.latest_packet(conn, wf["id"], "D1")
     assert packet["status"] == "pending_human"
     assert packet["recommendation"]["escalated"] is True
+    assert "evidence_stale" not in packet["recommendation"]["triggers"]
+    pytest_entries = [e for e in packet["evidence"] if e.get("ref") == "pytest"]
+    assert len(pytest_entries) == 1
+    assert pytest_entries[0]["fresh"] is True
+    assert pytest_entries[0]["origin"] == "step"
     wf = wf_service.decide_step(
-        conn, wf["id"], "D1", "human", True, "接受风险",
-        override_reason="人工确认过期证据仍可用")
+        conn, wf["id"], "D1", "human", True, "接受",
+        override_reason="人工确认新鲜证据后通过")
     assert next(s for s in wf["steps"] if s["step_id"] == "D1")["status"] == "approved"
+
+
+def test_attach_packet_evidence_replaces_upstream_copy_and_refreshes(tmp_path):
+    conn = connect(str(tmp_path / "attach.db"))
+    _task(conn)
+    old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    original = [
+        {"id": "S1:ev_1", "kind": "test", "ref": "pytest", "fresh": False,
+         "captured_at": old, "origin": "upstream", "source_step_id": "S1"},
+        {"id": "ev_2", "kind": "file", "ref": "reports/a.txt", "fresh": True,
+         "captured_at": now_iso(), "origin": "step", "source_step_id": "D1"},
+    ]
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
+        "step_id, kind, authority, question, evidence_json, upstream_json, "
+        "evidence_digest, created_at) "
+        "VALUES ('P1','T1','W1',1,'D1','decision','ai','q?',?,?,?,?)",
+        (json.dumps(original), json.dumps([{"step_id": "S1"}]),
+         "old-digest", now))
+    conn.commit()
+
+    reviews.attach_packet_evidence(conn, "P1", [
+        {"id": "ev_1", "kind": "test", "ref": "pytest", "fresh": True,
+         "captured_at": now},
+        {"id": "ev_3", "kind": "url", "ref": "https://example.com/x"},
+    ])
+
+    row = conn.execute(
+        "SELECT evidence_json, evidence_digest FROM gate_packets WHERE id='P1'"
+    ).fetchone()
+    entries = json.loads(row["evidence_json"])
+    assert [(e["kind"], e["ref"]) for e in entries] == [
+        ("test", "pytest"), ("file", "reports/a.txt"),
+        ("url", "https://example.com/x")]
+    refreshed = entries[0]
+    assert refreshed["origin"] == "step"
+    assert "source_step_id" not in refreshed
+    assert refreshed["fresh"] is True
+    assert refreshed["captured_at"] == now
+    assert row["evidence_digest"] == reviews._digest(entries)
+    assert row["evidence_digest"] != "old-digest"
+    assert reviews.packet_has_stale_evidence(
+        {"evidence": entries, "upstream": [{"step_id": "S1"}]}) is False
