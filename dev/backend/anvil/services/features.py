@@ -276,6 +276,21 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="evolution",
     ),
     FeatureFlag(
+        key="role_rsi_eval_baseline_cache",
+        attr="ROLE_RSI_EVAL_BASELINE_CACHE",
+        title="RSI 评估 baseline 重放缓存",
+        summary="同一 baseline 套件在多个候选间只重放一次；候选重放永不缓存。",
+        description=(
+            "开启（默认）：评估器按 suite digest、baseline version、item digest、"
+            "eval config digest 与 baseline working set hash 缓存 baseline 重放结果。"
+            "相同 key 的后续候选直接复用，任一 digest 变化即失效；候选回放始终重新执行，"
+            "不会写入缓存。缓存只复用 baseline 评分/费用数据，不改变评估结论；"
+            "eval 用量仍只记在 eval_runs.cost_json，不写入 token_usage。"
+            "关闭：每次候选评估都重新重放 baseline，回到 v1.86 行为，仅用于回滚排障。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
         key="role_evaluation_ui",
         attr="ROLE_EVALUATION_UI",
         title="角色执行评分（只读 UI）",

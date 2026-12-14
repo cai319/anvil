@@ -593,6 +593,12 @@ ROLE_RSI_EVALUATION = _env("ANVIL_ROLE_RSI_EVALUATION", "0") == "1"
 ROLE_RSI_EVAL_AUTO = _env("ANVIL_ROLE_RSI_EVAL_AUTO", "1") == "1"
 ROLE_RSI_EVAL_SUITE = (
     _env("ANVIL_ROLE_RSI_EVAL_SUITE", "default").strip() or "default")
+# #367: reuse a baseline replay across candidates when the suite, baseline
+# version, item, eval config and baseline working set are all unchanged.
+# Candidate replays are never cached. Default on; roll back via
+# ANVIL_ROLE_RSI_EVAL_BASELINE_CACHE=0 or the matching feature flag.
+ROLE_RSI_EVAL_BASELINE_CACHE = _env(
+    "ANVIL_ROLE_RSI_EVAL_BASELINE_CACHE", "1") == "1"
 ROLE_RSI_AUTO_ROLLBACK = _env("ANVIL_ROLE_RSI_AUTO_ROLLBACK", "1") == "1"
 ROLE_RSI_RUBRIC_JUDGE = _env("ANVIL_ROLE_RSI_RUBRIC_JUDGE", "0") == "1"
 ROLE_RSI_LOCK_STRATEGY = _env("ANVIL_ROLE_RSI_LOCK_STRATEGY", "0") == "1"
