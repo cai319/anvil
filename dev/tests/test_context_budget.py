@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from anvil import config
 from anvil.db import connect
 from anvil.services import context_budget as budget
 from anvil.services import context_window_policy as policy
@@ -240,6 +241,218 @@ def test_resolution_matches_policy_primitives_for_override_paths():
         output_reserve=policy.OUTPUT_RESERVE_TOKENS)
     assert got.runtime_window == policy.auto_compact_window(
         window, floor=policy.AUTO_COMPACT_MIN_WINDOW)
+
+
+# ---- #405: one process config for engine, status and runtime -----------------
+
+
+def test_process_budget_config_reads_config_and_flags(monkeypatch):
+    monkeypatch.setattr(config, "MODEL_CONTEXT_WINDOWS", {"big": 1_000_000})
+    monkeypatch.setattr(config, "DEFAULT_CONTEXT_WINDOW", 180_000)
+    monkeypatch.setattr(config, "CONTEXT_WINDOW_FLOOR", 64_000)
+    monkeypatch.setattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 150_000)
+    monkeypatch.setattr(config, "CIC_THRESHOLD_TOKENS", 120_000)
+    monkeypatch.setattr(config, "CIC_RESET_RATIO", 0.75)
+    monkeypatch.setattr(config, "CONTEXT_HINT_RATIO", 0.4)
+    monkeypatch.setattr(config, "CONTEXT_HARD_RESET_RATIO", 0.85)
+    monkeypatch.setattr(config, "CONTEXT_OUTPUT_RESERVE_TOKENS", 16_000)
+    monkeypatch.setattr(config, "CLAUDE_AUTO_COMPACT_WINDOW", 220_000)
+    monkeypatch.setenv("CONTEXT_FIT_GLOBAL_CAP", "333000")
+
+    assert budget.process_budget_config() == budget.ContextBudgetConfig(
+        model_windows={"big": 1_000_000},
+        default_window=180_000,
+        global_floor=64_000,
+        task_context_budget=150_000,
+        cic_override=120_000,
+        cic_reset_ratio=0.75,
+        hint_ratio=0.4,
+        hard_reset_ratio=0.85,
+        output_reserve=16_000,
+        auto_compact_default=220_000,
+        global_cap=333_000,
+    )
+
+
+def test_engine_budget_config_delegates_to_the_process_config():
+    from anvil.services.context_engine import ContextEngineMixin
+
+    engine = ContextEngineMixin()
+    assert engine._budget_config() == budget.process_budget_config()
+
+
+@pytest.mark.parametrize(
+    "cfg_kwargs, resolve_kwargs, expected",
+    [
+        pytest.param(
+            {"task_context_budget": 200_000, "global_cap": 400_000},
+            {"model_id": "deepseek-flash[1m]"},
+            {"active_window": 200_000, "strategy_window": 200_000,
+             "effective_window": 200_000, "override_window": 0,
+             "cic_threshold": 160_000, "hint_threshold": 100_000,
+             "hard_threshold": 148_000, "runtime_window": 200_000,
+             "model_window_known": True, "has_override": False},
+            id="gateway-alias-200k"),
+        pytest.param(
+            {"task_context_budget": 200_000, "global_cap": 400_000},
+            {"model_id": "model-128k"},
+            {"active_window": 128_000, "strategy_window": 128_000,
+             "effective_window": 128_000, "cic_threshold": 102_400,
+             "hint_threshold": 64_000, "hard_threshold": 83_200,
+             "runtime_window": 200_000},
+            id="model-128k"),
+        pytest.param(
+            {"model_windows": {"big": 1_000_000},
+             "task_context_budget": 100_000, "global_cap": 400_000},
+            {"model_id": "big"},
+            {"active_window": 1_000_000, "strategy_window": 1_000_000,
+             "effective_window": 100_000, "cic_threshold": 80_000,
+             "hint_threshold": 50_000, "hard_threshold": 58_000,
+             "runtime_window": 200_000},
+            id="task-budget-caps-explicit-1m"),
+        pytest.param(
+            {"model_windows": {"big": 1_000_000},
+             "global_floor": 96_000, "task_context_budget": 0,
+             "global_cap": 400_000},
+            {"model_id": "big"},
+            {"active_window": 1_000_000, "strategy_window": 96_000,
+             "effective_window": 96_000, "cic_threshold": 76_800,
+             "hint_threshold": 48_000, "hard_threshold": 54_400,
+             "runtime_window": 200_000},
+            id="global-floor"),
+        pytest.param(
+            {"task_context_budget": 200_000, "global_cap": 400_000},
+            {"model_id": "deepseek-flash[1m]", "override_window": 500_000},
+            {"override_window": 400_000, "effective_window": 400_000,
+             "cic_threshold": 320_000, "hint_threshold": 200_000,
+             "hard_threshold": 328_000, "runtime_window": 400_000,
+             "has_override": True},
+            id="override-clamped-by-global-cap"),
+        pytest.param(
+            {"task_context_budget": 200_000, "global_cap": 400_000},
+            {"model_id": "deepseek-flash[1m]", "override_window": 100_000},
+            {"active_window": 200_000, "override_window": 100_000,
+             "effective_window": 100_000, "cic_threshold": 80_000,
+             "hint_threshold": 50_000, "hard_threshold": 58_000,
+             "runtime_window": 150_000, "has_override": True},
+            id="override-respects-auto-compact-floor"),
+        pytest.param(
+            {"model_windows": {"big": 1_000_000},
+             "task_context_budget": 0, "auto_compact_default": 200_000,
+             "global_cap": 400_000},
+            {"model_id": "big"},
+            {"active_window": 1_000_000, "effective_window": 1_000_000,
+             "cic_threshold": 800_000, "hint_threshold": 500_000,
+             "hard_threshold": 868_000, "runtime_window": 200_000},
+            id="explicit-1m-without-task-budget"),
+    ],
+)
+def test_resolve_context_budget_table(cfg_kwargs, resolve_kwargs, expected):
+    got = budget.resolve_context_budget(
+        config=budget.ContextBudgetConfig(**cfg_kwargs), **resolve_kwargs)
+    for field, value in expected.items():
+        assert getattr(got, field) == value, field
+
+
+def test_resolve_conservative_budget_ignores_run_and_task_shaping():
+    cfg = budget.ContextBudgetConfig(
+        model_windows={"": 1_000_000, "big": 1_000_000},
+        default_window=300_000,
+        global_floor=64_000,
+        task_context_budget=100_000,
+        cic_override=128_000,
+        cic_reset_ratio=0.7,
+        hint_ratio=0.5,
+        hard_reset_ratio=0.9,
+        output_reserve=32_000,
+    )
+    got = budget.resolve_conservative_budget(config=cfg)
+    assert got.active_window == 300_000
+    assert got.effective_window == 300_000
+    assert got.cic_threshold == 128_000
+    assert got.hint_threshold == 150_000
+    assert got.hard_threshold == 238_000
+
+
+def test_dead_role_status_uses_the_conservative_default():
+    from anvil.services.context_engine import ContextEngineMixin
+
+    engine = ContextEngineMixin()
+    engine._roles = {}
+    st = engine.status("ghost")
+    assert st["alive"] is False
+    assert st["status"] == "dead"
+    assert st["active_context_window"] == 200_000
+    assert st["context_window"] == 200_000
+    assert st["cic_threshold_tokens"] == 160_000
+    assert st["hint_tokens"] == 100_000
+    assert st["hard_limit_tokens"] == 148_000
+
+
+def test_dead_role_status_preserves_explicit_config(monkeypatch):
+    from anvil.services.context_engine import ContextEngineMixin
+
+    monkeypatch.setattr(config, "DEFAULT_CONTEXT_WINDOW", 300_000)
+    monkeypatch.setattr(config, "CONTEXT_WINDOW_FLOOR", 64_000)
+    monkeypatch.setattr(config, "TASK_CONTEXT_BUDGET_TOKENS", 100_000)
+    monkeypatch.setattr(config, "MODEL_CONTEXT_WINDOWS", {"": 1_000_000})
+    monkeypatch.setattr(config, "CIC_THRESHOLD_TOKENS", 128_000)
+    monkeypatch.setattr(config, "CIC_RESET_RATIO", 0.7)
+    monkeypatch.setattr(config, "CONTEXT_HINT_RATIO", 0.5)
+    monkeypatch.setattr(config, "CONTEXT_HARD_RESET_RATIO", 0.9)
+    monkeypatch.setattr(config, "CONTEXT_OUTPUT_RESERVE_TOKENS", 32_000)
+
+    engine = ContextEngineMixin()
+    engine._roles = {}
+    st = engine.status("ghost")
+    assert st["active_context_window"] == 300_000
+    assert st["context_window"] == 300_000
+    assert st["cic_threshold_tokens"] == 128_000
+    assert st["hint_tokens"] == 150_000
+    assert st["hard_limit_tokens"] == 238_000
+
+
+def test_live_status_reports_the_resolved_budget(env):
+    conn, wid = env
+    engine, Role = _engine(conn)
+    role = Role(role="dev", model_id="deepseek-flash[1m]",
+                current_run_id="R1")
+    engine._roles = {"dev": role}
+
+    st = engine.status("dev")
+    resolved = engine._resolved_budget(role)
+    assert st["active_context_window"] == resolved.active_window == 200_000
+    assert st["context_window"] == resolved.effective_window == 200_000
+    assert st["cic_threshold_tokens"] == resolved.cic_threshold == 160_000
+    assert st["hint_tokens"] == resolved.hint_threshold == 100_000
+    assert st["hard_limit_tokens"] == resolved.hard_threshold == 148_000
+
+    budget.set_step_override(conn, wid, "S1", window_tokens=240_000)
+    conn.commit()
+    role.context_budget_cache.invalidate()
+    st = engine.status("dev")
+    resolved = engine._resolved_budget(role)
+    assert st["active_context_window"] == resolved.active_window == 200_000
+    assert st["context_window"] == resolved.effective_window == 240_000
+    assert st["cic_threshold_tokens"] == resolved.cic_threshold == 192_000
+    assert st["hint_tokens"] == resolved.hint_threshold == 120_000
+    assert st["hard_limit_tokens"] == resolved.hard_threshold == 184_000
+
+
+def test_live_status_model_pool_windows_use_the_process_config(env, monkeypatch):
+    conn, _ = env
+    monkeypatch.setattr(config, "MODEL_CONTEXT_WINDOWS", {"custom": 100_000})
+    engine, Role = _engine(conn)
+    role = Role(role="dev", model_id="deepseek-flash[1m]",
+                model_pool=["model-128k", "custom"])
+    engine._roles = {"dev": role}
+
+    st = engine.status("dev")
+    assert st["model_pool_windows"] == [
+        {"model": "model-128k", "context_window": 128_000, "fits": True},
+        {"model": "custom", "context_window": 100_000, "fits": True},
+    ]
+    assert st["context_window"] == 100_000
 
 
 # ---- #395: the engine consumes ContextBudget, not its own math -------------
