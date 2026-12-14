@@ -1019,6 +1019,24 @@ def _migrate_knowledge_completion_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_knowledge_completion_v2(conn: sqlite3.Connection) -> None:
+    """#366: completion request hash for content-level idempotency.
+
+    Additive only; ``SCHEMA_VERSION`` stays 5 so existing databases keep
+    opening without an offline conversion. Legacy rows keep a NULL hash and
+    simply do not dedupe.
+    """
+    if _setting(conn, "schema.knowledge_completion_v2"):
+        return
+    try:
+        conn.execute(
+            "ALTER TABLE knowledge_completion_jobs ADD COLUMN request_hash TEXT")
+    except sqlite3.OperationalError:
+        pass
+    _set_setting(conn, "schema.knowledge_completion_v2", "1")
+    conn.commit()
+
+
 def _lesson_has_value(value) -> bool:
     if value is None:
         return False

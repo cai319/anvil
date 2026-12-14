@@ -480,7 +480,8 @@ export const knowledgeApi = {
       .then((r) => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); });
   },
   requestRoleKnowledgeCompletion: (role: string, noteId: string): Promise<{
-    status: "requested" | "already_complete" | "already_queued";
+    status: "requested" | "already_complete" | "already_queued" | "deduped";
+    deduped?: boolean;
     role: string;
     task_id?: string;
     run_id?: string;

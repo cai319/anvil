@@ -491,6 +491,57 @@ async def test_role_knowledge_smart_completion(client, app):
     assert updated["ready"] is True
 
 
+async def test_role_knowledge_completion_dedupes_identical_request(client, app):
+    """相同内容的 role note 补全已完成：返回 deduped，不重复创建 Run。"""
+    from anvil.db import open_conn
+    from anvil.services import knowledge_completion
+
+    await client.post(f"{API}/runtimes", json=runtime_payload())
+    await client.post(f"{API}/roles", json=role_payload())
+    created = await client.post(
+        f"{API}/me/notes",
+        json={"path": "modules/dedupe.md", "content": "旧正文",
+              "kind": "module_knowledge", "scope": "role",
+              "title": "旧标题", "tldr": "旧摘要",
+              "fields": {"use_when": "认证模块"}},
+        headers=auth_headers())
+    assert created.status_code == 200, created.text
+    note = created.json()
+
+    first = await client.post(
+        f"{API}/me/knowledge/{note['id']}/request-completion",
+        params={"role": "qa-role"}, headers=human_headers())
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "requested"
+
+    conn = open_conn(app.state.db_path)
+    try:
+        before = conn.execute(
+            "SELECT COUNT(*) AS n FROM runs WHERE prompt LIKE ?",
+            (f"%{note['id']}%",)).fetchone()["n"]
+        knowledge_completion.complete(conn, "role_note", note["id"])
+        conn.commit()
+    finally:
+        conn.close()
+
+    second = await client.post(
+        f"{API}/me/knowledge/{note['id']}/request-completion",
+        params={"role": "qa-role"}, headers=human_headers())
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert body["status"] == "deduped" and body["deduped"] is True
+    assert body["completion"]["state"] == "completed"
+
+    conn = open_conn(app.state.db_path)
+    try:
+        after = conn.execute(
+            "SELECT COUNT(*) AS n FROM runs WHERE prompt LIKE ?",
+            (f"%{note['id']}%",)).fetchone()["n"]
+    finally:
+        conn.close()
+    assert after == before, "deduped request must not create a new run"
+
+
 async def test_role_knowledge_partial_fill_is_rejected_without_completing(
         client, app):
     """部分字段补全仍不满足必须条款：422，且不能把 job 标成 completed。"""

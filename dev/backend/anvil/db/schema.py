@@ -57,6 +57,7 @@ from .migrations import (
     _migrate_inbox_cursor_cycle_v1,
     _migrate_issue_board_v1,
     _migrate_knowledge_completion_v1,
+    _migrate_knowledge_completion_v2,
     _migrate_knowledge_hits_v1,
     _migrate_knowledge_quality_v1,
     _migrate_knowledge_repos_v1,
@@ -504,6 +505,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_task_knowledge_version_v1(conn)
     _migrate_repo_split_v1(conn)
     _migrate_knowledge_completion_v1(conn)
+    # #366: content-level completion idempotency (request hash; additive).
+    _migrate_knowledge_completion_v2(conn)
     # Ticket #267: lessons lifecycle columns; archive approved-but-incomplete legacy cards.
     _migrate_lessons_lifecycle_v1(conn)
     # Ticket #268: rebuild lessons.md exports from the DB (clears append drift).

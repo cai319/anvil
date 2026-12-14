@@ -121,7 +121,9 @@ export function RoleKnowledgeTab({ roles }: { roles: Role[] }) {
           ? "该知识已满足质量要求，无需补全。"
           : result.status === "already_queued"
             ? "补全请求已在排队/处理中。"
-            : result.queued
+            : result.status === "deduped"
+              ? "内容与上次已完成的补全请求一致，已复用上次结果，不会重复补全。"
+              : result.queued
               ? `角色 ${result.role} 正在工作，补全请求已排队；当前工作结束后会用自身上下文精炼该知识。`
               : `已通知角色 ${result.role} 补全/精炼该知识；完成后刷新详情即可查看。`);
       setRefreshTick((value) => value + 1);

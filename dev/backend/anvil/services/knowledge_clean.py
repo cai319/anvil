@@ -149,6 +149,56 @@ def _effective_runtime(conn: sqlite3.Connection, runtime_id: str | None) -> str:
         return str(runtime_id or "")
 
 
+def _source_hash(source_text: str) -> str:
+    return hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+
+
+def _stored_cleaned(card: dict) -> dict | None:
+    """上次应用清洗时落盘的快照（quality_json.llm.cleaned）。"""
+    llm = (card.get("quality") or {}).get("llm")
+    if not isinstance(llm, dict):
+        return None
+    cleaned = llm.get("cleaned")
+    return cleaned if isinstance(cleaned, dict) else None
+
+
+def _reused_preview(conn: sqlite3.Connection, card: dict, stored_llm: dict,
+                    source_hash: str, runtime_id: str | None) -> dict:
+    """卡片自上次清洗后未变化：复用上次结果，不调用 LLM。"""
+    cleaned = stored_llm.get("cleaned") or {}
+    old_fields = card.get("fields") or {}
+    accepted = cleaned.get("fields")
+    accepted_fields = accepted if isinstance(accepted, dict) else {}
+    merged = cleaned.get("merged_fields")
+    merged_fields = knowledge_card.normalize_fields(
+        merged if isinstance(merged, dict) else {**old_fields, **accepted_fields})
+    title = str(cleaned.get("title") or card.get("title") or "").strip()
+    tldr = str(cleaned.get("tldr") or card.get("tldr") or "").strip()
+    body_md = knowledge_card.render_markdown(
+        title, tldr, card.get("kind") or "insight", merged_fields)
+    quality = knowledge_quality.evaluate_row({
+        **card, "title": title, "tldr": tldr, "body_md": body_md,
+        "fields": merged_fields, "status": "proposed",
+    }, "repo_knowledge")
+    return {
+        "card_id": card.get("id"),
+        "title": title,
+        "tldr": tldr,
+        "fields": accepted_fields,
+        "merged_fields": merged_fields,
+        "body_md": body_md,
+        "citations": cleaned.get("citations") or [],
+        "warnings": cleaned.get("warnings") or [],
+        "quality": quality,
+        "source_hash": source_hash,
+        "prompt_version": stored_llm.get("prompt_version") or PROMPT_VERSION,
+        "runtime_id": stored_llm.get("runtime_id")
+                      or _effective_runtime(conn, runtime_id),
+        "dry_run": True,
+        "reused": True,
+    }
+
+
 def build_preview(conn: sqlite3.Connection, card_id: str, *,
                   runtime_id: str | None = None) -> dict:
     if not _enabled():
@@ -159,6 +209,11 @@ def build_preview(conn: sqlite3.Connection, card_id: str, *,
     if card.get("status") not in ("draft", "proposed"):
         raise ConflictError("only draft/proposed cards can be cleaned")
     source_text = _source_text(conn, card)
+    source_hash = _source_hash(source_text)
+    llm = (card.get("quality") or {}).get("llm")
+    if (isinstance(llm, dict) and llm.get("source_hash") == source_hash
+            and _stored_cleaned(card) is not None):
+        return _reused_preview(conn, card, llm, source_hash, runtime_id)
     prompt = _prompt(card, source_text)
     raw = utility.generate(conn, prompt, runtime_id=runtime_id)
     data = utility.extract_json_object(raw)
@@ -191,7 +246,7 @@ def build_preview(conn: sqlite3.Connection, card_id: str, *,
         "citations": citations,
         "warnings": warnings,
         "quality": quality,
-        "source_hash": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
+        "source_hash": source_hash,
         "prompt_version": PROMPT_VERSION,
         "runtime_id": _effective_runtime(conn, runtime_id),
         "dry_run": True,
@@ -212,20 +267,39 @@ def apply_preview(conn: sqlite3.Connection, card_id: str, cleaned: dict, *,
         fields = cleaned.get("fields")
     if not isinstance(fields, dict):
         raise CleaningError("cleaned payload has no fields")
+    title = str(cleaned.get("title") or card.get("title") or "")
+    tldr = str(cleaned.get("tldr") or card.get("tldr") or "")
+    merged_fields = knowledge_card.normalize_fields(fields)
+    # 记录清洗“之后”的卡片内容哈希：下次内容未变即可直接复用本次结果。
+    post_card = {
+        **card, "title": title, "tldr": tldr, "fields": merged_fields,
+        "body_md": knowledge_card.render_markdown(
+            title, tldr, card.get("kind") or "insight", merged_fields),
+    }
+    post_hash = _source_hash(_source_text(conn, post_card))
+    accepted = cleaned.get("fields")
     quality_extra = {
         "llm": {
             "runtime_id": cleaned.get("runtime_id"),
             "prompt_version": cleaned.get("prompt_version") or PROMPT_VERSION,
             "applied_at": now_iso(),
             "citations": cleaned.get("citations") or [],
-            "source_hash": cleaned.get("source_hash"),
+            "source_hash": post_hash,
+            "cleaned": {
+                "title": title,
+                "tldr": tldr,
+                "fields": accepted if isinstance(accepted, dict) else {},
+                "merged_fields": merged_fields,
+                "citations": cleaned.get("citations") or [],
+                "warnings": cleaned.get("warnings") or [],
+            },
         }
     }
     updated = repo_knowledge.update(
         conn, card_id,
-        title=str(cleaned.get("title") or card.get("title") or ""),
-        tldr=str(cleaned.get("tldr") or card.get("tldr") or ""),
-        fields=fields,
+        title=title,
+        tldr=tldr,
+        fields=merged_fields,
         quality_extra=quality_extra,
         actor=actor,
     )

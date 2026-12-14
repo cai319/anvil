@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 from datetime import datetime, timezone
 
@@ -16,9 +18,23 @@ def _row(row) -> dict | None:
     return dict(row) if row is not None else None
 
 
+def request_hash(prompt: str | None, missing: list[str] | None = None) -> str:
+    """内容级幂等键：补全提示词 + 必须条款缺失字段集合。
+
+    只依赖内容，不依赖时间/run/wake。内容变化（含缺失字段变化）即产生新键，
+    从而允许创建新的补全 Run；内容相同则命中上次 completed job。
+    """
+    payload = json.dumps(
+        {"prompt": str(prompt or ""),
+         "missing": sorted(str(item) for item in (missing or []))},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def create_job(conn: sqlite3.Connection, *, target_type: str, target_id: str,
                role_slug: str | None = None, run_id: str | None = None,
                wake_request_id: int | None = None,
+               request_hash: str | None = None,
                status: str = "queued") -> dict:
     """创建补全任务；同一目标只允许一个未结束 job（并发请求复用）。"""
     owns_txn = not conn.in_transaction
@@ -41,6 +57,10 @@ def create_job(conn: sqlite3.Connection, *, target_type: str, target_id: str,
                 conn.execute(
                     "UPDATE knowledge_completion_jobs SET run_id=?, updated_at=? "
                     "WHERE id=?", (run_id, now_iso(), existing["id"]))
+            if request_hash and not existing["request_hash"]:
+                conn.execute(
+                    "UPDATE knowledge_completion_jobs SET request_hash=?, updated_at=? "
+                    "WHERE id=?", (request_hash, now_iso(), existing["id"]))
             if owns_txn:
                 conn.commit()
             return latest(conn, target_type, target_id) or {}
@@ -49,9 +69,10 @@ def create_job(conn: sqlite3.Connection, *, target_type: str, target_id: str,
         conn.execute(
             "INSERT INTO knowledge_completion_jobs "
             "(id, target_type, target_id, role_slug, run_id, wake_request_id, "
-            "status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            "request_hash, status, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
             (jid, target_type, target_id, role_slug, run_id, wake_request_id,
-             status, now, now),
+             request_hash, status, now, now),
         )
         if owns_txn:
             conn.commit()
@@ -68,6 +89,21 @@ def latest(conn: sqlite3.Connection, target_type: str, target_id: str) -> dict |
         "WHERE target_type=? AND target_id=? "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (target_type, target_id)).fetchone())
+
+
+def completed_match(conn: sqlite3.Connection, target_type: str, target_id: str,
+                    request_hash_value: str | None) -> dict | None:
+    """最新 completed 请求的 hash 与当前内容一致时返回该 job（可复用）。"""
+    if not request_hash_value:
+        return None
+    job = conn.execute(
+        "SELECT * FROM knowledge_completion_jobs "
+        "WHERE target_type=? AND target_id=? AND status='completed' "
+        "ORDER BY completed_at DESC, created_at DESC, rowid DESC LIMIT 1",
+        (target_type, target_id)).fetchone()
+    if job is None or job["request_hash"] != request_hash_value:
+        return None
+    return _row(job)
 
 
 def link_run(conn: sqlite3.Connection, *, wake_request_id: int,
