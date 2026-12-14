@@ -1282,6 +1282,33 @@ CREATE INDEX IF NOT EXISTS idx_rsi_observations_event
     ON rsi_observations(event_id);
 """
 
+# #382: shadow observation ledger for context-fit failures. One row per
+# (run, cause, trigger attempt); additive, no SCHEMA_VERSION bump.
+CONTEXT_REMEDIATIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS context_remediations (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id          TEXT NOT NULL,
+    task_id         TEXT,
+    workflow_id     TEXT,
+    step_id         TEXT,
+    role_slug       TEXT,
+    trigger         TEXT NOT NULL,
+    cause           TEXT NOT NULL,
+    confidence      REAL NOT NULL,
+    suggested_level TEXT NOT NULL,
+    attempt         INTEGER NOT NULL,
+    mode            TEXT NOT NULL,
+    evidence_json   TEXT NOT NULL DEFAULT '{}',
+    decision_json   TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL,
+    UNIQUE (run_id, cause, attempt)
+);
+CREATE INDEX IF NOT EXISTS idx_context_remediations_run
+    ON context_remediations(run_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_context_remediations_task
+    ON context_remediations(task_id, created_at DESC);
+"""
+
 # FTS5 is M4 (memory search); create it now if the build supports it, otherwise
 # search degrades to LIKE.
 FTS_SCHEMA = (

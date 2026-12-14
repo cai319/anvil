@@ -64,6 +64,7 @@ from .migrations import (
     _migrate_clarification_scope_ack_v1,
     _migrate_context_packet_v1,
     _migrate_context_packet_v2,
+    _migrate_context_remediations_v1,
     _migrate_context_return_v1,
     _migrate_context_return_v2,
     _migrate_context_return_v3,
