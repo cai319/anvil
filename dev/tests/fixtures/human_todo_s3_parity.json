@@ -1527,6 +1527,10 @@
         "blocker"
       ]
     },
+    "context_fit_r4": {
+      "derive_keys": [],
+      "item_id_prefixes": []
+    },
     "board_draft": {
       "derive_keys": [
         [

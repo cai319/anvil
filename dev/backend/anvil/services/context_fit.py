@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from .. import config
 from ..util import jdumps, jloads, now_iso
@@ -285,7 +285,10 @@ def record_shadow_classification(
         workflow_id: str | None = None, step_id: str | None = None,
         task_id: str | None = None, role_slug: str | None = None,
         now: str | None = None,
-        return_existing: bool = False) -> context_policy.ContextFitDecision | None:
+        return_existing: bool = False,
+        requires_acceptance_change: bool = False,
+        unattributable_ops: bool = False,
+        ) -> context_policy.ContextFitDecision | None:
     """Record one classification; the caller owns the transaction.
 
     Returns ``None`` when the run is missing or the observation already
@@ -320,8 +323,15 @@ def record_shadow_classification(
         task_attempts=task_attempts,
         r1_attempted=r1_attempted,
         r2_attempted=r2_attempted,
+        requires_acceptance_change=bool(requires_acceptance_change),
+        unattributable_ops=bool(unattributable_ops),
     )
     decision = context_policy.choose_context_fit_remediation(cause, state)
+    parameters = dict(decision.parameters or {})
+    parameters["requires_acceptance_change"] = bool(
+        requires_acceptance_change)
+    parameters["unattributable_ops"] = bool(unattributable_ops)
+    decision = replace(decision, parameters=parameters)
     attempt = _attempt(run, trigger)
     stamp = now or now_iso()
     cur = conn.execute(

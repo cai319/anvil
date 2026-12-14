@@ -15,8 +15,8 @@ from datetime import datetime, timedelta, timezone
 
 from ..util import jloads, now_iso
 from . import (
-    context_fit, context_fit_config, context_policy, ledger,
-    planning_feedback, workflow_state,
+    context_fit, context_fit_config, context_fit_escalation, context_policy,
+    ledger, planning_feedback, workflow_state,
 )
 
 TRIGGER_BY_FAILURE = {
@@ -278,15 +278,33 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
             context_policy.CONTEXT_FIT_PLANNING_FEEDBACK,
             context_policy.CONTEXT_FIT_R4,
     }:
-        planning_feedback.record(
-            conn, cause=cause,
-            trigger=planning_feedback.TRIGGER_PLANNING_EXHAUSTED,
-            task_id=wf.get("task_id"), workflow_id=workflow_id,
-            step_id=step.get("step_id"), role_slug=step.get("role_slug"),
-            run_id=run_id, confidence=decision.confidence,
-            severity=planning_feedback.SEVERITY_ELEVATED,
-            evidence={"level": decision.level, "reason": decision.reason},
-            now=stamp)
+        if decision.level == context_policy.CONTEXT_FIT_PLANNING_FEEDBACK:
+            planning_feedback.record(
+                conn, cause=cause,
+                trigger=planning_feedback.TRIGGER_PLANNING_EXHAUSTED,
+                task_id=wf.get("task_id"), workflow_id=workflow_id,
+                step_id=step.get("step_id"), role_slug=step.get("role_slug"),
+                run_id=run_id, confidence=decision.confidence,
+                severity=planning_feedback.SEVERITY_ELEVATED,
+                evidence={"level": decision.level, "reason": decision.reason},
+                now=stamp)
+        else:
+            if params.get("requires_acceptance_change"):
+                planning_feedback.record(
+                    conn, cause=cause,
+                    trigger=planning_feedback.TRIGGER_R4_SCOPING,
+                    task_id=wf.get("task_id"), workflow_id=workflow_id,
+                    step_id=step.get("step_id"),
+                    role_slug=step.get("role_slug"), run_id=run_id,
+                    confidence=decision.confidence,
+                    severity=planning_feedback.SEVERITY_ELEVATED,
+                    evidence={"level": decision.level,
+                              "reason": decision.reason},
+                    now=stamp)
+            context_fit_escalation.escalate(
+                conn, decision=decision, task_id=wf.get("task_id"),
+                workflow_id=workflow_id, step_id=step.get("step_id"),
+                role_slug=step.get("role_slug"), run_id=run_id, now=stamp)
         _emit_once(
             conn, "context.remediation_exhausted", object_id,
             {"task_id": wf.get("task_id"), "workflow_id": workflow_id,
