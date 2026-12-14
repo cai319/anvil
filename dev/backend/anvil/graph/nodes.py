@@ -28,7 +28,7 @@ from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..platform import factory
 from ..services import (
-    context_fit_config as context_fit_config_service,
+    context_budget as context_budget_service,
     context_manifest as context_manifest_service,
     context_policy as context_policy_service,
     failure_taxonomy,
@@ -275,17 +275,8 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
         env.setdefault(
             "CLAUDE_CODE_DISABLE_1M_CONTEXT",
             "1" if config.CLAUDE_DISABLE_1M_CONTEXT else "0")
-        window = config.CLAUDE_AUTO_COMPACT_WINDOW
-        try:
-            override = context_fit_config_service.get_step_override(
-                conn, run.get("workflow_id"), run.get("step_id"))
-            if override and override.get("window_tokens"):
-                cap = context_policy_service.parse_context_fit_flags().global_cap
-                window = min(int(override["window_tokens"]), int(cap))
-        except Exception:  # noqa: BLE001 — the override is additive
-            pass
         env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(
-            context_policy_service.auto_compact_window(window))
+            _runtime_auto_compact_window(conn, run))
     return (
         executable,
         list(sess.get("args_new") or []),
@@ -293,6 +284,42 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
         cwd, env, timeout, ctx, model_pool, context_window_floor,
         runtime_id, workspace_path,
     )
+
+
+def _run_field(run, key):
+    """Read one field from a run dict or sqlite Row; missing means None."""
+    try:
+        return run[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _run_step_override(conn, run) -> dict | None:
+    """The Run's per-step override, owned and read by ContextBudget (#396)."""
+    if run is None:
+        return None
+    override = context_budget_service.override_for_run(
+        conn, _run_field(run, "id"))
+    if override is not None:
+        return override
+    return context_budget_service.get_step_override(
+        conn, _run_field(run, "workflow_id"), _run_field(run, "step_id"))
+
+
+def _runtime_auto_compact_window(conn, run) -> int:
+    """Runtime auto-compact window for one Run, resolved by ContextBudget.
+
+    The engine and the runtime now derive the same window: a per-step override
+    raises it for the retry, the auto-compact floor stops it from thrashing,
+    and no override keeps the conservative 200K default.
+    """
+    override = _run_step_override(conn, run) or {}
+    budget = context_budget_service.resolve_context_budget(
+        override_window=override.get("window_tokens") or 0,
+        config=context_budget_service.ContextBudgetConfig(
+            auto_compact_default=int(config.CLAUDE_AUTO_COMPACT_WINDOW),
+            global_cap=context_policy_service.parse_context_fit_flags().global_cap))
+    return budget.runtime_window
 
 
 def _task_workspace_path(conn: sqlite3.Connection, run: dict) -> str:
@@ -751,8 +778,7 @@ def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: 
     selected_mcp = tools.get("mcp", [])
     if run is not None:
         try:
-            override = context_fit_config_service.get_step_override(
-                conn, run.get("workflow_id"), run.get("step_id"))
+            override = _run_step_override(conn, run)
         except Exception:  # noqa: BLE001
             override = None
         if override:
