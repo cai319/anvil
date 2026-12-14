@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -117,9 +118,43 @@ def resolve_runtime_id(conn: sqlite3.Connection, preferred_id: str | None = None
     return rt["id"]
 
 
+_PROMPT_PLACEHOLDER = re.compile(r"\{\{\s*prompt\s*\}\}")
+
+
+def _format_budget(value: float) -> str:
+    """5.0 -> "5"，2.5 -> "2.5"；避免把整美元预算写成浮点尾巴。"""
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def _inject_utility_args(args: list[str], templates: list[str],
+                         extra: list[str]) -> list[str]:
+    """把显式 model/预算参数插到 prompt 之前。
+
+    claude-code 用独立的 ``--`` 分隔 prompt，gemini 用 ``--prompt`` 取值旗标；
+    两者都应留在插入参数之后，否则参数会被当成 prompt 内容。
+    """
+    if not extra:
+        return args
+    idx = next(
+        (i for i, tpl in enumerate(templates) if _PROMPT_PLACEHOLDER.search(str(tpl))),
+        None,
+    )
+    if idx is None:
+        return [*args, *extra]
+    if idx > 0 and str(templates[idx - 1]).strip() in ("--", "--prompt"):
+        idx -= 1
+    return [*args[:idx], *extra, *args[idx:]]
+
+
 def generate(conn: sqlite3.Connection, prompt: str, *, runtime_id: str | None = None,
-             timeout: float | None = None) -> str:
-    """用 CLI 运行时执行一次一次性 prompt，返回其 stdout。"""
+             timeout: float | None = None, effort: str | None = None,
+             model: str | None = None, max_budget_usd: float | None = None) -> str:
+    """用 CLI 运行时执行一次一次性 prompt，返回其 stdout。
+
+    ``effort`` / ``model`` / ``max_budget_usd`` 显式覆盖 config 默认值；
+    ``model`` 为空时不传 ``--model``，``max_budget_usd <= 0`` 时不传
+    ``--max-budget-usd``。
+    """
     rt, definition = _resolve_runtime(conn, runtime_id)
     # Windows: 已注册的 .cmd/.bat 也尽量升级为原生 .exe，避免 cmd.exe 破坏中文参数。
     executable = runtime_service.effective_executable(rt["executable_path"]) or rt["executable_path"]
@@ -127,6 +162,22 @@ def generate(conn: sqlite3.Connection, prompt: str, *, runtime_id: str | None = 
     args_tpl = invocation.get("args") or []
     if not args_tpl:
         raise UtilityError(f"运行时 {rt['id']} 未定义 invocation.args，无法执行生成")
+
+    effort_value = str(
+        effort if effort is not None else config.UTILITY_EFFORT or "low").strip() or "low"
+    model_value = str(
+        model if model is not None else config.UTILITY_MODEL or "").strip()
+    budget_value = (config.UTILITY_MAX_BUDGET_USD
+                    if max_budget_usd is None else max_budget_usd)
+    try:
+        budget_number = float(budget_value or 0)
+    except (TypeError, ValueError) as exc:
+        raise UtilityError(f"无效的 max_budget_usd: {budget_value!r}") from exc
+    extra_args: list[str] = []
+    if model_value:
+        extra_args += ["--model", model_value]
+    if budget_number > 0:
+        extra_args += ["--max-budget-usd", _format_budget(budget_number)]
 
     timeout_s = float(timeout or config.UTILITY_TIMEOUT_SECONDS)
     with tempfile.TemporaryDirectory(prefix="anvil-utility-") as tmp:
@@ -141,11 +192,13 @@ def generate(conn: sqlite3.Connection, prompt: str, *, runtime_id: str | None = 
             "prompt": prompt,
             "workspace_path": tmp,
             "permission_mode": config.DEFAULT_PERMISSION_MODE,
+            "effort": effort_value,
             "task_id": "",
             "agent_slug": "utility",
             "session_token": "",
         }
         args = [render_template(str(a), ctx) for a in args_tpl]
+        args = _inject_utility_args(args, args_tpl, extra_args)
         env = {
             k: render_template(str(v), ctx)
             for k, v in (invocation.get("env") or {}).items()
