@@ -406,3 +406,27 @@ def list_remediations(conn: sqlite3.Connection, *, run_id: str | None = None,
         item["decision"] = jloads(item.pop("decision_json", "{}"), {})
         out.append(item)
     return out
+
+
+def replay_classification(conn: sqlite3.Connection, *, run_id: str,
+                          ) -> dict | None:
+    """Replay evidence/classification for a historical run without writing."""
+    run = _run_row(conn, run_id)
+    if run is None:
+        return None
+    evidence, _, _ = _evidence(conn, run)
+    cause, confidence = context_policy.classify_context_fit_with_confidence(
+        evidence)
+    flags = context_policy.parse_context_fit_flags()
+    state = context_policy.ContextFitState(
+        confidence=confidence, evidence=evidence, flags=flags)
+    decision = context_policy.choose_context_fit_remediation(cause, state)
+    return {
+        "run_id": run_id,
+        "cause": cause.value,
+        "confidence": confidence,
+        "level": decision.level,
+        "reason": decision.reason,
+        "mode": flags.mode,
+        "evidence": asdict(evidence),
+    }
