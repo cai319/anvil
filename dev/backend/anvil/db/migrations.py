@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from .constants import _add_column, _has_column, _set_setting, _setting
 from .ddl import (
+    EVAL_REPLAY_CACHE_SCHEMA,
     HUMAN_TODOS_SCHEMA,
     ISSUE_BOARD_SCHEMA,
     MENTION_DELIVERIES_SCHEMA,
@@ -343,6 +344,22 @@ def _migrate_role_evaluations_v1(conn: sqlite3.Connection) -> None:
         return
     conn.executescript(ROLE_EVALUATIONS_SCHEMA)
     _set_setting(conn, "schema.role_evaluations_v1", "1")
+    conn.commit()
+
+
+def _migrate_eval_replay_cache_v1(conn: sqlite3.Connection) -> None:
+    """#367: additive cache for baseline replay results in paired evaluation.
+
+    Rows are keyed by the immutable comparison identity (role, suite digest,
+    baseline version, item digest, eval-config digest, baseline working-set
+    hash). Candidate replays are never stored. Idempotent and additive; a
+    digest change simply produces a new key, so stale rows remain readable
+    but unreachable. ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.eval_replay_cache_v1"):
+        return
+    conn.executescript(EVAL_REPLAY_CACHE_SCHEMA)
+    _set_setting(conn, "schema.eval_replay_cache_v1", "1")
     conn.commit()
 
 
@@ -1016,6 +1033,24 @@ def _migrate_knowledge_completion_v1(conn: sqlite3.Connection) -> None:
         "ON knowledge_completion_jobs(wake_request_id)"
     )
     _set_setting(conn, "schema.knowledge_completion_v1", "1")
+    conn.commit()
+
+
+def _migrate_knowledge_completion_v2(conn: sqlite3.Connection) -> None:
+    """#366: completion request hash for content-level idempotency.
+
+    Additive only; ``SCHEMA_VERSION`` stays 5 so existing databases keep
+    opening without an offline conversion. Legacy rows keep a NULL hash and
+    simply do not dedupe.
+    """
+    if _setting(conn, "schema.knowledge_completion_v2"):
+        return
+    try:
+        conn.execute(
+            "ALTER TABLE knowledge_completion_jobs ADD COLUMN request_hash TEXT")
+    except sqlite3.OperationalError:
+        pass
+    _set_setting(conn, "schema.knowledge_completion_v2", "1")
     conn.commit()
 
 

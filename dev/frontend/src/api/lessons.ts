@@ -53,7 +53,8 @@ export const lessonsApi = {
   }): Promise<Lesson> =>
     req("PUT", `/lessons/${encodeURIComponent(id)}`, patch).then((r) => json<Lesson>(r)),
   requestLessonCompletion: (id: string): Promise<{
-    status: "requested" | "already_complete" | "already_queued";
+    status: "requested" | "already_complete" | "already_queued" | "deduped";
+    deduped?: boolean;
     role: string;
     task_id?: string;
     run_id?: string;

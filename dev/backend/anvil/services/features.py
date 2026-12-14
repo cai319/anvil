@@ -262,6 +262,21 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="evolution",
     ),
     FeatureFlag(
+        key="role_rsi_eval_baseline_cache",
+        attr="ROLE_RSI_EVAL_BASELINE_CACHE",
+        title="RSI 评估 baseline 重放缓存",
+        summary="同一 baseline 套件在多个候选间只重放一次；候选重放永不缓存。",
+        description=(
+            "开启（默认）：评估器按 suite digest、baseline version、item digest、"
+            "eval config digest 与 baseline working set hash 缓存 baseline 重放结果。"
+            "相同 key 的后续候选直接复用，任一 digest 变化即失效；候选回放始终重新执行，"
+            "不会写入缓存。缓存只复用 baseline 评分/费用数据，不改变评估结论；"
+            "eval 用量仍只记在 eval_runs.cost_json，不写入 token_usage。"
+            "关闭：每次候选评估都重新重放 baseline，回到 v1.86 行为，仅用于回滚排障。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
         key="role_evaluation_ui",
         attr="ROLE_EVALUATION_UI",
         title="角色执行评分（只读 UI）",
@@ -473,6 +488,33 @@ FLAGS: tuple[FeatureFlag, ...] = (
             "环境变量 ANVIL_SANDBOX=host-unsafe 优先于本开关。"
         ),
         category="security",
+    ),
+    FeatureFlag(
+        key="daily_review_activity_gate",
+        attr="DAILY_REVIEW_ACTIVITY_GATE",
+        title="每日复盘活动门控（v1.87）",
+        summary="角色最近 lookback 内无 Run/活动/笔记时跳过当次每日复盘。",
+        description=(
+            "开启（默认）：每日复盘 reminder 仍为所有启用角色创建；触发时若角色在"
+            "最近 24 小时（ANVIL_DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS 可调）内没有"
+            "任何 Run、活动或笔记，则跳过本次唤醒，只推进 next_fire_at 并写 "
+            "reminder.daily_review_skipped 审计。自动复盘自身的 Run 不算活动；"
+            "用户自定义 prompt 的 reminder 不受门控。关闭：恢复每天固定触发。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
+        key="daily_review",
+        attr="DAILY_REVIEW_ENABLED",
+        title="自动每日复盘（v1.87）",
+        summary="为所有启用角色自动创建并触发每日复盘 reminder。",
+        description=(
+            "开启（默认）：新建/回填角色时自动维护一条每日 09:00 复盘 reminder，"
+            "并在到期时创建唤醒。关闭：不再自动创建复盘 reminder；已存在的自动复盘"
+            " reminder 到期时只推进下次触发时间、不创建 Run，并写跳过审计。"
+            "用于整体回滚自动复盘。"
+        ),
+        category="context",
     ),
 )
 

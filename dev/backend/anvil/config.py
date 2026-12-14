@@ -599,6 +599,12 @@ ROLE_RSI_EVALUATION = _env("ANVIL_ROLE_RSI_EVALUATION", "0") == "1"
 ROLE_RSI_EVAL_AUTO = _env("ANVIL_ROLE_RSI_EVAL_AUTO", "1") == "1"
 ROLE_RSI_EVAL_SUITE = (
     _env("ANVIL_ROLE_RSI_EVAL_SUITE", "default").strip() or "default")
+# #367: reuse a baseline replay across candidates when the suite, baseline
+# version, item, eval config and baseline working set are all unchanged.
+# Candidate replays are never cached. Default on; roll back via
+# ANVIL_ROLE_RSI_EVAL_BASELINE_CACHE=0 or the matching feature flag.
+ROLE_RSI_EVAL_BASELINE_CACHE = _env(
+    "ANVIL_ROLE_RSI_EVAL_BASELINE_CACHE", "1") == "1"
 ROLE_RSI_AUTO_ROLLBACK = _env("ANVIL_ROLE_RSI_AUTO_ROLLBACK", "1") == "1"
 ROLE_RSI_RUBRIC_JUDGE = _env("ANVIL_ROLE_RSI_RUBRIC_JUDGE", "0") == "1"
 ROLE_RSI_LOCK_STRATEGY = _env("ANVIL_ROLE_RSI_LOCK_STRATEGY", "0") == "1"
@@ -626,6 +632,15 @@ KNOWLEDGE_CATALOG_MAX_REPOS = int(_env("ANVIL_KNOWLEDGE_CATALOG_MAX_REPOS", "200
 KNOWLEDGE_CINDY_MODE = _env("ANVIL_KNOWLEDGE_CINDY_MODE", "tagless")
 # 无任务上下文（reminder/直聊）的知识范围：all（现状）或 shared。
 KNOWLEDGE_TASKLESS_SCOPE = _env("ANVIL_KNOWLEDGE_TASKLESS_SCOPE", "all")
+
+# v1.87 #365 每日复盘活动门控。整体开关关闭后不再自动创建复盘 reminder；
+# 活动门控关闭后恢复「每天固定触发」的旧行为。lookback 内没有任何
+# Run/活动/笔记时，自动复盘 reminder 只推进 next_fire_at，不创建 Run。
+DAILY_REVIEW_ENABLED = _env("ANVIL_DAILY_REVIEW", "1") != "0"
+DAILY_REVIEW_ACTIVITY_GATE = _env(
+    "ANVIL_DAILY_REVIEW_ACTIVITY_GATE", "1") != "0"
+DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS = float(
+    _env("ANVIL_DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS", "24"))
 
 # v1.30 频道/任务知识作用域。频道知识默认关闭，先按试点指标验证。
 CHANNEL_KNOWLEDGE_ENABLED = _env("ANVIL_CHANNEL_KNOWLEDGE", "0") == "1"

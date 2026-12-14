@@ -12,6 +12,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta
 
+from .. import config
 from ..util import ConflictError, jdumps, now_iso, now_utc, parse_utc
 from . import ledger
 
@@ -198,6 +199,80 @@ def create_reminder_run(conn: sqlite3.Connection, role_slug: str, prompt: str) -
     return run
 
 
+def _daily_review_prompt() -> str:
+    from . import roles as roles_service  # 惰性导入避免循环
+    return roles_service.DAILY_REVIEW_PROMPT
+
+
+def _role_has_recent_activity(
+        conn: sqlite3.Connection, role_slug: str, cutoff_iso: str) -> bool:
+    """角色在 cutoff 之后是否有真实工作痕迹（Run / 活动 / 笔记）。
+
+    自动每日复盘自身的 Run 不算活动：否则每天一次的复盘会让空闲门控
+    永远命中。当前仍在运行的 reminder run 也通过 reminder_wakes 排除。
+    """
+    row = conn.execute(
+        "SELECT 1 FROM runs WHERE role_slug=? "
+        "AND COALESCE(started_at, ended_at) >= ? "
+        "AND COALESCE(prompt, '') <> ? "
+        "AND id NOT IN (SELECT run_id FROM reminder_wakes) LIMIT 1",
+        (role_slug, cutoff_iso, _daily_review_prompt())).fetchone()
+    if row is not None:
+        return True
+    if conn.execute(
+            "SELECT 1 FROM activities WHERE role_slug=? AND created_at >= ? LIMIT 1",
+            (role_slug, cutoff_iso)).fetchone() is not None:
+        return True
+    return conn.execute(
+        "SELECT 1 FROM notes WHERE role_slug=? AND "
+        "COALESCE(updated_at, created_at) >= ? LIMIT 1",
+        (role_slug, cutoff_iso)).fetchone() is not None
+
+
+def _daily_review_skip_reason(
+        conn: sqlite3.Connection, role_slug: str, prompt: str,
+        now_utc_dt: datetime) -> str | None:
+    """自动每日复盘的跳过原因；None 表示照常触发。
+
+    只门控 prompt 与 ``DAILY_REVIEW_PROMPT`` 完全一致的自动 reminder，
+    用户编辑过的自定义文案永不门控。整体开关关闭时同样只推进时间。
+    """
+    if prompt != _daily_review_prompt():
+        return None
+    if not bool(getattr(config, "DAILY_REVIEW_ENABLED", True)):
+        return "disabled"
+    if not bool(getattr(config, "DAILY_REVIEW_ACTIVITY_GATE", True)):
+        return None
+    hours = float(getattr(
+        config, "DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS", 24))
+    cutoff = (now_utc_dt - timedelta(hours=hours)).isoformat()
+    if _role_has_recent_activity(conn, role_slug, cutoff):
+        return None
+    return "no_activity"
+
+
+def _advance_reminder(conn: sqlite3.Connection, reminder_row,
+                      now_dt: datetime) -> None:
+    """推进 cron reminder 的下次触发；一次性 reminder 标记 fired。
+
+    正常触发与活动门控跳过共用同一逻辑，保证跳过也按 cron 节奏前进。
+    """
+    if reminder_row["kind"] == "cron" and reminder_row["cron_expr"]:
+        try:
+            nxt = next_cron_fire(reminder_row["cron_expr"], now_dt)
+            conn.execute(
+                "UPDATE reminders SET next_fire_at=? WHERE id=?",
+                (nxt, reminder_row["id"]))
+        except ValueError:
+            conn.execute(
+                "UPDATE reminders SET status='error' WHERE id=?",
+                (reminder_row["id"],))
+    else:
+        conn.execute(
+            "UPDATE reminders SET status='fired' WHERE id=?",
+            (reminder_row["id"],))
+
+
 def fire_due_reminders(conn: sqlite3.Connection, now: datetime | None = None) -> int:
     """触发所有到期 reminder，返回触发数量。由治理 tick 每轮调用。"""
     now_dt = now or datetime.now().astimezone()
@@ -231,23 +306,32 @@ def fire_due_reminders(conn: sqlite3.Connection, now: datetime | None = None) ->
             if r["kind"] != "when":
                 conn.execute("UPDATE reminders SET status='error' WHERE id=?", (r["id"],))
             continue
-        create_reminder_run(conn, role, r["prompt"] or "定时提醒")
+        prompt = r["prompt"] or ""
+        skip_reason = _daily_review_skip_reason(conn, role, prompt, now_utc_dt)
+        if skip_reason is not None:
+            # #365：空闲/停用时不创建 Run，只推进下次触发并留下审计。
+            ledger.emit_audit(
+                conn, role_slug=role,
+                task_id=None,
+                action="reminder.daily_review_skipped",
+                payload=jdumps({
+                    "reminder_id": r["id"],
+                    "reason": skip_reason,
+                    "lookback_hours": float(getattr(
+                        config, "DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS", 24)),
+                }),
+                now=now_iso())
+            _advance_reminder(conn, r, now_dt)
+            continue
+
+        create_reminder_run(conn, role, prompt or "定时提醒")
         ledger.emit_audit(
             conn, role_slug=role,
             task_id=None,
             action="reminder",
             payload=jdumps({"reminder_id": r["id"], "prompt": r["prompt"]}),
             now=now_iso())
-        if r["kind"] == "cron" and r["cron_expr"]:
-            try:
-                nxt = next_cron_fire(r["cron_expr"], now_dt)
-                conn.execute(
-                    "UPDATE reminders SET next_fire_at=? WHERE id=?", (nxt, r["id"])
-                )
-            except ValueError:
-                conn.execute("UPDATE reminders SET status='error' WHERE id=?", (r["id"],))
-        else:
-            conn.execute("UPDATE reminders SET status='fired' WHERE id=?", (r["id"],))
+        _advance_reminder(conn, r, now_dt)
         fired += 1
     conn.commit()
     return fired
