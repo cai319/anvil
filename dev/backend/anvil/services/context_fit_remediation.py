@@ -318,8 +318,40 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
     elif decision.level == context_policy.CONTEXT_FIT_R1:
         note = build_strategy_note(
             conn, run_id, decision, wf, step, run_row)
+    elif decision.level == context_policy.CONTEXT_FIT_R2:
+        try:
+            override = context_fit_config.get_step_override(
+                conn, workflow_id, str(step.get("step_id")))
+        except Exception:  # noqa: BLE001
+            override = None
+        current = int((override or {}).get("window_tokens") or 0)
+        if not current:
+            current = context_policy.R2_BUDGET_START_TOKENS
+        next_budget = context_policy.next_r2_budget(current)
+        if next_budget <= current:
+            context_fit_config.clear_step_override(
+                conn, workflow_id, str(step.get("step_id")))
+            _emit_once(
+                conn, "context.remediation_exhausted", object_id,
+                {"task_id": wf.get("task_id"), "workflow_id": workflow_id,
+                 "step_id": step.get("step_id"),
+                 "role": step.get("role_slug"), "cause": cause,
+                 "level": decision.level, "window_tokens": current},
+                stamp)
+            return "exhausted"
+        context_fit_config.set_step_override(
+            conn, workflow_id, str(step.get("step_id")),
+            window_tokens=next_budget, now=stamp)
+        extra["window_before"] = current
+        extra["window_after"] = next_budget
+        note = (
+            "## Budget ladder (R2)\n"
+            f"本次重试的有效窗口从 {current} 提升到 {next_budget} tokens；"
+            "只对 intrinsic_scope 生效，步骤结束后回收。\n"
+            "- 预算变大也不要整文件读取；仍先看路径/摘要。\n"
+            "- 验收项、依赖边和 HITL 不变。"
+        )
     else:
-        # R2 is owned by its own ticket; do not double-retry here.
         return "noop"
     recovery = int(step.get("recovery_count") or 0) + 1
     delay = context_policy.remediation_backoff_seconds(
@@ -369,10 +401,11 @@ def note_succeeded(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         return
     row = conn.execute(
         "SELECT cause, suggested_level, attempt FROM context_remediations "
-        "WHERE task_id=? AND step_id=? AND suggested_level IN (?,?) "
+        "WHERE task_id=? AND step_id=? AND suggested_level IN (?,?,?) "
         "ORDER BY id DESC LIMIT 1",
         (task_id, step_id, context_policy.CONTEXT_FIT_R0,
-         context_policy.CONTEXT_FIT_R1)).fetchone()
+         context_policy.CONTEXT_FIT_R1,
+         context_policy.CONTEXT_FIT_R2)).fetchone()
     if row is None:
         return
     _emit_once(
@@ -381,3 +414,5 @@ def note_succeeded(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
          "role": step.get("role_slug"), "cause": row["cause"],
          "level": row["suggested_level"], "attempt": row["attempt"]},
         now or now_iso())
+    # Revert the R2 window (and any R0 catalog reduction) after the step.
+    context_fit_config.clear_step_override(conn, workflow_id, step_id)
