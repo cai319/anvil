@@ -53,7 +53,9 @@ class SubagentTrackerMixin:
         记录完整父运行时归属（role/run/task + proc_generation/native_session_id +
         parent_tool_use_id + slice/step），但绝不参与调度决策。
         """
-        msg = ev.get("message") or {}
+        msg = ev.get("message")
+        if not isinstance(msg, dict):
+            return
         blocks = msg.get("content")
         if not isinstance(blocks, list):
             return

@@ -849,3 +849,94 @@ def test_late_result_requires_matching_generation_and_session(tmp_path):
     assert row["status"] == "completed"
     assert "匹配结果" in row["result_summary"]
     conn.close()
+
+
+# ---- #372: the hint must reach the role on the default wake path ----------
+
+
+def _hint_env(tmp_path):
+    from anvil.services import workflow as wf_service
+    from anvil.util import now_iso
+
+    conn = connect(str(tmp_path / "hint-wake.db"))
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,description,status,created_at,updated_at) "
+        "VALUES ('T1','调查','调查 answers.py','in_progress',?,?)",
+        (now, now))
+    conn.commit()
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "hinted", "role": "dev",
+         "acceptance": ["给出结论"], "subagent_hint": True},
+        {"id": "S2", "title": "plain", "role": "dev",
+         "acceptance": ["给出结论"]},
+    ]})
+    for run_id, step_id in (("R1", "S1"), ("R2", "S2")):
+        conn.execute(
+            "INSERT INTO runs (id,role_slug,task_id,status,workflow_id,step_id,"
+            " stage,started_at) VALUES (?,?,?,?,?,?,?,?)",
+            (run_id, "dev", "T1", "running", wf["id"], step_id, "work",
+             now))
+    conn.commit()
+    return conn, wf["id"]
+
+
+def _wake_packet(conn, run_id, step_id):
+    from anvil.services import context_assembler
+
+    return context_assembler.build_wake_packet(
+        conn, run_id=run_id, role="dev", task_id="T1", stage="step",
+        warm=False, slice_key=step_id, slice_id=step_id)
+
+
+def test_attachment_probe_tolerates_non_dict_stream_messages():
+    from anvil.services.daemon_common import _attachment_chars
+
+    assert _attachment_chars({"message": "plain text"}) == 0
+    assert _attachment_chars({"message": {"content": "text"}}) == 0
+
+
+def test_tracker_tolerates_non_dict_stream_messages(tmp_path):
+    """A user/text event must not crash the reader thread."""
+    conn, mgr = _manager(tmp_path)
+    role = mgr._role("dev")
+    role.current_run_id = "R1"
+    mgr._track_subagent(role, {"type": "user", "message": "plain text"})
+    mgr._track_subagent(role, {"type": "user", "message": {"content": "text"}})
+    assert role.active_subagents == {}
+    conn.close()
+
+
+def test_default_wake_packet_carries_the_subagent_hint(tmp_path):
+    conn, _ = _hint_env(tmp_path)
+    text = _wake_packet(conn, "R1", "S1").render()
+    assert "子代理调查提示（只读）" in text
+    assert "只读调查" in text
+    # The hint is advisory and never carries raw subagent output.
+    assert "不复用原始输出" in text
+    conn.close()
+
+
+def test_default_wake_packet_omits_the_hint_for_plain_steps(tmp_path):
+    conn, _ = _hint_env(tmp_path)
+    assert "子代理调查提示" not in _wake_packet(conn, "R2", "S2").render()
+    conn.close()
+
+
+def test_hint_is_omitted_when_the_runtime_lacks_subagents(tmp_path):
+    from anvil.services import runtime as runtime_service
+    from anvil.util import now_iso
+
+    conn, _ = _hint_env(tmp_path)
+    now = now_iso()
+    runtime_service.register(
+        conn, id="nocap", display_name="nocap", executable_path="/bin/true",
+        status="ready", capabilities={"supports_subagents": False})
+    conn.execute(
+        "INSERT INTO roles (slug,display_name,home_path,definition_json,"
+        "created_at,updated_at,enabled) VALUES (?,?,?,?,?,?,1)",
+        ("dev", "dev", str(tmp_path / "dev"),
+         '{"runtime": {"id": "nocap"}}', now, now))
+    conn.commit()
+    assert "子代理调查提示" not in _wake_packet(conn, "R1", "S1").render()
+    conn.close()

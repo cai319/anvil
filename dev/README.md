@@ -79,6 +79,15 @@ dev/scripts/test.sh tests/test_tokens.py -q
 `conftest` 的 `importorskip` 会静默跳过全部用例；CLI 契约测试需要 `ANVIL_BIN`，
 模型评测需要 `ANVIL_COLLAB_EVAL_CMD`。
 
+真实运行时验证规划期 `subagent_hint`（不在 CI 中，会消耗一次真实模型 turn）：
+
+```bash
+ANVIL_VERIFY_MODEL=<gateway alias> dev/scripts/verify_subagent_hint.py
+```
+
+脚本用临时 DB/工作区走默认冷唤醒包与 `DaemonManager`，检查包内有“子代理调查提示”、
+且 `run_subagents` 记录到完成的子代理；CLI 以 `dontAsk` + 只读工具 allowlist 启动。
+
 ### OpenAPI 契约同步
 
 ```bash

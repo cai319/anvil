@@ -47,7 +47,7 @@ _MODULES = frozenset({
     "runtime_errors", "runtime_process", "runtime_proposals", "runtime_quota",
     "runtime_signals", "sandbox", "sandbox_worker", "slice_criteria",
     "slice_decisions", "slice_spec", "slice_verdicts", "slices", "starvation",
-    "stuck_tasks", "subagent_tracker", "task_knowledge", "task_readiness",
+    "stuck_tasks", "subagent_hint", "subagent_tracker", "task_knowledge", "task_readiness",
     "task_workspace", "tasks",
     "templates", "tokens", "tool_import", "tooling", "utility", "wake",
     "wake_context", "weights", "work_items", "workflow", "workflow_common",

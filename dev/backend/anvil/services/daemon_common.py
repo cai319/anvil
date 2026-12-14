@@ -127,7 +127,10 @@ def _attachment_chars(ev: dict) -> int:
             return len(str(block.get("data") or block.get("content") or ""))
         return 0
 
-    content = (ev.get("message") or {}).get("content")
+    message = ev.get("message")
+    if not isinstance(message, dict):
+        return 0
+    content = message.get("content")
     if not isinstance(content, list):
         return 0
     return sum(block_chars(b) for b in content)

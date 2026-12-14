@@ -674,6 +674,18 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
             manifest_blocks=(),
         )
 
+    # #372: the per-step subagent hint travels with the cold wake packet. It
+    # must not live in the projected instruction file (that is the stable L0
+    # layer) and it grants only read-only investigation.
+    subagent_hint_text = ""
+    if run is not None:
+        try:
+            from . import subagent_hint as subagent_hint_service
+            if subagent_hint_service.enabled(conn, run):
+                subagent_hint_text = subagent_hint_service.render_block()
+        except Exception:  # noqa: BLE001 — hint failure never blocks the wake
+            subagent_hint_text = ""
+
     protocol = stage_protocol(stage, conn=conn, run=run, task=task)
     contract = _contract_block(task, slice_key)
     # 简报草稿/Roster 只属于规划与澄清阶段；步骤/回复包不重复这些规划区块。
@@ -698,8 +710,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     # 固定区块不受知识/时间线预算挪动，先算出它们占用的字符数。
     # #377：进度便签是固定小区块，计入整包预算但放在上下文末尾。
     fixed_texts = [t for t in (wake_text, stage_input, protocol,
-                               brief, roster, contract, recitation_text,
-                               planning_feedback_text) if t]
+                               brief, roster, contract, subagent_hint_text,
+                               recitation_text, planning_feedback_text) if t]
     fixed_len = len("\n\n".join(fixed_texts))
 
     def _assemble(knowledge: str, timeline: str) -> tuple[list[dict], str]:
@@ -719,6 +731,9 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
             sections.append(_section("timeline", "timeline", timeline))
         if contract:
             sections.append(_section("contract", "task_contract", contract))
+        if subagent_hint_text:
+            sections.append(_section(
+                "subagent_hint", "subagent_hint", subagent_hint_text))
         if planning_feedback_text:
             sections.append(_section(
                 "planning_feedback", "planning_feedback",
