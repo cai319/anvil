@@ -31,14 +31,9 @@ def _assignees(conn: sqlite3.Connection, task_id: str) -> list[str]:
 def _runtime_supports_subagents(conn: sqlite3.Connection,
                                 runtime_id: str | None) -> bool:
     """规划期能力：让 Cindy 知道该角色是否真能使用运行时原生 subagent。"""
-    if not runtime_id:
-        return False
-    row = runtime_service.get(conn, runtime_id) or {}
-    caps = row.get("capabilities") or {}
-    if isinstance(caps, dict) and "supports_subagents" in caps:
-        return bool(caps["supports_subagents"])
-    definition = runtime_service.load_definitions().get(runtime_id) or {}
-    return bool((definition.get("capabilities") or {}).get("supports_subagents"))
+    from . import subagent_hint
+
+    return subagent_hint.supports_subagents_for_runtime(conn, runtime_id)
 
 
 def build_roster(conn: sqlite3.Connection, task_id: str,

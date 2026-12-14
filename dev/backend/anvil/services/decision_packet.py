@@ -16,10 +16,13 @@ This module owns:
   / packet digest; new refs are appended;
 - historical packets without explicit ``origin`` tags: fall back to the
   packet's ``upstream`` list (or raw ``upstream_json``) and the
-  ``<step_id>:<evidence_id>`` id prefix baked in by ``ensure_packet``.
+  ``<step_id>:<evidence_id>`` id prefix baked in by ``ensure_packet``;
+- packet normalization/trigger facts: parsed or raw ``gate_packets`` rows are
+  normalized here for evidence/acceptance trigger rules.
 
-Callers have not migrated yet (#407); ``reviews`` keeps thin adapters that
-delegate here so external behaviour stays identical to v1.87.1.
+Callers (``reviews``, ``workflow_review``, ``interrupt_policy``, the packet API
+and tests) ask this module for evidence judgments and attach/refresh, so
+external behaviour stays identical to v1.87.1.
 """
 from __future__ import annotations
 
@@ -47,6 +50,22 @@ def _parse_utc(value) -> datetime | None:
     return dt
 
 
+def captured_is_fresh(captured_at, *, marked_fresh: bool = True,
+                      now: datetime | None = None) -> bool:
+    """The single 24h TTL rule for an evidence timestamp.
+
+    A missing or unparseable timestamp stays fresh; an explicit ``fresh=False``
+    marker always wins. All evidence entry builders, refresh paths and stale
+    checks derive from this rule.
+    """
+    if not bool(marked_fresh):
+        return False
+    dt = _parse_utc(captured_at)
+    if dt is None:
+        return True
+    return _moment(now) - dt <= timedelta(hours=EVIDENCE_TTL_HOURS)
+
+
 # ---- packet shapes / historical compatibility ---------------------------
 
 
@@ -57,6 +76,35 @@ def packet_evidence(packet: Mapping | None) -> list:
     if evidence is None:
         evidence = jloads(packet.get("evidence_json") or "[]", [])
     return evidence if isinstance(evidence, list) else []
+
+
+def packet_acceptance(packet: Mapping | None) -> list:
+    """The packet's acceptance list, accepting parsed or raw gate_packets rows."""
+    packet = packet or {}
+    acceptance = packet.get("acceptance")
+    if acceptance is None:
+        acceptance = jloads(packet.get("acceptance_json") or "[]", [])
+    return acceptance if isinstance(acceptance, list) else []
+
+
+def packet_risks(packet: Mapping | None) -> list:
+    """Risk signals carried on a parsed packet (raw rows keep ``risks_json``)."""
+    risks = (packet or {}).get("risks")
+    return risks if isinstance(risks, list) else []
+
+
+def normalize_packet(packet: Mapping | None) -> dict:
+    """Parsed packet view for trigger rules.
+
+    Accepts the parsed shape returned by ``reviews.latest_packet`` as well as a
+    raw ``gate_packets`` row. Only the fields trigger rules read are promoted
+    from raw JSON columns; raw ``risks_json`` is intentionally not promoted,
+    preserving v1.87.1 interrupt-policy trigger parity.
+    """
+    out = dict(packet or {})
+    out["evidence"] = packet_evidence(out)
+    out["acceptance"] = packet_acceptance(out)
+    return out
 
 
 def upstream_step_ids(packet: Mapping | None) -> set[str]:
@@ -114,12 +162,8 @@ def entries_for_step(step: dict, *, origin: str | None = None,
         if not isinstance(item, dict):
             continue
         captured = item.get("captured_at")
-        fresh = bool(item.get("fresh", True))
-        if captured:
-            dt = _parse_utc(captured)
-            if dt is not None:
-                fresh = fresh and (
-                    moment - dt <= timedelta(hours=EVIDENCE_TTL_HOURS))
+        fresh = captured_is_fresh(
+            captured, marked_fresh=item.get("fresh", True), now=moment)
         out.append({
             "id": str(item.get("id") or f"ev_{index + 1}"),
             "kind": str(item.get("kind") or "note"),
@@ -177,15 +221,9 @@ def entry_is_stale(entry: dict, *, now: datetime | None = None) -> bool:
     """
     if not isinstance(entry, dict):
         return False
-    if not entry.get("fresh", True):
-        return True
-    captured = entry.get("captured_at")
-    if not captured:
-        return False
-    dt = _parse_utc(captured)
-    if dt is None:
-        return False
-    return _moment(now) - dt > timedelta(hours=EVIDENCE_TTL_HOURS)
+    return not captured_is_fresh(
+        entry.get("captured_at"),
+        marked_fresh=entry.get("fresh", True), now=now)
 
 
 def packet_has_stale_evidence(packet: Mapping | None, *,
@@ -272,6 +310,36 @@ def evidence_missing(step: dict, packet: Mapping | None, *,
         conn, step, packet, task_id=task_id, run_id=run_id)
 
 
+def packet_has_unmet_acceptance(packet: Mapping | None) -> bool:
+    """Whether any acceptance criterion in the packet is still unmet."""
+    return any(
+        isinstance(item, dict) and item.get("status") == "unmet"
+        for item in packet_acceptance(packet))
+
+
+def packet_trigger_facts(step: dict, packet: Mapping | None, *,
+                         conn: sqlite3.Connection | None = None,
+                         task_id: str | None = None,
+                         run_id: str | None = None) -> set[str]:
+    """Escalation trigger facts owned by the decision packet.
+
+    Covers ``evidence_missing``, ``evidence_stale`` and ``acceptance_unmet``
+    for parsed packets and raw ``gate_packets`` rows alike. Evidence judgments
+    stay inside this module: upstream evidence resolves missing evidence, while
+    only the deciding step's own evidence can be stale.
+    """
+    packet = normalize_packet(packet)
+    facts: set[str] = set()
+    if evidence_missing(step, packet, conn=conn, task_id=task_id,
+                        run_id=run_id):
+        facts.add("evidence_missing")
+    if packet_has_marked_stale_evidence(packet):
+        facts.add("evidence_stale")
+    if packet_has_unmet_acceptance(packet):
+        facts.add("acceptance_unmet")
+    return facts
+
+
 # ---- attach / refresh ----------------------------------------------------
 
 
@@ -286,10 +354,8 @@ def refresh_entry(entry: dict, *, now: datetime | None = None) -> dict:
     refreshed = dict(entry)
     captured = refreshed.get("captured_at") or moment.isoformat()
     refreshed["captured_at"] = captured
-    dt = _parse_utc(captured)
-    within_ttl = True if dt is None else (
-        moment - dt <= timedelta(hours=EVIDENCE_TTL_HOURS))
-    refreshed["fresh"] = bool(refreshed.get("fresh", True)) and within_ttl
+    refreshed["fresh"] = captured_is_fresh(
+        captured, marked_fresh=refreshed.get("fresh", True), now=moment)
     refreshed["origin"] = "step"
     return refreshed
 

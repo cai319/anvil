@@ -28,13 +28,6 @@ COLLABORATION_PROTOCOL = prompt_text("shared/collaboration")
 
 DELEGATION_PROTOCOL = prompt_text("shared/delegation")
 
-# 仅有运行时 subagent 能力、且 Cindy 在 workflow step 标记 subagent_hint 时注入。
-# 通用只读调查协议；安全审计 step 额外注入 SUBAGENT_AUDIT_PROTOCOL。
-SUBAGENT_PROTOCOL = prompt_text("shared/subagent")
-
-# 安全审计/问题板 checker 的专用子代理协议；只注入给该任务的问题板 reviewer。
-SUBAGENT_AUDIT_PROTOCOL = prompt_text("shared/subagent-audit")
-
 # 派遣是来源 task 下的非阻塞子任务，不是顶层任务。
 DISPATCH_PROTOCOL = prompt_text("shared/dispatch")
 

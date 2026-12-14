@@ -14,6 +14,7 @@ from ..schemas import (
 from ..sandbox.errors import QuotaExceeded
 from ..services.tasks import ConflictError
 from ..services import check_ledger as check_ledger_service
+from ..services import decision_packet as decision_packet_service
 from ..services import dossier as dossier_service
 from ..services import leases as lease_service
 from ..services import metrics as metrics_service
@@ -425,7 +426,8 @@ def get_packet(wid: str, sid: str, conn=Depends(get_db),
             "role": step.get("kind") == "decision" and step["status"] == "running"
             and authority in ("ai", "joint"),
             "authority": authority,
-            "stale_evidence": review_service.packet_has_stale_evidence(packet),
+            "stale_evidence": decision_packet_service.packet_has_stale_evidence(
+                packet),
         },
     }
 
