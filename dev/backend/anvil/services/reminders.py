@@ -189,7 +189,8 @@ def create_reminder_run(conn: sqlite3.Connection, role_slug: str, prompt: str) -
             was_alive = False
 
     run = runs_service.create_run(
-        conn, role_slug, None, prompt=prompt, completion_policy="turn")
+        conn, role_slug, None, prompt=prompt, completion_policy="turn",
+        aux_context=True)
     conn.execute(
         "INSERT OR REPLACE INTO reminder_wakes (run_id, role_slug, was_alive, created_at) "
         "VALUES (?,?,?,?)",

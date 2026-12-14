@@ -13,6 +13,7 @@ scope                 unique key                                 stage
 slice                 ``(workflow_id, slice_id, stage)``          ``work`` only
 task                  ``(role_slug, task_id, stage)``             planning/clarify
 global                ``(role_slug, NULL, NULL)``                 —
+aux                   ``(role_slug, NULL, stage)``                aux:<run_id>
 reply                 ``(reply_run_id)``                          reply
 ====================  =========================================  ================
 
@@ -64,7 +65,8 @@ def coordinates(*, role_slug: str, task_id: str | None = None,
     if not str(role_slug or "").strip():
         raise ValueError("role_slug is required for a context slot")
     scope = v18x_context.slot_scope(
-        reply_run_id=reply_run_id, slice_id=slice_id, task_id=task_id)
+        reply_run_id=reply_run_id, slice_id=slice_id, task_id=task_id,
+        stage=stage)
     stage_text = str(stage or "").strip() or None
     if scope == "slice":
         # Business Slices only ever use stage=work; verify/fix/decide are

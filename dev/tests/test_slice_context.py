@@ -8,9 +8,10 @@ from anvil import db as db_module
 from anvil.db import connect
 from anvil.services import daemon as daemon_service
 from anvil.services import daemon_common
+from anvil.services import runs as runs_service
 from anvil.services import tasks as tasks_service
 from anvil.services import workflow as workflow_service
-from anvil.util import jdumps, now_iso
+from anvil.util import jdumps, jloads, now_iso
 
 pytest.importorskip("anvil.graph")
 
@@ -57,6 +58,96 @@ def test_context_key_stage_is_additive_and_roundtrips():
     assert task_stage == "T1::stage::decide"
     assert daemon_service.context_parts_full(task_stage) == ("T1", None, "decide")
     assert daemon_service.context_parts(task_stage) == ("T1", None)
+
+
+def test_global_stage_resolves_to_an_independent_slot():
+    """#364: a staged no-task slot is its own address; no stage stays legacy."""
+    # No stage: byte-identical to the months-old shared global key.
+    assert daemon_service.context_key(None) == "__global__"
+    assert daemon_service.context_parts_full("__global__") == (None, None, None)
+
+    # A stage on a no-task slot resolves to __global__::stage::<stage>.
+    aux = daemon_service.context_key(None, stage="aux:run-1")
+    assert aux == "__global__::stage::aux:run-1"
+    other = daemon_service.context_key(None, stage="aux:run-2")
+    assert aux != other != daemon_service.context_key(None)
+    assert daemon_service.context_parts_full(aux) == (None, None, "aux:run-1")
+    assert daemon_service.task_id_of(aux) is None
+    assert daemon_service.slice_key_of(aux) is None
+    assert daemon_service.stage_of(aux) == "aux:run-1"
+    # A blank stage is still the legacy global slot.
+    assert daemon_service.context_key(None, stage="  ") == "__global__"
+
+
+def test_aux_run_allocates_fresh_slot_and_audit(tmp_path, monkeypatch):
+    """#364: a taskless aux run gets its own aux:<run_id> stage + audit."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "data" / "agents")
+    conn = connect(str(tmp_path / "aux.db"))
+    try:
+        first = runs_service.create_run(
+            conn, "qa", None, prompt="daily review",
+            completion_policy="turn", aux_context=True)
+        second = runs_service.create_run(
+            conn, "qa", None, prompt="reminder",
+            completion_policy="turn", aux_context=True)
+
+        assert first["stage"] == f"aux:{first['id']}"
+        assert second["stage"] == f"aux:{second['id']}"
+        assert first["stage"] != second["stage"]
+        # The stored stage resolves to the independent no-task slot.
+        assert daemon_service.context_key(
+            None, stage=first["stage"]) == (
+                f"__global__::stage::aux:{first['id']}")
+        # A one-shot aux run is turn-scoped, not a task run waiting for submit.
+        assert runs_service.completes_on_turn_end(first) is True
+
+        audits = conn.execute(
+            "SELECT payload_json FROM audit "
+            "WHERE action='context.aux_slot_allocated' ORDER BY id").fetchall()
+        assert len(audits) == 2
+        payload = jloads(audits[0]["payload_json"], {})
+        assert payload["run_id"] == first["id"]
+        assert payload["stage"] == first["stage"]
+        assert payload["scope"] == "aux"
+    finally:
+        conn.close()
+
+
+def test_aux_fresh_context_flag_rolls_back_to_global(tmp_path, monkeypatch):
+    """#364 rollback: with the flag off an aux caller keeps the legacy slot."""
+    monkeypatch.setattr(config, "AUX_FRESH_CONTEXT", False)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "data" / "agents")
+    conn = connect(str(tmp_path / "aux-off.db"))
+    try:
+        run = runs_service.create_run(
+            conn, "qa", None, prompt="daily review",
+            completion_policy="turn", aux_context=True)
+        assert run["stage"] is None
+        assert daemon_service.context_key(
+            None, stage=run["stage"]) == "__global__"
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM audit "
+            "WHERE action='context.aux_slot_allocated'").fetchone()["n"] == 0
+    finally:
+        conn.close()
+
+
+def test_rsi_reflection_never_uses_aux_slot(tmp_path, monkeypatch):
+    """RSI reflection owns __rsi_reflect__ and is not an aux caller."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "data" / "agents")
+    conn = connect(str(tmp_path / "rsi.db"))
+    try:
+        run = runs_service.create_run(
+            conn, "qa", None, origin="rsi_reflect")
+        assert run["stage"] is None
+        assert daemon_service.context_key(
+            str(run.get("task_id")), origin="rsi_reflect") == (
+                daemon_common.RSI_REFLECT_TASK_KEY)
+    finally:
+        conn.close()
 
 
 def test_stage_context_key_persists_and_roundtrips(tmp_path, monkeypatch):

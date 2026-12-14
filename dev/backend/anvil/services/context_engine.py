@@ -392,7 +392,8 @@ class ContextEngineMixin:
         )
         # v1.8x #210/#224 shadow: explicit context-slot address, workflow
         # coordinate and TTL window. ``role_task_sessions`` stays authoritative.
-        shadow_scope = slot_scope(slice_id=slice_id, task_id=task_id)
+        shadow_scope = slot_scope(
+            slice_id=slice_id, task_id=task_id, stage=stage)
         shadow_context_slot(
             conn,
             role_slug=r.role,

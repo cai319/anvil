@@ -680,6 +680,11 @@ DAILY_REVIEW_ACTIVITY_GATE = _env(
 DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS = float(
     _env("ANVIL_DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS", "24"))
 
+# v1.87 #364 无任务 aux Run 使用独立的 aux:<run_id> 会话槽，不再续跑
+# 几个月未更换的 __global__ 会话（每日复盘、提醒、lesson/note 补齐）。
+# 关闭后 aux 调用方回退到旧 __global__ 槽；默认开启，可一键回滚。
+AUX_FRESH_CONTEXT = _env("ANVIL_AUX_FRESH_CONTEXT", "1") != "0"
+
 # v1.30 频道/任务知识作用域。频道知识默认关闭，先按试点指标验证。
 CHANNEL_KNOWLEDGE_ENABLED = _env("ANVIL_CHANNEL_KNOWLEDGE", "0") == "1"
 CHANNEL_KNOWLEDGE_CIC_CHARS = int(_env("ANVIL_CHANNEL_KNOWLEDGE_CIC_CHARS", "1200"))

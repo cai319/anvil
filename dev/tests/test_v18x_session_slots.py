@@ -195,6 +195,31 @@ def test_global_slot_is_representable(tmp_path):
         conn.close()
 
 
+def test_aux_slot_is_independent_of_the_legacy_global_slot(tmp_path):
+    """#364: a staged no-task aux slot must not overwrite the shared global one."""
+    conn = connect(str(tmp_path / "slots.db"))
+    try:
+        global_slot = _bind(conn, task_id=None, workflow_id=None,
+                            slice_id=None, stage=None, session_id="sess-global")
+        aux_slot = _bind(conn, task_id=None, workflow_id=None, slice_id=None,
+                         stage="aux:run-1", session_id="sess-aux")
+        assert aux_slot != global_slot
+
+        global_row = conn.execute(
+            "SELECT * FROM context_slots WHERE slot_id=?", (global_slot,)).fetchone()
+        assert global_row["scope"] == "global"
+        assert global_row["stage"] is None
+        assert global_row["session_id"] == "sess-global"
+
+        aux_row = conn.execute(
+            "SELECT * FROM context_slots WHERE slot_id=?", (aux_slot,)).fetchone()
+        assert aux_row["scope"] == "aux"
+        assert aux_row["stage"] == "aux:run-1"
+        assert aux_row["session_id"] == "sess-aux"
+    finally:
+        conn.close()
+
+
 def test_reaper_reclaims_expired_idle_bindings_and_retains_audit(tmp_path):
     conn = connect(str(tmp_path / "slots.db"))
     try:

@@ -217,7 +217,10 @@ def context_key(task_id: str | None, slice_key: str | None = None,
     if origin == "rsi_reflect":
         return RSI_REFLECT_TASK_KEY
     if not task_id:
-        return GLOBAL_TASK_KEY
+        # #364: a staged no-task slot is its own address
+        # (__global__::stage::<stage>); without a stage the legacy global key
+        # stays byte-identical.
+        return context_policy.global_slot(stage=stage)
     component = str(slice_id or "").strip() or slice_key
     key = f"{task_id}{CONTEXT_SEP}{component}" if component else str(task_id)
     stage_text = str(stage or "").strip()
@@ -238,6 +241,9 @@ def context_parts_full(
     if CONTEXT_STAGE_SEP in text:
         text, stage = text.split(CONTEXT_STAGE_SEP, 1)
         stage = stage or None
+    if text == GLOBAL_TASK_KEY:
+        # #364: __global__::stage::<stage> is still a taskless slot.
+        return (None, None, stage)
     if CONTEXT_SEP in text:
         task_id, slice_key = text.split(CONTEXT_SEP, 1)
         return (task_id or None, slice_key or None, stage)
