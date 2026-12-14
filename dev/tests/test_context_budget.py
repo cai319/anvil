@@ -285,3 +285,21 @@ def test_engine_with_override_uses_the_resolved_budget(env):
     assert engine._hint_threshold(role) == 120_000
     # The adapter read is cached per Run; a second resolution is identical.
     assert engine._resolved_budget(role) == resolved
+
+
+def test_override_above_the_cap_keeps_the_legacy_cic_budget():
+    """The effective window is clamped; the CIC bound still sees the row.
+
+    Before #395 the engine clamped the effective window but passed the stored
+    override to the CIC threshold. A hand-edited row must resolve the same way.
+    """
+    cfg = budget.ContextBudgetConfig(
+        task_context_budget=200_000,
+        cic_override=450_000,
+        global_cap=400_000,
+    )
+    got = budget.resolve_context_budget(
+        model_id="deepseek-flash[1m]", override_window=500_000, config=cfg)
+    assert got.override_window == 400_000
+    assert got.effective_window == 400_000
+    assert got.cic_threshold == 450_000

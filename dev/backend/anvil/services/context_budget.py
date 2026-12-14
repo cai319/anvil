@@ -130,16 +130,19 @@ def resolve_context_budget(
     strategy = context_window_policy.strategy_context_window(
         candidates, floors=(context_window_floor, cfg.global_floor))
 
-    override = _positive(override_window) or 0
-    if override:
+    requested_override = _positive(override_window) or 0
+    if requested_override:
         cap = _cap(cfg.global_cap)
-        effective = max(1, min(override, cap))
-        override = effective
+        override = max(1, min(requested_override, cap))
+        effective = override
     else:
+        override = 0
         effective = context_window_policy.effective_context_window(
             strategy, task_context_budget=cfg.task_context_budget)
 
-    cic_budget = override or cfg.task_context_budget
+    # The CIC override is still bounded by the *stored* override, exactly as
+    # the engine did before #395; the effective window is the clamped one.
+    cic_budget = requested_override or cfg.task_context_budget
     cic = context_window_policy.cic_threshold(
         effective,
         override=cfg.cic_override,
