@@ -208,6 +208,7 @@ def step_decide(
 示例:
   anvil step escalate WF-1 S6 --reason "高风险发布，证据不足" --proposed-decision reject
   anvil step escalate WF-1 S6 --reason "需要人工确认" --triggers risk,compliance
+  anvil step escalate WF-1 S6 --reason "附本步骤新鲜证据后升级" --evidence-file evidence.json
 
 规则: 只用于 decision 步骤；升级后 packet 留给自然人最终决定。
 """)
@@ -219,15 +220,28 @@ def step_escalate(
     proposed_decision: str = typer.Option(
         "", "--proposed-decision", help="建议结论 approve|reject"),
     proposed_feedback: str = typer.Option("", "--proposed-feedback"),
+    evidence_file: str = typer.Option(
+        "", "--evidence-file",
+        help="本步骤新鲜证据 JSON 文件（数组：{kind: file|artifact|job|url, ref, sha256?}）"),
     json_out: bool = typer.Option(False, "--json"),
 ):
-    """证据不足/风险超限时把决策升级给自然人。"""
-    out = _call("POST", f"/api/v1/workflows/{workflow_id}/steps/{step_id}/escalate", {
+    """证据不足/风险超限时把决策升级给自然人（可附带新鲜证据）。"""
+    body: dict = {
         "reason": reason,
         "triggers": _csv(triggers),
         "proposed_decision": proposed_decision or None,
         "proposed_feedback": proposed_feedback or None,
-    })
+    }
+    if evidence_file:
+        try:
+            body["evidence"] = json.loads(_read_text_file(evidence_file))
+        except (OSError, json.JSONDecodeError) as exc:
+            _usage_error(f"无法读取 --evidence-file: {exc}",
+                         "证据 JSON 顶层必须是数组。")
+        if not isinstance(body["evidence"], list):
+            _usage_error("--evidence-file 顶层必须是 JSON 数组",
+                         "每项 {kind: file|artifact|job|url, ref, sha256?}。")
+    out = _call("POST", f"/api/v1/workflows/{workflow_id}/steps/{step_id}/escalate", body)
     if json_out:
         _emit(out, True)
     else:

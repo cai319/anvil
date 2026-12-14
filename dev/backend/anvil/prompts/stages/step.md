@@ -29,6 +29,6 @@ CLI 用法不确定时先运行 `anvil <command> -h`（含动作、参数与示�
 · 若你认为 loop 结构（阶段/角色/轮次）需要调整，执行 `anvil task mention $ANVIL_TASK_ID --to cindy "具体诉求"`，由 planner 重新定制；反馈后停止本轮等待新 workflow。
 ## 完成方式
 如果本步骤是 plan_slices（切片计划）步骤：先盘点项目，再按步骤说明给出的格式写切片 JSON，执行 `anvil step plan <工作流ID> <步骤ID> --file <slices.json>`；**不要**用 `anvil step submit`。
-如果本步骤是 decision（决策）步骤：只审阅依赖步骤的产出与证据，不亲自实现；用步骤说明中给出的 `anvil step decide <工作流ID> <步骤ID> --approve --feedback "..."` 或 `--reject --feedback "具体问题与修改要求"` 结束，**不要**用 `anvil step submit`。证据缺失/过期、验收未满足或风险超限时不要强行通过，执行 `anvil step escalate <工作流ID> <步骤ID> --reason "原因"` 交自然人裁定。
+如果本步骤是 decision（决策）步骤：只审阅依赖步骤的产出与证据，不亲自实现；用步骤说明中给出的 `anvil step decide <工作流ID> <步骤ID> --approve --feedback "..."` 或 `--reject --feedback "具体问题与修改要求"` 结束，**不要**用 `anvil step submit`。证据缺失、本步骤证据过期、验收未满足或风险超限时不要强行通过：用 `--evidence-file` 补交本步骤新鲜证据（decide/escalate），或执行 `anvil step escalate <工作流ID> <步骤ID> --reason "原因"` 交自然人裁定；刷新只重建证据包，不能复活上游旧证据。
 其它步骤完成后**必须**执行步骤说明中给出的 `anvil step submit <工作流ID> <步骤ID> --summary "<结论 + 交付件清单，让人类看懂>"`；若步骤要求证据，用 `--evidence-file <evidence.json>` 附文件/测试/命令/产物/链接，文件证据只能使用 repo 或 agent home 内的相对路径。不要调用 `anvil task submit` 或 `anvil task claim`。
 只修改本步骤范围内的文件；越界提交会被拒绝。

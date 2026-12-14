@@ -433,7 +433,8 @@ def escalate_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str | 
                   reason: str, triggers: list[str] | None = None,
                   proposed_decision: str | None = None,
                   proposed_feedback: str | None = None,
-                  run_id: str | None = None) -> dict:
+                  run_id: str | None = None,
+                  evidence: list | None = None) -> dict:
     """AI decider escalates to a human; the packet stays open for human decision."""
     wf = get_workflow(conn, wid)
     task_id = wf["task_id"] if wf else None
@@ -441,7 +442,7 @@ def escalate_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str | 
             conn, task_id, required=True, wait_seconds=2.0):
         return _escalate_step_locked(
             conn, wid, step_id, role, reason, triggers,
-            proposed_decision, proposed_feedback, run_id)
+            proposed_decision, proposed_feedback, run_id, evidence=evidence)
 
 
 def _escalate_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
@@ -449,7 +450,8 @@ def _escalate_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                           triggers: list[str] | None = None,
                           proposed_decision: str | None = None,
                           proposed_feedback: str | None = None,
-                          run_id: str | None = None) -> dict:
+                          run_id: str | None = None,
+                          evidence: list | None = None) -> dict:
     from . import runs as runs_service
 
     now = now_iso()
@@ -475,6 +477,16 @@ def _escalate_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         raise ConflictError("escalation reason is required")
     packet = reviews.ensure_packet(
         conn, wf, step, created_by=role or "system", commit=False)
+    if evidence is not None:
+        from . import evidence as evidence_service
+
+        resolved = evidence_service.resolve(
+            conn, evidence, task_id=wf["task_id"],
+            run_id=run_id or step.get("run_id"))
+        entries = resolved.as_entries()
+        if entries:
+            reviews.attach_packet_evidence(conn, packet["id"], entries)
+            packet = reviews.latest_packet(conn, wid, step_id) or packet
     triggers = sorted(set(triggers or []) | set(
         reviews.escalation_triggers(
             step, packet, conn=conn, task_id=wf["task_id"],

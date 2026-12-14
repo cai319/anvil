@@ -690,14 +690,31 @@ def test_step_transitions_publish_activities(conn):
     payloads = [json.loads(r["payload_json"]) for r in conn.execute(
         "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='step' ORDER BY id"
     ).fetchall()]
-    assert any(p["slice_id"] == "A.scope" and p["status"] == "running" for p in payloads)
+    # slice_id 是 cycle_key（切片 A），不再写 step_id（A.scope）。
+    assert any(p["slice_id"] == "A" and p["status"] == "running" for p in payloads)
 
     wf = _finish(conn, wf, "A.scope", "范围确认")
     payloads = [json.loads(r["payload_json"]) for r in conn.execute(
         "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='step' ORDER BY id"
     ).fetchall()]
-    assert any(p["slice_id"] == "A.scope" and p["status"] == "approved"
+    assert any(p["slice_id"] == "A" and p["status"] == "approved"
                and p.get("summary") == "范围确认" for p in payloads)
+
+
+def test_step_activity_slice_id_is_cycle_key_not_step_id(conn):
+    """活动 payload 的 slice_id 是切片坐标；loop/切片步骤的 step_id 不同。"""
+    from anvil.services.workflow_common import _step_activity
+
+    _step_activity(
+        conn, "T1", "developer",
+        {"step_id": "S1", "cycle_key": "A.implement", "title": "实现"},
+        "running")
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='step' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    payload = json.loads(row["payload_json"])
+    assert payload["slice_id"] == "A.implement"
+    assert payload["slice_id"] != "S1"
 
 
 def test_large_flat_workflow_without_decision_is_rejected(conn):
