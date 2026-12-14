@@ -636,6 +636,10 @@ TASK_WORKSPACE_CLEANUP_ENABLED = _env(
     "ANVIL_TASK_WORKSPACE_CLEANUP", "1") != "0"
 DEFERRED_PROJECTION = _env("ANVIL_DEFERRED_PROJECTION", "1") != "0"
 CONTEXT_MANIFEST_ENABLED = _env("ANVIL_CONTEXT_MANIFEST", "1") != "0"
+# #363：工作区指令文件只写 L0 稳定前缀（系统提示/职责/instruction/workflow/原则），
+# 易变的任务/频道/主题知识、笔记、经验与任务正文改由 Context Packet 与唤醒增量投递，
+# 保证 prompt cache 前缀在会话内字节稳定。默认关闭（保守上线），关闭即恢复旧投影。
+PROJECTION_STABLE_ONLY = _env("ANVIL_PROJECTION_STABLE_ONLY", "0") == "1"
 # 单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。
 CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
     "ANVIL_CONTEXT_ASSEMBLER_V2", "1") != "0"

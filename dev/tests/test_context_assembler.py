@@ -90,6 +90,25 @@ def test_planning_packet_contains_each_section_once(conn):
     assert "TIMELINEUNIQUE" in text
 
 
+def test_stable_projection_defers_volatile_knowledge_to_packet(conn, tmp_path):
+    """#363：易变知识只进入 Context Packet，不写进 L0 指令文件。"""
+    task = _task(conn)
+    packet_text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert "SNAPSHOTUNIQUE" in packet_text
+
+    target = tmp_path / "CLAUDE.md"
+    render.project_instruction(
+        target, "# 角色指令", task, system_prompt="SYS",
+        notes=["SNAPSHOTUNIQUE"], task_knowledge="SNAPSHOTUNIQUE",
+        stable_only=True)
+    text = target.read_text(encoding="utf-8")
+    assert "SYS" in text
+    assert "SNAPSHOTUNIQUE" not in text
+    assert "## 任务" not in text
+
+
 def test_brief_is_read_live_from_db(conn):
     task = _task(conn)
     first = context_assembler.build_wake_packet(
