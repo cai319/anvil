@@ -358,6 +358,84 @@ def test_warm_packet_is_delta_only(conn):
     assert "task_state" in names
 
 
+def test_cold_packet_dedupes_projection_l0_blocks(conn):
+    """#373: L0 已由投影写入的原则/能力不再在冷包里重复注入。"""
+    task = _task(conn)
+    home = config.AGENTS_DIR / "dev"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "PRINCIPLES.md").write_text(
+        "PRINCIPLEUNIQUE 始终先验证再提交。\n", encoding="utf-8")
+
+    full = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert "PRINCIPLEUNIQUE" in full
+    assert "## 可用能力" in full
+
+    deduped = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        dedupe_projection=True).render()
+    assert "PRINCIPLEUNIQUE" not in deduped
+    assert "## 可用能力" not in deduped
+    # 契约/验收等冷唤醒必选内容仍然完整。
+    assert "## 任务契约" in deduped
+    assert "覆盖 alg=none" in deduped
+
+
+def test_cold_reply_packet_trigger_message_appears_once(conn):
+    """#373: reply 触发消息只在阶段输入出现，不在时间线再重复一次。"""
+    task = _task(conn)
+    tasks_service.comment(
+        conn, task["id"], "pm", "TRIGGERUNIQUE 请确认验收口径")
+    run = runs_service.create_run(
+        conn, "dev", task["id"],
+        prompt=("[anvil:reply]你在任务会话中被 pm @：\n"
+                "TRIGGERUNIQUE 请确认验收口径\n\n请评估该反馈并回复你的判断与依据。"))
+    text = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"],
+        stage="reply", dedupe_projection=True).render()
+    assert text.count("TRIGGERUNIQUE 请确认验收口径") == 1
+    # 触发消息仍作为回复阶段输入保留。
+    assert "请评估该反馈并回复你的判断与依据" in text
+
+
+def test_warm_generic_task_packet_is_delta_only(conn):
+    """#373: 非阶段 task run 的热唤醒也只给增量，不再重发通用协议/任务正文/时间线。"""
+    task = _task(conn)
+    run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="GENERICTASK 普通任务正文")
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"], stage="task",
+        warm=True, wake_note="WAKENOTE 增量")
+    text = packet.render()
+
+    assert packet.warm is True
+    assert packet.protocol == ""
+    assert render.PROTOCOL not in text
+    assert "GENERICTASK 普通任务正文" not in text
+    assert "## 最近 25 条消息" not in text
+    assert "WAKENOTE 增量" in text
+    names = {section["name"] for section in packet.sections}
+    assert names <= {"wake_note", "unread", "task_state"}
+
+
+def test_warm_generic_findings_packet_is_delta_only(conn):
+    """#373: findings run 的热唤醒同样不重发 findings 协议与正文。"""
+    task = _task(conn)
+    run = runs_service.create_run(
+        conn, "dev", task["id"],
+        prompt="[anvil:findings]FINDINGSTRIGGER 请复核问题板")
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"],
+        stage="findings", warm=True, wake_note="WAKENOTE 增量")
+    text = packet.render()
+
+    assert packet.protocol == ""
+    assert render.FINDING_PROTOCOL not in text
+    assert "FINDINGSTRIGGER 请复核问题板" not in text
+    assert "WAKENOTE 增量" in text
+
+
 def test_warm_packet_reports_workflow_state_without_body(conn):
     """warm 包给出当前 workflow 状态摘要，但不带简报正文。"""
     from anvil.services import workflow as workflow_service
