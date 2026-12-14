@@ -1423,14 +1423,15 @@ def process_exit_node(state: dict, config) -> dict:
             return {}
         # §7.4：退出但未 submit 永不 completed；非零→failed，否则 abandoned。
         # 失败分类（P0-4）：优先用泵入的分类（如 platform_timeout），否则按退出码归因。
+        explicit = str(payload_failure) if payload_failure else None
+        # #301/P3: always read the bounded log tail on a terminal exit, not only
+        # for a non-zero code. A provider quota/TPD failure frequently ends the
+        # CLI with exit 0 (or None) after the provider refuses the request; the
+        # evidence is in the log, not the exit code.
+        log_tail = runs_service.read_log_tail_text(run.get("log_path"))
         if exit_code not in (None, 0):
             # 失败分类（#301）：显式分类优先；否则用运行时输出/日志尾部证据
             # 归一化 quota/rate-limit，未知证据仍按 agent_exit_<code>。
-            explicit = str(payload_failure) if payload_failure else None
-            # 只对没有平台分类、或仅有 agent_exit_* 兜底分类的 run 读日志取证。
-            log_tail = None
-            if explicit is None or explicit.startswith("agent_exit_"):
-                log_tail = runs_service.read_log_tail_text(run.get("log_path"))
             failure_class = failure_taxonomy.classify_failure(
                 exit_code, explicit=explicit, log_tail=log_tail,
                 structured_evidence=payload.get("failure_evidence"))
@@ -1445,12 +1446,29 @@ def process_exit_node(state: dict, config) -> dict:
         else:
             # one-shot job（completion_policy='turn'）在进程正常退出时就是完成；
             # 任务 run 仍遵守「未 submit 永不 completed」的旧契约。
-            terminal = ("completed" if str(
+            turn_completion = str(
                 run.get("completion_policy") or "submit") == "turn"
-                else "abandoned")
-            terminal_set = runs_service.set_status(
-                conn, run_id, terminal, ended_at=now_iso(),
-                from_statuses=run_status.EXECUTING_RUN_STATUSES)
+            # P3: a zero/None exit can still be a provider limit. Only fail when
+            # the evidence proves it and this is not a successful turn
+            # completion; otherwise keep the legacy completed/abandoned outcome.
+            provider_limit = (None if turn_completion else
+                              failure_taxonomy.provider_limit_failure(
+                                  log_tail,
+                                  payload.get("failure_evidence")))
+            if provider_limit is not None:
+                log_tail_ref = failure_taxonomy.build_log_tail_reference(
+                    run_id, run.get("log_path"))
+                terminal_set = runs_service.set_status(
+                    conn, run_id, "failed", ended_at=now_iso(),
+                    failure_class=provider_limit,
+                    failure_message=payload.get("failure_message"),
+                    failure_log_tail_ref=log_tail_ref,
+                    from_statuses=run_status.EXECUTING_RUN_STATUSES)
+            else:
+                terminal = "completed" if turn_completion else "abandoned"
+                terminal_set = runs_service.set_status(
+                    conn, run_id, terminal, ended_at=now_iso(),
+                    from_statuses=run_status.EXECUTING_RUN_STATUSES)
         # CAS 失败说明 run 已被并发写者（提交/评审/人工释放）接管；
         # 不要清理不属于本次退出终态的角色状态。
         if terminal_set:

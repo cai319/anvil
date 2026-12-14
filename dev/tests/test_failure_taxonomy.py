@@ -75,6 +75,20 @@ def test_log_tail_reference_missing_file_is_none(tmp_path):
     assert taxonomy.build_log_tail_reference("R-1", None) is None
 
 
+def test_provider_limit_helper_recognizes_quota_and_rate_limit():
+    """P3: the extracted helper returns the real class or None (no fallback)."""
+    assert taxonomy.provider_limit_failure(
+        "429 TPD daily token quota exhausted") == "quota_exhausted"
+    assert taxonomy.provider_limit_failure("HTTP 429 Too Many Requests") == (
+        "rate_limited")
+    assert taxonomy.provider_limit_failure("boom: TypeError") is None
+    assert taxonomy.provider_limit_failure(None) is None
+    # Structured evidence is accepted just like classify_failure.
+    assert taxonomy.provider_limit_failure(
+        None, {"error": {"type": "insufficient_quota"}}) == "quota_exhausted"
+    assert taxonomy.provider_limit_failure(None, {"weird": object()}) is None
+
+
 def test_provider_limit_classes_are_non_retryable():
     from anvil.scheduler_phases import RecoveryHelpersMixin
 

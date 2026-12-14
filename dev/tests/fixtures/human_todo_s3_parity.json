@@ -1531,6 +1531,10 @@
       "derive_keys": [],
       "item_id_prefixes": []
     },
+    "step_failure": {
+      "derive_keys": [],
+      "item_id_prefixes": []
+    },
     "board_draft": {
       "derive_keys": [
         [

@@ -197,6 +197,29 @@ def test_one_escalation_per_quota_incident(env):
     assert incident["run_id"] == run_b
 
 
+def test_escalation_carries_workflow_and_step_for_resume(env):
+    """P3: the provider-limit card knows which step to retry after resume."""
+    conn = env
+    task = tasks_service.create(conn, title="alpha", assignee="qa-alpha")
+    stamp = now_iso()
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, workflow_id, step_id, "
+        " started_at) VALUES ('R-STEP','qa-alpha',?,'running','W-STEP','S1',?)",
+        (task["id"], stamp))
+    conn.commit()
+    assert runs_service.set_status(
+        conn, "R-STEP", "failed", ended_at=now_iso(),
+        failure_class="quota_exhausted",
+        failure_log_tail_ref=_log_ref("R-STEP"),
+        from_statuses=("running",))
+
+    todo = _open_blocker_todos(conn)[0]
+    incident = todo.context["runtime_quota_incident"]
+    assert incident["runtime_id"] == RT_A
+    assert incident["workflow_id"] == "W-STEP"
+    assert incident["step_id"] == "S1"
+
+
 def test_new_incident_after_success_creates_a_new_card(env):
     conn = env
     task = tasks_service.create(conn, title="alpha", assignee="qa-alpha")

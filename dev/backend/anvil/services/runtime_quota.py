@@ -239,7 +239,9 @@ def _create_escalation(conn: sqlite3.Connection, *, runtime_id: str,
                        task_id: str, failure_class: str,
                        failure_log_tail_ref: dict | None, run_id: str | None,
                        incident_started_at: str,
-                       open_until: str) -> dict | None:
+                       open_until: str,
+                       workflow_id: str | None = None,
+                       step_id: str | None = None) -> dict | None:
     """Create the single HumanTodo for this incident through #307's seam."""
     from . import blocker_escalation  # lazy: avoids an import cycle
 
@@ -259,6 +261,11 @@ def _create_escalation(conn: sqlite3.Connection, *, runtime_id: str,
                 "opened_at": incident_started_at,
                 "open_until": open_until,
                 "task_id": str(task_id),
+                # P3 resume-and-retry: the failing run's workflow/step lets the
+                # inbox card resume the runtime and retry the exact step once
+                # the provider recovers. Null for plain (non-step) runs.
+                "workflow_id": workflow_id,
+                "step_id": step_id,
             }})
     except Exception:  # noqa: BLE001 —— escalation must not break run status
         return None
@@ -268,7 +275,9 @@ def observe_provider_failure(
         conn: sqlite3.Connection, *, task_id: str | None, role: str | None,
         run_id: str | None, failure_class: str | None,
         failure_log_tail_ref: dict | None = None, ended_at: str | None = None,
-        now: datetime | None = None) -> dict | None:
+        now: datetime | None = None,
+        workflow_id: str | None = None,
+        step_id: str | None = None) -> dict | None:
     """Open/refresh the runtime incident and create at most one escalation.
 
     Called from the run status path for ``quota_exhausted``/``rate_limited``
@@ -316,7 +325,8 @@ def observe_provider_failure(
                                   if isinstance(failure_log_tail_ref, dict)
                                   else None),
             run_id=run_id, incident_started_at=_iso(started) or now_iso(),
-            open_until=_iso(open_until) or now_iso())
+            open_until=_iso(open_until) or now_iso(),
+            workflow_id=workflow_id, step_id=step_id)
         if result:
             escalation_todo_id = result.get("todo_id")
             escalation_object_id = result.get("object_id")

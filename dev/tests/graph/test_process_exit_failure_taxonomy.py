@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from anvil.db import open_conn
 from anvil.scheduler import Scheduler
 from anvil.services import runs as runs_service
 
-from tests.graph.conftest import make_env
+from tests.graph.conftest import make_env, seed_task_run
 
 
 def _running_run(env, log_text: str = "") -> tuple[str, Path]:
@@ -68,6 +70,70 @@ def test_process_exit_refines_generic_agent_exit_process(tmp_path, monkeypatch):
     env["orch"].pump(env["db_path"], rid, "process_exit",
                      {"exit_code": 1, "failure_class": "agent_exit_process"})
     assert _get(env, rid)["failure_class"] == "rate_limited"
+
+
+def _start_task_run_with_log(env, log_text: str):
+    run = seed_task_run(env)
+    conn = open_conn(env["db_path"])
+    try:
+        runs_service.set_status(conn, run["id"], "running")
+        path = Path(run["log_path"])
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(log_text + "\n")
+    finally:
+        conn.close()
+    return run["id"], path
+
+
+@pytest.mark.parametrize("exit_code", [0, None])
+def test_process_exit_zero_or_none_quota_is_failed_and_opens_circuit(
+        tmp_path, monkeypatch, exit_code):
+    """P3: a provider quota failure with exit 0/None is failed, not abandoned."""
+    env = make_env(tmp_path, monkeypatch)
+    rid, path = _start_task_run_with_log(
+        env, "[assistant] 429 Too Many Requests: daily token quota exhausted (TPD)")
+
+    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": exit_code})
+
+    run = _get(env, rid)
+    assert run["status"] == "failed"
+    assert run["failure_class"] == "quota_exhausted"
+    assert run["failure_log_tail_ref"]["run_id"] == rid
+    assert run["failure_log_tail_ref"]["log_path"] == str(path)
+
+    from anvil.services import runtime_quota
+    conn = open_conn(env["db_path"])
+    try:
+        incident = runtime_quota.get_incident(conn, "claude-code")
+    finally:
+        conn.close()
+    assert incident is not None and incident["state"] == "open"
+    assert incident["failure_class"] == "quota_exhausted"
+    assert incident["escalation_todo_id"]  # exactly one escalation card
+
+
+def test_process_exit_zero_exit_ordinary_log_stays_abandoned(tmp_path, monkeypatch):
+    env = make_env(tmp_path, monkeypatch)
+    rid, _path = _start_task_run_with_log(env, "[assistant] done, no submit")
+    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": 0})
+    assert _get(env, rid)["status"] == "abandoned"
+
+
+def test_process_exit_turn_completion_with_quota_text_stays_completed(
+        tmp_path, monkeypatch):
+    """A successful turn completion is never reclassified from log text alone."""
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    try:
+        run = runs_service.create_run(
+            conn, "dev", task_id=None, completion_policy="turn")
+        runs_service.set_status(conn, run["id"], "running")
+        with open(Path(run["log_path"]), "a", encoding="utf-8") as fh:
+            fh.write("[assistant] 429 Too Many Requests (historical)\n")
+    finally:
+        conn.close()
+    env["orch"].pump(env["db_path"], run["id"], "process_exit", {"exit_code": 0})
+    assert _get(env, run["id"])["status"] == "completed"
 
 
 def _seed_failed_task_run(env, *, failure_class: str, run_id: str = "R-LIMIT"):

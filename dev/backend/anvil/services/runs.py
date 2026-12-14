@@ -587,7 +587,9 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
                     role=prev["role_slug"], run_id=run_id,
                     failure_class=failure_class,
                     failure_log_tail_ref=failure_log_tail_ref,
-                    ended_at=ended_at or now_iso())
+                    ended_at=ended_at or now_iso(),
+                    workflow_id=prev["workflow_id"],
+                    step_id=prev["step_id"])
             except sqlite3.OperationalError:
                 # Pre-migration database: additive table is created on startup.
                 pass

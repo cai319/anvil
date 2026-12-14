@@ -43,6 +43,7 @@ SOURCE_IDS: frozenset[str] = frozenset({
     "runtime_proposal",
     "sla_overdue",
     "slice_decision",
+    "step_failure",
     "step_wake_budget",
     "task_review",
 })
@@ -79,7 +80,6 @@ UNIQUE_SHAPE_SOURCES: dict[tuple[str, str, str], str] = {
     ("l2_request", "mention", "reply"): "mention_reply",
     ("l4_notice", "mention", "acknowledge_notice"): "notice",
     ("l2_request", "blocker", "escalate"): "blocker_escalation",
-    ("l2_request", "workflow_step", "escalate"): "context_fit_r4",
     ("l3_ops", "blocker", "escalate"): "blocker_escalation",
     ("l1_gate", "workflow_step", "rework_escalation"): "rework_escalation",
     ("l1_gate", "task", "rework_escalation"): "rework_escalation",

@@ -10,7 +10,9 @@ from ..util import ConflictError, jdumps, jloads, now_iso
 from ..workflow_limits import (
     REWORK_CEILING_CLAMPED_EVENT, UNLIMITED_REWORK, rework_ceiling,
 )
-from .failure_taxonomy import NON_RETRYABLE_FAILURE_CLASSES
+from .failure_taxonomy import (
+    NON_RETRYABLE_FAILURE_CLASSES, PROVIDER_LIMIT_FAILURE_CLASSES,
+)
 from . import (
     context_window_policy, leases, ledger, reviews, slice_decisions, step_wake_budget,
     workflow_state,
@@ -1564,7 +1566,11 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     max_attempts = max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
     # #369: a Run that exhausted its token budget must not be retried
     # automatically; a human raises the cap or splits the Slice first.
-    retryable = fc not in NON_RETRYABLE_FAILURE_CLASSES
+    # P3: a provider quota/rate-limit failure is not retryable either — the
+    # runtime circuit pauses dispatch and a human resumes when the provider
+    # recovers, then retries this exact step.
+    retryable = (fc not in NON_RETRYABLE_FAILURE_CLASSES
+                 and fc not in PROVIDER_LIMIT_FAILURE_CLASSES)
     step_nudges = int(step.get("nudge_count") or 0)
     step_recoveries = int(step.get("recovery_count") or 0)
     # #370: an automatic recovery costs STEP_MAX_NUDGES wake units. If the
@@ -1609,7 +1615,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         retried = workflow_state.reset_step(
             conn, wid, step_id, from_statuses=("running",),
             fields={"run_id": None, "started_at": None, "ended_at": None,
-                    "summary": reason, "failure_reason": category,
+                    "summary": reason, "failure_reason": fc,
                     "recovery_count": recovery, "next_retry_at": next_at,
                     "lease_id": None, "fence_token": 0, "nudge_count": 0,
                     "last_nudge_at": None, "failure_note": failure_note},
@@ -1622,7 +1628,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             _clear_technical_failure_session(
                 conn, wf, step, failure_note, daemon=daemon)
         _step_activity(conn, wf["task_id"], step["role_slug"], step, "retrying", reason,
-                       extra={"failure_reason": category, "attempt": recovery,
+                       extra={"failure_reason": fc, "attempt": recovery,
                               "retry_at": next_at, "backoff_seconds": int(delay),
                               "context_cleared": bool(failure_note)})
         leases.release(conn, step.get("lease_id"), commit=False)
@@ -1630,7 +1636,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         return
     failed = workflow_state.transition_step(
         conn, wid, step_id, "failed", from_statuses=("running",),
-        fields={"summary": reason, "failure_reason": category,
+        fields={"summary": reason, "failure_reason": fc,
                 "recovery_count": recovery, "next_retry_at": None,
                 "lease_id": None, "fence_token": 0, "ended_at": now,
                 "failure_note": None}, now=now)
@@ -1638,7 +1644,23 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         conn.commit()
         return
     _step_activity(conn, wf["task_id"], step["role_slug"], step, "failed", reason,
-                   extra={"failure_reason": category, "attempt": recovery})
+                   extra={"failure_reason": fc, "attempt": recovery})
+    # P3: a terminal, non-provider, non-wake-budget ``step_stalled`` failure
+    # would otherwise be invisible (no automatic nudge/recovery, no card). One
+    # non-blocking inbox card carries the workflow/step ids so the human can
+    # resume the runtime and retry this exact step.
+    if fc == "step_stalled":
+        try:
+            from . import runtime_quota, step_failure
+            step_failure.escalate(
+                conn, workflow_id=wid, step_id=step_id,
+                task_id=wf["task_id"], role_slug=step.get("role_slug"),
+                reason=reason,
+                runtime_id=runtime_quota.runtime_of_role(
+                    conn, step.get("role_slug")),
+                now=now)
+        except Exception:  # noqa: BLE001 —— escalation must not break failure path
+            pass
     # #370: the step's total wake budget is exhausted — escalate exactly once
     # and never nudge or auto-recover this step again (it is terminal).
     if fc == step_wake_budget.FAILURE_CLASS and config.STEP_WAKE_BUDGET_ENFORCE:
