@@ -12,7 +12,7 @@ drift, so this module owns the composition:
   ``clear_step_override`` / ``override_for_run``) owns the additive
   ``context_fit_step_overrides`` row and caches it per Run.
 
-The resolution delegates every primitive to ``context_policy`` on purpose: the
+The resolution delegates every primitive to ``context_window_policy`` on purpose: the
 policy stays the single source of truth for window, threshold and alias
 semantics, while this module owns how they compose for one Run. Behaviour is
 byte-equivalent to the previous engine/runtime composition for the same
@@ -27,9 +27,9 @@ import sqlite3
 from dataclasses import dataclass
 
 from ..util import jdumps, jloads, now_iso
-from . import context_policy
+from . import context_fit_policy, context_window_policy
 
-DEFAULT_GLOBAL_CAP = context_policy.DEFAULT_CONTEXT_FIT_GLOBAL_CAP
+DEFAULT_GLOBAL_CAP = context_fit_policy.DEFAULT_CONTEXT_FIT_GLOBAL_CAP
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,17 +43,17 @@ class ContextBudgetConfig:
     """
 
     model_windows: dict | None = None
-    default_window: int = context_policy.DEFAULT_CONTEXT_WINDOW
-    gateway_1m_window: int = context_policy.GATEWAY_ALIAS_WINDOW
+    default_window: int = context_window_policy.DEFAULT_CONTEXT_WINDOW
+    gateway_1m_window: int = context_window_policy.GATEWAY_ALIAS_WINDOW
     global_floor: int = 0
     task_context_budget: int = 0
     cic_override: int = 0
-    cic_reset_ratio: float = context_policy.CIC_RESET_RATIO
-    hint_ratio: float = context_policy.HINT_RATIO
-    hard_reset_ratio: float = context_policy.HARD_RESET_RATIO
-    output_reserve: int = context_policy.OUTPUT_RESERVE_TOKENS
-    auto_compact_default: int = context_policy.DEFAULT_CONTEXT_WINDOW
-    auto_compact_floor: int = context_policy.AUTO_COMPACT_MIN_WINDOW
+    cic_reset_ratio: float = context_window_policy.CIC_RESET_RATIO
+    hint_ratio: float = context_window_policy.HINT_RATIO
+    hard_reset_ratio: float = context_window_policy.HARD_RESET_RATIO
+    output_reserve: int = context_window_policy.OUTPUT_RESERVE_TOKENS
+    auto_compact_default: int = context_window_policy.DEFAULT_CONTEXT_WINDOW
+    auto_compact_floor: int = context_window_policy.AUTO_COMPACT_MIN_WINDOW
     global_cap: int = DEFAULT_GLOBAL_CAP
 
 
@@ -109,7 +109,7 @@ def resolve_context_budget(
     role/global floors.
     """
     cfg = config or ContextBudgetConfig()
-    model_window, known = context_policy.model_window_info(
+    model_window, known = context_window_policy.model_window_info(
         model_id,
         configured=cfg.model_windows,
         default_window=cfg.default_window,
@@ -121,13 +121,13 @@ def resolve_context_budget(
 
     candidates = [active]
     candidates.extend(
-        context_policy.model_window(
+        context_window_policy.model_window(
             model,
             configured=cfg.model_windows,
             default_window=cfg.default_window,
             gateway_1m_window=cfg.gateway_1m_window)
         for model in (model_pool or ()))
-    strategy = context_policy.strategy_context_window(
+    strategy = context_window_policy.strategy_context_window(
         candidates, floors=(context_window_floor, cfg.global_floor))
 
     override = _positive(override_window) or 0
@@ -136,23 +136,23 @@ def resolve_context_budget(
         effective = max(1, min(override, cap))
         override = effective
     else:
-        effective = context_policy.effective_context_window(
+        effective = context_window_policy.effective_context_window(
             strategy, task_context_budget=cfg.task_context_budget)
 
     cic_budget = override or cfg.task_context_budget
-    cic = context_policy.cic_threshold(
+    cic = context_window_policy.cic_threshold(
         effective,
         override=cfg.cic_override,
         reset_ratio=cfg.cic_reset_ratio,
         task_context_budget=cic_budget)
-    hint = context_policy.hint_threshold(
+    hint = context_window_policy.hint_threshold(
         effective, hint_ratio=cfg.hint_ratio)
-    hard = context_policy.hard_threshold(
+    hard = context_window_policy.hard_threshold(
         effective,
         reset_ratio=cfg.hard_reset_ratio,
         output_reserve=cfg.output_reserve)
     runtime_base = override if override else cfg.auto_compact_default
-    runtime = context_policy.auto_compact_window(
+    runtime = context_window_policy.auto_compact_window(
         runtime_base,
         default_window=cfg.auto_compact_default,
         floor=cfg.auto_compact_floor)

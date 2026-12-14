@@ -20,7 +20,7 @@ from ..db import open_conn
 from ..sandbox.env import HOST_SESSION_ENV, host_session_keys
 from ..util import (decode_child_output, force_utf8_stdio, jdumps, jloads, now_iso,
                     scrub_agent_env)
-from . import context_budget, context_policy, ledger
+from . import context_budget, context_window_policy, ledger
 
 # 兼容旧导入（daemon.py 仍按这个名字导入）；实际清洗以 host_session_keys 为准，
 # 以便同时覆盖 ANVIL_SANDBOX_STRIP_ENV 与 CODEX_SANDBOX*。
@@ -51,7 +51,7 @@ def _clean_env(extra: dict[str, str]) -> dict[str, str]:
 
 def _hard_limit_for(window: int) -> int:
     """给定窗口的硬阈值；0 比例表示关闭（返回窗口+1）。"""
-    return context_policy.hard_threshold(
+    return context_window_policy.hard_threshold(
         window,
         reset_ratio=float(config.CONTEXT_HARD_RESET_RATIO),
         output_reserve=int(config.CONTEXT_OUTPUT_RESERVE_TOKENS))
@@ -191,14 +191,14 @@ def frame_user_message(text: str) -> str:
 
 
 # 槽格式由 ContextPolicy 统一定义；旧键逐字节保持不变。
-GLOBAL_TASK_KEY = context_policy.GLOBAL_TASK_KEY
+GLOBAL_TASK_KEY = context_window_policy.GLOBAL_TASK_KEY
 RSI_REFLECT_TASK_KEY = "__rsi_reflect__"
 
 
-CONTEXT_SEP = context_policy.CONTEXT_SEP
+CONTEXT_SEP = context_window_policy.CONTEXT_SEP
 # 可选 stage 维度：追加在 task/slice 之后，例如 T1::slice::A::stage::verify。
 # 旧键没有该后缀，解析与输出保持完全一致。
-CONTEXT_STAGE_SEP = context_policy.CONTEXT_STAGE_SEP
+CONTEXT_STAGE_SEP = context_window_policy.CONTEXT_STAGE_SEP
 
 
 _ALL_SLOTS = object()
@@ -220,7 +220,7 @@ def context_key(task_id: str | None, slice_key: str | None = None,
         # #364: a staged no-task slot is its own address
         # (__global__::stage::<stage>); without a stage the legacy global key
         # stays byte-identical.
-        return context_policy.global_slot(stage=stage)
+        return context_window_policy.global_slot(stage=stage)
     component = str(slice_id or "").strip() or slice_key
     key = f"{task_id}{CONTEXT_SEP}{component}" if component else str(task_id)
     stage_text = str(stage or "").strip()

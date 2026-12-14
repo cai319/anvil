@@ -19,7 +19,7 @@ from ..public_contract import strip_deprecated_cycle_fields
 from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
                     now_iso, now_utc, parse_utc, safe_repo_segment,
                     validate_repo_name)
-from . import context_policy
+from . import context_window_policy
 from . import ledger
 from . import roles as roles_service
 from . import tasks as tasks_service
@@ -220,7 +220,7 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         aux_context and not task_id and not str(stage or "").strip()
         and getattr(config, "AUX_FRESH_CONTEXT", False))
     if aux_allocated:
-        stage = f"{context_policy.AUX_STAGE_PREFIX}{rid}"
+        stage = f"{context_window_policy.AUX_STAGE_PREFIX}{rid}"
     worktree = _worktree_path(rid)
     log_path = _log_path(role_slug, rid)
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -268,7 +268,7 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
             conn, role_slug=role_slug, task_id=None,
             action="context.aux_slot_allocated",
             payload={"role": role_slug, "run_id": rid, "stage": stage,
-                     "context_key": context_policy.aux_slot(rid),
+                     "context_key": context_window_policy.aux_slot(rid),
                      "scope": "aux"},
             now=now_iso(),
         )
