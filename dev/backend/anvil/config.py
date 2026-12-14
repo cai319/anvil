@@ -167,6 +167,11 @@ INTERRUPT_POLICY_REVISION_ENFORCE = (
 
 # Utility LLM 调用（AI 生成画像/角色）经默认 CLI 运行时执行；同步请求的超时（秒）。
 UTILITY_TIMEOUT_SECONDS = float(_env("ANVIL_UTILITY_TIMEOUT", "120"))
+# 一次性辅助调用的思考强度 / 模型 / 单次预算（美元）。保守默认：low effort，
+# 不覆盖模型，不设预算（<=0 表示不传 --max-budget-usd）。
+UTILITY_EFFORT = _env("ANVIL_UTILITY_EFFORT", "low")
+UTILITY_MODEL = _env("ANVIL_UTILITY_MODEL", "")
+UTILITY_MAX_BUDGET_USD = float(_env("ANVIL_UTILITY_MAX_BUDGET_USD", "0") or "0")
 
 # 问题板 → 外部问题跟踪服务器。测试只发空 list，给较短超时；正式提交可能批量较大。
 # connect 单独限制：DNS/TCP 建连慢时不必耗掉整个读超时，报错也能区分阶段。

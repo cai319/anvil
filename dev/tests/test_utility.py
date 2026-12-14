@@ -40,6 +40,79 @@ def _add_runtime(conn, tmp_path: Path, user_dir: Path, rid: str, body: str) -> N
         conn, id=rid, display_name=rid, executable_path=sys.executable, status="ready")
 
 
+def _add_argv_runtime(conn, tmp_path: Path, user_dir: Path, rid: str,
+                      args: list[str]) -> None:
+    """注册一个把渲染后 argv 以 JSON 打印出来的假运行时。"""
+    script = tmp_path / f"{rid}.py"
+    script.write_text(
+        "import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+    definition = {
+        "id": rid,
+        "display_name": rid,
+        "invocation": {"args": [str(script), *args], "cwd": "{{ workspace_path }}"},
+    }
+    (user_dir / f"{rid}.yaml").write_text(
+        yaml.safe_dump(definition, allow_unicode=True), encoding="utf-8")
+    runtime_service.register(
+        conn, id=rid, display_name=rid, executable_path=sys.executable, status="ready")
+
+
+def _render_argv(conn, *args, **kwargs) -> list[str]:
+    import json
+    return json.loads(utility.generate(conn, "hello", *args, **kwargs))
+
+
+def test_generate_renders_effort_instead_of_literal(tmp_path, monkeypatch):
+    """真实 claude-code 模板带 ``{{ effort }}``；utility 必须渲染为 low。"""
+    user_dir, _ = _prepare_dirs(tmp_path, monkeypatch)
+    conn = connect(str(tmp_path / "test.db"))
+    _add_argv_runtime(conn, tmp_path, user_dir, "argv",
+                      ["--print", "--effort", "{{ effort }}", "--", "{{ prompt }}"])
+
+    argv = _render_argv(conn, runtime_id="argv")
+
+    assert "{{ effort }}" not in argv
+    assert argv[argv.index("--effort") + 1] == config.UTILITY_EFFORT
+    assert argv[-1] == "hello"
+
+
+def test_generate_accepts_explicit_effort_and_model(tmp_path, monkeypatch):
+    user_dir, _ = _prepare_dirs(tmp_path, monkeypatch)
+    conn = connect(str(tmp_path / "test.db"))
+    _add_argv_runtime(conn, tmp_path, user_dir, "argv",
+                      ["--print", "--effort", "{{ effort }}", "--", "{{ prompt }}"])
+
+    argv = _render_argv(conn, runtime_id="argv", effort="medium", model="cli-model")
+
+    sep = argv.index("--")
+    assert argv[sep - 4:sep] == ["--effort", "medium", "--model", "cli-model"]
+    assert argv[-1] == "hello"
+
+
+def test_generate_omits_model_when_empty(tmp_path, monkeypatch):
+    user_dir, _ = _prepare_dirs(tmp_path, monkeypatch)
+    conn = connect(str(tmp_path / "test.db"))
+    _add_argv_runtime(conn, tmp_path, user_dir, "argv",
+                      ["--print", "--effort", "{{ effort }}", "--", "{{ prompt }}"])
+
+    argv = _render_argv(conn, runtime_id="argv")
+
+    assert "--model" not in argv
+
+
+def test_generate_passes_max_budget_when_positive(tmp_path, monkeypatch):
+    user_dir, _ = _prepare_dirs(tmp_path, monkeypatch)
+    conn = connect(str(tmp_path / "test.db"))
+    _add_argv_runtime(conn, tmp_path, user_dir, "argv",
+                      ["--print", "--effort", "{{ effort }}", "--", "{{ prompt }}"])
+
+    argv = _render_argv(conn, runtime_id="argv", max_budget_usd=2.5)
+
+    idx = argv.index("--max-budget-usd")
+    assert argv[idx + 1] == "2.5"
+    assert argv.index("--") > idx + 1
+
+
 def test_generate_uses_ready_runtime_as_fallback(tmp_path, monkeypatch):
     """没有显式默认时，退到第一个 ready 运行时。"""
     user_dir, _ = _prepare_dirs(tmp_path, monkeypatch)
