@@ -881,9 +881,12 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         conn, run, role, effective, run_home=run_home)
     proj = effective.get("projection") or {}
     # #373: 冷包会单独投递易变知识；投影只写 L0，避免同一事实出现两次。
-    stable_projection = bool(getattr(app_config, "PROJECTION_STABLE_ONLY", False))
-    if _deferred_to_cold_packet(conn, run, task, effective):
-        stable_projection = True
+    # 但只有常驻会话（或确实由冷包投递）才有“别处”可投递：one-shot 运行把完整
+    # prompt 交给 CLI，稳定投影会把易变知识整段丢掉，因此保持完整投影。
+    stable_projection = _deferred_to_cold_packet(
+        conn, run, task, effective) or (
+            bool(getattr(app_config, "PROJECTION_STABLE_ONLY", False))
+            and bool(_persistent_session(conn, effective)))
     ctx = memory_service.context_for_task(
         conn, run["role_slug"], task, memo=memo, run_id=run_id,
         slice_key=run.get("cycle_key") or run.get("slice_key"),

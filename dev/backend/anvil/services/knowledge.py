@@ -297,7 +297,12 @@ def _base_where(role: str, task_id: str | None, scope: str,
             params.append(task_id)
     else:
         clauses.append("n.scope<>'unclassified'")
-    if not include_snapshots:
+    if include_snapshots:
+        # #377: snapshots may be retrieved on request, but wake-time recitations
+        # are context state the assembler injects explicitly; never duplicate
+        # them as generic "related knowledge".
+        clauses.append("n.kind<>'recitation'")
+    else:
         # #377: recitations are wake-time state, not retrievable knowledge; the
         # context assembler injects them explicitly so they must not show up as
         # duplicate "related knowledge".
@@ -857,14 +862,19 @@ def get_knowledge(conn: sqlite3.Connection, role_slug: str, note_id: str, *,
 
 def knowledge_index(conn: sqlite3.Connection, role_slug: str,
                     task_id: str | None = None) -> dict:
+    # #377: task snapshots and wake-time recitations are internal context, not
+    # knowledge entries. They must not inflate the index counts or appear here.
+    hidden_kinds = "kind NOT IN ('task_snapshot','recitation')"
+    hidden_n_kinds = "n.kind NOT IN ('task_snapshot','recitation')"
     role_counts = {r["kind"]: r["n"] for r in conn.execute(
         "SELECT kind, COUNT(*) AS n FROM notes WHERE role_slug=? AND scope='role' "
-        "GROUP BY kind", (role_slug,)).fetchall()}
+        f"AND {hidden_kinds} GROUP BY kind",
+        (role_slug,)).fetchall()}
     task_counts = {}
     if task_id:
         task_counts = {r["kind"]: r["n"] for r in conn.execute(
             "SELECT kind, COUNT(*) AS n FROM notes WHERE role_slug=? "
-            "AND scope='task' AND task_id=? GROUP BY kind",
+            f"AND scope='task' AND task_id=? AND {hidden_kinds} GROUP BY kind",
             (role_slug, task_id)).fetchall()}
     top = conn.execute(
         "SELECT n.id, n.path, n.kind, n.repo, n.repo_id, "
@@ -873,6 +883,7 @@ def knowledge_index(conn: sqlite3.Connection, role_slug: str,
         "n.title, n.tldr, n.content, n.fields_json "
         "FROM notes n LEFT JOIN knowledge_repos kr ON kr.id=n.repo_id "
         "WHERE n.role_slug=? AND n.scope='role' "
+        f"AND {hidden_n_kinds} "
         "ORDER BY COALESCE(n.updated_at, n.created_at) DESC LIMIT 8",
         (role_slug,)).fetchall()
     recent = []

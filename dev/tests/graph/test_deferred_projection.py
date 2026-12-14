@@ -64,6 +64,52 @@ def test_packet_dedupe_off_keeps_legacy_projection(tmp_path, monkeypatch):
         conn.close()
 
 
+def _stable_flag_env(tmp_path, monkeypatch, *, persistent):
+    data = tmp_path / "data"
+    (data / "agents" / "dev").mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    monkeypatch.setattr(config, "PROJECTION_STABLE_ONLY", True)
+    monkeypatch.setattr(config, "CONTEXT_PACKET_DEDUPE", True)
+    monkeypatch.setattr(
+        nodes, "_persistent_session",
+        lambda conn, effective: {"ok": True} if persistent else None)
+    db = str(tmp_path / "stable.db")
+    conn = connect(db)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,description,status,created_at,updated_at) "
+        "VALUES ('T1','稳定投影','TASKDESCRIPTION 一次性运行也要看到','in_progress',?,?)",
+        (now, now))
+    conn.commit()
+    run = runs_service.create_run(
+        conn, "dev", "T1", prompt="STEPBODY 步骤正文",
+        step_id="S1", workflow_id="W1")
+    return conn, db, run
+
+
+def test_stable_flag_keeps_full_projection_for_one_shot_runtime(
+        tmp_path, monkeypatch):
+    """#373: one-shot runtimes receive no packet, so volatile knowledge stays."""
+    conn, db, run = _stable_flag_env(tmp_path, monkeypatch, persistent=False)
+    try:
+        text = _projected_text(conn, db, run)
+        assert "TASKDESCRIPTION 一次性运行也要看到" in text
+    finally:
+        conn.close()
+
+
+def test_stable_flag_projects_l0_only_for_persistent_session(
+        tmp_path, monkeypatch):
+    """The packet path delivers volatile blocks elsewhere, so projection is L0."""
+    conn, db, run = _stable_flag_env(tmp_path, monkeypatch, persistent=True)
+    try:
+        text = _projected_text(conn, db, run)
+        assert "TASKDESCRIPTION 一次性运行也要看到" not in text
+    finally:
+        conn.close()
+
+
 def test_project_node_defers_then_projects_on_delivery(tmp_path, monkeypatch):
     data = tmp_path / "data"
     (data / "agents" / "dev").mkdir(parents=True)

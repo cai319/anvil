@@ -94,6 +94,52 @@ def test_l2_keeps_top_three_items_each_within_300_tokens():
     assert "anvil knowledge search" in text
 
 
+def test_channel_knowledge_guidance_line_is_preamble():
+    """The label legend is not a card; three real cards must still fit."""
+    guidance = "- 标记为「约束（必须遵守）」的条目必须执行；「参考」条目仅作提示。"
+    cards = "\n".join(f"- [参考] CARD{i}：第 {i} 条频道知识" for i in range(1, 5))
+    blocks = [{
+        "name": "channel_knowledge",
+        "text": "## 频道知识（已批准）\n" + guidance + "\n" + cards,
+    }]
+    out = memory_tiers.apply_tiers(blocks, enabled=True)
+    text = out[0]["text"]
+    assert guidance in text
+    for index in (1, 2, 3):
+        assert f"CARD{index}" in text
+    assert "CARD4" not in text  # the top-3 cap still holds
+
+
+def test_shared_lessons_skip_oversized_cards_instead_of_clipping():
+    """``render_card`` promises counterexamples in full; oversized cards skip."""
+    oversized = "- BIGLESSON 大卡片\n  适用：JWT\n  反例：" + "很长" * 800
+    small = "- SMALLLESSON 小卡片\n  适用：JWT\n  做法：先验证算法白名单"
+    blocks = [{
+        "name": "shared_lessons",
+        "text": "## 共享经验（已批准）\n" + oversized + "\n" + small,
+    }]
+    out = memory_tiers.apply_tiers(blocks, enabled=True)
+    text = out[0]["text"]
+    assert "SMALLLESSON" in text
+    assert "BIGLESSON" not in text
+    assert "…" not in text  # a card is skipped whole, never clipped mid-text
+    assert "共享经验" in text
+
+
+def test_recent_messages_tail_keeps_the_newest_items():
+    """``recent_messages`` is oldest-to-newest and marked ``truncate: tail``."""
+    body = "\n".join(f"- MSG{i}" for i in range(1, 7))
+    blocks = [{
+        "name": "recent_messages", "truncate": "tail",
+        "text": "## 最近 25 条消息\n" + body,
+    }]
+    out = memory_tiers.apply_tiers(blocks, enabled=True)
+    text = out[0]["text"]
+    assert "MSG4" in text and "MSG5" in text and "MSG6" in text
+    assert "MSG1" not in text and "MSG2" not in text and "MSG3" not in text
+    assert "anvil inbox check" in text
+
+
 def test_l3_archival_is_pointer_only():
     body = "\n".join(f"- ACTIONSECRET{i} 原始日志" for i in range(20))
     blocks = [{
