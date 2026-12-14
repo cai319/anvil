@@ -1374,6 +1374,23 @@ class ContextEngineMixin:
         blocks = self._context_blocks(
             conn, role, task_id, slice_key=slice_key, memo=memo,
             slice_id=slice_id, run_id=run_id)
+        # #377：冷唤醒非 Context Packet 路径（CIC 回退）也带五行进度便签。
+        # order 靠后使其出现在上下文末尾；priority 靠前保证小预算下不被裁掉。
+        if getattr(config, "RECITATION_ENABLED", False) and task_id:
+            from . import recitation
+            try:
+                note = recitation.render_for_wake(
+                    conn, role=role, task_id=task_id, run_id=run_id,
+                    slice_key=slice_key, slice_id=slice_id)
+            except Exception:  # noqa: BLE001 —— 便签失败不阻断 CIC
+                note = ""
+            if note:
+                blocks = list(blocks) + [{
+                    "priority": 7, "order": 95, "cap": 1200, "min": 200,
+                    "text": note, "name": "recitation", "layer": "L1",
+                    "kind": "state", "scope": "task",
+                    "source_ids": [task_id],
+                }]
         budget_chars = max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000))
         text, manifest = knowledge_service.pack_blocks_with_manifest(
             blocks, budget_chars)

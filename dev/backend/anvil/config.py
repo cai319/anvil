@@ -718,6 +718,10 @@ CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
 # （wake note / 未读 / 状态），不再重发通用协议、任务正文与时间线。默认开启，
 # 设为 0 可回退到旧的完整 prompt 路径。
 WARM_DELTA_GENERIC = _env("ANVIL_WARM_DELTA_GENERIC", "1") != "0"
+# #377：每次唤醒在上下文末尾注入 5 行进度便签（目标/已完成/下一步/阻塞/文件），
+# 并从任务状态重建后写入 notes 存储，使轮换/换会话后仍可恢复。默认关闭（先
+# shadow）；设 ANVIL_RECITATION=1 开启，设为 0 即回退到 v1.86 的唤醒布局。
+RECITATION_ENABLED = _env("ANVIL_RECITATION", "0") == "1"
 # #373：冷包投递时投影只写 L0 稳定层，并在包内跳过投影已注入的原则；reply
 # 触发消息只保留在阶段输入里。设为 0 可回退到旧投影 + 完整包。
 CONTEXT_PACKET_DEDUPE = _env("ANVIL_CONTEXT_PACKET_DEDUPE", "1") != "0"
