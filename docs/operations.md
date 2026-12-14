@@ -30,8 +30,8 @@
    ```
 6. 回退边界：切换前源 v4 未改动，可直接回退；切换后 v5 接收的新事实不会回写 v4，
    切回会丢失这些新增事实。不要让两个版本指向同一个在线库。详见
-   `docs/migration-v1.8x.md`、`docs/v1.81.0-release.md` 与
-   `docs/v1.80.0-release.md`。
+   `docs/migration-v1.8x.md`、`docs/v1.86.0-release.md`、
+   `docs/v1.81.0-release.md` 与 `docs/v1.80.0-release.md`。
 
 ## 升级到 v1.72.1（WSL/产物导出与 Codex 自检修复）
 

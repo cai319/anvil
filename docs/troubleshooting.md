@@ -284,7 +284,7 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
 |---|---|
 | 等其它角色（run=`suspended`，对方有活跃 run/正忙） | 不唤醒、不回收；只续租与健康检查 |
 | 等其它角色，对方空闲/失联 | 超过 `ANVIL_STEP_NUDGE_SECONDS`（默认 600s）才 `resume` 等待方检查 inbox/重新询问；3 次后进入自动恢复 |
-| 等 human（最后一条 @ 是 human） | `_waiting_for_human` 命中，不自动重试；human 回复后由 mention 端点唤醒 |
+| 等 human（最后一条 @ 是 human） | `_waiting_for_human` 命中，不自动重试；human 回复或发送者以新的需回复请求重问才解除。其他角色的 `@` 只唤醒处理新消息，不释放阻塞等待（v1.86.1） |
 | 等模型/工具返回（run=`running`，进程 busy） | 只做 liveness 检查；超过 run 级 timeout（默认 3600s）才重置会话并自动恢复 |
 | 进程已死、run 仍 `running` | 60s 宽限期后转 `suspended` + 下次用全新 CIC 会话 |
 | 租约到期（任务/角色 claim） | 有非终态 run 且仍活着 → 自动续租；确认失联才回收 |
@@ -292,6 +292,16 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
 
 > 调度器不会每 5 秒就动一次等待中的角色；它只处理明确异常（死进程、僵尸 run、
 > 卡住的 projecting、到期的退避重试）。等待中的正常会话由事件（mention 回复）唤醒。
+
+**同一任务的角色回合互相等待**
+
+- 现象：同一任务的两个角色几乎同时收到工作，后一个 run 停在 `created/projecting`
+  或日志出现 workspace lease 等待；不同任务不受影响。
+- 原因：v1.86.1 起同一任务工作区（`data/task-workspaces/<task-id>/`）同一时刻
+  只允许一个写者，运行时以 `workspace:<task_id>` durable lease 串行化回合。
+- 处理：等待前一个回合结束（默认上限 `ANVIL_WORKSPACE_LEASE_WAIT=600` 秒）。
+  `anvil lease list --task <tid>` 只展示步骤/路径预留，不展示该租约；确认没有
+  存活的 run/进程后，重启后端让运行时回收，不要手工删除运行中的租约。
 
 **工作流停在 approved 之后，下一步不激活**
 
@@ -728,8 +738,11 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 
 - v1.62.1 起角色环境设置 `CLAUDE_CODE_TMPDIR` 指向沙箱实例 tmp，并剥掉宿主会话变量；
   正常不会再出现。
-- 仍出现时：确认版本 ≥ 1.62.1；重启后端；执行 `anvil sandbox self-check` 查看
-  `host_session_env` 与 `profile_preflight`；不要用 `host-unsafe` 绕过。
+- v1.86.1 起 macOS Seatbelt profile 显式为 `/private/tmp/claude-<uid>` 与
+  `/private/tmp/<role>-msgs` 增加写规则，修复 `anvil sandbox self-check --force`
+  与角色 Bash 工具在临时目录上的 `EPERM`。
+- 仍出现时：确认版本 ≥ 1.86.1；重启后端；执行 `anvil sandbox self-check --force`
+  查看 `host_session_env` 与 `profile_preflight`；不要用 `host-unsafe` 绕过。
 - 若升级了 Claude Code CLI 后复现，说明临时目录契约变化，需要重跑金丝雀并更新兼容性矩阵。
 
 ### 严格档 PoC 返回 409 `strict_sandbox_unavailable`

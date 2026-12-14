@@ -80,6 +80,8 @@ TASK_EPILOG = """\b
           [--decision]                  在 slice 上请求人工决策（--to human）
                                         可附 anvil-questions 块；无块=通用回复卡
           [--reply-to <decision-id>]    答复该 slice 的待决策（human）
+          [--request-id <request-id>]   答复指定 @ 请求（提示里带的请求编号）：
+                                        只结算该请求并回到请求方提问的上下文
   mention-edit <id> --mention-id <activity-id> "新正文"
                                         编辑自己仍 live 的 @human 提及（保留原活动 id；
                                         仅作者，人类已回应/已撤回/任务终态时拒绝）
@@ -129,6 +131,8 @@ TASK_EPILOG = """\b
   anvil task mention $ANVIL_TASK_ID --to human --decision "请确认方案"  # slice 级人工决策
   anvil task mention $ANVIL_TASK_ID --to developer --reply-to <decision-id> "同意方案"
     # 答复 slice 级人工决策；不带 --reply-to 时仅在唯一 pending 时自动匹配
+  anvil task mention $ANVIL_TASK_ID --to pm --request-id <request-id> "接口确认"
+    # 答复一条 @ 请求：只结算该请求并回到请求方提问时的上下文
   anvil task clarify $ANVIL_TASK_ID --file brief.json           # 规划前澄清：更新简报草稿
   anvil task dispatch $ANVIL_TASK_ID --to developer --cycle-id C1 \\
     -m "修复另一个领域的缓存问题" --acceptance "问题复现;修复完成"

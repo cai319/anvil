@@ -130,6 +130,31 @@
   的软件任务做保守推断，评估/测试任务的 target/input/evidence/test 目录不参与推断。
 - 兼容：新增列幂等加列，`SCHEMA_VERSION` 仍为 5；旧显式条目 digest 为空不判过期。
 
+### 2.5 提及请求身份与答复结算（1.86.1）
+
+- `mention_deliveries` 的每一行现在是一条独立回复请求，新增 additive 列：
+  `reply_required`、`source_context_address`、`target_context_address`、
+  `reply_scope`、`answered_by_activity_id`、`handled_in_context_address`。
+- mention payload 新增 `request_id`、来源/目标上下文地址与 `reply_scope`；读取面
+  不再需要从线程/活动顺序猜测“这条答复对应哪条请求”。
+- 答复 API 接受 `request_id`：只结算指定请求，回到请求方提问时的 slice/cycle
+  上下文；答复必须发给请求作者，且只有请求收件人可以答复（403/400）。
+- 不传 `request_id` 时只在唯一 open 请求下自动匹配；多条 open 时不猜测，写
+  `mention.reply.ambiguous` 审计并保持 pending。pending decision 存在时回复在
+  写入前返回 409，不产生半写。
+- 迁移 `_migrate_mention_requests_v1` 幂等执行：旧 reply-required / decision
+  mention 回填为 task 级地址的请求；`SCHEMA_VERSION` 仍为 5。
+- 角色执行评价读取面新增 additive 字段 `eligible`：人工终止
+  （`cancel` / `close_after_workflow_termination`）的任务返回 `eligible=false`
+  且不返回评分行；任务 reopen 后恢复资格。
+
+### 2.6 任务工作区单写者（1.86.1）
+
+- 同一任务工作区的并发回合由 durable lease（资源键 `workspace:<task_id>`）
+  串行化；等待上限由 `ANVIL_WORKSPACE_LEASE_WAIT`（默认 600 秒）控制。
+- 不新增表/列/API 字段；行为变化限于同任务并发写入，不同任务互不影响。
+- 进程退出、异常终止与强制 kill 都释放租约，避免残留租约阻塞后续回合。
+
 ## 3. CLI
 
 | 命令 | 1.86.1 行为 |
@@ -142,6 +167,7 @@
 | `anvil migrate-1.8x` | 离线 v4→v5：`--from/--to/--dry-run/--report/--quarantine/--reconcile/--no-reconcile/--import-native-sessions/--verify-native-sessions/--json` |
 | `anvil task mention --to human` | 1.81.8 默认仅通知；需要回复加 `--need-reply`，正式拍板用 `--decision`，草案就绪用 `--park` |
 | `anvil task mention --to a --to b --to c` | 1.83.3 `--to` 可重复：一次请求只写一条消息，每个收件人一行 delivery |
+| `anvil task mention --to <requester> --request-id <id>` | 1.86.1 精确结算指定 @ 请求并回到请求方提问上下文；无 `--request-id` 时仅在唯一 open 请求下自动匹配 |
 
 ## 4. 事件 / SSE
 
@@ -151,7 +177,8 @@
   `loop_item_id`、`run_id`、`attempt_id`；旧的 `slice_key` 不再作为权威地址。
 - 事件类型/字段仍由 `tests/test_event_catalog_contract.py` 固定；新增字段为 additive。
 - `message.mention` payload 在 1.83.3 增加可选 `recipients`/`thread_id`/`reply_to`/
-  `delivery_states`；`target` 保留为旧单地址，`additionalProperties` 仍为 true。
+  `delivery_states`；1.86.1 再增加 `request_id`、来源/目标上下文地址与 `reply_scope`。
+  `target` 保留为旧单地址，`additionalProperties` 仍为 true。
 
 ## 5. Context Manifest / CIC
 
