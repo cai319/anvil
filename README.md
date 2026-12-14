@@ -725,11 +725,11 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 
 ```bash
 cd dev
-pytest tests/ -q
+./scripts/test.sh -q
 ```
 
-当前基线：**2921 passed + 79 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.70.0 覆盖重启恢复/CAS/终态
+完整套件以 CI 结果为准；CLI 契约需要 `ANVIL_BIN`，模型评测需要
+`ANVIL_COLLAB_EVAL_CMD`，未设置时相关用例跳过。v1.70.0 覆盖重启恢复/CAS/终态
 守卫/对账只读/stage 重置/读接口授权/canary 版本化、热路径索引与有界查询、SSE 事件
 驱动、前端刷新门控与缓存、模块拆分与契约类型；v1.68.6 覆盖 WSL2 直跑、
 按需 `inputs` 与取消/残留清理；v1.68.5 覆盖 WSL2 provisioning apt 代理回退；
