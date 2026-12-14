@@ -15,7 +15,7 @@ from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..sandbox.ports import SpawnRequest
 from ..util import ConflictError, decode_child_output, jdumps, now_iso
-from . import runtime_errors, sandbox as sandbox_service
+from . import context_budget, runtime_errors, sandbox as sandbox_service
 from .daemon_common import (
     _Role, _SpawnSpec, _attachment_chars, _clean_env,
     _is_context_overflow, _is_payload_overflow, _is_resume_unavailable,
@@ -398,7 +398,9 @@ class RuntimeProcessMixin:
                         return
                     self._on_turn_result(r, ev, proc=proc)
                 elif etype == "assistant":
-                    msg = ev.get("message") or {}
+                    msg = ev.get("message")
+                    if not isinstance(msg, dict):
+                        msg = {}
                     model = msg.get("model") or ev.get("model")
                     old_model = None
                     usage: dict = {}
@@ -418,8 +420,10 @@ class RuntimeProcessMixin:
                             elif self._model_family(old_model) == self._model_family(served):
                                 # init 别名可能更具体（deepseek-flash[1m] vs served deepseek-flash）；
                                 # 同族时优先保留有明确窗口的变体，二者都明确则取较小窗口。
-                                old_w, old_known = self._model_window_info(old_model)
-                                new_w, new_known = self._model_window_info(served)
+                                old_w, old_known = context_budget.model_window_info(
+                                    old_model)
+                                new_w, new_known = context_budget.model_window_info(
+                                    served)
                                 if new_known and (not old_known or new_w < old_w):
                                     r.model_id = served
                             else:
@@ -683,7 +687,9 @@ class RuntimeProcessMixin:
                         f"model={ev.get('model') or ev.get('model_id') or '-'}")
             return None
         if t in ("assistant", "user"):
-            msg = ev.get("message") or {}
+            msg = ev.get("message")
+            if not isinstance(msg, dict):
+                return None
             blocks = msg.get("content")
             if not isinstance(blocks, list):
                 return None

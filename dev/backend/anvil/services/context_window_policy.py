@@ -66,7 +66,8 @@ COLD = "cold"
 WARM = "warm"
 
 
-def _positive(value) -> int | None:
+def positive_int(value) -> int | None:
+    """Parse a positive integer; missing/invalid/non-positive means ``None``."""
     try:
         number = int(value)
     except (TypeError, ValueError):
@@ -74,7 +75,8 @@ def _positive(value) -> int | None:
     return number if number > 0 else None
 
 
-def _normalized(value) -> str:
+def normalized_text(value) -> str:
+    """Lowercase, trimmed text for enum-like labels; ``None`` becomes ``''``."""
     return str(value).strip().lower() if value is not None else ""
 
 
@@ -122,7 +124,7 @@ def effective_context_window(model_window_value: int, *,
     A non-positive budget means "no task budget": the model window stands.
     """
     window = max(1, int(model_window_value))
-    budget = _positive(task_context_budget)
+    budget = positive_int(task_context_budget)
     return min(window, budget) if budget is not None else window
 
 
@@ -134,7 +136,7 @@ def auto_compact_window(value=None, *, default_window: int = DEFAULT_CONTEXT_WIN
     Values below the floor are raised to it: compacting too early is more
     expensive than a bounded 200K session.
     """
-    requested = _positive(value)
+    requested = positive_int(value)
     window = int(default_window) if requested is None else requested
     return max(1, int(floor), window)
 
@@ -145,8 +147,8 @@ def strategy_context_window(candidates, *, floors=()) -> int:
     The engine may route to any model in its pool, so it must budget for the
     smallest one. Non-positive / missing entries are ignored.
     """
-    windows = [n for n in (_positive(c) for c in candidates) if n is not None]
-    windows.extend(n for n in (_positive(f) for f in floors) if n is not None)
+    windows = [n for n in (positive_int(c) for c in candidates) if n is not None]
+    windows.extend(n for n in (positive_int(f) for f in floors) if n is not None)
     if not windows:
         return DEFAULT_CONTEXT_WINDOW
     return max(1, min(windows))
@@ -168,7 +170,7 @@ def cic_threshold(window: int, *, override: int = 0,
         base = int(override)
     else:
         base = max(1, int(int(window) * float(reset_ratio)))
-    budget = _positive(task_context_budget)
+    budget = positive_int(task_context_budget)
     return min(base, budget) if budget is not None else base
 
 
@@ -279,8 +281,8 @@ def failure_category(failure_class=None, *, suspend_kind=None) -> str:
     checked first so ``system_restart`` never counts as agent failure
     (ADR-0007). Human decisions preserve the Slice session.
     """
-    failure_class = _normalized(failure_class)
-    suspend_kind = _normalized(suspend_kind)
+    failure_class = normalized_text(failure_class)
+    suspend_kind = normalized_text(suspend_kind)
     evidence = (failure_class, suspend_kind)
     if any(value in RESTART_CLASSES for value in evidence):
         return RESTART
@@ -392,6 +394,8 @@ __all__ = [
     "is_technical_failure",
     "model_window",
     "model_window_info",
+    "normalized_text",
+    "positive_int",
     "reply_slot",
     "run_budget_state",
     "step_wake_exhausted",

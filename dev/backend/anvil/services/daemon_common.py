@@ -49,14 +49,6 @@ def _clean_env(extra: dict[str, str]) -> dict[str, str]:
     return force_utf8_stdio(merged)
 
 
-def _hard_limit_for(window: int) -> int:
-    """给定窗口的硬阈值；0 比例表示关闭（返回窗口+1）。"""
-    return context_window_policy.hard_threshold(
-        window,
-        reset_ratio=float(config.CONTEXT_HARD_RESET_RATIO),
-        output_reserve=int(config.CONTEXT_OUTPUT_RESERVE_TOKENS))
-
-
 _CONTEXT_OVERFLOW_MARKERS = (
     "prompt is too long",
     "context limit reached",

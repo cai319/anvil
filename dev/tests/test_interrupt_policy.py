@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -290,6 +291,30 @@ def test_packet_trigger_keeps_requested_decide(conn):
         strength=ip.InterruptStrength.DECIDE))
     assert decision.disposition == DECIDE
     assert decision.reason == "evidence_stale"
+
+
+def test_packet_historical_upstream_prefix_stale_is_exempt(conn):
+    _task(conn)
+    _workflow(conn)
+    _step(conn)
+    old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    _packet(conn, evidence_json=json.dumps(
+        [{"id": "S1:ev_1", "kind": "test", "ref": "pytest",
+          "captured_at": old, "fresh": False}],
+    ), upstream_json=json.dumps([{"step_id": "S1"}]))
+    decision = ip.evaluate_interrupt(conn, _req(
+        workflow_id="W1", step_id="S1", packet_id="P1"))
+    assert "evidence_stale" not in decision.evidence["gating_facts"]
+
+
+def test_packet_raw_risks_does_not_change_interrupt_gating(conn):
+    _task(conn)
+    _workflow(conn)
+    _step(conn)
+    _packet(conn, risks_json=json.dumps(["diff_cap_exceeded"]))
+    decision = ip.evaluate_interrupt(conn, _req(
+        workflow_id="W1", step_id="S1", packet_id="P1"))
+    assert "diff_cap_exceeded" not in decision.evidence["gating_facts"]
 
 
 # ---- rule 5: local recovery ---------------------------------------------

@@ -1045,7 +1045,8 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
             raise reviews.EvidenceError(f"{exc.code}: {exc.message}") from exc
     elif evidence is not None:
         try:
-            normalized = reviews.normalize_evidence(evidence)
+            normalized = reviews.normalize_evidence(
+                evidence, origin="step", source_step_id=step_id)
         except reviews.EvidenceError as exc:
             raise ConflictError(f"evidence_invalid: {exc}")
     else:

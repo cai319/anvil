@@ -64,7 +64,9 @@ def runtime_env_error_from_event(ev: dict) -> str | None:
     """
     if not isinstance(ev, dict) or ev.get("type") != "user":
         return None
-    message = ev.get("message") or {}
+    message = ev.get("message")
+    if not isinstance(message, dict):
+        return None
     content = message.get("content")
     if not isinstance(content, list):
         return None

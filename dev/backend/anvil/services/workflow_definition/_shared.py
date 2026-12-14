@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from ... import config
 from ...definition_schema import (
     entry_texts,
 )
 from ...util import (
-    ConflictError, jloads,
+    ConflictError,
 )
 from .. import ledger
+from ..subagent_hint import _role_runtime_id
 from ..workflow_common import (
     logger,
 )
@@ -62,37 +62,12 @@ def _validated_verifier(conn: sqlite3.Connection, verifier: object,
     return slug
 
 
-def _role_runtime_id(conn: sqlite3.Connection, role_slug: str | None) -> str | None:
-    """角色绑定的 runtime id；未绑定时回退系统默认 runtime。"""
-    if role_slug:
-        row = conn.execute(
-            "SELECT definition_json FROM roles WHERE slug=?", (role_slug,)).fetchone()
-        if row is not None:
-            definition = jloads(row["definition_json"], {})
-            runtime = definition.get("runtime")
-            if isinstance(runtime, dict):
-                runtime = runtime.get("id")
-            if runtime:
-                return str(runtime)
-    return config.DEFAULT_RUNTIME
-
-
 def _runtime_supports_subagents(conn: sqlite3.Connection,
                                 role_slug: str | None) -> bool:
-    """与 `graph.nodes._supports_subagents` 同口径：DB capabilities → YAML 定义。"""
-    from .. import runtime as runtime_service
+    """能力门唯一 owner 在 ``subagent_hint``：DB capabilities → YAML 定义。"""
+    from .. import subagent_hint
 
-    runtime_id = _role_runtime_id(conn, role_slug)
-    if not runtime_id:
-        return False
-    row = runtime_service.get(conn, runtime_id) or {}
-    caps = row.get("capabilities") or {}
-    if isinstance(caps, str):
-        caps = jloads(caps, {})
-    if isinstance(caps, dict) and "supports_subagents" in caps:
-        return bool(caps["supports_subagents"])
-    definition = runtime_service.load_definitions().get(runtime_id) or {}
-    return bool((definition.get("capabilities") or {}).get("supports_subagents"))
+    return subagent_hint.supports_subagents_for_role(conn, role_slug)
 
 
 def _effective_hint(conn: sqlite3.Connection, role_slug: str | None, value,

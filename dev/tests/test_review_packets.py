@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from anvil.db import connect
+from anvil.services import decision_packet as dp
 from anvil.services import inbox
 from anvil.services import reviews
 from anvil.services import workflow as wf_service
@@ -285,7 +286,7 @@ def test_human_decision_ignores_upstream_stale_evidence(tmp_path):
     step = next(s for s in wf["steps"] if s["step_id"] == "D1")
     assert step["status"] == "approved"
     packet = reviews.latest_packet(conn, wf["id"], "D1")
-    assert reviews.packet_has_stale_evidence(packet) is False
+    assert dp.packet_has_stale_evidence(packet) is False
     upstream = [e for e in packet["evidence"] if e.get("origin") == "upstream"]
     assert upstream and all(e.get("source_step_id") == "S1" for e in upstream)
 
@@ -320,11 +321,11 @@ def test_packet_staleness_is_recomputed_from_captured_at():
     old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
     packet = {"evidence": [{"kind": "test", "ref": "pytest",
                             "fresh": True, "captured_at": old}]}
-    assert reviews.packet_has_stale_evidence(packet) is True
+    assert dp.packet_has_stale_evidence(packet) is True
     fresh = {"evidence": [{"kind": "test", "ref": "pytest",
                            "fresh": False,
                            "captured_at": now_iso()}]}
-    assert reviews.packet_has_stale_evidence(fresh) is True
+    assert dp.packet_has_stale_evidence(fresh) is True
 
 
 def test_supersede_pending_packets_persists_reason(tmp_path):
@@ -401,13 +402,15 @@ def test_stale_current_step_evidence_blocks_ai_until_escalated_with_fresh(tmp_pa
     assert len(pytest_entries) == 1
     assert pytest_entries[0]["fresh"] is True
     assert pytest_entries[0]["origin"] == "step"
+    assert pytest_entries[0]["source_step_id"] == "D1"
+    assert pytest_entries[0]["captured_at"] != old
     wf = wf_service.decide_step(
         conn, wf["id"], "D1", "human", True, "接受",
         override_reason="人工确认新鲜证据后通过")
     assert next(s for s in wf["steps"] if s["step_id"] == "D1")["status"] == "approved"
 
 
-def test_attach_packet_evidence_replaces_upstream_copy_and_refreshes(tmp_path):
+def test_attach_evidence_replaces_upstream_copy_and_refreshes(tmp_path):
     conn = connect(str(tmp_path / "attach.db"))
     _task(conn)
     old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
@@ -417,7 +420,8 @@ def test_attach_packet_evidence_replaces_upstream_copy_and_refreshes(tmp_path):
         {"id": "ev_2", "kind": "file", "ref": "reports/a.txt", "fresh": True,
          "captured_at": now_iso(), "origin": "step", "source_step_id": "D1"},
     ]
-    now = now_iso()
+    moment = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    now = moment.isoformat()
     conn.execute(
         "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
         "step_id, kind, authority, question, evidence_json, upstream_json, "
@@ -427,11 +431,11 @@ def test_attach_packet_evidence_replaces_upstream_copy_and_refreshes(tmp_path):
          "old-digest", now))
     conn.commit()
 
-    reviews.attach_packet_evidence(conn, "P1", [
+    dp.attach_evidence(conn, "P1", [
         {"id": "ev_1", "kind": "test", "ref": "pytest", "fresh": True,
          "captured_at": now},
         {"id": "ev_3", "kind": "url", "ref": "https://example.com/x"},
-    ])
+    ], now=moment)
 
     row = conn.execute(
         "SELECT evidence_json, evidence_digest FROM gate_packets WHERE id='P1'"
@@ -445,7 +449,7 @@ def test_attach_packet_evidence_replaces_upstream_copy_and_refreshes(tmp_path):
     assert "source_step_id" not in refreshed
     assert refreshed["fresh"] is True
     assert refreshed["captured_at"] == now
-    assert row["evidence_digest"] == reviews._digest(entries)
+    assert row["evidence_digest"] == dp.entries_digest(entries)
     assert row["evidence_digest"] != "old-digest"
-    assert reviews.packet_has_stale_evidence(
+    assert dp.packet_has_stale_evidence(
         {"evidence": entries, "upstream": [{"step_id": "S1"}]}) is False

@@ -17,12 +17,13 @@ import re
 import sqlite3
 import subprocess
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import config
 from ..util import jloads, now_iso
+from . import decision_packet
 
 REF_KINDS = ("file", "artifact", "job", "url")
 LEGACY_KINDS = ("test", "command", "note")
@@ -30,7 +31,6 @@ _ACCEPTED_KINDS = frozenset((*REF_KINDS, *LEGACY_KINDS))
 MAX_ITEMS = 50
 MAX_REF = 1000
 MAX_HASH_BYTES = 5 * 1024 * 1024
-EVIDENCE_TTL_HOURS = 24
 _WORKTREE_SCAN_DIRS = ("evidence", "reports", "artifacts", "output")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
 
@@ -152,9 +152,10 @@ def _captured(raw: dict) -> tuple[str, bool]:
                 captured = captured.replace(tzinfo=timezone.utc)
         except (TypeError, ValueError):
             captured = now
-    fresh = bool(raw.get("fresh", True)) and (
-        now - captured <= timedelta(hours=EVIDENCE_TTL_HOURS))
-    return captured.isoformat(), fresh
+    captured_iso = captured.isoformat()
+    fresh = decision_packet.captured_is_fresh(
+        captured_iso, marked_fresh=raw.get("fresh", True), now=now)
+    return captured_iso, fresh
 
 
 def _entry(item: dict, *, digest: str | None,
@@ -163,21 +164,21 @@ def _entry(item: dict, *, digest: str | None,
     captured_at, fresh = _captured(raw)
     summary = raw.get("summary")
     label = str(summary or raw.get("label") or raw.get("title")
-                or item["ref"])[:240]
-    entry = {
-        "id": str(raw.get("id") or f"ev_{item['index'] + 1}"),
-        "kind": item["kind"],
-        "ref": item["ref"],
-        "label": label,
-        "digest": digest,
-        "sha256": digest,
-        "captured_at": captured_at,
-        "fresh": fresh,
-        "source": source,
-    }
+                or item["ref"])
+    extra = {"sha256": digest, "source": source}
     if summary:
-        entry["summary"] = str(summary)[:240]
-    return entry
+        extra["summary"] = str(summary)[:240]
+    return decision_packet.build_entry(
+        entry_id=str(raw.get("id") or f"ev_{item['index'] + 1}"),
+        kind=item["kind"],
+        ref=item["ref"],
+        label=label,
+        label_limit=240,
+        digest=digest,
+        captured_at=captured_at,
+        fresh=fresh,
+        extra=extra,
+    )
 
 
 # ---- path helpers --------------------------------------------------------
