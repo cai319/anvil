@@ -73,6 +73,7 @@ from .migrations import (
     _migrate_delegation_scope_v1,
     _migrate_dispatch_child_v1,
     _migrate_dispatch_notify_v1,
+    _migrate_eval_replay_cache_v1,
     _migrate_finding_evidence_v1,
     _migrate_finding_external_submit_v1,
     _migrate_inbox_cursor_cycle_v1,
