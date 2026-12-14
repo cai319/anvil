@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from ..util import jloads, now_iso
 from . import (
-    context_fit, context_fit_config, context_fit_escalation, context_policy,
+    context_budget, context_fit, context_fit_escalation, context_policy,
     ledger, planning_feedback, workflow_state,
 )
 
@@ -327,7 +327,7 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
                     reported,
                     evidence.get("model_window") or 0,
                     global_cap=int(params.get("global_cap") or 0))
-                context_fit_config.set_step_override(
+                context_budget.set_step_override(
                     conn, workflow_id, str(step.get("step_id")),
                     window_tokens=window, now=stamp)
                 extra["window_after"] = window
@@ -345,7 +345,7 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
                           if not item.startswith("mcp:")]
                 mcp = [item[4:] for item in reduced
                        if item.startswith("mcp:")]
-                context_fit_config.set_step_override(
+                context_budget.set_step_override(
                     conn, workflow_id, str(step.get("step_id")),
                     skills=skills, mcp=mcp, now=stamp)
                 extra["catalog_keep"] = len(reduced)
@@ -357,7 +357,7 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
             conn, run_id, decision, wf, step, run_row)
     elif decision.level == context_policy.CONTEXT_FIT_R2:
         try:
-            override = context_fit_config.get_step_override(
+            override = context_budget.get_step_override(
                 conn, workflow_id, str(step.get("step_id")))
         except Exception:  # noqa: BLE001
             override = None
@@ -366,7 +366,7 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
             current = context_policy.R2_BUDGET_START_TOKENS
         next_budget = context_policy.next_r2_budget(current)
         if next_budget <= current:
-            context_fit_config.clear_step_override(
+            context_budget.clear_step_override(
                 conn, workflow_id, str(step.get("step_id")))
             planning_feedback.record(
                 conn, cause=cause,
@@ -386,7 +386,7 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
                  "level": decision.level, "window_tokens": current},
                 stamp)
             return "exhausted"
-        context_fit_config.set_step_override(
+        context_budget.set_step_override(
             conn, workflow_id, str(step.get("step_id")),
             window_tokens=next_budget, now=stamp)
         evidence = _latest_evidence(conn, run_id)
@@ -475,4 +475,4 @@ def note_succeeded(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
          "level": row["suggested_level"], "attempt": row["attempt"]},
         now or now_iso())
     # Revert the R2 window (and any R0 catalog reduction) after the step.
-    context_fit_config.clear_step_override(conn, workflow_id, step_id)
+    context_budget.clear_step_override(conn, workflow_id, step_id)

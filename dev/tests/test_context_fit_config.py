@@ -5,7 +5,7 @@ import pytest
 
 from anvil.db import connect
 from anvil.services import context_fit
-from anvil.services import context_fit_config
+from anvil.services import context_budget
 from anvil.services import context_fit_remediation
 from anvil.services import context_policy
 from anvil.services import workflow as wf_service
@@ -90,21 +90,21 @@ def test_tool_catalog_reduction_is_bounded_and_deduped():
 
 def test_step_override_roundtrip_merges(env):
     conn, _ = env
-    context_fit_config.set_step_override(
+    context_budget.set_step_override(
         conn, "W1", "S1", window_tokens=300_000,
         skills=["a"], mcp=["m1"])
-    override = context_fit_config.get_step_override(conn, "W1", "S1")
+    override = context_budget.get_step_override(conn, "W1", "S1")
     assert override["window_tokens"] == 300_000
     assert override["skills"] == ["a"]
     assert override["mcp"] == ["m1"]
 
-    context_fit_config.set_step_override(conn, "W1", "S1", window_tokens=240_000)
-    override = context_fit_config.get_step_override(conn, "W1", "S1")
+    context_budget.set_step_override(conn, "W1", "S1", window_tokens=240_000)
+    override = context_budget.get_step_override(conn, "W1", "S1")
     assert override["window_tokens"] == 240_000
     assert override["skills"] == ["a"]
 
-    context_fit_config.clear_step_override(conn, "W1", "S1")
-    assert context_fit_config.get_step_override(conn, "W1", "S1") is None
+    context_budget.clear_step_override(conn, "W1", "S1")
+    assert context_budget.get_step_override(conn, "W1", "S1") is None
 
 
 def test_window_mismatch_sets_next_retry_override(env, monkeypatch):
@@ -129,7 +129,7 @@ def test_window_mismatch_sets_next_retry_override(env, monkeypatch):
     conn.commit()
 
     assert result == "retried"
-    override = context_fit_config.get_step_override(conn, wid, "S1")
+    override = context_budget.get_step_override(conn, wid, "S1")
     assert override["window_tokens"] == 300_000
     note = _step_dict(conn, wid)["failure_note"] or ""
     assert "窗口纠正" in note
@@ -158,9 +158,46 @@ def test_tool_catalog_oversize_sets_next_retry_catalog(env, monkeypatch):
     conn.commit()
 
     assert result == "retried"
-    override = context_fit_config.get_step_override(conn, wid, "S1")
+    override = context_budget.get_step_override(conn, wid, "S1")
     assert override["skills"] == ["a", "b"]
     assert override["mcp"] == []
     note = _step_dict(conn, wid)["failure_note"] or ""
     assert "工具目录" in note
     assert "角色权限与授权不变" in note
+
+
+def test_remediation_override_agrees_across_engine_and_runtime(env, monkeypatch):
+    """#397: the write goes through ContextBudget, so every reader agrees."""
+    pytest.importorskip("anvil.graph")
+    from anvil.services.context_engine import ContextEngineMixin
+    from anvil.services.daemon_common import _Role
+    from anvil.graph import nodes
+
+    conn, wid = env
+    _seed_evidence(conn, wid, "model_window_mismatch", {
+        "runtime_reported_window": 300_000,
+        "model_window": 200_000,
+    })
+    conn.commit()
+    decision = _decision(
+        context_policy.ContextFitCause.MODEL_WINDOW_MISMATCH)
+    monkeypatch.setattr(
+        context_fit, "record_shadow_classification",
+        lambda *args, **kwargs: decision)
+
+    assert context_fit_remediation.try_remediation(
+        conn, workflow_id=wid, wf={"task_id": "T1"},
+        step=_step_dict(conn, wid),
+        run_row={"id": "R1", "context_rotation_count": 1},
+        failure_class="context_overflow", reason="overflow",
+        category="context_overflow", now=now_iso()) == "retried"
+    conn.commit()
+
+    engine = ContextEngineMixin()
+    engine.db_path = str(
+        conn.execute("PRAGMA database_list").fetchone()["file"])
+    role = _Role(role="dev", model_id="deepseek-flash[1m]",
+                 current_run_id="R1")
+    assert engine._resolved_budget(role).override_window == 300_000
+    assert engine._context_window(role) == 300_000
+    assert nodes._runtime_auto_compact_window(conn, {"id": "R1"}) == 300_000
