@@ -1,0 +1,286 @@
+{
+  "version": 1,
+  "ticket": 411,
+  "description": "Deterministic acceptance baseline for previously fixed regressions (no real CLI, no network, fixed inputs/clocks). Run with dev/scripts/verify-acceptance.sh.",
+  "areas": [
+    {
+      "id": "1",
+      "title": "subagent_hint",
+      "summary": "Default cold wake packet injection matrix, step flag read, stream reader tolerance for non-object message.",
+      "criteria": [
+        "默认冷包注入/不注入矩阵（hinted、unhinted、能力不足、Codex）",
+        "步骤标记读取",
+        "流读取对非对象 message 的容错"
+      ],
+      "checks": [
+        {
+          "label": "subagent_hint cold wake packet matrix + step flag + stream tolerance",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_subagent.py::test_supports_subagents_reads_db_capability_by_runtime",
+            "tests/test_subagent.py::test_supports_subagents_falls_back_to_yaml_definition",
+            "tests/test_subagent.py::test_step_hinted_reads_workflow_step_flag",
+            "tests/test_subagent.py::test_unsupported_runtime_downgrades_flat_step_hint_with_audit",
+            "tests/test_subagent.py::test_default_wake_packet_carries_the_subagent_hint",
+            "tests/test_subagent.py::test_default_wake_packet_omits_the_hint_for_plain_steps",
+            "tests/test_subagent.py::test_hint_is_omitted_when_the_runtime_lacks_subagents",
+            "tests/test_subagent.py::test_hint_is_omitted_for_the_codex_runtime",
+            "tests/test_subagent.py::test_default_wake_packet_hint_matrix",
+            "tests/test_subagent.py::test_attachment_probe_tolerates_non_dict_stream_messages",
+            "tests/test_subagent.py::test_tracker_tolerates_non_dict_stream_messages",
+            "tests/test_v18x_visibility_packet.py::test_subagent_hint_is_read_only_and_raw_output_is_not_reused",
+            "tests/test_v18x_visibility_packet.py::test_hint_block_absent_when_step_not_hinted"
+          ]
+        }
+      ],
+      "notes": [
+        "Stream tolerance is pinned for the two helpers fixed in 0104e371 (_attachment_chars, SubagentTrackerMixin._track_subagent)."
+      ]
+    },
+    {
+      "id": "2",
+      "title": "issue-board inbox",
+      "summary": "One finding_board card per in_review task, board suppresses per-finding cards, legacy boardless tasks keep per-finding cards, archived/done/closed hidden, kind/title correct, human_wait/reconcile agree.",
+      "criteria": [
+        "一任务一条 finding_board 卡",
+        "仅 in_review 任务派生问题板卡",
+        "有板无逐条 finding 卡",
+        "遗留/无板任务保留逐条卡",
+        "archived/done/closed 隐藏",
+        "inbox_kind（kind）与标题正确",
+        "human_wait 与 reconcile 使用同一 BoardFacts 结论"
+      ],
+      "checks": [
+        {
+          "label": "BoardFacts matrix + inbox card matrix + human_wait/reconcile consistency",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_board_facts.py::test_board_facts_state_matrix",
+            "tests/test_board_facts.py::test_inbox_board_card_is_single_item_with_legacy_identity",
+            "tests/test_board_facts.py::test_inbox_board_matrix_hides_cards_outside_waiting_state",
+            "tests/test_board_facts.py::test_inbox_board_matrix_archived_and_terminal_hide_legacy_cards",
+            "tests/test_board_facts.py::test_inbox_legacy_boardless_tasks_keep_per_finding_cards",
+            "tests/test_board_facts.py::test_inbox_board_row_suppresses_per_finding_cards",
+            "tests/test_board_facts.py::test_inbox_one_board_card_per_task",
+            "tests/test_board_facts.py::test_wait_conclusions_agree_across_inbox_human_wait_and_reconcile",
+            "tests/test_human_wait.py::test_inbox_board_is_one_card_only_when_task_in_review",
+            "tests/test_human_wait.py::test_inbox_board_card_hidden_for_archived_or_done_task",
+            "tests/test_human_wait.py::test_inbox_legacy_task_without_board_keeps_per_finding_card",
+            "tests/test_reconcile.py::test_workflow_waiting_human_recognizes_board_wait",
+            "tests/test_reconcile.py::test_report_board_wait_matrix_for_stale_workflows",
+            "tests/test_reconcile.py::test_repair_stale_workflows_skips_board_wait_by_default",
+            "tests/test_reconcile.py::test_repair_stale_workflows_rejects_changes_requested_board",
+            "tests/api/test_inbox.py::test_inbox_finding_board_is_one_card_without_per_finding_duplicate",
+            "tests/api/test_issue_board_api.py::test_inbox_lists_pending_finding_board"
+          ]
+        },
+        {
+          "label": "Inbox API finding_board kind/title/task_title",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_acceptance_inbox_api.py::test_board_card_api_exposes_kind_title_and_task_title"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "3",
+      "title": "evidence TTL",
+      "summary": "DecisionPacket owns evidence origin/freshness/attach-refresh/legacy fallback; upstream evidence is TTL-exempt, current-step staleness still gates, explicit re-supply refreshes, escalate accepts evidence across service/API/CLI, evidence_missing resolves upstream.",
+      "criteria": [
+        "上游证据免 24h TTL",
+        "本步骤过期仍阻塞/触发 evidence_stale",
+        "显式重供覆盖并刷新 captured_at/fresh/digest",
+        "escalate 带证据（service/API/CLI）",
+        "历史包前缀回退",
+        "evidence_missing 仍解析上游",
+        "api/workflow.py stale_evidence 与 workflow_review/interrupt_policy 行为不变"
+      ],
+      "checks": [
+        {
+          "label": "DecisionPacket origin/TTL/refresh/fallback/evidence_missing",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_decision_packet.py::test_current_step_entries_tag_origin_and_freshness",
+            "tests/test_decision_packet.py::test_upstream_entries_tag_origin_and_prefix_ids",
+            "tests/test_decision_packet.py::test_upstream_stale_evidence_does_not_age_packet",
+            "tests/test_decision_packet.py::test_current_step_stale_evidence_flags_packet",
+            "tests/test_decision_packet.py::test_historical_packet_prefix_fallback_with_upstream_list",
+            "tests/test_decision_packet.py::test_historical_packet_prefix_fallback_with_raw_upstream_json",
+            "tests/test_decision_packet.py::test_historical_packet_accepts_raw_evidence_json_row",
+            "tests/test_decision_packet.py::test_explicit_origin_overrides_historical_prefix",
+            "tests/test_decision_packet.py::test_evidence_missing_resolves_via_upstream_evidence",
+            "tests/test_decision_packet.py::test_evidence_missing_resolves_upstream_with_connection",
+            "tests/test_decision_packet.py::test_packet_trigger_facts_resolves_missing_evidence_via_upstream",
+            "tests/test_decision_packet.py::test_refresh_entry_defaults_captured_at_and_marks_step",
+            "tests/test_decision_packet.py::test_refresh_entry_recomputes_freshness_from_captured_at",
+            "tests/test_decision_packet.py::test_merge_entries_replaces_upstream_copy_and_dedups",
+            "tests/test_decision_packet.py::test_attach_evidence_persists_merged_entries_and_digest",
+            "tests/test_decision_packet.py::test_decide_and_interrupt_policy_agree_upstream_stale_is_exempt",
+            "tests/test_decision_packet.py::test_decide_and_interrupt_policy_agree_current_step_stale_gates",
+            "tests/test_decision_packet.py::test_decide_and_interrupt_policy_agree_missing_resolves_upstream",
+            "tests/test_decision_packet.py::test_escalate_with_fresh_evidence_refreshes_decide_and_interrupt",
+            "tests/test_decision_packet.py::test_decide_with_fresh_evidence_refreshes_stale_packet"
+          ]
+        },
+        {
+          "label": "Reviews/interrupt_policy/decide/escalate service behavior",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_review_packets.py::test_gate_review_requires_ack_for_stale_evidence",
+            "tests/test_review_packets.py::test_human_decision_ignores_upstream_stale_evidence",
+            "tests/test_review_packets.py::test_human_decision_requires_ack_for_current_step_stale_evidence",
+            "tests/test_review_packets.py::test_packet_staleness_is_recomputed_from_captured_at",
+            "tests/test_review_packets.py::test_stale_current_step_evidence_blocks_ai_until_escalated_with_fresh",
+            "tests/test_review_packets.py::test_attach_evidence_replaces_upstream_copy_and_refreshes",
+            "tests/test_interrupt_policy.py::test_packet_trigger_gates",
+            "tests/test_interrupt_policy.py::test_packet_acceptance_trigger_gates",
+            "tests/test_interrupt_policy.py::test_packet_historical_upstream_prefix_stale_is_exempt",
+            "tests/cli/test_step_escalate_evidence_cli.py::test_step_escalate_passes_evidence_file",
+            "tests/cli/test_step_escalate_evidence_cli.py::test_step_escalate_rejects_non_array_evidence",
+            "tests/cli/test_step_escalate_evidence_cli.py::test_step_decide_passes_evidence_file",
+            "tests/api/test_workflow_api.py::test_escalate_api_forwards_evidence",
+            "tests/api/test_review_packet_api.py::test_gate_packet_api"
+          ]
+        },
+        {
+          "label": "Packet API stale_evidence matrix + escalate end-to-end refresh",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_acceptance_evidence_api.py::test_packet_api_stale_evidence_current_step_true_upstream_false",
+            "tests/api/test_acceptance_evidence_api.py::test_escalate_api_with_evidence_refreshes_packet_end_to_end"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "4",
+      "title": "quota failure",
+      "summary": "Provider-limit classification on exit 0/None and watchdog stalls, runtime circuit/incident, non-retryable provider classes, one escalation card per incident, non-quota step_failure non-blocking todo, resume+retry resets only the failed step.",
+      "criteria": [
+        "退出码 0/None 与看门狗停滞路径的分类",
+        "运行时熔断打开（runtime-scoped incident/circuit）",
+        "provider 类 non-retryable",
+        "每 incident 一张升级卡",
+        "非配额停滞的 step_failure 非阻塞待办",
+        "恢复并重试只重置 failed 步骤"
+      ],
+      "checks": [
+        {
+          "label": "Failure taxonomy + exit 0/None + run recovery non-retryable",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_failure_taxonomy.py::test_tpd_evidence_maps_to_quota_exhausted",
+            "tests/test_failure_taxonomy.py::test_provider_limit_helper_recognizes_quota_and_rate_limit",
+            "tests/test_failure_taxonomy.py::test_provider_limit_classes_are_non_retryable",
+            "tests/test_failure_taxonomy.py::test_platform_class_wins_over_log_text",
+            "tests/test_failure_taxonomy.py::test_generic_agent_exit_placeholder_can_be_refined",
+            "tests/graph/test_process_exit_failure_taxonomy.py::test_process_exit_zero_or_none_quota_is_failed_and_opens_circuit",
+            "tests/graph/test_process_exit_failure_taxonomy.py::test_process_exit_zero_exit_ordinary_log_stays_abandoned",
+            "tests/graph/test_process_exit_failure_taxonomy.py::test_process_exit_turn_completion_with_quota_text_stays_completed",
+            "tests/graph/test_process_exit_failure_taxonomy.py::test_recovery_does_not_retry_quota_exhausted",
+            "tests/graph/test_process_exit_failure_taxonomy.py::test_recovery_does_not_retry_rate_limited",
+            "tests/api/test_run_failure_taxonomy_api.py::test_run_detail_exposes_failure_class_and_log_tail_ref"
+          ]
+        },
+        {
+          "label": "Runtime quota circuit, escalation card, manual resume/cooldown",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_runtime_quota_circuit.py::test_quota_failure_pauses_every_task_on_the_runtime",
+            "tests/test_runtime_quota_circuit.py::test_rate_limited_opens_the_runtime_circuit",
+            "tests/test_runtime_quota_circuit.py::test_provider_failure_does_not_open_a_task_role_circuit",
+            "tests/test_runtime_quota_circuit.py::test_one_escalation_per_quota_incident",
+            "tests/test_runtime_quota_circuit.py::test_escalation_carries_workflow_and_step_for_resume",
+            "tests/test_runtime_quota_circuit.py::test_new_incident_after_success_creates_a_new_card",
+            "tests/test_runtime_quota_circuit.py::test_manual_resume_clears_only_that_runtime",
+            "tests/test_runtime_quota_circuit.py::test_manual_resume_does_not_clear_task_role_resets",
+            "tests/test_runtime_quota_circuit.py::test_cooldown_clears_the_runtime_circuit_without_manual_action",
+            "tests/test_runtime_quota_circuit.py::test_runtime_circuits_expose_incident_and_escalation",
+            "tests/api/test_runtime_quota_api.py::test_runtime_circuit_status_and_manual_resume",
+            "tests/api/test_runtime_quota_api.py::test_retry_is_a_noop_for_a_non_failed_step"
+          ]
+        },
+        {
+          "label": "Watchdog provider-limit classification + step_failure card",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_step_watchdog.py::test_nudge_limit_prefers_provider_limit_from_run_log",
+            "tests/test_step_watchdog.py::test_wake_budget_limit_prefers_provider_limit_from_run_log",
+            "tests/test_step_watchdog.py::test_stalled_step_without_provider_evidence_escalates_step_failure",
+            "tests/test_acceptance_quota_watchdog.py::test_watchdog_quota_stall_opens_runtime_incident_with_single_card",
+            "tests/test_acceptance_quota_watchdog.py::test_watchdog_non_quota_stall_raises_single_nonblocking_step_failure_card"
+          ]
+        },
+        {
+          "label": "Resume-and-retry scope (only the failed step)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_runtime_quota_api.py::test_manual_resume_can_retry_the_failed_step",
+            "tests/api/test_acceptance_quota_api.py::test_resume_retry_resets_only_the_failed_step"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "5",
+      "title": "contract & CI guards",
+      "summary": "Typed OpenAPI success responses + digest sync, import layering lint, task API contract, frontend tsc + vitest including JSX text spacing.",
+      "criteria": [
+        "OpenAPI 成功响应已类型化且 digest 同步",
+        "import layering lint",
+        "task API contract",
+        "frontend vitest（含 JSX text spacing）"
+      ],
+      "checks": [
+        {
+          "label": "OpenAPI typed responses + digest fixture",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_openapi_contract.py::test_every_json_success_response_is_typed",
+            "tests/test_openapi_contract.py::test_json_success_response_count_is_large",
+            "tests/test_openapi_contract.py::test_response_model_registry_has_no_stale_endpoint_names",
+            "tests/test_openapi_contract.py::test_representative_reads_resolve_to_named_components",
+            "tests/test_openapi_contract.py::test_stream_and_file_endpoints_document_real_media_types",
+            "tests/test_api_models_split.py::test_response_registry_is_unchanged",
+            "tests/test_api_models_split.py::test_generated_openapi_json_is_identical_to_pre_split"
+          ]
+        },
+        {
+          "label": "OpenAPI digest sync (sync_openapi.py --check)",
+          "kind": "command",
+          "cmd": ["scripts/sync_openapi.py", "--check"],
+          "cwd": "dev"
+        },
+        {
+          "label": "Import layering lint (python -m scripts.import_lint)",
+          "kind": "command",
+          "cmd": ["-m", "scripts.import_lint"],
+          "cwd": "dev"
+        },
+        {
+          "label": "Import lint tests + task API contract",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_import_lint.py::test_repository_passes_import_lint",
+            "tests/test_import_lint.py::test_eager_upward_import_is_reported",
+            "tests/test_import_lint.py::test_lazy_upward_import_is_reported",
+            "tests/test_import_lint.py::test_cli_exit_code_reflects_violations",
+            "tests/test_import_lint.py::test_script_runs_as_module",
+            "tests/api/test_task_api_split.py::test_task_router_inventory_matches_contract",
+            "tests/api/test_task_api_split.py::test_task_openapi_paths_and_schemas_match_contract",
+            "tests/api/test_task_api_split.py::test_old_import_path_still_reexports_router_and_helpers",
+            "tests/api/test_task_api_split.py::test_task_api_package_has_resource_modules",
+            "tests/api/test_contract_models.py::test_task_out_keeps_nested_contract_fields",
+            "tests/api/test_contract_models.py::test_run_out_keeps_all_lifecycle_fields"
+          ]
+        },
+        {
+          "label": "Frontend tsc + vitest (incl. src/jsxTextSpacing.test.ts)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh"
+        }
+      ]
+    }
+  ]
+}
