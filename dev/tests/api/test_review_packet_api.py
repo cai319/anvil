@@ -39,6 +39,7 @@ async def test_gate_packet_api(client, app):
     body = packet.json()
     assert body["packet"]["authority"] == "human"
     assert "评审" in body["packet"]["question"]
+    assert body["can_decide"]["stale_evidence"] is False
     assert body["can_decide"]["human"] is True
 
 

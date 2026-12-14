@@ -13,6 +13,7 @@ import pytest
 
 from anvil import config
 from anvil.db import connect
+from anvil.services import decision_packet as dp
 from anvil.services import evidence
 from anvil.services import reviews
 from anvil.services import roles as roles_service
@@ -369,7 +370,7 @@ def test_autofill_never_invents_external_urls(tmp_path):
 def _guard(conn, *, task_id="T1", run_id=None):
     step = {"step_id": "S1", "evidence_required": True, "run_id": run_id}
     packet = {"task_id": task_id, "evidence": []}
-    return reviews.escalation_triggers(
+    return dp.packet_trigger_facts(
         step, packet, conn=conn, task_id=task_id, run_id=run_id)
 
 
@@ -404,7 +405,7 @@ def test_guard_counts_resolved_packet_evidence(tmp_path):
     conn.commit()
 
     step = {"step_id": "S1", "evidence_required": True}
-    triggers = reviews.escalation_triggers(
+    triggers = dp.packet_trigger_facts(
         step, packet, conn=conn, task_id="T1")
     assert "evidence_missing" not in triggers
 
@@ -415,7 +416,7 @@ def test_guard_keeps_legacy_test_evidence_valid(tmp_path):
     step = {"step_id": "S1", "evidence_required": True}
     packet = {"task_id": "T1", "evidence": [
         {"kind": "test", "ref": "pytest -q", "fresh": True}]}
-    triggers = reviews.escalation_triggers(
+    triggers = dp.packet_trigger_facts(
         step, packet, conn=conn, task_id="T1")
     assert "evidence_missing" not in triggers
 
@@ -428,7 +429,7 @@ def test_guard_accepts_legacy_prefixed_digest(tmp_path):
     packet = {"task_id": "T1", "evidence": [
         {"kind": "note", "ref": rel, "digest": f"sha256:{digest}",
          "fresh": True}]}
-    triggers = reviews.escalation_triggers(
+    triggers = dp.packet_trigger_facts(
         step, packet, conn=conn, task_id="T1")
     assert "evidence_missing" not in triggers
 

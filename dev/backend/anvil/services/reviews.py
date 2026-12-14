@@ -11,7 +11,6 @@ from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import decision_packet, ledger, workflow_state
 
 EVIDENCE_KINDS = {"file", "test", "command", "artifact", "url", "note"}
-EVIDENCE_TTL_HOURS = decision_packet.EVIDENCE_TTL_HOURS
 MAX_EVIDENCE_ITEMS = 50
 MAX_EVIDENCE_REF = 1000
 MAX_HASH_BYTES = 5 * 1024 * 1024
@@ -102,9 +101,8 @@ def normalize_evidence(items) -> list[dict]:
             if path is not None and not digest:
                 digest = _file_digest(path)
         captured = _iso(raw.get("captured_at")) or now.isoformat()
-        captured_dt = datetime.fromisoformat(captured)
-        age = now - captured_dt
-        fresh = bool(raw.get("fresh", True)) and age <= timedelta(hours=EVIDENCE_TTL_HOURS)
+        fresh = decision_packet.captured_is_fresh(
+            captured, marked_fresh=raw.get("fresh", True), now=now)
         out.append({
             "id": str(raw.get("id") or f"ev_{index + 1}"),
             "kind": kind,
@@ -117,57 +115,30 @@ def normalize_evidence(items) -> list[dict]:
     return out
 
 
-def _upstream_step_ids(packet: dict | None) -> set[str]:
-    return decision_packet.upstream_step_ids(packet)
-
-
-def _entry_is_upstream(entry: dict, upstream_ids: set[str]) -> bool:
-    return decision_packet.entry_is_upstream(entry, upstream_ids)
-
-
-def packet_has_stale_evidence(packet: dict | None) -> bool:
-    """按当前时间重新判断证据新鲜度，不能只依赖建包时冻结的 fresh 标记。
-
-    TTL 只约束本步骤自己的证据；上游（depends_on）证据由上游自己的审批门
-    负责，不能因为它已停留超过 24h 就把下游决策反复升级人工。
-    """
-    return decision_packet.packet_has_stale_evidence(packet)
-
-
-def _evidence_resolves(conn: sqlite3.Connection | None,
-                       step: dict, packet: dict | None, *,
-                       task_id: str | None = None,
-                       run_id: str | None = None) -> bool:
-    """True when the step has at least one valid evidence source."""
-    return decision_packet.evidence_resolves(
-        conn, step, packet, task_id=task_id, run_id=run_id)
-
-
 def escalation_triggers(step: dict, packet: dict | None, *,
                         conn: sqlite3.Connection | None = None,
                         task_id: str | None = None,
                         run_id: str | None = None) -> list[str]:
-    """Triggers that must stop an AI approval and hand the decision to a human."""
+    """Triggers that must stop an AI approval and hand the decision to a human.
+
+    Packet-derived evidence/acceptance triggers are owned by DecisionPacket;
+    this function adds step/risk triggers on top.
+    """
     from . import env_integrity
 
+    packet = decision_packet.normalize_packet(packet)
     triggers = set(str(x) for x in jloads(step.get("escalate_json") or "[]", []))
     if not step.get("reversible", True):
         triggers.add("irreversible_action")
     if str(step.get("risk_level") or "normal") == "critical":
         triggers.add("high_risk")
-    if decision_packet.evidence_missing(
-            step, packet, conn=conn, task_id=task_id, run_id=run_id):
-        triggers.add("evidence_missing")
-    # 上游证据只用于解析 evidence_missing；过期只算本步骤自己的证据。
-    if decision_packet.packet_has_marked_stale_evidence(packet):
-        triggers.add("evidence_stale")
-    if any(a.get("status") == "unmet" for a in (packet or {}).get("acceptance") or []):
-        triggers.add("acceptance_unmet")
+    triggers |= decision_packet.packet_trigger_facts(
+        step, packet, conn=conn, task_id=task_id, run_id=run_id)
     # 依赖完整性信号（测试闭包变化 / 反事实检查失效 / harness 错误）与运行上限
     # （diff 行数 / 任务时长）必须升级人工。
     from . import run_caps
     escalations = env_integrity.ESCALATION_SIGNALS | run_caps.ESCALATION_SIGNALS
-    for risk in (packet or {}).get("risks") or []:
+    for risk in decision_packet.packet_risks(packet):
         if isinstance(risk, str) and risk in escalations:
             triggers.add(risk)
     return sorted(triggers)
@@ -250,16 +221,6 @@ def _acceptance(conn: sqlite3.Connection, wf: dict, step: dict,
     return out
 
 
-def _evidence(step: dict, *, origin: str | None = None,
-              source_step_id: str | None = None) -> list[dict]:
-    return decision_packet.entries_for_step(
-        step, origin=origin, source_step_id=source_step_id)
-
-
-def _digest(evidence: list[dict]) -> str:
-    return decision_packet.entries_digest(evidence)
-
-
 def _deadline() -> str:
     return (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
 
@@ -334,17 +295,8 @@ def set_packet_artifact(conn: sqlite3.Connection, packet_id: str,
     conn.execute(
         "UPDATE gate_packets SET artifact_json=?, evidence_json=?, "
         "evidence_digest=? WHERE id=?",
-        (jdumps(bundle), jdumps(entries), _digest(entries), packet_id))
-
-
-def _refreshed_entry(entry: dict) -> dict:
-    return decision_packet.refresh_entry(entry)
-
-
-def attach_packet_evidence(conn: sqlite3.Connection, packet_id: str,
-                           entries: list[dict]) -> None:
-    """Merge resolved evidence into an existing packet (delegates to DecisionPacket)."""
-    decision_packet.attach_evidence(conn, packet_id, entries)
+        (jdumps(bundle), jdumps(entries),
+         decision_packet.entries_digest(entries), packet_id))
 
 
 def decisions_for_step(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> list[dict]:
@@ -447,7 +399,8 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
          jdumps(_acceptance(conn, wf, step, evidence)), jdumps(evidence), jdumps(upstream),
          jdumps(risks), jdumps(previous_recommendation), jdumps(plan_review),
          jdumps(artifact_bundle),
-         _digest(evidence), 24 * 3600, _deadline(), created_by, now),
+         decision_packet.entries_digest(evidence), 24 * 3600, _deadline(),
+         created_by, now),
     )
     # A forced refresh supersedes a packet that is still pending; the human has
     # been waiting since the original submission, not since the refresh click.
