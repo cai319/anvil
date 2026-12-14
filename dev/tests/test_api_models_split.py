@@ -182,9 +182,9 @@ from anvil import api_models
 # Re-captured for v1.85.3 version surfaces.
 # Re-captured for v1.86.0 version surfaces.
 # Re-captured for v1.86.1: termination eligibility on task evaluations.
-# Re-captured for v1.87.0 context-cost governance: additive GET /tokens
+# Re-captured for v1.87.1 context-fit remediation: additive GET /tokens
 # breakdown/top_runs/metrics query fields, plus version-pinned info.version.
-OPENAPI_SHA256 = "b773034823a96b1d4cefc469bf5285f7b51e349e56c7ff5e0a3237ddea06e923"
+OPENAPI_SHA256 = "9c5b845a2d544462eb67d76ed1667fcdd72334b9d97021f4d51942037cde8894"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
