@@ -1,6 +1,6 @@
 """Per-Run and aggregate token budgets (#369, #376): shadow, then enforcement.
 
-The pure threshold decision lives in :mod:`context_policy`; this module applies
+The pure threshold decision lives in :mod:`context_window_policy`; this module applies
 it to a Run's cumulative ``token_usage`` and to the two aggregate levels that a
 single-Run cap cannot see:
 
@@ -20,7 +20,7 @@ import sqlite3
 
 from .. import config
 from ..util import now_iso
-from . import context_policy, human_todos, ledger
+from . import context_window_policy, human_todos, ledger
 from . import runs as runs_service
 from . import tokens as tokens_service
 
@@ -28,14 +28,14 @@ WARNING_ACTION = "run.token_budget_warning"
 EXCEEDED_ACTION = "run.token_budget_exceeded"
 TODO_SOURCE = "run_budget"
 TODO_ACTION = "raise_budget"
-FAILURE_CLASS = context_policy.RUN_BUDGET_FAILURE_CLASS
+FAILURE_CLASS = context_window_policy.RUN_BUDGET_FAILURE_CLASS
 
 SLICE_WARNING_ACTION = "slice.token_budget_warning"
 SLICE_EXCEEDED_ACTION = "slice.token_budget_exceeded"
 LOGICAL_STEP_WARNING_ACTION = "logical_step.token_budget_warning"
 LOGICAL_STEP_EXCEEDED_ACTION = "logical_step.token_budget_exceeded"
-SLICE_FAILURE_CLASS = context_policy.SLICE_BUDGET_FAILURE_CLASS
-LOGICAL_STEP_FAILURE_CLASS = context_policy.LOGICAL_STEP_BUDGET_FAILURE_CLASS
+SLICE_FAILURE_CLASS = context_window_policy.SLICE_BUDGET_FAILURE_CLASS
+LOGICAL_STEP_FAILURE_CLASS = context_window_policy.LOGICAL_STEP_BUDGET_FAILURE_CLASS
 
 #: Cumulative usage is input + output + cache read + cache creation, matching
 #: ``tokens._agg``; joins keep the rows attributed to the Run's Slice.
@@ -143,26 +143,26 @@ def evaluate(conn: sqlite3.Connection, run_id: str, *,
         config.RUN_TOKEN_BUDGET_WARN_RATIO if warn_ratio is None else warn_ratio)
     stamp = now or now_iso()
     if not run_id or budget_tokens <= 0:
-        return {"run_id": run_id, "state": context_policy.RUN_BUDGET_DISABLED,
+        return {"run_id": run_id, "state": context_window_policy.RUN_BUDGET_DISABLED,
                 "used_tokens": 0, "budget_tokens": budget_tokens,
                 "mode": budget_mode}
 
     row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
     if row is None:
-        return {"run_id": run_id, "state": context_policy.RUN_BUDGET_DISABLED,
+        return {"run_id": run_id, "state": context_window_policy.RUN_BUDGET_DISABLED,
                 "used_tokens": 0, "budget_tokens": budget_tokens,
                 "mode": budget_mode}
     run = dict(row)
     usage = tokens_service.run_total(conn, run_id) or {}
     used = max(0, int(usage.get("total_tokens") or 0))
-    state = context_policy.run_budget_state(
+    state = context_window_policy.run_budget_state(
         used, budget_tokens, warn_ratio=ratio)
     result = {
         "run_id": run_id, "state": state, "used_tokens": used,
         "budget_tokens": budget_tokens, "mode": budget_mode,
     }
-    if state == context_policy.RUN_BUDGET_DISABLED or (
-            state == context_policy.RUN_BUDGET_OK):
+    if state == context_window_policy.RUN_BUDGET_DISABLED or (
+            state == context_window_policy.RUN_BUDGET_OK):
         return result
     payload = {
         "run_id": run_id,
@@ -176,7 +176,7 @@ def evaluate(conn: sqlite3.Connection, run_id: str, *,
         "warn_ratio": ratio,
         "mode": budget_mode,
     }
-    if state == context_policy.RUN_BUDGET_WARNING:
+    if state == context_window_policy.RUN_BUDGET_WARNING:
         _audit(conn, WARNING_ACTION, task_id=run.get("task_id"),
                payload=payload, run_id=run_id, now=stamp)
         conn.commit()
@@ -254,14 +254,14 @@ def _evaluate_aggregate(conn: sqlite3.Connection, run: dict, *,
                         context: dict, now: str) -> dict | None:
     if budget <= 0:
         return None
-    state = context_policy.run_budget_state(
+    state = context_window_policy.run_budget_state(
         used, budget, warn_ratio=warn_ratio)
     result = {
         "object_type": object_type, "object_id": object_id, "state": state,
         "used_tokens": used, "budget_tokens": budget, "mode": mode,
     }
-    if state in (context_policy.RUN_BUDGET_DISABLED,
-                 context_policy.RUN_BUDGET_OK):
+    if state in (context_window_policy.RUN_BUDGET_DISABLED,
+                 context_window_policy.RUN_BUDGET_OK):
         return result
     key = f"{object_type}:{object_id}"
     payload = {
@@ -277,13 +277,13 @@ def _evaluate_aggregate(conn: sqlite3.Connection, run: dict, *,
         "mode": mode,
         **context,
     }
-    action = (warning_action if state == context_policy.RUN_BUDGET_WARNING
+    action = (warning_action if state == context_window_policy.RUN_BUDGET_WARNING
               else exceeded_action)
     if not _already_audited_key(conn, action, key):
         ledger.emit_audit(
             conn, role_slug=None, task_id=run.get("task_id"),
             action=action, payload=payload, now=now)
-    if state == context_policy.RUN_BUDGET_WARNING:
+    if state == context_window_policy.RUN_BUDGET_WARNING:
         conn.commit()
         return result
     if mode != "enforce":

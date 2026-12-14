@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from anvil.db import connect
-from anvil.services import context_policy as policy
+from anvil.services import context_window_policy as policy
 from anvil.services import human_todos as human_todos_service
 from anvil.services import run_budget
 from anvil.services import tokens
