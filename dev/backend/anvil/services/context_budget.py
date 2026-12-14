@@ -257,12 +257,28 @@ class RunOverrideCache:
 
     def load(self, conn: sqlite3.Connection, run_id) -> dict | None:
         key = str(run_id) if run_id else None
-        if key is not None and self._loaded and key == self._run_id:
+        if key is not None and self.is_loaded(key):
             return self._override
+        override = override_for_run(conn, key) if key else None
         self._run_id = key
+        self._override = override
         self._loaded = True
-        self._override = override_for_run(conn, key) if key else None
+        return override
+
+    def is_loaded(self, run_id) -> bool:
+        return self._loaded and self._run_id == (
+            str(run_id) if run_id else None)
+
+    def peek(self, run_id) -> dict | None:
+        """Return the cached override; raise ``KeyError`` if not loaded."""
+        if not self.is_loaded(run_id):
+            raise KeyError(f"override for run {run_id!r} is not cached")
         return self._override
+
+    def store(self, run_id, override: dict | None) -> None:
+        self._run_id = str(run_id) if run_id else None
+        self._override = override
+        self._loaded = True
 
     def invalidate(self) -> None:
         self._run_id = None

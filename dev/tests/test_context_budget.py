@@ -240,3 +240,48 @@ def test_resolution_matches_policy_primitives_for_override_paths():
         output_reserve=policy.OUTPUT_RESERVE_TOKENS)
     assert got.runtime_window == policy.auto_compact_window(
         window, floor=policy.AUTO_COMPACT_MIN_WINDOW)
+
+
+# ---- #395: the engine consumes ContextBudget, not its own math -------------
+
+
+def _engine(conn):
+    from anvil.services.context_engine import ContextEngineMixin
+    from anvil.services.daemon_common import _Role
+
+    engine = ContextEngineMixin()
+    engine.db_path = str(
+        conn.execute("PRAGMA database_list").fetchone()["file"])
+    return engine, _Role
+
+
+def test_engine_without_override_uses_the_resolved_budget(env):
+    conn, _ = env
+    engine, Role = _engine(conn)
+    role = Role(role="dev", model_id="deepseek-flash[1m]")
+
+    assert engine._resolved_budget(role) == budget.resolve_context_budget(
+        model_id="deepseek-flash[1m]", config=engine._budget_config())
+    assert engine._context_window(role) == 200_000
+    assert engine._cic_threshold(role) == 160_000
+    assert engine._hard_threshold(role) == 148_000
+    assert engine._hint_threshold(role) == 100_000
+
+
+def test_engine_with_override_uses_the_resolved_budget(env):
+    conn, wid = env
+    budget.set_step_override(conn, wid, "S1", window_tokens=240_000)
+    conn.commit()
+    engine, Role = _engine(conn)
+    role = Role(role="dev", model_id="deepseek-flash[1m]",
+                current_run_id="R1")
+
+    resolved = engine._resolved_budget(role)
+    assert resolved.override_window == 240_000
+    assert resolved.effective_window == 240_000
+    assert engine._context_window(role) == 240_000
+    assert engine._cic_threshold(role) == 192_000
+    assert engine._hard_threshold(role) == 184_000
+    assert engine._hint_threshold(role) == 120_000
+    # The adapter read is cached per Run; a second resolution is identical.
+    assert engine._resolved_budget(role) == resolved
