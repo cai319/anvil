@@ -340,15 +340,26 @@ TASK_DURATION_CAP_SECONDS = float(
 STEP_NUDGE_SECONDS = float(_env("ANVIL_STEP_NUDGE_SECONDS", "600"))
 # 空闲挂起的步骤 run（agent 结束 turn 但步骤仍未提交）很快就补一次继续，
 # 不必等满 10 分钟；等待人类/外部工作的挂起不走这条路径。
+# #370：30 秒会把「仍在正常推进」的步骤也频繁唤醒，放宽到 120 秒。
 STEP_IDLE_NUDGE_SECONDS = float(
-    _env("ANVIL_STEP_IDLE_NUDGE_SECONDS", "30"))
+    _env("ANVIL_STEP_IDLE_NUDGE_SECONDS", "120"))
 STEP_MAX_NUDGES = int(_env("ANVIL_STEP_MAX_NUDGES", "3"))
+# #370：步骤级总唤醒预算。每次 watchdog nudge 记 1 个唤醒，每次自动恢复记
+# STEP_MAX_NUDGES 个（恢复会重开一次尝试）。预算 = nudge_count +
+# recovery_count * STEP_MAX_NUDGES；在再 nudge / 再恢复之前检查，超限则用
+# 非可重试的 step_wake_budget_exhausted 失败步骤、升级一次人工，此后不再
+# nudge 或自动恢复。<=0 关闭预算；ANVIL_STEP_WAKE_BUDGET_ENFORCE=0 回滚整个
+# 新行为（保留旧的 nudge/恢复上限）。
+STEP_WAKE_BUDGET = int(_env("ANVIL_STEP_WAKE_BUDGET", "6"))
+STEP_WAKE_BUDGET_ENFORCE = (
+    _env("ANVIL_STEP_WAKE_BUDGET_ENFORCE", "1") != "0")
 
 # 自动可靠性恢复：进程崩溃/超时/上下文溢出/步骤停滞等技术性失败，先按指数退避自动
 # 重排队重试，不 @human（人类可能不在场）；超过预算才判失败并留非阻塞通知。
 # 人工确认点（评审/gate/审批）不受影响，仍走 HITL。
 AUTO_RECOVER_ENABLED = _env("ANVIL_AUTO_RECOVER", "1") != "0"
-AUTO_RECOVER_MAX_ATTEMPTS = int(_env("ANVIL_AUTO_RECOVER_MAX_ATTEMPTS", "10"))
+# #370：10 次自动恢复会在同一 Slice 上反复重读上下文；收紧到 3 次。
+AUTO_RECOVER_MAX_ATTEMPTS = int(_env("ANVIL_AUTO_RECOVER_MAX_ATTEMPTS", "3"))
 
 # v1.82 P2a：replan 升级人工前咨询打断必要性。默认关闭（shadow，只记录
 # interrupt.decision 审计）；置 1 后，可逆且 retry 预算未耗尽时以本地 retry

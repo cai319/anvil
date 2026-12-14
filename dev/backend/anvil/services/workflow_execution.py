@@ -12,7 +12,8 @@ from ..workflow_limits import (
 )
 from .failure_taxonomy import NON_RETRYABLE_FAILURE_CLASSES
 from . import (
-    context_policy, leases, ledger, reviews, slice_decisions, workflow_state,
+    context_policy, leases, ledger, reviews, slice_decisions, step_wake_budget,
+    workflow_state,
 )
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done,
@@ -1533,6 +1534,8 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     Slice 的 Native Session，并把 ≤500 token 的结构化失败注记写入下一次冷 CIC。
     人工驳回/返工/澄清保留会话；``system_restart``（ADR-0007）不消耗失败预算、
     不清上下文；``token_budget_exceeded`` 不是技术失败。
+    #370：自动恢复也消耗步骤级总唤醒预算；预算容不下这一次恢复时，步骤以
+    非可重试的 ``step_wake_budget_exhausted`` 失败，并只升级一次人工。
     """
     wf = get_workflow(conn, wid)
     if wf is None:
@@ -1549,17 +1552,29 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         context_policy.is_technical_failure(fc, suspend_kind=suspend_kind))
     restart = context_policy.is_system_restart(
         fc, suspend_kind=suspend_kind)
-    # 先结束旧 run 再清 run_id：否则旧 run 仍是活跃态，advance 会一直跳过该角色。
-    _end_run_for_step(conn, wf, step, now=now,
-                      failure_class=failure_class or category,
-                      failure_message=reason)
     base_recovery = int(step.get("recovery_count") or 0)
     # ADR-0007: a backend restart is not agent failure and consumes no budget.
     recovery = base_recovery if restart else base_recovery + 1
     max_attempts = max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
     # #369: a Run that exhausted its token budget must not be retried
     # automatically; a human raises the cap or splits the Slice first.
-    retryable = str(failure_class or "") not in NON_RETRYABLE_FAILURE_CLASSES
+    retryable = fc not in NON_RETRYABLE_FAILURE_CLASSES
+    step_nudges = int(step.get("nudge_count") or 0)
+    step_recoveries = int(step.get("recovery_count") or 0)
+    # #370: an automatic recovery costs STEP_MAX_NUDGES wake units. If the
+    # step's total wake budget cannot absorb it, stop retrying and fail with a
+    # distinct non-retryable class; the one HumanTodo is raised below.
+    if (bool(getattr(config, "STEP_WAKE_BUDGET_ENFORCE", True))
+            and config.AUTO_RECOVER_ENABLED and retryable and not restart
+            and step_wake_budget.recovery_exhausted(
+                step_nudges, step_recoveries)):
+        fc = step_wake_budget.FAILURE_CLASS
+        category = fc
+        retryable = False
+    # 先结束旧 run 再清 run_id：否则旧 run 仍是活跃态，advance 会一直跳过该角色。
+    _end_run_for_step(conn, wf, step, now=now,
+                      failure_class=fc,
+                      failure_message=reason)
     retry_allowed = (config.AUTO_RECOVER_ENABLED and retryable
                      and (restart or recovery <= max_attempts))
     if retry_allowed:
@@ -1603,6 +1618,15 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         return
     _step_activity(conn, wf["task_id"], step["role_slug"], step, "failed", reason,
                    extra={"failure_reason": category, "attempt": recovery})
+    # #370: the step's total wake budget is exhausted — escalate exactly once
+    # and never nudge or auto-recover this step again (it is terminal).
+    if fc == step_wake_budget.FAILURE_CLASS and config.STEP_WAKE_BUDGET_ENFORCE:
+        step_wake_budget.escalate(
+            conn, workflow_id=wid, step_id=step_id,
+            task_id=wf["task_id"], role_slug=step["role_slug"],
+            nudge_count=step_nudges, recovery_count=step_recoveries,
+            used=step_wake_budget.units(step_nudges, step_recoveries),
+            budget=config.STEP_WAKE_BUDGET, now=now)
     # 非阻塞通知：写 comment 而不是 @human。human 回来后在任务时间线能看到；
     # 但系统不等待人工确认才能继续（依赖此步骤的其它步骤仍按依赖规则等待）。
     ledger.emit_activity(
