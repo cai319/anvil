@@ -47,8 +47,8 @@ from enum import Enum
 from typing import Any, Mapping
 
 from .. import config
-from ..util import ConflictError, jloads
-from . import ledger
+from ..util import ConflictError
+from . import decision_packet, ledger
 
 # Bump when the decision matrix changes; recorded on every decision/audit.
 POLICY_VERSION = "v1"
@@ -226,11 +226,9 @@ def _resolve_facts(conn: sqlite3.Connection, request: InterruptRequest):
         if row is None:
             missing.append("packet_id")
         else:
-            packet = dict(row)
-            # ``escalation_triggers`` expects the parsed packet shape.
-            packet["evidence"] = jloads(packet.get("evidence_json") or "[]", [])
-            packet["acceptance"] = jloads(
-                packet.get("acceptance_json") or "[]", [])
+            # DecisionPacket owns packet normalization (parsed or raw row) and
+            # the evidence/acceptance judgments below.
+            packet = decision_packet.normalize_packet(dict(row))
 
     if missing:
         raise _InsufficientFacts(missing_refs=tuple(missing))
@@ -273,6 +271,7 @@ def _gating_facts(conn: sqlite3.Connection, request: InterruptRequest,
         # module; keep the package edge out of the import-time graph.
         from . import reviews
 
+        # reviews delegates packet evidence/acceptance facts to DecisionPacket.
         for trigger in reviews.escalation_triggers(
                 step or {}, packet, conn=conn, task_id=request.task_id,
                 run_id=request.run_id):

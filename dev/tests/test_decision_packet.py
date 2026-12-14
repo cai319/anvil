@@ -4,9 +4,15 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from anvil.db import connect
 from anvil.services import decision_packet as dp
-from anvil.util import now_iso
+from anvil.services import interrupt_policy as ip
+from anvil.services import reviews
+from anvil.services import workflow as wf_service
+from anvil.util import ConflictError, now_iso
+from tests.conftest import seed_task_row as _task
 
 
 def _old(hours: int = 72) -> str:
@@ -323,3 +329,272 @@ def test_attach_evidence_is_noop_for_missing_packet_or_empty_entries(tmp_path):
         "SELECT evidence_json FROM gate_packets WHERE id='P1'").fetchone()
     assert json.loads(row["evidence_json"]) == [
         {"kind": "note", "ref": "keep", "fresh": True}]
+
+
+# ---- freshness helper / packet normalization ----------------------------
+
+
+def test_captured_is_fresh_applies_one_ttl_rule():
+    moment = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    assert dp.captured_is_fresh(
+        (moment - timedelta(hours=1)).isoformat(), now=moment) is True
+    assert dp.captured_is_fresh(
+        (moment - timedelta(hours=25)).isoformat(), now=moment) is False
+    assert dp.captured_is_fresh(
+        (moment - timedelta(hours=1)).isoformat(),
+        marked_fresh=False, now=moment) is False
+    assert dp.captured_is_fresh(None, now=moment) is True
+    assert dp.captured_is_fresh("not-a-date", now=moment) is True
+
+
+def test_normalize_packet_parses_evidence_and_acceptance_from_raw_row():
+    row = {
+        "task_id": "T1",
+        "evidence_json": json.dumps([
+            {"kind": "note", "ref": "r", "fresh": True}]),
+        "acceptance_json": json.dumps([
+            {"criterion": "c", "status": "unmet"}]),
+        "upstream_json": json.dumps([{"step_id": "S1"}]),
+        "risks_json": json.dumps(["diff_cap_exceeded"]),
+    }
+    normalized = dp.normalize_packet(row)
+    assert [e["ref"] for e in normalized["evidence"]] == ["r"]
+    assert normalized["acceptance"] == [{"criterion": "c", "status": "unmet"}]
+    assert dp.packet_has_unmet_acceptance(normalized) is True
+    # Raw rows normalize only what trigger rules read; parsed packets keep
+    # their risk signals (v1.87.1 interrupt-policy parity).
+    parsed = {"evidence": normalized["evidence"],
+              "acceptance": normalized["acceptance"],
+              "risks": ["diff_cap_exceeded"]}
+    assert dp.packet_risks(parsed) == ["diff_cap_exceeded"]
+    assert dp.packet_risks(normalized) == []
+
+
+def test_packet_trigger_facts_cover_evidence_and_acceptance_for_parsed_and_raw():
+    old = _old()
+    stale = {"id": "ev_1", "kind": "note", "ref": "r",
+             "captured_at": old, "fresh": False, "origin": "step"}
+    step = _step("D1", evidence_required=True)
+    acceptance = [{"criterion": "c", "status": "unmet"}]
+    parsed = {"evidence": [stale], "acceptance": acceptance}
+    raw = {"evidence_json": json.dumps([stale]),
+           "acceptance_json": json.dumps(acceptance)}
+    assert dp.packet_trigger_facts(step, parsed) == {
+        "evidence_stale", "acceptance_unmet"}
+    assert dp.packet_trigger_facts(step, raw) == {
+        "evidence_stale", "acceptance_unmet"}
+
+    historical_upstream = {
+        "id": "S1:ev_1", "kind": "test", "ref": "pytest",
+        "captured_at": old, "fresh": False,
+    }
+    raw_upstream = {
+        "evidence_json": json.dumps([historical_upstream]),
+        "upstream_json": json.dumps([{"step_id": "S1"}]),
+    }
+    assert dp.packet_trigger_facts(step, raw_upstream) == set()
+
+
+def test_packet_trigger_facts_resolves_missing_evidence_via_upstream():
+    old = _old()
+    step = _step("D1", evidence_required=True)
+    upstream = {"id": "S1:ev_1", "kind": "test", "ref": "pytest -q",
+                "captured_at": old, "fresh": False, "origin": "upstream",
+                "source_step_id": "S1"}
+    parsed = {"evidence": [upstream], "upstream": [{"step_id": "S1"}]}
+    raw = {"evidence_json": json.dumps([upstream]),
+           "upstream_json": json.dumps([{"step_id": "S1"}])}
+    assert "evidence_missing" not in dp.packet_trigger_facts(step, parsed)
+    assert "evidence_missing" not in dp.packet_trigger_facts(step, raw)
+
+
+# ---- consistency across decide / escalate / interrupt policy ------------
+
+
+def _seed_roles(conn):
+    from anvil.services import roles as roles_service
+    for slug in ("qa", "lead"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
+
+
+def _consistency_workflow(conn):
+    return wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "验收", "role": "lead", "kind": "decision",
+         "decision_authority": "human", "depends_on": ["S1"],
+         "on_reject": ["S1"]},
+    ]})
+
+
+def _step_of(conn, wid: str, sid: str) -> dict:
+    return next(s for s in wf_service.get_workflow(conn, wid)["steps"]
+                if s["step_id"] == sid)
+
+
+def _interrupt(conn, wid: str, sid: str, packet_id: str):
+    return ip.evaluate_interrupt(conn, ip.InterruptRequest(
+        task_id="T1", producer="test", kind=ip.InterruptKind.MENTION,
+        requested_strength=ip.InterruptStrength.ASK,
+        workflow_id=wid, step_id=sid, packet_id=packet_id))
+
+
+def test_decide_and_interrupt_policy_agree_upstream_stale_is_exempt(tmp_path):
+    conn = connect(str(tmp_path / "c-up.db"))
+    _task(conn)
+    _seed_roles(conn)
+    wf = _consistency_workflow(conn)
+    old = _old()
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved', evidence_json=? "
+        "WHERE workflow_id=? AND step_id='S1'",
+        (json.dumps([{"kind": "test", "ref": "pytest",
+                      "captured_at": old}]), wf["id"]))
+    conn.execute(
+        "UPDATE workflow_steps SET status='submitted' "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+
+    step = _step_of(conn, wf["id"], "D1")
+    packet = reviews.ensure_packet(
+        conn, wf_service.get_workflow(conn, wf["id"]), step,
+        created_by="test")
+    assert dp.packet_has_stale_evidence(packet) is False
+
+    decision = _interrupt(conn, wf["id"], "D1", packet["id"])
+    assert "evidence_stale" not in decision.evidence["gating_facts"]
+
+    wf = wf_service.decide_step(conn, wf["id"], "D1", "human", True)
+    assert _step_of(conn, wf["id"], "D1")["status"] == "approved"
+
+
+def test_decide_and_interrupt_policy_agree_current_step_stale_gates(tmp_path):
+    conn = connect(str(tmp_path / "c-stale.db"))
+    _task(conn)
+    _seed_roles(conn)
+    wf = _consistency_workflow(conn)
+    old = _old()
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' "
+        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='submitted', evidence_json=? "
+        "WHERE workflow_id=? AND step_id='D1'",
+        (json.dumps([{"kind": "test", "ref": "pytest",
+                      "captured_at": old}]), wf["id"]))
+    conn.commit()
+
+    step = _step_of(conn, wf["id"], "D1")
+    packet = reviews.ensure_packet(
+        conn, wf_service.get_workflow(conn, wf["id"]), step,
+        created_by="test")
+    assert dp.packet_has_stale_evidence(packet) is True
+    assert "evidence_stale" in reviews.escalation_triggers(
+        step, packet, conn=conn, task_id="T1")
+
+    decision = _interrupt(conn, wf["id"], "D1", packet["id"])
+    assert decision.reason == "evidence_stale"
+    assert "evidence_stale" in decision.evidence["gating_facts"]
+
+    with pytest.raises(ConflictError) as exc:
+        wf_service.decide_step(conn, wf["id"], "D1", "human", True)
+    assert "evidence_stale" in str(exc.value)
+
+
+def test_decide_and_interrupt_policy_agree_missing_resolves_upstream(tmp_path):
+    conn = connect(str(tmp_path / "c-missing.db"))
+    _task(conn)
+    _seed_roles(conn)
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "验收", "role": "lead", "kind": "decision",
+         "decision_authority": "ai", "depends_on": ["S1"],
+         "on_reject": ["S1"], "evidence_required": True},
+    ]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved', evidence_json=? "
+        "WHERE workflow_id=? AND step_id='S1'",
+        (json.dumps([{"kind": "test", "ref": "pytest -q",
+                      "captured_at": now_iso()}]), wf["id"]))
+    conn.execute(
+        "UPDATE workflow_steps SET status='running' "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+
+    step = _step_of(conn, wf["id"], "D1")
+    packet = reviews.ensure_packet(
+        conn, wf_service.get_workflow(conn, wf["id"]), step,
+        created_by="lead")
+    assert dp.evidence_missing(step, packet, conn=conn, task_id="T1") is False
+    assert "evidence_missing" not in reviews.escalation_triggers(
+        step, packet, conn=conn, task_id="T1")
+
+    decision = _interrupt(conn, wf["id"], "D1", packet["id"])
+    assert "evidence_missing" not in decision.evidence["gating_facts"]
+
+    wf = wf_service.decide_step(conn, wf["id"], "D1", "lead", True, "通过")
+    assert _step_of(conn, wf["id"], "D1")["status"] == "approved"
+
+
+def test_escalate_with_fresh_evidence_refreshes_decide_and_interrupt(tmp_path):
+    conn = connect(str(tmp_path / "c-refresh.db"))
+    _task(conn)
+    _seed_roles(conn)
+    wf = _consistency_workflow(conn)
+    old = _old()
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' "
+        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='submitted', evidence_json=? "
+        "WHERE workflow_id=? AND step_id='D1'",
+        (json.dumps([{"kind": "test", "ref": "pytest",
+                      "captured_at": old}]), wf["id"]))
+    conn.commit()
+
+    step = _step_of(conn, wf["id"], "D1")
+    stale_packet = reviews.ensure_packet(
+        conn, wf_service.get_workflow(conn, wf["id"]), step,
+        created_by="test")
+    assert "evidence_stale" in _interrupt(
+        conn, wf["id"], "D1", stale_packet["id"]).evidence["gating_facts"]
+
+    wf = wf_service.escalate_step(
+        conn, wf["id"], "D1", "lead", "附本步骤新鲜证据后升级",
+        proposed_decision="approve",
+        evidence=[{"kind": "test", "ref": "pytest"}])
+    packet = reviews.latest_packet(conn, wf["id"], "D1")
+    assert dp.packet_has_stale_evidence(packet) is False
+
+    decision = _interrupt(conn, wf["id"], "D1", packet["id"])
+    assert "evidence_stale" not in decision.evidence["gating_facts"]
+
+    wf = wf_service.decide_step(
+        conn, wf["id"], "D1", "human", True, "接受",
+        override_reason="人工确认新鲜证据后通过")
+    assert _step_of(conn, wf["id"], "D1")["status"] == "approved"
+
+
+def test_decide_with_fresh_evidence_refreshes_stale_packet(tmp_path):
+    conn = connect(str(tmp_path / "c-decide-refresh.db"))
+    _task(conn)
+    _seed_roles(conn)
+    wf = _consistency_workflow(conn)
+    old = _old()
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' "
+        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='submitted', evidence_json=? "
+        "WHERE workflow_id=? AND step_id='D1'",
+        (json.dumps([{"kind": "test", "ref": "pytest",
+                      "captured_at": old}]), wf["id"]))
+    conn.commit()
+
+    wf = wf_service.decide_step(
+        conn, wf["id"], "D1", "human", True, "附新鲜证据后通过",
+        evidence=[{"kind": "test", "ref": "pytest"}])
+    assert _step_of(conn, wf["id"], "D1")["status"] == "approved"
+    packet = reviews.latest_packet(conn, wf["id"], "D1")
+    assert dp.packet_has_stale_evidence(packet) is False
+    assert "evidence_stale" not in _interrupt(
+        conn, wf["id"], "D1", packet["id"]).evidence["gating_facts"]

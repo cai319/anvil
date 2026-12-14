@@ -8,8 +8,8 @@ from ..sandbox import job_status
 from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
 from ..workflow_limits import UNLIMITED_REWORK
 from . import (
-    dossier, interrupt_policy, leases, ledger, rework_closure, reviews,
-    slice_decisions, workflow_state,
+    decision_packet, dossier, interrupt_policy, leases, ledger, rework_closure,
+    reviews, slice_decisions, workflow_state,
 )
 from .mention_intent import MentionContext, payload_with_intent
 from .task_closeout import (
@@ -150,12 +150,12 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 run_id=run_id or step.get("run_id"))
             entries = resolved.as_entries()
             if entries:
-                reviews.attach_packet_evidence(conn, packet["id"], entries)
+                decision_packet.attach_evidence(conn, packet["id"], entries)
                 packet = reviews.latest_packet(conn, wid, step_id) or packet
         approval_triggers = reviews.escalation_triggers(
             step, packet, conn=conn, task_id=wf["task_id"],
             run_id=step.get("run_id"))
-        if approve and reviews.packet_has_stale_evidence(packet) \
+        if approve and decision_packet.packet_has_stale_evidence(packet) \
                 and not acknowledge_stale and not override_reason:
             raise ConflictError(
                 "evidence_stale: acknowledge stale evidence or refresh the packet")
@@ -485,7 +485,7 @@ def _escalate_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             run_id=run_id or step.get("run_id"))
         entries = resolved.as_entries()
         if entries:
-            reviews.attach_packet_evidence(conn, packet["id"], entries)
+            decision_packet.attach_evidence(conn, packet["id"], entries)
             packet = reviews.latest_packet(conn, wid, step_id) or packet
     triggers = sorted(set(triggers or []) | set(
         reviews.escalation_triggers(
@@ -682,7 +682,7 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                     conn.commit()
                     raise ConflictError(
                         artifact_gate.failure_message(artifact_verify))
-        if approve and reviews.packet_has_stale_evidence(packet) \
+        if approve and decision_packet.packet_has_stale_evidence(packet) \
                 and not acknowledge_stale and not override_reason:
             raise ConflictError(
                 "evidence_stale: acknowledge stale evidence or refresh the packet")
