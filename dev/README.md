@@ -88,6 +88,29 @@ dev/scripts/frontend-check.sh   # 仅前端；worktree 会自动复用主 checko
 
 CI 的 frontend job 同时运行 `npm run build` 与 `npm test`。
 
+### 确定性验收基线（#411）
+
+单一入口（主 checkout 与 worktree 均可用，不需要真实 CLI / 外部网络 / 真实模型调用）：
+
+```bash
+dev/scripts/verify-acceptance.sh            # 跑全部验收套件并打印覆盖清单与汇总
+dev/scripts/verify-acceptance.sh --list     # 只打印覆盖清单
+```
+
+脚本读取 `dev/contracts/acceptance_baseline.json`，按票面 ①–⑤ 执行既有回归测试和
+本票补充的验收用例，逐项输出 PASS/FAIL 与测试数：
+
+1. ① `subagent_hint`：默认冷唤醒包注入/不注入矩阵（hinted、unhinted、能力不足、Codex）、步骤标记读取、流读取对非对象 `message` 的容错；
+2. ② 收件箱问题板：一任务一条 `finding_board` 卡、仅 `in_review`、有板无逐条 finding 卡、遗留无板任务保留逐条卡、archived/done/closed 隐藏、kind/标题与 API 字段；
+3. ③ 证据 TTL：上游证据免 24h TTL、本步骤过期仍阻塞、显式重供刷新、escalate 带证据（service/API/CLI）、历史包前缀回退、`evidence_missing` 解析上游、API `stale_evidence`；
+4. ④ 配额失败：退出码 0/None 与看门狗停滞分类、运行时熔断/incident、provider 类 non-retryable、每 incident 一张升级卡、非配额 `step_failure` 非阻塞待办、恢复并重试只重置 failed 步骤；
+5. ⑤ 契约与 CI 守卫：OpenAPI 成功响应类型化与 digest 同步、import layering lint、task API contract、前端 tsc + vitest（含 `src/jsxTextSpacing.test.ts`）。
+
+CI 由现有 job 覆盖同一组用例，无需单独验收 job：backend job 跑完整
+`dev/scripts/test.sh -q`（包含全部验收 pytest 用例）、`sync_openapi.py --check` 与
+`python -m scripts.import_lint`；frontend job 跑 `npm run build` + `npm test`（包含
+vitest 与 JSX text spacing 测试）。
+
 真实运行时验证规划期 `subagent_hint`（不在 CI 中，会消耗一次真实模型 turn）：
 
 ```bash
