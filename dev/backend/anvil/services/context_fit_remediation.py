@@ -14,7 +14,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from ..util import jloads, now_iso
-from . import context_fit, context_policy, ledger, workflow_state
+from . import context_fit, context_fit_config, context_policy, ledger, workflow_state
 
 TRIGGER_BY_FAILURE = {
     "context_rotation_loop": context_fit.TRIGGER_ROTATION_LOOP,
@@ -266,6 +266,7 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
 
     cause = getattr(decision.cause, "value", decision.cause)
     object_id = f"{workflow_id}:{step.get('step_id')}"
+    extra: dict = {}
     if decision.level in {
             context_policy.CONTEXT_FIT_PLANNING_FEEDBACK,
             context_policy.CONTEXT_FIT_R4,
@@ -281,6 +282,39 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
     if decision.level == context_policy.CONTEXT_FIT_R0:
         note = build_shaping_note(
             conn, run_id, decision.cause, run_row=run_row)
+        evidence = _latest_evidence(conn, run_id)
+        if decision.cause == context_policy.ContextFitCause.MODEL_WINDOW_MISMATCH:
+            reported = int(evidence.get("runtime_reported_window") or 0)
+            if reported > 0:
+                window = context_policy.fit_window_override(
+                    reported,
+                    evidence.get("model_window") or 0,
+                    global_cap=int(params.get("global_cap") or 0))
+                context_fit_config.set_step_override(
+                    conn, workflow_id, str(step.get("step_id")),
+                    window_tokens=window, now=stamp)
+                extra["window_after"] = window
+                note += (
+                    f"\n\n## 窗口纠正\n本次重试的有效窗口调整为 {window} tokens"
+                    "（不超过全局上限）。")
+        elif decision.cause == context_policy.ContextFitCause.TOOL_CATALOG_OVERSIZE:
+            items = list(evidence.get("tool_catalog_items") or [])
+            if items:
+                keep = int(
+                    evidence.get("tool_catalog_limit_items")
+                    or context_policy.DEFAULT_TOOL_CATALOG_LIMIT_ITEMS)
+                reduced = context_policy.reduce_tool_catalog(items, keep)
+                skills = [item for item in reduced
+                          if not item.startswith("mcp:")]
+                mcp = [item[4:] for item in reduced
+                       if item.startswith("mcp:")]
+                context_fit_config.set_step_override(
+                    conn, workflow_id, str(step.get("step_id")),
+                    skills=skills, mcp=mcp, now=stamp)
+                extra["catalog_keep"] = len(reduced)
+                note += (
+                    f"\n\n## 工具目录\n本次重试只投影 {len(reduced)} 个目录项；"
+                    "角色权限与授权不变。")
     elif decision.level == context_policy.CONTEXT_FIT_R1:
         note = build_strategy_note(
             conn, run_id, decision, wf, step, run_row)
@@ -321,7 +355,7 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         {"task_id": wf.get("task_id"), "workflow_id": workflow_id,
          "step_id": step.get("step_id"), "role": step.get("role_slug"),
          "cause": cause, "level": decision.level, "attempt": recovery,
-         "backoff_seconds": delay, "note_chars": len(note)},
+         "backoff_seconds": delay, "note_chars": len(note), **extra},
         stamp)
     return "retried"
 

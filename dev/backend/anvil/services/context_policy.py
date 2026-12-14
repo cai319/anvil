@@ -370,6 +370,7 @@ DEFAULT_CONTEXT_FIT_TASK_CAP = 6
 DEFAULT_CONTEXT_FIT_BACKOFF_BASE_SECONDS = 2.0
 DEFAULT_CONTEXT_FIT_BACKOFF_MAX_SECONDS = 60.0
 DEFAULT_SUBAGENT_SUMMARY_MAX_TOKENS = 2_000
+DEFAULT_TOOL_CATALOG_LIMIT_ITEMS = 20
 
 #: Evidence below this confidence never selects a high-cost level.
 MIN_CONTEXT_FIT_CONFIDENCE = 0.5
@@ -426,6 +427,8 @@ class ContextFitEvidence:
     effective_window: int = 0
     tool_catalog_tokens: int = 0
     tool_catalog_limit_tokens: int = 0
+    tool_catalog_items: tuple[str, ...] = ()
+    tool_catalog_limit_items: int = 0
     repeated_file_signatures: int = 0
     repeated_tool_signatures: int = 0
     acceptance_item_count: int = 0
@@ -456,6 +459,7 @@ class ContextFitFlags:
     backoff_base_seconds: float = DEFAULT_CONTEXT_FIT_BACKOFF_BASE_SECONDS
     backoff_max_seconds: float = DEFAULT_CONTEXT_FIT_BACKOFF_MAX_SECONDS
     subagent_summary_max_tokens: int = DEFAULT_SUBAGENT_SUMMARY_MAX_TOKENS
+    tool_catalog_limit_items: int = DEFAULT_TOOL_CATALOG_LIMIT_ITEMS
 
     @property
     def is_shadow(self) -> bool:
@@ -571,6 +575,9 @@ def parse_context_fit_flags(
         subagent_summary_max_tokens=_env_int(
             env, "CONTEXT_FIT_SUBAGENT_SUMMARY_MAX_TOKENS",
             DEFAULT_SUBAGENT_SUMMARY_MAX_TOKENS),
+        tool_catalog_limit_items=_env_int(
+            env, "CONTEXT_FIT_TOOL_CATALOG_LIMIT_ITEMS",
+            DEFAULT_TOOL_CATALOG_LIMIT_ITEMS),
     )
 
 
@@ -634,7 +641,11 @@ def classify_context_fit_with_confidence(
 
     catalog = _cf_int(evidence.tool_catalog_tokens)
     catalog_limit = _cf_int(evidence.tool_catalog_limit_tokens)
-    if catalog_limit > 0 and catalog > catalog_limit:
+    catalog_items = tuple(evidence.tool_catalog_items or ())
+    catalog_item_limit = _cf_int(evidence.tool_catalog_limit_items)
+    if catalog_item_limit > 0 and len(catalog_items) > catalog_item_limit:
+        candidates.append((5, ContextFitCause.TOOL_CATALOG_OVERSIZE, 0.9))
+    elif catalog_limit > 0 and catalog > catalog_limit:
         candidates.append((5, ContextFitCause.TOOL_CATALOG_OVERSIZE, 0.85))
 
     repeats = max(
@@ -721,6 +732,36 @@ def remediation_backoff_seconds(
     delay = min(cap, base * (2 ** (attempt - 1)))
     fraction = min(1.0, max(0.0, float(jitter)))
     return round(delay * (1.0 + fraction), 3)
+
+
+def fit_window_override(runtime_reported_window, configured_window, *,
+                        global_cap: int = DEFAULT_CONTEXT_FIT_GLOBAL_CAP) -> int:
+    """Correct the effective window within the global cap.
+
+    A positive runtime-reported window wins over the configured policy window,
+    so a genuine mismatch can be corrected upward or downward. Missing evidence
+    falls back to the configured window, then to the cap.
+    """
+    reported = _cf_int(runtime_reported_window)
+    configured = _cf_int(configured_window)
+    cap = _cf_int(global_cap) or DEFAULT_CONTEXT_FIT_GLOBAL_CAP
+    base = reported if reported > 0 else configured
+    if base <= 0:
+        return cap
+    return max(1, min(base, cap))
+
+
+def reduce_tool_catalog(items, keep) -> tuple[str, ...]:
+    """Keep an ordered, de-duplicated prefix for one retry; permissions stay."""
+    limit = _cf_int(keep) or DEFAULT_TOOL_CATALOG_LIMIT_ITEMS
+    out: list[str] = []
+    for item in items or ():
+        text = str(item)
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= limit:
+            break
+    return tuple(out)
 
 
 def _decision(level: str, cause: ContextFitCause, confidence: float,
@@ -908,6 +949,7 @@ __all__ = [
     "cic_threshold",
     "delivery_mode",
     "effective_context_window",
+    "fit_window_override",
     "failure_category",
     "global_slot",
     "hard_threshold",
@@ -939,6 +981,7 @@ __all__ = [
     "DEFAULT_CONTEXT_FIT_STEP_CAP",
     "DEFAULT_CONTEXT_FIT_TASK_CAP",
     "DEFAULT_SUBAGENT_SUMMARY_MAX_TOKENS",
+    "DEFAULT_TOOL_CATALOG_LIMIT_ITEMS",
     "INTRINSIC_ITEM_THRESHOLD",
     "JOINT_CONTEXT_THRESHOLD",
     "MIN_CONTEXT_FIT_CONFIDENCE",
@@ -952,6 +995,7 @@ __all__ = [
     "classify_context_fit",
     "classify_context_fit_with_confidence",
     "parse_context_fit_flags",
+    "reduce_tool_catalog",
     "remediation_backoff_seconds",
     "remediation_caps_exceeded",
 ]

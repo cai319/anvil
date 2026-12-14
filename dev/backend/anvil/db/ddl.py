@@ -1309,6 +1309,18 @@ CREATE INDEX IF NOT EXISTS idx_context_remediations_task
     ON context_remediations(task_id, created_at DESC);
 """
 
+# #386: per-step window/catalog overrides applied to the next retry only.
+CONTEXT_FIT_STEP_OVERRIDES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS context_fit_step_overrides (
+    workflow_id   TEXT NOT NULL,
+    step_id       TEXT NOT NULL,
+    window_tokens INTEGER,
+    catalog_json  TEXT NOT NULL DEFAULT '{}',
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (workflow_id, step_id)
+);
+"""
+
 # FTS5 is M4 (memory search); create it now if the build supports it, otherwise
 # search degrades to LIKE.
 FTS_SCHEMA = (
