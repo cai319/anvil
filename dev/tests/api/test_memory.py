@@ -465,12 +465,16 @@ async def test_role_knowledge_smart_completion(client, app):
     conn = open_conn(app.state.db_path)
     try:
         run = conn.execute(
-            "SELECT prompt FROM runs WHERE id=?", (body["run_id"],)).fetchone()
+            "SELECT id, prompt, completion_policy, stage FROM runs WHERE id=?",
+            (body["run_id"],)).fetchone()
     finally:
         conn.close()
     assert run is not None
     assert note["id"] in run["prompt"]
     assert "anvil knowledge fill" in run["prompt"]
+    # #364: completion runs close at turn end and use a fresh aux slot.
+    assert run["completion_policy"] == "turn"
+    assert run["stage"] == f"aux:{run['id']}"
 
     filled = await client.post(
         f"{API}/me/knowledge/{note['id']}/fill",

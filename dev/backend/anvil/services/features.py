@@ -530,6 +530,19 @@ FLAGS: tuple[FeatureFlag, ...] = (
         ),
         category="context",
     ),
+    FeatureFlag(
+        key="aux_fresh_context",
+        attr="AUX_FRESH_CONTEXT",
+        title="后台 Run 独立 aux 上下文（v1.87）",
+        summary="每日复盘、提醒、lesson/note 补齐等无任务 Run 各自使用 aux:<run_id> 短会话。",
+        description=(
+            "开启（默认）：无任务 aux Run 分配独立的 __global__::stage::aux:<run_id> "
+            "上下文槽，不再续跑共享的 __global__ 长会话；每次分配写 "
+            "context.aux_slot_allocated 审计。关闭：aux 调用方回退到旧 __global__ 槽，"
+            "行为与 v1.86 一致。RSI 反思使用自己的 __rsi_reflect__ 槽，不受此开关影响。"
+        ),
+        category="context",
+    ),
 )
 
 _BY_KEY = {flag.key: flag for flag in FLAGS}

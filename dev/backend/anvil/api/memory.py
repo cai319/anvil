@@ -639,7 +639,8 @@ def request_role_knowledge_completion(
                 conn, "role_note", note_id, ready=False),
         }
     run = services.runs.create_run(
-        conn, role_slug, None, prompt=prompt, origin="knowledge_complete")
+        conn, role_slug, None, prompt=prompt, origin="knowledge_complete",
+        completion_policy="turn", aux_context=True)
     services.knowledge_completion.create_job(
         conn, target_type="role_note", target_id=note_id,
         role_slug=role_slug, run_id=run["id"], request_hash=request_hash)
@@ -943,7 +944,8 @@ def request_lesson_completion(lid: str, request: Request, conn=Depends(get_db),
         }
     queued = role_queued()
     run = services.runs.create_run(
-        conn, role, None, prompt=message, origin="lesson_complete")
+        conn, role, None, prompt=message, origin="lesson_complete",
+        completion_policy="turn", aux_context=True)
     services.knowledge_completion.create_job(
         conn, target_type="lesson", target_id=lid, role_slug=role,
         run_id=run["id"], request_hash=request_hash)

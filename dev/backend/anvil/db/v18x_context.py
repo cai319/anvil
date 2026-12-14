@@ -15,7 +15,7 @@ from .constants import _add_column
 
 #: TTL for a recoverable session binding, measured from its last legal use
 #: (spec §4.9): Slice bindings live 14 days, Task/global bindings 30 days.
-SLOT_TTL_DAYS = {"slice": 14, "reply": 14, "task": 30, "global": 30}
+SLOT_TTL_DAYS = {"slice": 14, "reply": 14, "task": 30, "global": 30, "aux": 1}
 
 
 _CONTEXT_SCHEMA = (
@@ -92,14 +92,22 @@ def ensure_context_expand(conn: sqlite3.Connection) -> None:
 
 def slot_scope(*, reply_run_id: str | None = None,
                slice_id: str | None = None,
-               task_id: str | None = None) -> str:
-    """Derive the slot scope from the available coordinates (spec §4.9)."""
+               task_id: str | None = None,
+               stage: str | None = None) -> str:
+    """Derive the slot scope from the available coordinates (spec §4.9).
+
+    A staged no-task slot (``__global__::stage::<stage>``, e.g. the #364 aux
+    slots) is independent of the shared ``__global__`` binding, so it gets its
+    own ``aux`` scope; a stage-less no-task slot stays ``global``.
+    """
     if reply_run_id:
         return "reply"
     if slice_id:
         return "slice"
     if task_id:
         return "task"
+    if str(stage or "").strip():
+        return "aux"
     return "global"
 
 
@@ -152,6 +160,8 @@ def _slot_id(role_slug: str, task_id: str | None, slice_id: str | None,
         raw = f"slice|{workflow_id or ''}|{slice_id}|{stage or 'work'}"
     elif task_id:
         raw = f"task|{role_slug}|{task_id}|{stage or ''}"
+    elif str(stage or "").strip():
+        raw = f"aux|{role_slug}|{stage}"
     else:
         raw = f"global|{role_slug}"
     return "ctx_" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
@@ -194,7 +204,7 @@ def shadow_context_slot(conn: sqlite3.Connection, *,
     """
     ensure_context_expand(conn)
     scope = slot_scope(reply_run_id=reply_run_id, slice_id=slice_id,
-                       task_id=task_id)
+                       task_id=task_id, stage=stage)
     if scope == "slice":
         # Business Slices only use stage=work (spec §4.9).
         stage = "work"
