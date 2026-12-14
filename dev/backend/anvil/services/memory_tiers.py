@@ -49,6 +49,7 @@ _TIER_BY_NAME = {
     # L1: per-wake working set.
     "unread_inbox": L1,
     "workflow": L1,
+    "loop_carry": L1,  # #378 previous-Cycle same-Logical-Step handoff
     "task_snapshot": L1,
     "related_knowledge": L1,  # top-3 notes
     "dispatches": L1,
@@ -75,6 +76,7 @@ _ITEM_SOURCES = frozenset({
 
 # L1 allocation order: actionable state first, then knowledge, summary, dispatch.
 _L1_ORDER = {
+    "loop_carry": -1,  # previous Cycle's handoff is the first working-set item
     "unread_inbox": 0,
     "workflow": 1,
     "related_knowledge": 2,
@@ -86,6 +88,7 @@ _L1_ORDER = {
 # working set. They are caps, not reservations; the shared L1 budget still
 # bounds the total.
 _L1_CAPS = {
+    "loop_carry": 500,  # #378 hard cap: at most 500 tokens
     "unread_inbox": 300,
     "workflow": 600,
     "related_knowledge": 960,  # header + top-3 notes + pointer

@@ -559,6 +559,21 @@ FLAGS: tuple[FeatureFlag, ...] = (
         ),
         category="context",
     ),
+    FeatureFlag(
+        key="loop_carry_summary",
+        attr="LOOP_CARRY_SUMMARY",
+        title="Loop 摘要接力（v1.87）",
+        summary="跨 Cycle 只交接上一 Cycle 同一 Logical Step 的 ≤500 token 摘要与证据指针。",
+        description=(
+            "开启：每个物理 Slice 仍使用独立的 Native Session，跨 Cycle 不共享完整"
+            "会话；下一 Cycle 的冷 CIC 只注入上一 Cycle 同一 Logical Step 的摘要、"
+            "上一 Slice/run 与证据指针，最多 500 token，避免每个 Cycle 重新冷启动，"
+            "又避免整段会话平方增长。嵌套 Loop 按 canonical loop_item_id/cycle_id "
+            "解析，不会借用其它 Loop 的 Cycle。关闭（默认）：恢复 v1.86 的纯冷启动。"
+            "预算可用 ANVIL_LOOP_CARRY_SUMMARY_MAX_TOKENS 调整。"
+        ),
+        category="context",
+    ),
 )
 
 _BY_KEY = {flag.key: flag for flag in FLAGS}

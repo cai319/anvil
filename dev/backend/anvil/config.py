@@ -731,6 +731,13 @@ MEMORY_L1_TOKEN_BUDGET = int(
 MEMORY_L2_MAX_ITEMS = int(_env("ANVIL_MEMORY_L2_MAX_ITEMS", "3"))
 MEMORY_L2_ITEM_TOKEN_BUDGET = int(
     _env("ANVIL_MEMORY_L2_ITEM_TOKEN_BUDGET", "300"))
+# #378：Loop 摘要接力。每个物理 Slice 仍使用独立的 Native Session（跨 Cycle 不共享
+# 完整会话）；开启后，下一 Cycle 的冷 CIC 只注入上一 Cycle **同一 Logical Step** 的
+# 摘要与证据指针（≤500 token），避免每个 Cycle 重新冷启动，又避免整段会话平方增长。
+# 默认关闭（保守上线），关闭即恢复 v1.86 的纯冷启动行为。
+LOOP_CARRY_SUMMARY = _env("ANVIL_LOOP_CARRY_SUMMARY", "0") == "1"
+LOOP_CARRY_SUMMARY_MAX_TOKENS = int(
+    _env("ANVIL_LOOP_CARRY_SUMMARY_MAX_TOKENS", "500"))
 # v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。
 # 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。
 CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
