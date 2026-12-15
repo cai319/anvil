@@ -34,6 +34,9 @@ export interface WorkflowSlices {
   done_count?: number;
   total_count?: number;
   aggregate_status?: string;
+  waiting_for_human?: boolean;
+  waiting_reason?: string | null;
+  waiting_since?: string | null;
 }
 
 /** Cycle Split Plan 提交体（POST /workflows/{wid}/cycle-split-plans）。 */

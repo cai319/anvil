@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { Role, TaskChild, Workflow, WorkflowStep } from "../api/client";
 import {
-  STATUS_META, WAITING_WAKE_META, displayStepMeta, stepWaitingWake,
+  STATUS_META, WAITING_HUMAN_META, WAITING_WAKE_META, displayStepMeta,
+  stepWaitingHuman, stepWaitingWake,
   isDynamicStep,
   slicePhases,
   summarizeLoops,
@@ -206,8 +207,10 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
     : null;
   const activePhases = activeGroup ? slicePhases(activeGroup) : [];
   const activeStep = activeGroup?.active ?? null;
-  const activeGroupMeta = activeGroup && stepWaitingWake(activeStep, suspendedStepIds)
-    ? WAITING_WAKE_META : STATUS_META[activeGroup?.status ?? "pending"];
+  const activeGroupMeta = activeGroup && stepWaitingHuman(activeStep)
+    ? WAITING_HUMAN_META
+    : activeGroup && stepWaitingWake(activeStep, suspendedStepIds)
+      ? WAITING_WAKE_META : STATUS_META[activeGroup?.status ?? "pending"];
   const wrapRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
@@ -505,8 +508,10 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
               const loop = node.loop;
               const concurrency = loopConcurrency.get(loop.sourceStepId);
               const kindLabel = loopKindLabel(loopKinds.get(loop.sourceStepId));
-              const meta = stepWaitingWake(loop.currentStep, suspendedStepIds)
-                ? WAITING_WAKE_META : STATUS_META[loop.status];
+              const meta = stepWaitingHuman(loop.currentStep)
+                ? WAITING_HUMAN_META
+                : stepWaitingWake(loop.currentStep, suspendedStepIds)
+                  ? WAITING_WAKE_META : STATUS_META[loop.status];
               // 进度条表达“当前迭代的闭环进度”；整体迭代数/块数在标题里。
               const pct = loop.currentGroup
                 ? Math.round((loop.currentGroup.done
@@ -673,8 +678,11 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
           <div className="wf-loop-flow">
             {activePhases.map((phase, i) => {
               const meta = phase.status === "running"
-                && phase.steps.some((s) => stepWaitingWake(s, suspendedStepIds))
-                ? WAITING_WAKE_META : STATUS_META[phase.status];
+                && phase.steps.some((s) => stepWaitingHuman(s))
+                ? WAITING_HUMAN_META
+                : phase.status === "running"
+                  && phase.steps.some((s) => stepWaitingWake(s, suspendedStepIds))
+                  ? WAITING_WAKE_META : STATUS_META[phase.status];
               const isCurrent = Boolean(activeStep
                 && phase.steps.some((s) => s.step_id === activeStep.step_id));
               return (
@@ -778,8 +786,10 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
                     onClick={() => setSelectedSliceKey(g.key)}
                   >
                     <i className="wf-slice-dot" style={{
-                      background: stepWaitingWake(g.active, suspendedStepIds)
-                        ? WAITING_WAKE_META.color : STATUS_META[g.status].color,
+                      background: stepWaitingHuman(g.active)
+                        ? WAITING_HUMAN_META.color
+                        : stepWaitingWake(g.active, suspendedStepIds)
+                          ? WAITING_WAKE_META.color : STATUS_META[g.status].color,
                     }} />
                     <span className="wf-slice-name" title={g.title}>{idx + 1}. {g.title}</span>
                     <span className="muted">{g.done}/{g.total} {SLICE_TERM}</span>

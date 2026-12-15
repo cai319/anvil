@@ -214,6 +214,16 @@ def pending_for_workflow(conn: sqlite3.Connection, workflow_id: str) -> dict[str
     return {str(row["slice_id"]): str(row["id"]) for row in rows}
 
 
+def pending_facts_for_workflow(conn: sqlite3.Connection,
+                               workflow_id: str) -> list[dict]:
+    """Pending decisions with their stable creation anchor (WaitFacts)."""
+    rows = conn.execute(
+        "SELECT id, slice_id, created_at FROM decision_requests "
+        "WHERE workflow_id=? AND state='pending' "
+        "ORDER BY created_at, rowid", (workflow_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
 def pending_for_slice(conn: sqlite3.Connection, workflow_id: str | None,
                       slice_id: str | None) -> dict | None:
     """该 slice 当前的 pending 决策；没有则 None。调度/提交据此阻塞。"""
