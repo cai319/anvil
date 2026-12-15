@@ -133,6 +133,12 @@ def test_v2_accepts_task_not_allowed_in_loop_body():
     assert "accepts_task_loop_body" in _error_codes(definition)
 
 
+def test_v2_loop_body_gate_is_rejected():
+    definition = copy.deepcopy(VALID)
+    definition["steps"][1]["loop"]["body"][0]["gate"] = True
+    assert "loop_body_gate" in _error_codes(definition)
+
+
 def test_v2_accepts_task_not_allowed_on_loop_header():
     definition = copy.deepcopy(VALID)
     definition["steps"][1]["accepts_task"] = True

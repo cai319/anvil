@@ -487,6 +487,12 @@ def validate_template_v2(definition: dict) -> list[dict]:
                         "error", "accepts_task_loop_body",
                         f"Logical Step {sid}.{lid} 位于 loop body，不能声明 accepts_task",
                         node_id=sid))
+                if logical.get("gate") is True:
+                    issues.append(_issue(
+                        "error", "loop_body_gate",
+                        f"Logical Step {sid}.{lid} 位于 loop body，不能设置 gate=true；"
+                        "人工审核由最终 task review 承担",
+                        node_id=sid))
                 _validate_decision_meta(
                     logical, issues, node_id=f"{sid}.{lid}",
                     is_decision=logical_kind == "decision",

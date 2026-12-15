@@ -50,7 +50,7 @@
   · 上例只示范结构：`<阶段id A>`、`<阶段id B>` 由你按任务命名与排序，可以是设计/实现/验证/复核/决策或任何符合任务的阶段；若需要决策，在 body 里加 `{"id":"<决策阶段>","role":"<决策角色>","kind":"decision","depends_on":["<前一阶段>"],"on_reject":["<可退回阶段>"],"subagent_hint":false}`。缺 body 的 loop 会被服务端拒绝，服务端不会补默认阶段。
   · 切片计划生产步骤的角色运行时会写 JSON 并执行 `anvil step plan <工作流ID> <生产步骤ID> --file cycles.json`；cycles JSON 由该角色生成，字段：rationale/cycles（每项 key/title/delivers/acceptance/entry/blocked_by）；不得包含角色字段或 loop 阶段覆盖。若仍在旧兼容顶层 loop 下，则提交 slices.json（id/title/scope_paths/objective/instructions/acceptance/execute_steps），不得写角色字段。
   · 小任务也可直接用 flat steps：{"tags":[...],"knowledge_repos":[...],"steps":[{"id":"S1","title":...,"role":...,"instructions":...,"depends_on":[],"entry":["开始前必须满足的条件"],"acceptance":[...]}]}。flat steps 的可选字段：gate（仅关键里程碑）、reviewer（gate 步骤必填且必须≠执行角色）、contract（实现类步骤必须写不变量/接口承诺/失败模式）、subagent_hint（默认 false，仅在需要按 condition 拆分只读调查时开启）。
-  · decision 步骤的权限字段：decision_authority（ai|human|joint；缺省 ai）、risk_level（normal|high|critical）、reversible（默认 true）、decision_question、decision_options、escalate（触发原因列表）、evidence_required。不可逆或 critical 风险的决策禁止 ai；高风险/合规/安全/发布/迁移/权限/支付类决策用 human 或 joint。joint 表示 AI 只能建议通过、由自然人最终确认；human 表示不启动 AI 决策 run，依赖满足后直接进人工待办。需要证据的步骤设 evidence_required=true，并在 acceptance 写清验收口径。
+  · decision 步骤的权限字段：decision_authority（ai|human|joint；缺省 ai）、risk_level（normal|high|critical）、reversible（默认 true）、decision_question、decision_options、escalate（无条件升级触发列表）、evidence_required。不可逆或 critical 风险的决策禁止 ai；高风险/合规/安全/发布/迁移/权限/支付类决策用 human 或 joint。joint 表示 AI 只能建议通过、由自然人最终确认；human 表示不启动 AI 决策 run，依赖满足后直接进人工待办。loop body 内的常规审核与决策默认用 ai；只有真实风险、验收或不可逆门禁才用 human/joint。`escalate` 列表里的每一项都是**无条件升级触发**（命中任意一项就必须阻止 AI 通过并交人工），不要把它当条件判断或占位备注；条件分支写进 instructions/acceptance。需要证据的步骤设 evidence_required=true，并在 acceptance 写清验收口径。
   · 草案根级写 `weight`（light|standard|strict）和 `weight_rationale`：light 用于小范围、可逆、1-2 角色、无需人工门的任务；standard 为默认；strict 用于安全/合规/发布/迁移/权限/支付/宽 scope 等高风险任务，必须要求证据并对关键节点使用 human/joint 决策。人工覆盖优先于你的选择。
   · 服务端会拒绝「≥6 步、≥2 角色、既没有 decision 步骤也没有 plan_slices 步骤」的串行工作流。如果 `anvil board draft` 返回校验错误，按错误信息修正 JSON 后重试，不要绕过校验。
   B. 角色评估（区分重大/非重大决策）：
@@ -67,6 +67,6 @@
 ## 问题板任务（task.issue_board_enabled=true）
 · 先从人类勾选/Roster 中找审核、审计、安全、测试类角色作为 reviewer；纯审计任务中唯一的审核角色也可以作为 reviewer。
 · 找到后用 `anvil task reviewers $ANVIL_TASK_ID --assignees <slug>` 落库；找不到合适角色时，绑定现有合适角色或提交 role_suggestion，human 批准后再继续；不能静默启用一个无人填写的问题板。
-· workflow 必须把 reviewer 映射到静态步骤或 loop 阶段；flat steps 优先给审核步骤 gate=true，loop 内不能放 gate（最终 task review 承担 human 审核）。
+· workflow 必须把 reviewer 映射到静态步骤或 loop 阶段；flat steps 优先给审核步骤 gate=true，loop 内不能放 gate（loop body 设置 gate=true 会被服务端拒绝；最终 task review 承担 human 审核）。
 · 审核步骤的 instructions 要写明用 `anvil finding add/update/submit` 逐条填写，完成后 `anvil finding complete --summary`；审核者必须独立于实现者。
 禁止：不要实现具体步骤；不要 submit 主任务；不要自行创建角色；草案被驳回时按人工意见修订后重新提交。

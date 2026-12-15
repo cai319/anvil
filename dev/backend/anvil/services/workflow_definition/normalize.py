@@ -15,6 +15,7 @@ from ...workflow_payload import (
 from ._shared import (
     _append_collab_rule, _as_list, _decide_stage, _effective_hint, _entry_list,
     _hint_flag, _merge_unique, _slice_brief_refs, _validated_verifier,
+    validate_loop_body_metadata_tree,
 )
 from ._shared import (
     LOOP_HINT_PHASES, LOOP_V2_BODY_MAX, LOOP_V2_BODY_MIN, LOOP_V2_KINDS,
@@ -739,6 +740,7 @@ def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
     if not isinstance(definition, dict):
         raise ConflictError("workflow definition must be an object")
     definition = _apply_loop_v2_schema(conn, definition)
+    validate_loop_body_metadata_tree(definition)
     _validate_entry_shapes(definition)
     if definition.get("slices") and definition.get("loop"):
         raise ConflictError("workflow cannot use both `slices` and `loop`")
