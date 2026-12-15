@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from .. import config
 from ..util import now_iso
-from . import ledger
+from . import ledger, step_recovery
 
 logger = logging.getLogger("anvil.reconcile")
 
@@ -687,7 +687,6 @@ def _self_heal_expired_leases(conn: sqlite3.Connection, *, budget: int,
 def _self_heal_step_run_bindings(conn: sqlite3.Connection, *, budget: int,
                                  result: dict, now: str) -> int:
     from .. import run_status
-    from . import leases, workflow_state
 
     rows = conn.execute(
         "SELECT ws.workflow_id, ws.step_id, ws.run_id, ws.lease_id, "
@@ -719,12 +718,8 @@ def _self_heal_step_run_bindings(conn: sqlite3.Connection, *, budget: int,
             result["ops"]["auto_repair_failed"] += 1
             result["ops_created"] += int(ops_is_new)
             continue
-        if row["lease_id"]:
-            leases.release(conn, row["lease_id"], commit=False)
-        changed = workflow_state.reset_step(
-            conn, wid, step_id, from_statuses=("running",),
-            fields={"run_id": None, "lease_id": None, "fence_token": 0,
-                    "started_at": None, "ended_at": now}, now=now)
+        changed = step_recovery.requeue_step(
+            conn, wid, step_id, cause=step_recovery.ORPHANED_RUN, now=now)
         if changed:
             _self_heal_audit(
                 conn, action="step_run_binding", outcome="repaired",
