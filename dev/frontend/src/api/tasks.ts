@@ -341,8 +341,10 @@ export const tasksApi = {
     return authFetch(`${BASE}/tasks/page${suffix}`).then((r) => json<TaskListPage>(r));
   },
   getTask: (id: string): Promise<Task> => authFetch(`${BASE}/tasks/${id}`).then((r) => json<Task>(r)),
-  getTaskRoleStates: (id: string): Promise<{ task_id: string; roles: TaskRoleState[] }> =>
-    authFetch(`${BASE}/tasks/${id}/role-states`)
+  getTaskRoleStates: (
+    id: string, opts?: { signal?: AbortSignal },
+  ): Promise<{ task_id: string; roles: TaskRoleState[] }> =>
+    authFetch(`${BASE}/tasks/${id}/role-states`, { signal: opts?.signal })
       .then((r) => json<{ task_id: string; roles: TaskRoleState[] }>(r)),
   /** 只读系统执行评分（REE-READ-1）；closed 任务也可读。 */
   getTaskEvaluations: (id: string): Promise<TaskEvaluations> =>
@@ -390,8 +392,9 @@ export const tasksApi = {
   acceptCoveredDelegation: (id: string, reason?: string): Promise<Task> =>
     req("POST", `/tasks/${id}/delegation/accept-covered`, { reason })
       .then((r) => json<Task>(r)),
-  listTaskRuns: (taskId: string): Promise<RunSummary[]> =>
-    authFetch(`${BASE}/runs?task_id=${encodeURIComponent(taskId)}`).then((r) => json<RunSummary[]>(r)),
+  listTaskRuns: (taskId: string, opts?: { signal?: AbortSignal }): Promise<RunSummary[]> =>
+    authFetch(`${BASE}/runs?task_id=${encodeURIComponent(taskId)}`, { signal: opts?.signal })
+      .then((r) => json<RunSummary[]>(r)),
   getTaskStatusSummaries: (taskIds: string[]): Promise<TaskRoleStatusSummary[]> =>
     authFetch(`${BASE}/tasks/status-summary?task_ids=${encodeURIComponent(taskIds.join(","))}`)
       .then((r) => json<TaskRoleStatusSummary[]>(r)),
@@ -494,13 +497,20 @@ export const tasksApi = {
   reviewTask: (id: string, approve: boolean): Promise<Task> =>
     req("POST", `/tasks/${id}/review`, { approve }).then((r) => json<Task>(r)),
   getTaskTimeline: (
-    id: string, opts?: { limit?: number; cursor?: string | null },
+    id: string,
+    opts?: {
+      limit?: number;
+      cursor?: string | null;
+      after_id?: string | null;
+      signal?: AbortSignal;
+    },
   ): Promise<TimelinePage> => {
     const qs = new URLSearchParams();
     if (opts?.limit != null) qs.set("limit", String(opts.limit));
     if (opts?.cursor) qs.set("cursor", opts.cursor);
+    if (opts?.after_id) qs.set("after_id", opts.after_id);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return authFetch(`${BASE}/tasks/${id}/timeline${suffix}`)
+    return authFetch(`${BASE}/tasks/${id}/timeline${suffix}`, { signal: opts?.signal })
       .then((r) => json<TimelinePage>(r));
   },
   /** Replay/export pages that need the complete timeline must walk cursors. */

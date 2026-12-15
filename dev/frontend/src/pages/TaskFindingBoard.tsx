@@ -4,6 +4,7 @@ import {
   type FindingSchema, type FindingSummary, type IssueTrackerSettings,
 } from "../api/client";
 import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
+import { matchesTaskEvent } from "../refreshCoordinator";
 import { FindingDrawer, FINDING_STATUS_LABEL, riskLabel, severityLabel, sortFindings } from "../components/FindingDrawer";
 import { Icon } from "../components/Icon";
 import { confirmDialog } from "../components/dialogs";
@@ -36,9 +37,10 @@ const SEVERITY_FILTERS: { key: string; label: string }[] = [
 
 /** 任务问题板：展示审核者填写的 finding，并由自然人逐条确认。 */
 export function TaskFindingBoard({
-  taskId, onChanged, initialFindingId, onSummary, terminal = false,
+  taskId, taskVersion, onChanged, initialFindingId, onSummary, terminal = false,
 }: {
   taskId: string;
+  taskVersion?: string | null;
   onChanged: () => void;
   initialFindingId?: string | null;
   /** 把 listFindings 返回的 summary 上送父级，避免父级再发一次 getFindingSummary。 */
@@ -94,8 +96,14 @@ export function TaskFindingBoard({
   // CLI/其他角色写入 finding 后，列表与统计要实时刷新，不能等用户切页。
   // 后台页签不拉取；终态任务停止轮询，仅靠 finding 事件补拉。
   useLiveRefresh(() => load(true), {
+    scope: `task:${taskId}`,
+    resetKey: taskId,
     match: (ev) => ev.topic === "task"
-      && ev.payload.id === taskId && ev.payload.kind === "finding",
+      && ev.payload.kind === "finding"
+      && matchesTaskEvent(
+        { topic: ev.topic, payload: ev.payload as Record<string, unknown> },
+        { taskId, version: taskVersion ?? null },
+      ),
     pollMs: terminal ? null : 30_000,
     initial: false,
   });

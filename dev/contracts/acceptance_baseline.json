@@ -1088,6 +1088,61 @@
         "Config switches: ANVIL_IDLE_RELEASE_MINUTES (idle timeout), ANVIL_ROLE_MAX_CONSECUTIVE_TURNS (0 disables), ANVIL_ROLE_RSS_BUDGET_MIB (0 disables), ANVIL_ROLE_RSS_SAMPLE_INTERVAL_SECONDS.",
         "Historical regression map (#443) and prior acceptance areas ①-⑯ are unchanged."
       ]
+    },
+    {
+      "id": "18",
+      "title": "frontend refresh coordination, incremental timeline and shared role runtime (#450)",
+      "summary": "Task timeline polling supports an after_id incremental delta (row key or continuation cursor) with overflow fallback and parity with paginated/full read models. Task SSE events carry canonical task_id and a newer per-event version stamp; the frontend coordinates refreshes per page/task scope, coalesces tick/task/reconnect bursts, aborts/discards stale requests, suppresses polling on hidden/terminal views and pulls once on visibility restore/reconnect. Task detail, role sessions and lobby share one /roles/runtime query cache and task detail resources dedupe within a tick.",
+      "criteria": [
+        "同一页面/任务同一 tick 内不重复请求同一资源；任务详情、角色会话与大厅共享 /roles/runtime 查询与 in-flight 去重",
+        "时间线 after_id 增量只返回锚点之后的新行，溢出可由 next_cursor 续拉或回退最新一页，顺序/线程/mention 生命周期与分页/全量一致",
+        "SSE task 事件按规范 task_id（兼容 id）与版本精确匹配；旧/重复版本不触发刷新",
+        "隐藏页签、后台标签与终态任务不轮询；切回前台与重连各补拉一次；切换任务/取消时在途请求被中止并丢弃",
+        "既有分页时间线、run 摘要、workflow 摘要、任务列表分页与刷新计划/终态行为不回归"
+      ],
+      "checks": [
+        {
+          "label": "Incremental timeline after_id, overflow continuation and read-model parity (#450)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_task_timeline_incremental.py",
+            "tests/test_task_chat_read_model.py::test_timeline_after_id_sql_count_is_constant_as_history_grows",
+            "tests/api/test_task_timeline_pagination.py::test_timeline_default_page_is_latest_and_cursor_walks_without_gaps",
+            "tests/api/test_task_timeline_pagination.py::test_paginated_timeline_preserves_lifecycle_delivery_and_threads",
+            "tests/test_task_chat_read_model.py::test_run_list_summary_omits_prompt_and_profile_snapshot",
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_excludes_heavy_definition_and_keeps_progress",
+            "tests/api/test_task_list_page.py::test_task_list_page_defaults_to_active_window_and_walks_cursor"
+          ]
+        },
+        {
+          "label": "Task SSE task_id + version contract (#450)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_task_event_version.py",
+            "tests/test_sse_event_contract.py"
+          ]
+        },
+        {
+          "label": "Refresh coordinator, incremental merge, query dedupe + shared role runtime frontend gates (#450)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/refreshCoordinator.test.ts",
+            "src/queries.test.ts",
+            "src/queryCache.test.ts",
+            "src/api/tasks.test.ts",
+            "src/pages/taskDetail/taskTimelinePage.test.ts",
+            "src/pages/taskDetail/taskRefreshPlan.test.ts",
+            "src/api/sseEvents.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "GET /tasks/{tid}/timeline accepts additive after_id (raw row key or prior continuation cursor) and returns only newer rows chronological; overflow returns has_more + next_cursor to continue forward.",
+        "Task SSE payloads now include canonical task_id and version (publish_task); legacy payloads remain valid.",
+        "useLiveRefresh is a React adapter over RefreshCoordinator; scope keys share one SSE subscription/cycle for task detail + role runtime + role sessions, and resetKey/task switch aborts stale signals.",
+        "Existing areas 1-17 and all historical regression suites remain unchanged; area 5 still runs the complete frontend tsc + vitest suite."
+      ]
     }
   ]
 }

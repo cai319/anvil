@@ -13,14 +13,17 @@ from ._core import router
 @router.get("/{tid}/timeline", response_model=TimelinePageOut)
 def task_timeline(tid: str, limit: int = Query(50, ge=1, le=200),
                   cursor: str | None = None,
+                  after_id: str | None = Query(
+                      default=None,
+                      description="incremental anchor: row key or continuation cursor (#450)"),
                   conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """任务会话时间线（游标分页）：默认最近一页，可向更早加载。"""
+    """任务会话时间线（游标分页/增量）：默认最近一页，可向更早加载或按 after_id 取增量。"""
     if services.tasks.get(conn, tid) is None:
         raise HTTPException(status_code=404, detail="task not found")
     access.assert_task_read(conn, auth, tid)
     try:
         return services.tasks.timeline_page(
-            conn, tid, limit=limit, cursor=cursor)
+            conn, tid, limit=limit, cursor=cursor, after_id=after_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 

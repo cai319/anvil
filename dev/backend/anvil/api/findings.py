@@ -19,10 +19,10 @@ from ..api_models import ContractRouter, FindingArtifactsOut, FindingBatchOut
 router = ContractRouter()
 
 
-def _publish_finding(tid: str, action: str,
+def _publish_finding(conn, tid: str, action: str,
                      finding_id: str | None = None) -> None:
     """问题板变更实时通知：CLI/其他角色写入后，Web 列表与抽屉立即刷新。"""
-    events.publish("task", {
+    events.publish_task(conn, {
         "id": tid, "kind": "finding", "action": action,
         "finding_id": finding_id,
     })
@@ -144,7 +144,7 @@ def complete_finding_board(tid: str, body: FindingCompleteIn,
         board = findings_service.complete_board(conn, tid, auth.role or "", body.summary)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "board_complete")
+    _publish_finding(conn, tid, "board_complete")
     return board
 
 
@@ -159,7 +159,7 @@ def reopen_finding_board(tid: str, body: FindingDecisionIn, request: Request,
     for role in findings_service.reviewer_roles(conn, tid):
         _wake_finding_reviewer(request, conn, tid, role,
                                (body.note or "").strip() or "问题板已退回，请复核 findings。")
-    _publish_finding(tid, "board_reopen")
+    _publish_finding(conn, tid, "board_reopen")
     return board
 
 
@@ -224,7 +224,7 @@ def confirm_finding_batch(tid: str, body: FindingBatchIn | None = None,
             board=body.board, note=body.note, preview_id=body.preview_id)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "batch_confirm")
+    _publish_finding(conn, tid, "batch_confirm")
     return result
 
 
@@ -253,7 +253,7 @@ def external_submit_findings(tid: str, body: dict | None = None,
     except (LookupError, PermissionError, ConflictError,
             services.issue_tracker.IssueTrackerError, ValueError) as exc:
         raise _external_error(exc)
-    _publish_finding(tid, "external_submit")
+    _publish_finding(conn, tid, "external_submit")
     return result
 
 
@@ -271,7 +271,7 @@ def external_submit_finding(tid: str, fid: str, conn=Depends(get_db),
     except (LookupError, PermissionError, ConflictError,
             services.issue_tracker.IssueTrackerError, ValueError) as exc:
         raise _external_error(exc)
-    _publish_finding(tid, "external_submit", fid)
+    _publish_finding(conn, tid, "external_submit", fid)
     return finding
 
 
@@ -293,7 +293,7 @@ def create_finding(tid: str, body: FindingIn, conn=Depends(get_db),
     except (LookupError, ConflictError, PermissionError,
             EvidenceResolutionError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "create", finding.get("id"))
+    _publish_finding(conn, tid, "create", finding.get("id"))
     return finding
 
 
@@ -321,7 +321,7 @@ def update_finding(tid: str, fid: str, body: FindingPatch, conn=Depends(get_db),
     except (LookupError, ConflictError, PermissionError,
             EvidenceResolutionError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "update", fid)
+    _publish_finding(conn, tid, "update", fid)
     return finding
 
 
@@ -333,7 +333,7 @@ def submit_finding(tid: str, fid: str, conn=Depends(get_db), auth: Auth = Depend
         finding = findings_service.submit_finding(conn, tid, fid, auth.role or "")
     except (LookupError, ConflictError, PermissionError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "submit", fid)
+    _publish_finding(conn, tid, "submit", fid)
     return finding
 
 
@@ -348,7 +348,7 @@ def withdraw_finding(tid: str, fid: str, body: FindingDecisionIn,
             conn, tid, fid, auth.role or "", body.note)
     except (LookupError, ConflictError, PermissionError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "withdraw", fid)
+    _publish_finding(conn, tid, "withdraw", fid)
     return finding
 
 
@@ -366,7 +366,7 @@ def contest_finding(tid: str, fid: str, body: FindingDecisionIn, request: Reques
     _wake_finding_author(
         request, conn, tid, finding["author_role"],
         (body.note or "").strip() or "你的 finding 被其他 reviewer 提出异议，请复核。")
-    _publish_finding(tid, "contest", fid)
+    _publish_finding(conn, tid, "contest", fid)
     return finding
 
 
@@ -381,7 +381,7 @@ def resubmit_finding(tid: str, fid: str, conn=Depends(get_db),
             conn, tid, fid, auth.role or "")
     except (LookupError, ConflictError, PermissionError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "resubmit", fid)
+    _publish_finding(conn, tid, "resubmit", fid)
     return finding
 
 
@@ -394,7 +394,7 @@ def confirm_finding(tid: str, fid: str, body: FindingDecisionIn,
             conn, tid, fid, auth.role or "human", body.note)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "confirm", fid)
+    _publish_finding(conn, tid, "confirm", fid)
     return finding
 
 
@@ -407,7 +407,7 @@ def false_positive_finding(tid: str, fid: str, body: FindingDecisionIn,
             conn, tid, fid, auth.role or "human", body.note)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "false_positive", fid)
+    _publish_finding(conn, tid, "false_positive", fid)
     return finding
 
 
@@ -422,7 +422,7 @@ def request_finding_changes(tid: str, fid: str, body: FindingDecisionIn, request
         raise _conflict(exc, not_found=True)
     _wake_finding_author(request, conn, tid, finding["author_role"],
                          (body.note or "").strip() or "请重新评估该 finding。")
-    _publish_finding(tid, "request_changes", fid)
+    _publish_finding(conn, tid, "request_changes", fid)
     return finding
 
 
@@ -437,7 +437,7 @@ def reopen_finding(tid: str, fid: str, body: FindingDecisionIn, request: Request
         raise _conflict(exc, not_found=True)
     _wake_finding_author(request, conn, tid, finding["author_role"],
                          (body.note or "").strip() or "请重新评估该 finding。")
-    _publish_finding(tid, "reopen", fid)
+    _publish_finding(conn, tid, "reopen", fid)
     return finding
 
 
@@ -454,7 +454,7 @@ def delete_finding(tid: str, fid: str, conn=Depends(get_db),
             raise HTTPException(
                 status_code=409, detail="only draft/changes_requested findings can be deleted")
     findings_service.delete_finding(conn, tid, fid, auth.role or "human")
-    _publish_finding(tid, "delete", fid)
+    _publish_finding(conn, tid, "delete", fid)
     return None
 
 
@@ -512,7 +512,7 @@ def set_reviewers(tid: str, body: ReviewersIn, request: Request,
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
     _maybe_wake_board_reviewers(request, conn, tid, task, result)
-    _publish_finding(tid, "reviewers")
+    _publish_finding(conn, tid, "reviewers")
     return result
 
 
@@ -580,8 +580,8 @@ def enable_issue_board(tid: str, request: Request, conn=Depends(get_db),
     except Exception:
         conn.rollback()
         raise
-    _publish_finding(tid, "enable")
-    events.publish("task", {"id": tid, "kind": "plan", "planner": planner})
+    _publish_finding(conn, tid, "enable")
+    events.publish_task(conn, {"id": tid, "kind": "plan", "planner": planner})
     return findings_service.board_summary(conn, tid)
 
 
@@ -594,5 +594,5 @@ def remove_reviewer(tid: str, role: str, conn=Depends(get_db),
             conn, tid, role, by=auth.role or "human")
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
-    _publish_finding(tid, "reviewers")
+    _publish_finding(conn, tid, "reviewers")
     return result

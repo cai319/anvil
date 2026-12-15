@@ -557,8 +557,10 @@ export const workflowsApi = {
   getTaskWorkflow: (taskId: string): Promise<Workflow> =>
     authFetch(`${BASE}/tasks/${taskId}/workflow`).then((r) => json<Workflow>(r)),
   /** #448: compact summary polled by the task-detail workflow tab. */
-  getTaskWorkflowSummary: (taskId: string): Promise<WorkflowSummary> =>
-    authFetch(`${BASE}/tasks/${taskId}/workflow/summary`)
+  getTaskWorkflowSummary: (
+    taskId: string, opts?: { signal?: AbortSignal },
+  ): Promise<WorkflowSummary> =>
+    authFetch(`${BASE}/tasks/${taskId}/workflow/summary`, { signal: opts?.signal })
       .then((r) => json<WorkflowSummary>(r)),
   getWorkflowSummary: (wid: string): Promise<WorkflowSummary> =>
     authFetch(`${BASE}/workflows/${wid}/summary`)

@@ -1,0 +1,244 @@
+"""#450: incremental task timeline read model (``after_id``).
+
+Polling a task chat must only transfer rows appended since the last seen row
+instead of re-fetching the full latest page.  ``after_id`` accepts either the
+timeline row key (``activity-<id>`` / ``audit-<id>``) or the opaque continuation
+cursor returned by a previous incremental response; the result keeps the same
+chronological ordering and read-model enrichment as pagination/full timeline.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from anvil.db import open_conn
+from anvil.services import tasks as tasks_service
+from tests.conftest import API, auth_headers, human_headers, task_payload
+
+pytestmark = [pytest.mark.usefixtures("client")]
+
+BASE = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def _ts(seconds: int) -> str:
+    return (BASE + timedelta(seconds=seconds)).isoformat()
+
+
+def _insert_activity(conn, tid: str, *, kind: str, payload: dict, role: str,
+                     ts: str) -> int:
+    cur = conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+        "created_at) VALUES (?,?,?,?,?)",
+        (tid, role, kind, json.dumps(payload, ensure_ascii=False), ts))
+    return int(cur.lastrowid)
+
+
+def _insert_audit(conn, tid: str, *, action: str, role: str, ts: str) -> int:
+    cur = conn.execute(
+        "INSERT INTO audit (role_slug, task_id, action, payload_json, "
+        "created_at) VALUES (?,?,?,?,?)",
+        (role, tid, action, "{}", ts))
+    return int(cur.lastrowid)
+
+
+async def _create_task(client, tid: str) -> None:
+    resp = await client.post(
+        f"{API}/tasks", json=task_payload(id_=tid), headers=auth_headers())
+    assert resp.status_code == 201, resp.text
+
+
+async def _get_incremental(client, tid: str, after_id: str, limit: int = 50):
+    return await client.get(
+        f"{API}/tasks/{tid}/timeline",
+        params={"after_id": after_id, "limit": limit},
+        headers=human_headers())
+
+
+async def test_timeline_after_id_returns_only_rows_newer_than_key(client, app):
+    await _create_task(client, "T-INC")
+    conn = open_conn(app.state.db_path)
+    try:
+        for i in range(6):
+            _insert_activity(
+                conn, "T-INC", kind="comment", role="pm", ts=_ts(i),
+                payload={"body": f"old-{i}"})
+        conn.commit()
+    finally:
+        conn.close()
+
+    latest = await client.get(
+        f"{API}/tasks/T-INC/timeline", params={"limit": 3},
+        headers=human_headers())
+    assert latest.status_code == 200, latest.text
+    page = latest.json()
+    assert [e["payload"]["body"] for e in page["items"]] == [
+        "old-3", "old-4", "old-5"]
+    anchor = page["items"][-1]["key"]
+
+    conn = open_conn(app.state.db_path)
+    try:
+        _insert_activity(
+            conn, "T-INC", kind="comment", role="dev", ts=_ts(6),
+            payload={"body": "new-6"})
+        _insert_audit(conn, "T-INC", action="task.event", role="pm", ts=_ts(7))
+        _insert_activity(
+            conn, "T-INC", kind="comment", role="dev", ts=_ts(8),
+            payload={"body": "new-8"})
+        conn.commit()
+        full = tasks_service.timeline(conn, "T-INC")
+    finally:
+        conn.close()
+
+    resp = await _get_incremental(client, "T-INC", anchor)
+    assert resp.status_code == 200, resp.text
+    delta = resp.json()
+    assert delta["has_more"] is False
+    assert delta["next_cursor"] is None
+    # The incremental rows are exactly the full-history suffix after the anchor.
+    anchor_index = next(i for i, e in enumerate(full) if e["key"] == anchor)
+    assert delta["items"] == full[anchor_index + 1:]
+    assert [e["key"] for e in delta["items"]] == [
+        e["key"] for e in full[anchor_index + 1:]]
+
+
+async def test_timeline_after_id_walks_continuation_cursor_on_overflow(client, app):
+    await _create_task(client, "T-INC-OVERFLOW")
+    conn = open_conn(app.state.db_path)
+    try:
+        _insert_activity(
+            conn, "T-INC-OVERFLOW", kind="comment", role="pm", ts=_ts(0),
+            payload={"body": "anchor"})
+        conn.commit()
+    finally:
+        conn.close()
+    first = await client.get(
+        f"{API}/tasks/T-INC-OVERFLOW/timeline", params={"limit": 1},
+        headers=human_headers())
+    anchor = first.json()["items"][-1]["key"]
+
+    conn = open_conn(app.state.db_path)
+    try:
+        for i in range(1, 6):
+            _insert_activity(
+                conn, "T-INC-OVERFLOW", kind="comment", role="dev",
+                ts=_ts(i), payload={"body": f"new-{i}"})
+        conn.commit()
+    finally:
+        conn.close()
+
+    collected: list[dict] = []
+    cursor = anchor
+    calls = 0
+    while True:
+        calls += 1
+        resp = await _get_incremental(client, "T-INC-OVERFLOW", cursor, limit=2)
+        assert resp.status_code == 200, resp.text
+        page = resp.json()
+        collected.extend(page["items"])
+        if not page["has_more"]:
+            assert page["next_cursor"] is None
+            break
+        assert page["next_cursor"]
+        assert page["next_cursor"] != cursor
+        cursor = page["next_cursor"]
+    assert calls == 3
+    assert [e["payload"]["body"] for e in collected] == [
+        "new-1", "new-2", "new-3", "new-4", "new-5"]
+    assert len({e["key"] for e in collected}) == 5
+
+
+async def test_timeline_after_id_at_newest_key_returns_empty_page(client, app):
+    await _create_task(client, "T-INC-EMPTY")
+    conn = open_conn(app.state.db_path)
+    try:
+        _insert_activity(
+            conn, "T-INC-EMPTY", kind="comment", role="pm", ts=_ts(1),
+            payload={"body": "only"})
+        conn.commit()
+    finally:
+        conn.close()
+    latest = await client.get(
+        f"{API}/tasks/T-INC-EMPTY/timeline", headers=human_headers())
+    newest = latest.json()["items"][-1]["key"]
+
+    resp = await _get_incremental(client, "T-INC-EMPTY", newest)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"items": [], "next_cursor": None, "has_more": False}
+
+
+async def test_timeline_after_id_orders_same_timestamp_ties_by_key(client, app):
+    await _create_task(client, "T-INC-TIE")
+    conn = open_conn(app.state.db_path)
+    try:
+        act_id = _insert_activity(
+            conn, "T-INC-TIE", kind="comment", role="pm", ts=_ts(5),
+            payload={"body": "activity"})
+        audit_id = _insert_audit(
+            conn, "T-INC-TIE", action="task.event", role="pm", ts=_ts(5))
+        conn.commit()
+    finally:
+        conn.close()
+    full = {"activity": f"activity-{act_id}", "audit": f"audit-{audit_id}"}
+    # Lexicographic order: activity-* < audit-*.  Asking after the activity
+    # row must return the audit row even though both share a timestamp.
+    resp = await _get_incremental(client, "T-INC-TIE", full["activity"])
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["items"]
+    assert [e["key"] for e in items] == [full["audit"]]
+
+
+async def test_timeline_after_id_preserves_mention_lifecycle_and_threads(
+        client, app):
+    await _create_task(client, "T-INC-LIFE")
+    conn = open_conn(app.state.db_path)
+    try:
+        _insert_activity(
+            conn, "T-INC-LIFE", kind="comment", role="pm", ts=_ts(0),
+            payload={"body": "anchor"})
+        conn.commit()
+    finally:
+        conn.close()
+    anchor = (await client.get(
+        f"{API}/tasks/T-INC-LIFE/timeline", headers=human_headers())).json()[
+            "items"][-1]["key"]
+
+    conn = open_conn(app.state.db_path)
+    try:
+        first_id = _insert_activity(
+            conn, "T-INC-LIFE", kind="mention", role="pm", ts=_ts(1),
+            payload={"target": "human", "message": "please reply",
+                     "reply_required": True, "park_run": True})
+        conn.execute(
+            "INSERT INTO mention_deliveries (id, activity_id, task_id, "
+            "role_slug, state, created_at, updated_at, reply_required) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (f"D-{first_id}", first_id, "T-INC-LIFE", "human", "delivered",
+             _ts(1), _ts(1), 1))
+        _insert_activity(
+            conn, "T-INC-LIFE", kind="comment", role="human", ts=_ts(2),
+            payload={"body": "confirmed"})
+        conn.commit()
+        full = tasks_service.timeline(conn, "T-INC-LIFE")
+    finally:
+        conn.close()
+
+    resp = await _get_incremental(client, "T-INC-LIFE", anchor)
+    assert resp.status_code == 200, resp.text
+    delta = resp.json()["items"]
+    anchor_index = next(i for i, e in enumerate(full) if e["key"] == anchor)
+    assert delta == full[anchor_index + 1:]
+    mention = next(e for e in delta if e["kind"] == "mention" and e["role"] == "pm")
+    assert mention["payload"]["mention_state"] == "answered"
+    assert mention["payload"]["mention_reason"] == "human_comment"
+    assert mention["payload"]["request_id"] == f"D-{first_id}"
+    assert mention["payload"]["delivery_states"] == {"human": "delivered"}
+
+
+async def test_timeline_after_id_rejects_garbage_and_missing_task(client):
+    await _create_task(client, "T-INC-BAD")
+    bad = await _get_incremental(client, "T-INC-BAD", "not-a-timeline-key")
+    assert bad.status_code == 422, bad.text
+    missing = await _get_incremental(client, "T-INC-MISSING", "activity-1")
+    assert missing.status_code == 404, missing.text

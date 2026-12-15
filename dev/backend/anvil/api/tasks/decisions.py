@@ -839,7 +839,7 @@ def edit_task_mention(tid: str, mention_id: str, body: dict,
             conn, int(mention_id), actor=auth.role or "human", message=message)
     except (LookupError, ConflictError, PermissionError) as exc:
         raise _mention_mutation_error(exc)
-    events.publish("task", {"id": tid, "kind": "mention", "action": "edit"})
+    events.publish_task(conn, {"id": tid, "kind": "mention", "action": "edit"})
     return services.tasks.get(conn, tid)
 
 
@@ -855,7 +855,7 @@ def withdraw_task_mention(tid: str, mention_id: str,
             conn, int(mention_id), actor=auth.role or "human")
     except (LookupError, ConflictError, PermissionError) as exc:
         raise _mention_mutation_error(exc)
-    events.publish("task", {"id": tid, "kind": "mention", "action": "withdraw"})
+    events.publish_task(conn, {"id": tid, "kind": "mention", "action": "withdraw"})
     return services.tasks.get(conn, tid)
 
 

@@ -80,7 +80,7 @@ def _reply(conn, request: Request, auth: Auth, tid: str, body: MentionReplyIn,
                  "temporary": result["temporary"],
                  "reply_to": reply_to})
     conn.commit()
-    events.publish("task", {"id": tid, "kind": "mention", "target": target})
+    events.publish_task(conn, {"id": tid, "kind": "mention", "target": target})
 
     # A busy target is queued by the delivery queue, never redirected; the
     # same pump carries the queued item until the target is free.

@@ -85,3 +85,40 @@ export function applyEarlierTimelinePage(
     loadedEarlier: true,
   };
 }
+
+/** Key of the newest locally held row; the anchor for incremental polling. */
+export function latestTimelineEventKey(
+  events: ReadonlyArray<TimelineEvent>,
+): string | null {
+  if (events.length === 0) return null;
+  return events[events.length - 1].key;
+}
+
+/**
+ * Apply an incremental (`after_id`) delta (#450).
+ *
+ * Delta rows are strictly newer than the previous anchor, so they merge into
+ * the held window by key instead of replacing it: earlier pages the user
+ * loaded stay intact and the older-history continuation cursor is preserved.
+ * Callers fall back to a full latest-page refresh when the delta overflows
+ * (`has_more` true) so no rows are skipped.
+ */
+export function applyTimelineDeltaPage(
+  state: TimelinePageState,
+  page: TimelinePage,
+): TimelinePageState {
+  if (state.events.length === 0) {
+    return {
+      events: [...page.items].sort(compareTimelineEvents),
+      nextCursor: state.nextCursor,
+      hasMore: state.hasMore,
+      loadedEarlier: state.loadedEarlier,
+    };
+  }
+  return {
+    events: mergeTimelineEvents(state.events, page.items),
+    nextCursor: state.nextCursor,
+    hasMore: state.hasMore,
+    loadedEarlier: state.loadedEarlier,
+  };
+}

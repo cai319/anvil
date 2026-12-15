@@ -1152,7 +1152,7 @@ export interface paths {
         };
         /**
          * Task Timeline
-         * @description 任务会话时间线（游标分页）：默认最近一页，可向更早加载。
+         * @description 任务会话时间线（游标分页/增量）：默认最近一页，可向更早加载或按 after_id 取增量。
          */
         get: operations["task_timeline_api_v1_tasks__tid__timeline_get"];
         put?: never;
@@ -20633,6 +20633,8 @@ export interface operations {
             query?: {
                 limit?: number;
                 cursor?: string | null;
+                /** @description incremental anchor: row key or continuation cursor (#450) */
+                after_id?: string | null;
             };
             header?: {
                 "X-Anvil-Session"?: string | null;

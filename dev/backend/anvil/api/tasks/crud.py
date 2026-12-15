@@ -294,7 +294,7 @@ def assign_roles(tid: str, body: dict, conn=Depends(get_db),
         result = services.tasks.assign_roles(conn, tid, roles)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "kind": "assign"})
+    events.publish_task(conn, {"id": tid, "kind": "assign"})
     return result
 
 
@@ -348,7 +348,7 @@ def assign_existing_roles(tid: str, body: dict, request: Request,
             draft = services.board.propose_assignee_additions(
                 conn, tid, agent, missing,
                 reason=str(body.get("reason") or "").strip() or None)
-            events.publish("task", {"id": tid, "kind": "assign_proposed", "by": agent})
+            events.publish_task(conn, {"id": tid, "kind": "assign_proposed", "by": agent})
             return JSONResponse(status_code=202, content={
                 "status": "pending_review",
                 "task_id": tid,
@@ -390,7 +390,7 @@ def assign_existing_roles(tid: str, body: dict, request: Request,
                  "planner": planner}),
         now=now_iso())
     conn.commit()
-    events.publish("task", {"id": tid, "kind": "assign", "by": agent})
+    events.publish_task(conn, {"id": tid, "kind": "assign", "by": agent})
     return result
 
 

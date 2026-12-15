@@ -204,5 +204,5 @@ def _start_planner_run(conn, request: Request, tid: str, planner: str,
         replace_active=replace_active,
     )
     jobs_api.set_job_header(response, getattr(orchestrator, "last_job", None))
-    events.publish("task", {"id": tid, "kind": "plan", "planner": planner})
+    events.publish_task(conn, {"id": tid, "kind": "plan", "planner": planner})
     return run

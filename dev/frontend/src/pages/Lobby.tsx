@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Channel, type Role, type RoleRuntimeStatus, type RunSummary, type TaskListItem, type TaskRoleState, type TaskRoleStatusSummary } from "../api/client";
 import { queries } from "../queries";
-import { useLiveRefresh } from "../useLiveRefresh";
+import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
 import { navigate } from "../router";
 import { formatClock, parseTime, useNow } from "../time";
 import { usePanelLayout } from "../usePanelLayout";
@@ -253,13 +253,13 @@ export function Lobby() {
     try {
       const currentView = viewRef.current;
       const [page, r, n, cs, rt] = await Promise.all([
-        api.listTasksPage(lobbyPageParams(currentView, {
+        queries.tasksPage(lobbyPageParams(currentView, {
           limit: refreshLobbyLimit(tasksRef.current.length),
         })),
         queries.roles({ includeDeleted: true }),
-        api.listActiveRuns(),
+        queries.activeRuns(),
         queries.channels().catch(() => [] as Channel[]),
-        api.listRoleRuntimes().catch(() => [] as RoleRuntimeStatus[]),
+        queries.roleRuntimes().catch(() => [] as RoleRuntimeStatus[]),
       ]);
       // A view switch during the request wins; stale data must not overwrite it.
       if (viewRef.current !== currentView) return;
@@ -360,7 +360,7 @@ export function Lobby() {
     setLoadingMore(true);
     setError(null);
     try {
-      const page = await api.listTasksPage(lobbyPageParams(viewRef.current, {
+      const page = await queries.tasksPage(lobbyPageParams(viewRef.current, {
         limit: LOBBY_PAGE_SIZE,
         cursor: nextCursor,
       }));
@@ -384,11 +384,15 @@ export function Lobby() {
       .catch(() => {});
 
   useEffect(() => {
+    // Hidden tabs do not fetch; the coordinator's visibility restore pulls once
+    // when the page becomes visible again (#450).
+    if (!isPageVisible()) return;
     refresh();
     refreshActivity();
   }, []);
 
   useLiveRefresh(refresh, {
+    scope: "page:lobby",
     topics: ["task", "tick", "run"],
     minGapMs: 2_000,
     tickMinGapMs: 15_000,

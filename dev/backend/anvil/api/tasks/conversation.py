@@ -35,7 +35,7 @@ def context_note_task(tid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "kind": "note"})
+    events.publish_task(conn, {"id": tid, "kind": "note"})
     return result
 
 
@@ -59,5 +59,5 @@ def comment_task(tid: str, body: CommentIn, conn=Depends(get_db), auth: Auth = D
             run_id=ctx["run_id"], criteria=body.criteria)
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
-    events.publish("task", {"id": tid, "kind": "comment"})
+    events.publish_task(conn, {"id": tid, "kind": "comment"})
     return result

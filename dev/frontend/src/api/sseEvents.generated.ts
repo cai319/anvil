@@ -49,6 +49,7 @@ export interface TaskPayload {
   role?: string | null;
   action_id?: string | null;
   round?: number | null;
+  version?: string | number;
   [key: string]: unknown;
 }
 

@@ -199,7 +199,7 @@ def reset_my_session(body: dict, request: Request, conn=Depends(get_db),
             rewoken = True
         except Exception:  # noqa: BLE001 —— scheduler 会在下一轮拾取 created run
             rewoken = False
-    events.publish("task", {"id": task_id, "kind": "session_reset", "role": role})
+    events.publish_task(conn, {"id": task_id, "kind": "session_reset", "role": role})
     return {
         "role": role, "task_id": task_id, "run_id": run["id"],
         "reset": True, "cic": True, "rewoken": rewoken,

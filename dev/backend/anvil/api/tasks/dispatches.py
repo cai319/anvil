@@ -88,7 +88,7 @@ def create_dispatch(tid: str, body: dict, request: Request, response: Response,
                 orch.pump(request.app.state.db_path, run["id"], "wake", {})
             except Exception:  # noqa: BLE001
                 pass
-    events.publish("task", {"id": tid, "kind": "dispatch"})
+    events.publish_task(conn, {"id": tid, "kind": "dispatch"})
     return strip_deprecated_cycle_fields(result)
 
 

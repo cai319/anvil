@@ -74,6 +74,9 @@ class TaskEventPayload(SsePayload):
     role: str | None = None
     action_id: str | None = None
     round: int | None = None
+    # Per-event task revision stamp emitted by ``publish_task`` (#450);
+    # clients match ``task_id`` + newer ``version`` exactly.
+    version: str | int | None = None
 
 
 class ProposalEventPayload(SsePayload):
