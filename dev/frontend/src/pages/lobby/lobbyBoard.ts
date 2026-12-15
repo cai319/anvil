@@ -161,7 +161,11 @@ export function workflowProgress(
 }
 
 function hasFailedStep(summary?: TaskRoleStatusSummary | null): boolean {
-  return (summary?.workflow?.steps ?? []).some(
+  const workflow = summary?.workflow;
+  // 只有当前仍在运行的工作流才把失败步骤视为可处理的失败信号；
+  // 已终止/已完成工作流的失败步骤属于历史执行残留，不应让大厅卡片持续标红。
+  if (!workflow || workflow.status !== "running") return false;
+  return (workflow.steps ?? []).some(
     (s) => s.status === "failed" || s.status === "rejected",
   );
 }
