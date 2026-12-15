@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, isOnboardingRole,
   type BoardDraft, type ClarificationState, type Delegation, type FindingSummary,
-  type Role, type Run, type Task, type TaskChild, type TaskDecision, type TaskDeliverables,
+  type Role, type RunSummary, type Task, type TaskChild, type TaskDecision, type TaskDeliverables,
   type TaskDispatch, type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow,
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
   type WorkflowSlices, type WorkflowStep,
@@ -33,6 +33,11 @@ import {
   DEFAULT_TL_KIND, readInitialTaskRoute,
   type TaskTab, type TimelineFilter,
 } from "./taskDetailHelpers";
+import {
+  EMPTY_TIMELINE_PAGE_STATE, TIMELINE_PAGE_SIZE,
+  applyEarlierTimelinePage, applyLatestTimelinePage,
+  type TimelinePageState,
+} from "./taskTimelinePage";
 import { buildDecisionsById, buildRelatedTaskIds } from "./taskDetailSelectors";
 import type {
   TaskDetailHeaderModel,
@@ -53,6 +58,22 @@ export function useTaskDetailData(id: string) {
   const [task, setTask] = useState<Task | null>(null);
   const [clarification, setClarification] = useState<ClarificationState | null>(null);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
+  const [timelinePaging, setTimelinePaging] = useState<{
+    nextCursor: string | null; hasMore: boolean; loadingEarlier: boolean;
+  }>({ nextCursor: null, hasMore: false, loadingEarlier: false });
+  const timelineStateRef = useRef<TimelinePageState>(EMPTY_TIMELINE_PAGE_STATE);
+  const timelineIdRef = useRef(id);
+  timelineIdRef.current = id;
+  const timelineLoadingRef = useRef(false);
+  const applyTimelineState = useCallback((next: TimelinePageState) => {
+    timelineStateRef.current = next;
+    setTimeline(next.events);
+    setTimelinePaging({
+      nextCursor: next.nextCursor,
+      hasMore: next.hasMore,
+      loadingEarlier: false,
+    });
+  }, []);
   const [roles, setRoles] = useState<Role[]>([]);
   const [assignee, setAssignee] = useState("");
   const [comment, setComment] = useState("");
@@ -77,7 +98,6 @@ export function useTaskDetailData(id: string) {
   const [runtimeFocus, setRuntimeFocus] = useState<{ role: string; sliceKey: string | null } | null>(null);
   const [findingSummary, setFindingSummary] = useState<FindingSummary | null>(null);
   const [tlKind, setTlKind] = useState<TimelineFilter>(DEFAULT_TL_KIND);
-  const [tlLimit, setTlLimit] = useState(40);
   const threadRef = useRef<HTMLElement>(null);
   // ?highlight=activity-<id> 从收件箱深链进入：不要先滚到底，否则会把
   // 目标 @human 消息顶走，导致定位不准确。
@@ -140,7 +160,7 @@ export function useTaskDetailData(id: string) {
   const [deliverablesError, setDeliverablesError] = useState<string | null>(null);
   const [plannerActive, setPlannerActive] = useState(false);
   const [planningActive, setPlanningActive] = useState(false);
-  const [runs, setRuns] = useState<Run[]>([]);
+  const [runs, setRuns] = useState<RunSummary[]>([]);
   const [wfView, setWfView] = useState<"graph" | "list" | "exec">("graph");
   const [roleStates, setRoleStates] = useState<Record<string, TaskRoleState>>({});
   const [decisions, setDecisions] = useState<TaskDecision[]>([]);
@@ -329,7 +349,7 @@ export function useTaskDetailData(id: string) {
   );
 
   /** 由 runs 派生“规划中/规划已暂停”状态；与任务本体分开，便于按页签取数。 */
-  const applyRuns = useCallback((t: Task, nextRuns: Run[]) => {
+  const applyRuns = useCallback((t: Task, nextRuns: RunSummary[]) => {
     setRuns(nextRuns);
     const active = new Set<RunStatus>([
       "created", "projecting", "running", "submitted", "reviewing", "suspended",
@@ -348,19 +368,43 @@ export function useTaskDetailData(id: string) {
         || onboarding.has(r.role_slug))));
   }, []);
 
-  /** 会话页数据：时间线、runs、澄清、决策与草稿。 */
+  /** 会话页数据：最近一页时间线、runs 摘要、澄清、决策与草稿。 */
   const refreshChat = useCallback((t: Task) => Promise.all([
-    api.getTaskTimeline(id),
+    api.getTaskTimeline(id, { limit: TIMELINE_PAGE_SIZE }),
     api.listTaskRuns(id),
     api.getClarification(id).catch(() => null),
     api.listTaskDecisions(id).catch(() => []),
     refreshDrafts(),
-  ]).then(([tl, nextRuns, clarificationState, decisionsState]) => {
-    setTimeline(tl);
+  ]).then(([tlPage, nextRuns, clarificationState, decisionsState]) => {
+    if (timelineIdRef.current !== id) return;
+    applyTimelineState(
+      applyLatestTimelinePage(timelineStateRef.current, tlPage));
     applyRuns(t, nextRuns);
     setClarification(clarificationState);
     setDecisions(decisionsState);
-  }), [id, applyRuns, refreshDrafts]);
+  }), [id, applyRuns, refreshDrafts, applyTimelineState]);
+
+  /** 向更早加载一页时间线（按游标；不重拉完整历史）。 */
+  const loadEarlierTimeline = useCallback(async () => {
+    const targetId = id;
+    const current = timelineStateRef.current;
+    if (!current.hasMore || !current.nextCursor || timelineLoadingRef.current) return;
+    timelineLoadingRef.current = true;
+    setTimelinePaging((prev) => ({ ...prev, loadingEarlier: true }));
+    try {
+      const earlier = await api.getTaskTimeline(targetId, {
+        limit: TIMELINE_PAGE_SIZE, cursor: current.nextCursor,
+      });
+      if (timelineIdRef.current !== targetId) return;
+      applyTimelineState(
+        applyEarlierTimelinePage(timelineStateRef.current, earlier));
+    } finally {
+      timelineLoadingRef.current = false;
+      if (timelineIdRef.current === targetId) {
+        setTimelinePaging((prev) => ({ ...prev, loadingEarlier: false }));
+      }
+    }
+  }, [id, applyTimelineState]);
 
   /** 问题板 summary：未启用时清空，避免残留旧徽标。 */
   const refreshFindingSummary = useCallback((t: Task) => {
@@ -474,6 +518,8 @@ export function useTaskDetailData(id: string) {
     setDeliverablesError(null);
     setDescOpen(false);  // 切换任务时收起描述
     setDescOverflow(false);
+    timelineLoadingRef.current = false;
+    applyTimelineState(EMPTY_TIMELINE_PAGE_STATE);
     // 新任务的下一次刷新要做一次 bootstrap（补齐页签徽标）。
     bootstrapPendingRef.current = true;
     if (firstMountIdRef.current === null) {
@@ -485,7 +531,7 @@ export function useTaskDetailData(id: string) {
     firstMountIdRef.current = id;
     // 同一组件切换任务时 useLiveRefresh 不会重跑 initial，这里主动触发一次。
     if (isPageVisible()) void doRefresh();
-  }, [id, gone]);
+  }, [id, gone, applyTimelineState]);
 
   useLiveRefresh(doRefresh, {
     enabled: !gone,
@@ -495,6 +541,16 @@ export function useTaskDetailData(id: string) {
     tickMinGapMs: cadence.tickMinGapMs,
     pollMs: cadence.pollMs,
   });
+
+  // Deep link (?highlight=...) may target an event older than the latest page:
+  // load earlier pages on demand until it is present (or history is exhausted).
+  useEffect(() => {
+    if (!highlightKey) return;
+    if (timeline.some((ev) => ev.key === highlightKey)) return;
+    const current = timelineStateRef.current;
+    if (!current.hasMore || !current.nextCursor) return;
+    void loadEarlierTimeline();
+  }, [highlightKey, timeline, loadEarlierTimeline]);
 
   // 打开任务、切回「会话」或切换筛选时，默认显示最后一条消息。
   useEffect(() => {
@@ -750,6 +806,9 @@ export function useTaskDetailData(id: string) {
     task, setTask,
     clarification, setClarification,
     timeline, setTimeline,
+    timelineHasMore: timelinePaging.hasMore,
+    timelineLoadingEarlier: timelinePaging.loadingEarlier,
+    loadEarlierTimeline,
     roles, setRoles,
     assignee, setAssignee,
     comment, setComment,
@@ -769,7 +828,6 @@ export function useTaskDetailData(id: string) {
     runtimeFocus, setRuntimeFocus,
     findingSummary, setFindingSummary,
     tlKind, setTlKind,
-    tlLimit, setTlLimit,
     threadRef,
     highlightKey,
     finishHighlight,

@@ -80,7 +80,7 @@ async def test_approve_role_suggestion_binds_without_replan(client, seeded, monk
 
     assert calls == []  # 批准本身不自动重规划
     timeline = (await client.get(f"{API}/tasks/T-ROLE/timeline",
-                                 headers=human_headers())).json()
+                                 headers=human_headers())).json()["items"]
     assert not any(
         e["kind"] == "mention"
         and (e.get("payload") or {}).get("target") == "cindy"

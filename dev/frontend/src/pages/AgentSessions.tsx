@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Role, type RoleRuntimeStatus, type Run, type Task } from "../api/client";
+import { api, type Role, type RoleRuntimeStatus, type RunSummary, type Task } from "../api/client";
 import { queries } from "../queries";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { formatClock, parseTime, useNow } from "../time";
@@ -21,7 +21,7 @@ function fmtDuration(start: string | null, end: string | null, now = Date.now())
 
 export function AgentSessions({ slug }: { slug: string }) {
   const [role, setRole] = useState<Role | null>(null);
-  const [runs, setRuns] = useState<Run[]>([]);
+  const [runs, setRuns] = useState<RunSummary[]>([]);
   const [tasks, setTasks] = useState<Map<string, Task>>(new Map());
   const [runtime, setRuntime] = useState<RoleRuntimeStatus | null>(null);
   const [error, setError] = useState<string | null>(null);

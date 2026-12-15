@@ -48,7 +48,7 @@ async def seeded(client):
     assert r.status_code == 200, r.text
     timeline = await client.get(
         "/api/v1/tasks/T-H8/timeline", headers=human_headers())
-    mention = next(e for e in timeline.json()
+    mention = next(e for e in timeline.json()["items"]
                    if e["kind"] == "mention"
                    and (e["payload"] or {}).get("target") == "human")
     return int(mention["key"].split("-", 1)[1])
@@ -58,7 +58,7 @@ async def _timeline_mention(client):
     timeline = await client.get(
         "/api/v1/tasks/T-H8/timeline", headers=human_headers())
     assert timeline.status_code == 200, timeline.text
-    return next(e for e in timeline.json() if e["kind"] == "mention")
+    return next(e for e in timeline.json()["items"] if e["kind"] == "mention")
 
 
 async def test_author_edits_mention_via_http(client, seeded):
@@ -166,7 +166,7 @@ async def _multi_timeline(client):
     timeline = await client.get(
         f"{API}/tasks/T-MULTI/timeline", headers=human_headers())
     assert timeline.status_code == 200, timeline.text
-    return next(e for e in timeline.json() if e["kind"] == "mention")
+    return next(e for e in timeline.json()["items"] if e["kind"] == "mention")
 
 
 async def test_author_edits_multi_recipient_message(client, multi):

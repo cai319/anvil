@@ -1106,3 +1106,68 @@ def test_reason_constants_have_stable_values():
     assert ROLE_BOUND == "role_bound"
     assert STEP_RECOVERED == "step_recovered"
     assert REWORK_STEP_NOT_FAILED == "rework_step_not_failed"
+
+
+# ---------------------------------------------------------------------------
+# Batch resolution (#447): page-level read model must match the single oracle.
+# ---------------------------------------------------------------------------
+
+def test_batch_lifecycle_matches_single_for_every_state(conn):
+    """Batch resolution must return exactly the single-mention result."""
+    from anvil.services.mention_lifecycle import resolve_mention_lifecycles
+
+    per_state = []
+    for name, seed, _state, _reason, _responded, _activity in STATE_CASES:
+        # Each seed owns a fresh task/database view; use isolated connections
+        # would be costly here, so run each case on a clean copy in its own db.
+        per_state.append((name, seed))
+
+    import tempfile
+    from pathlib import Path
+    from anvil.db import connect
+
+    for name, seed in per_state:
+        with tempfile.TemporaryDirectory() as tmp:
+            c = connect(str(Path(tmp) / f"{name}.db"))
+            try:
+                aid = seed(c)
+                single = resolve_mention_lifecycle(c, aid)
+                batch = resolve_mention_lifecycles(c, [aid], task_scoped=True)
+                assert batch == {aid: single}, name
+            finally:
+                c.close()
+
+
+@pytest.mark.parametrize("name,seed,state,reason",
+                         CYCLE_SCOPED_CASES, ids=[c[0] for c in CYCLE_SCOPED_CASES])
+def test_batch_lifecycle_matches_single_with_scope(conn, name, seed, state, reason):
+    from anvil.services.mention_lifecycle import resolve_mention_lifecycles
+
+    aid = seed(conn)
+    single = resolve_mention_lifecycle(conn, aid, task_scoped=False)
+    batch = resolve_mention_lifecycles(conn, [aid], task_scoped=False)
+    assert batch == {aid: single}
+
+
+def test_batch_lifecycle_isolates_tasks_and_multiple_mentions(conn):
+    from anvil.services.mention_lifecycle import resolve_mention_lifecycles
+
+    _task(conn, "T1")
+    _task(conn, "T2")
+    a1 = _mention(conn, tid="T1", ts=OLD)
+    a2 = _mention(conn, tid="T1", ts=NEW)
+    b1 = _mention(conn, tid="T2", ts=OLD)
+    _human(conn, tid="T1", kind="comment", ts=LATER)
+
+    single = {
+        aid: resolve_mention_lifecycle(conn, aid)
+        for aid in (a1, a2, b1)
+    }
+    batch = resolve_mention_lifecycles(conn, [a1, a2, b1], task_scoped=True)
+    assert batch == single
+    assert batch[a1].state is ANSWERED
+    assert batch[a1].responded is True
+    # Mention a2 is at NEW; the human comment at LATER settles it too.
+    assert batch[a2].state is ANSWERED
+    assert batch[b1].state is LIVE
+    assert batch[b1].responded is False

@@ -1065,7 +1065,7 @@ export interface paths {
         };
         /**
          * Task Timeline
-         * @description 任务会话时间线：多角色交互流（认领/提交/评审/评论/运行生命周期）。
+         * @description 任务会话时间线（游标分页）：默认最近一页，可向更早加载。
          */
         get: operations["task_timeline_api_v1_tasks__tid__timeline_get"];
         put?: never;
@@ -13785,6 +13785,71 @@ export interface components {
          * @enum {string}
          */
         RunStatus: "created" | "projecting" | "running" | "submitted" | "reviewing" | "suspended" | "completed" | "failed" | "abandoned";
+        /**
+         * RunSummaryOut
+         * @description Compact run-list projection (#447).
+         *
+         *     List endpoints (including ``/runs?task_id=``) return this status/display
+         *     subset; ``GET /runs/{rid}`` keeps the full :class:`RunOut` with ``prompt``,
+         *     snapshots and runtime paths.
+         */
+        RunSummaryOut: {
+            /** Id */
+            id: string;
+            /** Role Slug */
+            role_slug: string;
+            /** Task Id */
+            task_id?: string | null;
+            status: components["schemas"]["RunStatus"];
+            /** Started At */
+            started_at?: string | null;
+            /** Ended At */
+            ended_at?: string | null;
+            /** Step Id */
+            step_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** Dispatch Id */
+            dispatch_id?: string | null;
+            /** Timeout Seconds */
+            timeout_seconds?: number | null;
+            /** Role Snapshot Version */
+            role_snapshot_version?: number | null;
+            /** Role Snapshot Digest */
+            role_snapshot_digest?: string | null;
+            /** Role Snapshot Status */
+            role_snapshot_status?: string | null;
+            /** Failure Class */
+            failure_class?: string | null;
+            /** Failure Message */
+            failure_message?: string | null;
+            /** Failure Log Tail Ref */
+            failure_log_tail_ref?: {
+                [key: string]: unknown;
+            } | null;
+            /** Suspend Kind */
+            suspend_kind?: string | null;
+            /**
+             * Recovery Count
+             * @default 0
+             */
+            recovery_count: number;
+            /** Next Retry At */
+            next_retry_at?: string | null;
+            /** Recovered By */
+            recovered_by?: string | null;
+            /** Recovery Of Run Id */
+            recovery_of_run_id?: string | null;
+            /**
+             * Recovery Exhausted
+             * @default 0
+             */
+            recovery_exhausted: number;
+        };
         /** RunTimelineEventOut */
         RunTimelineEventOut: {
             /** Key */
@@ -15802,6 +15867,25 @@ export interface components {
             payload: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * TimelinePageOut
+         * @description Cursor-paginated task timeline (#447).
+         *
+         *     ``items`` is chronological (oldest -> newest within the page). The default
+         *     page is the latest slice; ``next_cursor`` walks towards older history when
+         *     ``has_more`` is true.
+         */
+        TimelinePageOut: {
+            /** Items */
+            items: components["schemas"]["TimelineEventOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
         };
         /** TokenResetOut */
         TokenResetOut: {
@@ -19816,7 +19900,10 @@ export interface operations {
     };
     task_timeline_api_v1_tasks__tid__timeline_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
             header?: {
                 "X-Anvil-Session"?: string | null;
                 "X-Anvil-Role"?: string | null;
@@ -19834,7 +19921,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TimelineEventOut"][];
+                    "application/json": components["schemas"]["TimelinePageOut"];
                 };
             };
             /** @description Validation Error */
@@ -30022,7 +30109,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RunOut"][];
+                    "application/json": components["schemas"]["RunSummaryOut"][];
                 };
             };
             /** @description Validation Error */

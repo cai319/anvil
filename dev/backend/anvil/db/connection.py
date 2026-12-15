@@ -373,6 +373,14 @@ def connect(path: str) -> sqlite3.Connection:
             # A non-empty database without a version key predates versioned
             # migrations; it must go through the same offline conversion.
             raise _conversion_required(path, None)
+        if not existed:
+            # #452: new databases use incremental auto-vacuum so retention
+            # maintenance reclaims free pages without repeated full VACUUMs.
+            # Must be set before WAL/tables are created (SQLite requirement).
+            try:
+                conn.execute("PRAGMA auto_vacuum=INCREMENTAL").fetchall()
+            except sqlite3.OperationalError:
+                pass
         if path != ":memory:":
             # journal_mode 是库级持久属性：只在初始化时切换 WAL 一次；
             # 请求连接（open_conn）不再重复设置。放在版本守卫之后，确保旧库

@@ -69,6 +69,7 @@ from .migrations import (
     _migrate_knowledge_repos_v1,
     _migrate_legacy_note_scopes,
     _migrate_lesson_consolidation_v1,
+    _migrate_lesson_consolidation_shadow_v1,
     _migrate_lesson_identity_v1,
     _migrate_lesson_tokens_v1,
     _migrate_lessons_lifecycle_v1,
@@ -80,6 +81,7 @@ from .migrations import (
     _migrate_notes_metadata,
     _migrate_notes_repo_ids_v2,
     _migrate_repo_split_v1,
+    _migrate_retention_indexes_v1,
     _migrate_schema_v170,
     _migrate_schema_v171,
     _migrate_schema_v172,
@@ -125,6 +127,15 @@ from . import queries
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
+    # New databases use incremental auto-vacuum so retention cleanup can
+    # reclaim free pages without a full VACUUM on every pass.
+    try:
+        has_tables = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone()
+        if has_tables is None:
+            conn.execute("PRAGMA auto_vacuum=INCREMENTAL").fetchall()
+    except sqlite3.OperationalError:
+        pass
     conn.executescript(SCHEMA)
     try:
         conn.execute(FTS_SCHEMA)
@@ -554,6 +565,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # #351: tasks columns recording who/when accepted assumption/risk impact.
     _migrate_clarification_scope_ack_v1(conn)
     _migrate_lobby_indexes_v1(conn)
+    # #452: retention/history query indexes (idempotent; same-v5 restart safe).
+    _migrate_retention_indexes_v1(conn)
     _migrate_sandbox_v160(conn)
     _migrate_sandbox_jobs_v160(conn)
     _migrate_slice_spec_v1(conn)
@@ -592,6 +605,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # v1.84 #324: durable needs_review marker so ambiguous submissions do not
     # also produce the generic swept lesson card.
     _migrate_lesson_consolidation_v1(conn)
+    # #451: shadow decision fingerprint state for repeated-pass dedupe.
+    _migrate_lesson_consolidation_shadow_v1(conn)
     # v1.8x #208 expand: additive execution shadow tables; old reads stay authoritative.
     ensure_execution_expand(conn)
     # v1.8x #209: one-time idempotent backfill; ambiguous rows are quarantined.

@@ -2407,6 +2407,33 @@ def _migrate_lobby_indexes_v1(conn: sqlite3.Connection) -> None:
         "ON runs(task_id, role_slug, started_at DESC)")
 
 
+def _migrate_retention_indexes_v1(conn: sqlite3.Connection) -> None:
+    """#452: history retention cutoff / rollback lookup indexes (idempotent).
+
+    Additive only (no schema-version bump, ADR-0009); same-version restarts
+    re-run the ``IF NOT EXISTS`` statements so a manually dropped index is
+    restored. Covers:
+
+    - ``events(ts)`` and ``audit(created_at)`` retention cutoffs (including
+      global rows where ``task_id IS NULL``);
+    - ``audit(action, created_at)`` ADR-0020 consolidation decision lookups;
+    - ``runs(status, ended_at)`` terminal-run checkpoint retention;
+    - ``runs(status, started_at)`` status/start-time run list reads.
+    """
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_created_at "
+        "ON audit(created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_action_created "
+        "ON audit(action, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_runs_status_ended "
+        "ON runs(status, ended_at)",
+        "CREATE INDEX IF NOT EXISTS idx_runs_status_started "
+        "ON runs(status, started_at)",
+    ):
+        conn.execute(stmt)
+
+
 def _migrate_clarification_v1(conn: sqlite3.Connection) -> None:
     """v1.51 Cindy 规划前澄清：任务简报、澄清状态与版本历史（幂等）。
 
@@ -3284,4 +3311,23 @@ def _migrate_lesson_tokens_v1(conn: sqlite3.Connection) -> None:
                 [(row["id"], token) for token in tokens])
     logger.info("lesson token index: %d lesson(s) tokenized", len(rows))
     _set_setting(conn, "schema.lesson_tokens_v1", "1")
+    conn.commit()
+
+
+def _migrate_lesson_consolidation_shadow_v1(conn: sqlite3.Connection) -> None:
+    """#451: compact shadow-decision fingerprint state for pool dedupe.
+
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. One row per lesson
+    stores the last shadow decision fingerprint so repeated hourly passes skip
+    unchanged audits/events. This is not an audit table: the append-only
+    ``audit``/``events`` ledger stays authoritative (ADR-0020).
+    """
+    if _setting(conn, "schema.lesson_consolidation_shadow_v1"):
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lesson_consolidation_shadow ("
+        "lesson_id TEXT PRIMARY KEY, "
+        "fingerprint TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL)")
+    _set_setting(conn, "schema.lesson_consolidation_shadow_v1", "1")
     conn.commit()

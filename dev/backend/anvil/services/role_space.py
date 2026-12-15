@@ -1377,7 +1377,8 @@ def materialize_snapshot(conn: sqlite3.Connection, slug: str, version: int,
 
 def cleanup_run_homes(conn: sqlite3.Connection, *,
                       retention_hours: int | None = None,
-                      limit: int | None = None) -> dict:
+                      limit: int | None = None,
+                      now: object = None) -> dict:
     """Delete disposable per-run snapshot homes for terminal runs (#337).
 
     Homes are materialized from the snapshot and can be recreated on demand, so
@@ -1389,16 +1390,20 @@ def cleanup_run_homes(conn: sqlite3.Connection, *,
 
     hours = max(0, int(retention_hours if retention_hours is not None
                       else config.ROLE_RUN_HOME_RETENTION_HOURS))
-    cutoff = now_utc() - timedelta(hours=hours)
+    now_dt = parse_utc(now) if now is not None else None
+    if now_dt is None:
+        now_dt = now_utc()
+    cutoff = now_dt - timedelta(hours=hours)
     terminal = run_status.TERMINAL_RUN_STATUSES
     sql = (
-        "SELECT id, role_slug, ended_at FROM runs WHERE status IN ("
-        + run_status.sql_list(terminal) + ") AND ended_at IS NOT NULL "
-        "ORDER BY ended_at LIMIT ?")
+        "SELECT id, role_slug, ended_at, started_at FROM runs WHERE status IN ("
+        + run_status.sql_list(terminal) + ") "
+        "AND COALESCE(ended_at, started_at) IS NOT NULL "
+        "ORDER BY COALESCE(ended_at, started_at) LIMIT ?")
     params: list[object] = [max(1, int(limit)) if limit is not None else 500]
     removed: list[str] = []
     for row in conn.execute(sql, params).fetchall():
-        ended = parse_utc(row["ended_at"])
+        ended = parse_utc(row["ended_at"] or row["started_at"])
         if ended is None or ended >= cutoff:
             continue
         target = run_home_path(str(row["role_slug"]), str(row["id"]))

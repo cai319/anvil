@@ -324,6 +324,40 @@ class RunOut(BaseModel):
     context_return_armed_at: str | None = None
 
 
+class RunSummaryOut(BaseModel):
+    """Compact run-list projection (#447).
+
+    List endpoints (including ``/runs?task_id=``) return this status/display
+    subset; ``GET /runs/{rid}`` keeps the full :class:`RunOut` with ``prompt``,
+    snapshots and runtime paths.
+    """
+
+    id: str
+    role_slug: str
+    task_id: str | None = None
+    status: RunStatus
+    started_at: str | None = None
+    ended_at: str | None = None
+    step_id: str | None = None
+    workflow_id: str | None = None
+    cycle_key: str | None = None
+    origin: str | None = None
+    dispatch_id: str | None = None
+    timeout_seconds: int | None = None
+    role_snapshot_version: int | None = None
+    role_snapshot_digest: str | None = None
+    role_snapshot_status: str | None = None
+    failure_class: str | None = None
+    failure_message: str | None = None
+    failure_log_tail_ref: dict[str, Any] | None = None
+    suspend_kind: str | None = None
+    recovery_count: int = 0
+    next_retry_at: str | None = None
+    recovered_by: str | None = None
+    recovery_of_run_id: str | None = None
+    recovery_exhausted: int = 0
+
+
 class VerificationCellOut(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -1216,6 +1250,19 @@ class TimelineEventOut(BaseModel):
     thread_id: str | None = None
     reply_to: str | None = None
     payload: dict[str, Any]
+
+
+class TimelinePageOut(BaseModel):
+    """Cursor-paginated task timeline (#447).
+
+    ``items`` is chronological (oldest -> newest within the page). The default
+    page is the latest slice; ``next_cursor`` walks towards older history when
+    ``has_more`` is true.
+    """
+
+    items: list[TimelineEventOut]
+    next_cursor: str | None = None
+    has_more: bool = False
 
 
 class DecisionRequestOut(BaseModel):

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Channel, type Role, type RoleRuntimeStatus, type Run, type Task, type TaskRoleState, type TaskRoleStatusSummary } from "../api/client";
+import { api, type Channel, type Role, type RoleRuntimeStatus, type RunSummary, type Task, type TaskRoleState, type TaskRoleStatusSummary } from "../api/client";
 import { queries } from "../queries";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { navigate } from "../router";
@@ -106,7 +106,7 @@ export function Lobby() {
   const [loaded, setLoaded] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
-  const [runs, setRuns] = useState<Run[]>([]);
+  const [runs, setRuns] = useState<RunSummary[]>([]);
   const [roleRuntimes, setRoleRuntimes] = useState<RoleRuntimeStatus[]>([]);
   const [taskSummaries, setTaskSummaries] = useState<Map<string, TaskRoleStatusSummary>>(
     () => new Map(),
@@ -142,8 +142,8 @@ export function Lobby() {
   // 一个角色同一时刻只保留一个实时会话：优先当前上下文任务，其次最近创建的 run。
   // 已完成任务遗留的 suspended run 仍会留在数据库，但不再重复占据实时面板。
   const visibleRuns = useMemo(() => {
-    const startedAt = (run: Run) => new Date(run.started_at ?? 0).getTime();
-    const byRole = new Map<string, Run>();
+    const startedAt = (run: RunSummary) => new Date(run.started_at ?? 0).getTime();
+    const byRole = new Map<string, RunSummary>();
     for (const run of runs) {
       const current = byRole.get(run.role_slug);
       if (!current) {
