@@ -43,6 +43,7 @@ from .governance import (
     TokenSummaryOut,
     WorkItemsOut,
 )
+from .jobs import BackgroundJobOut
 from .inbox import (
     ActionCardOut,
     HumanTodoAckOut,
@@ -238,6 +239,13 @@ def _register(module: str, mapping: dict[str, object]) -> None:
     for name, resp in mapping.items():
         RESPONSE_MODELS[f"anvil.api.{module}.{name}"] = resp
 
+
+_register("jobs", {
+    "submit_job_route": BackgroundJobOut,
+    "list_jobs": list[BackgroundJobOut],
+    "get_job": BackgroundJobOut,
+    "retry_job": BackgroundJobOut,
+})
 
 _register("runtimes", {
     "get_default_runtime": DefaultRuntimeOut,

@@ -87,6 +87,16 @@ export const SANDBOX_JOB_STATUSES = [
 ] as const;
 export type SandboxJobStatus = (typeof SANDBOX_JOB_STATUSES)[number];
 
+export const BACKGROUND_JOB_STATUSES = [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "timed_out",
+  "canceled",
+] as const;
+export type BackgroundJobStatus = (typeof BACKGROUND_JOB_STATUSES)[number];
+
 export const DISPATCH_STATUSES = [
   "none",
   "open",
@@ -181,6 +191,7 @@ export const STATUS_VOCABULARY = {
   roleRuntime: ROLE_RUNTIME_STATUSES,
   taskRoleState: TASK_ROLE_STATES,
   sandboxJob: SANDBOX_JOB_STATUSES,
+  backgroundJob: BACKGROUND_JOB_STATUSES,
   dispatch: DISPATCH_STATUSES,
   finding: FINDING_STATUSES,
   mentionState: MENTION_STATES,

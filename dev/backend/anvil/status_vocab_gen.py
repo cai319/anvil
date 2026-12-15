@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from .status_vocab import (
+    BACKGROUND_JOB_STATUSES,
     CLAIM_STATUSES,
     DISPATCH_STATUSES,
     FINDING_STATUSES,
@@ -52,6 +53,12 @@ _VOCABULARIES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
         "SandboxJobStatus",
         SANDBOX_JOB_STATUSES,
         "sandboxJob",
+    ),
+    (
+        "BACKGROUND_JOB_STATUSES",
+        "BackgroundJobStatus",
+        BACKGROUND_JOB_STATUSES,
+        "backgroundJob",
     ),
     ("DISPATCH_STATUSES", "DispatchStatus", DISPATCH_STATUSES, "dispatch"),
     ("FINDING_STATUSES", "FindingStatus", FINDING_STATUSES, "finding"),

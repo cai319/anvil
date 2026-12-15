@@ -76,6 +76,16 @@ EXPECTED_SANDBOX_JOB_STATUSES = (
     "rejected",
 )
 
+# background_jobs.status (#453 unified background jobs).
+EXPECTED_BACKGROUND_JOB_STATUSES = (
+    "queued",
+    "running",
+    "succeeded",
+    "failed",
+    "timed_out",
+    "canceled",
+)
+
 # task_dispatches.status 派生视图（none 为无派遣默认值；cancelled 为历史拼写）。
 EXPECTED_DISPATCH_STATUSES = (
     "none",
@@ -158,6 +168,8 @@ def test_backend_vocabulary_pins_the_contract():
     assert status_vocab.ROLE_RUNTIME_STATUSES == EXPECTED_ROLE_RUNTIME_STATUSES
     assert status_vocab.TASK_ROLE_STATES == EXPECTED_TASK_ROLE_STATES
     assert status_vocab.SANDBOX_JOB_STATUSES == EXPECTED_SANDBOX_JOB_STATUSES
+    assert (status_vocab.BACKGROUND_JOB_STATUSES
+            == EXPECTED_BACKGROUND_JOB_STATUSES)
     assert status_vocab.DISPATCH_STATUSES == EXPECTED_DISPATCH_STATUSES
     assert status_vocab.FINDING_STATUSES == EXPECTED_FINDING_STATUSES
     assert status_vocab.MENTION_STATES == EXPECTED_MENTION_STATES
@@ -254,6 +266,7 @@ def test_generated_frontend_vocabulary_is_checked_in_and_current():
         + EXPECTED_ROLE_RUNTIME_STATUSES
         + EXPECTED_TASK_ROLE_STATES
         + EXPECTED_SANDBOX_JOB_STATUSES
+        + EXPECTED_BACKGROUND_JOB_STATUSES
         + EXPECTED_DISPATCH_STATUSES
         + EXPECTED_FINDING_STATUSES
         + EXPECTED_MENTION_STATES

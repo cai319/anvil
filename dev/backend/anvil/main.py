@@ -29,11 +29,12 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from . import config, perf_metrics, run_status
 from . import shutdown as shutdown_service
 from .api import (
-    human_todos,
+    human_todos, jobs,
     actions, agent_inbox, board, check_jobs, context_fit, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, planning_feedback, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
 from .db import close_pool, connect, open_conn
 from .deps import close_request_conn, token_is_valid
+from .services import background_jobs as background_jobs_service
 from .services import daemon as daemon_service
 from .services import eval_runner as eval_runner_service
 from .services import features as features_service
@@ -283,6 +284,7 @@ def create_app(
     daemon=_UNSET,
     eval_worker=_UNSET,
     sandbox_job_worker=_UNSET,
+    background_jobs=_UNSET,
 ) -> FastAPI:
     """构建应用；所有运行时组件可注入，未注入时按生产默认接线构造。
 
@@ -488,6 +490,9 @@ def create_app(
             eval_worker.stop()
         if sandbox_job_worker:
             sandbox_job_worker.stop()
+        bg_manager = getattr(app.state, "background_jobs", None)
+        if bg_manager is not None and hasattr(bg_manager, "shutdown"):
+            bg_manager.shutdown(wait=False)
         if scheduler:
             sandbox_service.stop_supervisor()
             scheduler.stop()
@@ -516,6 +521,13 @@ def create_app(
     app.state.daemon = role_daemon
     app.state.eval_worker = eval_worker
     app.state.sandbox_job_worker = sandbox_job_worker
+    if background_jobs is _UNSET:
+        bg_manager = background_jobs_service.BackgroundJobManager(path)
+    else:
+        bg_manager = background_jobs
+    if bg_manager is not None and hasattr(bg_manager, "set_runtime_provider"):
+        bg_manager.set_runtime_provider(lambda: app.state)
+    app.state.background_jobs = bg_manager
 
     app.add_middleware(_LocalTokenMiddleware)
     app.add_middleware(_SecurityHeadersMiddleware)
@@ -525,6 +537,7 @@ def create_app(
     # 访问日志必须在鉴权外层，才能记录 401/403 等用户操作结果。
     app.add_middleware(AccessLogMiddleware)
 
+    app.include_router(jobs.router, prefix="/api/v1", tags=["jobs"])
     app.include_router(runtimes.router, prefix="/api/v1/runtimes", tags=["runtimes"])
     app.include_router(roles.router, prefix="/api/v1", tags=["roles"])
     app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["tasks"])

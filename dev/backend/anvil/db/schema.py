@@ -26,6 +26,7 @@ from .migrations import (
     _migrate_deliverable_contract_v1,
     _ensure_notes_path_unique,
     _migrate_artifact_gate_v1,
+    _migrate_background_jobs_v1,
     _migrate_brief_pin_v1,
     _migrate_blockage_gate_facts_v1,
     _migrate_draft_brief_version_v1,
@@ -573,6 +574,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_task_list_indexes_v1(conn)
     # #452: retention/history query indexes (idempotent; same-v5 restart safe).
     _migrate_retention_indexes_v1(conn)
+    _migrate_background_jobs_v1(conn)
     _migrate_sandbox_v160(conn)
     _migrate_sandbox_jobs_v160(conn)
     _migrate_slice_spec_v1(conn)
