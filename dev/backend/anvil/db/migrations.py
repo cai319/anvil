@@ -3285,3 +3285,22 @@ def _migrate_lesson_tokens_v1(conn: sqlite3.Connection) -> None:
     logger.info("lesson token index: %d lesson(s) tokenized", len(rows))
     _set_setting(conn, "schema.lesson_tokens_v1", "1")
     conn.commit()
+
+
+def _migrate_lesson_consolidation_shadow_v1(conn: sqlite3.Connection) -> None:
+    """#451: compact shadow-decision fingerprint state for pool dedupe.
+
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. One row per lesson
+    stores the last shadow decision fingerprint so repeated hourly passes skip
+    unchanged audits/events. This is not an audit table: the append-only
+    ``audit``/``events`` ledger stays authoritative (ADR-0020).
+    """
+    if _setting(conn, "schema.lesson_consolidation_shadow_v1"):
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lesson_consolidation_shadow ("
+        "lesson_id TEXT PRIMARY KEY, "
+        "fingerprint TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL)")
+    _set_setting(conn, "schema.lesson_consolidation_shadow_v1", "1")
+    conn.commit()

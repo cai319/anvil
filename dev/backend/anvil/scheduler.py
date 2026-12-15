@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from . import config
+from . import scheduler_dirty
 from . import shutdown as shutdown_service
 from .api.events import publish
 from .db import open_conn
@@ -57,7 +58,11 @@ SLOW_PHASES = frozenset({
     "evolution.rsi_soak_check",
     "evolution.runtime_proposal_detect",
     "reconcile.cleanup_workspaces",
+    "reconcile.cleanup_run_homes",
     "reconcile.cleanup_sandbox",
+    "reconcile.self_heal",
+    "reconcile.human_todo_sync",
+    "reconcile.hitl_sla",
     "reconcile.reconcile",
 })
 
@@ -108,6 +113,11 @@ class Scheduler(
             getattr(config, "SCHEDULER_SLOW_PHASE_INTERVAL", 15.0) or 15.0)
         self._phase_last_run: dict[str, float] = {}
         self._dirty_phases: set[str] = set()
+        # #451: persistent dirty generations seen by the last run of each phase,
+        # plus per-tick observability (total ms / run-skipped / slow / dirty).
+        self._dirty_generation_seen: dict[str, int] = {}
+        self.last_phase_skipped: list[str] = []
+        self.last_tick_metrics: dict[str, object] = {}
         self._monotonic = time.monotonic
         # v1.70 P1-4 / #156：tick 仅在状态变化时发布；`_state_dirty` 由成功的 pump
         # 置位（pump 走 orchestrator 的独立连接，不体现在本连接 total_changes）。
@@ -137,11 +147,31 @@ class Scheduler(
             return self.slow_phase_interval
         return 0.0
 
-    def _phase_due(self, key: str, now: float) -> bool:
+    @staticmethod
+    def _is_slow_phase(key: str) -> bool:
+        return key in SLOW_PHASES or key in PHASE_INTERVALS
+
+    def _tracked_phase_keys(self) -> list[str]:
+        """Low-frequency phase keys whose persistent dirty markers are read."""
+        return sorted(
+            key for key in (*SLOW_PHASES, *PHASE_INTERVALS)
+            if self._phase_interval(key) > 0 or key in SLOW_PHASES)
+
+    def _dirty_generation_changed(
+            self, key: str, dirty_generations: dict[str, int] | None) -> bool:
+        if not dirty_generations or key not in dirty_generations:
+            return False
+        return dirty_generations[key] != self._dirty_generation_seen.get(
+            key, 0)
+
+    def _phase_due(self, key: str, now: float,
+                   dirty_generations: dict[str, int] | None = None) -> bool:
         """热 phase 每 tick 运行；低频 phase 按 cadence 或 dirty 标记运行。"""
-        if key not in SLOW_PHASES and key not in PHASE_INTERVALS:
+        if not self._is_slow_phase(key):
             return True
         if key in self._dirty_phases:
+            return True
+        if self._dirty_generation_changed(key, dirty_generations):
             return True
         interval = self._phase_interval(key)
         last = self._phase_last_run.get(key)
@@ -329,18 +359,31 @@ class Scheduler(
             return
         tick_started = time.perf_counter()
         self.last_phase_timings_ms = {}
+        self.last_phase_skipped = []
+        self.last_tick_metrics = {}
         self._state_dirty = False
         cadence_now = self._monotonic()
         # 每日备份已移出调度线程（见 _backup_loop），tick 不再同步执行备份 I/O。
         conn = open_conn(self.db_path)
         changes_before = conn.total_changes
         changed = False
+        phases_run = 0
+        slow_run: list[str] = []
+        dirty_run: list[str] = []
         try:
+            dirty_generations = scheduler_dirty.generations(
+                conn, self._tracked_phase_keys())
             for domain, phases in self._phase_domains(conn):
                 for name, phase in phases:
                     key = f"{domain}.{name}"
-                    if not self._phase_due(key, cadence_now):
+                    if not self._phase_due(key, cadence_now,
+                                           dirty_generations):
+                        self.last_phase_skipped.append(key)
                         continue
+                    dirty_hit = (
+                        key in self._dirty_phases
+                        or self._dirty_generation_changed(
+                            key, dirty_generations))
                     phase_started = time.perf_counter()
                     # 每个 phase 是一个独立事务边界：成功提交、失败回滚。
                     # 避免一个 tick 用长隐式写事务跨所有 phase 锁住 API/daemon 写入。
@@ -357,12 +400,37 @@ class Scheduler(
                             domain, name, phase_started)
                         self._phase_last_run[key] = cadence_now
                         self._dirty_phases.discard(key)
+                        if key in dirty_generations:
+                            self._dirty_generation_seen[key] = (
+                                dirty_generations[key])
+                    phases_run += 1
+                    if self._is_slow_phase(key):
+                        slow_run.append(key)
+                    if dirty_hit:
+                        dirty_run.append(key)
         finally:
             # 状态变化来源：本连接提交的行变更，或 orchestrator pump 推进的运行态。
             changed = self._state_dirty or conn.total_changes != changes_before
             conn.close()
         self.last_tick_ms = (time.perf_counter() - tick_started) * 1000.0
         self.last_tick_changed = changed
+        self.last_tick_metrics = {
+            "total_ms": self.last_tick_ms,
+            "phases_run": phases_run,
+            "phases_skipped": len(self.last_phase_skipped),
+            "slow_phases": slow_run,
+            "skipped_phases": list(self.last_phase_skipped),
+            "dirty_phases": dirty_run,
+            "changed": changed,
+        }
+        tick_threshold = float(
+            getattr(config, "SCHEDULER_TICK_WARN_MS", 0.0) or 0.0)
+        if tick_threshold > 0 and self.last_tick_ms >= tick_threshold:
+            logger.warning(
+                "scheduler tick took %.1fms (phases=%d skipped=%d "
+                "threshold %.1fms)",
+                self.last_tick_ms, phases_run, len(self.last_phase_skipped),
+                tick_threshold)
         # 仅在状态变化时推送；空闲时低频兜底，兼容仍按 tick 刷新的客户端。
         fallback = float(getattr(config, "SSE_TICK_FALLBACK_SECONDS", 30.0) or 0.0)
         now = self._monotonic()
