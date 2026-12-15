@@ -82,6 +82,11 @@ def _dump_handoff_intervals(intervals) -> str:
 
 
 class ContextEngineMixin:
+    # #454 defaults so tests/lightweight mixin users without DaemonManager
+    # attributes still get a complete, safe status payload.
+    max_consecutive_turns = 0
+    rss_budget_mib = 0
+
     def status(self, role: str) -> dict:
         r = self._roles.get(role)
         if r is None:

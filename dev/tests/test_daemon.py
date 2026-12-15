@@ -189,8 +189,9 @@ def env(tmp_path, monkeypatch):
 
 
 def _wait(predicate, timeout=6.0):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
+    # Monotonic: wall-clock jumps on shared/VM hosts must not expire the wait.
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
         if predicate():
             return True
         time.sleep(0.1)

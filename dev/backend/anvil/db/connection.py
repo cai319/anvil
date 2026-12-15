@@ -329,8 +329,16 @@ def pool_stats() -> dict:
 
 
 def close_pool(path: str | None = None) -> int:
-    """Close idle pooled connections (optionally only for one path)."""
-    return _POOL.close_idle(path)
+    """Close idle pooled connections (optionally only for one path).
+
+    A full close (``path is None``) also resets cumulative pool diagnostics so
+    callers that close the process pool observe a clean baseline. A
+    path-scoped close leaves cumulative counters intact for process metrics.
+    """
+    closed = _POOL.close_idle(path)
+    if path is None:
+        _POOL.reset_stats()
+    return closed
 
 
 def _conversion_required(path: str, current: int | None) -> ConversionRequiredError:

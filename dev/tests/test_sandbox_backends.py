@@ -17,8 +17,8 @@ from anvil.sandbox.ports import SpawnRequest
 
 
 def _wait_gone(pid: int, timeout: float = 5.0) -> bool:
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:

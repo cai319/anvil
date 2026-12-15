@@ -3,7 +3,7 @@
 
 Runs the curated acceptance suites from
 ``dev/contracts/acceptance_baseline.json`` and prints a coverage checklist
-(areas ①-⑦) plus the historical bug -> regression mapping (#443) with
+(areas ①-⑳) plus the historical bug -> regression mapping (#443) with
 per-check results and a summary. The suites never start a real CLI or touch
 external network; API tests use the in-process ASGI client, process-exit tests
 use a fake process manager, and CLI tests mock ``_call``.
@@ -181,7 +181,7 @@ def _circle(number: str) -> str:
         "1": "①", "2": "②", "3": "③", "4": "④", "5": "⑤", "6": "⑥",
         "7": "⑦", "8": "⑧", "9": "⑨", "10": "⑩", "11": "⑪", "12": "⑫",
         "13": "⑬", "14": "⑭", "15": "⑮", "16": "⑯", "17": "⑰",
-        "18": "⑱", "19": "⑲",
+        "18": "⑱", "19": "⑲", "20": "⑳",
     }.get(str(number), str(number))
 
 

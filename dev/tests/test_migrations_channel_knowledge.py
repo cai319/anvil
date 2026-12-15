@@ -36,7 +36,13 @@ def test_channel_knowledge_migration_and_idempotency(tmp_path):
     ):
         if _table_exists(conn, table):
             conn.execute(f"DROP TABLE {table}")
-    for index in ("idx_tasks_status_archived", "idx_notes_role_status"):
+    for index in (
+        "idx_tasks_status_archived", "idx_notes_role_status",
+        # #449 additive task-list indexes reference archived_at; a real v1.29
+        # database predates them, so drop them before dropping the column.
+        "idx_tasks_list_created", "idx_tasks_list_status",
+        "idx_tasks_list_workspace",
+    ):
         conn.execute(f"DROP INDEX IF EXISTS {index}")
     for table, fields in (
         ("workspaces", ["knowledge_repo"]),
@@ -96,6 +102,12 @@ def test_channel_knowledge_migration_and_idempotency(tmp_path):
         assert idx is not None and "supersedes_id IS NULL" in idx["sql"]
         assert "knowledge_repo" in _columns(conn, "workspaces")
         assert "archived_at" in _columns(conn, "tasks")
+        for name in ("idx_tasks_list_created", "idx_tasks_list_status",
+                     "idx_tasks_list_workspace"):
+            idx = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                (name,)).fetchone()
+            assert idx is not None, name
         assert {"title", "tldr", "fields_json", "status"} <= _columns(conn, "notes")
         assert {"practice_task_id", "practice_run_id", "outcome", "verified_at"} <= _columns(conn, "notes")
         assert {"title", "tldr", "fields_json"} <= _columns(conn, "lessons")

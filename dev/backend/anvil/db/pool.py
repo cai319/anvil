@@ -324,6 +324,22 @@ class ConnectionPool:
     def close_all(self) -> int:
         return self.close_idle(None)
 
+    def reset_stats(self) -> None:
+        """Reset cumulative diagnostics counters, keeping live leases counted.
+
+        Used by a full ``close_pool()`` (clean process pool / test isolation).
+        Current ``open``/``active``/``idle``/``waiters`` readings stay accurate;
+        ``peak_active`` restarts from the currently active lease count.
+        """
+        with self._cond:
+            self._peak_active = self._active
+            self._wait_count = 0
+            self._wait_ms = 0.0
+            self._acquired_total = 0
+            self._evicted_total = 0
+            self._evicted_for_capacity = 0
+            self._closed_idle_total = 0
+
     def stats(self) -> dict:
         limit, timeout = self._limits()
         with self._cond:

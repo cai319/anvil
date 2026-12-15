@@ -1184,6 +1184,89 @@
         "Metrics remain human-only (agent tokens get 403); new fields are additive on SystemMetricsOut and OpenAPI/frontend schema.d.ts are regenerated via dev/scripts/sync_openapi.py.",
         "Existing areas 1-18 and all historical regression tests are unchanged; area 5 still runs the complete frontend tsc + vitest suite."
       ]
+    },
+    {
+      "id": "20",
+      "title": "final historical regression acceptance & release gate (#456)",
+      "summary": "Final gate for spec #442: audited that no existing historical bug regression tests were deleted or weakened across #443-#455, ran the full backend/frontend/contract/acceptance/opt-in perf gates and deterministic targeted historical regression suites, and recorded the repeatable results in docs/v1.87.5-release.md. This area codifies the targeted recent/historical regression gate in the acceptance baseline.",
+      "criteria": [
+        "无既有历史 bug 回归测试被删除/弱化；新增测试文件与新增回归用例均纳入套件与确定性验收基线",
+        "全量后端 passed 不低于 v1.87.4 基线、skipped 不超过基线；前端、契约、确定性验收与 opt-in 性能门禁全部通过",
+        "定向回归覆盖恢复/重启 ADR-0007、HITL/等待事实、配额/熔断、HumanTodo/收件箱、mention 生命周期、队列/投递/背压、快照固定/run home、经验整合 ADR-0020、历史保留、后台 job、角色内存、工作流 UI/读模型与连接池隔离",
+        "修复最终门禁发现的连接池统计跨测试泄漏并补充回归；版本与发布文档信息同步为 v1.87.5"
+      ],
+      "checks": [
+        {
+          "label": "Final targeted historical regression gate (#456)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_runs_lifecycle.py::test_suspend_active_marks_system_restart_without_budget",
+            "tests/api/test_restart_auto_resume.py::test_first_tick_resumes_system_restart_step_and_plain_runs",
+            "tests/graph/test_run_delivery_flow.py::test_queued_system_restart_run_does_not_consume_recovery_budget",
+            "tests/test_recovery_phase1.py::test_wake_consults_governance_and_does_not_duplicate",
+            "tests/test_human_wait.py::test_waiting_survives_run_started_at_rotation_after_unanswered_mention",
+            "tests/test_wait_facts.py::test_workflow_wait_fact_agrees_with_predicate_for_every_signal",
+            "tests/test_mention_lifecycle.py::test_batch_lifecycle_matches_single_for_every_state",
+            "tests/api/test_mention_requests.py::test_reply_request_settles_exactly_one_of_two_open_requests",
+            "tests/test_mention_delivery.py::test_repeated_failed_mentions_aggregate_one_l3_card_per_target",
+            "tests/test_failure_taxonomy.py::test_provider_limit_classes_are_non_retryable",
+            "tests/test_runtime_quota_circuit.py::test_quota_failure_pauses_every_task_on_the_runtime",
+            "tests/test_quota_resume_recovery.py::test_resume_and_retry_clears_task_role_circuit_and_requeues",
+            "tests/test_human_todos.py::test_sync_resolves_l2_mention_when_human_replies",
+            "tests/test_human_todo_source_parity.py::test_derive_all_matches_the_frozen_parity_snapshot",
+            "tests/api/test_human_todos_api.py::test_dismiss_only_blocker_escalation_todos",
+            "tests/api/test_inbox.py::test_inbox_mention_meta_exposes_activity_id_for_deep_link",
+            "tests/graph/test_run_delivery_flow.py::test_busy_ticks_do_not_repump_or_render_until_turn_end",
+            "tests/graph/test_run_delivery_flow.py::test_restart_restores_persisted_queue_without_duplicate_delivery",
+            "tests/graph/test_delivery_queue_backpressure.py::test_queue_max_depth_bounds_memory_persists_overflow_and_signals",
+            "tests/graph/test_delivery_queue_backpressure.py::test_overflow_queue_recovers_after_restart_and_drains_once",
+            "tests/test_delivery_queue.py::test_warm_task_delivery_uses_delta_only",
+            "tests/test_delivery_queue.py::test_suspended_idle_run_is_dispatchable_but_waiting_human_is_not",
+            "tests/test_run_snapshot_pin.py::test_missing_published_snapshot_fails_closed_at_creation",
+            "tests/test_run_home_materialization.py::test_same_run_home_is_materialized_once_and_marker_identifies_snapshot",
+            "tests/test_run_home_materialization.py::test_reuse_fails_closed_when_snapshot_is_missing_or_drifts",
+            "tests/test_lesson_consolidation_shadow_dedupe.py::test_repeated_shadow_pass_skips_unchanged_decisions_and_events",
+            "tests/test_lesson_consolidation_pool.py::test_enforce_pool_skips_noop_audits_for_approved_unrelated_cards",
+            "tests/test_lesson_consolidation_apply.py::test_undo_supersede_restores_old_cards_and_retires_the_canonical",
+            "tests/test_history_retention.py::test_prune_exempts_adr0020_consolidation_rollback_and_domain_audits",
+            "tests/test_history_retention.py::test_prune_cleans_terminal_run_checkpoints_and_task_delete_cleans_threads",
+            "tests/test_history_retention.py::test_prune_deletes_only_expired_rows_including_global_events_and_is_idempotent",
+            "tests/test_background_jobs.py::test_submit_returns_job_handle_and_result_is_queryable",
+            "tests/test_background_jobs.py::test_timeout_marks_job_timed_out_and_late_result_does_not_override",
+            "tests/api/test_task_delete_background.py::test_delete_transitions_state_before_async_cleanup_finishes",
+            "tests/api/test_task_timeline_pagination.py::test_paginated_timeline_preserves_lifecycle_delivery_and_threads",
+            "tests/api/test_task_timeline_incremental.py::test_timeline_after_id_preserves_mention_lifecycle_and_threads",
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_wait_facts_match_detail_and_slices",
+            "tests/api/test_task_list_page.py::test_task_list_page_defaults_to_active_window_and_walks_cursor",
+            "tests/api/test_run_summary_contract.py::test_run_lists_return_compact_summaries_without_heavy_fields",
+            "tests/test_scheduler_maintenance.py::test_write_path_marks_human_todo_sync_dirty_and_runs_before_cadence",
+            "tests/test_db_connection_pool.py::test_full_close_pool_resets_cumulative_stats_for_isolated_bounds",
+            "tests/test_role_memory_governance.py::test_idle_recycle_persists_slot_and_resumes_without_failure",
+            "tests/api/test_system_metrics_api.py::test_parallel_http_requests_are_bounded_by_the_pool",
+            "tests/test_task_list_query.py::test_legacy_task_list_same_timestamp_preserves_insertion_order",
+            "tests/test_context_budget.py::test_dead_role_status_uses_the_conservative_default",
+            "tests/test_context_budget_runtime.py::test_engine_status_and_runtime_agree_for_one_run",
+            "tests/test_migrations_channel_knowledge.py::test_channel_knowledge_migration_and_idempotency"
+          ]
+        },
+        {
+          "label": "Final workflow UI / refresh regression gate (#456)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/refreshCoordinator.test.ts",
+            "src/pages/taskDetail/taskTimelinePage.test.ts",
+            "src/pages/taskDetail/taskWorkflowRefresh.test.ts",
+            "src/pages/lobby/lobbyWindow.test.ts",
+            "src/workflowViewModel.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Full backend suite, frontend tsc+vitest, deterministic acceptance, contracts, opt-in perf gate and targeted regression commands with exact results are recorded in docs/v1.87.5-release.md.",
+        "Final gate fixes: (1) a full close_pool() resets cumulative connection-pool diagnostics (peak_active/acquired_total/wait/eviction counters) while keeping live leases/current readings; (2) legacy GET /tasks orders equal created_at rows by rowid ASC so the additive #449 list indexes keep insertion/root order; (3) ContextEngineMixin exposes safe rss_budget_mib/max_consecutive_turns defaults for bare mixin status; (4) the legacy channel-knowledge migration test drops additive #449 indexes before dropping archived_at and asserts they are recreated. Regression coverage is in the referenced tests plus area 11/13/20.",
+        "Existing areas 1-19 and historical_regression_map (#443) are unchanged; this area only appends the final gate checks."
+      ]
     }
   ]
 }
