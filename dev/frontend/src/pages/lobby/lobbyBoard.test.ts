@@ -32,12 +32,15 @@ function task(over: Partial<LobbyTaskLike> = {}): LobbyTaskLike {
   };
 }
 
-function summary(steps: Array<{ status: string }> | null): TaskRoleStatusSummary {
+function summary(
+  steps: Array<{ status: string }> | null,
+  workflowStatus: "running" | "done" | "terminated" = "running",
+): TaskRoleStatusSummary {
   return {
     task_id: "T-1",
     workflow: steps ? {
       id: "wf-1",
-      status: "running",
+      status: workflowStatus,
       steps: steps.map((s, i) => ({
         step_id: `s${i}`,
         role_slug: "cindy",
@@ -193,6 +196,17 @@ describe("cardSignal", () => {
       .toMatchObject({ kind: "failed", tone: "red" });
     expect(cardSignal(task({ status: "in_progress" }), summary([{ status: "running" }])))
       .toMatchObject({ kind: "progress" });
+  });
+
+  it("ignores historical failed steps from terminated or done workflows", () => {
+    for (const workflowStatus of ["terminated", "done"] as const) {
+      const signal = cardSignal(
+        task({ status: "in_progress" }),
+        summary([{ status: "failed" }, { status: "approved" }], workflowStatus),
+      );
+      expect(signal).toMatchObject({ kind: "progress", tone: "orange" });
+      expect(signal.label).not.toContain("执行失败");
+    }
   });
 
   it("covers planning, unassigned, running and idle", () => {
