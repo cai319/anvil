@@ -16,11 +16,11 @@ import asyncio
 import json
 import threading
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from .. import config
-from ..deps import Auth, get_auth, get_event_auth
+from ..deps import Auth, close_request_conn, get_auth, get_event_auth
 from ..event_catalog import EVENT_SCHEMA_VERSION
 from ..util import now_iso
 
@@ -196,10 +196,13 @@ def events_stats(auth: Auth = Depends(get_auth)):
 
 
 @router.get("/events")
-async def events(auth: Auth = Depends(get_event_auth)):
+async def events(request: Request, auth: Auth = Depends(get_event_auth)):
     # 事件流包含全任务/角色活动；只给人类 UI，Agent 通过自己的 run 日志/收件箱取数。
     if auth.role != "human":
         raise HTTPException(status_code=403, detail="events stream is human-only")
+    # 鉴权可能已为本请求租用连接池连接；SSE 长连接不再查库，立即归还，避免
+    # 打开多个事件流标签页时长期占满受控连接池（#446）。
+    close_request_conn(request)
     sub = subscribe()
 
     event_driven = _event_driven()

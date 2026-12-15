@@ -711,6 +711,48 @@
     },
     {
       "id": "11",
+      "title": "SQLite connection pool & memory bounds (#446)",
+      "summary": "Process-owned bounded SQLite connection pool/leases reuse request connections, bound concurrent readers to the configured pool size, default to a small page cache and disabled mmap (env rollback), preserve close/rollback/FK/busy_timeout/slow-SQL/init semantics and expose human-only RSS/pool/request performance metrics.",
+      "criteria": [
+        "请求连接来自进程级有界连接池并在 close() 时归还复用；连接数与并发读受配置上限约束，等待可观测",
+        "默认 per-connection cache_size ≤ 4 MiB 且 mmap 关闭；可用 ANVIL_SQLITE_CACHE_SIZE / ANVIL_SQLITE_MMAP_SIZE 回滚旧值",
+        "关闭连接回滚未提交事务；已提交写、外键、busy_timeout、慢 SQL tracer、内存库隔离与 schema/初始化规则保持",
+        "GET /api/v1/system/metrics 仅人类可读，暴露 RSS、连接池 active/open/limit/waiters 与请求并发读数，OpenAPI/前端类型同步",
+        "历史并发读内存基准通过连接池并发租约探针验证上限与 RSS 预算，并收紧预算至 ≤256 MiB"
+      ],
+      "checks": [
+        {
+          "label": "Connection pool lifecycle, bounds, PRAGMA defaults/rollback and isolation",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_db_connection_pool.py",
+            "tests/test_sqlite_pragmas.py",
+            "tests/test_slow_sql.py",
+            "tests/api/test_request_auth_dedupe.py"
+          ]
+        },
+        {
+          "label": "Human-only system performance metrics API + sequential request connection reuse",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_system_metrics_api.py"
+          ]
+        },
+        {
+          "label": "Historical concurrent-read memory gate shape (bounded pool/RSS budget)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_historical_fixture.py"
+          ]
+        }
+      ],
+      "notes": [
+        "Opt-in measured gate: ANVIL_PERF=1 dev/scripts/test.sh -q -m perf tests/test_historical_fixture.py; concurrent memory probe now runs 12 workers through the 8-connection pool and records peak_active/max_open/waiters/wait_count plus RSS delta.",
+        "Rollback switches: ANVIL_DB_POOL=0 (direct connections), ANVIL_DB_POOL_SIZE / ANVIL_DB_POOL_TIMEOUT_SECONDS, ANVIL_SQLITE_CACHE_SIZE=-20000, ANVIL_SQLITE_MMAP_SIZE=268435456."
+      ]
+    },
+    {
+      "id": "12",
       "title": "lobby task list pagination, compact projection & history window (#449)",
       "summary": "Cursor-paginated compact task list with active/history/archive scopes and status/workspace filters; batched dependencies/assignees/claims/planning/status summaries; Lobby loads only the visible active window with view switching and load-more, and requests role states/summaries only for visible task IDs; legacy GET /tasks and CLI stay compatible.",
       "criteria": [

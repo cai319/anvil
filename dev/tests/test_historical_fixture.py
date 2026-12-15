@@ -136,6 +136,9 @@ def test_budgets_have_rationale_and_are_positive():
     for name, value in hist.BUDGETS.items():
         assert value > 0, name
         assert hist.BUDGET_RATIONALE[name], name
+    # #446: the pool/cache/mmap ticket tightens the concurrent-read RSS budget
+    # from the pre-pool 2 GiB placeholder to a bounded 256 MiB ceiling.
+    assert hist.BUDGETS["connection_rss_delta_mib"] <= 256.0
 
 
 def _fake_report(values: dict[str, float]) -> dict:
@@ -209,5 +212,15 @@ def test_historical_performance_gate_passes_on_fixed_fixture(tmp_path):
     assert metrics["queued_runs"]["queued_runs"] == hist.QUEUED_RUNS
     assert len(metrics["queued_runs"]["pumps_per_tick"]) == (
         hist.TICK_SAMPLES * hist.TICKS_PER_SAMPLE)
-    assert metrics["connection_memory"]["connections"] == hist.MEM_CONNECTIONS
-    assert metrics["connection_memory"]["delta_rss_bytes"] >= 0
+    memory = metrics["connection_memory"]
+    assert memory["connections"] == hist.MEM_CONNECTIONS
+    assert memory["delta_rss_bytes"] >= 0
+    assert memory["completed"] == hist.MEM_CONNECTIONS
+    assert memory["errors"] == []
+    assert 1 <= memory["pool_limit"] <= hist.MEM_CONNECTIONS
+    assert memory["acquired_total"] == hist.MEM_CONNECTIONS
+    assert memory["peak_active_connections"] <= memory["pool_limit"]
+    assert memory["max_open_connections"] <= memory["pool_limit"]
+    assert memory["unique_connections"] <= memory["pool_limit"]
+    assert memory["wait_count"] >= max(
+        0, hist.MEM_CONNECTIONS - memory["pool_limit"])
