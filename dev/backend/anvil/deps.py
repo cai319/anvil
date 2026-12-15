@@ -32,7 +32,8 @@ _SESSION_ROWS_ATTR = "_anvil_session_rows"
 def request_conn(request: Request) -> sqlite3.Connection:
     """返回本请求共享的 SQLite 连接（鉴权与端点复用，P1-1 #151）。
 
-    连接仍按请求隔离（不跨请求/不并发共享），由中间件在响应结束后统一关闭。
+    连接仍按请求隔离（不跨请求/不并发共享）；中间件在响应结束后通过
+    ``close_request_conn`` 归还进程级有界连接池（#446）。
     """
     conn = getattr(request.state, _REQUEST_CONN_ATTR, None)
     if conn is None:
@@ -42,7 +43,7 @@ def request_conn(request: Request) -> sqlite3.Connection:
 
 
 def close_request_conn(request: Request) -> None:
-    """关闭 ``request_conn`` 打开的连接；无连接时是幂等空操作。"""
+    """归还 ``request_conn`` 租用的连接（回池）；无连接时是幂等空操作。"""
     conn = getattr(request.state, _REQUEST_CONN_ATTR, None)
     if conn is None:
         return

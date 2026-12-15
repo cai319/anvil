@@ -42,6 +42,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -69,7 +70,8 @@ READ_WARMUP = 1
 TICK_SAMPLES = 2
 TICK_WARMUP = 1
 TICKS_PER_SAMPLE = 2
-MEM_CONNECTIONS = 8
+MEM_CONNECTIONS = 12
+MEM_HOLD_SECONDS = 0.02
 
 BASE_TS = datetime(2026, 1, 1, tzinfo=timezone.utc)
 HEAVY_ACTIVITY_BASE = 100_000
@@ -117,7 +119,7 @@ BUDGETS = {
     "timeline_sql_count": 20_000,
     "scheduler_tick_p95_ms": 5_000.0,
     "queued_run_repumps_per_tick": QUEUED_RUNS,
-    "connection_rss_delta_mib": 2_048.0,
+    "connection_rss_delta_mib": 256.0,
 }
 
 BUDGET_RATIONALE = {
@@ -136,8 +138,9 @@ BUDGET_RATIONALE = {
         "baseline: every aged projecting run is re-pumped each tick; the run "
         "delivery queue ticket should drive this to zero and tighten the budget"),
     "connection_rss_delta_mib": (
-        "generous bound on RSS growth from concurrent per-request SQLite "
-        "connections before the connection-pool/cache-size ticket lands"),
+        "#446: bounded connection pool + small per-connection cache and mmap "
+        "disabled keep concurrent read RSS growth far below the old "
+        "per-request mmap/cache amplification (was 2048 MiB pre-pool)"),
 }
 
 
@@ -827,22 +830,80 @@ def _current_rss_bytes() -> int:
 
 def _run_mem_probe(db_path: str, *, connections: int,
                    heavy_task_id: str) -> dict:
-    from anvil.db import open_conn
+    """Concurrent readers through the bounded connection pool (#446).
+
+    Each worker starts together, leases a connection via ``open_conn``, scans
+    the heavy task's activities while holding the lease briefly, then closes
+    (returns) it. The pool cap limits simultaneous leases; excess workers wait
+    and are reflected in ``waiters_observed``/``wait_count``. RSS is sampled
+    during the concurrent window and after the pool releases idle handles.
+    """
+    from anvil.db import close_pool, open_conn, pool_stats
 
     baseline = _current_rss_bytes()
-    conns: list[sqlite3.Connection] = []
-    try:
-        for _ in range(connections):
+    initial = pool_stats()
+    pool_limit = int(initial.get("limit", 0))
+    barrier = threading.Barrier(connections)
+    lock = threading.Lock()
+    errors: list[str] = []
+    connection_ids: set[int] = set()
+    peak_active = 0
+    max_open = 0
+    max_waiters = 0
+    completed = 0
+
+    def _sample() -> None:
+        nonlocal peak_active, max_open, max_waiters
+        try:
+            snap = pool_stats()
+        except Exception:  # noqa: BLE001 - probe diagnostics are best-effort
+            return
+        with lock:
+            peak_active = max(peak_active, int(snap.get("active", 0)))
+            max_open = max(max_open, int(snap.get("open", 0)))
+            max_waiters = max(max_waiters, int(snap.get("waiters", 0)))
+
+    def _worker() -> None:
+        nonlocal completed
+        try:
+            barrier.wait(timeout=10.0)
             conn = open_conn(db_path)
-            conns.append(conn)
-            conn.execute(
-                "SELECT id, task_id, role_slug, kind, payload_json, created_at "
-                "FROM activities WHERE task_id=? ORDER BY created_at, id",
-                (heavy_task_id,)).fetchall()
-        peak = _current_rss_bytes()
-    finally:
-        for conn in conns:
-            conn.close()
+            try:
+                with lock:
+                    connection_ids.add(id(conn))
+                _sample()
+                conn.execute(
+                    "SELECT id, task_id, role_slug, kind, payload_json, created_at "
+                    "FROM activities WHERE task_id=? ORDER BY created_at, id",
+                    (heavy_task_id,)).fetchall()
+                time.sleep(MEM_HOLD_SECONDS)
+            finally:
+                conn.close()
+            with lock:
+                completed += 1
+            _sample()
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            with lock:
+                errors.append(f"{type(exc).__name__}: {exc}")
+
+    threads = [
+        threading.Thread(target=_worker, name=f"mem-probe-{index}", daemon=True)
+        for index in range(connections)
+    ]
+    peak = baseline
+    for thread in threads:
+        thread.start()
+    while any(thread.is_alive() for thread in threads):
+        peak = max(peak, _current_rss_bytes())
+        _sample()
+        time.sleep(0.002)
+    for thread in threads:
+        thread.join(timeout=5.0)
+    peak = max(peak, _current_rss_bytes())
+    _sample()
+    after_leases = _current_rss_bytes()
+    final_stats = pool_stats()
+    close_pool()
     after_close = _current_rss_bytes()
     delta = max(0, peak - baseline)
     return {
@@ -850,9 +911,21 @@ def _run_mem_probe(db_path: str, *, connections: int,
         "heavy_task_id": heavy_task_id,
         "baseline_rss_bytes": baseline,
         "peak_rss_bytes": peak,
+        "after_leases_rss_bytes": after_leases,
         "after_close_rss_bytes": after_close,
         "delta_rss_bytes": delta,
         "delta_rss_mib": round(delta / (1024 * 1024), 3),
+        "after_leases_delta_mib": round(
+            max(0, after_leases - baseline) / (1024 * 1024), 3),
+        "completed": completed,
+        "errors": errors,
+        "pool_limit": pool_limit,
+        "peak_active_connections": peak_active,
+        "max_open_connections": max_open,
+        "waiters_observed": max_waiters,
+        "wait_count": int(final_stats.get("wait_count", 0)),
+        "acquired_total": int(final_stats.get("acquired_total", 0)),
+        "unique_connections": len(connection_ids),
     }
 
 

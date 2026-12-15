@@ -13,6 +13,7 @@ import type { Channel, Participant } from "./channels";
 import type { Reminder } from "./reminders";
 import type { Proposal, RuntimeProposal } from "./proposals";
 import type { FeatureFlag, IssueTrackerSettings, IssueTrackerTestResult } from "./tooling";
+import type { SystemMetrics } from "./governance";
 
 type Schemas = components["schemas"];
 
@@ -93,5 +94,9 @@ describe("API types derived from generated OpenAPI schema", () => {
     >();
     expectTypeOf<IssueTrackerTestResult>().toEqualTypeOf<Schemas["IssueTrackerTestOut"]>();
     expectTypeOf<FeatureFlag>().toEqualTypeOf<Schemas["FeatureFlagOut"]>();
+  });
+
+  it("system metrics read model comes from the generated schema", () => {
+    expectTypeOf<SystemMetrics>().toEqualTypeOf<Schemas["SystemMetricsOut"]>();
   });
 });

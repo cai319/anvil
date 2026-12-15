@@ -3,10 +3,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from .. import db
+from .. import db, perf_metrics
 from ..definition_schema import DEFINITION_SCHEMA_V2
 from ..deps import Auth, get_auth, get_db, require_human
-from ..schemas import ReconcileRepairOut, ReconcileReportOut, SystemMetaOut
+from ..schemas import (
+    ReconcileRepairOut,
+    ReconcileReportOut,
+    SystemMetaOut,
+    SystemMetricsOut,
+)
 from ..services import reconcile
 from ..version import API_VERSION, EVENT_SCHEMA_VERSION, VERSION
 
@@ -41,6 +46,18 @@ def get_meta(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
         "conversion_required": conversion_required,
         "conversion_status": conversion_status,
     }
+
+
+@router.get("/system/metrics", response_model=SystemMetricsOut)
+def get_metrics(auth: Auth = Depends(require_human)):
+    """Human-visible process/database performance readings (#446).
+
+    Exposes RSS, SQLite connection pool state (limit/open/active/idle/waiters),
+    and request concurrency counters. Agent tokens are rejected (403): these
+    process-level readings are not task-scoped. The handler itself reads the
+    in-process snapshot and does not query the database.
+    """
+    return perf_metrics.snapshot()
 
 
 @router.get("/system/reconcile", response_model=ReconcileReportOut)
