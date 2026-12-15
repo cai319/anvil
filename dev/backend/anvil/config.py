@@ -114,10 +114,17 @@ SLOW_SQL_MS = float(_env("ANVIL_SLOW_SQL_MS", "0"))
 # v1.70 P1-1 连接级 PRAGMA（#151）。WAL + NORMAL 在崩溃时可能丢最后一个事务，
 # 但不损坏数据库；需要更强持久性时设 ANVIL_SQLITE_SYNC=FULL 换回每次 commit fsync。
 SQLITE_SYNC = _env("ANVIL_SQLITE_SYNC", "NORMAL").upper()
-# 负数表示 KiB（-20000 ≈ 20 MiB 页缓存）；见 SQLite PRAGMA cache_size。
-SQLITE_CACHE_SIZE = int(_env("ANVIL_SQLITE_CACHE_SIZE", "-20000"))
+# #446 内存边界：请求连接走进程级有界连接池（默认 8 条），每条连接的小页缓存
+# 与 mmap 默认收紧，避免并发请求把 RSS 放大到 GB 级。负数表示 KiB
+# （-2000 ≈ 2 MiB 页缓存）；回滚旧行为可设 ANVIL_SQLITE_CACHE_SIZE=-20000
+# 与 ANVIL_SQLITE_MMAP_SIZE=268435456。
+SQLITE_CACHE_SIZE = int(_env("ANVIL_SQLITE_CACHE_SIZE", "-2000"))
 # 内存映射上限（字节）；0 关闭。只在文件库上设置。
-SQLITE_MMAP_SIZE = int(_env("ANVIL_SQLITE_MMAP_SIZE", str(256 * 1024 * 1024)))
+SQLITE_MMAP_SIZE = int(_env("ANVIL_SQLITE_MMAP_SIZE", "0"))
+# #446 进程级连接池上限与等待超时；ANVIL_DB_POOL=0 可回滚为逐连接直开。
+DB_POOL_ENABLED = _env("ANVIL_DB_POOL", "1") != "0"
+DB_POOL_SIZE = int(_env("ANVIL_DB_POOL_SIZE", "8"))
+DB_POOL_TIMEOUT_SECONDS = float(_env("ANVIL_DB_POOL_TIMEOUT_SECONDS", "10"))
 
 # 运行超时（秒）：monitor 对超过此时长仍 running 的 run 终止并标 failed（防 agent 卡死）。
 RUN_TIMEOUT_SECONDS = float(_env("ANVIL_RUN_TIMEOUT", "600"))

@@ -1,10 +1,15 @@
 import { BASE, authFetch, json, req } from "./http";
 import type { Schemas } from "./http";
 
+export type SystemMetrics = Schemas["SystemMetricsOut"];
+
 export const governanceApi = {
   // governance
   getReconcile: (): Promise<Schemas["ReconcileReportOut"]> =>
     authFetch(`${BASE}/system/reconcile`).then((r) => json(r)),
+  /** Human-only process/DB performance snapshot (#446). */
+  getSystemMetrics: (): Promise<SystemMetrics> =>
+    authFetch(`${BASE}/system/metrics`).then((r) => json(r)),
   repairReconcile: (action: string): Promise<Schemas["ReconcileRepairOut"]> =>
     req("POST", "/system/reconcile/repair", { action }).then((r) => json(r)),
   getFreeze: (): Promise<{ frozen: boolean }> => authFetch(`${BASE}/control/freeze`).then((r) => json(r)),

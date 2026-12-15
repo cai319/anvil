@@ -179,7 +179,7 @@ def _run_check(check: dict, tmp_dir: Path) -> dict:
 def _circle(number: str) -> str:
     return {
         "1": "①", "2": "②", "3": "③", "4": "④", "5": "⑤", "6": "⑥",
-        "7": "⑦", "8": "⑧",
+        "7": "⑦", "8": "⑧", "9": "⑨", "10": "⑩",
     }.get(str(number), str(number))
 
 

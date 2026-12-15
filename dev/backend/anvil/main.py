@@ -26,13 +26,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import config, run_status
+from . import config, perf_metrics, run_status
 from . import shutdown as shutdown_service
 from .api import (
     human_todos,
     actions, agent_inbox, board, check_jobs, context_fit, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, planning_feedback, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
-from .db import connect, open_conn
+from .db import close_pool, connect, open_conn
 from .deps import close_request_conn, token_is_valid
 from .services import daemon as daemon_service
 from .services import eval_runner as eval_runner_service
@@ -227,6 +227,7 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request, call_next):
+        perf_metrics.request_started()
         try:
             path = request.url.path
             if path.startswith("/api/v1"):
@@ -248,8 +249,11 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
                         return JSONResponse({"detail": "invalid X-Anvil-Session"}, status_code=401)
             return await call_next(request)
         finally:
-            # 请求级连接由鉴权首次打开、get_db 复用，响应结束后统一关闭。
-            close_request_conn(request)
+            # 请求级连接由鉴权首次打开、get_db 复用，响应结束后归还连接池。
+            try:
+                close_request_conn(request)
+            finally:
+                perf_metrics.request_finished()
 
 
 class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -477,6 +481,8 @@ def create_app(
             runs_service.suspend_active(_conn)
         finally:
             _conn.close()
+        # #446: 进程持有的空闲池连接随应用关闭释放（其余路径的空闲连接由池上限淘汰）。
+        close_pool(path)
 
     app = FastAPI(title="Anvil", version=VERSION, lifespan=lifespan)
     app.state.db_path = path

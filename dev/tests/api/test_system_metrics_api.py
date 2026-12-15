@@ -1,0 +1,111 @@
+"""#446: human-visible system performance metrics surface."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from anvil import db
+from anvil.db import open_conn
+from tests.conftest import API, auth_headers, human_headers
+
+pytestmark = pytest.mark.usefixtures("client")
+
+
+async def test_system_metrics_exposes_rss_pool_and_request_readings(client):
+    r = await client.get(f"{API}/system/metrics", headers=human_headers())
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    assert body["captured_at"]
+    assert body["rss_bytes"] > 0
+    assert body["rss_mib"] > 0
+
+    pool = body["pool"]
+    for key in ("enabled", "limit", "open", "active", "idle", "waiters",
+                "wait_count", "wait_ms", "peak_active", "cache_size",
+                "mmap_size_bytes"):
+        assert key in pool, key
+    assert pool["limit"] >= 1
+    assert 0 <= pool["active"] <= pool["limit"]
+    assert 0 <= pool["open"] <= pool["limit"]
+    assert pool["idle"] >= 0
+    assert pool["waiters"] >= 0
+
+    assert body["pool_limit"] == pool["limit"]
+    assert body["connections_open"] == pool["open"]
+    assert body["connections_active"] == pool["active"]
+    assert body["connections_idle"] == pool["idle"]
+    assert body["connections_waiting"] == pool["waiters"]
+
+    requests = body["requests"]
+    assert requests["active"] >= 0
+    assert requests["peak"] >= 1
+    assert requests["total"] >= 1
+
+
+async def test_system_metrics_reports_live_pool_leases(client, app):
+    db.close_pool()
+    held = open_conn(app.state.db_path)
+    try:
+        r = await client.get(f"{API}/system/metrics", headers=human_headers())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["pool"]["active"] >= 1
+        assert body["pool"]["open"] >= 1
+        assert body["connections_active"] >= 1
+    finally:
+        held.close()
+
+
+async def test_system_metrics_is_human_only(client):
+    denied = await client.get(
+        f"{API}/system/metrics", headers=auth_headers("worker"))
+    assert denied.status_code == 403, denied.text
+
+
+async def test_system_metrics_is_documented_with_a_typed_response(app):
+    spec = app.openapi()
+    operation = spec["paths"][f"{API}/system/metrics"]["get"]
+    ref = operation["responses"]["200"]["content"][
+        "application/json"]["schema"]["$ref"]
+    assert ref.rsplit("/", 1)[-1] == "SystemMetricsOut"
+
+
+async def test_parallel_http_requests_are_bounded_by_the_pool(
+        client, app, monkeypatch):
+    monkeypatch.setenv("ANVIL_DB_POOL_SIZE", "2")
+    monkeypatch.setenv("ANVIL_DB_POOL_TIMEOUT_SECONDS", "5")
+    db.close_pool()
+
+    async def _hit():
+        response = await client.get(f"{API}/me", headers=human_headers())
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    await asyncio.gather(*[_hit() for _ in range(6)])
+    stats = db.pool_stats()
+    assert stats["limit"] == 2
+    assert stats["peak_active"] <= 2
+    assert stats["open"] <= 2
+    assert stats["acquired_total"] >= 6
+    assert stats["active"] == 0
+
+
+async def test_sequential_http_requests_reuse_one_pooled_connection(client, app):
+    db.close_pool()
+    path = app.state.db_path
+
+    first = await client.get(f"{API}/me", headers=human_headers())
+    assert first.status_code == 200, first.text
+    after_first = db.pool_stats()
+    assert after_first["active"] == 0
+    assert after_first["open"] == 1
+
+    second = await client.get(f"{API}/me", headers=human_headers())
+    assert second.status_code == 200, second.text
+    after_second = db.pool_stats()
+    assert after_second["active"] == 0
+    assert after_second["open"] == 1
+    assert after_second["acquired_total"] - after_first["acquired_total"] == 1
+    assert path

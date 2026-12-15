@@ -1,6 +1,6 @@
 {
   "budget_rationale": {
-    "connection_rss_delta_mib": "generous bound on RSS growth from concurrent per-request SQLite connections before the connection-pool/cache-size ticket lands",
+    "connection_rss_delta_mib": "#446: bounded connection pool + small per-connection cache and mmap disabled keep concurrent read RSS growth far below the old per-request mmap/cache amplification (was 2048 MiB pre-pool)",
     "queued_run_repumps_per_tick": "baseline: every aged projecting run is re-pumped each tick; the run delivery queue ticket should drive this to zero and tighten the budget",
     "read_api_p95_ms": "generous per-request p95 ceiling for shared CI runners; catches only order-of-magnitude stalls before the read-model tickets land",
     "read_response_bytes_max": "loose ceiling while the read model is still unpaginated/unprojected; later pagination/compact-projection tickets should lower this",
@@ -8,7 +8,7 @@
     "timeline_sql_count": "loose ceiling for the current per-mention N+1 SQL path; batching tickets should lower it to a small constant"
   },
   "budgets": {
-    "connection_rss_delta_mib": 2048.0,
+    "connection_rss_delta_mib": 256.0,
     "queued_run_repumps_per_tick": 8,
     "read_api_p95_ms": 5000.0,
     "read_response_bytes_max": 4000000,
@@ -24,7 +24,7 @@
     "timeline_sql_count": true
   },
   "gate_values": {
-    "connection_rss_delta_mib": 6.797,
+    "connection_rss_delta_mib": 9.594,
     "queued_run_repumps_per_tick": 8.0,
     "read_api_p95_ms": 79.23741696868092,
     "read_response_bytes_max": 937988.0,
@@ -72,8 +72,8 @@
       "total_runs": 437,
       "total_tasks": 151
     },
-    "generated_at": "2026-12-15T12:38:28Z",
-    "memory_connections": 8,
+    "generated_at": "2026-12-15T12:54:56Z",
+    "memory_connections": 12,
     "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
     "python": "3.14.5",
     "read_samples": 3,
@@ -84,13 +84,24 @@
   },
   "metrics": {
     "connection_memory": {
-      "after_close_rss_bytes": 38158336,
-      "baseline_rss_bytes": 33013760,
-      "connections": 8,
-      "delta_rss_bytes": 7127040,
-      "delta_rss_mib": 6.797,
+      "acquired_total": 12,
+      "after_close_rss_bytes": 42614784,
+      "after_leases_delta_mib": 9.156,
+      "after_leases_rss_bytes": 42631168,
+      "baseline_rss_bytes": 33030144,
+      "completed": 12,
+      "connections": 12,
+      "delta_rss_bytes": 10059776,
+      "delta_rss_mib": 9.594,
+      "errors": [],
       "heavy_task_id": "hist-heavy-00",
-      "peak_rss_bytes": 40140800
+      "max_open_connections": 8,
+      "peak_active_connections": 8,
+      "peak_rss_bytes": 43089920,
+      "pool_limit": 8,
+      "unique_connections": 8,
+      "wait_count": 4,
+      "waiters_observed": 4
     },
     "queued_runs": {
       "projecting_after_ticks": [

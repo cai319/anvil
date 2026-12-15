@@ -1,6 +1,7 @@
 """Connection lifecycle, PRAGMAs, backup/restore for the SQLite state layer."""
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import sqlite3
@@ -19,7 +20,13 @@ from .constants import (
     logger,
 )
 from . import schema
+from .pool import ConnectionPool, PoolTimeoutError, PooledConnection
 from .queries import count_legacy_failed_workflows
+
+_DEFAULT_CACHE_SIZE = -2000  # 2 MiB page cache per connection
+_DEFAULT_MMAP_SIZE = 0       # disabled by default (byte budget)
+_DEFAULT_POOL_SIZE = 8
+_DEFAULT_POOL_TIMEOUT_SECONDS = 10.0
 
 
 def schema_version(conn: sqlite3.Connection) -> int | None:
@@ -69,6 +76,7 @@ def _backup_database(conn: sqlite3.Connection, path: Path) -> Path:
 
 
 def _remove_db_files(path: Path) -> None:
+    close_pool(str(path))
     for suffix in ("", "-wal", "-shm"):
         try:
             Path(f"{path}{suffix}").unlink()
@@ -78,6 +86,7 @@ def _remove_db_files(path: Path) -> None:
 
 def _restore_database(path: Path, backup: Path) -> None:
     # 先复制到临时文件再原子替换，避免恢复过程中再次失败把原库删掉。
+    close_pool(str(path))
     for suffix in ("-wal", "-shm"):
         try:
             Path(f"{path}{suffix}").unlink()
@@ -132,44 +141,196 @@ def install_slow_sql_tracer(conn: sqlite3.Connection, threshold_ms: float,
 _SQLITE_SYNC_LEVELS = {"OFF", "NORMAL", "FULL", "EXTRA"}
 
 
+def _env_int(name: str, attr: str, default: int) -> int:
+    """Read an integer env override at call time, else the config attribute."""
+    from .. import config as _config
+
+    raw = os.environ.get(name)
+    if raw is not None and str(raw).strip() != "":
+        try:
+            return int(str(raw).strip())
+        except (TypeError, ValueError):
+            logger.warning("invalid %s=%r; falling back to config", name, raw)
+    try:
+        return int(getattr(_config, attr, default))
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _env_float(name: str, attr: str, default: float) -> float:
+    from .. import config as _config
+
+    raw = os.environ.get(name)
+    if raw is not None and str(raw).strip() != "":
+        try:
+            return float(str(raw).strip())
+        except (TypeError, ValueError):
+            logger.warning("invalid %s=%r; falling back to config", name, raw)
+    try:
+        return float(getattr(_config, attr, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _sync_level() -> str:
+    from .. import config as _config
+
+    sync = str(os.environ.get("ANVIL_SQLITE_SYNC")
+               or getattr(_config, "SQLITE_SYNC", "NORMAL") or "NORMAL").upper()
+    if sync not in _SQLITE_SYNC_LEVELS:
+        logger.warning("invalid ANVIL_SQLITE_SYNC=%r; using NORMAL", sync)
+        return "NORMAL"
+    return sync
+
+
+def connection_pragma_settings() -> dict:
+    """Resolved connection-level PRAGMA values (env override, then config)."""
+    cache_size = _env_int("ANVIL_SQLITE_CACHE_SIZE", "SQLITE_CACHE_SIZE",
+                          _DEFAULT_CACHE_SIZE)
+    mmap_size = max(0, _env_int("ANVIL_SQLITE_MMAP_SIZE", "SQLITE_MMAP_SIZE",
+                                _DEFAULT_MMAP_SIZE))
+    return {
+        "synchronous": _sync_level(),
+        "cache_size": cache_size,
+        "mmap_size": mmap_size,
+    }
+
+
 def _apply_connection_pragmas(conn: sqlite3.Connection, path: str) -> None:
     """应用连接级 PRAGMA（每次连接都要设置）。
 
     ``journal_mode`` 是库级持久属性，刻意不在这里设置：它只在 ``connect``
     初始化时切换一次，避免每个请求连接都重复写库头。WAL 下默认
     ``synchronous=NORMAL``（可配 ``ANVIL_SQLITE_SYNC=FULL``）减少 commit fsync；
-    ``cache_size`` / ``mmap_size`` 降低热点页读写开销。
+    ``cache_size`` / ``mmap_size`` 默认走小缓存 + 关闭 mmap（#446 内存边界），
+    可用 ``ANVIL_SQLITE_CACHE_SIZE`` / ``ANVIL_SQLITE_MMAP_SIZE`` 回滚。
     """
-    from .. import config as _config
-
-    # 连接时读取 env，便于测试/运维在同一进程内切换；未设置时回落到启动配置。
-    sync = str(os.environ.get("ANVIL_SQLITE_SYNC")
-               or getattr(_config, "SQLITE_SYNC", "NORMAL") or "NORMAL").upper()
-    if sync not in _SQLITE_SYNC_LEVELS:
-        logger.warning("invalid ANVIL_SQLITE_SYNC=%r; using NORMAL", sync)
-        sync = "NORMAL"
-    conn.execute(f"PRAGMA synchronous={sync};")
-    cache_size = int(getattr(_config, "SQLITE_CACHE_SIZE", -20000))
-    conn.execute(f"PRAGMA cache_size={cache_size};")
+    settings = connection_pragma_settings()
+    conn.execute(f"PRAGMA synchronous={settings['synchronous']};")
+    conn.execute(f"PRAGMA cache_size={settings['cache_size']};")
     if path != ":memory:":
-        mmap_size = max(0, int(getattr(_config, "SQLITE_MMAP_SIZE", 268435456)))
-        conn.execute(f"PRAGMA mmap_size={mmap_size};")
+        conn.execute(f"PRAGMA mmap_size={settings['mmap_size']};")
 
 
-def _raw_connect(path: str) -> sqlite3.Connection:
-    # 每请求独立连接，但 FastAPI 同步依赖的 setup 与端点可能跑在不同线程池 worker，
-    # 同一请求内跨线程顺序使用（无并发），需 check_same_thread=False 避免误报。
-    conn = sqlite3.connect(path, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON;")
-    conn.execute("PRAGMA busy_timeout=5000;")
-    _apply_connection_pragmas(conn, path)
+def _apply_slow_sql_tracer(conn: sqlite3.Connection) -> None:
     # 慢 SQL 诊断默认关闭（ANVIL_SLOW_SQL_MS>0 才安装），供本地基准定位。
     from .. import config as _config
     slow_sql_ms = float(getattr(_config, "SLOW_SQL_MS", 0.0) or 0.0)
     if slow_sql_ms > 0:
         install_slow_sql_tracer(conn, slow_sql_ms)
+    else:
+        # Pooled connections may have carried an older tracer (or the caller's
+        # test callback); reset so a lease starts from a clean connection.
+        try:
+            sqlite3.Connection.set_trace_callback(conn, None)
+        except sqlite3.Error:
+            pass
+
+
+def _raw_connect(path: str, *,
+                 factory: type[sqlite3.Connection] | None = None
+                 ) -> sqlite3.Connection:
+    # FastAPI 同步依赖的 setup 与端点可能跑在不同线程池 worker，
+    # 同一请求内跨线程顺序使用（无并发），需 check_same_thread=False 避免误报。
+    kwargs: dict = {"check_same_thread": False}
+    if factory is not None:
+        kwargs["factory"] = factory
+    conn = sqlite3.connect(path, **kwargs)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    _apply_connection_pragmas(conn, path)
+    _apply_slow_sql_tracer(conn)
     return conn
+
+
+def _pool_enabled() -> bool:
+    from .. import config as _config
+    raw = os.environ.get("ANVIL_DB_POOL")
+    if raw is not None and str(raw).strip() != "":
+        return str(raw).strip().lower() not in ("0", "false", "no", "off")
+    return bool(getattr(_config, "DB_POOL_ENABLED", True))
+
+
+def _pool_settings() -> tuple[int, float]:
+    size = _env_int("ANVIL_DB_POOL_SIZE", "DB_POOL_SIZE",
+                    _DEFAULT_POOL_SIZE)
+    timeout = _env_float("ANVIL_DB_POOL_TIMEOUT_SECONDS",
+                         "DB_POOL_TIMEOUT_SECONDS",
+                         _DEFAULT_POOL_TIMEOUT_SECONDS)
+    return max(1, size), max(0.0, timeout)
+
+
+def _is_ephemeral_db(path: str) -> bool:
+    """In-memory/temp databases must not be shared through the pool."""
+    text = str(path or "")
+    return (not text or text.startswith(":memory:")
+            or text.startswith("file::memory:") or "mode=memory" in text)
+
+
+def _create_pooled_connection(path: str) -> PooledConnection:
+    conn = _raw_connect(path, factory=PooledConnection)
+    assert isinstance(conn, PooledConnection)
+    conn._base_isolation_level = conn.isolation_level
+    conn._path = path
+    try:
+        st = os.stat(path)
+        conn._file_identity = (int(st.st_dev), int(st.st_ino))
+    except OSError:
+        conn._file_identity = None
+    return conn
+
+
+def _configure_pooled_connection(conn: PooledConnection, path: str) -> None:
+    """Re-apply runtime configuration whenever a lease is handed out.
+
+    A prior caller may have changed row_factory / isolation level / connection
+    PRAGMAs; reset the connection-level contract before handing out the lease.
+    """
+    conn.row_factory = sqlite3.Row
+    if hasattr(conn, "_base_isolation_level"):
+        conn.isolation_level = conn._base_isolation_level
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    _apply_connection_pragmas(conn, path)
+    _apply_slow_sql_tracer(conn)
+
+
+def _validate_pooled_connection(conn: PooledConnection, path: str) -> bool:
+    if conn._file_identity is None:
+        return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return (int(st.st_dev), int(st.st_ino)) == conn._file_identity
+
+
+_POOL = ConnectionPool(
+    create_fn=_create_pooled_connection,
+    configure_fn=_configure_pooled_connection,
+    settings_fn=_pool_settings,
+    validate_fn=_validate_pooled_connection,
+)
+atexit.register(_POOL.close_all)
+
+
+def pool_stats() -> dict:
+    """Process-wide connection pool snapshot for diagnostics/metrics."""
+    stats = _POOL.stats()
+    pragmas = connection_pragma_settings()
+    stats.update({
+        "enabled": _pool_enabled(),
+        "cache_size": pragmas["cache_size"],
+        "mmap_size_bytes": pragmas["mmap_size"],
+        "synchronous": pragmas["synchronous"],
+    })
+    return stats
+
+
+def close_pool(path: str | None = None) -> int:
+    """Close idle pooled connections (optionally only for one path)."""
+    return _POOL.close_idle(path)
 
 
 def _conversion_required(path: str, current: int | None) -> ConversionRequiredError:
@@ -194,6 +355,8 @@ def connect(path: str) -> sqlite3.Connection:
     - 初始化失败：清理本次新建的半成品库文件后拒绝启动。
     """
     target = None if path == ":memory:" else Path(path)
+    if target is not None:
+        close_pool(str(path))
     existed = bool(
         target is not None and target.exists() and target.stat().st_size > 0)
     conn = _raw_connect(path)
@@ -248,5 +411,13 @@ def connect(path: str) -> sqlite3.Connection:
 
 
 def open_conn(path: str) -> sqlite3.Connection:
-    """每请求独立连接（不重建表）。避免跨线程共享同一个 connection。"""
-    return _raw_connect(path)
+    """Lease a request connection from the process-owned bounded pool (#446).
+
+    For file databases this reuses warm connections returned by ``close()``;
+    ``close()`` rolls back any unfinished transaction and returns the lease.
+    In-memory/temp databases stay unpooled so each connection keeps its own
+    isolated database, and ``ANVIL_DB_POOL=0`` rolls back to direct opens.
+    """
+    if _is_ephemeral_db(path) or not _pool_enabled():
+        return _raw_connect(path)
+    return _POOL.acquire(path)
