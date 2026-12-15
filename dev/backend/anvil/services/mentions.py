@@ -811,6 +811,9 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
     sender = activity["role_slug"] or HUMAN
     wf = workflow_service.get_for_task(conn, activity["task_id"])
     outcome: dict = {}
+    source_context_address = jloads(row["source_context_address"], None)
+    target_context_address = jloads(row["target_context_address"], None)
+    reply_scope = row["reply_scope"]
     try:
         woke = mention_wake.wake_mentioned_role(
             conn, orchestrator, db_path, task, target, message, sender, wf,
@@ -818,7 +821,14 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
             source_run_id=activity["run_id"],
             source_step_id=activity["step_id"],
             request_id=str(row["id"]) if int(row["reply_required"] or 0) else None,
-            outcome=outcome)
+            outcome=outcome,
+            source_context_address=(
+                source_context_address
+                if isinstance(source_context_address, dict) else None),
+            target_context_address=(
+                target_context_address
+                if isinstance(target_context_address, dict) else None),
+            reply_scope=reply_scope or None)
     except Exception as exc:  # noqa: BLE001 - one delivery must not stop the batch
         return _fail_delivery(conn, row, f"{type(exc).__name__}: {exc}", now)
     if not woke:
