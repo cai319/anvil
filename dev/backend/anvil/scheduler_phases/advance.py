@@ -17,6 +17,7 @@ from ..services import leases
 from ..services import ledger
 from ..services import runs as runs_service
 from ..services import slice_decisions
+from ..services import step_recovery
 from ..services import step_wake_budget
 from ..services import tasks as tasks_service
 from ..services import workflow as workflow_service
@@ -211,19 +212,9 @@ class AdvancePhases:
                 continue
             # run 丢失/已结束但步骤仍 running：重置为 pending，让 advance 重新启动
             if rs is None or rs == "completed":
-                step_row = conn.execute(
-                    "SELECT lease_id FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-                    (r["workflow_id"], r["step_id"])).fetchone()
-                reset = workflow_state.reset_step(
+                step_recovery.requeue_step(
                     conn, r["workflow_id"], r["step_id"],
-                    from_statuses=("running",),
-                    fields={"run_id": None, "started_at": None,
-                            "next_retry_at": None, "lease_id": None,
-                            "fence_token": 0}, now=now.isoformat())
-                if reset:
-                    leases.release(
-                        conn, step_row["lease_id"] if step_row else None,
-                        commit=False)
+                    cause=step_recovery.ORPHANED_RUN, now=now.isoformat())
                 conn.commit()
                 continue
             if rs != "suspended":

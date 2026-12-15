@@ -429,7 +429,7 @@ def _wake_provider_paused_steps(conn: sqlite3.Connection, runtime_id: str, *,
     "resume runtime" click (without a specific retry target) actually revives
     the tasks paused by the provider incident.
     """
-    from . import dispatch_policy
+    from . import step_recovery
     roles = roles_for_runtime(conn, runtime_id)
     if not roles:
         return {"pending_cleared": 0, "circuits_cleared": 0}
@@ -447,22 +447,19 @@ def _wake_provider_paused_steps(conn: sqlite3.Connection, runtime_id: str, *,
         "AND w.status='running' "
         "AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL",
         (*roles, *classes)).fetchall()
-    from . import workflow_state
     pending_cleared = 0
     pairs: set[tuple[str, str]] = set()
     for row in rows:
         if row["task_id"] and row["role_slug"]:
             pairs.add((str(row["task_id"]), str(row["role_slug"])))
         if row["status"] == "pending" and row["next_retry_at"]:
-            changed = workflow_state.update_step_fields(
-                conn, row["workflow_id"], row["step_id"],
-                {"next_retry_at": None}, from_statuses=("pending",))
+            changed = step_recovery.wake_paused_step(
+                conn, row["workflow_id"], row["step_id"])
             pending_cleared += int(changed or 0)
     circuits = 0
     for task_id, role in sorted(pairs):
-        dispatch_policy.clear(
+        step_recovery.clear_dispatch_circuit(
             conn, task_id=task_id, role=role,
-            scope=dispatch_policy.SCOPE_TASK_ROLE,
             actor=actor, reason=reason, now=now)
         circuits += 1
     return {"pending_cleared": pending_cleared, "circuits_cleared": circuits}
@@ -481,7 +478,7 @@ def resume_runtime(conn: sqlite3.Connection, runtime_id: str, *,
     :func:`dispatch_policy.clear` (audited as ``dispatch.circuit_cleared``); the
     incident row is closed and its open HumanTodo resolved.
     """
-    from . import dispatch_policy  # lazy: avoids an import cycle
+    from . import dispatch_policy, step_recovery  # lazy: avoids an import cycle
 
     runtime_id = str(runtime_id or "").strip()
     if not runtime_id:
@@ -506,10 +503,9 @@ def resume_runtime(conn: sqlite3.Connection, runtime_id: str, *,
             except sqlite3.Error:
                 row = None
             if row is not None and row["task_id"] and row["role_slug"]:
-                dispatch_policy.clear(
+                step_recovery.clear_dispatch_circuit(
                     conn, task_id=str(row["task_id"]),
                     role=str(row["role_slug"]),
-                    scope=dispatch_policy.SCOPE_TASK_ROLE,
                     actor=actor, reason=clear_reason, now=stamp)
 
     incident = get_incident(conn, runtime_id)
