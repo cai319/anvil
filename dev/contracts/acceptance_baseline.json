@@ -857,6 +857,64 @@
         "Acceptance area 5 still runs the full frontend tsc + vitest suite and the contract checks run OpenAPI digest/import lint/task router contract.",
         "Legacy GET /tasks and CLI task list are intentionally retained for compatibility; new lobby read path uses GET /tasks/page with compact TaskListItemOut projection."
       ]
+    },
+    {
+      "id": "14",
+      "title": "role process memory governance & observability (#454)",
+      "summary": "Role runtime status exposes per-role RSS, context tokens, queue depth and active subagents with a human-only memory telemetry boundary; persistent role processes recycle by idle time, max consecutive turns or RSS budget while persisting context slot/session and resuming/rotating on next wake without failure misclassification (ADR-0007); queued deliveries retain only lightweight references and render prompts at delivery time.",
+      "criteria": [
+        "角色运行时状态可读取每角色 RSS/上下文 token/队列深度/活跃子代理指标，并具备人类可见面权限边界（Agent 仅能读自身且进程级内存遥测脱敏）",
+        "空闲/轮次/内存预算回收触发时角色进程被正确结束，上下文槽与会话持久化，下次唤醒可继续 resume 或按上下文预算轮换",
+        "计划内回收不触发 on_exit/失败归因、不消耗 ADR-0007 恢复预算；角色保持单进程串行执行与队列顺序",
+        "排队项只保留轻量投递引用/上下文指针，不持有完整 prompt/spawn 规格/上下文包；重投同一 run 也不回填大对象",
+        "现有 daemon 假运行时、空闲线程、角色淘汰、上下文槽恢复回归测试通过；新增内存治理/指标用例纳入验收基线"
+      ],
+      "checks": [
+        {
+          "label": "Role memory metrics, permission boundary and OpenAPI schema (#454)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_role_memory_governance.py::test_role_runtime_status_exposes_memory_metrics",
+            "tests/api/test_role_memory_api.py::test_role_runtime_exposes_memory_metrics_to_human",
+            "tests/api/test_role_memory_api.py::test_role_runtime_memory_metrics_are_human_only_and_self_scoped",
+            "tests/api/test_role_memory_api.py::test_role_runtime_memory_fields_are_documented"
+          ]
+        },
+        {
+          "label": "Idle/turn/RSS-budget planned recycle with slot/session recovery and ADR-0007 semantics (#454)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_role_memory_governance.py::test_idle_recycle_persists_slot_and_resumes_without_failure",
+            "tests/test_role_memory_governance.py::test_turn_limit_recycle_persists_slot_and_resumes_without_failure",
+            "tests/test_role_memory_governance.py::test_rss_budget_recycle_persists_slot_and_resumes_without_failure",
+            "tests/test_role_memory_governance.py::test_idle_scan_recycles_when_idle_process_exceeds_rss_budget",
+            "tests/test_role_memory_governance.py::test_recycle_between_queued_items_preserves_serial_single_process",
+            "tests/test_role_memory_governance.py::test_recycle_next_wake_rotates_when_context_over_budget"
+          ]
+        },
+        {
+          "label": "Lightweight queued delivery references and delivery-time rendering (#454)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_role_memory_governance.py::test_queued_items_keep_lightweight_refs_only",
+            "tests/test_role_memory_governance.py::test_duplicate_wake_does_not_attach_heavy_payload_to_lazy_queue"
+          ]
+        },
+        {
+          "label": "Existing daemon idle/eviction/context-slot regressions preserved (#454)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_daemon_idle_thread.py::test_idle_loop_survives_one_bad_role",
+            "tests/test_daemon_role_eviction.py::test_role_table_is_bounded_and_evicts_lru",
+            "tests/test_daemon.py::test_idle_release_keeps_each_task_session_resumable",
+            "tests/test_daemon.py::test_same_process_reused_and_resume_after_exit"
+          ]
+        }
+      ],
+      "notes": [
+        "Config switches: ANVIL_IDLE_RELEASE_MINUTES (idle timeout), ANVIL_ROLE_MAX_CONSECUTIVE_TURNS (0 disables), ANVIL_ROLE_RSS_BUDGET_MIB (0 disables), ANVIL_ROLE_RSS_SAMPLE_INTERVAL_SECONDS.",
+        "Historical regression map (#443) and prior acceptance areas ①-⑬ are unchanged."
+      ]
     }
   ]
 }

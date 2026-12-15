@@ -525,12 +525,22 @@ def role_evaluations(slug: str, since: str | None = None,
     return role_evaluation.for_role(conn, slug, since=since, until=until)
 
 
+_AGENT_REDACTED_RUNTIME_FIELDS = (
+    "rss_bytes", "rss_mib", "rss_peak_bytes", "rss_budget_mib",
+    "consecutive_turns", "total_turns", "max_consecutive_turns",
+    "recycle_count", "last_recycle_reason", "last_recycle_at",
+    "last_recycle_turns", "last_recycle_rss_bytes",
+)
+
+
 @router.get("/roles/{slug}/runtime", response_model=RoleRuntimeStatusOut)
 def role_runtime(slug: str, conn=Depends(get_db),
                  auth: Auth = Depends(get_auth)):
-    """角色当前运行时：进程忙闲、正在处理的任务、队列、所有任务上下文槽。
+    """角色当前运行时：进程忙闲、内存指标、正在处理的任务、队列、上下文槽。
 
     任务详情用它回答「这个角色现在是不是在忙别的任务、本任务排了几条」。
+    RSS/轮次/回收遥测属于进程级人类可见面；Agent 读取自身运行时只保留
+    既有上下文 token、队列深度与活跃子代理字段，其余内存遥测脱敏为 null。
     """
     access.assert_role_self(conn, auth, slug)
     if services.roles.get(conn, slug) is None and slug != services.roles.ONBOARDING_SLUG:
@@ -667,7 +677,7 @@ def role_runtime(slug: str, conn=Depends(get_db),
             "cwd": row["cwd"],
             "workspace_path": row["workspace_path"],
         })
-    return {
+    result = {
         "role_slug": slug,
         "current_task": task_info(st.get("current_task_id")),
         "queue_tasks": queue_tasks,
@@ -679,6 +689,11 @@ def role_runtime(slug: str, conn=Depends(get_db),
         "contexts": contexts,
         **{k: v for k, v in st.items() if k != "queue"},
     }
+    if access.is_agent(auth):
+        for key in _AGENT_REDACTED_RUNTIME_FIELDS:
+            if key in result:
+                result[key] = None
+    return result
 
 
 @router.get("/roles/{slug}/tools")

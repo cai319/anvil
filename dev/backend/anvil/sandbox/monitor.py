@@ -22,8 +22,7 @@ class ProcessTable:
         self._rss_kb = rss_kb
         self._children = children
 
-    def tree(self, root_pid: int) -> dict | None:
-        """返回 {rss_mib, pids}；根进程不在快照中返回 None。"""
+    def _tree_totals(self, root_pid: int) -> tuple[int, int] | None:
         if root_pid not in self._rss_kb:
             return None
         seen: set[int] = set()
@@ -36,7 +35,23 @@ class ProcessTable:
             seen.add(pid)
             total_kb += self._rss_kb.get(pid, 0)
             stack.extend(self._children.get(pid, []))
-        return {"rss_mib": int(total_kb / 1024), "pids": len(seen)}
+        return total_kb, len(seen)
+
+    def tree(self, root_pid: int) -> dict | None:
+        """返回 {rss_mib, pids}；根进程不在快照中返回 None。"""
+        totals = self._tree_totals(root_pid)
+        if totals is None:
+            return None
+        total_kb, pids = totals
+        return {"rss_mib": int(total_kb / 1024), "pids": pids}
+
+    def tree_rss_bytes(self, root_pid: int) -> int | None:
+        """返回进程树常驻内存字节数；根进程不在快照中返回 None。"""
+        totals = self._tree_totals(root_pid)
+        if totals is None:
+            return None
+        total_kb, _pids = totals
+        return int(total_kb) * 1024
 
 
 def sample_table() -> ProcessTable | None:

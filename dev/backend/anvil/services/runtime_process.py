@@ -19,11 +19,193 @@ from . import context_budget, runtime_errors, sandbox as sandbox_service
 from .daemon_common import (
     _Role, _SpawnSpec, _attachment_chars, _clean_env,
     _is_context_overflow, _is_payload_overflow, _is_resume_unavailable,
-    clear_session, extract_turn_usage, logger,
+    clear_session, extract_turn_usage, logger, task_id_of,
 )
 
 
 class RuntimeProcessMixin:
+    # ---- #454 memory sampling ------------------------------------------------
+
+    def _process_snapshot(self):
+        """Return a cached process table snapshot for role RSS sampling."""
+        interval = float(getattr(self, "rss_sample_interval_seconds", 0.0) or 0.0)
+        now = time.time()
+        lock = getattr(self, "_rss_lock", None)
+        if lock is None:
+            return None
+        with lock:
+            if (interval > 0 and self._rss_table is not None
+                    and now - self._rss_table_at < interval):
+                return self._rss_table
+            from ..sandbox import monitor
+            try:
+                table = monitor.sample_table()
+            except Exception:  # noqa: BLE001 —— telemetry best effort
+                table = None
+            self._rss_table = table
+            self._rss_table_at = now
+            return table
+
+    def _sample_role_rss(self, r: _Role) -> int | None:
+        """Best-effort RSS bytes for the role process tree (override in tests)."""
+        pid = getattr(getattr(r, "proc", None), "pid", None)
+        if not pid:
+            return None
+        table = self._process_snapshot()
+        if table is None:
+            return None
+        try:
+            return table.tree_rss_bytes(int(pid))
+        except Exception:  # noqa: BLE001 —— telemetry best effort
+            return None
+
+    def _role_rss_bytes(self, r: _Role, *, force: bool = False) -> int:
+        proc = getattr(r, "proc", None)
+        alive = False
+        if proc is not None:
+            try:
+                alive = proc.poll() is None
+            except Exception:  # noqa: BLE001
+                alive = False
+        if not alive:
+            r.rss_bytes = 0
+            r.rss_mib = 0.0
+            r.rss_pid = None
+            r.rss_sampled_at = 0.0
+            return 0
+        pid = getattr(proc, "pid", None)
+        now = time.time()
+        interval = float(getattr(self, "rss_sample_interval_seconds", 0.0) or 0.0)
+        if (not force and r.rss_pid == pid and r.rss_sampled_at
+                and interval > 0 and now - r.rss_sampled_at < interval):
+            return int(r.rss_bytes or 0)
+        value = self._sample_role_rss(r)
+        if value is None:
+            value = int(r.rss_bytes or 0) if r.rss_pid == pid else 0
+        value = max(0, int(value))
+        r.rss_bytes = value
+        r.rss_mib = round(value / (1024 * 1024), 3)
+        r.rss_peak_bytes = max(int(r.rss_peak_bytes or 0), value)
+        r.rss_pid = pid
+        r.rss_sampled_at = now
+        return value
+
+    def _cached_role_rss_bytes(self, r: _Role) -> int:
+        """Non-blocking RSS read for status surfaces; samples only on a miss."""
+        proc = getattr(r, "proc", None)
+        if proc is None:
+            return 0
+        try:
+            if proc.poll() is not None:
+                return 0
+        except Exception:  # noqa: BLE001
+            return 0
+        pid = getattr(proc, "pid", None)
+        if r.rss_pid == pid and r.rss_sampled_at:
+            return int(r.rss_bytes or 0)
+        return self._role_rss_bytes(r, force=True)
+
+    # ---- #454 planned process recycling ------------------------------------
+
+    def _recycle_reason_for(self, r: _Role, *, sample_rss: bool = False
+                            ) -> str | None:
+        """Return a planned-recycle reason for an idle/finished role process."""
+        max_turns = int(getattr(self, "max_consecutive_turns", 0) or 0)
+        if max_turns > 0 and int(r.consecutive_turns or 0) >= max_turns:
+            return "max_turns"
+        budget_mib = int(getattr(self, "rss_budget_mib", 0) or 0)
+        if budget_mib > 0:
+            rss_bytes = self._role_rss_bytes(r, force=sample_rss)
+            if rss_bytes > budget_mib * 1024 * 1024:
+                return "rss_budget"
+        return None
+
+    def _recycle_process_locked(self, r: _Role, reason: str, *,
+                                conn=None) -> bool:
+        """Recycle an idle/finished persistent process without marking failure.
+
+        Persists the active context slot/session first, suppresses on_exit (a
+        planned recycle is not an agent failure, ADR-0007), and leaves the slot
+        resumable so the next wake resumes or rotates per existing budget rules.
+        Caller must hold ``r.lock``.
+        """
+        if r.proc is None:
+            r.consecutive_turns = 0
+            return False
+        context_key = r.context_key
+        session_id = r.session_id
+        task_id = r.current_task_id or task_id_of(context_key)
+        turns = int(r.consecutive_turns or 0)
+        rss_bytes = 0
+        try:
+            rss_bytes = self._role_rss_bytes(r)
+        except Exception:  # noqa: BLE001 —— telemetry must not block recycle
+            rss_bytes = int(r.rss_bytes or 0)
+        # 1) Persist slot/session before terminating the process.
+        self._slot_persist(r, status="idle", conn=conn)
+        # 2) Planned window: suppress reader-exit failure callbacks / monitor.
+        r.suppress_exit = True
+        r.switching = True
+        try:
+            self._clear_current_locked(r)
+            self._kill_locked(r, graceful=True)
+        finally:
+            r.suppress_exit = False
+            r.switching = False
+        # 3) Leave the persisted slot idle + session available for next wake.
+        self._slot_persist(r, status="idle", conn=conn)
+        # 4) Reset per-process counters and free transient in-memory context.
+        r.consecutive_turns = 0
+        r.recycle_count = int(r.recycle_count or 0) + 1
+        r.last_recycle_reason = reason
+        r.last_recycle_at = now_iso()
+        r.last_recycle_turns = turns
+        r.last_recycle_rss_bytes = rss_bytes
+        r.handoff_pending = ""
+        r.handoff_selected_ids = []
+        r.handoff_seen_intervals = []
+        r.loaded_spec = None
+
+        own = conn is None
+        audit_conn = conn or open_conn(self.db_path)
+        try:
+            from . import ledger
+            ledger.emit_audit(
+                audit_conn, role_slug=r.role, task_id=task_id,
+                action="role.process_recycled",
+                payload=jdumps({
+                    "reason": reason,
+                    "turns": turns,
+                    "rss_bytes": rss_bytes,
+                    "rss_mib": round(rss_bytes / (1024 * 1024), 3),
+                    "context_key": context_key,
+                    "session_id": session_id,
+                    "recycle_count": r.recycle_count,
+                }),
+                now=now_iso())
+            audit_conn.commit()
+        except Exception:  # noqa: BLE001 —— audit failure must not undo recycle
+            logger.debug("role process recycle audit failed", exc_info=True)
+        finally:
+            if own:
+                audit_conn.close()
+        self._log(
+            r.role,
+            f"[anvil] process recycled reason={reason} turns={turns} "
+            f"rss_mib={round(rss_bytes / (1024 * 1024), 1)} "
+            f"session={'kept' if session_id else 'none'}")
+        return True
+
+    def recycle_process(self, role: str, reason: str = "manual") -> bool:
+        """Planned recycle for a role process; preserves slot/session."""
+        r = self._roles.get(role)
+        if r is None:
+            return False
+        with r.lock:
+            if r.switching:
+                return False
+            return self._recycle_process_locked(r, reason)
+
     def kill(self, role: str) -> None:
         r = self._roles.get(role)
         if r is None:
@@ -249,8 +431,18 @@ class RuntimeProcessMixin:
         r.context_window_floor = spec.context_window_floor
         r.busy = False
         r.last_active = time.time()
+        r.consecutive_turns = 0
         r.stop = False
         r.suppress_exit = False
+        r.rss_bytes = 0
+        r.rss_mib = 0.0
+        r.rss_pid = None
+        r.rss_sampled_at = 0.0
+        try:
+            # Warm the RSS cache so human status reads stay non-blocking.
+            self._role_rss_bytes(r, force=True)
+        except Exception:  # noqa: BLE001 —— telemetry must not block spawn
+            pass
         self._db_upsert(conn, r, status="starting")
         r.reader = threading.Thread(
             target=self._reader_loop, args=(r,), daemon=True, name=f"anvil-role-{r.role}")
@@ -736,51 +928,66 @@ class RuntimeProcessMixin:
         self._slot_persist(r, status="idle", conn=conn)
         self._kill_locked(r, graceful=True)
 
-    def _idle_loop(self) -> None:
-        while not self._stop.wait(30):
-            now = time.time()
-            for r in list(self._roles.values()):
-                # 单个角色的异常不能杀死整个空闲扫描线程；否则后续所有 spawn
-                # 都会失去队列兜底。线程自身由 _ensure_idle_thread 负责重建。
-                try:
-                    with r.lock:
-                        # 锁内重查：扫描到上锁之间可能已完成一次上下文切换/新唤醒。
-                        if r.switching:
-                            continue
-                        if not r.busy and r.queue:
-                            # 兜底：正常情况下 queue 会在 turn 边界或进程退出时刷新；
-                            # 若因异常窗口留下“空闲但有队列”，不能在 idle 扫描里忽略。
-                            logger.warning(
-                                "stale role queue detected role=%s queued=%s; resuming",
-                                r.role, len(r.queue),
-                            )
-                            self._log(
-                                r.role,
-                                f"[anvil] stale queue detected ({len(r.queue)}); resuming",
-                            )
-                            conn = open_conn(self.db_path)
-                            try:
-                                self._flush_next_locked(conn, r)
-                            except Exception:  # noqa: BLE001
-                                self._log(r.role, "[anvil] stale queue resume failed:\n"
-                                                  + traceback.format_exc())
-                            finally:
-                                conn.close()
-                            continue
-                        if r.proc is None or r.busy:
-                            continue
-                        idle_minutes = (now - (r.last_active or now)) / 60.0
-                        if idle_minutes >= self.idle_release_minutes:
-                            self._slot_persist(r, status="idle")
-                            self._kill_locked(r, graceful=True)
-                            self._slot_persist(r, status="idle")
-                except Exception:  # noqa: BLE001 —— 单角色扫描失败不能杀死扫描线程
-                    logger.exception("idle scan failed role=%s", r.role)
+    def _scan_idle_roles(self, now: float | None = None) -> None:
+        stamp = time.time() if now is None else now
+        for r in list(self._roles.values()):
+            # 单个角色的异常不能杀死整个空闲扫描线程；否则后续所有 spawn
+            # 都会失去队列兜底。线程自身由 _ensure_idle_thread 负责重建。
+            try:
+                with r.lock:
+                    # 锁内重查：扫描到上锁之间可能已完成一次上下文切换/新唤醒。
+                    if r.switching:
+                        continue
+                    if not r.busy and r.queue:
+                        # 兜底：正常情况下 queue 会在 turn 边界或进程退出时刷新；
+                        # 若因异常窗口留下“空闲但有队列”，不能在 idle 扫描里忽略。
+                        logger.warning(
+                            "stale role queue detected role=%s queued=%s; resuming",
+                            r.role, len(r.queue),
+                        )
+                        self._log(
+                            r.role,
+                            f"[anvil] stale queue detected ({len(r.queue)}); resuming",
+                        )
+                        conn = open_conn(self.db_path)
+                        try:
+                            self._flush_next_locked(conn, r)
+                        except Exception:  # noqa: BLE001
+                            self._log(r.role, "[anvil] stale queue resume failed:\n"
+                                              + traceback.format_exc())
+                        finally:
+                            conn.close()
+                        continue
+                    if r.proc is None:
+                        continue
+                    # Refresh observability cache even for busy roles; a single
+                    # process table snapshot is shared across all roles.
                     try:
-                        self._log(r.role, "[anvil] idle scan failed:\n"
-                                          + traceback.format_exc())
+                        self._role_rss_bytes(r, force=True)
                     except Exception:  # noqa: BLE001
                         pass
+                    if r.busy:
+                        continue
+                    idle_minutes = (stamp - (r.last_active or stamp)) / 60.0
+                    reason = None
+                    if (self.idle_release_minutes >= 0
+                            and idle_minutes >= self.idle_release_minutes):
+                        reason = "idle_timeout"
+                    else:
+                        reason = self._recycle_reason_for(r, sample_rss=True)
+                    if reason:
+                        self._recycle_process_locked(r, reason)
+            except Exception:  # noqa: BLE001 —— 单角色扫描失败不能杀死扫描线程
+                logger.exception("idle scan failed role=%s", r.role)
+                try:
+                    self._log(r.role, "[anvil] idle scan failed:\n"
+                                      + traceback.format_exc())
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _idle_loop(self) -> None:
+        while not self._stop.wait(30):
+            self._scan_idle_roles()
 
     def _kill_locked(self, r: _Role, graceful: bool = True) -> None:
         proc = r.proc

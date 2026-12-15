@@ -100,6 +100,23 @@ export function AgentSessions({ slug }: { slug: string }) {
           <span className="mono">{slug}</span>
           <span className="muted">home {role.home_path}</span>
           <span>执行会话 {runs.length} 次</span>
+          {runtime && typeof runtime.rss_mib === "number" && runtime.rss_mib > 0 && (
+            <span title="角色进程树当前常驻内存（仅人类可见）">
+              RSS {runtime.rss_mib.toFixed(1)} MiB
+            </span>
+          )}
+          {runtime && typeof runtime.consecutive_turns === "number"
+            && runtime.consecutive_turns > 0 && (
+            <span title="当前角色进程连续完成的轮次">
+              连续轮次 {runtime.consecutive_turns}
+              {typeof runtime.max_consecutive_turns === "number"
+                && runtime.max_consecutive_turns > 0
+                ? ` / ${runtime.max_consecutive_turns}` : ""}
+            </span>
+          )}
+          {runtime && typeof runtime.queue_len === "number" && runtime.queue_len > 0 && (
+            <span title="角色待处理队列深度">队列 {runtime.queue_len}</span>
+          )}
         </div>
       </div>
 

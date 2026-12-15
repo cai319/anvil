@@ -484,14 +484,21 @@ class DeliveryQueueMixin:
         if item.run_id:
             for queued in r.queue:
                 if queued.run_id == item.run_id:
-                    queued.text = item.text
-                    queued.spec = item.spec
-                    queued.slice_key = item.slice_key
-                    queued.slice_id = item.slice_id
-                    queued.stage = item.stage
-                    queued.task_id = item.task_id
-                    queued.wake_note = item.wake_note
-                    queued.priority = min(int(queued.priority), int(item.priority))
+                    if queued.persistent and queued.lazy and not queued.resolved:
+                        # #454 keep persisted queue refs lightweight: a
+                        # duplicate wake must not attach the full prompt/spec.
+                        self._merge_light_item(queued, item)
+                        if item.wake_note is not None:
+                            queued.wake_note = item.wake_note
+                    else:
+                        queued.text = item.text
+                        queued.spec = item.spec
+                        queued.slice_key = item.slice_key
+                        queued.slice_id = item.slice_id
+                        queued.stage = item.stage
+                        queued.task_id = item.task_id
+                        queued.wake_note = item.wake_note
+                        queued.priority = min(int(queued.priority), int(item.priority))
                     r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
                     if not r.busy:
                         self._flush_next_locked(conn, r)
