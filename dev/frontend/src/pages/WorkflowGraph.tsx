@@ -18,6 +18,7 @@ import {
 } from "../workflowView";
 import { Icon } from "../components/Icon";
 import { formatDateTime } from "../time";
+import { layoutReworkEdges, type ReworkEdgeGeometry } from "../workflowGraphLayout";
 
 /**
  * 工作流 DAG 图谱（纯 SVG，无第三方依赖）。
@@ -252,11 +253,12 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
     }
     // 静态 decision 步骤的打回回边；动态 decision 已折叠进循环节点，不单独画。
     const stepById = new Map(workflow.steps.map((s) => [s.step_id, s]));
-    const rs: { x1: number; y1: number; x2: number; y2: number }[] = [];
+    const rs: ReworkEdgeGeometry[] = [];
     for (const node of visualNodes) {
       if (node.kind !== "step" || node.step.kind !== "decision") continue;
       const p2 = pos.get(node.id);
       if (!p2) continue;
+      const targets: { x: number; y: number }[] = [];
       for (const target of node.step.on_reject ?? []) {
         const targetStep = stepById.get(target);
         const targetId = targetStep
@@ -265,11 +267,9 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
         if (targetId === node.id) continue;
         const p1 = pos.get(targetId);
         if (!p1) continue;
-        rs.push({
-          x1: p2.x + NODE_W / 2, y1: p2.y,
-          x2: p1.x + NODE_W / 2, y2: p1.y,
-        });
+        targets.push(p1);
       }
+      rs.push(...layoutReworkEdges(p2, targets, NODE_W));
     }
     // 运行期委派子任务：不进入 DAG 依赖，只在父步骤下方派生一个小块。
     const stepVisualId = new Map<string, string>();
@@ -357,19 +357,21 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    // 横向布局：按容器高度适配，宽度通过滚轮左右平移。
+    // 横向布局：优先按容器高度适配，但也不超过容器宽度，避免默认视图裁掉
+    // 最右侧节点；两侧都装不下时才通过滚轮平移/缩放查看。
     const update = () => {
-      const available = Math.max(1, el.clientHeight - 8);
+      const availableH = Math.max(1, el.clientHeight - 8);
+      const availableW = Math.max(1, el.clientWidth - 8);
       // 有运行期委派时把泳道算进整体高度：DAG + 子任务一起适配，
       // 不靠内部滚动查看委派。
-      const s = available / height;
+      const s = Math.min(availableH / height, availableW / width);
       setFitScale(Math.max(0.55, Math.min(1.5, s)));
     };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [height]);
+  }, [height, width]);
 
   // 鼠标纵向滚轮转为图谱横向滚动；触控板横向手势保持原生行为。
   useEffect(() => {
@@ -469,10 +471,9 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
               );
             })}
             {rejectEdges.map((e, i) => {
-              const lift = Math.min(72, 34 + Math.abs(e.x1 - e.x2) * 0.12);
               return (
                 <path key={`rework-${i}`}
-                  d={`M ${e.x1} ${e.y1} C ${e.x1} ${e.y1 - lift}, ${e.x2} ${e.y2 - lift}, ${e.x2} ${e.y2}`}
+                  d={`M ${e.x1} ${e.y1} C ${e.x1} ${e.y1 - e.lift}, ${e.x2} ${e.y2 - e.lift}, ${e.x2} ${e.y2}`}
                   fill="none" stroke="#fb923c" strokeWidth="1.4" strokeDasharray="6 4"
                   markerEnd="url(#wf-arrow-rework)" opacity="0.8" />
               );

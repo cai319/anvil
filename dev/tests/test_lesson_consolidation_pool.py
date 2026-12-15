@@ -201,6 +201,23 @@ def test_enforce_pool_auto_approves_a_complete_new_pending_card(
     assert _audit(conn)[-1]["outcome"] == "auto_approved"
 
 
+def test_enforce_pool_skips_noop_audits_for_approved_unrelated_cards(
+        conn, monkeypatch):
+    """Hourly re-scans of unchanged approved cards must not write noop audits."""
+    monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "enforce")
+    monkeypatch.setattr(
+        lesson_consolidation, "lesson_similarity", lambda _a, _b: 0.0)
+    _insert(conn, "L-A", content=CONTENT, status="approved")
+    _insert(conn, "L-B", content=DISTINCT, status="approved")
+    before = len(_audit(conn))
+
+    result = lesson_consolidation.consolidate_pool(conn)
+
+    assert result["scanned"] == 2
+    assert result["audited"] == 0
+    assert len(_audit(conn)) == before
+
+
 def test_enforce_pool_routes_ambiguous_matches_to_one_exception_queue(
         conn, monkeypatch):
     monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "enforce")

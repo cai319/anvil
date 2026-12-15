@@ -65,6 +65,33 @@ def test_queued_created_run_does_not_consume_concurrency(conn):
     tasks_service.claim(conn, "T-Q2", "queued")
 
 
+def test_step_less_admission_leaves_a_slot_for_step_runs(conn, monkeypatch):
+    """Background step-less admission reserves runtime capacity for steps."""
+    from anvil import config
+    from anvil.services import governance
+
+    monkeypatch.setattr(config, "STEP_LESS_RESERVE_RUNTIME", 1)
+    roles_service.create(conn, slug="bg", display_name="BG", definition={
+        "runtime": {"id": "claude-code"},
+        "concurrency": {"max_parallel": 4},
+        "workspace": {"repos": []},
+    })
+    governance.set_setting(conn, "max_parallel_runtime", 2)
+    _task(conn, "T-BG")
+    run = runs_service.create_run(conn, "bg", "T-BG")
+    runs_service.set_status(conn, run["id"], "running",
+                            from_statuses=("created",))
+
+    gate = governance.admission_gate(conn, None, "bg", surface="test")
+    assert gate.allowed is False
+    assert gate.facts["pool"] == "runtime"
+    assert gate.facts["limit"] == 1
+    assert gate.facts["current"] == 1
+
+    # A workflow step under the same runtime may still use the reserved slot.
+    governance.check_claim_allowed(conn, {}, "bg")
+
+
 def test_assigned_roles_include_single_assignee(conn):
     """用 --assignee 创建/预分配的子任务，调度器也要能派发给该角色。"""
     from anvil.services import governance

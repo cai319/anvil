@@ -4,6 +4,7 @@ import {
   bindingMapFromRows,
   bindingRowsFrom,
   contractBlockerLabel,
+  shouldShowContractPanel,
   workflowContractView,
 } from "./workflowContract";
 
@@ -215,5 +216,65 @@ describe("contractBlockerLabel", () => {
       planner: "cindy",
       created_at: "2026-12-03T00:00:00Z",
     })).toBe("角色授权已批准，等待 cindy 创建/绑定（未创建：auditor；未绑定：auditor）");
+  });
+});
+
+describe("shouldShowContractPanel", () => {
+  it("hides an approved flat contract with no bindings or logical steps", () => {
+    const view = workflowContractView(contract({
+      revision_status: "approved",
+      approved_revision_id: "rev-1",
+      meeple_role_binding: {},
+      revision_binding: {},
+      binding_sources: {},
+      steps: [
+        {
+          step_id: "T1",
+          title: "复现",
+          role_slug: "tester",
+          role_binding_source: "workflow",
+          entry: [],
+          acceptance: [],
+          logical_steps: [],
+        },
+      ],
+    }));
+    expect(shouldShowContractPanel(view, true, false)).toBe(false);
+  });
+
+  it("shows pending, blocked, changed and bound contracts", () => {
+    const draft = workflowContractView(contract({ revision_status: "draft" }));
+    expect(shouldShowContractPanel(draft, true, false)).toBe(true);
+    const approvedFlat = contract({
+      revision_status: "approved",
+      meeple_role_binding: {},
+      revision_binding: {},
+      binding_sources: {},
+      steps: [],
+    });
+    const blocked = workflowContractView({ ...approvedFlat, role_suggestion_blockers: [
+      {
+        draft_id: "d1",
+        status: "pending",
+        reason: "pending_role_suggestion",
+        apply_mode: "authorize",
+        requested_assignees: ["auditor"],
+        missing_roles: [],
+        unbound_roles: [],
+        planner: "cindy",
+        created_at: "2026-12-15T00:00:00Z",
+      },
+    ] });
+    expect(shouldShowContractPanel(blocked, true, false)).toBe(true);
+    const changed = workflowContractView({ ...approvedFlat, binding_changed: true });
+    expect(shouldShowContractPanel(changed, true, false)).toBe(true);
+    const bound = workflowContractView(contract({ revision_status: "approved" }));
+    expect(shouldShowContractPanel(bound, true, false)).toBe(true);
+  });
+
+  it("waits for the contract load and keeps load errors visible", () => {
+    const view = workflowContractView(null);
+    expect(shouldShowContractPanel(view, false, false)).toBe(false);
+    expect(shouldShowContractPanel(view, false, true)).toBe(true);
   });
 });

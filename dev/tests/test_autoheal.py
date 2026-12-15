@@ -321,6 +321,67 @@ def test_autoheal_requeues_provider_failed_step_once_runtime_allows(env):
     assert audit is not None
 
 
+def test_autoheal_requeues_legacy_agent_error_only_with_provider_log_evidence(env):
+    conn, _ = env
+    _task(conn)
+    wf = _wf(conn)
+    stamp = now_iso()
+    log_dir = config.AGENTS_DIR / "dev" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    quota_log = log_dir / "run-legacy-quota.log"
+    quota_log.write_text(
+        "Agent turn output...\nAPI Error: 429 quota exhausted (TPD)\n",
+        encoding="utf-8")
+    plain_log = log_dir / "run-legacy-plain.log"
+    plain_log.write_text("Traceback: assertion failed\n", encoding="utf-8")
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, workflow_id, step_id, "
+        "failure_class, log_path, started_at, ended_at) "
+        "VALUES ('R-LEG-Q','dev','T1','failed',?, 'S1','agent_error',?,?,?)",
+        (wf["id"], str(quota_log), stamp, stamp))
+    conn.execute(
+        "UPDATE workflow_steps SET status='failed', failure_reason='agent_error', "
+        "summary='agent_error rc=11', recovery_count=10, ended_at=? "
+        "WHERE workflow_id=? AND step_id='S1'", (stamp, wf["id"]))
+    conn.commit()
+
+    preview = autoheal.run(conn, dry_run=True)
+    candidates = preview["legacy_provider_steps"]["candidates"]
+    assert len(candidates) == 1
+    assert candidates[0]["step_id"] == "S1"
+    assert candidates[0]["evidence_class"] == "quota_exhausted"
+    applied = autoheal.run(conn)
+    assert applied["legacy_provider_steps"]["requeued"] == [f"{wf['id']}:S1"]
+    step = _step(conn, wf["id"])
+    assert step["status"] == "pending"
+    assert step["recovery_count"] == 0
+    audit = conn.execute(
+        "SELECT payload_json FROM audit "
+        "WHERE action='autoheal.provider_step_requeued' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    payload = jloads(audit["payload_json"], {})
+    assert payload["detected_from"] == "legacy_run_evidence"
+    assert payload["evidence_class"] == "quota_exhausted"
+
+    # A legacy agent_error without quota evidence must stay untouched.
+    _task(conn, "T2")
+    wf2 = wf_service.create_workflow(
+        conn, "T2", {"steps": [{"id": "S1", "title": "slice", "role": "dev"}]})
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, workflow_id, step_id, "
+        "failure_class, log_path, started_at, ended_at) "
+        "VALUES ('R-LEG-P','dev','T2','failed',?, 'S1','agent_error',?,?,?)",
+        (wf2["id"], str(plain_log), stamp, stamp))
+    conn.execute(
+        "UPDATE workflow_steps SET status='failed', failure_reason='agent_error', "
+        "summary='agent_error rc=11', ended_at=? "
+        "WHERE workflow_id=? AND step_id='S1'", (stamp, wf2["id"]))
+    conn.commit()
+    again = autoheal.run(conn)
+    assert again["legacy_provider_steps"]["candidates"] == []
+    assert _step(conn, wf2["id"])["status"] == "failed"
+
+
 # ---------------------------------------------------------------------------
 # A5/P6: idle step-less run consecutive suspension cap
 # ---------------------------------------------------------------------------
@@ -469,14 +530,20 @@ def test_restart_recovery_skips_step_less_mention_without_message(env):
         "started_at, idle_suspend_count) VALUES "
         "('R-MENT','dev','T1','suspended','system_restart','mention',?,3)",
         (old,))
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, suspend_kind, origin, "
+        "started_at, idle_suspend_count) VALUES "
+        "('R-REC','dev','T1','suspended','system_restart','recovery',?,3)",
+        (old,))
     conn.commit()
     orch = _Orch()
     Scheduler(db_path, orch)._resume_restarted_runs(conn)
     assert orch.calls == []
-    row = conn.execute(
-        "SELECT status, suspend_kind FROM runs WHERE id='R-MENT'").fetchone()
-    assert row["status"] == "suspended"
-    assert row["suspend_kind"] == "idle"
+    for rid in ("R-MENT", "R-REC"):
+        row = conn.execute(
+            "SELECT status, suspend_kind FROM runs WHERE id=?", (rid,)).fetchone()
+        assert row["status"] == "suspended"
+        assert row["suspend_kind"] == "idle"
 
 
 # ---------------------------------------------------------------------------

@@ -303,3 +303,37 @@ def test_daily_review_gate_flags_default_on(conn):
     assert flags["daily_review_activity_gate"]["value"] is True
     assert flags["daily_review"]["default"] is True
     assert flags["daily_review"]["value"] is True
+
+
+def test_due_reminder_defers_when_runtime_capacity_is_reserved(
+        conn, monkeypatch):
+    """Step-less reminders share the admission gate and leave step capacity."""
+    from anvil.services import governance
+    from anvil.util import now_iso
+
+    monkeypatch.setattr(config, "STEP_LESS_RESERVE_RUNTIME", 1)
+    _create_dev(conn)
+    governance.set_setting(conn, "max_parallel_runtime", 2)
+    _seed_activity(conn, "activity", NOW - timedelta(hours=1))
+    _make_daily_due(conn)
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+        "VALUES ('R-ACTIVE','dev',NULL,'running',?)", (now_iso(),))
+    conn.commit()
+
+    # One active run saturates the step-less share (cap 2 - 1 reserved slot).
+    assert reminders_service.fire_due_reminders(conn, now=NOW) == 0
+    assert _daily_runs(conn) == []
+    row = conn.execute(
+        "SELECT status, next_fire_at FROM reminders WHERE role_slug='dev' "
+        "AND prompt=?", (roles_service.DAILY_REVIEW_PROMPT,)).fetchone()
+    assert row["status"] == "pending"
+    assert parse_utc(row["next_fire_at"]) <= NOW
+
+    # Once the slot frees, the pending reminder fires on the next tick.
+    conn.execute(
+        "UPDATE runs SET status='completed', ended_at=? WHERE id='R-ACTIVE'",
+        (now_iso(),))
+    conn.commit()
+    assert reminders_service.fire_due_reminders(conn, now=NOW) == 1
+    assert len(_daily_runs(conn)) == 1

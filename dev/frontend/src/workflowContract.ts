@@ -178,6 +178,27 @@ const EMPTY_VIEW: ContractView = {
 };
 
 /** 把契约读模型投影成只读视图；不读取任何 cycle/slice 数据。 */
+/**
+ * 是否渲染工作流契约面板。
+ *
+ * 已批准且没有待审修订、阻塞、绑定改动或契约层内容（Meeple 绑定 / 逻辑步骤）
+ * 的扁平工作流，契约视图只会重复下方图谱的步骤列表，形成“重影”，因此隐藏；
+ * 旧版没有 logical_steps 的扁平步骤同样属于重复展示。
+ */
+export function shouldShowContractPanel(
+  view: ContractView,
+  loaded: boolean,
+  hasError: boolean,
+): boolean {
+  if (hasError) return true;
+  if (!loaded) return false;
+  return view.status !== "approved"
+    || view.blockers.length > 0
+    || view.bindingChanged
+    || view.mapping.length > 0
+    || view.steps.some((step) => step.logicalSteps.length > 0);
+}
+
 export function workflowContractView(
   contract: WorkflowContract | null | undefined,
 ): ContractView {

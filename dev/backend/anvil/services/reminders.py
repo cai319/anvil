@@ -176,9 +176,25 @@ def create_reminder_run(conn: sqlite3.Connection, role_slug: str, prompt: str) -
 
     reminder 结束后，daemon 只回收 was_alive=0 的临时进程；原本在干活的角色
     继续处理自己的任务队列（知识管理不抢占、也不终止原有工作）。
+
+    Background reminder runs are step-less: they share the runtime/system
+    concurrency pools through the same governance admission gate as other
+    step-less runs, so a burst of reminders cannot bypass the caps and starve
+    workflow steps. Blocked reminders stay pending for a later tick.
     """
     from . import daemon as daemon_service  # 惰性导入避免循环
+    from . import governance  # 惰性导入避免循环
     from . import runs as runs_service  # 惰性导入避免循环
+
+    gate = governance.admission_gate(
+        conn, None, role_slug, surface="reminder")
+    if not gate.allowed:
+        facts = dict(gate.facts or {})
+        if gate.decision:
+            facts.setdefault("dispatch_policy", gate.decision)
+        message = str(gate.reason or facts.get("message") or "reminder blocked")
+        facts.setdefault("message", message)
+        raise governance.ClaimDenied(message, facts)
 
     was_alive = False
     mgr = daemon_service.get_manager()
@@ -325,7 +341,13 @@ def fire_due_reminders(conn: sqlite3.Connection, now: datetime | None = None) ->
             _advance_reminder(conn, r, now_dt)
             continue
 
-        create_reminder_run(conn, role, prompt or "定时提醒")
+        from . import governance as governance_service
+        try:
+            create_reminder_run(conn, role, prompt or "定时提醒")
+        except governance_service.ClaimDenied:
+            # Concurrency/budget/circuit blocked: leave pending and retry on
+            # a later tick without advancing the schedule.
+            continue
         ledger.emit_audit(
             conn, role_slug=role,
             task_id=None,

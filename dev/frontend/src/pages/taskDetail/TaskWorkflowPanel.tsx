@@ -13,7 +13,6 @@ import { childState } from "../../components/ChildTaskCard";
 import { delegationBlockLabel } from "../../delegationObservability";
 import { WEIGHT_META } from "../../components/WorkflowWeightDialog";
 import { stepAuthority } from "./taskDetailHelpers";
-import { SplitPlanPanel } from "./SplitPlanPanel";
 import { WorkflowContractPanel } from "./WorkflowContractPanel";
 import { ExecutionPanel } from "./ExecutionPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
@@ -137,7 +136,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               {st.lease_expires_at ? ` · 到期 ${formatDateTime(st.lease_expires_at)}` : ""}
             </div>
           )}
-          {st.summary && <div className="muted wf-summary">{st.summary}</div>}
+          {st.summary && <div className="muted wf-step-summary">{st.summary}</div>}
           {stepChildren.length > 0 && (
             <div className="wf-delegations">
               {stepChildren.map((c) => {
@@ -247,7 +246,6 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
           <WorkflowContractPanel model={model} />
           <WorkflowSummary workflow={displayWorkflow} taskStatus={task.status}
             metrics={workflowMetrics} diff={graphDiff} view={workflowView} />
-          <SplitPlanPanel model={model} />
           {!isViewingHistory && taskLeases && (
             <details className="wf-leases">
               <summary>

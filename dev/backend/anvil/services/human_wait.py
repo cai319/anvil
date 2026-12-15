@@ -14,6 +14,7 @@ S5  pending slice-level ``decision_requests`` row
 S6  legacy role->human mention with no human activity after it
 S7  issue board ``completed`` with at least one ``submitted`` finding
 S8  acceptance step (``accepts_task``) waiting on a pending human packet
+S9  failed step escalated after exhausting reworks (``rework_escalated``)
 
 S8 takes precedence over the generic decision reason for the same packet, so the
 display reads 「待最终验收」 instead of 「待决策」.
@@ -44,6 +45,7 @@ SIGNAL_SUSPENDED = "suspended"               # S4
 SIGNAL_SLICE_DECISION = "slice_decision"     # S5
 SIGNAL_LEGACY_MENTION = "legacy_mention"     # S6
 SIGNAL_FINDINGS = "findings"                 # S7
+SIGNAL_REWORK_ESCALATION = "rework_escalation"  # S9
 
 # --- Reasons exposed by the task read model / display layer -----------------
 REASON_DECISION = "decision"
@@ -401,6 +403,20 @@ def _detect_findings(conn: sqlite3.Connection,
         conn, task_ids=ids)}
 
 
+def _detect_rework_escalation(conn: sqlite3.Connection,
+                              workflow_ids: list[str]) -> set[str]:
+    """S9: a failed step escalated for a human rework decision."""
+    ids = [str(w) for w in workflow_ids]
+    if not ids:
+        return set()
+    return {str(row["workflow_id"]) for row in conn.execute(
+        "SELECT DISTINCT s.workflow_id FROM workflow_steps s "
+        "JOIN workflows w ON w.id=s.workflow_id "
+        "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
+        "AND w.status='running' "
+        f"AND s.workflow_id IN ({_placeholders(ids)})", ids).fetchall()}
+
+
 # ---------------------------------------------------------------------------
 # Signal catalogue: id, display reason, precedence, scope, reconcile flag and
 # the one detector that implements it. Order matters: earlier entries win.
@@ -434,6 +450,10 @@ SIGNALS: tuple[SignalDef, ...] = (
     # the workflow finished, and it never applies to a running workflow.
     SignalDef(SIGNAL_FINDINGS, REASON_FINDINGS, 6, "task", False,
               _detect_findings),
+    # S9: a rework-exhausted failed step is a human decision gate, not an
+    # execution failure that should keep the lobby badge red.
+    SignalDef(SIGNAL_REWORK_ESCALATION, REASON_DECISION, 7, "workflow", True,
+              _detect_rework_escalation),
 )
 
 ALL_SIGNALS = frozenset(s.id for s in SIGNALS)
