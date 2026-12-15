@@ -157,7 +157,7 @@ async def test_inbox_review_suppresses_agent_review_mention(client, seeded):
     assert any(
         e["kind"] == "mention"
         and (e.get("payload") or {}).get("target") == "human"
-        for e in timeline.json()
+        for e in timeline.json()["items"]
     )
 
 
@@ -684,7 +684,7 @@ async def test_inbox_plain_mention_is_notification_and_can_be_acknowledged(clien
     # 时间线仍保留该消息。
     timeline = await client.get("/api/v1/tasks/T-NOTICE/timeline",
                                 headers=human_headers())
-    assert any(e["kind"] == "mention" for e in timeline.json())
+    assert any(e["kind"] == "mention" for e in timeline.json()["items"])
 
 
 def _insert_legacy_mention(conn, task_id: str, payload: dict,
@@ -716,7 +716,7 @@ async def test_inbox_legacy_plain_mention_is_notification_and_timeline_resolved(
 
     timeline = await client.get("/api/v1/tasks/T-LEGACY/timeline",
                                 headers=human_headers())
-    row = next(e for e in timeline.json() if e["kind"] == "mention")
+    row = next(e for e in timeline.json()["items"] if e["kind"] == "mention")
     assert row["payload"]["reply_required"] is False
     assert row["payload"]["park_run"] is True
     assert row["payload"]["intent"] == "notify"
@@ -754,7 +754,7 @@ async def test_inbox_invalid_question_block_is_mention_with_diagnostic(client, s
 
     timeline = await client.get("/api/v1/tasks/T-BADQ/timeline",
                                 headers=human_headers())
-    row = next(e for e in timeline.json() if e["kind"] == "mention")
+    row = next(e for e in timeline.json()["items"] if e["kind"] == "mention")
     assert row["payload"]["reply_required"] is True
     assert row["payload"]["park_run"] is True
     assert row["payload"]["question_block"] == "invalid"

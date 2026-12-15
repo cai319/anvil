@@ -200,7 +200,7 @@ async def test_timeline_shows_delegation_reason_and_lineage(client, app):
     child = consumed.json()
 
     timeline = (await client.get(
-        f"{API}/tasks/T-OBS/timeline", headers=auth_headers())).json()
+        f"{API}/tasks/T-OBS/timeline", headers=auth_headers())).json()["items"]
     event = next(e for e in timeline if e["kind"] == "delegation")
     assert event["task_id"] == "T-OBS"
     assert event["workflow_id"] == wid

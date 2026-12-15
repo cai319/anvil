@@ -136,7 +136,7 @@ async def test_mention_accepts_cycle_id(client, app):
     timeline = await client.get(
         f"{API}/tasks/{tid}/timeline", headers=human_headers())
     assert timeline.status_code == 200, timeline.text
-    events = timeline.json()
+    events = timeline.json()["items"]
     assert any(e.get("cycle_key") == "A" for e in events), events
 
 
