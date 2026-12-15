@@ -9,14 +9,16 @@ Callers adapt the structured issues to their existing error surfaces:
   text and error priority;
 - loop bodies additionally forbid ``gate: true``.
 
-DB projection helpers intentionally live outside this ticket (T8 / #435).
+It also owns the single DB projection mapping normalized decision/step metadata
+to ``workflow_steps`` columns, shared by workflow creation and slice-plan/loop
+expansion write paths.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..util import ConflictError
+from ..util import ConflictError, jdumps
 
 DECISION_AUTHORITIES = frozenset({"", "ai", "human", "joint"})
 RISK_LEVELS = frozenset({"normal", "high", "critical"})
@@ -29,6 +31,25 @@ DECISION_META_FIELDS = (
     "decision_options", "escalate", "evidence_required", "scope_paths",
     "subagent_hint",
 )
+
+# Canonical metadata key -> ``workflow_steps`` DB column. Order follows the
+# column order historically used by the workflow create INSERT so diff/audit
+# output stays recognizable.
+WORKFLOW_STEP_METADATA_FIELDS = (
+    ("decision_authority", "decision_authority"),
+    ("risk_level", "risk_level"),
+    ("reversible", "reversible"),
+    ("escalate", "escalate_json"),
+    ("decision_question", "decision_question"),
+    ("decision_options", "decision_options_json"),
+    ("evidence_required", "evidence_required"),
+    ("scope_paths", "scope_paths_json"),
+    ("subagent_hint", "subagent_hint"),
+    ("artifact", "artifact_json"),
+)
+
+WORKFLOW_STEP_METADATA_COLUMNS = tuple(
+    column for _field, column in WORKFLOW_STEP_METADATA_FIELDS)
 
 ACCEPTS_TASK_FIELD = "accepts_task"
 
@@ -401,3 +422,87 @@ def ensure_valid_metadata(node: Any, *, kind: str = "task",
     if result.issues:
         raise ConflictError(result.issues[0]["message"])
     return result.values
+
+
+def _projection_flag(value: Any, *, default: bool) -> int:
+    if value is None:
+        return 1 if default else 0
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int) and value in (0, 1):
+        return value
+    return 1 if default else 0
+
+
+def _projection_list(value: Any) -> list:
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return []
+
+
+def project_workflow_step_metadata(
+    metadata: dict[str, Any] | None,
+    *,
+    kind: str = "task",
+    evidence_required: bool | int | None = None,
+    subagent_hint: bool | int | None = None,
+) -> dict[str, Any]:
+    """Project normalized decision/step metadata to ``workflow_steps`` columns.
+
+    ``metadata`` may be raw or normalized; missing/invalid fields fall back to
+    the same contract defaults as :func:`check_metadata`. Callers that need
+    rejection should validate with :func:`check_metadata` first.
+    ``kind="decision"`` defaults an empty authority to ``"ai"``.
+    ``evidence_required`` / ``subagent_hint`` allow callers to project their
+    effective (post-policy/downgrade) values without mutating the input dict.
+
+    Returns a dict keyed by DB column name; JSON fields are serialized with the
+    project's canonical ``jdumps``.
+    """
+    source = metadata if isinstance(metadata, dict) else {}
+    raw_authority = source.get("decision_authority")
+    authority = (
+        raw_authority.strip().lower() if isinstance(raw_authority, str) else "")
+    if authority not in DECISION_AUTHORITIES:
+        authority = ""
+    if not authority and str(kind or "task") == "decision":
+        authority = "ai"
+
+    raw_risk = source.get("risk_level")
+    risk = raw_risk.strip().lower() if isinstance(raw_risk, str) else ""
+    if risk not in RISK_LEVELS:
+        risk = "normal"
+
+    raw_question = source.get("decision_question")
+    question = (
+        raw_question.strip() or None if isinstance(raw_question, str) else None)
+
+    raw_options = source.get("decision_options")
+    options = _projection_list(raw_options)
+
+    raw_artifact = source.get("artifact")
+    artifact = raw_artifact if raw_artifact else {}
+
+    computed = {
+        "decision_authority": authority,
+        "risk_level": risk,
+        "reversible": _projection_flag(
+            source.get("reversible"), default=True),
+        "escalate": jdumps(_projection_list(source.get("escalate"))),
+        "decision_question": question,
+        "decision_options": jdumps(options),
+        "evidence_required": _projection_flag(
+            source.get("evidence_required")
+            if evidence_required is None else evidence_required,
+            default=False),
+        "scope_paths": jdumps(_projection_list(source.get("scope_paths"))),
+        "subagent_hint": _projection_flag(
+            source.get("subagent_hint")
+            if subagent_hint is None else subagent_hint,
+            default=False),
+        "artifact": jdumps(artifact),
+    }
+    return {
+        column: computed[field]
+        for field, column in WORKFLOW_STEP_METADATA_FIELDS
+    }
