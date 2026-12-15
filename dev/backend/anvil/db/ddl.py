@@ -697,6 +697,8 @@ CREATE TABLE IF NOT EXISTS role_task_sessions (
     status         TEXT NOT NULL DEFAULT 'idle', -- idle|busy|dead
     context_tokens INTEGER,
     last_seen_activity_id INTEGER NOT NULL DEFAULT 0,
+    -- 已随 handoff 交付但尚未并入连续 watermark 的活动 id 区间 JSON。
+    handoff_seen_intervals TEXT NOT NULL DEFAULT '[]',
     last_active_at TEXT,
     last_error     TEXT,
     created_at     TEXT NOT NULL,

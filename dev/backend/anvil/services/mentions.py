@@ -770,6 +770,24 @@ def _fail_delivery(conn: sqlite3.Connection, row: sqlite3.Row, error: str,
     return NOTIFIED
 
 
+DEFERRED_OUTCOME = "deferred"
+
+
+def _defer_delivery(conn: sqlite3.Connection, row: sqlite3.Row,
+                    reason: str, now: str) -> str:
+    """Keep a temporarily undeliverable delivery pending without spending retry."""
+    from .. import config
+
+    delay = max(1, int(getattr(
+        config, "MENTION_DELIVERY_DEFER_SECONDS", 300) or 300))
+    next_at = _add_seconds(now, delay)
+    conn.execute(
+        "UPDATE mention_deliveries SET last_error=?, next_attempt_at=?, "
+        "updated_at=? WHERE id=?",
+        (f"deferred: {reason}", next_at, now, str(row["id"])))
+    return DEFERRED_OUTCOME
+
+
 def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
                       orchestrator, db_path, now: str) -> str:
     from . import mention_wake
@@ -805,6 +823,10 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
         return _fail_delivery(conn, row, f"{type(exc).__name__}: {exc}", now)
     if not woke:
         reason = str(outcome.get("reason") or "").strip()
+        if str(outcome.get("status") or "") == "deferred":
+            # 目标处于临时不可投递态（如 submitted/reviewing）：保持待投递并
+            # 稍后重试，不消耗失败重试预算、不生成不可达 L3 卡。
+            return _defer_delivery(conn, row, reason or "target busy", now)
         detail = (f"wake blocked: {reason}" if reason else "wake produced no run")
         return _fail_delivery(conn, row, detail, now)
     conn.execute(
@@ -837,7 +859,7 @@ def process_due(conn: sqlite3.Connection, *, orchestrator=None, db_path=None,
         "ORDER BY COALESCE(next_attempt_at, ''), id LIMIT ?",
         (stamp, batch)).fetchall()
     report = {"attempted": len(rows), "woken": 0, "retried": 0,
-              "undeliverable": 0}
+              "undeliverable": 0, "deferred": 0}
     for row in rows:
         outcome = _attempt_delivery(
             conn, row, orchestrator=orchestrator, db_path=db_path, now=stamp)
@@ -845,6 +867,8 @@ def process_due(conn: sqlite3.Connection, *, orchestrator=None, db_path=None,
             report["woken"] += 1
         elif outcome == UNDELIVERABLE:
             report["undeliverable"] += 1
+        elif outcome == DEFERRED_OUTCOME:
+            report["deferred"] += 1
         else:
             report["retried"] += 1
     return report

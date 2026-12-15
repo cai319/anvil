@@ -46,6 +46,31 @@ def _admission_gate(conn: sqlite3.Connection, task: dict, target: str, *,
         exclude_run_id=exclude_run_id, audit=True)
 
 
+def _run_waiting_for_human(conn: sqlite3.Connection, run: dict) -> bool:
+    """True when a suspended run is parked on a human wait anchor.
+
+    New slice-level pending decisions take priority; legacy waits derive from
+    the latest unresolved parked @human mention (stable anchor, not started_at).
+    """
+    try:
+        from . import slice_decisions
+        if slice_decisions.pending_for_run(conn, run):
+            return True
+    except Exception:  # noqa: BLE001 —— 判定失败时按普通挂起处理
+        pass
+    task_id = run.get("task_id")
+    role = run.get("role_slug")
+    if not task_id or not role:
+        return False
+    try:
+        from . import tasks as tasks_service
+        return tasks_service.waiting_for_human(
+            conn, task_id, role, run.get("cycle_key"),
+            step_id=run.get("step_id"), since=run.get("started_at"))
+    except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
+        return False
+
+
 def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                         task: dict, target: str, message: str, sender: str,
                         wf: dict | None, *,
@@ -189,6 +214,26 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
         status = str(active.get("status") or "")
         if status == "suspended":
             # 挂起等待下一条消息：resume 现有 run，复用该上下文。
+            # 但若该 run 正在等待人工（稳定 @human 锚点 / pending 决策），
+            # 非人类 mention 不能借 resume 绕过 HITL：保留 wake_note 并继续等待，
+            # 等人工回复后由人工路径唤醒。显式 human 回复/mention 仍可 resume。
+            if (sender not in (None, "human")
+                    and _run_waiting_for_human(conn, active)):
+                try:
+                    dispatch_service.append_wake_note(
+                        conn, active["id"],
+                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
+                        f"{request_note}\n\n"
+                        "（该 run 正在等待人工确认，消息已保留；人工处理后继续。）")
+                    conn.commit()
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "wake note append failed run=%s role=%s",
+                        active["id"], target)
+                _record_outcome(
+                    outcome, status="deferred", reason="target_waiting_human",
+                    run_id=active["id"])
+                return True
             gate = _admission_gate(
                 conn, task, target, stage=active.get("stage"),
                 exclude_run_id=active["id"], surface="mention.resume")
@@ -230,7 +275,11 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                     return False
             return False
         if status in ("submitted", "reviewing"):
-            # HITL 评审中的 run 不能被 mention 拉回执行。
+            # HITL 评审中的 run 不能被 mention 拉回执行；这是临时等待而非
+            # 终态不可达：outbox 据此延后重投，不消耗重试预算/不建 L3 卡。
+            _record_outcome(
+                outcome, status="deferred", reason="target_in_review",
+                run_id=active["id"], target_status=status)
             return False
         if status in ("created", "projecting"):
             # run 还没真正启动：把 mention 作为一次性 wake_note 带过去，由它
