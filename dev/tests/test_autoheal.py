@@ -466,8 +466,9 @@ def test_restart_recovery_skips_step_less_mention_without_message(env):
     old = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, suspend_kind, origin, "
-        "started_at) VALUES ('R-MENT','dev','T1','suspended','system_restart',"
-        "'mention',?)", (old,))
+        "started_at, idle_suspend_count) VALUES "
+        "('R-MENT','dev','T1','suspended','system_restart','mention',?,3)",
+        (old,))
     conn.commit()
     orch = _Orch()
     Scheduler(db_path, orch)._resume_restarted_runs(conn)

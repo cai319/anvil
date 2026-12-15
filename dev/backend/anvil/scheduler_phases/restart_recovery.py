@@ -181,11 +181,17 @@ class RestartRecoveryPhases:
                     continue
             if not runs_service.suspended_auto_recoverable(conn, run):
                 continue
-            # P6/A5: do not resurrect step-less mention/wake runs that have no
-            # queued message; move them to idle so the bounded reaper handles
-            # them instead of looping across restarts.
-            if (not run.get("step_id") and not run.get("workflow_id")
+            # P6/A5: do not resurrect step-less mention/wake runs that already
+            # hit the consecutive idle-suspension cap and have no queued
+            # message; move them to idle so the bounded reaper handles them
+            # instead of looping across restarts. A normal first restart still
+            # resumes planner/mention/reply runs (existing contract).
+            max_idle = max(0, int(getattr(
+                config, "SUSPENDED_IDLE_MAX_SUSPENDS", 0) or 0))
+            if (max_idle > 0
+                    and not run.get("step_id") and not run.get("workflow_id")
                     and str(run.get("origin") or "") in ("mention", "wake")
+                    and int(run.get("idle_suspend_count") or 0) >= max_idle
                     and not str(run.get("wake_note") or "").strip()):
                 conn.execute(
                     "UPDATE runs SET suspend_kind=? WHERE id=? "
