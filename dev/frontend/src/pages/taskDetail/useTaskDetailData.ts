@@ -25,6 +25,7 @@ import { usePanelLayout } from "../../usePanelLayout";
 import { childFromDelegation, childFromDispatch } from "../../components/ChildTaskCard";
 import { CYCLE_TERM } from "../../sliceModel";
 import { loopConcurrencyEntries, toWorkflowView } from "../../workflowView";
+import { buildTaskDetailWorkflowViewModel } from "./taskWorkflowViewModel";
 import {
   DEFAULT_TL_KIND, readInitialTaskRoute,
   type TaskTab, type TimelineFilter,
@@ -166,6 +167,12 @@ export function useTaskDetailData(id: string) {
     () => new Map((workflowView ? loopConcurrencyEntries(workflowView) : [])
       .map((entry) => [entry.loop_id, entry])),
     [workflowView],
+  );
+  // 唯一工作流视图模型（#436）：slices 优先，内部 legacy fallback；
+  // 旧视图在 T10 迁移前继续使用 workflowView。
+  const workflowViewModel = useMemo(
+    () => buildTaskDetailWorkflowViewModel(displayWorkflow, workflowSlices),
+    [workflowSlices, displayWorkflow],
   );
 
   // 工作流本体与“历史 + 租约”拆开：会话页只要 status，工作流页才需要后者。
@@ -763,6 +770,7 @@ export function useTaskDetailData(id: string) {
     isViewingHistory,
     workflowView,
     loopConcurrency,
+    workflowViewModel,
     refreshWorkflow,
     refreshChildren,
     refreshDeliverables,
