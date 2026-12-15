@@ -12,7 +12,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from ... import config, run_status
+from ... import config, run_status, scheduler_dirty
 from ...util import ConflictError, jdumps, jloads, now_iso
 from .. import governance, ledger, slice_decisions, task_workspace
 from ..mention_intent import MentionContext
@@ -107,7 +107,8 @@ def _write_task(
     if extra_where:
         sql += f" AND ({extra_where})"
         params.extend(extra_params)
-    return conn.execute(sql, params).rowcount
+    if changed := conn.execute(sql, params).rowcount: scheduler_dirty.mark_human_todo_sync(conn)
+    return changed
 
 
 def transition_task(

@@ -69,6 +69,7 @@ from .migrations import (
     _migrate_knowledge_repos_v1,
     _migrate_legacy_note_scopes,
     _migrate_lesson_consolidation_v1,
+    _migrate_lesson_consolidation_shadow_v1,
     _migrate_lesson_identity_v1,
     _migrate_lesson_tokens_v1,
     _migrate_lessons_lifecycle_v1,
@@ -604,6 +605,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # v1.84 #324: durable needs_review marker so ambiguous submissions do not
     # also produce the generic swept lesson card.
     _migrate_lesson_consolidation_v1(conn)
+    # #451: shadow decision fingerprint state for repeated-pass dedupe.
+    _migrate_lesson_consolidation_shadow_v1(conn)
     # v1.8x #208 expand: additive execution shadow tables; old reads stay authoritative.
     ensure_execution_expand(conn)
     # v1.8x #209: one-time idempotent backfill; ambiguous rows are quarantined.

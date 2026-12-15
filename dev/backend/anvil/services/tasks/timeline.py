@@ -358,6 +358,8 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             clarification_service.record_human_answers(
                 conn, tid, target=target, answers=answers, free_text=free_text,
                 message=message, source_activity_id=int(activity["id"]))
+    from ... import scheduler_dirty  # lazy: keeps import graph flat
+    scheduler_dirty.mark_human_todo_sync(conn)
     conn.commit()
     return get(conn, tid)
 
@@ -553,6 +555,8 @@ def edit_mention(conn: sqlite3.Connection, mention_id: int, *,
     _refresh_mention_todos(conn, row, message)
     _audit(conn, actor, row["task_id"], "mention.edit",
            {"mention_id": str(row["id"]), "message": message})
+    from ... import scheduler_dirty  # lazy: keeps import graph flat
+    scheduler_dirty.mark_human_todo_sync(conn)
     conn.commit()
     return {"id": int(row["id"]), "task_id": row["task_id"],
             "role_slug": row["role_slug"], "payload": updated}
@@ -582,6 +586,8 @@ def withdraw_mention(conn: sqlite3.Connection, mention_id: int, *,
         conn, int(row["id"]), note="mention withdrawn")
     _audit(conn, actor, row["task_id"], "mention.withdraw",
            {"mention_id": str(row["id"])})
+    from ... import scheduler_dirty  # lazy: keeps import graph flat
+    scheduler_dirty.mark_human_todo_sync(conn)
     conn.commit()
     return {"id": int(row["id"]), "task_id": row["task_id"],
             "role_slug": row["role_slug"], "payload": updated}
