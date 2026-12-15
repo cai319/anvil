@@ -15,12 +15,13 @@ import subprocess
 import threading
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .. import config, run_status
 from ..db import open_conn
-from ..util import jloads, now_iso
+from ..util import jloads, now_iso, parse_utc
 from ..sandbox import canary as sandbox_canary
 from ..sandbox import capabilities as sandbox_capabilities
 from ..sandbox import env as sandbox_env
@@ -1457,24 +1458,32 @@ def cleanup_task_jobs(conn, task_id: str) -> int:
     return removed
 
 
-def cleanup_orphans(conn) -> dict:
+def cleanup_orphans(conn, *, now: object = None) -> dict:
     """每日清理：过期作业目录、过期实例目录；保留 DB 元数据。"""
-    now = now_iso()
+    now_dt = parse_utc(now) if now is not None else None
+    if now_dt is None:
+        now_dt = datetime.now(timezone.utc)
+    now_text = now_dt.isoformat()
     jobs = 0
     try:
-        _normalize_legacy_canceled_jobs(conn, now)
+        _normalize_legacy_canceled_jobs(conn, now_text)
         rows = conn.execute(
             "SELECT id, finished_at FROM sandbox_jobs "
             f"WHERE status IN ({job_status.sql_list(job_status.CLEANUP_JOB_STATUSES)}) "
             "AND finished_at IS NOT NULL").fetchall()
         for row in rows:
             finished = str(row["finished_at"] or "")
-            if _older_than_days(finished, config.SANDBOX_JOB_RETENTION_DAYS):
-                shutil.rmtree(config.SANDBOX_JOBS_DIR / row["id"], ignore_errors=True)
+            if _older_than_days(
+                    finished, config.SANDBOX_JOB_RETENTION_DAYS, now=now_dt):
+                job_dir = config.SANDBOX_JOBS_DIR / row["id"]
+                existed = job_dir.exists()
+                if existed:
+                    shutil.rmtree(job_dir, ignore_errors=True)
                 conn.execute(
                     "UPDATE sandbox_job_artifacts SET removed_at=? "
-                    "WHERE job_id=? AND removed_at IS NULL", (now, row["id"]))
-                jobs += 1
+                    "WHERE job_id=? AND removed_at IS NULL", (now_text, row["id"]))
+                if existed:
+                    jobs += 1
     except sqlite3.OperationalError:
         pass
     instances = 0
@@ -1484,30 +1493,34 @@ def cleanup_orphans(conn) -> dict:
             "WHERE status IN ('exited','killed','stale') AND ended_at IS NOT NULL"
         ).fetchall()
         for row in rows:
-            if not _older_than_days(str(row["ended_at"] or ""),
-                                    config.SANDBOX_INSTANCE_RETENTION_DAYS):
+            if not _older_than_days(
+                    str(row["ended_at"] or ""),
+                    config.SANDBOX_INSTANCE_RETENTION_DAYS, now=now_dt):
                 continue
             root = row["root_dir"]
             if root:
-                shutil.rmtree(root, ignore_errors=True)
-            instances += 1
+                root_path = Path(root)
+                existed = root_path.exists()
+                if existed:
+                    shutil.rmtree(root_path, ignore_errors=True)
+                if existed:
+                    instances += 1
     except sqlite3.OperationalError:
         pass
     conn.commit()
     return {"jobs": jobs, "instances": instances}
 
 
-def _older_than_days(stamp: str, days: int) -> bool:
+def _older_than_days(stamp: str, days: int, *, now: object = None) -> bool:
     if not stamp:
         return False
-    try:
-        from datetime import datetime, timedelta, timezone
-        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed < datetime.now(timezone.utc) - timedelta(days=max(0, days))
-    except ValueError:
+    parsed = parse_utc(stamp)
+    if parsed is None:
         return False
+    now_dt = parse_utc(now) if now is not None else None
+    if now_dt is None:
+        now_dt = datetime.now(timezone.utc)
+    return parsed < now_dt - timedelta(days=max(0, days))
 
 
 def artifact_file(conn, job_id: str, rel_path: str) -> Path:

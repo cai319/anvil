@@ -19,6 +19,13 @@ from tests.api.conftest import seed_echo_runtime_role as _seed
 from tests.lesson_fixtures import LESSON_FIELDS
 
 
+async def _run_details(client, headers) -> list[dict]:
+    """List runs as summaries, then read full detail for prompt assertions."""
+    rows = (await client.get(f"{API}/runs", headers=headers)).json()
+    return [(await client.get(f"{API}/runs/{row['id']}", headers=headers)).json()
+            for row in rows]
+
+
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     data = tmp_path / "data"
@@ -48,7 +55,7 @@ async def test_reminder_at_fires_and_creates_run(client):
     assert r.status_code == 201
 
     await client.post(f"{API}/control/tick", headers=auth_headers())
-    runs = (await client.get(f"{API}/runs", headers=auth_headers())).json()
+    runs = await _run_details(client, auth_headers())
     assert any(run["prompt"] == "回顾本周任务" for run in runs)
 
     reminders = (await client.get(f"{API}/reminders", headers=auth_headers())).json()
@@ -97,14 +104,14 @@ async def test_reminder_when_condition_fires(client):
 
     # 未完成 → 不触发
     await client.post(f"{API}/control/tick", headers=auth_headers())
-    runs = (await client.get(f"{API}/runs", headers=auth_headers())).json()
+    runs = await _run_details(client, auth_headers())
     assert not any(run.get("prompt") == "任务完成了，检查后续" for run in runs)
 
     await client.post(f"{API}/tasks/T-COND/claim", json={}, headers=auth_headers())
     await client.post(f"{API}/tasks/T-COND/submit", json={}, headers=auth_headers())
     await client.post(f"{API}/tasks/T-COND/review", json={"approve": True}, headers=human_headers())
     await client.post(f"{API}/control/tick", headers=auth_headers())
-    runs = (await client.get(f"{API}/runs", headers=auth_headers())).json()
+    runs = await _run_details(client, auth_headers())
     assert any(run.get("prompt") == "任务完成了，检查后续" for run in runs)
 
 
@@ -393,7 +400,7 @@ async def test_team_task_parallel_claims_and_all_submit(client):
         "dev": "submitted", "qa-role": "submitted",
     }
     timeline = (await client.get(f"{API}/tasks/T-TEAM/timeline",
-                                 headers=auth_headers())).json()
+                                 headers=auth_headers())).json()["items"]
     mentions = [e for e in timeline
                 if e["kind"] == "mention"
                 and (e.get("payload") or {}).get("target") == "human"]

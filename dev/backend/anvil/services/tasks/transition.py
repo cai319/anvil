@@ -12,7 +12,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from ... import config, run_status
+from ... import config, run_status, scheduler_dirty
 from ...util import ConflictError, jdumps, jloads, now_iso
 from .. import governance, ledger, slice_decisions, task_workspace
 from ..mention_intent import MentionContext
@@ -107,7 +107,8 @@ def _write_task(
     if extra_where:
         sql += f" AND ({extra_where})"
         params.extend(extra_params)
-    return conn.execute(sql, params).rowcount
+    if changed := conn.execute(sql, params).rowcount: scheduler_dirty.mark_human_todo_sync(conn)
+    return changed
 
 
 def transition_task(
@@ -1133,6 +1134,16 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
         "AND COALESCE(type,'') NOT IN ('dispatch','dispatched')", (tid,)).fetchall()
     if children and not force:
         raise ConflictError(f"task {tid} has child tasks; delete them first or use force")
+
+    # 任务删除路径：立即回收该任务所有 run 的 LangGraph 检查点/写入线程；
+    # 发布快照位于独立 role_space 存储，不受此清理影响（ADR-0021）。
+    run_ids = [str(r["id"]) for r in runs]
+    if run_ids:
+        try:
+            from .. import history_retention
+            history_retention.delete_task_run_checkpoints(conn, run_ids)
+        except Exception:  # noqa: BLE001 —— 检查点清理失败不阻断任务删除
+            logger.exception("task delete checkpoint cleanup failed task=%s", tid)
 
     # 派遣子任务随父任务级联删除，不作为阻塞子任务；先清理它们，避免孤儿顶层任务。
     dispatch_children = [r["id"] for r in conn.execute(

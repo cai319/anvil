@@ -11,6 +11,7 @@ from ..platform import factory
 from ..schemas import (
     ContextManifestOut,
     RunOut,
+    RunSummaryOut,
     RunVisibilityOut,
     SubagentRecordOut,
 )
@@ -71,7 +72,7 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
     return strip_deprecated_cycle_fields(run)
 
 
-@router.get("/runs", response_model=list[RunOut])
+@router.get("/runs", response_model=list[RunSummaryOut])
 def list_runs(role_slug: str | None = None, task_id: str | None = None,
               active: bool = False, conn=Depends(get_db),
               auth: Auth = Depends(get_auth)):

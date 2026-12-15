@@ -5,8 +5,10 @@ import type { Schemas } from "./http";
 export type { RunStatus } from "../generated/statusVocabulary";
 
 export type Run = Required<Schemas["RunOut"]>;
+export type RunSummary = Required<Schemas["RunSummaryOut"]>;
 
 export type TimelineEvent = Schemas["TimelineEventOut"];
+export type TimelinePage = Required<Schemas["TimelinePageOut"]>;
 
 type ContextManifestBlock = Required<Schemas["ContextManifestBlockOut"]>;
 
@@ -19,12 +21,12 @@ export type ContextManifest = Required<
 
 export const runsApi = {
   // runs（运行生命周期）
-  listRuns: (): Promise<Run[]> => authFetch(`${BASE}/runs`).then((r) => json<Run[]>(r)),
-  listActiveRuns: (): Promise<Run[]> => authFetch(`${BASE}/runs?active=true`).then((r) => json<Run[]>(r)),
+  listRuns: (): Promise<RunSummary[]> => authFetch(`${BASE}/runs`).then((r) => json<RunSummary[]>(r)),
+  listActiveRuns: (): Promise<RunSummary[]> => authFetch(`${BASE}/runs?active=true`).then((r) => json<RunSummary[]>(r)),
   startRun: (roleSlug: string, taskId: string): Promise<Run> =>
     req("POST", `/runs`, { role_slug: roleSlug, task_id: taskId }).then((r) => json<Run>(r)),
-  listRoleRuns: (roleSlug: string): Promise<Run[]> =>
-    authFetch(`${BASE}/runs?role_slug=${encodeURIComponent(roleSlug)}`).then((r) => json<Run[]>(r)),
+  listRoleRuns: (roleSlug: string): Promise<RunSummary[]> =>
+    authFetch(`${BASE}/runs?role_slug=${encodeURIComponent(roleSlug)}`).then((r) => json<RunSummary[]>(r)),
   getRun: (id: string): Promise<Run> => authFetch(`${BASE}/runs/${id}`).then((r) => json<Run>(r)),
   getRunTimeline: (id: string): Promise<TimelineEvent[]> =>
     authFetch(`${BASE}/runs/${id}/timeline`).then((r) => json<TimelineEvent[]>(r)),

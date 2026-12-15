@@ -140,7 +140,7 @@ export function TaskReplay({ id }: { id: string }) {
     let alive = true;
     Promise.all([
       api.getTask(id),
-      api.getTaskTimeline(id),
+      api.getAllTaskTimeline(id),
       queries.roles({ includeDeleted: true }),
       api.listTaskWorkflows(id),
     ]).then(async ([t, tl, rs, hs]) => {

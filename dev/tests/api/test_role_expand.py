@@ -82,7 +82,7 @@ async def test_agent_expands_team_and_notifies_human(client, seeded, monkeypatch
     # E4a: role-created is a parked notification (ROLE_CREATED context), never
     # an inbox todo and never carries the producer context.
     timeline = (await client.get(f"{API}/tasks/T-EXP/timeline",
-                                 headers=human_headers())).json()
+                                 headers=human_headers())).json()["items"]
     mention = next(
         e for e in timeline
         if e["kind"] == "mention"

@@ -574,6 +574,143 @@
     },
     {
       "id": "8",
+      "title": "scheduler maintenance, shadow dedupe & HumanTodo dirty sync (#451)",
+      "summary": "Hot scheduler ticks handle active work only; slow maintenance scans run on dirty markers or low-frequency cadence with phase/tick observability. Lesson consolidation shadow passes dedupe unchanged decision fingerprints and batch commits while enforce keeps ADR-0020 append-only audit/rollback/exception semantics. HumanTodo sync runs on cadence or relevant write-path dirty markers without audit writes for unchanged todos.",
+      "criteria": [
+        "稳态 tick 不再执行随历史增长的全量维护扫描；慢 phase 按 dirty/低频运行且 phase/tick 耗时指标可观测",
+        "经验整合 shadow 对未变化候选不重复写决定/审计，单日重复审计增长停止；变化候选仍审计；enforce 保留 append-only 审计、旧行不删除、supersede 回滚与例外队列语义",
+        "HumanTodo 同步无相关变化时不写审计/不做无效更新；相关写路径 dirty 可提前触发；收件箱与待办派生结果一致",
+        "调度事务边界、CAS、phase 顺序/cadence 语义与 ADR-0007 重启恢复不回归"
+      ],
+      "checks": [
+        {
+          "label": "Scheduler slow-phase cadence, dirty markers, tick metrics and restart recovery",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_scheduler_maintenance.py",
+            "tests/test_scheduler_bounded_queries.py::test_slow_phases_cadence_keeps_monitor_and_pump_every_tick",
+            "tests/test_scheduler_phase_timing.py::test_tick_records_per_phase_timings",
+            "tests/test_scheduler_transactions.py::test_each_phase_commits_before_next_phase_runs",
+            "tests/test_scheduler_transactions.py::test_failed_phase_rolls_back_partial_write_and_later_phase_still_commits",
+            "tests/graph/test_scheduler.py::test_consolidation_pool_phase_runs_on_its_own_hourly_cadence",
+            "tests/api/test_restart_auto_resume.py::test_first_tick_resumes_system_restart_step_and_plain_runs"
+          ]
+        },
+        {
+          "label": "Lesson consolidation shadow dedupe + enforce audit/rollback/exception queue",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_lesson_consolidation_shadow_dedupe.py",
+            "tests/test_lesson_consolidation_pool.py::test_enforce_pool_skips_noop_audits_for_approved_unrelated_cards",
+            "tests/test_lesson_consolidation_pool.py::test_enforce_pool_routes_ambiguous_matches_to_one_exception_queue",
+            "tests/test_lesson_consolidation_apply.py::test_undo_supersede_restores_old_cards_and_retires_the_canonical"
+          ]
+        },
+        {
+          "label": "HumanTodo dirty sync, unchanged no-audit and inbox parity",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_scheduler_maintenance.py::test_write_path_marks_human_todo_sync_dirty_and_runs_before_cadence",
+            "tests/test_scheduler_maintenance.py::test_raw_swept_change_waits_for_cadence_and_unchanged_rerun_audits_nothing",
+            "tests/test_scheduler_maintenance.py::test_dirty_mention_sync_matches_direct_sync_and_inbox_parity",
+            "tests/test_autoheal.py::test_lesson_sync_is_stable_across_ticks",
+            "tests/test_human_todo_source_parity.py::test_derive_all_matches_the_frozen_parity_snapshot"
+          ]
+        }
+      ],
+      "notes": [
+        "Shadow dedupe state lives in the additive lesson_consolidation_shadow table (SCHEMA_VERSION stays 5); audit/events remain append-only (ADR-0020).",
+        "Slow maintenance keys added to SLOW_PHASES: reconcile.human_todo_sync, reconcile.self_heal, reconcile.hitl_sla, reconcile.cleanup_run_homes; consolidation pool stays on its hourly PHASE_INTERVALS cadence.",
+        "Relevant write paths mark reconcile.human_todo_sync dirty via settings generation; cadence remains the backstop for every swept source."
+      ]
+    },
+    {
+      "id": "9",
+      "title": "history retention & orphan cleanup (#452)",
+      "summary": "Idempotent HistoryRetention.prune(now) cleans expired events/audit/leases/lesson_retrieval_events (including task_id-NULL global rows), terminal-run LangGraph checkpoints/writes (retention + task delete), and expired/orphan workspaces, run homes, role logs, sandbox remnants and backups; ADR-0020 consolidation audit/rollback data, active task facts, immutable Published Snapshots and busy/active slots are exempt; SQLite incremental auto-vacuum/optimize plus query-plan-verified indexes; fixed historical fixture shrinks on DB/graph/temp storage with reads intact.",
+      "criteria": [
+        "保留模块按配置清理各表过期数据与孤儿文件，重复运行幂等；全局事件与历史残留可被清理",
+        "ADR-0020 经验整合决定审计/回滚数据、活跃任务事实与发布快照不被误删；checkpoint 清理覆盖终态 run 与任务删除路径",
+        "固定历史夹具下清理后数据库/检查点库/临时目录占用可验证下降，任务/会话/工作流读取不回归",
+        "清理/豁免/索引相关确定性测试通过；既有 DELETE 清理、快照、审计相关回归测试保持通过并补新增用例纳入验收基线"
+      ],
+      "checks": [
+        {
+          "label": "History retention core, exemptions, checkpoints, orphan cleanup, indexes and size gates",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_history_retention.py"
+          ]
+        },
+        {
+          "label": "Preserved delete/workspace/snapshot/schema/scheduler/sandbox cleanup regressions",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_task_delete_cleanup.py::test_delete_task_snapshots_knowledge_before_cleanup",
+            "tests/test_task_delete_cleanup.py::test_force_delete_clears_child_delegation_scope_and_runtime_rows",
+            "tests/test_task_workspace.py::test_archive_and_cleanup_skip_busy_slot",
+            "tests/test_role_snapshot_gc.py::test_gc_removes_only_unreferenced_snapshot_and_keeps_references",
+            "tests/test_run_snapshot_pin.py::test_terminal_run_homes_are_bounded_by_retention_cleanup",
+            "tests/test_db_query_indexes.py::test_existing_database_gains_indexes_on_restart_without_version_bump",
+            "tests/test_schema_version.py::test_new_database_records_current_schema_version",
+            "tests/graph/test_scheduler.py::test_phase_domains_preserve_order_and_budget",
+            "tests/test_sandbox_jobs_service.py::test_cleanup_orphans_removes_expired_job_dir",
+            "tests/test_sandbox_jobs_service.py::test_cleanup_orphans_normalizes_legacy_cancelled_job"
+          ]
+        }
+      ],
+      "notes": [
+        "History retention is scheduled as maintenance.history_retention (HISTORY_RETENTION_INTERVAL_SECONDS) and runs one idempotent orphan pass at startup in create_app.",
+        "Retention policy knobs: HISTORY_EVENT_RETENTION_DAYS, HISTORY_AUDIT_RETENTION_DAYS, HISTORY_LEASE_RETENTION_DAYS, LESSON_RETRIEVAL_EVENT_RETENTION_DAYS, RUN_CHECKPOINT_RETENTION_DAYS, TASK_WORKSPACE_RETENTION_DAYS, ROLE_RUN_HOME_RETENTION_HOURS, ROLE_LOG_RETENTION_DAYS, SANDBOX_*_RETENTION_DAYS, BACKUP_KEEP_DAYS; space maintenance via HISTORY_RETENTION_VACUUM/ANALYZE.",
+        "Additive index migration _migrate_retention_indexes_v1 keeps SCHEMA_VERSION=5 (ADR-0009); existing area 7 and earlier areas are unchanged."
+      ]
+    },
+    {
+      "id": "10",
+      "title": "task chat read model (#447)",
+      "summary": "Cursor-paginated task timeline with batch Human Mention Lifecycle/delivery/thread resolution (ADR-0015 parity), compact run-list summaries with full run detail retained, and frontend latest-page loading with cursor 'load earlier'.",
+      "criteria": [
+        "任务时间线默认返回最近一页，游标前后翻页不重复/不遗漏，顺序/字段/线程关系与全量读模型一致",
+        "分页下 Human Mention Lifecycle 状态、reason、responded、human_activity 与投递状态和单条解析一致",
+        "时间线页 SQL 查询数不随历史或 mention 数线性增长",
+        "run 列表（含 ?task_id=）返回紧凑摘要且不含 prompt/profile_snapshot 等重字段；run 详情保留完整字段",
+        "前端任务会话页按游标加载更早历史，刷新计划/终态行为保持不变"
+      ],
+      "checks": [
+        {
+          "label": "Paginated timeline, batch mention lifecycle and compact run summaries (#447)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_task_timeline_pagination.py::test_timeline_default_page_is_latest_and_cursor_walks_without_gaps",
+            "tests/api/test_task_timeline_pagination.py::test_timeline_cursor_rejects_garbage_and_missing_task_is_404",
+            "tests/api/test_task_timeline_pagination.py::test_paginated_timeline_preserves_lifecycle_delivery_and_threads",
+            "tests/test_task_chat_read_model.py::test_timeline_page_sql_count_is_constant_as_history_and_mentions_grow",
+            "tests/test_task_chat_read_model.py::test_timeline_thread_resolution_matches_full_timeline_across_pages",
+            "tests/test_task_chat_read_model.py::test_run_list_summary_omits_prompt_and_profile_snapshot",
+            "tests/test_mention_lifecycle.py::test_batch_lifecycle_matches_single_for_every_state",
+            "tests/test_mention_lifecycle.py::test_batch_lifecycle_matches_single_with_scope",
+            "tests/api/test_run_summary_contract.py::test_run_lists_return_compact_summaries_without_heavy_fields",
+            "tests/api/test_run_summary_contract.py::test_run_detail_retains_full_fields"
+          ]
+        },
+        {
+          "label": "Task chat frontend pagination + run summary contract (#447)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/pages/taskDetail/taskTimelinePage.test.ts",
+            "src/api/tasks.test.ts",
+            "src/api/schemaTypes.test.ts",
+            "src/pages/taskDetail/taskRefreshPlan.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Existing timeline/run regression tests were migrated to the paginated envelope and run detail endpoint without weakening their assertions; area 5 still runs the complete frontend tsc + vitest suite."
+      ]
+    },
+    {
+      "id": "11",
       "title": "run delivery queue deep module (#444)",
       "summary": "Persisted run delivery queue with delivery-time prompt/projection/snapshot rendering; scheduler skips already-queued runs, idle/turn-end delivers exactly once, restart recovery preserves queued messages without duplicate delivery, and recent prompt transcript reads are bounded.",
       "criteria": [
