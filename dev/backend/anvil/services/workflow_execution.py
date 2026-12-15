@@ -1309,10 +1309,8 @@ def retry_step(conn: sqlite3.Connection, wid: str, step_id: str) -> dict:
                      if s["step_id"] == step_id), None)
         role = (step or {}).get("role_slug")
         if task_id and role:
-            from . import dispatch_policy
-            dispatch_policy.clear(
-                conn, task_id=str(task_id), role=str(role),
-                scope=dispatch_policy.SCOPE_TASK_ROLE, actor="human",
+            step_recovery.clear_dispatch_circuit(
+                conn, task_id=str(task_id), role=str(role), actor="human",
                 reason="step_retry", now=now_iso())
     except Exception:  # noqa: BLE001 — retry must not fail because audit did
         pass
@@ -1373,35 +1371,10 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
                     "AND status IN ('pending_human','pending_ai')",
                     (wid, tid))
                 leases.release(conn, target.get("lease_id"), commit=False)
-        workflow_state.reset_step(
-            conn, wid, step_id, from_statuses=("failed", "rejected", "pending"),
-            fields={"run_id": None, "started_at": None, "ended_at": None,
-                    "summary": None, "recovery_count": 0, "next_retry_at": None,
-                    "nudge_count": 0, "last_nudge_at": None,
-                    "lease_id": None, "fence_token": 0, "failure_note": None},
-            now=now)
-        slice_decisions.cancel_for_slice(conn, wid, step_id, reason="slice_rework")
-        if step:
-            # H9 continue path: a human retry ends the escalation and gives the
-            # decision point a fresh consecutive-reject window.
-            workflow_state.reset_rework_count(conn, wid, step_id)
-            from . import rework_closure, step_failure
-            rework_closure.resolve_step_escalation(
-                conn, wid, step_id, by="human", note="step_retried", now=now)
-            step_failure.resolve(
-                conn, workflow_id=wid, step_id=step_id, by="human",
-                note="step_retried", now=now)
-        if step:
-            leases.release(conn, step.get("lease_id"), commit=False)
-            # 人工重试计入「人工返工」指标；与 reject / reopen 同源可审计。
-            ledger.emit(
-                conn, "step.retried", task_id=wf["task_id"], workflow_id=wid,
-                execution_no=wf.get("execution_no"), step_id=step_id,
-                slice_key=step.get("cycle_key"), actor_type="human",
-                actor="human",
-                payload={"prev_status": step.get("status"),
-                         "failure_reason": step.get("failure_reason")},
-            )
+        requeued = step_recovery.requeue_step(
+            conn, wid, step_id, cause=step_recovery.HUMAN_RETRY, now=now)
+        if not requeued:
+            raise ConflictError(f"step {step_id} is no longer retryable")
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -1751,14 +1724,12 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         failure_note = (
             _technical_failure_note(conn, step, run_row, fc)
             if technical else None)
-        retried = workflow_state.reset_step(
-            conn, wid, step_id, from_statuses=("running",),
-            fields={"run_id": None, "started_at": None, "ended_at": None,
-                    "summary": reason, "failure_reason": fc,
-                    "recovery_count": recovery, "next_retry_at": next_at,
-                    "lease_id": None, "fence_token": 0, "nudge_count": 0,
-                    "last_nudge_at": None, "failure_note": failure_note},
-            now=now)
+        schedule = step_recovery.RetrySchedule(
+            summary=reason, failure_reason=fc, recovery_count=recovery,
+            next_retry_at=next_at, failure_note=failure_note)
+        retried = step_recovery.requeue_step(
+            conn, wid, step_id, cause=step_recovery.AUTO_RETRY,
+            retry=schedule, now=now)
         if not retried:
             # 步骤已被提交/决策抢先推进：保留旧 run 收尾，但不再改写新状态。
             conn.commit()
@@ -1770,7 +1741,6 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
                        extra={"failure_reason": fc, "attempt": recovery,
                               "retry_at": next_at, "backoff_seconds": int(delay),
                               "context_cleared": bool(failure_note)})
-        leases.release(conn, step.get("lease_id"), commit=False)
         if provider_limit:
             _escalate_step_failure_card(
                 conn, wf, step, wid, step_id, fc, reason, now)
