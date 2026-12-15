@@ -14892,6 +14892,50 @@ export interface components {
              */
             synchronous: string;
         };
+        /** SystemDeliveryQueueOut */
+        SystemDeliveryQueueOut: {
+            /**
+             * Max Depth
+             * @default 0
+             */
+            max_depth: number;
+            /** Roles */
+            roles?: {
+                [key: string]: components["schemas"]["SystemDeliveryQueueRoleOut"];
+            };
+            /**
+             * Backpressure Total
+             * @default 0
+             */
+            backpressure_total: number;
+            /** Last Backpressure */
+            last_backpressure?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * SystemDeliveryQueueRoleOut
+         * @description One role's bounded delivery-queue / backpressure readings (#445).
+         */
+        SystemDeliveryQueueRoleOut: {
+            /**
+             * In Memory
+             * @default 0
+             */
+            in_memory: number;
+            /** Persisted */
+            persisted?: number | null;
+            /**
+             * Max Depth
+             * @default 0
+             */
+            max_depth: number;
+            /**
+             * Saturated
+             * @default false
+             */
+            saturated: boolean;
+        };
         /**
          * SystemMetaOut
          * @description v1.8x #227: compatibility probe for schema/definition/API/event versions.
@@ -14938,6 +14982,7 @@ export interface components {
             rss_mib: number;
             pool: components["schemas"]["SystemDbPoolOut"];
             requests: components["schemas"]["SystemRequestConcurrencyOut"];
+            delivery_queue?: components["schemas"]["SystemDeliveryQueueOut"];
             /** Pool Limit */
             pool_limit: number;
             /** Connections Open */

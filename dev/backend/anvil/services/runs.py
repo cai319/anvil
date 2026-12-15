@@ -511,8 +511,9 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     ``allow_terminal_source=True``（人工 restart 路径），否则抛 ConflictError 且不写。
     """
     prev = conn.execute(
-        "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key "
-        "FROM runs WHERE id=?",
+        "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key, "
+        "ended_at, failure_class, failure_message, failure_log_tail_ref, "
+        "suspend_kind, idle_suspend_count FROM runs WHERE id=?",
         (run_id,),
     ).fetchone()
     if prev is None:
@@ -520,21 +521,52 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     terminal_source = (
         str(prev["status"]) in run_status.TERMINAL_RUN_STATUSES
         and str(prev["status"]) != str(status))
+    strict = bool(getattr(config, "STRICT_STATE_CAS", True))
+    allowed_statuses = (
+        tuple(str(s) for s in from_statuses)
+        if from_statuses and strict else None)
     if terminal_source and not allow_terminal_source:
         # A status-scoped CAS that excludes the terminal source already rejects
         # the move by matching zero rows; only an unbounded (or explicitly
         # terminal-allowing) transition would revive a terminal run.
-        strict = bool(getattr(config, "STRICT_STATE_CAS", True))
         allowed = tuple(str(s) for s in (from_statuses or ()))
         if not strict or from_statuses is None or str(prev["status"]) in allowed:
             raise ConflictError(
                 f"run {run_id} is {prev['status']}; terminal runs cannot be revived")
+    # #445: a repeated reconcile/delivery with the same status and key fields
+    # must not execute UPDATE/commit or emit an empty status event.  CAS is
+    # still honored: a guarded transition whose current status is outside
+    # from_statuses already matches zero rows, so reject it without writing.
+    if (allowed_statuses is not None
+            and str(prev["status"]) not in allowed_statuses):
+        return False
+    same_status = str(prev["status"]) == str(status)
+    same_fields = same_status and prev["ended_at"] == ended_at
+    if same_fields and failure_class is not None:
+        same_fields = prev["failure_class"] == failure_class
+    if same_fields and failure_message is not None:
+        same_fields = prev["failure_message"] == failure_message
+    if same_fields and failure_log_tail_ref is not None:
+        stored_ref = prev["failure_log_tail_ref"]
+        desired_ref = jdumps(failure_log_tail_ref)
+        same_fields = (
+            stored_ref == desired_ref
+            or jloads(stored_ref, None) == failure_log_tail_ref)
+    if same_fields:
+        if status == "suspended":
+            if suspend_kind is not None:
+                same_fields = prev["suspend_kind"] == suspend_kind
+        elif clear_suspend_kind:
+            same_fields = prev["suspend_kind"] is None
+    if same_fields and (
+            allowed_statuses is None
+            or str(prev["status"]) in allowed_statuses):
+        return True
     where = "id=?"
     params: list = [run_id]
-    if from_statuses and bool(getattr(config, "STRICT_STATE_CAS", True)):
-        allowed = tuple(str(s) for s in from_statuses)
-        where += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
-        params.extend(allowed)
+    if allowed_statuses is not None:
+        where += " AND status IN (" + ",".join("?" * len(allowed_statuses)) + ")"
+        params.extend(allowed_statuses)
     sets = ["status=?", "ended_at=?"]
     values: list = [status, ended_at]
     if failure_class is not None:
