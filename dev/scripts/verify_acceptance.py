@@ -136,8 +136,8 @@ def _run_command(cmd: list[str], cwd: Path) -> dict:
     }
 
 
-def _run_script(script: Path) -> dict:
-    proc, output = _run_subprocess([str(script)])
+def _run_script(script: Path, args: list[str] | None = None) -> dict:
+    proc, output = _run_subprocess([str(script), *(args or [])])
     clean = ANSI_RE.sub("", proc.stdout or "")
     match = re.search(r"Tests\s+(\d+)\s+passed", clean)
     frontend_tests = int(match.group(1)) if match else None
@@ -164,7 +164,9 @@ def _run_check(check: dict, tmp_dir: Path) -> dict:
         base = ROOT / cwd if cwd else ROOT
         return _run_command(list(check.get("cmd") or []), base)
     if kind == "script":
-        return _run_script(ROOT / str(check.get("script") or ""))
+        return _run_script(
+            ROOT / str(check.get("script") or ""),
+            [str(arg) for arg in check.get("args") or []])
     return {
         "passed": False,
         "counts": None,
@@ -175,7 +177,7 @@ def _run_check(check: dict, tmp_dir: Path) -> dict:
 
 def _circle(number: str) -> str:
     return {
-        "1": "①", "2": "②", "3": "③", "4": "④", "5": "⑤",
+        "1": "①", "2": "②", "3": "③", "4": "④", "5": "⑤", "6": "⑥",
     }.get(str(number), str(number))
 
 
