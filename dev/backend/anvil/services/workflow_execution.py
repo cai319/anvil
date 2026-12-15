@@ -1355,22 +1355,9 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
                 if (target.get("status") or "") == "running":
                     raise ConflictError(
                         f"rework target {tid} is running; wait for it to finish")
-                workflow_state.reset_step(
-                    conn, wid, tid, status_exclude=("running",),
-                    allow_terminal_source=True,
-                    fields={"run_id": None, "started_at": None, "ended_at": None,
-                            "summary": None, "failure_reason": None,
-                            "recovery_count": 0, "next_retry_at": None,
-                            "nudge_count": 0, "last_nudge_at": None,
-                            "lease_id": None, "fence_token": 0}, now=now)
-                slice_decisions.cancel_for_slice(
-                    conn, wid, tid, reason="slice_rework")
-                conn.execute(
-                    "UPDATE gate_packets SET status='superseded' "
-                    "WHERE workflow_id=? AND step_id=? "
-                    "AND status IN ('pending_human','pending_ai')",
-                    (wid, tid))
-                leases.release(conn, target.get("lease_id"), commit=False)
+                step_recovery.requeue_step(
+                    conn, wid, tid, cause=step_recovery.REWORK_TARGET,
+                    now=now)
         requeued = step_recovery.requeue_step(
             conn, wid, step_id, cause=step_recovery.HUMAN_RETRY, now=now)
         if not requeued:

@@ -44,12 +44,13 @@ def conn(tmp_path):
         c.close()
 
 
-def _seed_lease(conn, lease_id: str = "L1", *, status: str = "active") -> None:
+def _seed_lease(conn, lease_id: str = "L1", *, status: str = "active",
+                step_id: str = STEP_ID) -> None:
     conn.execute(
         "INSERT INTO leases (id, resource_type, resource_key, holder_type, holder, "
         "fence, status, acquired_at, renewed_at, expires_at) "
         "VALUES (?, 'step', ?, 'role', 'dev', 4, ?, ?, ?, ?)",
-        (lease_id, f"{WID}:{STEP_ID}", status, OLD, OLD, OLD))
+        (lease_id, f"{WID}:{step_id}", status, OLD, OLD, OLD))
 
 
 def _seed_running_step(conn, *, lease_id: str | None = "L1") -> None:
@@ -777,3 +778,387 @@ def test_dispatch_abort_cas_failure_does_not_release_lease(conn):
     assert conn.execute(
         "SELECT status FROM leases WHERE id=?", (step["lease_id"],)
     ).fetchone()["status"] == "active"
+
+
+# ---------------------------------------------------------------------------
+# REWORK_RESET / REWORK_DECISION / REWORK_TARGET / REVISION_RESTART
+# ---------------------------------------------------------------------------
+
+def _seed_rework_step(
+    conn,
+    *,
+    status: str,
+    kind: str = "task",
+    lease_id: str | None = "L1",
+    failure_reason: str = "environment",
+    feedback: str = "old fb",
+    rework_count: int = 5,
+    plan_json: str | None = None,
+    packet_id: str | None = None,
+    submitted_at: str | None = None,
+    step_id: str = STEP_ID,
+) -> None:
+    if lease_id:
+        _seed_lease(conn, lease_id, step_id=step_id)
+    conn.execute(
+        "UPDATE workflow_steps SET status=?, kind=?, run_id='R1', "
+        "started_at=?, ended_at=?, next_retry_at=?, lease_id=?, fence_token=4, "
+        "summary='sum', failure_reason=?, recovery_count=2, nudge_count=3, "
+        "last_nudge_at=?, failure_note='note', feedback=?, rework_count=?, "
+        "plan_json=?, packet_id=?, submitted_at=? "
+        "WHERE workflow_id=? AND step_id=?",
+        (status, kind, OLD, OLD, OLD, lease_id, failure_reason, OLD, feedback,
+         rework_count, plan_json, packet_id, submitted_at, WID, step_id))
+    conn.commit()
+
+
+def _seed_packet(
+    conn,
+    packet_id: str,
+    *,
+    step_id: str = STEP_ID,
+    status: str = "pending_human",
+) -> None:
+    revision = conn.execute(
+        "SELECT COALESCE(MAX(revision), 0) + 1 FROM gate_packets "
+        "WHERE workflow_id=? AND step_id=?", (WID, step_id)).fetchone()[0]
+    conn.execute(
+        "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
+        "step_id, kind, revision, status, authority, question, created_at) "
+        "VALUES (?,?,?,1,?,'decision',?,?,'human','q?',?)",
+        (packet_id, "T1", WID, step_id, revision, status, OLD))
+
+
+def _packet_status(conn, packet_id: str) -> str | None:
+    row = conn.execute(
+        "SELECT status FROM gate_packets WHERE id=?", (packet_id,)).fetchone()
+    return row["status"] if row is not None else None
+
+
+def _decision_states(conn, *decision_ids: str) -> dict[str, str]:
+    return {
+        row["id"]: row["state"]
+        for row in conn.execute(
+            "SELECT id, state FROM decision_requests ORDER BY id")
+        if not decision_ids or row["id"] in decision_ids
+    }
+
+
+def test_rework_reset_clears_requeue_fields_supersedes_packets_and_clears_plan(conn):
+    _seed_rework_step(
+        conn, status="submitted", kind="plan_slices",
+        plan_json='{"slices": []}', packet_id="PK-STEP",
+        submitted_at=OLD)
+    _seed_packet(conn, "P-PENDING", status="pending_human")
+    _seed_packet(conn, "P-AI", status="pending_ai")
+    _seed_packet(conn, "P-DECIDED", status="decided")
+    _seed_packet(conn, "P-OTHER", step_id="OTHER", status="pending_human")
+    conn.commit()
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REWORK_RESET,
+        feedback="new fb", now=NEW_NOW) is True
+
+    step = _step(conn)
+    assert step["status"] == "pending"
+    for column in (
+        "run_id", "started_at", "ended_at", "summary", "next_retry_at",
+        "last_nudge_at", "lease_id", "failure_note",
+        "failure_reason", "plan_json", "packet_id", "submitted_at",
+    ):
+        assert step[column] is None, column
+    assert step["fence_token"] == 0
+    assert step["recovery_count"] == 0
+    assert step["nudge_count"] == 0
+    assert step["feedback"] == "new fb"
+    assert step["rework_count"] == 5
+    assert _lease_status(conn) == "released"
+    assert _packet_status(conn, "P-PENDING") == "superseded"
+    assert _packet_status(conn, "P-AI") == "superseded"
+    assert _packet_status(conn, "P-DECIDED") == "decided"
+    assert _packet_status(conn, "P-OTHER") == "pending_human"
+
+
+def test_rework_reset_clears_plan_pointers_only_for_plan_slices(conn):
+    _seed_rework_step(
+        conn, status="approved", kind="task",
+        plan_json='{"keep": true}', packet_id="PK-STEP",
+        submitted_at=OLD)
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REWORK_RESET,
+        feedback="new fb", now=NEW_NOW) is True
+
+    step = _step(conn)
+    assert step["status"] == "pending"
+    assert step["plan_json"] == '{"keep": true}'
+    assert step["packet_id"] == "PK-STEP"
+    assert step["submitted_at"] == OLD
+
+
+@pytest.mark.parametrize("status", ["submitted", "approved", "failed", "rejected"])
+def test_rework_reset_accepts_sources_and_coalesces_feedback(conn, status):
+    _seed_rework_step(
+        conn, status=status, kind="task", feedback="keep fb")
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REWORK_RESET,
+        feedback=None, now=NEW_NOW) is True
+
+    step = _step(conn)
+    assert step["status"] == "pending"
+    assert step["failure_reason"] is None
+    assert step["feedback"] == "keep fb"
+
+
+@pytest.mark.parametrize("status", ["running", "pending"])
+def test_rework_reset_cas_failure_has_no_side_effects(conn, status):
+    _seed_rework_step(
+        conn, status=status, kind="plan_slices",
+        plan_json='{"slices": []}', packet_id="PK-STEP",
+        submitted_at=OLD)
+    _seed_packet(conn, "P-PENDING")
+    conn.commit()
+    before = _step(conn)
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REWORK_RESET,
+        feedback="new fb", now=NEW_NOW) is False
+
+    assert _step(conn) == before
+    assert _lease_status(conn) == "active"
+    assert _packet_status(conn, "P-PENDING") == "pending_human"
+
+
+def test_rework_reset_does_not_commit_side_effects(conn):
+    _seed_rework_step(
+        conn, status="submitted", kind="plan_slices",
+        plan_json='{"slices": []}', packet_id="PK-STEP",
+        submitted_at=OLD)
+    _seed_packet(conn, "P-PENDING")
+    conn.commit()
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REWORK_RESET,
+        feedback="new fb", now=NEW_NOW) is True
+    conn.rollback()
+
+    step = _step(conn)
+    assert step["status"] == "submitted"
+    assert step["failure_reason"] == "environment"
+    assert step["feedback"] == "old fb"
+    assert step["plan_json"] == '{"slices": []}'
+    assert step["packet_id"] == "PK-STEP"
+    assert _lease_status(conn) == "active"
+    assert _packet_status(conn, "P-PENDING") == "pending_human"
+
+
+@pytest.mark.parametrize("status", ["running", "submitted"])
+def test_rework_decision_resets_step_and_cancels_slice_decision(conn, status):
+    _seed_rework_step(
+        conn, status=status, kind="decision",
+        failure_reason="old reason", feedback="old fb", rework_count=2)
+    _seed_pending_decision(conn, "D-MAIN", STEP_ID)
+    _seed_pending_decision(conn, "D-OTHER", "OTHER")
+    conn.commit()
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REWORK_DECISION,
+        feedback="revise", rework_count=3, now=NEW_NOW) is True
+
+    step = _step(conn)
+    assert step["status"] == "pending"
+    for column in (
+        "run_id", "started_at", "ended_at", "summary", "next_retry_at",
+        "last_nudge_at", "lease_id", "failure_note",
+        "failure_reason",
+    ):
+        assert step[column] is None, column
+    assert step["fence_token"] == 0
+    assert step["recovery_count"] == 0
+    assert step["nudge_count"] == 0
+    assert step["feedback"] == "revise"
+    assert step["rework_count"] == 3
+    assert _lease_status(conn) == "released"
+    assert _decision_states(conn, "D-MAIN", "D-OTHER") == {
+        "D-MAIN": "cancelled", "D-OTHER": "pending"}
+
+
+def test_rework_decision_cas_failure_has_no_side_effects(conn):
+    _seed_rework_step(
+        conn, status="failed", kind="decision", rework_count=2)
+    _seed_pending_decision(conn, "D-MAIN", STEP_ID)
+    conn.commit()
+    before = _step(conn)
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REWORK_DECISION,
+        feedback="revise", rework_count=3, now=NEW_NOW) is False
+
+    assert _step(conn) == before
+    assert _lease_status(conn) == "active"
+    assert _decision_states(conn, "D-MAIN") == {"D-MAIN": "pending"}
+
+
+@pytest.mark.parametrize("status", ["pending", "approved", "skipped"])
+def test_rework_target_resets_non_running_step_and_side_effects(conn, status):
+    _seed_rework_step(
+        conn, status=status, kind="task", feedback="keep fb", rework_count=4)
+    _seed_packet(conn, "P-PENDING")
+    _seed_pending_decision(conn, "D-MAIN", STEP_ID)
+    conn.commit()
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REWORK_TARGET,
+        now=NEW_NOW) is True
+
+    step = _step(conn)
+    assert step["status"] == "pending"
+    for column in (
+        "run_id", "started_at", "ended_at", "summary", "next_retry_at",
+        "last_nudge_at", "lease_id", "failure_note",
+        "failure_reason",
+    ):
+        assert step[column] is None, column
+    assert step["fence_token"] == 0
+    assert step["recovery_count"] == 0
+    assert step["nudge_count"] == 0
+    assert step["feedback"] == "keep fb"
+    assert step["rework_count"] == 4
+    assert _lease_status(conn) == "released"
+    assert _packet_status(conn, "P-PENDING") == "superseded"
+    assert _decision_states(conn, "D-MAIN") == {"D-MAIN": "cancelled"}
+
+
+def test_rework_target_cas_failure_on_running_has_no_side_effects(conn):
+    _seed_rework_step(conn, status="running", kind="task", rework_count=4)
+    _seed_packet(conn, "P-PENDING")
+    _seed_pending_decision(conn, "D-MAIN", STEP_ID)
+    conn.commit()
+    before = _step(conn)
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REWORK_TARGET,
+        now=NEW_NOW) is False
+
+    assert _step(conn) == before
+    assert _lease_status(conn) == "active"
+    assert _packet_status(conn, "P-PENDING") == "pending_human"
+    assert _decision_states(conn, "D-MAIN") == {"D-MAIN": "pending"}
+
+
+@pytest.mark.parametrize("status", [
+    "pending", "running", "submitted", "approved", "rejected", "failed",
+    "skipped",
+])
+def test_revision_restart_accepts_any_status_and_supersedes_packets(conn, status):
+    _seed_rework_step(
+        conn, status=status, kind="task", failure_reason="keep reason",
+        feedback="keep fb", rework_count=5)
+    _seed_packet(conn, "P-PENDING")
+    conn.commit()
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REVISION_RESTART,
+        now=NEW_NOW) is True
+
+    step = _step(conn)
+    assert step["status"] == "pending"
+    for column in (
+        "run_id", "started_at", "ended_at", "summary", "next_retry_at",
+        "last_nudge_at", "lease_id", "failure_note",
+    ):
+        assert step[column] is None, column
+    assert step["fence_token"] == 0
+    assert step["recovery_count"] == 0
+    assert step["nudge_count"] == 0
+    assert step["failure_reason"] == "keep reason"
+    assert step["feedback"] == "keep fb"
+    assert step["rework_count"] == 5
+    assert _lease_status(conn) == "released"
+    assert _packet_status(conn, "P-PENDING") == "superseded"
+
+
+def test_revision_restart_resets_rework_count_only_for_decision_steps(conn):
+    _seed_rework_step(
+        conn, status="approved", kind="decision",
+        failure_reason="keep reason", feedback="keep fb", rework_count=5)
+    _seed_lease(conn, "L2", step_id="S2")
+    conn.execute(
+        "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+        "status, kind, rework_count, failure_reason, feedback, failure_note, "
+        "run_id, lease_id, fence_token, updated_at) "
+        "VALUES (?, 'S2', '任务步骤', 'dev', 'skipped', 'task', 5, "
+        "'keep reason', 'keep fb', 'note', 'R2', 'L2', 4, ?)",
+        (WID, OLD))
+    _seed_packet(conn, "P-DECISION", step_id=STEP_ID)
+    _seed_packet(conn, "P-TASK", step_id="S2")
+    conn.commit()
+
+    assert step_recovery.requeue_step(
+        conn, WID, STEP_ID, cause=step_recovery.REVISION_RESTART,
+        now=NEW_NOW) is True
+    assert step_recovery.requeue_step(
+        conn, WID, "S2", cause=step_recovery.REVISION_RESTART,
+        now=NEW_NOW) is True
+
+    decision = _step(conn)
+    task = dict(conn.execute(
+        "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id='S2'",
+        (WID,)).fetchone())
+    assert decision["status"] == "pending"
+    assert decision["rework_count"] == 0
+    assert decision["failure_reason"] == "keep reason"
+    assert decision["feedback"] == "keep fb"
+    assert decision["failure_note"] is None
+    assert task["status"] == "pending"
+    assert task["rework_count"] == 5
+    assert task["failure_reason"] == "keep reason"
+    assert task["feedback"] == "keep fb"
+    assert task["failure_note"] is None
+    assert _lease_status(conn, "L1") == "released"
+    assert _lease_status(conn, "L2") == "released"
+    assert _packet_status(conn, "P-DECISION") == "superseded"
+    assert _packet_status(conn, "P-TASK") == "superseded"
+
+
+def test_revision_restart_missing_step_returns_false_without_side_effects(conn):
+    _seed_packet(conn, "P-GHOST", step_id="GHOST")
+    conn.commit()
+
+    assert step_recovery.requeue_step(
+        conn, WID, "GHOST", cause=step_recovery.REVISION_RESTART,
+        now=NEW_NOW) is False
+    assert _packet_status(conn, "P-GHOST") == "pending_human"
+
+
+def test_rework_exhausted_retry_target_uses_rework_target_side_effects(conn):
+    _seed_rework_step(
+        conn, status="approved", kind="task",
+        failure_reason="environment", feedback="keep fb", rework_count=4)
+    _seed_packet(conn, "P-TARGET")
+    _seed_pending_decision(conn, "D-TARGET", STEP_ID)
+    conn.execute(
+        "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+        "status, kind, on_reject_json, failure_reason, rework_count, updated_at) "
+        "VALUES (?, 'D1', '决策', 'lead', 'failed', 'decision', ?, "
+        "'rework_exhausted', 1, ?)",
+        (WID, '["S1"]', OLD))
+    conn.commit()
+
+    workflow_execution.retry_step(conn, WID, "D1")
+
+    target = _step(conn)
+    assert target["status"] == "pending"
+    assert target["failure_reason"] is None
+    assert target["feedback"] == "keep fb"
+    assert target["rework_count"] == 4
+    assert target["lease_id"] is None
+    assert _lease_status(conn) == "released"
+    assert _packet_status(conn, "P-TARGET") == "superseded"
+    assert _decision_states(conn, "D-TARGET") == {"D-TARGET": "cancelled"}
+    decision = dict(conn.execute(
+        "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id='D1'",
+        (WID,)).fetchone())
+    assert decision["status"] == "pending"
+    assert decision["rework_count"] == 0

@@ -17,8 +17,7 @@ from dataclasses import dataclass
 
 from . import leases, workflow_state
 
-# Cause constants (all recovery paths clustered by #422). This ticket (#428)
-# implements the two release-type causes; T2/T3 register the remaining causes.
+# Cause constants (all recovery paths clustered by #422).
 DISPATCH_ABORTED = "dispatch_aborted"
 ORPHANED_RUN = "orphaned_run"
 AUTO_RETRY = "auto_retry"
@@ -93,6 +92,17 @@ CAUSE_POLICIES: dict[str, CausePolicy] = {
     PROVIDER_AUTOHEAL: CausePolicy(kind=REQUEUE, from_statuses=("failed",)),
     HUMAN_RETRY: CausePolicy(
         kind=REQUEUE, from_statuses=("failed", "rejected", "pending")),
+    REWORK_DECISION: CausePolicy(
+        kind=REQUEUE, from_statuses=("running", "submitted")),
+    REWORK_RESET: CausePolicy(
+        kind=REQUEUE,
+        from_statuses=("submitted", "approved", "failed", "rejected"),
+        allow_terminal_source=True),
+    REWORK_TARGET: CausePolicy(
+        kind=REQUEUE, status_exclude=("running",),
+        allow_terminal_source=True),
+    REVISION_RESTART: CausePolicy(
+        kind=REQUEUE, allow_any_status=True, allow_terminal_source=True),
 }
 
 
@@ -101,6 +111,8 @@ def _fields_for_cause(
     policy: CausePolicy,
     *,
     retry: object | None,
+    feedback: str | None,
+    rework_count: int | None,
 ) -> dict[str, object]:
     if policy.kind == RELEASE:
         return dict(_RELEASE_FIELDS)
@@ -118,6 +130,13 @@ def _fields_for_cause(
         })
     elif cause == HUMAN_RETRY:
         fields["rework_count"] = 0
+    elif cause == REWORK_DECISION:
+        fields["failure_reason"] = None
+        fields["feedback"] = feedback
+        if rework_count is not None:
+            fields["rework_count"] = rework_count
+    elif cause in (REWORK_RESET, REWORK_TARGET):
+        fields["failure_reason"] = None
     return fields
 
 
@@ -184,6 +203,27 @@ def _apply_side_effects(
             conn, role_slug="autoheal", task_id=row["task_id"],
             action="autoheal.provider_step_requeued",
             payload=payload, now=now)
+    elif cause == REWORK_DECISION:
+        from . import slice_decisions
+
+        slice_decisions.cancel_for_slice(
+            conn, workflow_id, step_id, reason="slice_rework")
+    elif cause == REWORK_RESET:
+        from . import reviews
+
+        reviews.supersede_step_packets(conn, workflow_id, step_id)
+        if row["kind"] == "plan_slices":
+            workflow_state.clear_step_plan(conn, workflow_id, step_id)
+    elif cause == REWORK_TARGET:
+        from . import reviews, slice_decisions
+
+        slice_decisions.cancel_for_slice(
+            conn, workflow_id, step_id, reason="slice_rework")
+        reviews.supersede_step_packets(conn, workflow_id, step_id)
+    elif cause == REVISION_RESTART:
+        from . import reviews
+
+        reviews.supersede_step_packets(conn, workflow_id, step_id)
 
 
 def _policy_for(cause: str) -> CausePolicy:
@@ -212,21 +252,31 @@ def requeue_step(
     transaction. Never commits.
     """
     policy = _policy_for(cause)
-    fields = _fields_for_cause(cause, policy, retry=retry)
+    fields = _fields_for_cause(
+        cause, policy, retry=retry, feedback=feedback,
+        rework_count=rework_count)
     row = conn.execute(
         "SELECT s.status AS prev_status, s.failure_reason, s.cycle_key, "
-        "s.role_slug, s.lease_id, w.task_id, w.execution_no "
+        "s.role_slug, s.kind, s.lease_id, w.task_id, w.execution_no "
         "FROM workflow_steps s LEFT JOIN workflows w ON w.id=s.workflow_id "
         "WHERE s.workflow_id=? AND s.step_id=?",
         (workflow_id, step_id)).fetchone()
     lease_id = str(row["lease_id"]) if row is not None and row["lease_id"] else None
+    expressions = None
+    if cause == REWORK_RESET:
+        expressions = (("feedback=COALESCE(?, feedback)", (feedback,)),)
+    elif cause == REVISION_RESTART:
+        expressions = (
+            ("rework_count=CASE WHEN kind='decision' THEN 0 "
+             "ELSE rework_count END", ()),
+        )
     changed = workflow_state.transition_step(
         conn, workflow_id, step_id, "pending",
         from_statuses=policy.from_statuses,
         status_exclude=policy.status_exclude,
         allow_any_status=policy.allow_any_status,
         allow_terminal_source=policy.allow_terminal_source,
-        fields=fields, now=now)
+        fields=fields, expressions=expressions, now=now)
     if not changed:
         return False
     if lease_id:

@@ -1,7 +1,8 @@
-"""DefinitionContract (T7 / #434): decision metadata single owner.
+"""DefinitionContract (T7 / #434, T8 / #435): decision metadata single owner.
 
-Covers the shared contract module plus the three migrated validation/normalization
-paths: template v2, draft normalize/plan, and loop expansion.
+Covers the shared contract module plus the migrated validation/normalization
+paths (template v2, draft normalize/plan, loop expansion) and the unified DB
+projection across workflow create, slice-plan and loop-expansion paths.
 """
 from __future__ import annotations
 
@@ -758,5 +759,274 @@ def test_escalate_characterization_keeps_custom_and_risk_triggers(tmp_path):
         triggers = reviews.escalation_triggers(dict(row), None)
         assert triggers == sorted(
             ["security_signoff", "irreversible_action", "high_risk"])
+    finally:
+        conn.close()
+
+
+# ---- DB projection (T8 / #435) ---------------------------------------------
+
+PROJECTION_COLUMN_KEYS = {
+    "decision_authority", "risk_level", "reversible", "escalate_json",
+    "decision_question", "decision_options_json", "evidence_required",
+    "scope_paths_json", "subagent_hint", "artifact_json",
+}
+
+
+def _projection_meta() -> dict:
+    return {
+        "decision_authority": "human",
+        "risk_level": "high",
+        "reversible": False,
+        "decision_question": "是否放行？",
+        "decision_options": [
+            {"id": "approve", "label": "通过", "decision": "approve"},
+            {"id": "reject", "label": "打回", "decision": "reject"},
+        ],
+        "escalate": ["security_signoff", "证据不足"],
+        "evidence_required": True,
+        "scope_paths": ["src/auth.py"],
+        "subagent_hint": True,
+    }
+
+
+def _projection_conn(tmp_path):
+    conn = connect(str(tmp_path / "projection.db"))
+    now = now_iso()
+    for task_id in ("T1", "T2", "T3", "T4"):
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+            "VALUES (?,?,'todo',?,?)", (task_id, task_id, now, now))
+    for slug in ("lead", "developer", "tester", "pm"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
+    conn.commit()
+    return conn
+
+
+def _projection_row(conn, wid: str, step_id: str) -> dict:
+    row = conn.execute(
+        "SELECT decision_authority, risk_level, reversible, escalate_json, "
+        "decision_question, decision_options_json, evidence_required, "
+        "scope_paths_json, subagent_hint, artifact_json "
+        "FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+        (wid, step_id)).fetchone()
+    assert row is not None, (wid, step_id)
+    return dict(row)
+
+
+def _static_projection_definition(meta: dict | None = None) -> dict:
+    return {
+        "steps": [
+            {"id": "S1", "title": "实现", "role": "developer"},
+            {"id": "D1", "title": "放行复核", "role": "pm", "kind": "decision",
+             "depends_on": ["S1"], "on_reject": ["S1"],
+             **(meta if meta is not None else {})},
+        ],
+    }
+
+
+def _projection_loop_body(meta: dict | None = None) -> list[dict]:
+    return [
+        {"id": "implement", "role": "developer"},
+        {"id": "verify", "role": "tester", "depends_on": ["implement"]},
+        {"id": "decide", "role": "pm", "kind": "decision",
+         "depends_on": ["verify"], "on_reject": ["implement"],
+         **(meta if meta is not None else {})},
+    ]
+
+
+def _consumer_loop_definition(meta: dict | None = None) -> dict:
+    return {
+        "schema_version": 2,
+        "steps": [
+            {"id": "P1", "title": "盘点与切片", "role": "lead",
+             "kind": "plan_slices", "acceptance": ["盘点产出可展开"]},
+            {"id": "deliver", "title": "交付循环", "depends_on": ["P1"],
+             "loop": {
+                 "kind": "delivery",
+                 "roles": {"implement": "developer", "verify": "tester",
+                           "decide": "pm"},
+                 "cycles": {"from_step": "P1"},
+                 "body": _projection_loop_body(meta),
+             }},
+            {"id": "F1", "title": "最终报告", "role": "lead",
+             "depends_on": ["deliver"]},
+        ],
+    }
+
+
+def _create_loop_definition(meta: dict | None = None) -> dict:
+    return {
+        "schema_version": 2,
+        "steps": [
+            {"id": "deliver", "title": "交付循环",
+             "loop": {
+                 "kind": "delivery",
+                 "roles": {"implement": "developer", "verify": "tester",
+                           "decide": "pm"},
+                 "cycles": [{
+                     "key": "c1", "title": "迭代一",
+                     "delivers": ["可演示的交付物"],
+                     "acceptance": ["验收标准可验证"],
+                 }],
+                 "body": _projection_loop_body(meta),
+             }},
+        ],
+    }
+
+
+def _legacy_slice_plan_definition() -> dict:
+    return {
+        "steps": [
+            {"id": "P1", "title": "盘点与切片", "role": "lead",
+             "kind": "plan_slices"},
+            {"id": "F1", "title": "最终报告", "role": "lead",
+             "depends_on": ["P1"]},
+        ],
+        "loop": {
+            "from": "P1",
+            "execute": {"role": "developer"},
+            "verify": {"role": "tester"},
+            "fix": {"role": "developer"},
+            "verify2": {"role": "tester"},
+            "decide": {"role": "pm", "max_rework": 2},
+        },
+    }
+
+
+def test_projection_helper_maps_all_metadata_fields_to_workflow_step_columns():
+    meta = _projection_meta()
+    projected = definition_contract.project_workflow_step_metadata(
+        meta, kind="decision")
+    assert set(projected) == PROJECTION_COLUMN_KEYS
+    assert projected == {
+        "decision_authority": "human",
+        "risk_level": "high",
+        "reversible": 0,
+        "escalate_json": json.dumps(
+            ["security_signoff", "证据不足"], ensure_ascii=False),
+        "decision_question": "是否放行？",
+        "decision_options_json": json.dumps(
+            meta["decision_options"], ensure_ascii=False),
+        "evidence_required": 1,
+        "scope_paths_json": json.dumps(["src/auth.py"], ensure_ascii=False),
+        "subagent_hint": 1,
+        "artifact_json": "{}",
+    }
+
+    with_artifact = definition_contract.project_workflow_step_metadata(
+        {"artifact": {"branch": "main", "files": ["a.py"]}}, kind="task")
+    assert json.loads(with_artifact["artifact_json"]) == {
+        "branch": "main", "files": ["a.py"]}
+
+
+def test_projection_helper_preserves_contract_defaults():
+    task = definition_contract.project_workflow_step_metadata({}, kind="task")
+    assert set(task) == PROJECTION_COLUMN_KEYS
+    assert task == {
+        "decision_authority": "",
+        "risk_level": "normal",
+        "reversible": 1,
+        "escalate_json": "[]",
+        "decision_question": None,
+        "decision_options_json": "[]",
+        "evidence_required": 0,
+        "scope_paths_json": "[]",
+        "subagent_hint": 0,
+        "artifact_json": "{}",
+    }
+    decision = definition_contract.project_workflow_step_metadata(
+        {}, kind="decision")
+    assert decision == {**task, "decision_authority": "ai"}
+
+
+def test_projection_helper_supports_effective_overrides():
+    projected = definition_contract.project_workflow_step_metadata(
+        {"evidence_required": 0, "subagent_hint": 1, "reversible": 1},
+        kind="task", evidence_required=True, subagent_hint=False)
+    assert projected["evidence_required"] == 1
+    assert projected["subagent_hint"] == 0
+    assert projected["reversible"] == 1
+    assert projected["artifact_json"] == "{}"
+
+
+def test_db_projection_parity_across_create_slice_plan_and_loop_expansion(tmp_path):
+    from tests.conftest import advance_workflow as _advance
+
+    conn = _projection_conn(tmp_path)
+    meta = _projection_meta()
+    try:
+        static_wf = wf_service.create_workflow(
+            conn, "T1", _static_projection_definition(meta))
+        static_decision = _projection_row(
+            conn, static_wf["id"], "D1")
+        static_task = _projection_row(conn, static_wf["id"], "S1")
+
+        loop_wf = wf_service.create_workflow(
+            conn, "T2", _create_loop_definition(meta))
+        loop_decision = _projection_row(
+            conn, loop_wf["id"], "deliver.c1.decide")
+        loop_task = _projection_row(
+            conn, loop_wf["id"], "deliver.c1.implement")
+
+        consumer_wf = wf_service.create_workflow(
+            conn, "T3", _consumer_loop_definition(meta))
+        assert _advance(conn, consumer_wf) == ["P1"]
+        consumer_wf = wf_service.apply_slice_plan(
+            conn, consumer_wf["id"], "P1", "lead", {
+                "rationale": "投影一致性",
+                "cycles": [{
+                    "key": "auth", "title": "认证模块",
+                    "delivers": ["用户可完成登录"],
+                    "acceptance": ["认证用例通过"],
+                }],
+            })
+        slice_plan_decision = _projection_row(
+            conn, consumer_wf["id"], "deliver.auth.decide")
+        slice_plan_task = _projection_row(
+            conn, consumer_wf["id"], "deliver.auth.implement")
+
+        # 三条路径写入的元数据列集合与值完全一致，没有字段丢失或默认值漂移。
+        assert set(static_decision) == PROJECTION_COLUMN_KEYS
+        assert static_decision == loop_decision == slice_plan_decision
+        assert static_task == loop_task == slice_plan_task
+        assert static_decision["decision_authority"] == "human"
+        assert static_decision["risk_level"] == "high"
+        assert static_decision["reversible"] == 0
+        assert json.loads(static_decision["decision_options_json"]) == (
+            meta["decision_options"])
+        assert json.loads(static_decision["escalate_json"]) == meta["escalate"]
+        assert json.loads(static_decision["scope_paths_json"]) == (
+            meta["scope_paths"])
+        assert static_decision["evidence_required"] == 1
+        assert static_decision["subagent_hint"] == 1
+
+        # 省略元数据的普通步骤在三条路径上收敛到同一组契约默认值。
+        default_task = definition_contract.project_workflow_step_metadata(
+            {}, kind="task")
+        assert static_task == loop_task == slice_plan_task == default_task
+    finally:
+        conn.close()
+
+
+def test_slice_plan_generated_steps_write_full_metadata_columns(tmp_path):
+    from tests.conftest import advance_workflow as _advance
+
+    conn = _projection_conn(tmp_path)
+    try:
+        wf = wf_service.create_workflow(
+            conn, "T4", _legacy_slice_plan_definition())
+        assert _advance(conn, wf) == ["P1"]
+        wf = wf_service.apply_slice_plan(
+            conn, wf["id"], "P1", "lead",
+            {"slices": [{"id": "auth", "title": "认证模块"}]})
+
+        decide_row = _projection_row(conn, wf["id"], "P1.auth.decide")
+        execute_row = _projection_row(conn, wf["id"], "P1.auth.execute")
+        assert set(decide_row) == PROJECTION_COLUMN_KEYS
+        assert set(execute_row) == PROJECTION_COLUMN_KEYS
+        assert decide_row == definition_contract.project_workflow_step_metadata(
+            {}, kind="decision")
+        assert execute_row == definition_contract.project_workflow_step_metadata(
+            {}, kind="task")
     finally:
         conn.close()

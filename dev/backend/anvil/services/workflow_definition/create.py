@@ -16,12 +16,12 @@ from ...util import (
 from ...workflow_limits import (
     REWORK_CEILING_CLAMPED_EVENT, effective_rework_limit,
 )
-from .. import dossier, leases, ledger, weights, workflow_state
+from .. import definition_contract, dossier, leases, ledger, weights, workflow_state
 from ..workflow_common import (
     close_step_delegations, get_workflow, workflow_lifecycle_lock,
 )
 from ._shared import (
-    _apply_entry,
+    _apply_entry, _insert_workflow_step_row,
 )
 from .loop import (
     _validate_loop, expand_step_loops,
@@ -380,37 +380,45 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                 payload={"requested_max_rework": max_rework,
                          "effective_max_rework": effective_rework,
                          "source": "create"})
-        conn.execute(
-            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, instructions, "
-            "depends_on_json, acceptance_json, gate, reviewer, contract, kind, on_reject_json, "
-            "max_rework, rework_count, decision_authority, risk_level, reversible, escalate_json, "
-            "decision_question, decision_options_json, evidence_required, scope_paths_json, "
-            "subagent_hint, artifact_json, deliverables_json, stage, source_step_id, cycle_key, slice_kind, "
-            "body_step_id, loop_id, loop_header_id, parent_slice_id, slice_index, "
-            "cycle_spec_json, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (wid, sid, str(s.get("title") or sid), role,
-             _apply_entry(
-                 str(s.get("instructions") or s.get("description") or ""),
-                 s.get("entry")),
-             jdumps(s.get("depends_on") or []), jdumps(s.get("acceptance") or []),
-             gate, reviewer or None, str(s.get("contract") or "") or None,
-             kind, jdumps(on_reject), effective_rework, 0,
-             meta["decision_authority"], meta["risk_level"], meta["reversible"],
-             jdumps(meta["escalate"]), meta["decision_question"],
-             jdumps(meta["decision_options"]),
-             1 if (meta["evidence_required"] or (weight == "strict" and kind == "task")) else 0,
-             jdumps(meta["scope_paths"]), meta["subagent_hint"],
-             jdumps(meta["artifact"] or {}),
-             jdumps(deliverables_service.normalize_declarations(
-                 s.get("deliverables"))),
-             s.get("stage"), s.get("source_step_id"),
-             s.get("cycle_key") or s.get("slice_key") or sid,
-             str(s.get("slice_kind") or "plain"),
-             s.get("body_step_id"), s.get("loop_id"), s.get("loop_header_id"),
-             s.get("parent_slice_id"), s.get("slice_index"),
-             jdumps(s.get("cycle_spec") or {}), "pending", now),
-        )
+        step_row = {
+            "workflow_id": wid,
+            "step_id": sid,
+            "title": str(s.get("title") or sid),
+            "role_slug": role,
+            "instructions": _apply_entry(
+                str(s.get("instructions") or s.get("description") or ""),
+                s.get("entry")),
+            "depends_on_json": jdumps(s.get("depends_on") or []),
+            "acceptance_json": jdumps(s.get("acceptance") or []),
+            "gate": gate,
+            "reviewer": reviewer or None,
+            "contract": str(s.get("contract") or "") or None,
+            "kind": kind,
+            "on_reject_json": jdumps(on_reject),
+            "max_rework": effective_rework,
+            "rework_count": 0,
+            **definition_contract.project_workflow_step_metadata(
+                meta, kind=kind,
+                evidence_required=(
+                    bool(meta["evidence_required"])
+                    or (weight == "strict" and kind == "task"))),
+            "deliverables_json": jdumps(
+                deliverables_service.normalize_declarations(
+                    s.get("deliverables"))),
+            "stage": s.get("stage"),
+            "source_step_id": s.get("source_step_id"),
+            "cycle_key": s.get("cycle_key") or s.get("slice_key") or sid,
+            "slice_kind": str(s.get("slice_kind") or "plain"),
+            "body_step_id": s.get("body_step_id"),
+            "loop_id": s.get("loop_id"),
+            "loop_header_id": s.get("loop_header_id"),
+            "parent_slice_id": s.get("parent_slice_id"),
+            "slice_index": s.get("slice_index"),
+            "cycle_spec_json": jdumps(s.get("cycle_spec") or {}),
+            "status": "pending",
+            "updated_at": now,
+        }
+        _insert_workflow_step_row(conn, step_row)
     from .. import tasks as tasks_service
     if not tasks_service.transition_task(
             conn, task_id, "in_progress",

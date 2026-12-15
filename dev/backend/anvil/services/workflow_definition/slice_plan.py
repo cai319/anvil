@@ -8,7 +8,7 @@ from ...util import (
     ConflictError, jdumps, jloads, now_iso,
 )
 from ...workflow_limits import UNLIMITED_REWORK
-from .. import leases, reviews, workflow_state
+from .. import definition_contract, leases, reviews, workflow_state
 from ..workflow_common import (
     _assert_current_run, _assert_delegations_done, _step_activity,
     get_workflow, workflow_lifecycle_lock,
@@ -19,8 +19,8 @@ from ..workflow_review import (
 from ._shared import (
     _append_collab_rule, _apply_entry, _as_list, _consumer_from_step,
     _decide_stage, _effective_hint, _entry_list, _hint_flag,
-    _is_v2_definition, _merge_unique, _loop_body_metadata,
-    _slice_brief_refs, _validated_verifier,
+    _insert_workflow_step_row, _is_v2_definition, _merge_unique,
+    _loop_body_metadata, _slice_brief_refs, _validated_verifier,
 )
 from .loop import (
     _expand_loop_node,
@@ -572,34 +572,46 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
     """落库生成的切片步骤，并把依赖 plan 步骤的下游静态步骤改挂到最后一片 decide。"""
     last_decide = None
     for raw_step in generated:
+        kind = str(raw_step.get("kind") or "task")
+        metadata = definition_contract.check_metadata(
+            raw_step, kind=kind,
+            label=f"generated step {raw_step.get('id') or '?'}",
+            path=f"generated step {raw_step.get('id') or '?'}",
+            node_id=raw_step.get("id"))
+        if metadata.issues:
+            raise ConflictError(metadata.issues[0]["message"])
         reviewer = _validated_verifier(
             conn, raw_step.get("reviewer"), raw_step.get("role"),
             where=f"generated step {raw_step.get('id') or '?'}")
-        conn.execute(
-            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
-            "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
-            "kind, on_reject_json, max_rework, rework_count, source_step_id, cycle_key, "
-            "stage, evidence_required, subagent_hint, deliverables_json, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (wid, raw_step["id"], raw_step.get("title") or raw_step["id"],
-             raw_step.get("role") or "",
-             _apply_entry(raw_step.get("instructions") or "", raw_step.get("entry")),
-             jdumps(raw_step.get("depends_on") or []),
-             jdumps(raw_step.get("acceptance") or []),
-             1 if raw_step.get("gate") else 0,
-             reviewer, raw_step.get("contract"),
-             raw_step.get("kind") or "task",
-             jdumps(raw_step.get("on_reject") or []),
-             int(raw_step.get("max_rework") or 0), 0,
-             raw_step.get("source_step_id"),
-             raw_step.get("cycle_key") or raw_step.get("slice_key") or raw_step["id"],
-             raw_step.get("stage"),
-             1 if raw_step.get("evidence_required") else 0,
-             1 if raw_step.get("subagent_hint") else 0,
-             jdumps(raw_step.get("deliverables") or []),
-             "pending", now),
-        )
-        if str(raw_step.get("kind") or "task") == "decision":
+        step_row = {
+            "workflow_id": wid,
+            "step_id": raw_step["id"],
+            "title": raw_step.get("title") or raw_step["id"],
+            "role_slug": raw_step.get("role") or "",
+            "instructions": _apply_entry(
+                raw_step.get("instructions") or "", raw_step.get("entry")),
+            "depends_on_json": jdumps(raw_step.get("depends_on") or []),
+            "acceptance_json": jdumps(raw_step.get("acceptance") or []),
+            "gate": 1 if raw_step.get("gate") else 0,
+            "reviewer": reviewer,
+            "contract": raw_step.get("contract"),
+            "kind": kind,
+            "on_reject_json": jdumps(raw_step.get("on_reject") or []),
+            "max_rework": int(raw_step.get("max_rework") or 0),
+            "rework_count": 0,
+            **definition_contract.project_workflow_step_metadata(
+                {**metadata.values, "artifact": raw_step.get("artifact")},
+                kind=kind),
+            "deliverables_json": jdumps(raw_step.get("deliverables") or []),
+            "source_step_id": raw_step.get("source_step_id"),
+            "cycle_key": (raw_step.get("cycle_key")
+                          or raw_step.get("slice_key") or raw_step["id"]),
+            "stage": raw_step.get("stage"),
+            "status": "pending",
+            "updated_at": now,
+        }
+        _insert_workflow_step_row(conn, step_row)
+        if kind == "decision":
             last_decide = raw_step["id"]
 
     # 依赖 plan 步骤的静态下游步骤：改挂到最后一片 decide；没有切片则解除依赖。
@@ -693,42 +705,41 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
             conn, raw.get("role"), meta["subagent_hint"],
             where=f"runtime loop step {sid}", task_id=task_id,
             workflow_id=wid)
-        conn.execute(
-            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
-            "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
-            "kind, on_reject_json, max_rework, rework_count, decision_authority, "
-            "risk_level, reversible, escalate_json, decision_question, "
-            "decision_options_json, evidence_required, scope_paths_json, "
-            "subagent_hint, artifact_json, stage, source_step_id, "
-            "cycle_key, slice_kind, body_step_id, loop_id, loop_header_id, "
-            "parent_slice_id, slice_index, cycle_spec_json, deliverables_json, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (wid, sid, str(raw.get("title") or sid),
-             str(raw.get("role") or ""),
-             _apply_entry(str(raw.get("instructions") or ""), raw.get("entry")),
-             jdumps(raw.get("depends_on") or []),
-             jdumps(raw.get("acceptance") or []),
-             1 if raw.get("gate") else 0,
-             reviewer,
-             str(raw.get("contract") or "") or None,
-             str(raw.get("kind") or "task"),
-             jdumps(raw.get("on_reject") or []),
-             int(raw.get("max_rework") or 0), 0,
-             meta["decision_authority"], meta["risk_level"],
-             1 if meta["reversible"] else 0,
-             jdumps(meta["escalate"]), meta["decision_question"],
-             jdumps(meta["decision_options"]),
-             1 if raw.get("evidence_required") else 0,
-             jdumps(meta["scope_paths"]), hint,
-             jdumps(raw.get("artifact") or {}),
-             raw.get("stage"), raw.get("source_step_id"),
-             raw.get("cycle_key") or raw.get("slice_key") or sid,
-             str(raw.get("slice_kind") or "loop_body"),
-             raw.get("body_step_id"), raw.get("loop_id"), raw.get("loop_header_id"),
-             raw.get("parent_slice_id"), raw.get("slice_index"),
-             jdumps(raw.get("cycle_spec") or {}),
-             jdumps(raw.get("deliverables") or []), "pending", now),
-        )
+        step_row = {
+            "workflow_id": wid,
+            "step_id": sid,
+            "title": str(raw.get("title") or sid),
+            "role_slug": str(raw.get("role") or ""),
+            "instructions": _apply_entry(
+                str(raw.get("instructions") or ""), raw.get("entry")),
+            "depends_on_json": jdumps(raw.get("depends_on") or []),
+            "acceptance_json": jdumps(raw.get("acceptance") or []),
+            "gate": 1 if raw.get("gate") else 0,
+            "reviewer": reviewer,
+            "contract": str(raw.get("contract") or "") or None,
+            "kind": str(raw.get("kind") or "task"),
+            "on_reject_json": jdumps(raw.get("on_reject") or []),
+            "max_rework": int(raw.get("max_rework") or 0),
+            "rework_count": 0,
+            **definition_contract.project_workflow_step_metadata(
+                {**meta, "artifact": raw.get("artifact")},
+                kind=str(raw.get("kind") or "task"),
+                subagent_hint=hint),
+            "stage": raw.get("stage"),
+            "source_step_id": raw.get("source_step_id"),
+            "cycle_key": raw.get("cycle_key") or raw.get("slice_key") or sid,
+            "slice_kind": str(raw.get("slice_kind") or "loop_body"),
+            "body_step_id": raw.get("body_step_id"),
+            "loop_id": raw.get("loop_id"),
+            "loop_header_id": raw.get("loop_header_id"),
+            "parent_slice_id": raw.get("parent_slice_id"),
+            "slice_index": raw.get("slice_index"),
+            "cycle_spec_json": jdumps(raw.get("cycle_spec") or {}),
+            "deliverables_json": jdumps(raw.get("deliverables") or []),
+            "status": "pending",
+            "updated_at": now,
+        }
+        _insert_workflow_step_row(conn, step_row)
     # v1.8x #242: runtime consumer loops become canonical Slices immediately.
     shadow_execution_expand(conn, wid)
 

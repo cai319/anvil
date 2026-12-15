@@ -359,3 +359,428 @@ def test_stale_step_wake_drop_reason_is_distinct(tmp_path, monkeypatch):
     finally:
         conn.close()
         mgr.shutdown()
+
+
+# ---- ContextDelivery facade migration --------------------------------------
+
+_BRIEF = {
+    "goal": "让审计员能快速定位 JWT 算法缺陷",
+    "true_intent": "降低误报并给出可复现 PoC",
+    "acceptance": ["覆盖 alg=none", "给出复现脚本"],
+    "constraints": ["只读，不改生产代码"],
+    "plan_shape": "loop",
+    "weight": "standard",
+}
+_HANDOFF = "## 你离开任务期间的新进展\n- [human] HANDOFFUNIQUE 进展\n\n"
+
+
+def _context_send_env(tmp_path, monkeypatch, *, run_id="R1",
+                      task_id="T1", role_slug="qa", cic_pending=False,
+                      native_session_id=None, stage="work",
+                      slice_id=None, with_workflow=True,
+                      prompt="QUEUEDBODY", wake_note=None):
+    import io
+    import json
+
+    from anvil.db import connect
+    from anvil.services import daemon as daemon_service
+    from anvil.services import roles as roles_service
+    from anvil.services import tasks as tasks_service
+    from anvil.services import workflow as wf_service
+    from anvil.services.daemon_common import (
+        _Role, _SpawnSpec, context_key,
+    )
+    from anvil.util import now_iso
+
+    data = tmp_path / "data"
+    (data / "agents").mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    db_path = str(tmp_path / "context_send.db")
+    conn = connect(db_path)
+    roles_service.create(conn, slug=role_slug, display_name=role_slug.upper(),
+                         definition={
+                             "runtime": {"id": "claude-code"},
+                             "capabilities": {"python": 0.9},
+                             "responsibilities": ["实现"],
+                             "concurrency": {"max_parallel": 2},
+                             "workspace": {"repos": ["repo-a"]},
+                         })
+    task = tasks_service.create(
+        conn, id=task_id, title="Queue Delivery", description="检查上下文投递",
+        repo="openssl", tags=["jwt"], acceptance=["覆盖 alg=none"],
+        assignees=[role_slug])
+    conn.execute(
+        "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
+        "WHERE id=?", (json.dumps(_BRIEF, ensure_ascii=False), task["id"]))
+    conn.commit()
+    workflow_id = None
+    if with_workflow:
+        wf = wf_service.create_workflow(conn, task_id, {
+            "steps": [{"id": "S1", "title": "flat slice", "role": role_slug,
+                       "acceptance": ["flat ok"]}],
+        })
+        workflow_id = wf["id"]
+        if slice_id is None:
+            slice_id = "S1"
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, workflow_id, "
+        "step_id, stage, prompt, wake_note, native_session_id, started_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (run_id, role_slug, task_id, "running", workflow_id, slice_id,
+         stage, prompt, wake_note, native_session_id, now))
+    if workflow_id and slice_id:
+        conn.execute(
+            "UPDATE workflow_steps SET status='running', run_id=? "
+            "WHERE workflow_id=? AND step_id=?",
+            (run_id, workflow_id, slice_id))
+    conn.commit()
+    mgr = daemon_service.DaemonManager(db_path, enabled=False)
+    r = _Role(role=role_slug)
+    r.context_key = context_key(task_id, stage=stage, slice_id=slice_id)
+    r.current_slice_id = slice_id
+    r.session_id = native_session_id
+    r.cic_pending = cic_pending
+    r.proc = SimpleNamespace(pid=1, poll=lambda: None, stdin=io.BytesIO())
+    spec = _SpawnSpec(
+        executable="claude", args_new=[], args_resume=[], ctx={},
+        cwd=str(tmp_path), env={}, runtime_id="rt-context-delivery")
+    return conn, mgr, run_id, r, spec, task["id"], slice_id
+
+
+def _send_item(run_id, task_id, spec, *, text="QUEUEDBODY",
+               slice_key=None, slice_id=None, stage=None, wake_note=None):
+    from anvil.services.daemon_common import _Queued
+    return _Queued(
+        text=text, run_id=run_id, task_id=task_id, spec=spec,
+        slice_key=slice_key, slice_id=slice_id, stage=stage,
+        wake_note=wake_note)
+
+
+def test_queue_blocked_context_packet_fallback_writes_single_manifest(
+        tmp_path, monkeypatch):
+    """冷唤醒必选输入缺失回退 legacy 时，一次投递只落一条 manifest。"""
+    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", True)
+    conn, mgr, _run_id, r, spec, task_id, _slice_id = _context_send_env(
+        tmp_path, monkeypatch, run_id="R-BLOCK", cic_pending=True,
+        with_workflow=False)
+    try:
+        item = _send_item(
+            None, task_id, spec, slice_id="S-MISSING", text="BODY-BLOCKED")
+        assert mgr._send_locked(conn, r, item) is True
+        rows = conn.execute(
+            "SELECT kind FROM context_manifests ORDER BY id").fetchall()
+        assert len(rows) == 1
+        assert rows[0]["kind"] == "cic"
+        audit = conn.execute(
+            "SELECT payload_json FROM audit "
+            "WHERE action='context_packet.blocked'").fetchone()
+        assert audit is not None
+        assert "slice_contract" in audit["payload_json"]
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+def test_queue_builds_via_context_delivery_facade_and_applies_ack(
+        tmp_path, monkeypatch):
+    """队列不自建上下文/不写 manifest：facade 的结果文本与 ack 驱动投递。"""
+    from anvil.services import context_delivery as cd
+
+    conn, mgr, run_id, r, spec, task_id, _slice_id = _context_send_env(
+        tmp_path, monkeypatch, run_id="R-FACADE", cic_pending=True,
+        stage="planning", with_workflow=False)
+    try:
+        r.handoff_pending = _HANDOFF
+        r.handoff_selected_ids = [41, 42]
+        calls = []
+
+        def fake_build(self, conn_, request):
+            calls.append(request)
+            return cd.ContextDeliveryResult(
+                path=cd.PATH_LEGACY,
+                rendered_text="FACADE-PREFIX\n",
+                manifest=cd.ManifestResult(
+                    id=77, status="recorded", kind="legacy"),
+                handoff=cd.HandoffAcknowledgement(
+                    injected=True, pending=True, selected_ids=(41, 42)),
+                warm=False,
+            )
+
+        monkeypatch.setattr(cd.ContextDelivery, "build", fake_build)
+        item = _send_item(run_id, task_id, spec, text="BODY-UNIT")
+        assert mgr._send_locked(conn, r, item) is True
+
+        assert len(calls) == 1
+        request = calls[0]
+        assert request.role == "qa"
+        assert request.run_id == run_id
+        assert request.task_id == task_id
+        assert request.cic_pending is True
+        assert request.handoff == _HANDOFF
+        assert request.handoff_selected_ids == (41, 42)
+        assert request.task_prefix.startswith("当前任务 ID：")
+        assert r.cic_pending is False
+        sent = r.proc.stdin.getvalue().decode("utf-8")
+        assert "FACADE-PREFIX" in sent
+        assert "BODY-UNIT" in sent
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM context_manifests").fetchone()["n"] == 0
+        assert r.handoff_pending == ""
+        assert r.handoff_selected_ids == []
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+@pytest.mark.parametrize("case", [
+    pytest.param(
+        dict(
+            id="cold-legacy-assembler-flag-off",
+            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": False},
+            cic_pending=True, stage="planning", with_workflow=False,
+            manifest="cic",
+            markers=["当前任务 ID：T1", "QUEUEDBODY-UNIQUE"],
+        ), id="cold-legacy"),
+    pytest.param(
+        dict(
+            id="cold-assembler",
+            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": True},
+            cic_pending=True, stage="planning", with_workflow=False,
+            run_wake="WAKENOTE-PATH", manifest="packet",
+            markers=["WAKENOTE-PATH"], absent=["QUEUEDBODY-UNIQUE"],
+        ), id="cold-assembler"),
+    pytest.param(
+        dict(
+            id="cold-context-packet",
+            flags={"CONTEXT_PACKET_V18X": True, "CONTEXT_ASSEMBLER_V2": True},
+            cic_pending=True, stage="work", with_workflow=True,
+            run_wake="WAKENOTE-PCKT", manifest="context_packet",
+            markers=["flat slice"], absent=["QUEUEDBODY-UNIQUE"],
+        ), id="cold-context-packet"),
+    pytest.param(
+        dict(
+            id="warm-assembler-delta",
+            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": True,
+                   "WARM_DELTA_GENERIC": True},
+            cic_pending=False, native="sess-warm", stage="task",
+            with_workflow=False, run_wake="WAKENOTE-WARM",
+            manifest="packet",
+            markers=["WAKENOTE-WARM"], absent=["QUEUEDBODY-UNIQUE"],
+        ), id="warm-assembler-delta"),
+    pytest.param(
+        dict(
+            id="warm-legacy-generic-off",
+            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": True,
+                   "WARM_DELTA_GENERIC": False},
+            cic_pending=False, native="sess-warm", stage="task",
+            with_workflow=False, run_wake="WAKENOTE-LEG",
+            manifest="legacy",
+            markers=["QUEUEDBODY-UNIQUE", "当前任务 ID：T1"],
+        ), id="warm-legacy-generic-off"),
+    pytest.param(
+        dict(
+            id="warm-context-packet",
+            flags={"CONTEXT_PACKET_V18X": True, "CONTEXT_ASSEMBLER_V2": True},
+            cic_pending=False, native="sess-warm", stage="work",
+            with_workflow=True, run_wake="WAKENOTE-PWARM",
+            manifest="context_packet",
+            markers=["WAKENOTE-PWARM"], absent=["QUEUEDBODY-UNIQUE"],
+        ), id="warm-context-packet"),
+])
+def test_queue_three_builder_paths_and_flags(tmp_path, monkeypatch, case):
+    for key, value in case.get("flags", {}).items():
+        monkeypatch.setattr(config, key, value)
+    conn, mgr, run_id, r, spec, task_id, slice_id = _context_send_env(
+        tmp_path, monkeypatch, run_id="R-PATH",
+        cic_pending=case["cic_pending"],
+        native_session_id=case.get("native"),
+        stage=case["stage"],
+        with_workflow=case.get("with_workflow", False),
+        wake_note=case.get("run_wake"))
+    try:
+        item = _send_item(
+            run_id, task_id, spec, text="QUEUEDBODY-UNIQUE",
+            slice_id=slice_id if case.get("with_workflow") else None,
+            stage=case.get("stage"),
+            wake_note=case.get("run_wake"))
+        assert mgr._send_locked(conn, r, item) is True
+        sent = r.proc.stdin.getvalue().decode("utf-8")
+        kinds = [row["kind"] for row in conn.execute(
+            "SELECT kind FROM context_manifests ORDER BY id").fetchall()]
+        assert kinds == [case["manifest"]]
+        for marker in case["markers"]:
+            assert marker in sent
+        for marker in case.get("absent", []):
+            assert marker not in sent
+        assert r.cic_pending is False
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+@pytest.mark.parametrize("case", [
+    pytest.param(
+        dict(
+            id="legacy-cold",
+            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": False},
+            cic_pending=True, stage="planning", with_workflow=False,
+            manifest="cic",
+        ), id="legacy-cold"),
+    pytest.param(
+        dict(
+            id="legacy-warm",
+            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": False},
+            cic_pending=False, native="sess-warm", stage="task",
+            with_workflow=False, manifest="legacy",
+        ), id="legacy-warm"),
+    pytest.param(
+        dict(
+            id="assembler-warm",
+            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": True,
+                   "WARM_DELTA_GENERIC": True},
+            cic_pending=False, native="sess-warm", stage="task",
+            with_workflow=False, manifest="packet",
+        ), id="assembler-warm"),
+    pytest.param(
+        dict(
+            id="context-packet-warm",
+            flags={"CONTEXT_PACKET_V18X": True},
+            cic_pending=False, native="sess-warm", stage="work",
+            with_workflow=True, manifest="context_packet",
+        ), id="context-packet-warm"),
+    pytest.param(
+        dict(
+            id="context-packet-cold",
+            flags={"CONTEXT_PACKET_V18X": True},
+            cic_pending=True, stage="work", with_workflow=True,
+            manifest="context_packet",
+        ), id="context-packet-cold"),
+])
+def test_queue_handoff_injected_exactly_once_across_paths(
+        tmp_path, monkeypatch, case):
+    for key, value in case.get("flags", {}).items():
+        monkeypatch.setattr(config, key, value)
+    conn, mgr, run_id, r, spec, task_id, slice_id = _context_send_env(
+        tmp_path, monkeypatch, run_id="R-HANDOFF",
+        cic_pending=case["cic_pending"],
+        native_session_id=case.get("native"),
+        stage=case["stage"],
+        with_workflow=case.get("with_workflow", False),
+        wake_note="WAKENOTE-HANDOFF")
+    try:
+        r.handoff_pending = _HANDOFF
+        r.handoff_selected_ids = []
+        item = _send_item(
+            run_id, task_id, spec, text="HANDOFFBODY",
+            slice_id=slice_id if case.get("with_workflow") else None,
+            stage=case.get("stage"), wake_note="WAKENOTE-HANDOFF")
+        assert mgr._send_locked(conn, r, item) is True
+        sent = r.proc.stdin.getvalue().decode("utf-8")
+        assert sent.count("## 你离开任务期间的新进展") == 1
+        assert "HANDOFFUNIQUE" in sent
+        kinds = [row["kind"] for row in conn.execute(
+            "SELECT kind FROM context_manifests ORDER BY id").fetchall()]
+        assert kinds == [case["manifest"]]
+        assert r.handoff_pending == ""
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+def _comment_ids(conn, task_id):
+    from anvil.services import tasks as tasks_service
+    tasks_service.comment(conn, task_id, "human", "HANDOFF-EVENT-ONE")
+    tasks_service.comment(conn, task_id, "human", "HANDOFF-EVENT-TWO")
+    return [int(row["id"]) for row in conn.execute(
+        "SELECT id FROM activities WHERE task_id=? AND kind='comment' "
+        "ORDER BY id", (task_id,)).fetchall()]
+
+
+def test_queue_ack_advances_cursor_and_clears_pending_after_accept(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", False)
+    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", True)
+    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", True)
+    conn, mgr, run_id, r, spec, task_id, _slice_id = _context_send_env(
+        tmp_path, monkeypatch, run_id="R-ACK-OK", cic_pending=False,
+        native_session_id="sess-warm", stage="task", with_workflow=False,
+        wake_note="WAKENOTE-ACK")
+    try:
+        selected_ids = _comment_ids(conn, task_id)
+        assert selected_ids
+        r.slot_seen_activity = 0
+        r.handoff_seen_intervals = []
+        r.handoff_pending = _HANDOFF
+        r.handoff_selected_ids = list(selected_ids)
+        item = _send_item(
+            run_id, task_id, spec, text="ACKBODY", stage="task",
+            wake_note="WAKENOTE-ACK")
+        assert mgr._send_locked(conn, r, item) is True
+
+        sent = r.proc.stdin.getvalue().decode("utf-8")
+        assert sent.count("## 你离开任务期间的新进展") == 1
+        assert r.slot_seen_activity == selected_ids[-1]
+        assert r.handoff_pending == ""
+        assert r.handoff_selected_ids == []
+        slot = conn.execute(
+            "SELECT last_seen_activity_id FROM role_task_sessions "
+            "WHERE role_slug=? AND task_key=?",
+            (r.role, r.context_key)).fetchone()
+        assert slot is not None
+        assert slot["last_seen_activity_id"] == selected_ids[-1]
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+def test_queue_failed_delivery_keeps_handoff_pending_and_cursor(
+        tmp_path, monkeypatch):
+    from anvil.services.daemon_common import _DeliveryError
+
+    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", False)
+    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", True)
+    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", True)
+    conn, mgr, run_id, r, spec, task_id, _slice_id = _context_send_env(
+        tmp_path, monkeypatch, run_id="R-ACK-FAIL", cic_pending=False,
+        native_session_id="sess-warm", stage="task", with_workflow=False,
+        wake_note="WAKENOTE-FAIL")
+    try:
+        selected_ids = _comment_ids(conn, task_id)
+        assert selected_ids
+        r.slot_seen_activity = 0
+        r.handoff_seen_intervals = []
+        r.handoff_pending = _HANDOFF
+        r.handoff_selected_ids = list(selected_ids)
+
+        class _FailingStdin:
+            def write(self, _data):
+                raise BrokenPipeError("stdin closed")
+
+            def flush(self):
+                pass
+
+            def close(self):
+                pass
+
+        r.proc.stdin = _FailingStdin()
+        monkeypatch.setattr(mgr, "_kill_locked", lambda r_, graceful=True: None)
+        item = _send_item(
+            run_id, task_id, spec, text="ACKBODY", stage="task",
+            wake_note="WAKENOTE-FAIL")
+        with pytest.raises(_DeliveryError):
+            mgr._send_locked(conn, r, item)
+
+        assert r.handoff_pending == _HANDOFF
+        assert r.handoff_selected_ids == selected_ids
+        assert r.slot_seen_activity == 0
+        slot = conn.execute(
+            "SELECT last_seen_activity_id FROM role_task_sessions "
+            "WHERE role_slug=? AND task_key=?",
+            (r.role, r.context_key)).fetchone()
+        assert slot is not None
+        assert int(slot["last_seen_activity_id"] or 0) == 0
+    finally:
+        conn.close()
+        mgr.shutdown()
