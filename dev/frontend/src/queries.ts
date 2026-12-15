@@ -12,9 +12,19 @@ import {
   type Channel,
   type InboxItem,
   type Role,
+  type RoleRuntimeStatus,
   type Task,
 } from "./api/client";
-import { queryFetch, queryKeys, type TaskQueryParams } from "./queryCache";
+import type { TaskListPage, TaskListPageParams } from "./api/tasks";
+import type { TimelinePage, RunSummary } from "./api/runs";
+import type { WorkflowSummary } from "./api/workflows";
+import type { TaskRoleState } from "./api/tasks";
+import {
+  queryFetch,
+  queryKeys,
+  type TaskQueryParams,
+  type TaskTimelineQueryParams,
+} from "./queryCache";
 
 /**
  * Global lists change on task events; the TTL only bounds stale data when an
@@ -24,6 +34,12 @@ import { queryFetch, queryKeys, type TaskQueryParams } from "./queryCache";
 export const GLOBAL_LIST_MAX_AGE_MS = 15_000;
 export const INBOX_MAX_AGE_MS = 10_000;
 export const SYSTEM_SNAPSHOT_MAX_AGE_MS = 15_000;
+/** Shared `/roles/runtime` cache across task detail, role sessions and lobby (#450). */
+export const ROLE_RUNTIME_MAX_AGE_MS = 5_000;
+/** Task-detail resources are deduped within one refresh tick (#450). */
+export const TASK_RESOURCE_MAX_AGE_MS = 1_000;
+export const ACTIVE_RUNS_MAX_AGE_MS = 5_000;
+export const TASK_PAGE_MAX_AGE_MS = 5_000;
 
 export const queries = {
   roles: (opts?: { includeDeleted?: boolean }): Promise<Role[]> =>
@@ -31,10 +47,62 @@ export const queries = {
       maxAgeMs: GLOBAL_LIST_MAX_AGE_MS,
     }),
 
+  roleRuntimes: (): Promise<RoleRuntimeStatus[]> =>
+    queryFetch(queryKeys.roleRuntimes(), () => api.listRoleRuntimes(), {
+      maxAgeMs: ROLE_RUNTIME_MAX_AGE_MS,
+    }),
+
   tasks: (params?: TaskQueryParams): Promise<Task[]> =>
     queryFetch(queryKeys.tasks(params), () => api.listTasks(params), {
       maxAgeMs: GLOBAL_LIST_MAX_AGE_MS,
     }),
+
+  tasksPage: (params: TaskListPageParams = {}): Promise<TaskListPage> =>
+    queryFetch(queryKeys.taskPage(params), () => api.listTasksPage(params), {
+      maxAgeMs: TASK_PAGE_MAX_AGE_MS,
+    }),
+
+  activeRuns: (): Promise<RunSummary[]> =>
+    queryFetch(queryKeys.activeRuns(), () => api.listActiveRuns(), {
+      maxAgeMs: ACTIVE_RUNS_MAX_AGE_MS,
+    }),
+
+  taskTimeline: (
+    taskId: string,
+    params: TaskTimelineQueryParams & { signal?: AbortSignal } = {},
+  ): Promise<TimelinePage> =>
+    queryFetch(
+      queryKeys.taskTimeline(taskId, {
+        limit: params.limit,
+        cursor: params.cursor,
+        after_id: params.after_id,
+      }),
+      () => api.getTaskTimeline(taskId, params),
+      { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS },
+    ),
+
+  taskRuns: (taskId: string, opts?: { signal?: AbortSignal }): Promise<RunSummary[]> =>
+    queryFetch(queryKeys.taskRuns(taskId), () => api.listTaskRuns(taskId, opts), {
+      maxAgeMs: TASK_RESOURCE_MAX_AGE_MS,
+    }),
+
+  taskWorkflowSummary: (
+    taskId: string, opts?: { signal?: AbortSignal },
+  ): Promise<WorkflowSummary> =>
+    queryFetch(
+      queryKeys.taskWorkflowSummary(taskId),
+      () => api.getTaskWorkflowSummary(taskId, opts),
+      { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS },
+    ),
+
+  taskRoleStates: (
+    taskId: string, opts?: { signal?: AbortSignal },
+  ): Promise<{ task_id: string; roles: TaskRoleState[] }> =>
+    queryFetch(
+      queryKeys.taskRoleStates(taskId),
+      () => api.getTaskRoleStates(taskId, opts),
+      { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS },
+    ),
 
   channels: (): Promise<Channel[]> =>
     queryFetch(queryKeys.channels(), () => api.listChannels(), {

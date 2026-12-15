@@ -272,8 +272,15 @@ async def test_request_changes_reopens_board(client, app, monkeypatch):
         json={"note": "请让开发确认 source 是否可达"}, headers=human_headers())
     assert changed.status_code == 200, changed.text
     assert changed.json()["status"] == "changes_requested"
-    assert ("task", {"id": "T-IB-REWORK", "kind": "finding",
-                     "action": "request_changes", "finding_id": fid}) in published
+    task_events = [payload for topic, payload in published
+                   if topic == "task" and payload.get("kind") == "finding"
+                   and payload.get("action") == "request_changes"]
+    assert len(task_events) == 1
+    event = task_events[0]
+    assert event["id"] == "T-IB-REWORK"
+    assert event["task_id"] == "T-IB-REWORK"
+    assert event["finding_id"] == fid
+    assert event["version"]
     task = (await client.get(f"{API}/tasks/T-IB-REWORK", headers=human_headers())).json()
     assert task["status"] == "in_progress"
     summary = (await client.get(f"{API}/tasks/T-IB-REWORK/findings/summary",

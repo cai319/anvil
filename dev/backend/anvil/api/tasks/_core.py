@@ -148,5 +148,5 @@ def _start_planner_run(conn, request: Request, tid: str, planner: str,
         extra_constraint=extra_constraint,
         replace_active=replace_active,
     )
-    events.publish("task", {"id": tid, "kind": "plan", "planner": planner})
+    events.publish_task(conn, {"id": tid, "kind": "plan", "planner": planner})
     return run

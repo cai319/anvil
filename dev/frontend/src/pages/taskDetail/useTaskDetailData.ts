@@ -20,7 +20,9 @@ import {
   isTaskReviewStateConflict,
   parseRevisionConflict,
 } from "../../api/errors";
-import { isPageVisible, useLiveRefresh } from "../../useLiveRefresh";
+import { useLiveRefresh } from "../../useLiveRefresh";
+import { matchesTaskEvent } from "../../refreshCoordinator";
+import { isAbortError } from "../../api/requestControl";
 import {
   buildTaskRefreshPlan, isTerminalTaskStatus, refreshCadence,
   type TaskRefreshPlan,
@@ -39,6 +41,7 @@ import {
 import {
   EMPTY_TIMELINE_PAGE_STATE, TIMELINE_PAGE_SIZE,
   applyEarlierTimelinePage, applyLatestTimelinePage,
+  applyTimelineDeltaPage, latestTimelineEventKey,
   type TimelinePageState,
 } from "./taskTimelinePage";
 import { buildDecisionsById, buildRelatedTaskIds } from "./taskDetailSelectors";
@@ -190,7 +193,6 @@ export function useTaskDetailData(id: string) {
   rolesRef.current = roles;
   // 首次可见加载补齐所有页签徽标数据；之后只按当前页签刷新。
   const bootstrapPendingRef = useRef(true);
-  const firstMountIdRef = useRef<string | null>(null);
 
   workflowSummaryRef.current = workflowSummary;
   viewingWorkflowRef.current = viewingWorkflow;
@@ -247,9 +249,9 @@ export function useTaskDetailData(id: string) {
   }, [displayWorkflowId, currentWorkflowVersion, tab, wfView, refreshExecution]);
 
   // #448：轮询只拉紧凑摘要；完整定义、历史/租约与切片按需加载。
-  const refreshWorkflowSummary = useCallback(() => {
+  const refreshWorkflowSummary = useCallback((signal?: AbortSignal) => {
     const req = ++workflowReqRef.current;
-    return api.getTaskWorkflowSummary(id)
+    return queries.taskWorkflowSummary(id, { signal })
       .then((summary) => {
         if (req !== workflowReqRef.current) return;
         const previous = workflowSummaryRef.current;
@@ -265,6 +267,7 @@ export function useTaskDetailData(id: string) {
       })
       .catch((e) => {
         if (req !== workflowReqRef.current) return;
+        if (isAbortError(e)) return;
         setWorkflowLoaded(true);
         if (isNotFound(e)) {
           workflowSummaryRef.current = null;
@@ -427,9 +430,11 @@ export function useTaskDetailData(id: string) {
   );
 
   const refreshRoleStates = useCallback(
-    () => api.getTaskRoleStates(id).then((res) => {
+    (signal?: AbortSignal) => queries.taskRoleStates(id, { signal }).then((res) => {
       setRoleStates(Object.fromEntries(res.roles.map((r) => [r.role_slug, r])));
-    }).catch(() => setRoleStates({})),
+    }).catch((e) => {
+      if (!isAbortError(e)) setRoleStates({});
+    }),
     [id],
   );
 
@@ -453,21 +458,50 @@ export function useTaskDetailData(id: string) {
         || onboarding.has(r.role_slug))));
   }, []);
 
-  /** 会话页数据：最近一页时间线、runs 摘要、澄清、决策与草稿。 */
-  const refreshChat = useCallback((t: Task) => Promise.all([
-    api.getTaskTimeline(id, { limit: TIMELINE_PAGE_SIZE }),
-    api.listTaskRuns(id),
-    api.getClarification(id).catch(() => null),
-    api.listTaskDecisions(id).catch(() => []),
-    refreshDrafts(),
-  ]).then(([tlPage, nextRuns, clarificationState, decisionsState]) => {
-    if (timelineIdRef.current !== id) return;
-    applyTimelineState(
-      applyLatestTimelinePage(timelineStateRef.current, tlPage));
-    applyRuns(t, nextRuns);
-    setClarification(clarificationState);
-    setDecisions(decisionsState);
-  }), [id, applyRuns, refreshDrafts, applyTimelineState]);
+  /**
+   * 会话页数据：时间线增量（after_id，溢出时回退最近一页）、runs 摘要、
+   * 澄清、决策与草稿。时间线请求可随 signal 取消，过期结果不会覆盖新任务。
+   */
+  const refreshChat = useCallback((t: Task, signal?: AbortSignal) => {
+    const current = timelineStateRef.current;
+    const anchor = latestTimelineEventKey(current.events);
+    const loadTimeline = async (): Promise<{
+      page: Awaited<ReturnType<typeof api.getTaskTimeline>>;
+      incremental: boolean;
+    }> => {
+      if (!anchor) {
+        const page = await queries.taskTimeline(id, {
+          limit: TIMELINE_PAGE_SIZE, signal,
+        });
+        return { page, incremental: false };
+      }
+      const delta = await queries.taskTimeline(id, {
+        limit: TIMELINE_PAGE_SIZE, after_id: anchor, signal,
+      });
+      if (!delta.has_more) return { page: delta, incremental: true };
+      // More newer rows than one delta page: refetch the latest page so no
+      // rows are skipped and the older-history cursor stays truthful.
+      const latest = await queries.taskTimeline(id, {
+        limit: TIMELINE_PAGE_SIZE, signal,
+      });
+      return { page: latest, incremental: false };
+    };
+    return Promise.all([
+      loadTimeline(),
+      queries.taskRuns(id, { signal }),
+      api.getClarification(id).catch(() => null),
+      api.listTaskDecisions(id).catch(() => []),
+      refreshDrafts(),
+    ]).then(([timelineResult, nextRuns, clarificationState, decisionsState]) => {
+      if (timelineIdRef.current !== id) return;
+      applyTimelineState(timelineResult.incremental
+        ? applyTimelineDeltaPage(timelineStateRef.current, timelineResult.page)
+        : applyLatestTimelinePage(timelineStateRef.current, timelineResult.page));
+      applyRuns(t, nextRuns);
+      setClarification(clarificationState);
+      setDecisions(decisionsState);
+    });
+  }, [id, applyRuns, refreshDrafts, applyTimelineState]);
 
   /** 向更早加载一页时间线（按游标；不重拉完整历史）。 */
   const loadEarlierTimeline = useCallback(async () => {
@@ -505,17 +539,17 @@ export function useTaskDetailData(id: string) {
    * 执行一个刷新计划：任务本体总是拉，其余分组按计划合并进同一个 Promise.all。
    * 这样一次刷新只发当前页签真正需要的请求，且同一数据不会被重复请求。
    */
-  const runRefresh = useCallback((plan: TaskRefreshPlan) => api.getTask(id)
+  const runRefresh = useCallback((plan: TaskRefreshPlan, signal?: AbortSignal) => api.getTask(id)
     .then((t) => {
       setTask(t);
       // 一次成功的加载必须清掉旧的瞬时错误，页面不能永久停在错误态。
       setError(null);
       setGone(false);
       const jobs: Promise<unknown>[] = [];
-      if (plan.chat) jobs.push(refreshChat(t));
+      if (plan.chat) jobs.push(refreshChat(t, signal));
       if (plan.workflow) {
         // 轮询先拿紧凑摘要；完整详情只在工作流页签且摘要变化/首次查看时按需拉取。
-        jobs.push(refreshWorkflowSummary().then(() => (
+        jobs.push(refreshWorkflowSummary(signal).then(() => (
           plan.workflowDetails ? refreshWorkflowOnDemand() : undefined
         )));
       } else if (plan.workflowDetails) {
@@ -523,11 +557,12 @@ export function useTaskDetailData(id: string) {
       }
       if (plan.deliverables) jobs.push(refreshDeliverables());
       if (plan.children) jobs.push(refreshChildren());
-      if (plan.roleStates) jobs.push(refreshRoleStates());
+      if (plan.roleStates) jobs.push(refreshRoleStates(signal));
       if (plan.findings) jobs.push(refreshFindingSummary(t));
       return Promise.all(jobs).then(() => t);
     })
     .catch((e) => {
+      if (isAbortError(e)) return null; // 过期/被取消的请求直接丢弃
       // 任务被删除：停止轮询（不再被 SSE tick 唤醒），给出可返回大厅的提示
       if (isNotFound(e)) setGone(true);
       else setError(String(e));
@@ -580,14 +615,14 @@ export function useTaskDetailData(id: string) {
    * - 之后每次只按当前页签取数；
    * - 隐藏页签由 useLiveRefresh 统一拦截，切回前台再补拉。
    */
-  const doRefresh = useCallback(() => {
+  const doRefresh = useCallback((ctx?: { signal?: AbortSignal }) => {
     const bootstrap = bootstrapPendingRef.current;
     if (bootstrap) bootstrapPendingRef.current = false;
     const jobs: Promise<unknown>[] = [runRefresh(buildTaskRefreshPlan({
       tab: tabRef.current,
       bootstrap,
       issueBoardEnabled: taskRef.current?.issue_board_enabled,
-    }))];
+    }), ctx?.signal)];
     if (bootstrap) jobs.push(loadMeta());
     return Promise.all(jobs);
   }, [runRefresh, loadMeta]);
@@ -619,22 +654,23 @@ export function useTaskDetailData(id: string) {
     applyTimelineState(EMPTY_TIMELINE_PAGE_STATE);
     // 新任务的下一次刷新要做一次 bootstrap（补齐页签徽标）。
     bootstrapPendingRef.current = true;
-    if (firstMountIdRef.current === null) {
-      // 首次挂载交给 useLiveRefresh(initial) 在可见时触发。
-      firstMountIdRef.current = id;
-      return;
-    }
-    if (firstMountIdRef.current === id) return;
-    firstMountIdRef.current = id;
-    // 同一组件切换任务时 useLiveRefresh 不会重跑 initial，这里主动触发一次。
-    if (isPageVisible()) void doRefresh();
   }, [id, gone, applyTimelineState]);
 
   useLiveRefresh(doRefresh, {
     enabled: !gone,
     initial: true,
-    match: (ev) => ev.topic === "tick"
-      || (ev.topic === "task" && ev.payload.id === id),
+    scope: `task:${id}`,
+    resetKey: id,
+    match: (ev) => {
+      if (ev.topic === "task") {
+        return matchesTaskEvent(
+          { topic: ev.topic, payload: ev.payload as Record<string, unknown> },
+          { taskId: id, version: taskRef.current?.updated_at ?? null },
+        );
+      }
+      if (ev.topic === "tick") return !isTerminalTaskStatus(taskRef.current?.status);
+      return false;
+    },
     tickMinGapMs: cadence.tickMinGapMs,
     pollMs: cadence.pollMs,
   });

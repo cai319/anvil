@@ -52,7 +52,7 @@ def start_clarification(tid: str, request: Request, body: dict | None = None,
             tid, planner, assignees=_assignee_slugs(conn, tid), reason=reason)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "kind": "clarify"})
+    events.publish_task(conn, {"id": tid, "kind": "clarify"})
     return {"clarification": services.clarification.get_state(conn, tid),
             "run": run}
 
@@ -82,7 +82,7 @@ def save_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    events.publish("task", {"id": tid, "kind": "clarification_brief"})
+    events.publish_task(conn, {"id": tid, "kind": "clarification_brief"})
     return state
 
 
@@ -158,7 +158,7 @@ def edit_clarification_brief(tid: str, body: dict, request: Request,
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    events.publish("task", {"id": tid, "kind": "clarification_brief"})
+    events.publish_task(conn, {"id": tid, "kind": "clarification_brief"})
     # 旧失败 planner run 会被自动恢复路径重排；先标为已取代，避免按旧简报规划。
     services.planning.supersede_failed_planner_runs(
         conn, tid, reason="brief_edited")
@@ -207,7 +207,7 @@ def import_workspace_brief(tid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    events.publish("task", {"id": tid, "kind": "clarification_brief"})
+    events.publish_task(conn, {"id": tid, "kind": "clarification_brief"})
     return result
 
 

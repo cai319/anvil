@@ -52,6 +52,7 @@ export function TaskDetail({ id }: { id: string }) {
       {tab === "findings" && task.issue_board_enabled && (
         <TaskFindingBoard
           taskId={id}
+          taskVersion={task.updated_at ?? null}
           onChanged={() => { void model.refresh(); }}
           initialFindingId={model.initialRoute.finding}
           onSummary={model.setFindingSummary}

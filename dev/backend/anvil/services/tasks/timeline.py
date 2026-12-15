@@ -315,17 +315,74 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     return _timeline_entries(conn, tid, rows)
 
 
+def _resolve_after_cursor(conn: sqlite3.Connection, tid: str,
+                          after_id: str) -> tuple[str, str]:
+    """Resolve an incremental anchor into ``(created_at, sort_key)``.
+
+    ``after_id`` may be the opaque continuation cursor returned by a previous
+    incremental page or the raw timeline row key (``activity-<id>`` /
+    ``audit-<id>``).  Unknown keys are rejected so a typo cannot silently
+    re-fetch the full history.
+    """
+    if not isinstance(after_id, str) or not after_id:
+        raise ValueError("invalid timeline after_id")
+    try:
+        return _decode_timeline_cursor(after_id)
+    except ValueError:
+        pass
+    key = after_id
+    if not key.startswith(("activity-", "audit-")):
+        raise ValueError("invalid timeline after_id")
+    src, raw_id = key.split("-", 1)
+    if not raw_id.isdigit():
+        raise ValueError("invalid timeline after_id")
+    table = "activities" if src == "activity" else "audit"
+    row = conn.execute(
+        f"SELECT created_at FROM {table} WHERE id=? AND task_id=?",
+        (int(raw_id), tid)).fetchone()
+    if row is None:
+        raise ValueError("unknown timeline after_id")
+    return str(row["created_at"]), key
+
+
 def timeline_page(conn: sqlite3.Connection, tid: str, *,
                   limit: int = 50,
-                  cursor: str | None = None) -> dict:
-    """Cursor-paginated task timeline (#447).
+                  cursor: str | None = None,
+                  after_id: str | None = None) -> dict:
+    """Cursor-paginated task timeline (#447) with incremental ``after_id`` (#450).
 
-    Without a cursor returns the most recent ``limit`` rows in chronological
-    order; ``next_cursor`` loads strictly older rows, so paging never repeats
-    or skips a row.  Ordering and field/thread/mention-lifecycle semantics are
-    identical to :func:`timeline`.
+    Without a cursor or ``after_id`` returns the most recent ``limit`` rows in
+    chronological order; ``next_cursor`` loads strictly older rows, so paging
+    never repeats or skips a row.  With ``after_id`` the query returns rows
+    strictly newer than the anchor in chronological order, so a chat refresh
+    only transfers the delta; if more than ``limit`` rows are pending,
+    ``next_cursor`` continues forward from the newest returned row.
+    Ordering and field/thread/mention-lifecycle semantics are identical to
+    :func:`timeline`.
     """
+    if cursor is not None and after_id is not None:
+        raise ValueError("cursor and after_id cannot be combined")
     size = max(1, min(int(limit or 50), 200))
+    if after_id is not None:
+        after_ts, after_key = _resolve_after_cursor(conn, tid, after_id)
+        rows = conn.execute(
+            f"SELECT * FROM ({_TIMELINE_UNION_SQL}) "
+            "WHERE (created_at > ? OR (created_at = ? AND sort_key > ?)) "
+            "ORDER BY created_at ASC, sort_key ASC LIMIT ?",
+            (tid, tid, after_ts, after_ts, after_key, size + 1)).fetchall()
+        has_more = len(rows) > size
+        page_rows = list(rows[:size])
+        items = _timeline_entries(conn, tid, page_rows)
+        next_cursor = None
+        if has_more and page_rows:
+            newest = page_rows[-1]
+            next_cursor = _encode_timeline_cursor(
+                str(newest["created_at"]), str(newest["sort_key"]))
+        return {
+            "items": items,
+            "next_cursor": next_cursor,
+            "has_more": has_more,
+        }
     cursor_ts: str | None = None
     cursor_key: str | None = None
     if cursor is not None:

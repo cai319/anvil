@@ -44,7 +44,7 @@ def reauto_task_knowledge_repos(tid: str, conn=Depends(get_db),
     repo_catalog.invalidate_catalog()
     services.knowledge_binding.auto_bind(conn, services.tasks.get(conn, tid) or task)
     task = services.tasks.get(conn, tid)
-    events.publish("task", {"id": tid, "kind": "knowledge-repos"})
+    events.publish_task(conn, {"id": tid, "kind": "knowledge-repos"})
     return _knowledge_repo_payload(conn, task)
 
 

@@ -165,6 +165,28 @@ def publish(topic: str, payload: dict | None = None) -> None:
             unsubscribe(sub)
 
 
+def publish_task(conn, payload: dict | None = None, *, tid: str | None = None,
+                 version: str | int | None = None) -> None:
+    """Broadcast a task event with canonical ``task_id`` and a revision stamp (#450).
+
+    Existing payloads only carried ``id``; the frontend refresh coordinator
+    needs an exact task id and a per-event revision so stale/duplicate events
+    can be filtered.  The default revision is the event publish timestamp
+    (monotonic relative to task state reads); callers may pass an explicit
+    version.  Payload keys stay backwards compatible.
+    """
+    body = dict(payload or {})
+    task_id = tid or body.get("task_id") or body.get("id")
+    if task_id:
+        body.setdefault("id", task_id)
+        body.setdefault("task_id", task_id)
+    if version is None:
+        version = now_iso()
+    if version is not None:
+        body.setdefault("version", version)
+    publish("task", body)
+
+
 def stats() -> dict:
     """订阅与背压可观测性：订阅数、当前队列深度、容量、丢弃/合并累计。"""
     with _guard:

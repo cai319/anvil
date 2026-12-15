@@ -65,10 +65,31 @@ export interface TaskQueryParams {
   status?: string;
 }
 
+export interface TaskTimelineQueryParams {
+  limit?: number;
+  cursor?: string | null;
+  after_id?: string | null;
+}
+
+export interface TaskPageQueryParams {
+  scope?: string;
+  status?: string;
+  workspace_id?: string;
+  parent_id?: string;
+  assignee?: string;
+  type?: string;
+  tag?: string;
+  include_archived?: boolean;
+  archived_only?: boolean;
+  limit?: number;
+  cursor?: string | null;
+}
+
 /** Explicit key builders. Keep every shared list's key here. */
 export const queryKeys = {
   roles: (opts?: { includeDeleted?: boolean }): QueryKey =>
     opts?.includeDeleted ? "roles:include_deleted" : "roles",
+  roleRuntimes: (): QueryKey => "roles:runtime",
   tasks: (params: TaskQueryParams = {}): QueryKey => {
     const parts = ["tasks"];
     if (params.workspace_id) parts.push(`workspace=${params.workspace_id}`);
@@ -78,6 +99,32 @@ export const queryKeys = {
     if (params.archived_only) parts.push("archived_only");
     return parts.join(":");
   },
+  taskPage: (params: TaskPageQueryParams = {}): QueryKey => {
+    const parts = ["tasks", "page"];
+    if (params.scope) parts.push(`scope=${params.scope}`);
+    if (params.status) parts.push(`status=${params.status}`);
+    if (params.workspace_id) parts.push(`workspace=${params.workspace_id}`);
+    if (params.parent_id) parts.push(`parent=${params.parent_id}`);
+    if (params.assignee) parts.push(`assignee=${params.assignee}`);
+    if (params.type) parts.push(`type=${params.type}`);
+    if (params.tag) parts.push(`tag=${params.tag}`);
+    if (params.include_archived) parts.push("include_archived");
+    if (params.archived_only) parts.push("archived_only");
+    if (params.limit != null) parts.push(`limit=${params.limit}`);
+    if (params.cursor) parts.push(`cursor=${params.cursor}`);
+    return parts.join(":");
+  },
+  taskTimeline: (taskId: string, params: TaskTimelineQueryParams = {}): QueryKey => {
+    const parts = ["task", taskId, "timeline"];
+    if (params.limit != null) parts.push(`limit=${params.limit}`);
+    if (params.cursor) parts.push(`cursor=${params.cursor}`);
+    if (params.after_id) parts.push(`after=${params.after_id}`);
+    return parts.join(":");
+  },
+  taskRuns: (taskId: string): QueryKey => `task:${taskId}:runs`,
+  taskWorkflowSummary: (taskId: string): QueryKey => `task:${taskId}:workflow-summary`,
+  taskRoleStates: (taskId: string): QueryKey => `task:${taskId}:role-states`,
+  activeRuns: (): QueryKey => "runs:active",
   channels: (): QueryKey => "channels",
   inbox: (): QueryKey => "inbox",
   freeze: (): QueryKey => "system:freeze",
@@ -85,7 +132,9 @@ export const queryKeys = {
 };
 
 /** Root keys invalidated by a reconnection: everything shared. */
-const RECONNECT_ROOTS: QueryKey[] = ["roles", "tasks", "channels", "inbox", "system"];
+const RECONNECT_ROOTS: QueryKey[] = [
+  "roles", "tasks", "task", "runs", "channels", "inbox", "system",
+];
 
 /** A prefix `tasks` matches `tasks` and `tasks:*`, but not `tasksheet` or `task`. */
 export function matchesQueryKey(prefix: QueryKey, key: QueryKey): boolean {
@@ -106,6 +155,15 @@ export function mutationInvalidations(method: string, path: string): QueryKey[] 
     keys.add("tasks");
     // Task review/gate/clarification changes move inbox entries.
     keys.add("inbox");
+    // Task detail/timeline/runs caches and live role runtime.
+    keys.add("task");
+    keys.add("runs");
+    keys.add("roles:runtime");
+  }
+  if (pathname === "/runs" || pathname.startsWith("/runs/")) {
+    keys.add("runs");
+    keys.add("task");
+    keys.add("roles:runtime");
   }
   if (pathname === "/roles" || pathname.startsWith("/roles/")) {
     keys.add("roles");
@@ -121,6 +179,14 @@ export function mutationInvalidations(method: string, path: string): QueryKey[] 
     keys.add("inbox");
     // Approving role suggestions can create/bind roles.
     keys.add("roles");
+    keys.add("task");
+    keys.add("runs");
+    keys.add("roles:runtime");
+  }
+  if (pathname.startsWith("/workflows/")) {
+    keys.add("task");
+    keys.add("runs");
+    keys.add("roles:runtime");
   }
   if (
     pathname.startsWith("/action-cards")
@@ -144,7 +210,7 @@ export function mutationInvalidations(method: string, path: string): QueryKey[] 
 
 /** Keys an SSE event can change. `tick` is high-frequency and must not invalidate. */
 export function eventInvalidations(topic: string): QueryKey[] {
-  if (topic === "task") return ["tasks", "inbox"];
+  if (topic === "task") return ["tasks", "inbox", "task", "runs", "roles:runtime"];
   if (topic === "proposal") return ["inbox"];
   if (topic === "connected") return [...RECONNECT_ROOTS];
   return [];

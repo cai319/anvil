@@ -42,7 +42,7 @@ def test_task_payload_documents_every_published_field():
     expected = {
         "id", "kind", "status", "deleted", "archived", "draft_id", "action",
         "finding_id", "planner", "by", "target", "role", "action_id",
-        "workflow_id", "round",
+        "workflow_id", "round", "version",
     }
     assert expected.issubset(set(sse_events.TaskEventPayload.model_fields))
 

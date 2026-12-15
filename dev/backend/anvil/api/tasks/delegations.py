@@ -113,7 +113,7 @@ def accept_delegation(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_a
         result = services.tasks.accept_delegation(conn, tid, actor)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result
 
 
@@ -129,7 +129,7 @@ def reject_delegation(tid: str, body: dict, conn=Depends(get_db),
             conn, tid, actor, str(body.get("feedback") or ""))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result
 
 
@@ -148,7 +148,7 @@ def withdraw_delegation(
             conn, tid, actor, reason=body.reason if body else None)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result
 
 
@@ -167,5 +167,5 @@ def accept_covered_delegation(
             conn, tid, actor, reason=body.reason if body else None)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result

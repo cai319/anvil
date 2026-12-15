@@ -80,7 +80,7 @@ def update_draft(did: str, body: dict, request: Request, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
     _audit_human_decision(conn, (result or {}).get("source_task"),
                           "board.draft.update", request, {"draft_id": did})
-    events.publish("task", {
+    events.publish_task(conn, {
         "id": (result or {}).get("source_task"),
         "kind": "board_draft",
         "status": (result or {}).get("status"),
@@ -122,7 +122,7 @@ def create_draft(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
         )
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {
+    events.publish_task(conn, {
         "id": draft.get("source_task"),
         "kind": "board_draft",
         "status": draft.get("status"),
@@ -240,7 +240,7 @@ def approve_drafts(body: dict, request: Request, conn=Depends(get_db),
                 "restart_running": bool(body.get("restart_running")),
                 "restart_reason": body.get("restart_reason"),
             })
-        events.publish("task", {
+        events.publish_task(conn, {
             "id": task_id,
             "kind": "board_draft",
             "status": row["status"] if row else "approved",
@@ -365,7 +365,7 @@ def _wake_role_approval_planners(conn, request: Request, result: dict) -> None:
             "planner": planner,
             "authorized": authorized,
         })
-        events.publish("task", {"id": task_id, "kind": "plan", "planner": planner})
+        events.publish_task(conn, {"id": task_id, "kind": "plan", "planner": planner})
 
 
 def _wake_rejected_planner(conn, request: Request, draft: dict,
@@ -412,7 +412,7 @@ def _wake_rejected_planner(conn, request: Request, draft: dict,
         )
     except Exception:  # noqa: BLE001 —— 唤醒失败不改变驳回结果
         return None
-    events.publish("task", {"id": task_id, "kind": "plan", "planner": planner})
+    events.publish_task(conn, {"id": task_id, "kind": "plan", "planner": planner})
     return {"run_id": run.get("id"), "planner": planner}
 
 
@@ -434,7 +434,7 @@ def reject_draft(body: dict, request: Request, conn=Depends(get_db),
         "feedback": body.get("feedback"),
         "human_decision": True,
     })
-    events.publish("task", {
+    events.publish_task(conn, {
         "id": draft.get("source_task"),
         "kind": "board_draft",
         "status": "rejected",

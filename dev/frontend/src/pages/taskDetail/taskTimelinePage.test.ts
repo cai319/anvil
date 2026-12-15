@@ -5,6 +5,8 @@ import {
   EMPTY_TIMELINE_PAGE_STATE,
   applyEarlierTimelinePage,
   applyLatestTimelinePage,
+  applyTimelineDeltaPage,
+  latestTimelineEventKey,
   mergeTimelineEvents,
   type TimelinePageState,
 } from "./taskTimelinePage";
@@ -116,5 +118,62 @@ describe("task timeline pagination state", () => {
     expect(merged.map((e) => e.key)).toEqual([
       "activity-10", "activity-2", "audit-2",
     ]);
+  });
+});
+
+describe("task timeline incremental delta (#450)", () => {
+  it("returns the latest row key as the incremental anchor", () => {
+    expect(latestTimelineEventKey([])).toBeNull();
+    const state = applyLatestTimelinePage(EMPTY_TIMELINE_PAGE_STATE, page(
+      [ev("activity-1", "t1"), ev("audit-2", "t2")], "c1", true,
+    ));
+    expect(latestTimelineEventKey(state.events)).toBe("audit-2");
+  });
+
+  it("appends only new rows and keeps loaded earlier history and cursor", () => {
+    let state = applyLatestTimelinePage(
+      EMPTY_TIMELINE_PAGE_STATE,
+      page([ev("activity-3", "t3"), ev("activity-4", "t4")], "c-old", true),
+    );
+    state = applyEarlierTimelinePage(
+      state, page([ev("activity-1", "t1"), ev("activity-2", "t2")], null, false));
+
+    const delta = applyTimelineDeltaPage(state, page([
+      ev("activity-4", "t4"), ev("activity-5", "t5"), ev("activity-6", "t6"),
+    ], null, false));
+
+    expect(delta.events.map((e) => e.key)).toEqual([
+      "activity-1", "activity-2", "activity-3", "activity-4",
+      "activity-5", "activity-6",
+    ]);
+    expect(delta.hasMore).toBe(false);
+    expect(delta.nextCursor).toBeNull();
+    expect(delta.loadedEarlier).toBe(true);
+  });
+
+  it("updates an existing row by key and sorts new rows chronologically", () => {
+    const state: TimelinePageState = applyLatestTimelinePage(
+      EMPTY_TIMELINE_PAGE_STATE,
+      page([ev("activity-1", "t1"), ev("activity-2", "t2")], "c1", true),
+    );
+    const updated = { ...ev("activity-2", "t2"), payload: { body: "changed" } };
+    const delta = applyTimelineDeltaPage(state, page([
+      ev("activity-3", "t3"), updated,
+    ], null, false));
+    expect(delta.events.map((e) => e.key)).toEqual([
+      "activity-1", "activity-2", "activity-3",
+    ]);
+    expect(delta.events[1].payload.body).toBe("changed");
+    // The older-history continuation cursor is preserved.
+    expect(delta.nextCursor).toBe("c1");
+    expect(delta.hasMore).toBe(true);
+  });
+
+  it("seeds an empty timeline from the first non-empty delta", () => {
+    const delta = applyTimelineDeltaPage(EMPTY_TIMELINE_PAGE_STATE, page([
+      ev("activity-10", "t10"),
+    ], null, false));
+    expect(delta.events.map((e) => e.key)).toEqual(["activity-10"]);
+    expect(delta.loadedEarlier).toBe(false);
   });
 });

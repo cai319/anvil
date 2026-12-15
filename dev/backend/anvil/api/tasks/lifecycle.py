@@ -23,7 +23,7 @@ def delete_task(tid: str, force: bool = False, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
     if not deleted:
         raise HTTPException(status_code=404, detail="task not found")
-    events.publish("task", {"id": tid, "deleted": True})
+    events.publish_task(conn, {"id": tid, "deleted": True})
     return None
 
 
@@ -36,7 +36,7 @@ def cancel_task(tid: str, conn=Depends(get_db), auth: Auth = Depends(require_hum
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result
 
 
@@ -73,7 +73,7 @@ def reopen_task(tid: str, request: Request, conn=Depends(get_db),
                     orch.pump(request.app.state.db_path, item["run_id"], "resume", {})
                 except Exception:  # noqa: BLE001 —— 唤醒失败由 scheduler 兜底
                     pass
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result
 
 
@@ -85,7 +85,7 @@ def archive_task(tid: str, conn=Depends(get_db), auth: Auth = Depends(require_hu
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "archived": True})
+    events.publish_task(conn, {"id": tid, "archived": True})
     return result
 
 
@@ -95,7 +95,7 @@ def unarchive_task(tid: str, conn=Depends(get_db), auth: Auth = Depends(require_
         result = services.tasks.unarchive(conn, tid, auth.role)
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
-    events.publish("task", {"id": tid, "archived": False})
+    events.publish_task(conn, {"id": tid, "archived": False})
     return result
 
 
@@ -140,5 +140,5 @@ def patch_task(tid: str, body: TaskPatch, force: bool = False,
         raise HTTPException(status_code=409, detail=str(exc))
     if t is None:
         raise HTTPException(status_code=404, detail="task not found")
-    events.publish("task", {"id": tid, "kind": "knowledge-repos"})
+    events.publish_task(conn, {"id": tid, "kind": "knowledge-repos"})
     return t

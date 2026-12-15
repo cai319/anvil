@@ -225,6 +225,28 @@ describe("task timeline pagination request shape", () => {
     expect(url).toBe("/api/v1/tasks/T-1/timeline?limit=50&cursor=abc_123");
   });
 
+  it("requests an incremental delta with after_id", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.getTaskTimeline("T-1", { limit: 50, after_id: "activity-9" });
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks/T-1/timeline?limit=50&after_id=activity-9");
+  });
+
+  it("forwards an abort signal so stale timeline reads can be cancelled", async () => {
+    const { tasksApi } = await import("./tasks");
+    const controller = new AbortController();
+    const pending = tasksApi.getTaskTimeline(
+      "T-1", { limit: 50, signal: controller.signal },
+    );
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.signal).toBeTruthy();
+    controller.abort();
+    expect((init.signal as AbortSignal).aborted).toBe(true);
+    await pending;
+  });
+
   it("walks cursor pages in chronological order for full-history consumers", async () => {
     const item = (key: string, ts: string) => ({
       key, ts, kind: "comment", role: "dev", task_id: "T-1", run_id: null,

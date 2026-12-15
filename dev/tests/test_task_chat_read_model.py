@@ -67,7 +67,7 @@ HISTORY_BASE = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 def _seed_history(conn, tid: str, count: int, start_second: int = 0) -> None:
     for i in range(count):
-        ts = (HISTORY_BASE + timedelta(seconds=i)).isoformat()
+        ts = (HISTORY_BASE + timedelta(seconds=start_second + i)).isoformat()
         conn.execute(
             "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
             "created_at) VALUES (?,?,?,?,?)",
@@ -220,5 +220,37 @@ def test_timeline_thread_resolution_matches_full_timeline_across_pages(tmp_path)
         assert by_key[f"activity-{child}"]["reply_to"] == str(mid)
         assert by_key[f"activity-{early_child}"]["thread_id"] == "thread-root2"
         assert by_key[f"activity-{early_child}"]["reply_to"] == str(root2)
+    finally:
+        conn.close()
+
+
+def test_timeline_after_id_sql_count_is_constant_as_history_grows(tmp_path):
+    conn = connect(str(tmp_path / "timeline-delta.db"))
+    try:
+        for tid, history in (("T-DELTA-SMALL", 5), ("T-DELTA-LARGE", 400)):
+            _seed_task(conn, tid)
+            _seed_history(conn, tid, history)
+            _seed_mentions(conn, tid, 40 if history > 100 else 2)
+        # Anchor both tasks on their latest existing row.
+        small_latest = tasks_service.timeline_page(conn, "T-DELTA-SMALL", limit=1)
+        large_latest = tasks_service.timeline_page(conn, "T-DELTA-LARGE", limit=1)
+        assert small_latest["items"] and large_latest["items"]
+        small_anchor = small_latest["items"][-1]["key"]
+        large_anchor = large_latest["items"][-1]["key"]
+        _seed_history(conn, "T-DELTA-SMALL", 3, start_second=300000)
+        _seed_history(conn, "T-DELTA-LARGE", 3, start_second=300000)
+
+        small_rec = _QueryRecorder(conn)
+        small = tasks_service.timeline_page(
+            small_rec, "T-DELTA-SMALL", limit=50, after_id=small_anchor)
+        large_rec = _QueryRecorder(conn)
+        large = tasks_service.timeline_page(
+            large_rec, "T-DELTA-LARGE", limit=50, after_id=large_anchor)
+
+        assert len(small["items"]) == 3
+        assert len(large["items"]) == 3
+        # Constant bounded query count: delta never falls back to full history.
+        assert len(small_rec.queries) == len(large_rec.queries)
+        assert len(large_rec.queries) <= 20, large_rec.queries
     finally:
         conn.close()
