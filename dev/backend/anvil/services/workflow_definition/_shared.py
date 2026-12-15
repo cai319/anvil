@@ -25,6 +25,21 @@ def _hint_flag(value, where: str) -> int:
     return definition_contract.parse_hint_flag(value, where=where)
 
 
+def _insert_workflow_step_row(conn: sqlite3.Connection, row: dict) -> None:
+    """Insert one ``workflow_steps`` row from a column-dict.
+
+    Lets callers merge the DefinitionContract metadata projection without
+    maintaining positional INSERT column lists.
+    """
+    columns = list(row)
+    conn.execute(
+        "INSERT INTO workflow_steps ("
+        + ", ".join(columns) + ") VALUES ("
+        + ",".join("?" for _ in columns) + ")",
+        tuple(row[column] for column in columns),
+    )
+
+
 # ---- loop body 审核/证据元数据 -------------------------------------------
 #
 # loop 展开会重建 body 步骤；展开前必须先把 decision/evidence 元数据规范化并
