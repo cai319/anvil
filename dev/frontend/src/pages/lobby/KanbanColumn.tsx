@@ -1,5 +1,5 @@
 import type { DragEvent, ReactNode } from "react";
-import type { Task } from "../../api/client";
+import type { TaskListItem } from "../../api/client";
 import type { TaskStatus } from "../../generated/statusVocabulary";
 import { Icon } from "../../components/Icon";
 import { headWindow } from "../../listWindow";
@@ -8,7 +8,7 @@ import type { ColumnMeta } from "./lobbyBoard";
 
 interface KanbanColumnProps {
   status: TaskStatus;
-  tasks: Task[];
+  tasks: TaskListItem[];
   collapsed: boolean;
   meta: ColumnMeta;
   cardLimit: number;
@@ -17,7 +17,7 @@ interface KanbanColumnProps {
   onShowMore: () => void;
   onDragEnterColumn: () => void;
   onDrop: () => void;
-  renderCard: (task: Task) => ReactNode;
+  renderCard: (task: TaskListItem) => ReactNode;
 }
 
 const COLUMN_TONE: Record<TaskStatus, "gray" | "orange" | "yellow" | "green"> = {

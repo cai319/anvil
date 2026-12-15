@@ -2407,6 +2407,28 @@ def _migrate_lobby_indexes_v1(conn: sqlite3.Connection) -> None:
         "ON runs(task_id, role_slug, started_at DESC)")
 
 
+def _migrate_task_list_indexes_v1(conn: sqlite3.Connection) -> None:
+    """#449: cursor-paginated task list window indexes (idempotent).
+
+    Additive only (no schema-version bump, ADR-0009); same-v5 restarts re-run
+    the ``IF NOT EXISTS`` statements so a dropped index is restored. Covers
+    the lobby's ``archived_at``/status/workspace filters plus the deterministic
+    ``created_at DESC, id DESC`` cursor order.
+    """
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS idx_tasks_list_created "
+        "ON tasks(archived_at, created_at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_list_status "
+        "ON tasks(archived_at, status, created_at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_list_workspace "
+        "ON tasks(workspace_id, archived_at, created_at DESC, id DESC)",
+    ):
+        try:
+            conn.execute(stmt)
+        except sqlite3.OperationalError:
+            pass
+
+
 def _migrate_retention_indexes_v1(conn: sqlite3.Connection) -> None:
     """#452: history retention cutoff / rollback lookup indexes (idempotent).
 
