@@ -1,12 +1,13 @@
 """Plan-first dispatch and planner wake-up."""
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 
 from ... import config, services
 from ...deps import Auth, get_auth, get_db, require_human
 from ...util import now_iso
 from .. import events
+from .. import jobs as jobs_api
 from ._core import (
     _assert_session_task, _assignee_slugs, _clarify_if_needed,
     _start_planner_run, router,
@@ -14,7 +15,8 @@ from ._core import (
 
 
 @router.post("/{tid}/plan", status_code=201)
-def plan_task(tid: str, request: Request, conn=Depends(get_db),
+def plan_task(tid: str, request: Request, response: Response,
+              conn=Depends(get_db),
               auth: Auth = Depends(require_human)):
     """P1-0 计划先行：唤醒 planner 角色生成工作流草案（只拉起 planner，其余角色等批准后按依赖自动派发）。"""
     _assert_session_task(conn, auth, tid)
@@ -41,14 +43,19 @@ def plan_task(tid: str, request: Request, conn=Depends(get_db),
     # onboarding 助理（Cindy）不是任务参与角色，但可以为任意任务做规划。
     if planner not in assignees and not services.roles.is_onboarding(conn, planner):
         raise HTTPException(status_code=409, detail=f"planner {planner} is not a task assignee")
-    clarified = _clarify_if_needed(conn, request, tid, planner, assignees)
+    clarified = _clarify_if_needed(
+        conn, request, tid, planner, assignees, response=response, auth=auth,
+        defer_pump=True)
     if clarified:
         return clarified
-    return _start_planner_run(conn, request, tid, planner, assignees)
+    return _start_planner_run(
+        conn, request, tid, planner, assignees, response=response, auth=auth,
+        defer_pump=True)
 
 
 @router.post("/{tid}/dispatch", status_code=201)
-def dispatch_task(tid: str, request: Request, conn=Depends(get_db),
+def dispatch_task(tid: str, request: Request, response: Response,
+                  conn=Depends(get_db),
                   auth: Auth = Depends(require_human)):
     """派发任务（owner 2026-10-19 计划先行默认化）。
 
@@ -142,21 +149,34 @@ def dispatch_task(tid: str, request: Request, conn=Depends(get_db),
     if planner:
         if planner not in assignees and not services.roles.is_onboarding(conn, planner):
             raise HTTPException(status_code=409, detail=f"planner {planner} is not a task assignee")
-        clarified = _clarify_if_needed(conn, request, tid, planner, assignees)
+        clarified = _clarify_if_needed(
+            conn, request, tid, planner, assignees, response=response,
+            auth=auth, defer_pump=True)
         if clarified:
             return clarified
-        run = _start_planner_run(conn, request, tid, planner, assignees)
+        run = _start_planner_run(
+            conn, request, tid, planner, assignees, response=response,
+            auth=auth, defer_pump=True)
         return {"mode": "planning", "planner": planner, "run": run}
 
     runs = []
     orch = getattr(request.app.state, "orchestrator", None)
+    if orch:
+        from ._core import _ensure_task_workspace
+        _ensure_task_workspace(conn, tid)
     for role in assignees:
         existing = services.runs.find_active_run(conn, tid, role, slice_key=None)
         run = existing or services.runs.create_run(conn, role, tid)
         if not existing and orch:
-            try:
-                orch.pump(request.app.state.db_path, run["id"], "wake", {})
-            except Exception:  # noqa: BLE001
-                pass
+            job = jobs_api.dispatch_pump_job(
+                request, run_id=run["id"], event="wake", auth=auth,
+                owner_task_id=tid)
+            if job is not None:
+                jobs_api.set_job_header(response, job)
+            else:
+                try:
+                    orch.pump(request.app.state.db_path, run["id"], "wake", {})
+                except Exception:  # noqa: BLE001
+                    pass
         runs.append(run)
     return {"mode": "direct", "runs": runs}

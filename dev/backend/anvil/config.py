@@ -317,6 +317,17 @@ BACKUP_CHECK_SECONDS = float(_env("ANVIL_BACKUP_CHECK_SECONDS", "3600"))
 
 # 历史保留与孤儿清理（#452）：可配置保留期 + 调度维护 phase。
 # 清理事件/审计/租约/检索事件/终态 checkpoints/工作区/run home/角色日志/沙箱/备份。
+# #453: unified background jobs (bounded worker pool independent from the
+# HTTP request threadpool). Long / external operations submit here.
+BACKGROUND_JOB_WORKERS = max(1, int(_env("ANVIL_BACKGROUND_JOB_WORKERS", "2")))
+BACKGROUND_JOB_MAX_PENDING = max(1, int(_env("ANVIL_BACKGROUND_JOB_MAX_PENDING", "64")))
+BACKGROUND_JOB_TIMEOUT_SECONDS = float(
+    _env("ANVIL_BACKGROUND_JOB_TIMEOUT_SECONDS", "120"))
+BACKGROUND_JOB_RETRY_DELAY_SECONDS = max(
+    0.0, float(_env("ANVIL_BACKGROUND_JOB_RETRY_DELAY_SECONDS", "0")))
+TASK_DELETE_CLEANUP_MAX_ATTEMPTS = max(
+    1, int(_env("ANVIL_TASK_DELETE_CLEANUP_MAX_ATTEMPTS", "3")))
+
 HISTORY_RETENTION_ENABLED = _env("ANVIL_HISTORY_RETENTION", "1") != "0"
 HISTORY_RETENTION_INTERVAL_SECONDS = float(
     _env("ANVIL_HISTORY_RETENTION_INTERVAL_SECONDS", "3600"))

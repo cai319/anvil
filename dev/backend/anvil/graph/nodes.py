@@ -884,7 +884,8 @@ def _event_recovery_reason(state: dict | None) -> str | None:
 
 def _project_run(conn: sqlite3.Connection, run: dict, *,
                  mark_status: bool = True, memo=None,
-                 recovery_reason: str | None = None) -> None:
+                 recovery_reason: str | None = None,
+                 projectable_statuses: tuple[str, ...] | None = None) -> None:
     """执行一次投影（CLAUDE.md/AGENTS.md + skills/MCP）；幂等。
 
     ``memo``（``WakeMemo``）与同一次唤醒的上下文包共享知识与原则计算。
@@ -991,9 +992,13 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
     if mark_status:
         # CAS：投影只允许从 created/projecting/suspended 进入 projecting；
         # 若并发已把 run 推到 running 或终态，不覆盖（终态不可复活）。
+        # #453: background dispatch preparation additionally excludes a run
+        # that was externally suspended after the request returned.
         runs_service.set_status(
             conn, run_id, "projecting",
-            from_statuses=run_status.PROJECTABLE_RUN_STATUSES,
+            from_statuses=(projectable_statuses
+                           if projectable_statuses is not None
+                           else run_status.PROJECTABLE_RUN_STATUSES),
             recovery_reason=recovery_reason)
 
 
@@ -1043,16 +1048,24 @@ def project_node(state: dict, config) -> dict:
         if run_delivery.is_queued(conn, run_id):
             return {}
         effective = _effective(conn, run)
+        dispatch_prepare = bool(
+            isinstance(state, dict)
+            and (state.get("payload") or {}).get("_dispatch_prepare"))
+        projectable = (("created", "projecting") if dispatch_prepare
+                       else run_status.PROJECTABLE_RUN_STATUSES)
+        if dispatch_prepare and run.get("status") not in projectable:
+            return {}
         # 持久会话：投影推迟到 daemon 实际投递前，避免排队任务覆盖正在执行任务的
         # 共享 CLAUDE.md/.claude。one-shot 仍在此投影。
         recovery_reason = _event_recovery_reason(state)
         if app_config.DEFERRED_PROJECTION and _persistent_session(conn, effective):
             runs_service.set_status(
                 conn, run_id, "projecting",
-                from_statuses=run_status.PROJECTABLE_RUN_STATUSES,
+                from_statuses=projectable,
                 recovery_reason=recovery_reason)
             return {}
-        _project_run(conn, run, recovery_reason=recovery_reason)
+        _project_run(conn, run, recovery_reason=recovery_reason,
+                     projectable_statuses=projectable)
         return {}
     finally:
         conn.close()

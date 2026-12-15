@@ -1,7 +1,8 @@
 """Task lifecycle: delete, cancel, reopen, archive, patch."""
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 
 from ... import services
 from ...deps import Auth, get_auth, get_db, require_human
@@ -9,21 +10,46 @@ from ..access import enforce_task_permission
 from ...schemas import TaskOut, TaskPatch
 from ...services.tasks import ConflictError
 from .. import events
+from .. import jobs as jobs_api
 from ._core import router
 
 
 @router.delete("/{tid}", status_code=204)
-def delete_task(tid: str, force: bool = False, conn=Depends(get_db),
+def delete_task(tid: str, request: Request, response: Response,
+                force: bool = False, conn=Depends(get_db),
                 auth: Auth = Depends(require_human)):
-    """物理删除任务（含 runs/评论/依赖）。有活跃 run 或子任务时需 force=true。"""
+    """物理删除任务（含 runs/评论/依赖）。有活跃 run 或子任务时需 force=true。
+
+    数据库状态迁移同步完成并立即返回；大 workspace/worktree/日志清理在后台
+    job 中异步执行（可在响应头 ``X-Anvil-Job-Id`` 或 ``GET /jobs`` 查询/重试）。
+    """
     enforce_task_permission(conn, tid, "task.delete")
+    cleanup_sink: dict = {}
     try:
-        deleted = services.tasks.delete(conn, tid, force=force, role=auth.role)
+        deleted = services.tasks.delete(
+            conn, tid, force=force, role=auth.role,
+            manager=getattr(request.app.state, "background_jobs", None),
+            cleanup_sink=cleanup_sink)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     if not deleted:
         raise HTTPException(status_code=404, detail="task not found")
+    jobs_api.set_job_header(response, cleanup_sink.get("job"))
     events.publish("task", {"id": tid, "deleted": True})
+    if (request.query_params.get("async", "").strip().lower()
+            in ("1", "true", "yes", "on")):
+        job = cleanup_sink.get("job")
+        if job is not None:
+            handle = jobs_api.enrich_job(job)
+            return JSONResponse(
+                status_code=202,
+                content={
+                    "task_id": tid,
+                    "deleted": True,
+                    **handle,
+                },
+                headers={"Location": handle["status_url"]},
+            )
     return None
 
 

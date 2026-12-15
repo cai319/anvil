@@ -201,3 +201,85 @@ def test_force_delete_clears_clarification_ledger(tmp_path, monkeypatch):
         "SELECT 1 FROM clarification_answers WHERE source_activity_id=?",
         (activity_id,)).fetchone() is None
     conn.close()
+
+
+def test_delete_removes_workspace_worktree_and_logs_inline_without_manager(
+        tmp_path, monkeypatch):
+    """Direct service callers keep synchronous cleanup; stronger assertions."""
+    from pathlib import Path
+
+    from anvil.services import task_workspace
+
+    data = tmp_path / "data"
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
+    conn = connect(str(tmp_path / "delete-artifacts.db"))
+    try:
+        task = tasks_service.create(conn, title="清理文件")
+        tid = task["id"]
+        ws = task_workspace.ensure(conn, tid)
+        workspace = Path(ws["path"])
+        (workspace / "work").mkdir(parents=True, exist_ok=True)
+        (workspace / "work" / "a.txt").write_text("a", encoding="utf-8")
+        run_id = "R-ART"
+        worktree = data / "worktrees" / run_id
+        worktree.mkdir(parents=True)
+        (worktree / "x").write_text("x", encoding="utf-8")
+        log_path = data / "agents" / "dev" / "logs" / f"run-{run_id}.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("log\n", encoding="utf-8")
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "worktree_path, log_path) VALUES (?,?,?, 'completed', ?,?,?)",
+            (run_id, "dev", tid, now, str(worktree), str(log_path)))
+        conn.commit()
+
+        assert tasks_service.delete(conn, tid, force=True, role="human") is True
+        assert not workspace.exists()
+        assert not worktree.exists()
+        assert not log_path.exists()
+        assert tasks_service.get(conn, tid) is None
+    finally:
+        conn.close()
+
+
+def test_orphan_cleanup_reclaims_deleted_workspace_and_orphan_worktree(
+        tmp_path, monkeypatch):
+    """#453 fallback: HistoryRetention matches deleted workspaces/worktrees."""
+    from pathlib import Path
+
+    from anvil.services import history_retention, task_workspace
+
+    data = tmp_path / "data"
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
+    conn = connect(str(tmp_path / "delete-fallback.db"))
+    try:
+        task = tasks_service.create(conn, title="待清理")
+        tid = task["id"]
+        ws = task_workspace.ensure(conn, tid)
+        workspace = Path(ws["path"])
+        (workspace / "work").mkdir(parents=True, exist_ok=True)
+        (workspace / "work" / "a.txt").write_text("a", encoding="utf-8")
+        task_workspace.mark_deleted(conn, tid)
+        conn.execute("DELETE FROM tasks WHERE id=?", (tid,))
+        orphan_wt = data / "worktrees" / "R-GONE"
+        orphan_wt.mkdir(parents=True)
+        (orphan_wt / "x").write_text("x", encoding="utf-8")
+        conn.commit()
+
+        result = history_retention.cleanup_orphans(conn)
+        assert tid in result["removed"]["task_workspaces"]
+        assert "R-GONE" in result["removed"]["worktrees"]
+        assert result["worktrees"] == 1
+        assert not workspace.exists()
+        assert not orphan_wt.exists()
+        second = history_retention.cleanup_orphans(conn)
+        assert second["task_workspaces"] == 0
+        assert second["worktrees"] == 0
+    finally:
+        conn.close()

@@ -118,6 +118,17 @@ class SandboxJobStatus(str, Enum):
     rejected = "rejected"
 
 
+class BackgroundJobStatus(str, Enum):
+    """background_jobs.status（#453 unified background jobs）。"""
+
+    queued = "queued"
+    running = "running"
+    succeeded = "succeeded"
+    failed = "failed"
+    timed_out = "timed_out"
+    canceled = "canceled"
+
+
 class DispatchStatus(str, Enum):
     """task_dispatches.status 的派生视图（``_attach_dispatch_status``）。
 
@@ -243,6 +254,8 @@ ROLE_RUNTIME_STATUSES: tuple[str, ...] = tuple(
 TASK_ROLE_STATES: tuple[str, ...] = tuple(state.value for state in TaskRoleState)
 SANDBOX_JOB_STATUSES: tuple[str, ...] = tuple(
     status.value for status in SandboxJobStatus)
+BACKGROUND_JOB_STATUSES: tuple[str, ...] = tuple(
+    status.value for status in BackgroundJobStatus)
 DISPATCH_STATUSES: tuple[str, ...] = tuple(
     status.value for status in DispatchStatus)
 FINDING_STATUSES: tuple[str, ...] = tuple(

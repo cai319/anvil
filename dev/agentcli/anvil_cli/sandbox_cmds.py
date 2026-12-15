@@ -41,13 +41,15 @@ def sandbox_self_check_cmd(
         False, "--force", help="忽略金丝雀缓存重跑（修复环境后使用）"),
     runtime_id: str = typer.Option(
         None, "--runtime", help="只检查指定运行时（默认 DEFAULT_RUNTIME）"),
+    async_mode: bool = typer.Option(
+        False, "--async", help="立即返回 job handle（随后用 anvil job wait/status 查询）"),
     json_out: bool = typer.Option(False, "--json"),
 ):
     """运行沙箱自检：profile 预检 + 目标运行时的真实 Bash 金丝雀。"""
     _human_only("self-check")
-    _emit(_call("POST", "/api/v1/sandbox/self-check", {
-        "force": bool(force), "runtime_id": runtime_id,
-    }), json_out)
+    body = {"force": bool(force), "runtime_id": runtime_id}
+    params = {"async": "true"} if async_mode else None
+    _emit(_call("POST", "/api/v1/sandbox/self-check", body, params), json_out)
 
 
 @sandbox_app.command("provision")

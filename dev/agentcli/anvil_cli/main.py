@@ -44,6 +44,7 @@ from . import role_cmds  # noqa: F401,E402
 from . import poc_cmds  # noqa: F401,E402
 from . import check_cmds  # noqa: F401,E402
 from . import sandbox_cmds  # noqa: F401,E402
+from . import job_cmds  # noqa: F401,E402
 from . import action_cmds  # noqa: F401,E402
 from . import inbox_cmds  # noqa: F401,E402
 from . import subagent_cmds  # noqa: F401,E402
