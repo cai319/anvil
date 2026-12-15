@@ -189,3 +189,92 @@ describe("delegation closeout request shape", () => {
     expect(JSON.parse(String(init.body))).toEqual({});
   });
 });
+
+describe("task timeline pagination request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse({
+      items: [], next_cursor: null, has_more: false,
+    }));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("requests the latest page with limit and no cursor by default", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.getTaskTimeline("T-1", { limit: 50 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks/T-1/timeline?limit=50");
+  });
+
+  it("passes the opaque cursor to load an older page", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.getTaskTimeline("T-1", { limit: 50, cursor: "abc_123" });
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks/T-1/timeline?limit=50&cursor=abc_123");
+  });
+
+  it("walks cursor pages in chronological order for full-history consumers", async () => {
+    const item = (key: string, ts: string) => ({
+      key, ts, kind: "comment", role: "dev", task_id: "T-1", run_id: null,
+      seq: null, workflow_id: null, step_id: null, cycle_key: null,
+      execution_no: null, thread_id: null, reply_to: null, payload: {},
+    });
+    fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("cursor=c1")) {
+        return okResponse({
+          items: [item("activity-1", "t1"), item("activity-2", "t2")],
+          next_cursor: null, has_more: false,
+        });
+      }
+      return okResponse({
+        items: [item("activity-3", "t3"), item("activity-4", "t4")],
+        next_cursor: "c1", has_more: true,
+      });
+    });
+    vi.stubGlobal("window", { fetch: fetchMock });
+    const { tasksApi } = await import("./tasks");
+
+    const events = await tasksApi.getAllTaskTimeline("T-1", 2);
+
+    expect(events.map((e) => e.key)).toEqual([
+      "activity-1", "activity-2", "activity-3", "activity-4",
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("run list summary request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse([]));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps task run list on /runs?task_id= (compact summaries)", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.listTaskRuns("T/1");
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/runs?task_id=T%2F1");
+  });
+});

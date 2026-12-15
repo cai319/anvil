@@ -571,6 +571,50 @@
         "Mapping manifest: dev/contracts/historical_regression_map.json (printed by dev/scripts/verify-acceptance.sh --list).",
         "Existing areas ①-⑥ and all prior checks are unchanged; this area only appends references and gap-regression tests."
       ]
+    },
+    {
+      "id": "8",
+      "title": "task chat read model (#447)",
+      "summary": "Cursor-paginated task timeline with batch Human Mention Lifecycle/delivery/thread resolution (ADR-0015 parity), compact run-list summaries with full run detail retained, and frontend latest-page loading with cursor 'load earlier'.",
+      "criteria": [
+        "任务时间线默认返回最近一页，游标前后翻页不重复/不遗漏，顺序/字段/线程关系与全量读模型一致",
+        "分页下 Human Mention Lifecycle 状态、reason、responded、human_activity 与投递状态和单条解析一致",
+        "时间线页 SQL 查询数不随历史或 mention 数线性增长",
+        "run 列表（含 ?task_id=）返回紧凑摘要且不含 prompt/profile_snapshot 等重字段；run 详情保留完整字段",
+        "前端任务会话页按游标加载更早历史，刷新计划/终态行为保持不变"
+      ],
+      "checks": [
+        {
+          "label": "Paginated timeline, batch mention lifecycle and compact run summaries (#447)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_task_timeline_pagination.py::test_timeline_default_page_is_latest_and_cursor_walks_without_gaps",
+            "tests/api/test_task_timeline_pagination.py::test_timeline_cursor_rejects_garbage_and_missing_task_is_404",
+            "tests/api/test_task_timeline_pagination.py::test_paginated_timeline_preserves_lifecycle_delivery_and_threads",
+            "tests/test_task_chat_read_model.py::test_timeline_page_sql_count_is_constant_as_history_and_mentions_grow",
+            "tests/test_task_chat_read_model.py::test_timeline_thread_resolution_matches_full_timeline_across_pages",
+            "tests/test_task_chat_read_model.py::test_run_list_summary_omits_prompt_and_profile_snapshot",
+            "tests/test_mention_lifecycle.py::test_batch_lifecycle_matches_single_for_every_state",
+            "tests/test_mention_lifecycle.py::test_batch_lifecycle_matches_single_with_scope",
+            "tests/api/test_run_summary_contract.py::test_run_lists_return_compact_summaries_without_heavy_fields",
+            "tests/api/test_run_summary_contract.py::test_run_detail_retains_full_fields"
+          ]
+        },
+        {
+          "label": "Task chat frontend pagination + run summary contract (#447)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/pages/taskDetail/taskTimelinePage.test.ts",
+            "src/api/tasks.test.ts",
+            "src/api/schemaTypes.test.ts",
+            "src/pages/taskDetail/taskRefreshPlan.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Existing timeline/run regression tests were migrated to the paginated envelope and run detail endpoint without weakening their assertions; area 5 still runs the complete frontend tsc + vitest suite."
+      ]
     }
   ]
 }

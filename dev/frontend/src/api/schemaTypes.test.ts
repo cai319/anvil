@@ -2,7 +2,9 @@ import { describe, expectTypeOf, it } from "vitest";
 import type { components } from "./schema";
 import type {
   DecisionAuthority,
+  Run,
   RunStatus,
+  RunSummary,
   TaskWeightResult,
   WorkflowStepStatus,
   WorkflowWeight,
@@ -32,6 +34,12 @@ describe("API types derived from generated OpenAPI schema", () => {
       | "failed"
       | "abandoned"
     >();
+  });
+
+  it("Run list summaries and full run detail come from generated schemas", () => {
+    expectTypeOf<RunSummary>().toEqualTypeOf<Required<Schemas["RunSummaryOut"]>>();
+    expectTypeOf<Run>().toEqualTypeOf<Required<Schemas["RunOut"]>>();
+    expectTypeOf<RunSummary["status"]>().toEqualTypeOf<RunStatus>();
   });
 
   it("WorkflowWeight is the generated workflow weight literal", () => {

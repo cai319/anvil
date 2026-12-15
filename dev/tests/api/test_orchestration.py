@@ -92,7 +92,7 @@ async def test_review_approve_mentions_downstream(client):
     await client.post(f"{API}/tasks/T-DES/claim", json={}, headers=auth_headers("designer"))
     await client.post(f"{API}/tasks/T-DES/submit", json={"summary": "x"}, headers=auth_headers("designer"))
     await client.post(f"{API}/tasks/T-DES/review", json={"approve": True}, headers=human_headers())
-    tl = (await client.get(f"{API}/tasks/T-IMP/timeline", headers=human_headers())).json()
+    tl = (await client.get(f"{API}/tasks/T-IMP/timeline", headers=human_headers())).json()["items"]
     mentions = [e for e in tl if e["kind"] == "mention"]
     assert any(m["payload"]["target"] == "developer" and "已完成" in m["payload"]["message"] for m in mentions)
 

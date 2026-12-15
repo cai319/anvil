@@ -1,7 +1,7 @@
 import { BASE, authFetch, json, req } from "./http";
 import type { Schemas } from "./http";
 import type { Workflow, WorkflowWeight } from "./workflows";
-import type { Run, TimelineEvent } from "./runs";
+import type { Run, RunSummary, TimelineEvent, TimelinePage } from "./runs";
 import type { RunStatus } from "../generated/statusVocabulary";
 import type {
   ClarificationLedgerDeltas,
@@ -350,8 +350,8 @@ export const tasksApi = {
   acceptCoveredDelegation: (id: string, reason?: string): Promise<Task> =>
     req("POST", `/tasks/${id}/delegation/accept-covered`, { reason })
       .then((r) => json<Task>(r)),
-  listTaskRuns: (taskId: string): Promise<Run[]> =>
-    authFetch(`${BASE}/runs?task_id=${encodeURIComponent(taskId)}`).then((r) => json<Run[]>(r)),
+  listTaskRuns: (taskId: string): Promise<RunSummary[]> =>
+    authFetch(`${BASE}/runs?task_id=${encodeURIComponent(taskId)}`).then((r) => json<RunSummary[]>(r)),
   getTaskStatusSummaries: (taskIds: string[]): Promise<TaskRoleStatusSummary[]> =>
     authFetch(`${BASE}/tasks/status-summary?task_ids=${encodeURIComponent(taskIds.join(","))}`)
       .then((r) => json<TaskRoleStatusSummary[]>(r)),
@@ -453,8 +453,30 @@ export const tasksApi = {
       .then((r) => json<Task>(r)),
   reviewTask: (id: string, approve: boolean): Promise<Task> =>
     req("POST", `/tasks/${id}/review`, { approve }).then((r) => json<Task>(r)),
-  getTaskTimeline: (id: string): Promise<TimelineEvent[]> =>
-    authFetch(`${BASE}/tasks/${id}/timeline`).then((r) => json<TimelineEvent[]>(r)),
+  getTaskTimeline: (
+    id: string, opts?: { limit?: number; cursor?: string | null },
+  ): Promise<TimelinePage> => {
+    const qs = new URLSearchParams();
+    if (opts?.limit != null) qs.set("limit", String(opts.limit));
+    if (opts?.cursor) qs.set("cursor", opts.cursor);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return authFetch(`${BASE}/tasks/${id}/timeline${suffix}`)
+      .then((r) => json<TimelinePage>(r));
+  },
+  /** Replay/export pages that need the complete timeline must walk cursors. */
+  getAllTaskTimeline: async (id: string, pageSize = 200): Promise<TimelineEvent[]> => {
+    const pages: TimelineEvent[][] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 1000; i += 1) {
+      const page = await tasksApi.getTaskTimeline(id, { limit: pageSize, cursor });
+      pages.push(page.items);
+      if (!page.has_more || !page.next_cursor) break;
+      cursor = page.next_cursor;
+    }
+    const out: TimelineEvent[] = [];
+    for (const page of pages.reverse()) out.push(...page);
+    return out;
+  },
   commentTask: (id: string, body: string, role?: string): Promise<Task> =>
     req("POST", `/tasks/${id}/comment`, { body }, role).then((r) => json<Task>(r)),
   /**
