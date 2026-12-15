@@ -1143,6 +1143,47 @@
         "useLiveRefresh is a React adapter over RefreshCoordinator; scope keys share one SSE subscription/cycle for task detail + role runtime + role sessions, and resetKey/task switch aborts stale signals.",
         "Existing areas 1-17 and all historical regression suites remain unchanged; area 5 still runs the complete frontend tsc + vitest suite."
       ]
+    },
+    {
+      "id": "19",
+      "title": "system performance metrics & historical perf gate (#455)",
+      "summary": "Human-only GET /api/v1/system/metrics exposes RSS, SQLite pool/requests, scheduler last-tick total/phase timings and run/skip counts/metrics, SSE subscriber/queue/dropped/coalesced/published counters, role delivery queue depth/persisted/backpressure/retries, and main/graph database + WAL sizes while staying permission-gated and OpenAPI/frontend typed. The fixed historical-data opt-in perf gate asserts queued-run re-pump count, read API payload and SQL counts, scheduler tick duration, concurrent-read connection RSS and metrics snapshot completeness, with recorded post-implementation baseline.",
+      "criteria": [
+        "性能指标出口可读且包含 RSS、连接池/活跃连接/等待、调度 tick 与各 phase 耗时、角色队列深度/投递重试、数据库与检查点库大小/WAL、SSE 订阅/丢弃/合并指标，具备人类权限边界并通过契约/类型检查",
+        "opt-in 历史数据性能门禁覆盖排队重投、读接口载荷与 SQL 数、调度 tick 耗时、并发读连接内存与指标完整性，全部满足预算并输出可复现报告",
+        "改造后基线数据与门禁结果已记录；验收基线包含本票新增检查且不削弱既有检查",
+        "新增指标/门禁确定性测试通过，不依赖真实 CLI 或外部网络；既有历史回归测试保留"
+      ],
+      "checks": [
+        {
+          "label": "System performance metrics API, permissions, scheduler/SSE/queue/DB readings (#455)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_system_metrics_api.py",
+            "tests/test_performance_metrics.py"
+          ]
+        },
+        {
+          "label": "Historical fixture gate shape, metrics completeness and recorded baseline (#455)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_historical_fixture.py"
+          ]
+        },
+        {
+          "label": "Frontend system metrics schema types match generated OpenAPI (#455)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/api/schemaTypes.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Opt-in measured gate: ANVIL_PERF=1 dev/scripts/test.sh -q -m perf tests/test_historical_fixture.py; post-implementation baseline refreshed at dev/scripts/benchmarks/results/historical-baseline.json (gate values include metrics_completeness, read_sql_count_max, task_list_sql_count, timeline_sql_count, queued_run_repumps_per_tick, scheduler_tick_p95_ms, connection_rss_delta_mib).",
+        "Metrics remain human-only (agent tokens get 403); new fields are additive on SystemMetricsOut and OpenAPI/frontend schema.d.ts are regenerated via dev/scripts/sync_openapi.py.",
+        "Existing areas 1-18 and all historical regression tests are unchanged; area 5 still runs the complete frontend tsc + vitest suite."
+      ]
     }
   ]
 }

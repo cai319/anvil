@@ -134,10 +134,10 @@ def all_queued(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def mark_delivering(conn: sqlite3.Connection, run_id: str, *,
-                    now: str | None = None,
-                    commit: bool = True) -> bool:
-    """Claim the, active queued row as an actual delivery attempt."""
+def claim_delivering(conn: sqlite3.Connection, run_id: str, *,
+                     now: str | None = None,
+                     commit: bool = True) -> int | None:
+    """Claim the active queued row as a delivery attempt; return its attempt no."""
     stamp = now or now_iso()
     cur = conn.execute(
         "UPDATE run_deliveries SET status='delivering', attempts=attempts+1, "
@@ -145,7 +145,20 @@ def mark_delivering(conn: sqlite3.Connection, run_id: str, *,
         (stamp, stamp, run_id))
     if commit:
         conn.commit()
-    return cur.rowcount > 0
+    if cur.rowcount <= 0:
+        return None
+    row = conn.execute(
+        "SELECT attempts FROM run_deliveries WHERE run_id=? "
+        "ORDER BY id DESC LIMIT 1", (run_id,)).fetchone()
+    return int(row[0] or 0) if row is not None else 0
+
+
+def mark_delivering(conn: sqlite3.Connection, run_id: str, *,
+                    now: str | None = None,
+                    commit: bool = True) -> bool:
+    """Claim the, active queued row as an actual delivery attempt."""
+    return claim_delivering(
+        conn, run_id, now=now, commit=commit) is not None
 
 
 def mark_delivered(conn: sqlite3.Connection, run_id: str, *,

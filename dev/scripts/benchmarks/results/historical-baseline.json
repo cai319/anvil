@@ -1,34 +1,46 @@
 {
   "budget_rationale": {
     "connection_rss_delta_mib": "#446: bounded connection pool + small per-connection cache and mmap disabled keep concurrent read RSS growth far below the old per-request mmap/cache amplification (was 2048 MiB pre-pool)",
+    "metrics_completeness": "#455: GET /api/v1/system/metrics must expose RSS/connection pool/requests, scheduler last-tick timings+counts, SSE counters, delivery queue depth/backpressure/retries, and DB/graph DB+WAL sizes; 1=complete",
     "queued_run_repumps_per_tick": "#444 tightened from the 8/tick pre-optimization baseline: persisted queued runs are reconciled by their role queue and must not be re-pumped; <1 leaves no room for any queued re-pump",
-    "read_api_p95_ms": "generous per-request p95 ceiling for shared CI runners; catches only order-of-magnitude stalls before the read-model tickets land",
-    "read_response_bytes_max": "loose ceiling while the read model is still unpaginated/unprojected; later pagination/compact-projection tickets should lower this",
-    "scheduler_tick_p95_ms": "generous scheduler tick p95 ceiling on the historical fixture",
-    "timeline_sql_count": "loose ceiling for the current per-mention N+1 SQL path; batching tickets should lower it to a small constant"
+    "read_api_p95_ms": "generous per-request p95 ceiling for shared CI runners; catches only order-of-magnitude read-path stalls",
+    "read_response_bytes_max": "#447/#448/#449/#450 tightened from the 4 MiB pre-optimization ceiling: compact projections/paginated timeline keep the largest historical read response well below 1 MiB",
+    "read_sql_count_max": "#447/#449/#451: every read service path executes bounded batched SQL regardless of history/mention count; max stays <=60 on the fixture",
+    "scheduler_tick_p95_ms": "hot scheduler tick on the historical fixture excludes slow history scans; catches scheduler work regressing with history size",
+    "task_list_sql_count": "#449 batched task-list relations/planning/status summaries; legacy list SQL count is constant and stayed well under 40",
+    "timeline_sql_count": "#447 batched mention lifecycle/delivery/thread resolution replaced the per-mention N+1 path (232 SQL pre-optimization -> 12)"
   },
   "budgets": {
     "connection_rss_delta_mib": 256.0,
+    "metrics_completeness": 1.0,
     "queued_run_repumps_per_tick": 0.5,
-    "read_api_p95_ms": 5000.0,
-    "read_response_bytes_max": 4000000,
-    "scheduler_tick_p95_ms": 5000.0,
-    "timeline_sql_count": 20000
+    "read_api_p95_ms": 2000.0,
+    "read_response_bytes_max": 1000000,
+    "read_sql_count_max": 60,
+    "scheduler_tick_p95_ms": 2000.0,
+    "task_list_sql_count": 40,
+    "timeline_sql_count": 40
   },
   "gate": {
     "connection_rss_delta_mib": true,
+    "metrics_completeness": true,
     "queued_run_repumps_per_tick": true,
     "read_api_p95_ms": true,
     "read_response_bytes_max": true,
+    "read_sql_count_max": true,
     "scheduler_tick_p95_ms": true,
+    "task_list_sql_count": true,
     "timeline_sql_count": true
   },
   "gate_values": {
-    "connection_rss_delta_mib": 9.641,
+    "connection_rss_delta_mib": 9.719,
+    "metrics_completeness": 1.0,
     "queued_run_repumps_per_tick": 0.0,
-    "read_api_p95_ms": 6.493708002381027,
+    "read_api_p95_ms": 5.578749987762421,
     "read_response_bytes_max": 259156.0,
-    "scheduler_tick_p95_ms": 55.48935002298094,
+    "read_sql_count_max": 21.0,
+    "scheduler_tick_p95_ms": 20.133314406848513,
+    "task_list_sql_count": 15.0,
     "timeline_sql_count": 12.0
   },
   "meta": {
@@ -72,7 +84,7 @@
       "total_runs": 437,
       "total_tasks": 151
     },
-    "generated_at": "2026-12-15T13:14:58Z",
+    "generated_at": "2026-12-15T15:40:10Z",
     "memory_connections": 12,
     "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
     "python": "3.14.5",
@@ -85,19 +97,19 @@
   "metrics": {
     "connection_memory": {
       "acquired_total": 12,
-      "after_close_rss_bytes": 42680320,
-      "after_leases_delta_mib": 9.297,
-      "after_leases_rss_bytes": 42696704,
-      "baseline_rss_bytes": 32948224,
+      "after_close_rss_bytes": 42844160,
+      "after_leases_delta_mib": 9.281,
+      "after_leases_rss_bytes": 42860544,
+      "baseline_rss_bytes": 33128448,
       "completed": 12,
       "connections": 12,
-      "delta_rss_bytes": 10108928,
-      "delta_rss_mib": 9.641,
+      "delta_rss_bytes": 10190848,
+      "delta_rss_mib": 9.719,
       "errors": [],
       "heavy_task_id": "hist-heavy-00",
       "max_open_connections": 8,
       "peak_active_connections": 8,
-      "peak_rss_bytes": 43057152,
+      "peak_rss_bytes": 43319296,
       "pool_limit": 8,
       "unique_connections": 8,
       "wait_count": 4,
@@ -130,86 +142,86 @@
           "bytes_max": 259156,
           "bytes_min": 259156,
           "count": 3,
-          "max_ms": 6.493708002381027,
-          "mean_ms": 6.403055662910144,
-          "min_ms": 6.297416985034943,
-          "p50_ms": 6.418042001314461,
-          "p95_ms": 6.48614140227437
+          "max_ms": 5.578749987762421,
+          "mean_ms": 5.534500000067055,
+          "min_ms": 5.484041990712285,
+          "p50_ms": 5.540708021726459,
+          "p95_ms": 5.574945791158825
         },
         "GET /api/v1/runs?task_id={id}": {
           "bytes_max": 1774,
           "bytes_min": 1774,
           "count": 3,
-          "max_ms": 1.6539999633096159,
-          "mean_ms": 1.6300833279577394,
-          "min_ms": 1.59408402396366,
-          "p50_ms": 1.6421659965999424,
-          "p95_ms": 1.6528165666386485
+          "max_ms": 1.4244170160964131,
+          "mean_ms": 1.4099170026990275,
+          "min_ms": 1.386208983603865,
+          "p50_ms": 1.4191250083968043,
+          "p95_ms": 1.4238878153264523
         },
         "GET /api/v1/tasks": {
           "bytes_max": 198370,
           "bytes_min": 198370,
           "count": 3,
-          "max_ms": 6.509249971713871,
-          "mean_ms": 6.356986336565266,
-          "min_ms": 6.272875005379319,
-          "p50_ms": 6.288834032602608,
-          "p95_ms": 6.4872083778027445
+          "max_ms": 5.749708972871304,
+          "mean_ms": 5.313236654425661,
+          "min_ms": 4.9979169853031635,
+          "p50_ms": 5.192084005102515,
+          "p95_ms": 5.693946476094425
         },
         "GET /api/v1/tasks/{id}": {
           "bytes_max": 1514,
           "bytes_min": 1514,
           "count": 3,
-          "max_ms": 1.5119159943424165,
-          "mean_ms": 1.490611000917852,
-          "min_ms": 1.4739169855602086,
-          "p50_ms": 1.4860000228509307,
-          "p95_ms": 1.509324397193268
+          "max_ms": 1.406166993547231,
+          "mean_ms": 1.3617499886701505,
+          "min_ms": 1.2756659998558462,
+          "p50_ms": 1.4034169726073742,
+          "p95_ms": 1.4058919914532453
         },
         "GET /api/v1/tasks/{id}/timeline": {
           "bytes_max": 21278,
           "bytes_min": 21278,
           "count": 3,
-          "max_ms": 3.9914579829201102,
-          "mean_ms": 3.934402329226335,
-          "min_ms": 3.826665983069688,
-          "p50_ms": 3.9850830216892064,
-          "p95_ms": 3.99082048679702
+          "max_ms": 3.6096659605391324,
+          "mean_ms": 3.5442776473549507,
+          "min_ms": 3.5030419821850955,
+          "p50_ms": 3.5201249993406236,
+          "p95_ms": 3.6007118644192815
         },
         "GET /api/v1/tasks/{id}/workflows": {
           "bytes_max": 1874,
           "bytes_min": 1874,
           "count": 3,
-          "max_ms": 1.9575409824028611,
-          "mean_ms": 1.9005833116049569,
-          "min_ms": 1.8000839627347887,
-          "p50_ms": 1.9441249896772206,
-          "p95_ms": 1.956199383130297
+          "max_ms": 1.6714580124244094,
+          "mean_ms": 1.6549166563587885,
+          "min_ms": 1.645374984946102,
+          "p50_ms": 1.647916971705854,
+          "p95_ms": 1.6691039083525538
         },
         "GET /api/v1/workflows/{wid}/slices": {
           "bytes_max": 224,
           "bytes_min": 224,
           "count": 3,
-          "max_ms": 1.8177080200985074,
-          "mean_ms": 1.734916683441649,
-          "min_ms": 1.6914590378291905,
-          "p50_ms": 1.6955829923972487,
-          "p95_ms": 1.8054955173283815
+          "max_ms": 1.5268339775502682,
+          "mean_ms": 1.5102639833154778,
+          "min_ms": 1.4787499676458538,
+          "p50_ms": 1.5252080047503114,
+          "p95_ms": 1.5266713802702725
         }
       },
       "max_bytes": 259156,
       "overall": {
         "count": 21,
-        "max_ms": 6.509249971713871,
-        "mean_ms": 3.3500912360891344,
-        "min_ms": 1.4739169855602086,
-        "p50_ms": 1.9441249896772206,
-        "p95_ms": 6.493708002381027
+        "max_ms": 5.749708972871304,
+        "mean_ms": 2.9041231332701587,
+        "min_ms": 1.2756659998558462,
+        "p50_ms": 1.647916971705854,
+        "p95_ms": 5.578749987762421
       }
     },
     "read_sql_counts": {
       "task_detail": 10,
-      "task_list": 665,
+      "task_list": 15,
       "task_runs": 1,
       "timeline": 12,
       "workflow_history": 21
@@ -218,307 +230,307 @@
       "phases": {
         "advance.advance_workflows": {
           "count": 4,
-          "max_ms": 0.1735829864628613,
-          "mean_ms": 0.16903124924283475,
-          "min_ms": 0.16362499445676804,
-          "p50_ms": 0.16945850802585483,
-          "p95_ms": 0.1734955352731049
+          "max_ms": 0.17354200826957822,
+          "mean_ms": 0.16129175492096692,
+          "min_ms": 0.14899997040629387,
+          "p50_ms": 0.1613125205039978,
+          "p95_ms": 0.17323571082670242
         },
         "dispatch.resolve_context_returns": {
           "count": 4,
-          "max_ms": 0.07908401312306523,
-          "mean_ms": 0.0691042368998751,
-          "min_ms": 0.05766696995124221,
-          "p50_ms": 0.06983298226259649,
-          "p95_ms": 0.07904635567683727
+          "max_ms": 0.054333999287337065,
+          "mean_ms": 0.05262524064164609,
+          "min_ms": 0.05041697295382619,
+          "p50_ms": 0.05287499516271055,
+          "p95_ms": 0.054277596063911915
         },
         "dispatch.resolve_dispatch_returns": {
           "count": 4,
-          "max_ms": 0.042665982618927956,
-          "mean_ms": 0.04144800186622888,
-          "min_ms": 0.039209029637277126,
-          "p50_ms": 0.041958497604355216,
-          "p95_ms": 0.04259113920852542
+          "max_ms": 0.037375022657215595,
+          "mean_ms": 0.03663550887722522,
+          "min_ms": 0.03612501313909888,
+          "p50_ms": 0.0365209998562932,
+          "p95_ms": 0.03727497241925448
         },
         "dispatch.retry_dispatch_notifications": {
           "count": 4,
-          "max_ms": 0.0357080134563148,
-          "mean_ms": 0.029979244573041797,
-          "min_ms": 0.026416964828968048,
-          "p50_ms": 0.028896000003442168,
-          "p95_ms": 0.035039312206208706
+          "max_ms": 0.03183301305398345,
+          "mean_ms": 0.026874986360780895,
+          "min_ms": 0.02383295213803649,
+          "p50_ms": 0.02591699012555182,
+          "p95_ms": 0.031189361470751464
         },
         "evolution.rsi_dispatch_reflections": {
           "count": 2,
-          "max_ms": 0.006417045369744301,
-          "mean_ms": 0.0057295255828648806,
-          "min_ms": 0.00504200579598546,
-          "p50_ms": 0.0057295255828648806,
-          "p95_ms": 0.006348293391056359
+          "max_ms": 0.0038750004023313522,
+          "mean_ms": 0.0034164986573159695,
+          "min_ms": 0.0029579969123005867,
+          "p50_ms": 0.0034164986573159695,
+          "p95_ms": 0.003829150227829814
         },
         "evolution.rsi_reap_runs": {
           "count": 2,
-          "max_ms": 0.0023750471882522106,
-          "mean_ms": 0.0017915444914251566,
-          "min_ms": 0.0012080417945981026,
-          "p50_ms": 0.0017915444914251566,
-          "p95_ms": 0.002316696918569505
+          "max_ms": 0.0019579892978072166,
+          "mean_ms": 0.001353997504338622,
+          "min_ms": 0.0007500057108700275,
+          "p50_ms": 0.001353997504338622,
+          "p95_ms": 0.0018975901184603572
         },
         "evolution.rsi_soak_check": {
           "count": 2,
-          "max_ms": 0.0017079873941838741,
-          "mean_ms": 0.0014369725249707699,
-          "min_ms": 0.0011659576557576656,
-          "p50_ms": 0.0014369725249707699,
-          "p95_ms": 0.0016808859072625637
+          "max_ms": 0.001374981366097927,
+          "mean_ms": 0.0012085074558854103,
+          "min_ms": 0.0010420335456728935,
+          "p50_ms": 0.0012085074558854103,
+          "p95_ms": 0.0013583339750766754
         },
         "evolution.runtime_proposal_detect": {
           "count": 2,
-          "max_ms": 0.0017909915186464787,
-          "mean_ms": 0.001500011421740055,
-          "min_ms": 0.0012090313248336315,
-          "p50_ms": 0.001500011421740055,
-          "p95_ms": 0.0017618935089558363
+          "max_ms": 0.0014170072972774506,
+          "mean_ms": 0.0011040247045457363,
+          "min_ms": 0.0007910421118140221,
+          "p50_ms": 0.0011040247045457363,
+          "p95_ms": 0.0013857090380042791
         },
         "finalize.finalize_ready_tasks": {
           "count": 4,
-          "max_ms": 0.05320901982486248,
-          "mean_ms": 0.04329174407757819,
-          "min_ms": 0.033374992199242115,
-          "p50_ms": 0.043291482143104076,
-          "p95_ms": 0.053208862664178014
+          "max_ms": 0.045625027269124985,
+          "mean_ms": 0.033937496482394636,
+          "min_ms": 0.027999980375170708,
+          "p50_ms": 0.031062489142641425,
+          "p95_ms": 0.043800121056847274
         },
         "governance.governance": {
           "count": 4,
-          "max_ms": 0.35804201615974307,
-          "mean_ms": 0.313719006953761,
-          "min_ms": 0.2666669897735119,
-          "p50_ms": 0.3150835109408945,
-          "p95_ms": 0.35524826671462506
+          "max_ms": 0.3043329925276339,
+          "mean_ms": 0.272531236987561,
+          "min_ms": 0.24983397452160716,
+          "p50_ms": 0.26797899045050144,
+          "p95_ms": 0.3015267924638465
         },
         "maintenance.backfill_knowledge_harvest": {
           "count": 2,
-          "max_ms": 1.0035419836640358,
-          "mean_ms": 0.9791880147531629,
-          "min_ms": 0.9548340458422899,
-          "p50_ms": 0.9791880147531629,
-          "p95_ms": 1.0011065867729485
+          "max_ms": 0.9207080001942813,
+          "mean_ms": 0.9065204940270633,
+          "min_ms": 0.8923329878598452,
+          "p50_ms": 0.9065204940270633,
+          "p95_ms": 0.9192892495775595
         },
         "maintenance.consolidate_lessons": {
           "count": 2,
-          "max_ms": 0.08249998791143298,
-          "mean_ms": 0.08175001130439341,
-          "min_ms": 0.08100003469735384,
-          "p50_ms": 0.08175001130439341,
-          "p95_ms": 0.08242499025072902
+          "max_ms": 0.0779579859226942,
+          "mean_ms": 0.07766648195683956,
+          "min_ms": 0.07737497799098492,
+          "p50_ms": 0.07766648195683956,
+          "p95_ms": 0.07792883552610874
         },
         "maintenance.history_retention": {
           "count": 2,
-          "max_ms": 41.281916957814246,
-          "mean_ms": 39.49181246571243,
-          "min_ms": 37.70170797361061,
-          "p50_ms": 39.49181246571243,
-          "p95_ms": 41.102906508604065
+          "max_ms": 6.610999989788979,
+          "mean_ms": 6.519895978271961,
+          "min_ms": 6.428791966754943,
+          "p50_ms": 6.519895978271961,
+          "p95_ms": 6.6018895886372775
         },
         "maintenance.reap_revision_drafts": {
           "count": 2,
-          "max_ms": 0.015083001926541328,
-          "mean_ms": 0.014125020243227482,
-          "min_ms": 0.013167038559913635,
-          "p50_ms": 0.014125020243227482,
-          "p95_ms": 0.014987203758209944
+          "max_ms": 0.012625008821487427,
+          "mean_ms": 0.01189549220725894,
+          "min_ms": 0.011165975593030453,
+          "p50_ms": 0.01189549220725894,
+          "p95_ms": 0.012552057160064578
         },
         "maintenance.reconcile_knowledge_completion": {
           "count": 2,
-          "max_ms": 0.01287501072511077,
-          "mean_ms": 0.012437492841854692,
-          "min_ms": 0.011999974958598614,
-          "p50_ms": 0.012437492841854692,
-          "p95_ms": 0.012831258936785161
+          "max_ms": 0.011124997399747372,
+          "mean_ms": 0.011124997399747372,
+          "min_ms": 0.011124997399747372,
+          "p50_ms": 0.011124997399747372,
+          "p95_ms": 0.011124997399747372
         },
         "monitor.monitor": {
           "count": 4,
-          "max_ms": 0.013124954421073198,
-          "mean_ms": 0.01218747638631612,
-          "min_ms": 0.01087499549612403,
-          "p50_ms": 0.012374977814033628,
-          "p95_ms": 0.013087454135529697
+          "max_ms": 0.01008401159197092,
+          "mean_ms": 0.009760493412613869,
+          "min_ms": 0.009457988198846579,
+          "p50_ms": 0.009749986929818988,
+          "p95_ms": 0.010046354145742953
         },
         "reap.clear_terminal_role_runs": {
           "count": 4,
-          "max_ms": 0.0006249756552278996,
-          "mean_ms": 0.0005312467692419887,
-          "min_ms": 0.000500003807246685,
-          "p50_ms": 0.000500003807246685,
-          "p95_ms": 0.0006062298780307174
+          "max_ms": 0.000459025613963604,
+          "mean_ms": 0.00040649319998919964,
+          "min_ms": 0.00037497375160455704,
+          "p50_ms": 0.00039598671719431877,
+          "p95_ms": 0.00045272172428667545
         },
         "reap.reap_context_slots": {
           "count": 4,
-          "max_ms": 0.0219999928958714,
-          "mean_ms": 0.019531245925463736,
-          "min_ms": 0.017207989003509283,
-          "p50_ms": 0.01945850090123713,
-          "p95_ms": 0.021818795357830822
+          "max_ms": 0.01741695450618863,
+          "mean_ms": 0.016854246496222913,
+          "min_ms": 0.016417005099356174,
+          "p50_ms": 0.016791513189673424,
+          "p95_ms": 0.017373167793266475
         },
         "reap.reap_dead_runs": {
           "count": 4,
-          "max_ms": 0.0005409820005297661,
-          "mean_ms": 0.00045797787606716156,
-          "min_ms": 0.00033294782042503357,
-          "p50_ms": 0.0004789908416569233,
-          "p95_ms": 0.0005409820005297661
+          "max_ms": 0.000500003807246685,
+          "mean_ms": 0.00039576843846589327,
+          "min_ms": 0.00029103830456733704,
+          "p50_ms": 0.0003960158210247755,
+          "p95_ms": 0.00048755318857729435
         },
         "reap.reap_interrupted_subagents": {
           "count": 4,
-          "max_ms": 0.01087499549612403,
-          "mean_ms": 0.010698015103116632,
-          "min_ms": 0.010541989468038082,
-          "p50_ms": 0.010687537724152207,
-          "p95_ms": 0.010856249718926847
+          "max_ms": 0.009957992006093264,
+          "mean_ms": 0.009593757567927241,
+          "min_ms": 0.009167008101940155,
+          "p50_ms": 0.009625015081837773,
+          "p95_ms": 0.009908049833029509
         },
         "reap.reap_orphaned_step_runs": {
           "count": 4,
-          "max_ms": 0.04591699689626694,
-          "mean_ms": 0.044812753912992775,
-          "min_ms": 0.043082982301712036,
-          "p50_ms": 0.045125518226996064,
-          "p95_ms": 0.04590454627759755
+          "max_ms": 0.04004203947260976,
+          "mean_ms": 0.03918727452401072,
+          "min_ms": 0.03829103661701083,
+          "p50_ms": 0.03920801100321114,
+          "p95_ms": 0.03998563624918461
         },
         "reap.reap_stalled_phases": {
           "count": 4,
-          "max_ms": 0.02054200740531087,
-          "mean_ms": 0.020426989067345858,
-          "min_ms": 0.020249979570508003,
-          "p50_ms": 0.02045798464678228,
-          "p95_ms": 0.02053570351563394
+          "max_ms": 0.019000028260052204,
+          "mean_ms": 0.018645761883817613,
+          "min_ms": 0.018291990272700787,
+          "p50_ms": 0.01864551450125873,
+          "p95_ms": 0.018956224084831774
         },
         "reap.release_requested_claims": {
           "count": 4,
-          "max_ms": 0.012416974641382694,
-          "mean_ms": 0.01163549313787371,
-          "min_ms": 0.009917013812810183,
-          "p50_ms": 0.01210399204865098,
-          "p95_ms": 0.012410679482854903
+          "max_ms": 0.010207993909716606,
+          "mean_ms": 0.008864750270731747,
+          "min_ms": 0.007709022611379623,
+          "p50_ms": 0.00877099228091538,
+          "p95_ms": 0.010126837878488004
         },
         "reconcile.cleanup_run_homes": {
           "count": 2,
-          "max_ms": 1.8749579903669655,
-          "mean_ms": 1.8250000139232725,
-          "min_ms": 1.7750420374795794,
-          "p50_ms": 1.8250000139232725,
-          "p95_ms": 1.8699621927225962
+          "max_ms": 1.8272500019520521,
+          "mean_ms": 1.799791498342529,
+          "min_ms": 1.7723329947330058,
+          "p50_ms": 1.799791498342529,
+          "p95_ms": 1.8245041515910998
         },
         "reconcile.cleanup_sandbox": {
           "count": 2,
-          "max_ms": 0.07399998139590025,
-          "mean_ms": 0.06495849811471999,
-          "min_ms": 0.055917014833539724,
-          "p50_ms": 0.06495849811471999,
-          "p95_ms": 0.07309583306778222
+          "max_ms": 0.05620799493044615,
+          "mean_ms": 0.05437451181933284,
+          "min_ms": 0.05254102870821953,
+          "p50_ms": 0.05437451181933284,
+          "p95_ms": 0.05602464661933482
         },
         "reconcile.cleanup_workspaces": {
           "count": 2,
-          "max_ms": 0.10949996067211032,
-          "mean_ms": 0.09677096386440098,
-          "min_ms": 0.08404196705669165,
-          "p50_ms": 0.09677096386440098,
-          "p95_ms": 0.10822706099133939
+          "max_ms": 0.09320903336629272,
+          "mean_ms": 0.0910215312615037,
+          "min_ms": 0.08883402915671468,
+          "p50_ms": 0.0910215312615037,
+          "p95_ms": 0.09299028315581381
         },
         "reconcile.hitl_sla": {
           "count": 2,
-          "max_ms": 0.06374996155500412,
-          "mean_ms": 0.06370796472765505,
-          "min_ms": 0.06366596790030599,
-          "p50_ms": 0.06370796472765505,
-          "p95_ms": 0.06374576187226921
+          "max_ms": 0.04191702464595437,
+          "mean_ms": 0.04145852290093899,
+          "min_ms": 0.041000021155923605,
+          "p50_ms": 0.04145852290093899,
+          "p95_ms": 0.04187117447145283
         },
         "reconcile.human_todo_sync": {
           "count": 2,
-          "max_ms": 8.611667028162628,
-          "mean_ms": 8.493896020809188,
-          "min_ms": 8.376125013455749,
-          "p50_ms": 8.493896020809188,
-          "p95_ms": 8.599889927427284
+          "max_ms": 8.065749949309975,
+          "mean_ms": 7.975437474669889,
+          "min_ms": 7.885125000029802,
+          "p50_ms": 7.975437474669889,
+          "p95_ms": 8.056718701845966
         },
         "reconcile.mention_delivery": {
           "count": 4,
-          "max_ms": 0.11758296750485897,
-          "mean_ms": 0.10176074283663183,
-          "min_ms": 0.08695898577570915,
-          "p50_ms": 0.10125050903297961,
-          "p95_ms": 0.11724562209565192
+          "max_ms": 0.1170419855043292,
+          "mean_ms": 0.09757299267221242,
+          "min_ms": 0.07974996697157621,
+          "p50_ms": 0.09675000910647213,
+          "p95_ms": 0.11617318377830088
         },
         "reconcile.reconcile": {
           "count": 2,
-          "max_ms": 0.1075419713743031,
-          "mean_ms": 0.10660450789146125,
-          "min_ms": 0.1056670444086194,
-          "p50_ms": 0.10660450789146125,
-          "p95_ms": 0.10744822502601892
+          "max_ms": 0.11541595449671149,
+          "mean_ms": 0.10068697156384587,
+          "min_ms": 0.08595798863098025,
+          "p50_ms": 0.10068697156384587,
+          "p95_ms": 0.11394305620342493
         },
         "reconcile.self_heal": {
           "count": 2,
-          "max_ms": 0.0009159557521343231,
-          "mean_ms": 0.0006664777174592018,
-          "min_ms": 0.0004169996827840805,
-          "p50_ms": 0.0006664777174592018,
-          "p95_ms": 0.000891007948666811
+          "max_ms": 0.0006249756552278996,
+          "mean_ms": 0.0004999747034162283,
+          "min_ms": 0.00037497375160455704,
+          "p50_ms": 0.0004999747034162283,
+          "p95_ms": 0.0006124755600467324
         },
         "recovery.autoheal": {
           "count": 4,
-          "max_ms": 0.39008300518617034,
-          "mean_ms": 0.3382707654964179,
-          "min_ms": 0.2847080468200147,
-          "p50_ms": 0.33914600498974323,
-          "p95_ms": 0.38906435074750334
+          "max_ms": 0.3631250001490116,
+          "mean_ms": 0.3195732570020482,
+          "min_ms": 0.2732920111157,
+          "p50_ms": 0.3209380083717406,
+          "p95_ms": 0.36306259862612933
         },
         "recovery.pump_created": {
           "count": 4,
-          "max_ms": 0.017583020962774754,
-          "mean_ms": 0.016375008272007108,
-          "min_ms": 0.015459023416042328,
-          "p50_ms": 0.016228994354605675,
-          "p95_ms": 0.01747681526467204
+          "max_ms": 0.015790981706231833,
+          "mean_ms": 0.014624747564084828,
+          "min_ms": 0.013541022781282663,
+          "p50_ms": 0.014583492884412408,
+          "p95_ms": 0.01574103080201894
         },
         "recovery.recover_failed_runs": {
           "count": 4,
-          "max_ms": 0.08520804112777114,
-          "mean_ms": 0.08138550037983805,
-          "min_ms": 0.07745798211544752,
-          "p50_ms": 0.08143798913806677,
-          "p95_ms": 0.08482688281219453
+          "max_ms": 0.07562496466562152,
+          "mean_ms": 0.07238524267449975,
+          "min_ms": 0.069500005338341,
+          "p50_ms": 0.07220800034701824,
+          "p95_ms": 0.07548111898358911
         },
         "recovery.repair_terminal_task_runs": {
           "count": 4,
-          "max_ms": 0.12525002239271998,
-          "mean_ms": 0.12404177687130868,
-          "min_ms": 0.12254202738404274,
-          "p50_ms": 0.124187528854236,
-          "p95_ms": 0.1251063251402229
+          "max_ms": 0.12204196536913514,
+          "mean_ms": 0.11941649427171797,
+          "min_ms": 0.11704099597409368,
+          "p50_ms": 0.11929150787182152,
+          "p95_ms": 0.12184187362436205
         },
         "restart_recovery.recover_orphan_clarify_runs": {
           "count": 4,
-          "max_ms": 0.06791698979213834,
-          "mean_ms": 0.05587551277130842,
-          "min_ms": 0.05016702925786376,
-          "p50_ms": 0.052709016017615795,
-          "p95_ms": 0.06589829572476447
+          "max_ms": 0.07008301327005029,
+          "mean_ms": 0.0589480041526258,
+          "min_ms": 0.0475000124424696,
+          "p50_ms": 0.059104495448991656,
+          "p95_ms": 0.070020611747168
         },
         "restart_recovery.resume_restarted_runs": {
           "count": 4,
-          "max_ms": 0.06312498589977622,
-          "mean_ms": 0.05491675983648747,
-          "min_ms": 0.05058303941041231,
-          "p50_ms": 0.05297950701788068,
-          "p95_ms": 0.06188133847899735
+          "max_ms": 0.05266699008643627,
+          "mean_ms": 0.049875001423060894,
+          "min_ms": 0.04695798270404339,
+          "p50_ms": 0.04993751645088196,
+          "p95_ms": 0.05234809359535575
         },
         "wake.flush_wake_requests": {
           "count": 4,
-          "max_ms": 0.051957962568849325,
-          "mean_ms": 0.050208502216264606,
-          "min_ms": 0.04854204598814249,
-          "p50_ms": 0.0501670001540333,
-          "p95_ms": 0.05184561887290329
+          "max_ms": 0.05241698818281293,
+          "mean_ms": 0.042291751015000045,
+          "min_ms": 0.0344999716617167,
+          "p50_ms": 0.041125022107735276,
+          "p95_ms": 0.05138574342709034
         }
       },
       "queued_runs": {
@@ -544,11 +556,335 @@
       },
       "tick": {
         "count": 4,
-        "max_ms": 56.120250024832785,
-        "mean_ms": 27.88909374794457,
-        "min_ms": 1.752499956637621,
-        "p50_ms": 26.84181250515394,
-        "p95_ms": 55.48935002298094
+        "max_ms": 20.149832998868078,
+        "mean_ms": 10.84332300524693,
+        "min_ms": 1.5710409497842193,
+        "p50_ms": 10.826209036167711,
+        "p95_ms": 20.133314406848513
+      }
+    },
+    "system_metrics": {
+      "bytes": 5748,
+      "completeness": {
+        "checks": {
+          "captured_at": true,
+          "connections_aliases": true,
+          "database.alias": true,
+          "database.exists": true,
+          "database.path": true,
+          "database.shm_bytes": true,
+          "database.size": true,
+          "database.size_bytes": true,
+          "database.size_mib": true,
+          "database.total": true,
+          "database.total_bytes": true,
+          "database.wal": true,
+          "database.wal_bytes": true,
+          "database.wal_mib": true,
+          "delivery_queue.attempts_total": true,
+          "delivery_queue.backpressure_total": true,
+          "delivery_queue.last_backpressure": true,
+          "delivery_queue.last_retry": true,
+          "delivery_queue.max_depth": true,
+          "delivery_queue.retries": true,
+          "delivery_queue.retries_by_role": true,
+          "delivery_queue.retries_total": true,
+          "delivery_queue.roles": true,
+          "delivery_queue.totals": true,
+          "graph_database.alias": true,
+          "graph_database.exists": true,
+          "graph_database.path": true,
+          "graph_database.shm_bytes": true,
+          "graph_database.size": true,
+          "graph_database.size_bytes": true,
+          "graph_database.size_mib": true,
+          "graph_database.total": true,
+          "graph_database.total_bytes": true,
+          "graph_database.wal": true,
+          "graph_database.wal_bytes": true,
+          "graph_database.wal_mib": true,
+          "pool.acquired_total": true,
+          "pool.active": true,
+          "pool.cache_size": true,
+          "pool.enabled": true,
+          "pool.idle": true,
+          "pool.limit": true,
+          "pool.mmap_size_bytes": true,
+          "pool.open": true,
+          "pool.peak_active": true,
+          "pool.wait_count": true,
+          "pool.wait_ms": true,
+          "pool.waiters": true,
+          "requests": true,
+          "rss_bytes": true,
+          "rss_mib": true,
+          "scheduler.changed": true,
+          "scheduler.dirty_phases": true,
+          "scheduler.enabled": true,
+          "scheduler.interval_seconds": true,
+          "scheduler.last_phase_timings_ms": true,
+          "scheduler.last_tick_at": true,
+          "scheduler.last_tick_ms": true,
+          "scheduler.metrics": true,
+          "scheduler.phase_alias": true,
+          "scheduler.phase_timings_ms": true,
+          "scheduler.phases_run": true,
+          "scheduler.phases_skipped": true,
+          "scheduler.running": true,
+          "scheduler.skipped_phases": true,
+          "scheduler.slow_phases": true,
+          "scheduler.tick_recorded": true,
+          "scheduler.ticks_total": true,
+          "scheduler.total_ms": true,
+          "sse.capacity": true,
+          "sse.coalesced": true,
+          "sse.counters": true,
+          "sse.dropped": true,
+          "sse.mode": true,
+          "sse.published": true,
+          "sse.queue_depth": true,
+          "sse.subscribers": true
+        },
+        "complete": true,
+        "missing": [],
+        "value": 1.0
+      },
+      "endpoint": "GET /api/v1/system/metrics",
+      "latency_ms": 7.109791971743107,
+      "snapshot": {
+        "captured_at": "2026-12-15T15:40:10.135451+00:00",
+        "connections_active": 0,
+        "connections_idle": 5,
+        "connections_open": 5,
+        "connections_waiting": 0,
+        "database": {
+          "exists": true,
+          "path": "api.db",
+          "shm_bytes": 32768,
+          "size_bytes": 5222400,
+          "size_mib": 4.98,
+          "total_bytes": 6013280,
+          "wal_bytes": 758112,
+          "wal_mib": 0.723
+        },
+        "db_size_bytes": 5222400,
+        "db_wal_bytes": 758112,
+        "delivery_queue": {
+          "attempts_total": 0,
+          "backpressure_total": 0,
+          "last_backpressure": null,
+          "last_retry": null,
+          "max_depth": 100,
+          "retries_by_role": {},
+          "retries_total": 0,
+          "roles": {
+            "hist-role-00": {
+              "in_memory": 1,
+              "max_depth": 100,
+              "persisted": 1,
+              "saturated": false
+            },
+            "hist-role-03": {
+              "in_memory": 1,
+              "max_depth": 100,
+              "persisted": 1,
+              "saturated": false
+            },
+            "hist-role-04": {
+              "in_memory": 1,
+              "max_depth": 100,
+              "persisted": 1,
+              "saturated": false
+            },
+            "hist-role-05": {
+              "in_memory": 1,
+              "max_depth": 100,
+              "persisted": 1,
+              "saturated": false
+            },
+            "hist-role-06": {
+              "in_memory": 1,
+              "max_depth": 100,
+              "persisted": 1,
+              "saturated": false
+            },
+            "hist-role-07": {
+              "in_memory": 1,
+              "max_depth": 100,
+              "persisted": 1,
+              "saturated": false
+            },
+            "hist-role-08": {
+              "in_memory": 1,
+              "max_depth": 100,
+              "persisted": 1,
+              "saturated": false
+            },
+            "hist-role-09": {
+              "in_memory": 1,
+              "max_depth": 100,
+              "persisted": 1,
+              "saturated": false
+            }
+          },
+          "totals": {
+            "in_memory": 8,
+            "persisted": 8,
+            "saturated_roles": 0
+          }
+        },
+        "graph_database": {
+          "exists": true,
+          "path": "api-graph.db",
+          "shm_bytes": 32768,
+          "size_bytes": 4096,
+          "size_mib": 0.004,
+          "total_bytes": 61616,
+          "wal_bytes": 24752,
+          "wal_mib": 0.024
+        },
+        "graph_db_size_bytes": 4096,
+        "graph_db_wal_bytes": 24752,
+        "pool": {
+          "acquired_total": 38,
+          "active": 0,
+          "cache_size": -2000,
+          "enabled": true,
+          "evicted_total": 0,
+          "idle": 5,
+          "limit": 8,
+          "mmap_size_bytes": 0,
+          "open": 5,
+          "peak_active": 1,
+          "synchronous": "NORMAL",
+          "wait_count": 0,
+          "wait_ms": 0.0,
+          "wait_timeout_seconds": 10.0,
+          "waiters": 0
+        },
+        "pool_limit": 8,
+        "requests": {
+          "active": 1,
+          "peak": 1,
+          "total": 29
+        },
+        "rss_bytes": 188006400,
+        "rss_mib": 179.297,
+        "scheduler": {
+          "changed": false,
+          "dirty_phases": [],
+          "enabled": true,
+          "interval_seconds": 5.0,
+          "last_phase_timings_ms": {
+            "advance.advance_workflows": 0.14899997040629387,
+            "dispatch.resolve_context_returns": 0.054333999287337065,
+            "dispatch.resolve_dispatch_returns": 0.03612501313909888,
+            "dispatch.retry_dispatch_notifications": 0.024291977752000093,
+            "finalize.finalize_ready_tasks": 0.028665992431342602,
+            "governance.governance": 0.28562499210238457,
+            "monitor.monitor": 0.00966701190918684,
+            "reap.clear_terminal_role_runs": 0.000459025613963604,
+            "reap.reap_context_slots": 0.017125043086707592,
+            "reap.reap_dead_runs": 0.0004169996827840805,
+            "reap.reap_interrupted_subagents": 0.00962504418566823,
+            "reap.reap_orphaned_step_runs": 0.03875000402331352,
+            "reap.reap_stalled_phases": 0.018291990272700787,
+            "reap.release_requested_claims": 0.007709022611379623,
+            "reconcile.mention_delivery": 0.08225004421547055,
+            "recovery.autoheal": 0.3631250001490116,
+            "recovery.pump_created": 0.01370901009067893,
+            "recovery.recover_failed_runs": 0.06975000724196434,
+            "recovery.repair_terminal_task_runs": 0.11787499533966184,
+            "restart_recovery.recover_orphan_clarify_runs": 0.07008301327005029,
+            "restart_recovery.resume_restarted_runs": 0.05054101347923279,
+            "wake.flush_wake_requests": 0.0344999716617167
+          },
+          "last_tick_at": "2026-12-15T15:40:09.031405+00:00",
+          "last_tick_ms": 1.5642910148017108,
+          "metrics": {
+            "changed": false,
+            "dirty_phases": [],
+            "phases_run": 22,
+            "phases_skipped": 16,
+            "skipped_phases": [
+              "maintenance.reap_revision_drafts",
+              "maintenance.reconcile_knowledge_completion",
+              "maintenance.backfill_knowledge_harvest",
+              "maintenance.consolidate_lessons",
+              "maintenance.history_retention",
+              "evolution.rsi_dispatch_reflections",
+              "evolution.rsi_reap_runs",
+              "evolution.rsi_soak_check",
+              "evolution.runtime_proposal_detect",
+              "reconcile.cleanup_workspaces",
+              "reconcile.cleanup_run_homes",
+              "reconcile.cleanup_sandbox",
+              "reconcile.self_heal",
+              "reconcile.human_todo_sync",
+              "reconcile.hitl_sla",
+              "reconcile.reconcile"
+            ],
+            "slow_phases": [],
+            "total_ms": 1.5642910148017108
+          },
+          "phase_timings_ms": {
+            "advance.advance_workflows": 0.14899997040629387,
+            "dispatch.resolve_context_returns": 0.054333999287337065,
+            "dispatch.resolve_dispatch_returns": 0.03612501313909888,
+            "dispatch.retry_dispatch_notifications": 0.024291977752000093,
+            "finalize.finalize_ready_tasks": 0.028665992431342602,
+            "governance.governance": 0.28562499210238457,
+            "monitor.monitor": 0.00966701190918684,
+            "reap.clear_terminal_role_runs": 0.000459025613963604,
+            "reap.reap_context_slots": 0.017125043086707592,
+            "reap.reap_dead_runs": 0.0004169996827840805,
+            "reap.reap_interrupted_subagents": 0.00962504418566823,
+            "reap.reap_orphaned_step_runs": 0.03875000402331352,
+            "reap.reap_stalled_phases": 0.018291990272700787,
+            "reap.release_requested_claims": 0.007709022611379623,
+            "reconcile.mention_delivery": 0.08225004421547055,
+            "recovery.autoheal": 0.3631250001490116,
+            "recovery.pump_created": 0.01370901009067893,
+            "recovery.recover_failed_runs": 0.06975000724196434,
+            "recovery.repair_terminal_task_runs": 0.11787499533966184,
+            "restart_recovery.recover_orphan_clarify_runs": 0.07008301327005029,
+            "restart_recovery.resume_restarted_runs": 0.05054101347923279,
+            "wake.flush_wake_requests": 0.0344999716617167
+          },
+          "phases_run": 22,
+          "phases_skipped": 16,
+          "running": false,
+          "skipped_phases": [
+            "maintenance.reap_revision_drafts",
+            "maintenance.reconcile_knowledge_completion",
+            "maintenance.backfill_knowledge_harvest",
+            "maintenance.consolidate_lessons",
+            "maintenance.history_retention",
+            "evolution.rsi_dispatch_reflections",
+            "evolution.rsi_reap_runs",
+            "evolution.rsi_soak_check",
+            "evolution.runtime_proposal_detect",
+            "reconcile.cleanup_workspaces",
+            "reconcile.cleanup_run_homes",
+            "reconcile.cleanup_sandbox",
+            "reconcile.self_heal",
+            "reconcile.human_todo_sync",
+            "reconcile.hitl_sla",
+            "reconcile.reconcile"
+          ],
+          "slow_phases": [],
+          "ticks_total": 6,
+          "total_ms": 1.5642910148017108
+        },
+        "sse": {
+          "capacity": 256,
+          "coalesced": 0,
+          "dropped": 0,
+          "mode": "event",
+          "published": 3,
+          "queue_depth": 0,
+          "subscribers": 0
+        }
       }
     }
   }

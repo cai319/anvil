@@ -290,6 +290,9 @@ export function Governance() {
               请求并发 {metrics.requests.active}（峰值 {metrics.requests.peak}，累计 {metrics.requests.total}）·
               页缓存 {metrics.pool.cache_size} KiB · mmap {metrics.pool.mmap_size_bytes} B
             </p>
+            <p className="muted">
+              {`调度 tick ${(metrics.scheduler?.last_tick_ms ?? 0).toFixed(1)} ms（运行 ${metrics.scheduler?.phases_run ?? 0} / 跳过 ${metrics.scheduler?.phases_skipped ?? 0}，phase ${Object.keys(metrics.scheduler?.phase_timings_ms ?? {}).length}） · SSE 订阅 ${metrics.sse?.subscribers ?? 0}（队列 ${metrics.sse?.queue_depth ?? 0}，丢弃 ${metrics.sse?.dropped ?? 0}，合并 ${metrics.sse?.coalesced ?? 0}） · 投递队列 ${metrics.delivery_queue?.totals?.in_memory ?? 0}（持久 ${metrics.delivery_queue?.totals?.persisted ?? 0}，背压 ${metrics.delivery_queue?.backpressure_total ?? 0}，重试 ${metrics.delivery_queue?.retries_total ?? 0}） · 主库 ${(metrics.database?.size_mib ?? 0).toFixed(1)} MiB（WAL ${(metrics.database?.wal_mib ?? 0).toFixed(1)} MiB） · 检查点库 ${(metrics.graph_database?.size_mib ?? 0).toFixed(1)} MiB（WAL ${(metrics.graph_database?.wal_mib ?? 0).toFixed(1)} MiB）`}
+            </p>
             {metrics.pool.wait_count > 0 && (
               <p className="muted">
                 连接池累计等待 {metrics.pool.wait_count} 次

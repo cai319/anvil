@@ -356,8 +356,13 @@ class DeliveryQueueMixin:
     def _resolve_lazy_item(self, conn, r: _Role, item: _Queued) -> bool:
         """Resolve spec/prompt/snapshot at delivery time for a queued run."""
         if item.run_id and item.persistent:
-            if not run_delivery.mark_delivering(conn, item.run_id, commit=True):
+            attempt = run_delivery.claim_delivering(
+                conn, item.run_id, commit=True)
+            if attempt is None:
                 return False
+            perf_metrics.note_delivery_attempt(
+                r.role, attempt=attempt, run_id=item.run_id,
+                task_id=item.task_id)
         resolver = getattr(self, "on_resolve_delivery", None)
         try:
             if resolver is not None:
@@ -1066,6 +1071,9 @@ class DeliveryQueueMixin:
             # CLI 找不到磁盘上的会话时会立刻退出；先尝试进程生存，warm 槽
             # 已无意义，改走新会话 + CIC，而不是把整个 run 判 delivery_error。
             self._resume_fallback_locked(conn, r, item, exc)
+            perf_metrics.note_delivery_retry(
+                r.role, run_id=item.run_id, task_id=item.task_id,
+                reason="resume_fallback")
             self._spawn(conn, r, item.spec)
             return self._send_locked(conn, r, item)
 

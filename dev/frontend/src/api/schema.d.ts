@@ -5606,12 +5606,14 @@ export interface paths {
         };
         /**
          * Get Metrics
-         * @description Human-visible process/database performance readings (#446).
+         * @description Human-visible process/database performance readings (#446/#455).
          *
          *     Exposes RSS, SQLite connection pool state (limit/open/active/idle/waiters),
-         *     and request concurrency counters. Agent tokens are rejected (403): these
-         *     process-level readings are not task-scoped. The handler itself reads the
-         *     in-process snapshot and does not query the database.
+         *     request concurrency, scheduler last-tick timings/counts, SSE subscriber and
+         *     backpressure counters, role delivery queue depth/retries, and main/graph
+         *     database + WAL sizes. Agent tokens are rejected (403): these process-level
+         *     readings are not task-scoped. The handler reads the in-process snapshot and
+         *     file metadata only; it never opens a database connection.
          */
         get: operations["get_metrics_api_v1_system_metrics_get"];
         put?: never;
@@ -14957,6 +14959,49 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * SystemDbFileOut
+         * @description On-disk SQLite database/checkpoint file and WAL sizes (#455).
+         */
+        SystemDbFileOut: {
+            /** Path */
+            path?: string | null;
+            /**
+             * Exists
+             * @default false
+             */
+            exists: boolean;
+            /**
+             * Size Bytes
+             * @default 0
+             */
+            size_bytes: number;
+            /**
+             * Wal Bytes
+             * @default 0
+             */
+            wal_bytes: number;
+            /**
+             * Shm Bytes
+             * @default 0
+             */
+            shm_bytes: number;
+            /**
+             * Total Bytes
+             * @default 0
+             */
+            total_bytes: number;
+            /**
+             * Size Mib
+             * @default 0
+             */
+            size_mib: number;
+            /**
+             * Wal Mib
+             * @default 0
+             */
+            wal_mib: number;
+        };
+        /**
          * SystemDbPoolOut
          * @description Process-wide SQLite connection pool / PRAGMA readings (#446).
          */
@@ -15048,6 +15093,7 @@ export interface components {
             roles?: {
                 [key: string]: components["schemas"]["SystemDeliveryQueueRoleOut"];
             };
+            totals?: components["schemas"]["SystemDeliveryQueueTotalsOut"];
             /**
              * Backpressure Total
              * @default 0
@@ -15055,6 +15101,24 @@ export interface components {
             backpressure_total: number;
             /** Last Backpressure */
             last_backpressure?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Retries Total
+             * @default 0
+             */
+            retries_total: number;
+            /** Retries By Role */
+            retries_by_role?: {
+                [key: string]: number;
+            };
+            /**
+             * Attempts Total
+             * @default 0
+             */
+            attempts_total: number;
+            /** Last Retry */
+            last_retry?: {
                 [key: string]: unknown;
             } | null;
         };
@@ -15080,6 +15144,27 @@ export interface components {
              * @default false
              */
             saturated: boolean;
+        };
+        /**
+         * SystemDeliveryQueueTotalsOut
+         * @description Aggregated queue depth across roles (#455).
+         */
+        SystemDeliveryQueueTotalsOut: {
+            /**
+             * In Memory
+             * @default 0
+             */
+            in_memory: number;
+            /**
+             * Persisted
+             * @default 0
+             */
+            persisted: number;
+            /**
+             * Saturated Roles
+             * @default 0
+             */
+            saturated_roles: number;
         };
         /**
          * SystemMetaOut
@@ -15113,10 +15198,11 @@ export interface components {
         };
         /**
          * SystemMetricsOut
-         * @description Human-visible system performance metrics (#446).
+         * @description Human-visible system performance metrics (#446, extended #455).
          *
-         *     Later hardening tickets extend this model (scheduler phases, SSE stats,
-         *     request timings) without removing the fields pinned here.
+         *     Process/database readings for humans only: RSS, SQLite pool/requests,
+         *     scheduler last-tick timings/counts, SSE subscriber/backpressure counters,
+         *     role delivery queue depth/backpressure/retries, and main/graph DB sizes.
          */
         SystemMetricsOut: {
             /** Captured At */
@@ -15127,7 +15213,11 @@ export interface components {
             rss_mib: number;
             pool: components["schemas"]["SystemDbPoolOut"];
             requests: components["schemas"]["SystemRequestConcurrencyOut"];
+            scheduler?: components["schemas"]["SystemSchedulerOut"];
+            sse?: components["schemas"]["SystemSseOut"];
             delivery_queue?: components["schemas"]["SystemDeliveryQueueOut"];
+            database?: components["schemas"]["SystemDbFileOut"];
+            graph_database?: components["schemas"]["SystemDbFileOut"];
             /** Pool Limit */
             pool_limit: number;
             /** Connections Open */
@@ -15138,6 +15228,26 @@ export interface components {
             connections_idle: number;
             /** Connections Waiting */
             connections_waiting: number;
+            /**
+             * Db Size Bytes
+             * @default 0
+             */
+            db_size_bytes: number;
+            /**
+             * Db Wal Bytes
+             * @default 0
+             */
+            db_wal_bytes: number;
+            /**
+             * Graph Db Size Bytes
+             * @default 0
+             */
+            graph_db_size_bytes: number;
+            /**
+             * Graph Db Wal Bytes
+             * @default 0
+             */
+            graph_db_wal_bytes: number;
         };
         /** SystemRequestConcurrencyOut */
         SystemRequestConcurrencyOut: {
@@ -15156,6 +15266,118 @@ export interface components {
              * @default 0
              */
             total: number;
+        };
+        /**
+         * SystemSchedulerOut
+         * @description Last scheduler tick timing/run-skip readings (#455).
+         */
+        SystemSchedulerOut: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Running
+             * @default false
+             */
+            running: boolean;
+            /**
+             * Interval Seconds
+             * @default 0
+             */
+            interval_seconds: number;
+            /**
+             * Ticks Total
+             * @default 0
+             */
+            ticks_total: number;
+            /** Last Tick At */
+            last_tick_at?: string | null;
+            /**
+             * Last Tick Ms
+             * @default 0
+             */
+            last_tick_ms: number;
+            /**
+             * Total Ms
+             * @default 0
+             */
+            total_ms: number;
+            /** Phase Timings Ms */
+            phase_timings_ms?: {
+                [key: string]: number;
+            };
+            /** Last Phase Timings Ms */
+            last_phase_timings_ms?: {
+                [key: string]: number;
+            };
+            /**
+             * Phases Run
+             * @default 0
+             */
+            phases_run: number;
+            /**
+             * Phases Skipped
+             * @default 0
+             */
+            phases_skipped: number;
+            /** Slow Phases */
+            slow_phases?: string[];
+            /** Skipped Phases */
+            skipped_phases?: string[];
+            /** Dirty Phases */
+            dirty_phases?: string[];
+            /**
+             * Changed
+             * @default false
+             */
+            changed: boolean;
+            /** Metrics */
+            metrics?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * SystemSseOut
+         * @description SSE subscriber/queue/backpressure counters (#455).
+         */
+        SystemSseOut: {
+            /**
+             * Mode
+             * @default event
+             */
+            mode: string;
+            /**
+             * Subscribers
+             * @default 0
+             */
+            subscribers: number;
+            /**
+             * Queue Depth
+             * @default 0
+             */
+            queue_depth: number;
+            /**
+             * Capacity
+             * @default 0
+             */
+            capacity: number;
+            /**
+             * Dropped
+             * @default 0
+             */
+            dropped: number;
+            /**
+             * Coalesced
+             * @default 0
+             */
+            coalesced: number;
+            /**
+             * Published
+             * @default 0
+             */
+            published: number;
         };
         /** TaskChildOut */
         TaskChildOut: {

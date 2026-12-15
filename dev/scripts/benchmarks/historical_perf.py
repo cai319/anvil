@@ -11,7 +11,9 @@ history and measures the baseline (pre-optimization) cost of:
 * scheduler tick — wall time, per-phase timings and how many times each tick
   re-pumps already-queued (``projecting``) runs;
 * concurrent read connections — process RSS increment while N connections hold
-  open and scan a heavy timeline.
+  open and scan a heavy timeline;
+* system metrics endpoint — human-only performance snapshot completeness
+  (RSS/pool/requests, scheduler last tick, SSE, delivery queue, DB/WAL sizes).
 
 The fixture uses fixed inputs and a fixed clock (2026-01-01 UTC); building it
 twice with the same arguments yields the same content digest. Nothing here
@@ -102,38 +104,50 @@ READ_ENDPOINTS = (
     ("GET /api/v1/workflows/{wid}/slices",
      "/api/v1/workflows/{workflow_id}/slices"),
 )
+SYSTEM_METRICS_PATH = "/api/v1/system/metrics"
 
 # ---------------------------------------------------------------------------
-# Budgets (baseline scaffold for later optimization tickets)
+# Budgets (post-optimization #455 baselines)
 #
-# The budgets below are intentionally loose ceilings over the measured
-# pre-optimization baseline. They are deterministic fixture shapes or generous
-# wall-clock bounds so a shared CI machine stays green; the recorded baseline
-# JSON carries the actual numbers for comparison. Later performance tickets
-# should tighten the budgets they improve (payload bytes/SQL counts/pumps).
+# Budgets assert the invariants the hardening tickets established: compact
+# bounded read models/SQL counts, persisted queued-run delivery (no scheduler
+# re-pump), bounded scheduler tick, bounded concurrent-read RSS, and a complete
+# human-visible system performance metrics snapshot. The recorded baseline JSON
+# carries actual measured values for comparison.
 # ---------------------------------------------------------------------------
 
 BUDGETS = {
-    "read_response_bytes_max": 4_000_000,
-    "read_api_p95_ms": 5_000.0,
-    "timeline_sql_count": 20_000,
-    "scheduler_tick_p95_ms": 5_000.0,
+    "read_response_bytes_max": 1_000_000,
+    "read_api_p95_ms": 2_000.0,
+    "read_sql_count_max": 60,
+    "task_list_sql_count": 40,
+    "timeline_sql_count": 40,
+    "scheduler_tick_p95_ms": 2_000.0,
     "queued_run_repumps_per_tick": 0.5,
     "connection_rss_delta_mib": 256.0,
+    "metrics_completeness": 1.0,
 }
 
 BUDGET_RATIONALE = {
     "read_response_bytes_max": (
-        "loose ceiling while the read model is still unpaginated/unprojected; "
-        "later pagination/compact-projection tickets should lower this"),
+        "#447/#448/#449/#450 tightened from the 4 MiB pre-optimization "
+        "ceiling: compact projections/paginated timeline keep the largest "
+        "historical read response well below 1 MiB"),
     "read_api_p95_ms": (
         "generous per-request p95 ceiling for shared CI runners; catches only "
-        "order-of-magnitude stalls before the read-model tickets land"),
+        "order-of-magnitude read-path stalls"),
+    "read_sql_count_max": (
+        "#447/#449/#451: every read service path executes bounded batched SQL "
+        "regardless of history/mention count; max stays <=60 on the fixture"),
+    "task_list_sql_count": (
+        "#449 batched task-list relations/planning/status summaries; legacy "
+        "list SQL count is constant and stayed well under 40"),
     "timeline_sql_count": (
-        "loose ceiling for the current per-mention N+1 SQL path; batching "
-        "tickets should lower it to a small constant"),
+        "#447 batched mention lifecycle/delivery/thread resolution replaced "
+        "the per-mention N+1 path (232 SQL pre-optimization -> 12)"),
     "scheduler_tick_p95_ms": (
-        "generous scheduler tick p95 ceiling on the historical fixture"),
+        "hot scheduler tick on the historical fixture excludes slow history "
+        "scans; catches scheduler work regressing with history size"),
     "queued_run_repumps_per_tick": (
         "#444 tightened from the 8/tick pre-optimization baseline: persisted "
         "queued runs are reconciled by their role queue and must not be "
@@ -142,6 +156,10 @@ BUDGET_RATIONALE = {
         "#446: bounded connection pool + small per-connection cache and mmap "
         "disabled keep concurrent read RSS growth far below the old "
         "per-request mmap/cache amplification (was 2048 MiB pre-pool)"),
+    "metrics_completeness": (
+        "#455: GET /api/v1/system/metrics must expose RSS/connection pool/"
+        "requests, scheduler last-tick timings+counts, SSE counters, delivery "
+        "queue depth/backpressure/retries, and DB/graph DB+WAL sizes; 1=complete"),
 }
 
 
@@ -725,9 +743,10 @@ def benchmark_scheduler_tick(
         raise ValueError("samples must be positive")
     if ticks_per_sample <= 0:
         raise ValueError("ticks_per_sample must be positive")
-    from anvil import config, shutdown as shutdown_service
+    from anvil import config, perf_metrics, shutdown as shutdown_service
     from anvil.scheduler import Scheduler
 
+    perf_metrics.reset_scheduler_stats()
     queued_ids = set(queued_run_ids)
     tick_ms: list[float] = []
     phase_ms: dict[str, list[float]] = {}
@@ -958,6 +977,7 @@ def benchmark_read_apis(
         label: [] for label, _ in READ_ENDPOINTS}
     endpoint_bytes: dict[str, list[int]] = {
         label: [] for label, _ in READ_ENDPOINTS}
+    system_metrics_probe: dict = {}
     with tempfile.TemporaryDirectory(prefix="anvil-hist-api-") as tmp:
         tmp_dir = Path(tmp)
         copy_path = _copy_db(db_path, tmp_dir / "api.db")
@@ -1005,6 +1025,34 @@ def benchmark_read_apis(
                     for _ in range(samples):
                         for label, template in READ_ENDPOINTS:
                             _hit(label, template, record=True)
+                    # #455: probe the human-only metrics endpoint in the same
+                    # isolated app; scheduler last-tick readings come from the
+                    # process-global note_scheduler_tick emitted by the tick
+                    # benchmark above.
+                    metrics_started = time.perf_counter()
+                    metrics_response = client.get(
+                        SYSTEM_METRICS_PATH,
+                        headers={"X-Anvil-Role": "human"})
+                    metrics_ms = (
+                        time.perf_counter() - metrics_started) * 1000.0
+                    if metrics_response.status_code != 200:
+                        raise RuntimeError(
+                            f"GET {SYSTEM_METRICS_PATH} returned "
+                            f"{metrics_response.status_code}: "
+                            f"{metrics_response.text[:200]}")
+                    metrics_snapshot = metrics_response.json()
+                    # Keep the reproducible report path-independent (the
+                    # isolated fixture runs under a random temp directory).
+                    for file_key in ("database", "graph_database"):
+                        entry = metrics_snapshot.get(file_key)
+                        if isinstance(entry, dict) and entry.get("path"):
+                            entry["path"] = Path(str(entry["path"])).name
+                    system_metrics_probe = {
+                        "endpoint": f"GET {SYSTEM_METRICS_PATH}",
+                        "latency_ms": metrics_ms,
+                        "bytes": len(metrics_response.content),
+                        "snapshot": metrics_snapshot,
+                    }
         finally:
             _remove_owned(copy_path)
             shutdown_service.reset_shutdown()
@@ -1024,6 +1072,7 @@ def benchmark_read_apis(
         "max_bytes": max(
             (max(values) for values in endpoint_bytes.values() if values),
             default=0),
+        "system_metrics": system_metrics_probe,
     }
 
 
@@ -1031,23 +1080,157 @@ def benchmark_read_apis(
 # Gate / report
 # ---------------------------------------------------------------------------
 
+def evaluate_metrics_completeness(
+    snapshot: dict | None, *, require_scheduler_tick: bool = True,
+) -> dict:
+    """Validate the #455 human metrics snapshot contains every required group."""
+    checks: dict[str, bool] = {}
+    missing: list[str] = []
+
+    def require(name: str, ok: bool, detail: str = "") -> None:
+        passed = bool(ok)
+        checks[name] = passed
+        if not passed:
+            missing.append(f"{name}: {detail}" if detail else name)
+
+    if not isinstance(snapshot, dict) or not snapshot:
+        return {
+            "complete": False,
+            "value": 0.0,
+            "missing": ["snapshot missing"],
+            "checks": {"snapshot": False},
+        }
+
+    require("captured_at", bool(snapshot.get("captured_at")))
+    require("rss_bytes", int(snapshot.get("rss_bytes") or 0) > 0)
+    require("rss_mib", float(snapshot.get("rss_mib") or 0.0) > 0.0)
+
+    pool = snapshot.get("pool") if isinstance(snapshot.get("pool"), dict) else {}
+    for field in ("enabled", "limit", "open", "active", "idle", "waiters",
+                  "wait_count", "wait_ms", "peak_active", "acquired_total",
+                  "cache_size", "mmap_size_bytes"):
+        require(f"pool.{field}", field in pool, "missing")
+    require("pool.limit", int(pool.get("limit") or 0) >= 1, "limit<1")
+    require("connections_aliases",
+            snapshot.get("pool_limit") == pool.get("limit")
+            and snapshot.get("connections_open") == pool.get("open")
+            and snapshot.get("connections_active") == pool.get("active")
+            and snapshot.get("connections_idle") == pool.get("idle")
+            and snapshot.get("connections_waiting") == pool.get("waiters"),
+            "flat aliases mismatch")
+    requests = (snapshot.get("requests")
+                if isinstance(snapshot.get("requests"), dict) else {})
+    require("requests", all(k in requests for k in ("active", "peak", "total")),
+            "missing keys")
+
+    scheduler = (snapshot.get("scheduler")
+                 if isinstance(snapshot.get("scheduler"), dict) else {})
+    for field in ("enabled", "running", "interval_seconds", "ticks_total",
+                  "last_tick_at", "last_tick_ms", "total_ms",
+                  "phase_timings_ms", "last_phase_timings_ms", "phases_run",
+                  "phases_skipped", "slow_phases", "skipped_phases",
+                  "dirty_phases", "changed", "metrics"):
+        require(f"scheduler.{field}", field in scheduler, "missing")
+    require("scheduler.phase_alias",
+            scheduler.get("phase_timings_ms")
+            == scheduler.get("last_phase_timings_ms"),
+            "phase timing aliases differ")
+    if require_scheduler_tick:
+        require("scheduler.tick_recorded",
+                bool(scheduler.get("last_tick_at"))
+                and int(scheduler.get("ticks_total") or 0) >= 1
+                and float(scheduler.get("last_tick_ms") or 0.0) >= 0.0
+                and isinstance(scheduler.get("phase_timings_ms"), dict)
+                and bool(scheduler.get("phase_timings_ms"))
+                and int(scheduler.get("phases_run") or 0) >= 1
+                and isinstance(scheduler.get("metrics"), dict)
+                and bool(scheduler.get("metrics")),
+                "last tick timing/count readings missing")
+
+    sse = snapshot.get("sse") if isinstance(snapshot.get("sse"), dict) else {}
+    for field in ("mode", "subscribers", "queue_depth", "capacity",
+                  "dropped", "coalesced", "published"):
+        require(f"sse.{field}", field in sse, "missing")
+    require("sse.counters",
+            all(isinstance(sse.get(k), int) and sse.get(k) >= 0
+                for k in ("subscribers", "queue_depth", "capacity",
+                          "dropped", "coalesced", "published")),
+            "invalid SSE counters")
+
+    queue = (snapshot.get("delivery_queue")
+             if isinstance(snapshot.get("delivery_queue"), dict) else {})
+    for field in ("max_depth", "roles", "totals", "backpressure_total",
+                  "last_backpressure", "retries_total", "retries_by_role",
+                  "attempts_total", "last_retry"):
+        require(f"delivery_queue.{field}", field in queue, "missing")
+    totals = queue.get("totals") if isinstance(queue.get("totals"), dict) else {}
+    require("delivery_queue.totals",
+            all(k in totals for k in ("in_memory", "persisted",
+                                      "saturated_roles")),
+            "missing totals keys")
+    require("delivery_queue.retries",
+            isinstance(queue.get("retries_by_role"), dict)
+            and isinstance(queue.get("retries_total"), int)
+            and isinstance(queue.get("attempts_total"), int),
+            "invalid retry counters")
+
+    for group, flat_size, flat_wal in (
+        ("database", "db_size_bytes", "db_wal_bytes"),
+        ("graph_database", "graph_db_size_bytes", "graph_db_wal_bytes"),
+    ):
+        info = snapshot.get(group)
+        info = info if isinstance(info, dict) else {}
+        for field in ("path", "exists", "size_bytes", "wal_bytes",
+                      "shm_bytes", "total_bytes", "size_mib", "wal_mib"):
+            require(f"{group}.{field}", field in info, "missing")
+        require(f"{group}.exists", info.get("exists") is True, "file missing")
+        require(f"{group}.size", int(info.get("size_bytes") or 0) > 0,
+                "size_bytes<=0")
+        require(f"{group}.wal",
+                isinstance(info.get("wal_bytes"), int)
+                and info.get("wal_bytes") >= 0, "invalid wal_bytes")
+        require(f"{group}.total",
+                int(info.get("total_bytes") or 0)
+                >= int(info.get("size_bytes") or 0)
+                + int(info.get("wal_bytes") or 0),
+                "total_bytes smaller than size+wal")
+        require(f"{group}.alias",
+                snapshot.get(flat_size) == info.get("size_bytes")
+                and snapshot.get(flat_wal) == info.get("wal_bytes"),
+                "flat aliases mismatch")
+
+    return {
+        "complete": not missing,
+        "value": 1.0 if not missing else 0.0,
+        "missing": missing,
+        "checks": checks,
+    }
+
+
 def gate_values(report: dict) -> dict[str, float]:
     if "gate_values" in report:
         return {str(k): float(v) for k, v in report["gate_values"].items()}
     root = report.get("metrics") or report
+    sql_counts = root["read_sql_counts"]
+    system_metrics = root.get("system_metrics") or {}
+    completeness = system_metrics.get("completeness") or {}
     return {
         "read_response_bytes_max": float(
             root["read_apis"]["max_bytes"]),
         "read_api_p95_ms": float(
             root["read_apis"]["overall"]["p95_ms"]),
-        "timeline_sql_count": float(
-            root["read_sql_counts"]["timeline"]),
+        "read_sql_count_max": float(
+            max((float(v) for v in sql_counts.values()), default=0.0)),
+        "task_list_sql_count": float(sql_counts["task_list"]),
+        "timeline_sql_count": float(sql_counts["timeline"]),
         "scheduler_tick_p95_ms": float(
             root["scheduler_tick"]["tick"]["p95_ms"]),
         "queued_run_repumps_per_tick": float(
             root["scheduler_tick"]["queued_runs"]["repumps_per_tick"]),
         "connection_rss_delta_mib": float(
             root["connection_memory"]["delta_rss_mib"]),
+        "metrics_completeness": float(
+            1.0 if completeness.get("complete") else 0.0),
     }
 
 
@@ -1107,12 +1290,24 @@ def run_benchmarks(
             db_path, heavy_task_id=heavy_task_id,
             heavy_workflow_id=heavy_workflow_id,
             samples=read_samples, warmup=read_warmup)
+        system_metrics_probe = read_apis.pop("system_metrics", {}) or {}
+        system_metrics_snapshot = system_metrics_probe.pop("snapshot", None)
+        system_metrics = {
+            "endpoint": system_metrics_probe.pop(
+                "endpoint", f"GET {SYSTEM_METRICS_PATH}"),
+            "latency_ms": float(system_metrics_probe.pop("latency_ms", 0.0)),
+            "bytes": int(system_metrics_probe.pop("bytes", 0)),
+            "snapshot": system_metrics_snapshot,
+            "completeness": evaluate_metrics_completeness(
+                system_metrics_snapshot, require_scheduler_tick=True),
+        }
         metrics = {
             "read_apis": read_apis,
             "read_sql_counts": sql_counts,
             "scheduler_tick": tick,
             "queued_runs": tick["queued_runs"],
             "connection_memory": memory,
+            "system_metrics": system_metrics,
         }
         report = {
             "meta": {

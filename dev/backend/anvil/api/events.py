@@ -19,7 +19,7 @@ import threading
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from .. import config
+from .. import config, perf_metrics
 from ..deps import Auth, close_request_conn, get_auth, get_event_auth
 from ..event_catalog import EVENT_SCHEMA_VERSION
 from ..util import now_iso
@@ -207,6 +207,10 @@ def stats() -> dict:
         "coalesced": coalesced,
         "published": published,
     }
+
+
+# #455: /system/metrics embeds the same live SSE counters.
+perf_metrics.register_sse_stats_provider(stats)
 
 
 @router.get("/events/stats")

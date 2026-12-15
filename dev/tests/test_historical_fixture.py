@@ -128,10 +128,13 @@ def test_budgets_have_rationale_and_are_positive():
     assert set(hist.BUDGETS) == {
         "read_response_bytes_max",
         "read_api_p95_ms",
+        "read_sql_count_max",
+        "task_list_sql_count",
         "timeline_sql_count",
         "scheduler_tick_p95_ms",
         "queued_run_repumps_per_tick",
         "connection_rss_delta_mib",
+        "metrics_completeness",
     }
     for name, value in hist.BUDGETS.items():
         assert value > 0, name
@@ -139,6 +142,14 @@ def test_budgets_have_rationale_and_are_positive():
     # #446: the pool/cache/mmap ticket tightens the concurrent-read RSS budget
     # from the pre-pool 2 GiB placeholder to a bounded 256 MiB ceiling.
     assert hist.BUDGETS["connection_rss_delta_mib"] <= 256.0
+    # #444: queued runs are never re-pumped by the scheduler.
+    assert hist.BUDGETS["queued_run_repumps_per_tick"] <= 0.5
+    # #447/#449: batched read paths keep SQL counts compact.
+    assert hist.BUDGETS["timeline_sql_count"] <= 40
+    assert hist.BUDGETS["task_list_sql_count"] <= 40
+    assert hist.BUDGETS["read_sql_count_max"] <= 60
+    # #455: metrics snapshot must be complete (value 1.0).
+    assert hist.BUDGETS["metrics_completeness"] == 1.0
 
 
 def _fake_report(values: dict[str, float]) -> dict:
@@ -154,6 +165,116 @@ def test_gate_passes_under_budget_and_fails_on_order_of_magnitude_regression():
     over = {name: value * 10.0 for name, value in hist.BUDGETS.items()}
     gate = hist.evaluate_gate(_fake_report(over))
     assert not any(gate.values())
+
+
+def _complete_metrics_snapshot() -> dict:
+    file_stats = {
+        "path": "/tmp/anvil.db", "exists": True, "size_bytes": 4096,
+        "wal_bytes": 128, "shm_bytes": 32, "total_bytes": 4256,
+        "size_mib": 0.004, "wal_mib": 0.0,
+    }
+    return {
+        "captured_at": "2026-01-01T00:00:00+00:00",
+        "rss_bytes": 1024, "rss_mib": 0.001,
+        "pool": {
+            "enabled": True, "limit": 8, "open": 1, "active": 0,
+            "idle": 1, "waiters": 0, "wait_count": 0, "wait_ms": 0.0,
+            "peak_active": 1, "acquired_total": 1, "cache_size": -2000,
+            "mmap_size_bytes": 0,
+        },
+        "pool_limit": 8, "connections_open": 1, "connections_active": 0,
+        "connections_idle": 1, "connections_waiting": 0,
+        "requests": {"active": 0, "peak": 1, "total": 1},
+        "scheduler": {
+            "enabled": True, "running": False, "interval_seconds": 5.0,
+            "ticks_total": 1, "last_tick_at": "2026-01-01T00:00:00+00:00",
+            "last_tick_ms": 1.0, "total_ms": 1.0,
+            "phase_timings_ms": {"governance.governance": 0.5},
+            "last_phase_timings_ms": {"governance.governance": 0.5},
+            "phases_run": 1, "phases_skipped": 0, "slow_phases": [],
+            "skipped_phases": [], "dirty_phases": [], "changed": False,
+            "metrics": {"phases_run": 1, "phases_skipped": 0},
+        },
+        "sse": {
+            "mode": "event", "subscribers": 0, "queue_depth": 0,
+            "capacity": 256, "dropped": 0, "coalesced": 0, "published": 1,
+        },
+        "delivery_queue": {
+            "max_depth": 100, "roles": {},
+            "totals": {"in_memory": 0, "persisted": 0, "saturated_roles": 0},
+            "backpressure_total": 0, "last_backpressure": None,
+            "retries_total": 0, "retries_by_role": {}, "attempts_total": 0,
+            "last_retry": None,
+        },
+        "database": dict(file_stats),
+        "graph_database": dict(file_stats),
+        "db_size_bytes": 4096, "db_wal_bytes": 128,
+        "graph_db_size_bytes": 4096, "graph_db_wal_bytes": 128,
+    }
+
+
+def test_metrics_completeness_requires_all_sections_and_recorded_tick():
+    snapshot = _complete_metrics_snapshot()
+    result = hist.evaluate_metrics_completeness(snapshot)
+    assert result["complete"] is True
+    assert result["value"] == 1.0
+    assert result["missing"] == []
+
+    no_tick = _complete_metrics_snapshot()
+    no_tick["scheduler"]["phase_timings_ms"] = {}
+    no_tick["scheduler"]["last_phase_timings_ms"] = {}
+    no_tick["scheduler"]["phases_run"] = 0
+    no_tick["scheduler"]["metrics"] = {}
+    no_tick["scheduler"]["last_tick_at"] = None
+    no_tick["scheduler"]["ticks_total"] = 0
+    not_complete = hist.evaluate_metrics_completeness(no_tick)
+    assert not_complete["complete"] is False
+    assert not_complete["value"] == 0.0
+    assert any(m.startswith("scheduler.tick_recorded")
+               for m in not_complete["missing"])
+    assert hist.evaluate_metrics_completeness(
+        no_tick, require_scheduler_tick=False)["complete"] is True
+
+    missing_graph_wal = _complete_metrics_snapshot()
+    del missing_graph_wal["graph_database"]["wal_bytes"]
+    missing_graph_wal["db_wal_bytes"] = 999
+    broken = hist.evaluate_metrics_completeness(missing_graph_wal)
+    assert broken["complete"] is False
+    assert "graph_database.wal_bytes: missing" in broken["missing"]
+    assert "database.alias: flat aliases mismatch" in broken["missing"]
+
+
+def test_gate_values_cover_read_sql_and_metrics_completeness():
+    report = {
+        "read_apis": {
+            "max_bytes": 1234,
+            "overall": {"p95_ms": 5.0},
+        },
+        "read_sql_counts": {
+            "task_list": 15, "timeline": 12, "task_runs": 1,
+            "workflow_history": 21, "task_detail": 10,
+        },
+        "scheduler_tick": {
+            "tick": {"p95_ms": 42.0},
+            "queued_runs": {"repumps_per_tick": 0.0},
+        },
+        "connection_memory": {"delta_rss_mib": 9.5},
+        "system_metrics": {"completeness": {"complete": True}},
+    }
+    values = hist.gate_values(report)
+    assert values == {
+        "read_response_bytes_max": 1234.0,
+        "read_api_p95_ms": 5.0,
+        "read_sql_count_max": 21.0,
+        "task_list_sql_count": 15.0,
+        "timeline_sql_count": 12.0,
+        "scheduler_tick_p95_ms": 42.0,
+        "queued_run_repumps_per_tick": 0.0,
+        "connection_rss_delta_mib": 9.5,
+        "metrics_completeness": 1.0,
+    }
+    report["system_metrics"]["completeness"]["complete"] = False
+    assert hist.gate_values(report)["metrics_completeness"] == 0.0
 
 
 def test_verify_fixture_reports_a_deterministic_digest():
@@ -224,3 +345,16 @@ def test_historical_performance_gate_passes_on_fixed_fixture(tmp_path):
     assert memory["unique_connections"] <= memory["pool_limit"]
     assert memory["wait_count"] >= max(
         0, hist.MEM_CONNECTIONS - memory["pool_limit"])
+    system_metrics = metrics["system_metrics"]
+    assert system_metrics["endpoint"] == "GET /api/v1/system/metrics"
+    assert system_metrics["bytes"] > 0
+    assert system_metrics["completeness"]["complete"] is True, (
+        system_metrics["completeness"]["missing"])
+    snapshot = system_metrics["snapshot"]
+    assert snapshot["scheduler"]["last_tick_ms"] >= 0.0
+    assert snapshot["scheduler"]["phase_timings_ms"]
+    assert snapshot["database"]["exists"] is True
+    assert snapshot["graph_database"]["exists"] is True
+    assert snapshot["delivery_queue"]["retries_total"] >= 0
+    assert snapshot["sse"]["published"] >= 0
+    assert report["gate_values"]["metrics_completeness"] == 1.0
