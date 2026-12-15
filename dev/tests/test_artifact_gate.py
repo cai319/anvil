@@ -176,7 +176,7 @@ def test_loop_body_artifact_spec_propagates_to_each_cycle(tmp_path):
             "cycles": ["c1", "c2"],
             "body": [{
                 "id": "D", "title": "设计定稿", "role": "designer",
-                "gate": True, "artifact": spec,
+                "artifact": spec,
             }],
         },
     }]})

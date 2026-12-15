@@ -9,3 +9,4 @@
 如果 human 要求在主流程接近/已经完成后再补一个验证或复测节点（例如对已有发现做 DT-Fuzz），不要把它塞进 loop；用 intent.external_nodes 把节点挂在 loop 外，指定 role、depends_on、target_slice_id 或 target_step_id，并用 restart_scope=downstream 让最终分析/上报在节点完成后重跑。该类修订分类为 safe_external，目标已完成也允许。
 v1 只支持调整未来（pending）切片与 pending 静态步骤；改 loop 阶段/角色、增删静态步骤、重排切片、修改 running/submitted/approved 步骤一律 requires_restart（external_nodes 除外）。修订被驳回时读取 human feedback，调整后重新提交，不要静默忽略。
 修改或新增步骤的 `subagent_hint` 时同样必须能力感知：先确认该步骤角色的 Roster runtime 支持 subagent；不支持时写 false。服务端在修订审批/应用时会把不支持的 true 降级为 false 并写审计；external_nodes 的 hint 与 patch_steps 的 hint 都适用。
+loop body 内的审核与决策默认使用 `decision_authority: ai`；只有真实风险、验收或不可逆门禁才使用 `human`/`joint`。`escalate` 列表是无条件升级触发列表（命中任意一项即必须停下交人工），不要把它当条件判断或占位备注；条件分支写入 instructions/acceptance。loop body 步骤不能设置 `gate: true`（服务端会拒绝），人工门禁放在静态步骤或由最终 task review 承担。

@@ -39,11 +39,14 @@ evidence-backed `model_window_mismatch` correction.
 | `CONTEXT_FIT_SUBAGENT_SUMMARY_MAX_TOKENS` | `2000` | Subagent summary contract |
 
 Planning-time `workflow_steps.subagent_hint` is authoritative and is never
-rewritten by remediation. The hint is delivered by `services/subagent_hint.py`
-as a read-only block in the default cold wake Context Packet when the step is
-hinted and the runtime declares `supports_subagents`; it is not projected into
-`CLAUDE.md` / `AGENTS.md`. R1 strategy changes (enable / delta-only / skip) are
-delivered with the retry wake payload.
+rewritten by remediation. Loop body metadata (including `subagent_hint` and
+decision fields) is validated before expansion and copied to each expanded
+loop slice; invalid metadata is rejected instead of defaulted. The hint is
+delivered by `services/subagent_hint.py` as a read-only block in the default
+cold wake Context Packet when the step is hinted and the runtime declares
+`supports_subagents`; it is not projected into `CLAUDE.md` / `AGENTS.md`. R1
+strategy changes (enable / delta-only / skip) are delivered with the retry
+wake payload.
 
 ## Rollout
 

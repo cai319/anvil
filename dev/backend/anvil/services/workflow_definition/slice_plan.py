@@ -18,7 +18,8 @@ from ..workflow_review import (
 )
 from ._shared import (
     _append_collab_rule, _apply_entry, _as_list, _consumer_from_step,
-    _decide_stage, _entry_list, _hint_flag, _is_v2_definition, _merge_unique,
+    _decide_stage, _effective_hint, _entry_list, _hint_flag,
+    _is_v2_definition, _merge_unique, _normalize_loop_body_metadata,
     _slice_brief_refs, _validated_verifier,
 )
 from .loop import (
@@ -671,11 +672,13 @@ def expand_approved_plan(conn: sqlite3.Connection, wf: dict, step: dict,
 
 
 def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
-                              rows: list[dict], now: str) -> None:
+                              rows: list[dict], now: str,
+                              task_id: str | None = None) -> None:
     """把运行时展开出的 loop 行（slice + 嵌套 header）写入 workflow_steps。
 
     列口径与创建期 loop 展开一致，保证读模型/调度器看到相同的 slice_kind、
-    cycle_key、cycle_spec_json 等字段。
+    cycle_key、cycle_spec_json 等字段。loop body 的 decision/evidence 元数据
+    从展开行读取（不再硬编码空默认值）。
     """
     for raw in rows:
         sid = str(raw.get("id") or "").strip()
@@ -684,6 +687,12 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
         reviewer = _validated_verifier(
             conn, raw.get("reviewer"), raw.get("role"),
             where=f"runtime loop step {sid}")
+        meta = _normalize_loop_body_metadata(
+            raw, where=f"runtime loop step {sid}")
+        hint = _effective_hint(
+            conn, raw.get("role"), meta["subagent_hint"],
+            where=f"runtime loop step {sid}", task_id=task_id,
+            workflow_id=wid)
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
@@ -705,9 +714,13 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
              str(raw.get("kind") or "task"),
              jdumps(raw.get("on_reject") or []),
              int(raw.get("max_rework") or 0), 0,
-             "", "normal", 1, "[]", None, "[]",
+             meta["decision_authority"], meta["risk_level"],
+             1 if meta["reversible"] else 0,
+             jdumps(meta["escalate"]), meta["decision_question"],
+             jdumps(meta["decision_options"]),
              1 if raw.get("evidence_required") else 0,
-             "[]", 0, jdumps(raw.get("artifact") or {}),
+             jdumps(meta["scope_paths"]), hint,
+             jdumps(raw.get("artifact") or {}),
              raw.get("stage"), raw.get("source_step_id"),
              raw.get("cycle_key") or raw.get("slice_key") or sid,
              str(raw.get("slice_kind") or "loop_body"),
@@ -787,7 +800,8 @@ def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
                 f"{producer_step_id} would produce {total} slices; "
                 f"schema_version>=2 allows at most {LOOP_V2_MAX_EXPANDED_SLICES}. "
                 "Split the task into smaller workflows or reduce cycles/body steps.")
-        _insert_runtime_loop_rows(conn, wf["id"], new_rows, now)
+        _insert_runtime_loop_rows(conn, wf["id"], new_rows, now,
+                                  task_id=wf.get("task_id"))
 
 
 def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
