@@ -101,7 +101,10 @@ class RuntimeProcessMixin:
         except Exception:  # noqa: BLE001
             return 0
         pid = getattr(proc, "pid", None)
-        if r.rss_pid == pid and r.rss_sampled_at:
+        interval = float(getattr(self, "rss_sample_interval_seconds", 0.0) or 0.0)
+        if (r.rss_pid == pid and r.rss_sampled_at
+                and interval > 0
+                and time.time() - r.rss_sampled_at < interval):
             return int(r.rss_bytes or 0)
         return self._role_rss_bytes(r, force=True)
 
