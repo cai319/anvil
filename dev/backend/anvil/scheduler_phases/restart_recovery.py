@@ -130,7 +130,8 @@ class RestartRecoveryPhases:
                         "attempt": int(run.get("recovery_count") or 0) + 1}),
                     now=now_iso())
                 conn.commit()
-                self._pump(run_id, "wake")
+                self._pump(run_id, "wake",
+                           {"recovery_reason": "clarify_orphan_recovery"})
             elif outcome == "failed":
                 clarification.recover_after_failed_run(
                     conn, task_id, run_id=run_id,
@@ -180,6 +181,25 @@ class RestartRecoveryPhases:
                     continue
             if not runs_service.suspended_auto_recoverable(conn, run):
                 continue
+            # P6/A5: do not resurrect step-less mention/wake runs that already
+            # hit the consecutive idle-suspension cap and have no queued
+            # message; move them to idle so the bounded reaper handles them
+            # instead of looping across restarts. A normal first restart still
+            # resumes planner/mention/reply runs (existing contract).
+            max_idle = max(0, int(getattr(
+                config, "SUSPENDED_IDLE_MAX_SUSPENDS", 0) or 0))
+            if (max_idle > 0
+                    and not run.get("step_id") and not run.get("workflow_id")
+                    and str(run.get("origin") or "") in ("mention", "wake")
+                    and int(run.get("idle_suspend_count") or 0) >= max_idle
+                    and not str(run.get("wake_note") or "").strip()):
+                conn.execute(
+                    "UPDATE runs SET suspend_kind=? WHERE id=? "
+                    "AND status='suspended' AND suspend_kind=?",
+                    (runs_service.SUSPEND_IDLE, run_id,
+                     runs_service.SUSPEND_SYSTEM_RESTART))
+                conn.commit()
+                continue
             # v1.81 #282: never resume a pinned planner run whose brief moved on.
             brief_reason = clarification.planner_brief_current(conn, run)
             if brief_reason is not None:
@@ -207,7 +227,9 @@ class RestartRecoveryPhases:
                 "请先检查已完成的现场，再继续未完成的工作；不要重复提交已完成内容。",
                 once_marker=f"restart-recovery {run_id} #{attempts}")
             conn.commit()
-            if not self._pump(run_id, "resume"):
+            if not self._pump(
+                    run_id, "resume",
+                    {"recovery_reason": "restart_recovery"}):
                 # 失败尝试也计入恢复预算与退避：持久 pump 失败不能每 5 秒无限重试。
                 # 用 ended_at 记录本次失败时间，下一 tick 的指数退避以它为起点；
                 # 达到上限转 environment 并写通知（不标 failed）。

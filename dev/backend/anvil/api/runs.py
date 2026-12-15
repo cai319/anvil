@@ -399,6 +399,7 @@ def release_run(rid: str, conn=Depends(get_db), auth: Auth = Depends(require_hum
     if not services.runs.is_terminal_status(run["status"]):
         won = services.runs.set_status(
             conn, rid, "abandoned", ended_at=now_iso(),
+            failure_class="abandoned_by_user",
             from_statuses=run_status.ACTIVE_RUN_STATUSES)
         if not won:
             return None  # 并发写者已推进状态；取消不再覆盖

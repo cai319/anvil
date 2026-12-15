@@ -267,6 +267,14 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                         return_run_id=decision.get("current_run_id"))
                 except Exception:  # noqa: BLE001
                     pass
+            # A new mention message starts a fresh idle-suspension window; the
+            # bounded reaper only abandons runs that keep suspending with no
+            # new messages.
+            try:
+                runs_service.reset_idle_suspend_count(conn, active["id"])
+                conn.commit()
+            except Exception:  # noqa: BLE001 —— counter reset is best effort
+                pass
             if orchestrator:
                 try:
                     orchestrator.pump(db_path, active["id"], "resume", {})

@@ -263,11 +263,13 @@ def test_nudge_limit_prefers_provider_limit_from_run_log(env, tmp_path):
     sched._nudge_stalled(conn)
 
     row = conn.execute(
-        "SELECT status, failure_reason FROM workflow_steps WHERE workflow_id=?",
-        (wid,)).fetchone()
-    assert row["status"] == "failed"
+        "SELECT status, failure_reason, next_retry_at, recovery_count "
+        "FROM workflow_steps WHERE workflow_id=?", (wid,)).fetchone()
+    assert row["status"] == "pending"
     assert row["failure_reason"] == "quota_exhausted"
-    # Non-retryable provider limit: no automatic re-queue/nudge.
+    assert row["next_retry_at"]
+    assert row["recovery_count"] == 0
+    # Provider-limit retry waits for its backoff window; no immediate nudge.
     assert orch.pumped == []
 
 
@@ -282,10 +284,11 @@ def test_wake_budget_limit_prefers_provider_limit_from_run_log(env, tmp_path):
     sched._nudge_stalled(conn)
 
     row = conn.execute(
-        "SELECT status, failure_reason FROM workflow_steps WHERE workflow_id=?",
-        (wid,)).fetchone()
-    assert row["status"] == "failed"
+        "SELECT status, failure_reason, next_retry_at FROM workflow_steps "
+        "WHERE workflow_id=?", (wid,)).fetchone()
+    assert row["status"] == "pending"
     assert row["failure_reason"] == "rate_limited"
+    assert row["next_retry_at"]
 
 
 def test_stalled_step_without_provider_evidence_escalates_step_failure(

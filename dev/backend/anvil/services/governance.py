@@ -321,15 +321,50 @@ def _reserved_cap(limit: int | None, reserve: int | None, *,
     return base
 
 
+def _step_less_active_count(conn: sqlite3.Connection, pool: str, *,
+                            role: str | None = None,
+                            runtime_id: str | None = None,
+                            role_definitions: dict[str, dict] | None = None,
+                            exclude_run_id: str | None = None) -> int:
+    """How many active step-less runs occupy the same额度 pool (P6/A5c)."""
+    statuses = (run_status.CONCURRENCY_RUN_STATUSES if pool == "role"
+                else run_status.EXECUTING_RUN_STATUSES)
+    q = ("SELECT role_slug FROM runs WHERE status IN ("
+         + run_status.sql_placeholders(statuses) + ") "
+         "AND (step_id IS NULL OR step_id='')")
+    params: list = list(statuses)
+    if exclude_run_id:
+        q += " AND id<>?"
+        params.append(str(exclude_run_id))
+    rows = conn.execute(q, params).fetchall()
+    definitions = (role_definitions if role_definitions is not None
+                   else _load_role_definitions(conn))
+    count = 0
+    for r in rows:
+        rrole = r["role_slug"]
+        if pool == "role" and rrole != role:
+            continue
+        if pool == "runtime":
+            rrt = (_runtime_from_definition(definitions.get(rrole))
+                   if rrole else None)
+            if rrt != runtime_id:
+                continue
+        count += 1
+    return count
+
+
 def _denial_facts(*, work_class: str, pool: str, pool_name: str,
                   current: int | None, limit: int | None,
                   occupants: dict | None = None,
-                  detail: str | None = None) -> dict:
+                  detail: str | None = None,
+                  step_less_active: int = 0) -> dict:
     message = detail or (
         f"{pool_name} concurrency limit {limit} reached "
         f"(work class {work_class}, current {current}, "
         f"occupants roles={','.join((occupants or {}).get('roles') or []) or '-'} "
         f"runtimes={','.join((occupants or {}).get('runtimes') or []) or '-'})")
+    if step_less_active:
+        message += (f"; step-less active runs: {step_less_active}")
     return {
         "work_class": work_class,
         "pool": pool,
@@ -337,6 +372,7 @@ def _denial_facts(*, work_class: str, pool: str, pool_name: str,
         "current": current,
         "limit": limit,
         "occupants": occupants or {"roles": [], "runtimes": []},
+        "step_less_active": int(step_less_active or 0),
         "message": message,
     }
 
@@ -386,6 +422,7 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
             (tid,)).fetchall():
             runs_service.set_status(
                 conn, run["id"], "abandoned", ended_at=now,
+                failure_class="lease_expired",
                 from_statuses=run_status.ACTIVE_RUN_STATUSES)
         conn.execute(
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, updated_at=? "
@@ -415,6 +452,7 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
             (c["task_id"], c["role_slug"])).fetchall():
             runs_service.set_status(
                 conn, run["id"], "abandoned", ended_at=now,
+                failure_class="lease_expired",
                 from_statuses=run_status.ACTIVE_RUN_STATUSES)
         other = conn.execute(
             "SELECT role_slug FROM task_role_claims WHERE task_id=? AND status='working' "
@@ -1115,7 +1153,11 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
             raise ClaimDenied(message, _denial_facts(
                 work_class=resolved, pool="role", pool_name=f"role:{role}",
                 current=active, limit=cap, occupants=occupants,
-                detail=message))
+                detail=message,
+                step_less_active=_step_less_active_count(
+                    conn, "role", role=role,
+                    role_definitions=role_definitions,
+                    exclude_run_id=exclude_run_id)))
 
     # 并发闸门：运行时级（避免同一订阅被打爆）
     runtime_id = runtime_of_role(
@@ -1138,7 +1180,11 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
             raise ClaimDenied(message, _denial_facts(
                 work_class=resolved, pool="runtime",
                 pool_name=f"runtime:{runtime_id}", current=active,
-                limit=runtime_cap, occupants=occupants, detail=message))
+                limit=runtime_cap, occupants=occupants, detail=message,
+                step_less_active=_step_less_active_count(
+                    conn, "runtime", runtime_id=runtime_id,
+                    role_definitions=role_definitions,
+                    exclude_run_id=exclude_run_id)))
 
     # 并发闸门：系统级（对所有工作类别一致，保留槽位不豁免系统上限）
     system_cap = limits["max_parallel_system"]
@@ -1153,7 +1199,10 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
         raise ClaimDenied(message, _denial_facts(
             work_class=resolved, pool="system", pool_name="system",
             current=system_active, limit=system_cap, occupants=occupants,
-            detail=message))
+            detail=message,
+            step_less_active=_step_less_active_count(
+                conn, "system", role_definitions=role_definitions,
+                exclude_run_id=exclude_run_id)))
 
 
 def budget_status(conn: sqlite3.Connection, role: str | None = None) -> dict:

@@ -367,6 +367,16 @@ def observe_provider_failure(
         if result:
             escalation_todo_id = result.get("todo_id")
             escalation_object_id = result.get("object_id")
+            if not same_incident:
+                # A fresh incident replaces any older open provider-limit card
+                # for this runtime instead of accumulating stale L2 cards.
+                from . import blocker_escalation  # lazy: avoids import cycle
+                try:
+                    blocker_escalation.supersede_runtime_quota_cards(
+                        conn, runtime_id, successor_key=result.get("key"),
+                        now=_iso(stamp) or now_iso())
+                except (sqlite3.Error, ValueError):
+                    pass
     elif escalation_todo_id is not None and same_incident:
         _enrich_escalation_target(
             conn, str(escalation_todo_id),
@@ -399,7 +409,63 @@ def observe_run_success(conn: sqlite3.Connection, role: str | None, *,
         return None
     stamp = parse_utc(now) or now_utc()
     _close_incident(conn, runtime_id, now=stamp)
+    from . import blocker_escalation  # lazy: avoids an import cycle
+    try:
+        blocker_escalation.resolve_runtime_quota_cards(
+            conn, runtime_id, by="system", note="runtime_recovered",
+            now=_iso(stamp))
+    except (sqlite3.Error, ValueError):
+        pass
     return get_incident(conn, runtime_id)
+
+
+def _wake_provider_paused_steps(conn: sqlite3.Connection, runtime_id: str, *,
+                                actor: str | None, reason: str,
+                                now: str) -> dict:
+    """A3/A6: after runtime resume, let quota-paused steps retry promptly.
+
+    Clears ``next_retry_at`` on pending provider-failed steps of this runtime's
+    roles and clears their (task, role) transient circuits so a plain
+    "resume runtime" click (without a specific retry target) actually revives
+    the tasks paused by the provider incident.
+    """
+    from . import dispatch_policy
+    roles = roles_for_runtime(conn, runtime_id)
+    if not roles:
+        return {"pending_cleared": 0, "circuits_cleared": 0}
+    placeholders = ",".join("?" * len(roles))
+    classes = sorted(PROVIDER_LIMIT_FAILURE_CLASSES)
+    class_ph = ",".join("?" * len(classes))
+    rows = conn.execute(
+        "SELECT s.workflow_id, s.step_id, s.role_slug, s.status, "
+        "s.next_retry_at, w.task_id "
+        "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
+        "JOIN tasks t ON t.id=w.task_id "
+        "WHERE s.role_slug IN (" + placeholders + ") "
+        "AND s.failure_reason IN (" + class_ph + ") "
+        "AND s.status IN ('pending','failed') "
+        "AND w.status='running' "
+        "AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL",
+        (*roles, *classes)).fetchall()
+    pending_cleared = 0
+    pairs: set[tuple[str, str]] = set()
+    for row in rows:
+        if row["task_id"] and row["role_slug"]:
+            pairs.add((str(row["task_id"]), str(row["role_slug"])))
+        if row["status"] == "pending" and row["next_retry_at"]:
+            cur = conn.execute(
+                "UPDATE workflow_steps SET next_retry_at=NULL "
+                "WHERE workflow_id=? AND step_id=? AND status='pending'",
+                (row["workflow_id"], row["step_id"]))
+            pending_cleared += int(cur.rowcount or 0)
+    circuits = 0
+    for task_id, role in sorted(pairs):
+        dispatch_policy.clear(
+            conn, task_id=task_id, role=role,
+            scope=dispatch_policy.SCOPE_TASK_ROLE,
+            actor=actor, reason=reason, now=now)
+        circuits += 1
+    return {"pending_cleared": pending_cleared, "circuits_cleared": circuits}
 
 
 def resume_runtime(conn: sqlite3.Connection, runtime_id: str, *,
@@ -447,6 +513,9 @@ def resume_runtime(conn: sqlite3.Connection, runtime_id: str, *,
                     actor=actor, reason=clear_reason, now=stamp)
 
     incident = get_incident(conn, runtime_id)
+    woken = _wake_provider_paused_steps(
+        conn, runtime_id, actor=actor,
+        reason="runtime_resume", now=_iso(stamp) or now_iso())
     resolved_todo_id = None
     if incident is not None:
         todo_id = incident.get("escalation_todo_id")
@@ -463,6 +532,21 @@ def resume_runtime(conn: sqlite3.Connection, runtime_id: str, *,
             except (LookupError, sqlite3.Error):
                 pass
         _close_incident(conn, runtime_id, now=stamp)
+
+    # Older incidents of the same runtime may have left open L2 cards behind
+    # (their incident rows were replaced by newer observations, so the current
+    # escalation_todo_id never points at them anymore). Runtime quota is
+    # runtime-scoped: resuming clears every open provider-limit card for it.
+    from . import blocker_escalation  # lazy: avoids an import cycle
+    try:
+        stale_ids = blocker_escalation.resolve_runtime_quota_cards(
+            conn, runtime_id, by=actor or "human",
+            note="runtime_circuit_resumed", now=_iso(stamp))
+    except (sqlite3.Error, ValueError):
+        stale_ids = []
+    if resolved_todo_id is None and stale_ids:
+        resolved_todo_id = stale_ids[0]
+    if incident is not None or stale_ids or woken["pending_cleared"] or woken["circuits_cleared"]:
         conn.commit()
 
     result.update({
@@ -475,6 +559,85 @@ def resume_runtime(conn: sqlite3.Connection, runtime_id: str, *,
     return result
 
 
+def stale_provider_escalations(conn: sqlite3.Connection, *,
+                               now: datetime | None = None,
+                               limit: int | None = None) -> list[dict]:
+    """Open provider-limit cards that no active incident supports anymore."""
+    from . import blocker_escalation  # lazy: avoids an import cycle
+
+    stamp = parse_utc(now) or now_utc()
+    out: list[dict] = []
+    for todo in blocker_escalation.runtime_quota_cards(conn):
+        context = todo.context if isinstance(todo.context, dict) else {}
+        incident_ctx = context.get("runtime_quota_incident") or {}
+        if not isinstance(incident_ctx, dict):
+            continue
+        runtime_id = str(incident_ctx.get("runtime_id") or "").strip()
+        if not runtime_id:
+            continue
+        opened_at = parse_utc(incident_ctx.get("opened_at"))
+        current = get_incident(conn, runtime_id)
+        stale_reason = None
+        if current is None:
+            # No incident row at all: only treat as stale after one cool-down
+            # window so a freshly-written card can never be closed early.
+            if (opened_at is not None
+                    and (stamp - opened_at).total_seconds() >= _cooldown_seconds()):
+                stale_reason = "incident_missing"
+        else:
+            state = str(current.get("state") or INCIDENT_OPEN)
+            until = parse_utc(current.get("open_until"))
+            started = parse_utc(current.get("incident_started_at"))
+            if state != INCIDENT_OPEN:
+                stale_reason = "incident_closed"
+            elif until is not None and until <= stamp:
+                stale_reason = "incident_expired"
+            elif (opened_at is not None and started is not None
+                  and opened_at < started):
+                stale_reason = "superseded_incident"
+            elif str(current.get("escalation_todo_id") or "") != todo.id:
+                stale_reason = "not_current_card"
+        if stale_reason is None:
+            continue
+        out.append({
+            "todo_id": todo.id,
+            "object_id": todo.object_id,
+            "task_id": todo.task_id,
+            "title": todo.title,
+            "runtime_id": runtime_id,
+            "reason": stale_reason,
+        })
+        if limit is not None and len(out) >= max(0, int(limit)):
+            break
+    return out
+
+
+def reap_stale_escalations(conn: sqlite3.Connection, *,
+                           now: datetime | None = None,
+                           dry_run: bool = False,
+                           limit: int | None = None) -> dict:
+    """Resolve open provider-limit cards left behind by older incidents (A3)."""
+    from . import blocker_escalation  # lazy: avoids an import cycle
+
+    stamp = parse_utc(now) or now_utc()
+    candidates = stale_provider_escalations(conn, now=stamp, limit=limit)
+    resolved: list[str] = []
+    if not dry_run:
+        for item in candidates:
+            try:
+                if blocker_escalation.resolve_escalation_todo(
+                        conn, item["todo_id"], by="system",
+                        note="stale_provider_incident", now=_iso(stamp)):
+                    resolved.append(item["todo_id"])
+            except (LookupError, ValueError, sqlite3.Error):
+                continue
+    return {
+        "dry_run": bool(dry_run),
+        "candidates": candidates,
+        "resolved": resolved,
+    }
+
+
 __all__ = [
     "INCIDENT_CLOSED",
     "INCIDENT_OPEN",
@@ -484,8 +647,10 @@ __all__ = [
     "list_incidents",
     "observe_provider_failure",
     "observe_run_success",
+    "reap_stale_escalations",
     "resume_runtime",
     "roles_for_runtime",
+    "stale_provider_escalations",
     "runtime_exists",
     "runtime_of_role",
 ]

@@ -471,7 +471,8 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
                actor: str | None = None,
                activity_role: str | None = None,
                clear_suspend_kind: bool = True,
-               allow_terminal_source: bool = False) -> bool:
+               allow_terminal_source: bool = False,
+               recovery_reason: str | None = None) -> bool:
     """迁移 run 状态，并把迁移作为 activity 事件落库（供任务时间线/会话视图消费）。
 
     `from_statuses` 提供 compare-and-set 语义：只有当前状态在允许集合内才写入，
@@ -534,6 +535,9 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
         if suspend_kind is not None:
             sets.append("suspend_kind=?")
             values.append(suspend_kind)
+        if (suspend_kind == SUSPEND_IDLE
+                and str(prev["status"]) != "suspended"):
+            sets.append("idle_suspend_count=COALESCE(idle_suspend_count,0)+1")
     elif clear_suspend_kind:
         sets.append("suspend_kind=NULL")
     cur = conn.execute(
@@ -550,6 +554,12 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
                 "SELECT execution_no FROM workflows WHERE id=?", (prev["workflow_id"],)
             ).fetchone()
             execution_no = wf["execution_no"] if wf else None
+        event_payload = {"status": status, "prev": prev["status"],
+                         "cycle_key": prev["cycle_key"]}
+        if status == "suspended" and suspend_kind is not None:
+            event_payload["suspend_kind"] = suspend_kind
+        if recovery_reason:
+            event_payload["recovery_reason"] = str(recovery_reason)
         ledger.emit(
             conn, "run.status_changed", task_id=prev["task_id"],
             workflow_id=prev["workflow_id"], execution_no=execution_no,
@@ -557,8 +567,7 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
             actor_type=(actor_type if actor_type is not None else
                         ("role" if prev["role_slug"] else "system")),
             actor=actor if actor is not None else prev["role_slug"],
-            payload={"status": status, "prev": prev["status"],
-                     "cycle_key": prev["cycle_key"]},
+            payload=event_payload,
             mirror_activity=True, activity_kind="run",
             activity_role=(activity_role if activity_role is not None
                            else prev["role_slug"]),
@@ -608,23 +617,33 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     return True
 
 
-def reap_idle_suspended_runs(conn: sqlite3.Connection, *,
-                             now: str | None = None,
-                             ttl_seconds: float | None = None,
-                             limit: int = 200) -> int:
-    """Bounded TTL reaper for idle step-less suspended runs on active tasks.
-
-    Only ``suspended/idle`` runs with no step/workflow on non-terminal tasks
-    are terminalized (``abandoned``, never physically deleted). Waiting-human
-    / clarify / step runs are excluded. Returns the number reaped.
-    """
+def idle_suspended_run_candidates(
+        conn: sqlite3.Connection, *, now: str | None = None,
+        ttl_seconds: float | None = None, limit: int = 200) -> list[dict]:
+    """Runs the idle step-less reaper would abandon right now (read-only)."""
     ttl = float(config.SUSPENDED_IDLE_RUN_TTL_SECONDS
                 if ttl_seconds is None else ttl_seconds)
-    if ttl <= 0:
-        return 0
+    max_suspends = max(0, int(getattr(
+        config, "SUSPENDED_IDLE_MAX_SUSPENDS", 0) or 0))
+    if ttl <= 0 and max_suspends <= 0:
+        return []
     stamp_dt = parse_utc(now) or now_utc()
-    stamp = stamp_dt.isoformat()
-    cutoff = (stamp_dt - timedelta(seconds=ttl)).isoformat()
+    cutoff = (stamp_dt - timedelta(seconds=max(0.0, ttl))).isoformat()
+    params: list = [SUSPEND_IDLE]
+    if ttl > 0 and max_suspends > 0:
+        clause = (
+            "(COALESCE(r.started_at, r.ended_at) < ? "
+            "OR (COALESCE(r.idle_suspend_count,0) >= ? "
+            "AND COALESCE(r.wake_note,'') = ''))")
+        params.extend([cutoff, max_suspends])
+    elif ttl > 0:
+        clause = "COALESCE(r.started_at, r.ended_at) < ?"
+        params.append(cutoff)
+    else:
+        clause = ("COALESCE(r.idle_suspend_count,0) >= ? "
+                  "AND COALESCE(r.wake_note,'') = ''")
+        params.append(max_suspends)
+    params.append(max(1, int(limit)))
     rows = conn.execute(
         "SELECT r.* FROM runs r JOIN tasks t ON t.id=r.task_id "
         "WHERE r.status='suspended' AND r.suspend_kind=? "
@@ -634,10 +653,10 @@ def reap_idle_suspended_runs(conn: sqlite3.Connection, *,
         "AND COALESCE(r.stage,'') <> 'clarify' "
         "AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
         "AND COALESCE(r.started_at, r.ended_at) IS NOT NULL "
-        "AND COALESCE(r.started_at, r.ended_at) < ? "
+        "AND " + clause + " "
         "ORDER BY COALESCE(r.started_at, r.ended_at) LIMIT ?",
-        (SUSPEND_IDLE, cutoff, max(1, int(limit)))).fetchall()
-    reaped = 0
+        tuple(params)).fetchall()
+    out: list[dict] = []
     for raw in rows:
         run = dict(raw)
         # Never reap a run that is actually waiting on a human reply/decision.
@@ -648,16 +667,51 @@ def reap_idle_suspended_runs(conn: sqlite3.Connection, *,
                 continue
         except Exception:  # noqa: BLE001 —— 分类失败按保守跳过
             continue
+        out.append({
+            "run_id": run["id"],
+            "role_slug": run.get("role_slug"),
+            "task_id": run.get("task_id"),
+            "origin": run.get("origin"),
+            "started_at": run.get("started_at"),
+            "idle_suspend_count": int(run.get("idle_suspend_count") or 0),
+            "reason": ("idle_suspend_cap"
+                       if (max_suspends > 0
+                           and int(run.get("idle_suspend_count") or 0)
+                           >= max_suspends)
+                       else "idle_suspended_ttl"),
+        })
+    return out
+
+
+def reap_idle_suspended_runs(conn: sqlite3.Connection, *,
+                             now: str | None = None,
+                             ttl_seconds: float | None = None,
+                             limit: int = 200) -> int:
+    """Bounded TTL/count reaper for idle step-less suspended runs on active tasks.
+
+    Only ``suspended/idle`` runs with no step/workflow on non-terminal tasks
+    are terminalized (``abandoned``, never physically deleted). Waiting-human
+    / clarify / step runs are excluded. Returns the number reaped.
+    """
+    stamp_dt = parse_utc(now) or now_utc()
+    stamp = stamp_dt.isoformat()
+    candidates = idle_suspended_run_candidates(
+        conn, now=stamp, ttl_seconds=ttl_seconds, limit=limit)
+    reaped = 0
+    for run in candidates:
         if set_status(
-                conn, run["id"], "abandoned", ended_at=stamp,
+                conn, run["run_id"], "abandoned", ended_at=stamp,
+                failure_class="idle_suspended_ttl",
                 from_statuses=("suspended",), commit=False):
             ledger.emit_audit(
                 conn, role_slug=run.get("role_slug"),
                 task_id=run.get("task_id"), action="run.idle_reaped",
                 payload=jdumps({
-                    "run_id": run["id"],
-                    "reason": "idle_suspended_ttl",
-                    "ttl_seconds": ttl,
+                    "run_id": run["run_id"],
+                    "reason": run["reason"],
+                    "idle_suspend_count": run["idle_suspend_count"],
+                    "ttl_seconds": float(config.SUSPENDED_IDLE_RUN_TTL_SECONDS
+                                         if ttl_seconds is None else ttl_seconds),
                     "started_at": run.get("started_at"),
                 }),
                 now=stamp)
@@ -710,12 +764,20 @@ def append_wake_note(conn: sqlite3.Connection, run_id: str | None, note: str,
     if once_marker and once_marker in existing:
         return
     merged = (existing + "\n\n" + note.strip()) if existing else note.strip()
-    conn.execute("UPDATE runs SET wake_note=? WHERE id=?", (merged, run_id))
+    conn.execute(
+        "UPDATE runs SET wake_note=?, idle_suspend_count=0 WHERE id=?",
+        (merged, run_id))
 
 
 def clear_wake_note(conn: sqlite3.Connection, run_id: str) -> None:
     """投递/恢复完成后消费一次性 wake note。"""
     conn.execute("UPDATE runs SET wake_note=NULL WHERE id=?", (run_id,))
+
+
+def reset_idle_suspend_count(conn: sqlite3.Connection, run_id: str) -> None:
+    """A new message/mention starts a fresh consecutive-suspension window."""
+    conn.execute(
+        "UPDATE runs SET idle_suspend_count=0 WHERE id=?", (run_id,))
 
 
 def consume_wake_note(conn: sqlite3.Connection, run_id: str,

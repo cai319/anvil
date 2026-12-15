@@ -6,6 +6,7 @@ import type { Lesson } from "./lessons";
 import type { RoleSuggestionBlocker } from "./roles";
 
 export interface InboxDraftMeta {
+  todo_id?: string;
   /** mention：对应 activities.id（时间线 key = activity-<id>） */
   activity_id?: string;
   sender?: string;
@@ -165,4 +166,7 @@ export const inboxApi = {
     }>(r)),
   ackInboxItem: (itemId: string): Promise<unknown> =>
     req("POST", "/inbox/ack", { item_id: itemId }).then((r) => json(r)),
+  dismissHumanTodo: (todoId: string, note?: string): Promise<unknown> =>
+    req("POST", `/human-todos/${encodeURIComponent(todoId)}/dismiss`,
+      { note: note || "human_dismissed" }).then((r) => json(r)),
 };

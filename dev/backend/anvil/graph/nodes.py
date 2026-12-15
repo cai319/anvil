@@ -821,8 +821,18 @@ def _deferred_to_cold_packet(conn: sqlite3.Connection, run: dict,
     return False
 
 
+def _event_recovery_reason(state: dict | None) -> str | None:
+    payload = (state or {}).get("payload") or {}
+    if isinstance(payload, dict):
+        value = payload.get("recovery_reason")
+        if value:
+            return str(value)
+    return None
+
+
 def _project_run(conn: sqlite3.Connection, run: dict, *,
-                 mark_status: bool = True, memo=None) -> None:
+                 mark_status: bool = True, memo=None,
+                 recovery_reason: str | None = None) -> None:
     """执行一次投影（CLAUDE.md/AGENTS.md + skills/MCP）；幂等。
 
     ``memo``（``WakeMemo``）与同一次唤醒的上下文包共享知识与原则计算。
@@ -931,7 +941,8 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         # 若并发已把 run 推到 running 或终态，不覆盖（终态不可复活）。
         runs_service.set_status(
             conn, run_id, "projecting",
-            from_statuses=run_status.PROJECTABLE_RUN_STATUSES)
+            from_statuses=run_status.PROJECTABLE_RUN_STATUSES,
+            recovery_reason=recovery_reason)
 
 
 def project_run_by_path(db_path: str, run_id: str, *, memo=None) -> bool:
@@ -977,12 +988,14 @@ def project_node(state: dict, config) -> dict:
         effective = _effective(conn, run)
         # 持久会话：投影推迟到 daemon 实际投递前，避免排队任务覆盖正在执行任务的
         # 共享 CLAUDE.md/.claude。one-shot 仍在此投影。
+        recovery_reason = _event_recovery_reason(state)
         if app_config.DEFERRED_PROJECTION and _persistent_session(conn, effective):
             runs_service.set_status(
                 conn, run_id, "projecting",
-                from_statuses=run_status.PROJECTABLE_RUN_STATUSES)
+                from_statuses=run_status.PROJECTABLE_RUN_STATUSES,
+                recovery_reason=recovery_reason)
             return {}
-        _project_run(conn, run)
+        _project_run(conn, run, recovery_reason=recovery_reason)
         return {}
     finally:
         conn.close()
@@ -1122,7 +1135,8 @@ def spawn_node(state: dict, config) -> dict:
                                       timeout_seconds=timeout)
             if not runs_service.set_status(
                     conn, run_id, "running",
-                    from_statuses=("created", "projecting")):
+                    from_statuses=("created", "projecting"),
+                    recovery_reason=_event_recovery_reason(state)):
                 # CAS 失败有两种来源，必须区分：
                 # 1) daemon 投递链路（_send_locked）在写 stdin 前已把 created/projecting
                 #    提升为 running —— 正常路径，刚投递的进程必须保留；
@@ -1165,7 +1179,8 @@ def spawn_node(state: dict, config) -> dict:
             runs_service.set_sandbox_instance(conn, run_id, result.sandbox_instance_id)
         if not runs_service.set_status(
                 conn, run_id, "running",
-                from_statuses=("created", "projecting")):
+                from_statuses=("created", "projecting"),
+                recovery_reason=_event_recovery_reason(state)):
             # 并发终止已把 run 置为终态：结束刚拉起的进程，避免孤儿烧钱。
             try:
                 factory.get_platform()[0].terminate(result.native_session_id)
@@ -1429,9 +1444,13 @@ def resume_node(state: dict, config) -> dict:
         # resume 是显式重新投递：CAS 把活跃态推进到 projecting，让 project→spawn
         # 重入（投影只接受 created/projecting/suspended）。CAS 失败说明并发终态
         # 已接管，不复活。
+        payload = state.get("payload") or {}
+        recovery_reason = (
+            payload.get("recovery_reason") if isinstance(payload, dict) else None)
         runs_service.set_status(
             conn, run_id, "projecting",
-            from_statuses=run_status.DISPATCHABLE_RUN_STATUSES)
+            from_statuses=run_status.DISPATCHABLE_RUN_STATUSES,
+            recovery_reason=recovery_reason)
         return {}
     finally:
         conn.close()

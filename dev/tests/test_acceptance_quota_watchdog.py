@@ -111,11 +111,12 @@ def test_watchdog_quota_stall_opens_runtime_incident_with_single_card(env):
     sched._nudge_stalled(conn)
 
     row = conn.execute(
-        "SELECT status, failure_reason FROM workflow_steps "
+        "SELECT status, failure_reason, next_retry_at FROM workflow_steps "
         "WHERE workflow_id=? AND step_id='S1'", (wid,)).fetchone()
-    assert row["status"] == "failed"
+    assert row["status"] == "pending"
     assert row["failure_reason"] == "quota_exhausted"
-    # Provider limit is non-retryable: no automatic wake/requeue.
+    assert row["next_retry_at"]
+    # Provider-limit auto retry sits in backoff; it does not wake immediately.
     assert orch.pumped == []
     step_card = conn.execute(
         "SELECT * FROM human_todos WHERE source='step_failure'").fetchone()

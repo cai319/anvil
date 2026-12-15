@@ -2508,6 +2508,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/human-todos/{todo_id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss Human Todo
+         * @description Dismiss an open blocker-escalation todo (L2/L3 ``blocker:escalate``).
+         *
+         *     Other L1/L2/L4 todos still require their own business action.
+         */
+        post: operations["dismiss_human_todo_api_v1_human_todos__todo_id__dismiss_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/human-todos/{todo_id}/ack": {
         parameters: {
             query?: never;
@@ -22520,6 +22542,46 @@ export interface operations {
         };
     };
     resolve_human_todo_api_v1_human_todos__todo_id__resolve_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                todo_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HumanTodoOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    dismiss_human_todo_api_v1_human_todos__todo_id__dismiss_post: {
         parameters: {
             query?: never;
             header?: {

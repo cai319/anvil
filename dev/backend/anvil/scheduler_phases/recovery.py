@@ -37,7 +37,9 @@ class RecoveryPhases:
             seconds=config.RUN_AUTO_RECOVER_MAX_AGE_SECONDS)).isoformat()
         rows = conn.execute(
             "SELECT r.* FROM runs r JOIN tasks t ON t.id=r.task_id "
-            "WHERE r.status='failed' AND r.task_id IS NOT NULL "
+            "WHERE ((r.status='failed') OR "
+            "(r.status='abandoned' AND COALESCE(r.failure_class,'')='')) "
+            "AND r.task_id IS NOT NULL "
             "AND (r.step_id IS NULL OR r.step_id='') "
             "AND COALESCE(r.recovered_by,'')='' "
             "AND COALESCE(r.recovery_exhausted,0)=0 "
@@ -157,8 +159,14 @@ class RecoveryPhases:
         return runs_service.reap_idle_suspended_runs(conn, now=now)
 
     def _pump_created(self, conn) -> None:
-        for r in conn.execute("SELECT id FROM runs WHERE status='created'").fetchall():
-            self._pump(r["id"], "wake")
+        rows = conn.execute(
+            "SELECT id, recovery_of_run_id FROM runs WHERE status='created'"
+        ).fetchall()
+        for r in rows:
+            payload = (
+                {"recovery_reason": "auto_recovery"}
+                if str(r["recovery_of_run_id"] or "").strip() else None)
+            self._pump(r["id"], "wake", payload)
 
     def _repair_terminal_task_runs(self, conn) -> None:
         """任务已 done/closed 但仍有活跃 run → 收尾，避免 suspended 永久残留。

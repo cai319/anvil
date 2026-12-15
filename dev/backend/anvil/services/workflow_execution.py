@@ -671,11 +671,16 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 governance.check_claim_allowed(conn, dict(task), role)
             except ConflictError as exc:
                 facts = getattr(exc, "facts", None)
-                _emit_dispatch_deferred_once(
-                    conn, wf, s, role,
-                    {"role": role, "reason": "governance_denied",
-                     "detail": str(exc), "blocked_by": "governance",
-                     "claim_denial": facts})
+                deferred = {"role": role, "reason": "governance_denied",
+                            "detail": str(exc), "blocked_by": "governance",
+                            "claim_denial": facts}
+                step_less = int((facts or {}).get("step_less_active") or 0)
+                if step_less:
+                    deferred["step_less_occupants"] = step_less
+                    deferred["detail"] = (
+                        f"{deferred['detail']}；因无步骤 run 占满名额"
+                        f"（{step_less} 个）")
+                _emit_dispatch_deferred_once(conn, wf, s, role, deferred)
                 continue
             from . import dispatch_policy
             decision = dispatch_policy.guard(
@@ -684,9 +689,13 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
             if dispatch_policy.should_block(decision):
                 facts = {k: v for k, v in decision.as_dict().items()
                          if k != "observed_at"}
+                blocked_reason = decision.outcome
+                if (decision.outcome == dispatch_policy.OUTCOME_CIRCUIT_OPEN
+                        and decision.scope == dispatch_policy.SCOPE_TASK_ROLE):
+                    blocked_reason = "task_circuit_open"
                 _emit_dispatch_deferred_once(
                     conn, wf, s, role,
-                    {"role": role, "reason": decision.outcome,
+                    {"role": role, "reason": blocked_reason,
                      "scope": decision.scope, "detail": decision.reason,
                      "runtime_id": decision.runtime_id,
                      "backoff_until": decision.backoff_until,
@@ -709,6 +718,13 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         if not claimed:
             leases.release(conn, lease["id"])
             continue
+        try:
+            from . import step_failure
+            step_failure.resolve(
+                conn, workflow_id=wid, step_id=s["step_id"],
+                by="system", note="step_dispatched", now=now)
+        except Exception:  # noqa: BLE001 —— card close must not block dispatch
+            pass
         prompt = step_prompt(wf, s, dict(task) if task else None)
         run_id = None
         try:
@@ -1315,7 +1331,10 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
         if step is None:
             raise LookupError(step_id)
         pending_scheduled = (
-            step["status"] == "pending" and bool(step.get("next_retry_at")))
+            step["status"] == "pending"
+            and (bool(step.get("next_retry_at"))
+                 or str(step.get("failure_reason") or "")
+                 in PROVIDER_LIMIT_FAILURE_CLASSES))
         if step["status"] not in ("failed", "rejected") and not pending_scheduled:
             raise ConflictError(
                 f"step {step_id} is {step['status']}; "
@@ -1595,6 +1614,49 @@ def _clear_technical_failure_session(conn: sqlite3.Connection, wf: dict,
         slice_id=slice_id, stage=stage)
 
 
+def _escalate_step_failure_card(conn: sqlite3.Connection, wf: dict,
+                                step: dict, wid: str, step_id: str,
+                                fc: str, reason: str, now: str) -> None:
+    """One non-blocking inbox card for a stalled/provider-limited step."""
+    try:
+        from . import runtime_quota, step_failure
+        step_failure.escalate(
+            conn, workflow_id=wid, step_id=step_id,
+            task_id=wf["task_id"], role_slug=step.get("role_slug"),
+            reason=reason, failure_class=fc,
+            runtime_id=runtime_quota.runtime_of_role(
+                conn, step.get("role_slug")),
+            now=now)
+    except Exception:  # noqa: BLE001 —— escalation must not break failure path
+        pass
+
+
+def _emit_provider_paused_comment(conn: sqlite3.Connection, wf: dict,
+                                  step: dict, wid: str, step_id: str,
+                                  fc: str, now: str, *,
+                                  auto_retry: bool) -> None:
+    if auto_retry:
+        failure_body = (
+            f"工作流步骤「{step['title']}」（{step['role_slug']}）因配额/限流"
+            f"（{fc}）暂停，已安排自动重试（冷却结束后检查运行时状态并派发）；"
+            "也可在收件箱点击「恢复运行时并重试」或重试该步骤。")
+        event = "step_retry_scheduled"
+    else:
+        failure_body = (
+            f"工作流步骤「{step['title']}」（{step['role_slug']}）因配额/限流"
+            f"（{fc}）暂停，未自动重试；配额恢复后请在收件箱点击"
+            "「恢复运行时并重试」或重试该步骤。")
+        event = "step_failed"
+    ledger.emit_activity(
+        conn, task_id=wf["task_id"],
+        role_slug="workflow",
+        kind="comment",
+        payload=jdumps({"body": failure_body,
+                 "event": event, "workflow_id": wid, "step_id": step_id,
+                 "failure_class": fc, "auto_recovered": 0}),
+        now=now)
+
+
 def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
               category: str = "agent_error",
               failure_class: str | None = None, *,
@@ -1628,16 +1690,20 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     restart = context_window_policy.is_system_restart(
         fc, suspend_kind=suspend_kind)
     base_recovery = int(step.get("recovery_count") or 0)
+    provider_limit = fc in PROVIDER_LIMIT_FAILURE_CLASSES
+    # A6: provider quota/rate-limit failures schedule an automatic retry once
+    # the runtime circuit cools down; they do not consume recovery_count.
+    provider_auto_retry = bool(
+        provider_limit
+        and getattr(config, "PROVIDER_STEP_AUTO_RETRY_ENABLED", True))
     # ADR-0007: a backend restart is not agent failure and consumes no budget.
-    recovery = base_recovery if restart else base_recovery + 1
+    recovery = (base_recovery
+                if (restart or provider_limit) else base_recovery + 1)
     max_attempts = max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
     # #369: a Run that exhausted its token budget must not be retried
     # automatically; a human raises the cap or splits the Slice first.
-    # P3: a provider quota/rate-limit failure is not retryable either — the
-    # runtime circuit pauses dispatch and a human resumes when the provider
-    # recovers, then retries this exact step.
     retryable = (fc not in NON_RETRYABLE_FAILURE_CLASSES
-                 and fc not in PROVIDER_LIMIT_FAILURE_CLASSES)
+                 and (not provider_limit or provider_auto_retry))
     step_nudges = int(step.get("nudge_count") or 0)
     step_recoveries = int(step.get("recovery_count") or 0)
     # #370: an automatic recovery costs STEP_MAX_NUDGES wake units. If the
@@ -1645,6 +1711,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # distinct non-retryable class; the one HumanTodo is raised below.
     if (bool(getattr(config, "STEP_WAKE_BUDGET_ENFORCE", True))
             and config.AUTO_RECOVER_ENABLED and retryable and not restart
+            and not provider_limit
             and step_wake_budget.recovery_exhausted(
                 step_nudges, step_recoveries)):
         fc = step_wake_budget.FAILURE_CLASS
@@ -1670,10 +1737,16 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     if remediation == "exhausted":
         retryable = False
     retry_allowed = (config.AUTO_RECOVER_ENABLED and retryable
-                     and (restart or recovery <= max_attempts))
+                     and (provider_limit or restart
+                          or recovery <= max_attempts))
     if retry_allowed:
-        delay = _retry_backoff_seconds(recovery if not restart
-                                       else max(1, base_recovery + 1))
+        if provider_limit:
+            delay = float(
+                getattr(config, "PROVIDER_STEP_AUTO_RETRY_SECONDS", 0)
+                or config.DISPATCH_QUOTA_COOLDOWN_SECONDS)
+        else:
+            delay = _retry_backoff_seconds(recovery if not restart
+                                           else max(1, base_recovery + 1))
         next_at = (datetime.now(timezone.utc)
                    + timedelta(seconds=delay)).isoformat()
         failure_note = (
@@ -1699,6 +1772,11 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
                               "retry_at": next_at, "backoff_seconds": int(delay),
                               "context_cleared": bool(failure_note)})
         leases.release(conn, step.get("lease_id"), commit=False)
+        if provider_limit:
+            _escalate_step_failure_card(
+                conn, wf, step, wid, step_id, fc, reason, now)
+            _emit_provider_paused_comment(
+                conn, wf, step, wid, step_id, fc, now, auto_retry=True)
         conn.commit()
         return
     failed = workflow_state.transition_step(
@@ -1718,17 +1796,8 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # non-blocking inbox card carries the workflow/step ids and failure class so
     # the human can resume the runtime and retry this exact step.
     if fc == "step_stalled" or fc in PROVIDER_LIMIT_FAILURE_CLASSES:
-        try:
-            from . import runtime_quota, step_failure
-            step_failure.escalate(
-                conn, workflow_id=wid, step_id=step_id,
-                task_id=wf["task_id"], role_slug=step.get("role_slug"),
-                reason=reason, failure_class=fc,
-                runtime_id=runtime_quota.runtime_of_role(
-                    conn, step.get("role_slug")),
-                now=now)
-        except Exception:  # noqa: BLE001 —— escalation must not break failure path
-            pass
+        _escalate_step_failure_card(
+            conn, wf, step, wid, step_id, fc, reason, now)
     # #370: the step's total wake budget is exhausted — escalate exactly once
     # and never nudge or auto-recover this step again (it is terminal).
     if fc == step_wake_budget.FAILURE_CLASS and config.STEP_WAKE_BUDGET_ENFORCE:
@@ -1752,24 +1821,22 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # 非阻塞通知：写 comment 而不是 @human。human 回来后在任务时间线能看到；
     # 但系统不等待人工确认才能继续（依赖此步骤的其它步骤仍按依赖规则等待）。
     if fc in PROVIDER_LIMIT_FAILURE_CLASSES:
-        failure_body = (
-            f"工作流步骤「{step['title']}」（{step['role_slug']}）因配额/限流"
-            f"（{fc}）暂停，未自动重试；配额恢复后请在收件箱点击"
-            "「恢复运行时并重试」或重试该步骤。")
+        _emit_provider_paused_comment(
+            conn, wf, step, wid, step_id, fc, now, auto_retry=False)
     else:
         failure_body = (
             f"工作流步骤「{step['title']}」（{step['role_slug']}）"
             f"自动恢复 {recovery - 1} 次后仍失败：{reason}（{fc}）。"
             "已保留现场，可在任务详情重试该步骤。")
-    ledger.emit_activity(
-        conn, task_id=wf["task_id"],
-        role_slug="workflow",
-        kind="comment",
-        payload=jdumps({"body": failure_body,
-                 "event": "step_failed", "workflow_id": wid, "step_id": step_id,
-                 "failure_class": fc,
-                 "auto_recovered": recovery - 1}),
-        now=now)
+        ledger.emit_activity(
+            conn, task_id=wf["task_id"],
+            role_slug="workflow",
+            kind="comment",
+            payload=jdumps({"body": failure_body,
+                     "event": "step_failed", "workflow_id": wid, "step_id": step_id,
+                     "failure_class": fc,
+                     "auto_recovered": recovery - 1}),
+            now=now)
     # 最终失败：关闭该 step 的 open 委派，避免自动恢复/后续评审被永久阻塞。
     close_step_delegations(conn, wid, step_id, reason="step_failed")
     leases.release(conn, step.get("lease_id"), commit=False)
