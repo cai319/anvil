@@ -15,8 +15,8 @@ from .failure_taxonomy import (
     NON_RETRYABLE_FAILURE_CLASSES, PROVIDER_LIMIT_FAILURE_CLASSES,
 )
 from . import (
-    context_window_policy, leases, ledger, reviews, slice_decisions, step_wake_budget,
-    workflow_state,
+    context_window_policy, leases, ledger, reviews, slice_decisions,
+    step_recovery, step_wake_budget, workflow_state,
 )
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done,
@@ -732,10 +732,9 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 run = starter(role, wf["task_id"], prompt, s)
                 run_id = (run or {}).get("id")
         except BaseException:
-            leases.release(conn, lease["id"])
-            workflow_state.reset_step(
-                conn, wid, s["step_id"], from_statuses=("running",),
-                fields={"lease_id": None, "fence_token": 0, "started_at": None})
+            step_recovery.requeue_step(
+                conn, wid, s["step_id"],
+                cause=step_recovery.DISPATCH_ABORTED)
             conn.commit()
             raise
         if run_id:

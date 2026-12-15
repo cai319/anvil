@@ -12,13 +12,12 @@ from datetime import datetime, timedelta, timezone
 from .. import config
 from ..services import dispatch as dispatch_service
 from ..services import knowledge_completion
-from ..services import leases
 from ..services import runs as runs_service
 from ..services import slice_decisions
+from ..services import step_recovery
 from ..services import tasks as tasks_service
 from ..services import wake as wake_service
 from ..services import workflow as workflow_service
-from ..services import workflow_state
 from ..util import now_iso
 
 logger = logging.getLogger("anvil.scheduler")
@@ -149,17 +148,9 @@ class WakePhases:
                 "created", "projecting", "running", "suspended"):
             # 步骤 running 但 run 丢失/终态：与 nudge 的恢复路径一致，释放 lease
             # 后重置 pending，重新启动。
-            lease_row = conn.execute(
-                "SELECT lease_id FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-                (req["workflow_id"], req["step_id"])).fetchone()
-            leases.release(
-                conn, lease_row["lease_id"] if lease_row else None, commit=False)
-            workflow_state.reset_step(
+            step_recovery.requeue_step(
                 conn, req["workflow_id"], req["step_id"],
-                from_statuses=("running",),
-                fields={"run_id": None, "started_at": None,
-                        "next_retry_at": None, "lease_id": None,
-                        "fence_token": 0})
+                cause=step_recovery.ORPHANED_RUN)
             wake_service.mark(conn, req_id, "done", "step reset to pending")
             conn.commit()
             self._advance_workflows(conn)
