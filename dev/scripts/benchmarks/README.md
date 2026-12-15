@@ -361,3 +361,34 @@ ANVIL_PERF=1 python3 -m pytest -m perf \
 
 pytest marker `perf` 已在 `dev/pytest.ini` 注册；`ANVIL_PERF=1` 未设置时两个
 测量用例 skip，仅保留毫秒级的 fixture/门禁形状单测。完整运行约 2–3 秒。
+
+## 12. 历史数据夹具与性能基线 Scaffold（#443）
+
+`historical_perf.py` 构造一个固定“历史数据”合成库（默认 120 个历史任务 +
+20 个归档任务 + 3 个重时间线任务 × 600 activities/人类 mention + 8 个排队
+`projecting` run + 437 个历史/排队 run；固定时钟 2026-01-01，无网络/无真实
+模型），用于在后续性能优化票中重复对比改造前基线：
+
+- 读接口：`/tasks`、任务详情、`/timeline`、`/runs`（全量/按任务）、工作流
+  历史与 slices 的响应字节与延迟；
+- 读路径 SQL 数：任务列表、timeline、按任务 runs、工作流历史（N+1 基线）；
+- 调度 tick：tick 耗时、各 phase 耗时与每 tick 重复 `pump(wake)` 的排队 run 数；
+- 并发读连接内存：8 条并发每请求 SQLite 连接扫描重时间线的子进程 RSS 增量。
+
+```bash
+cd dev
+# 只验证夹具确定性（同参数两次构建 digest 相同）
+python -m scripts.benchmarks.historical_perf --verify-fixture
+
+# 运行并归档基线（当前改造前基线已记录在 results/historical-baseline.json）
+python -m scripts.benchmarks.historical_perf \
+  --output scripts/benchmarks/results/historical-baseline.json
+
+# opt-in 性能门禁（默认套件 skip，不做机器相关断言）
+ANVIL_PERF=1 dev/scripts/test.sh -q -m perf tests/test_historical_fixture.py
+```
+
+门禁预算与理由在 `historical_perf.BUDGETS` / `BUDGET_RATIONALE`；预算刻意宽松，
+仅拦截数量级回退，后续票应随读模型分页、SQL 批量、排队投递与连接池优化逐步
+收紧对应阈值。基线 JSON 的 `meta.fixture.digest` 与固定夹具内容绑定；修改夹具
+后需重新生成基线并由 `tests/test_historical_fixture.py` 校验。

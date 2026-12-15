@@ -84,6 +84,31 @@ async def test_workflow_history_marks_waiting_human(client, seeded, app):
     assert history.json()[0]["waiting_human_count"] == 1
 
 
+async def test_workflow_history_empty_step_waiting_count_is_zero(
+        client, seeded, app):
+    """v1.68: a workflow with no steps reports waiting_human_count=0, not null."""
+    await client.post("/api/v1/tasks", json=task_payload(id="T-EMPTY-WF"),
+                      headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        stamp = "2026-01-01T00:00:00+00:00"
+        conn.execute(
+            "INSERT INTO workflows (id, task_id, definition_json, status, "
+            "created_at, updated_at) VALUES (?,?,?,?,?,?)",
+            ("W-EMPTY", "T-EMPTY-WF", "{}", "done", stamp, stamp))
+        conn.commit()
+    finally:
+        conn.close()
+
+    history = await client.get("/api/v1/tasks/T-EMPTY-WF/workflows",
+                               headers=auth_headers())
+    assert history.status_code == 200, history.text
+    rows = history.json()
+    assert len(rows) == 1
+    assert rows[0]["step_count"] == 0
+    assert rows[0]["waiting_human_count"] == 0
+
+
 async def test_approve_workflow_draft_on_closed_task_is_rejected(client, seeded):
     did = await _draft(client)
     cancelled = await client.post(
