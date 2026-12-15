@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from .. import config, run_status
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
+from ..services import run_delivery
 from ..services import runs as runs_service
 from ..services import tasks as tasks_service
 from ..util import now_iso, seconds_since
@@ -220,6 +221,7 @@ class ReapPhases:
         rows = conn.execute(
             "SELECT id, native_session_id, started_at FROM runs WHERE status='projecting'"
         ).fetchall()
+        queued = run_delivery.active_run_ids(conn)
         for row in rows:
             if elapsed_seconds(row["started_at"]) < config.RUN_PHASE_STALL_SECONDS:
                 continue
@@ -227,6 +229,12 @@ class ReapPhases:
                 from ..services import runs as runs_service
                 runs_service.set_status(
                     conn, row["id"], "running", from_statuses=("projecting",))
+                if row["id"] in queued:
+                    run_delivery.mark_delivered(conn, row["id"])
+                continue
+            # #444: an already-persisted queued run must not be re-pumped every
+            # tick; the delivery queue owns its delivery (busy/idle/restart).
+            if row["id"] in queued:
                 continue
             self._pump(row["id"], "wake")  # 失败下一轮 tick 继续尝试
 

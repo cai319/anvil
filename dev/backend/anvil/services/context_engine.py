@@ -14,7 +14,7 @@ from ..db.v18x_context import (
     resolve_workflow_id, shadow_context_slot, slot_expiry, slot_scope,
 )
 from ..util import jdumps, jloads, now_iso
-from . import context_budget, ledger
+from . import context_budget, ledger, run_delivery
 from . import wake_context
 from .daemon_common import (
     _ALL_SLOTS, _MODEL_VARIANT_SUFFIX, _Role, clear_session,
@@ -209,21 +209,49 @@ class ContextEngineMixin:
             with r.lock:
                 # task 级 reset 只移除目标 context 的排队消息；角色级 reset 才清全部。
                 if clear_all:
+                    removed_queue = list(r.queue)
                     r.queue.clear()
                 elif all_slices:
+                    removed_queue = [q for q in r.queue if q.task_id == task_id]
                     r.queue = [q for q in r.queue if q.task_id != task_id]
                 elif stage is not None:
                     # 按 (task, slice_id, stage) 维度清队列，不依赖 opaque key 形态。
+                    removed_queue = [
+                        q for q in r.queue
+                        if (q.task_id == task_id and q.stage == stage
+                            and (slice_id is None
+                                 or q.slice_id == slice_id))]
                     r.queue = [
                         q for q in r.queue
                         if not (q.task_id == task_id and q.stage == stage
                                 and (slice_id is None
                                      or q.slice_id == slice_id))]
                 else:
+                    removed_queue = [
+                        q for q in r.queue
+                        if context_key(q.task_id, q.slice_key,
+                                       slice_id=q.slice_id, stage=q.stage) == key]
                     r.queue = [
                         q for q in r.queue
                         if context_key(q.task_id, q.slice_key,
                                        slice_id=q.slice_id, stage=q.stage) != key]
+                if removed_queue or clear_all or all_slices:
+                    conn_q = open_conn(self.db_path)
+                    try:
+                        for q in removed_queue:
+                            if q.persistent and q.run_id:
+                                run_delivery.mark_dropped(
+                                    conn_q, q.run_id, "session_reset",
+                                    commit=False)
+                        if clear_all:
+                            run_delivery.drop_for_role(
+                                conn_q, role, "session_reset", commit=False)
+                        elif all_slices and task_id is not None:
+                            run_delivery.drop_for_task(
+                                conn_q, task_id, "session_reset", commit=False)
+                        conn_q.commit()
+                    finally:
+                        conn_q.close()
                 if clear_all:
                     active = True
                 elif all_slices:
@@ -263,6 +291,24 @@ class ContextEngineMixin:
                         conn.close()
         conn = open_conn(self.db_path)
         try:
+            if clear_all:
+                run_delivery.drop_for_role(conn, role, "session_reset")
+            elif all_slices and task_id is not None:
+                run_delivery.drop_for_task(conn, task_id, "session_reset")
+            else:
+                def _matches(row):
+                    if stage is not None:
+                        return (row.get("task_id") == task_id
+                                and row.get("stage") == stage
+                                and (slice_id is None
+                                     or row.get("slice_id") == slice_id))
+                    return context_key(
+                        row.get("task_id"), row.get("slice_key"),
+                        slice_id=row.get("slice_id"),
+                        stage=row.get("stage")) == key
+                run_delivery.drop_matching(
+                    conn, match=_matches, reason="session_reset",
+                    role_slug=role)
             clear_session(
                 conn, role, "session reset",
                 task_key_value=_ALL_SLOTS if clear_all else key,
@@ -279,9 +325,23 @@ class ContextEngineMixin:
         r = self._roles.get(role)
         if r is not None:
             with r.lock:
+                removed_queue = [
+                    q for q in r.queue
+                    if (q.task_id == task_id and q.slice_key)]
                 r.queue = [
                     q for q in r.queue
                     if not (q.task_id == task_id and q.slice_key)]
+                if removed_queue:
+                    conn_q = open_conn(self.db_path)
+                    try:
+                        for q in removed_queue:
+                            if q.persistent and q.run_id:
+                                run_delivery.mark_dropped(
+                                    conn_q, q.run_id, "slice_reset",
+                                    commit=False)
+                        conn_q.commit()
+                    finally:
+                        conn_q.close()
                 active = (
                     task_id_of(r.context_key) == task_id
                     and slice_key_of(r.context_key) is not None)
@@ -304,6 +364,11 @@ class ContextEngineMixin:
                         conn.close()
         conn = open_conn(self.db_path)
         try:
+            run_delivery.drop_matching(
+                conn,
+                match=lambda row: (row.get("task_id") == task_id
+                                   and row.get("slice_key")),
+                reason="slice_reset", role_slug=role)
             clear_slice_sessions(conn, role, task_id, note)
         finally:
             conn.close()

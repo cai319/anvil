@@ -753,6 +753,65 @@
     },
     {
       "id": "12",
+      "title": "run delivery queue deep module (#444)",
+      "summary": "Persisted run delivery queue with delivery-time prompt/projection/snapshot rendering; scheduler skips already-queued runs, idle/turn-end delivers exactly once, restart recovery preserves queued messages without duplicate delivery, and recent prompt transcript reads are bounded.",
+      "criteria": [
+        "排队 run 只入队一次并持久化；角色持续忙碌时多个 scheduler tick 零额外图 pump、零 prompt 构建、零 run 状态写",
+        "角色空闲/turn 结束按优先级/等待老化/合并规则恰好投递一次，投递后 run 进入 running 并记录会话",
+        "队列跨进程重启恢复不丢消息、不重复投递；崩溃遗留的 delivering 回到 queued；最新 wake_note 被投递时渲染包含",
+        "排队等待不计入 ADR-0007 重启恢复预算；计划内挂起/重启语义不回归",
+        "prompt 最近会话读取使用有界 SQL（不随历史长度增长、不调用完整 timeline/mention lifecycle）",
+        "历史夹具 queued run 不再被每 tick 重投（queued_run_repumps_per_tick 基线收紧至 0.5）"
+      ],
+      "checks": [
+        {
+          "label": "Persistent run delivery queue state, coalescing, migration",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_run_delivery_queue.py::test_enqueue_creates_persistent_metadata_and_coalesces_same_run",
+            "tests/test_run_delivery_queue.py::test_delivery_attempts_and_terminal_release_allow_redelivery",
+            "tests/test_run_delivery_queue.py::test_queued_rows_are_scoped_and_sorted_by_priority_then_enqueued_at",
+            "tests/test_run_delivery_queue.py::test_queue_table_is_additive_idempotent_migration"
+          ]
+        },
+        {
+          "label": "Scheduler/daemon delivery-time rendering, exactly-once and restart recovery",
+          "kind": "pytest",
+          "targets": [
+            "tests/graph/test_run_delivery_flow.py::test_busy_ticks_do_not_repump_or_render_until_turn_end",
+            "tests/graph/test_run_delivery_flow.py::test_restart_restores_persisted_queue_without_duplicate_delivery",
+            "tests/graph/test_run_delivery_flow.py::test_restart_resets_abandoned_delivering_claim",
+            "tests/graph/test_run_delivery_flow.py::test_latest_wake_note_and_coalesced_wake_preserved_while_queued",
+            "tests/graph/test_run_delivery_flow.py::test_delivery_order_uses_priority_and_wait_aging",
+            "tests/graph/test_run_delivery_flow.py::test_cancel_task_drops_persisted_queue_rows",
+            "tests/graph/test_run_delivery_flow.py::test_reset_session_drops_persisted_queue_for_target_task",
+            "tests/graph/test_run_delivery_flow.py::test_queued_system_restart_run_does_not_consume_recovery_budget",
+            "tests/graph/test_run_delivery_flow.py::test_future_next_delivery_at_waits_until_due"
+          ]
+        },
+        {
+          "label": "Bounded recent transcript query for prompt rendering",
+          "kind": "pytest",
+          "targets": [
+            "tests/graph/test_bounded_transcript.py::test_reply_and_task_prompts_use_bounded_query_not_timeline",
+            "tests/graph/test_bounded_transcript.py::test_recent_transcript_sql_is_constant_regardless_of_history_length"
+          ]
+        },
+        {
+          "label": "Deterministic queued-run no-repump regression on historical fixture",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_run_delivery_perf.py::test_historical_fixture_queued_runs_are_not_repumped_on_ticks"
+          ]
+        }
+      ],
+      "notes": [
+        "queued_run_repumps_per_tick measured 0.0 on the fixed historical fixture after #444; budget tightened from 8 to 0.5 in scripts/benchmarks/historical_perf.py and results/historical-baseline.json regenerated.",
+        "Historical regression map (#443) entries are unchanged."
+      ]
+    },
+    {
+      "id": "13",
       "title": "lobby task list pagination, compact projection & history window (#449)",
       "summary": "Cursor-paginated compact task list with active/history/archive scopes and status/workspace filters; batched dependencies/assignees/claims/planning/status summaries; Lobby loads only the visible active window with view switching and load-more, and requests role states/summaries only for visible task IDs; legacy GET /tasks and CLI stay compatible.",
       "criteria": [

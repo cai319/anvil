@@ -60,6 +60,9 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
         # continuation 头）。失败时退回入队快照；快照已含的 wake_note 仍会消费，
         # 避免下一次唤醒重复投递。
         self.on_render = None
+        # #444: 回调(conn, run_id) -> RunDeliveryPlan：真正投递前才解析
+        # spawn 规格、物化 pinned snapshot 并渲染 prompt；排队期间不调用。
+        self.on_resolve_delivery = None
         self._roles: dict[str, _Role] = {}
         self._guard = threading.Lock()
         self._stop = threading.Event()
@@ -69,6 +72,10 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             self._heal_db()
             # 进程重启后不可能有存活子代理；把上次运行残留的 running 标 interrupted。
             self._heal_subagents()
+        # Restore persisted queued deliveries as lightweight refs (also resets
+        # any old in-flight claims). Delivery itself happens on idle/turn-end.
+        self._hydrate_persisted_queue()
+        if enabled:
             self._ensure_idle_thread()
 
     def _ensure_idle_thread(self) -> None:

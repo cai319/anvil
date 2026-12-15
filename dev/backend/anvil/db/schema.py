@@ -76,6 +76,7 @@ from .migrations import (
     _migrate_lessons_projection_v1,
     _migrate_lessons_retrieval_v1,
     _migrate_lobby_indexes_v1,
+    _migrate_run_deliveries_v1,
     _migrate_mention_deliveries_v1,
     _migrate_mention_requests_v1,
     _migrate_notes_metadata,
@@ -476,6 +477,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_human_todos_v1(conn)
     # S2 #313: additive ``source`` column + backfill (no SCHEMA_VERSION bump).
     _migrate_human_todos_source_v1(conn)
+    # #444: persisted run delivery queue (additive; no SCHEMA_VERSION bump).
+    _migrate_run_deliveries_v1(conn)
     # v1.84: additive mention delivery outbox (no SCHEMA_VERSION bump).
     _migrate_mention_deliveries_v1(conn)
     # v1.86.1: per-recipient reply request identity/address columns.

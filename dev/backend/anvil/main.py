@@ -430,6 +430,12 @@ def create_app(
             return graph_nodes.prompt_for_run_by_path(path, run_id)
         role_daemon.on_render = _on_render
 
+        def _on_resolve_delivery(conn, run_id: str):
+            """#444: 真正投递前才解析 spawn 计划/物化快照/渲染 prompt。"""
+            from .graph import nodes as graph_nodes
+            return graph_nodes.resolve_delivery_plan(conn, run_id)
+        role_daemon.on_resolve_delivery = _on_resolve_delivery
+
     # 调度器与后台 worker 同样可注入；未注入时按生产默认构造。
     # 默认调度器直接持有当前 daemon（不再依赖它去查全局 manager）。
     if scheduler is _UNSET:
