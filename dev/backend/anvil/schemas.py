@@ -637,6 +637,76 @@ class WorkflowOut(BaseModel):
     waiting_since: str | None = None
 
 
+class WorkflowStepSummaryOut(BaseModel):
+    """Compact step row for workflow polling (#448); excludes heavy definition fields."""
+
+    workflow_id: str
+    step_id: str
+    title: str
+    role_slug: str | None = None
+    status: WorkflowStepStatus
+    kind: str = "task"
+    gate: bool = False
+    slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
+    cycle_key: str | None = None
+    loop_item_id: str | None = None
+    logical_step_id: str | None = None
+    parent_slice_id: str | None = None
+    source_step_id: str | None = None
+    slice_index: int | None = None
+    depends_on: list[str] = Field(default_factory=list)
+    on_reject: list[str] = Field(default_factory=list)
+    run_id: str | None = None
+    subagent_hint: bool = False
+    verifier_role: str | None = None
+    reviewer: str | None = None
+    recovery_count: int = 0
+    next_retry_at: str | None = None
+    failure_reason: str | None = None
+    decision_authority: Literal["ai", "human", "joint", ""] | None = None
+    risk_level: str | None = None
+    updated_at: str = ""
+    # WaitFacts (#433): per-step human wait fact owned by human_wait.
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
+
+
+class WorkflowSummaryOut(BaseModel):
+    """Workflow polling summary (#448): status, step summaries, progress, WaitFacts.
+
+    Full definition, history, slices and execution read models stay on their
+    dedicated on-demand endpoints.
+    """
+
+    id: str
+    task_id: str
+    status: Literal[*WORKFLOW_STATUSES]
+    created_by: str | None = None
+    created_at: str
+    approved_at: str | None = None
+    updated_at: str
+    termination_reason: str | None = None
+    terminated_at: str | None = None
+    previous_workflow_id: str | None = None
+    execution_no: int = 1
+    weight: Literal["light", "standard", "strict"] | None = None
+    weight_source: str | None = None
+    weight_reason: str | None = None
+    definition_hash: str | None = None
+    finished_at: str | None = None
+    template_id: str | None = None
+    template_version: int | None = None
+    steps: list[WorkflowStepSummaryOut] = Field(default_factory=list)
+    done_count: int = 0
+    total_count: int = 0
+    aggregate_status: str = "pending"
+    pending_revision: PendingRevisionOut | None = None
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
+
+
 class WorkflowMetricsStepsOut(BaseModel):
     total: int = 0
     done: int = 0
@@ -1981,6 +2051,22 @@ class SystemRequestConcurrencyOut(BaseModel):
     total: int = 0
 
 
+class SystemDeliveryQueueRoleOut(BaseModel):
+    """One role's bounded delivery-queue / backpressure readings (#445)."""
+
+    in_memory: int = 0
+    persisted: int | None = None
+    max_depth: int = 0
+    saturated: bool = False
+
+
+class SystemDeliveryQueueOut(BaseModel):
+    max_depth: int = 0
+    roles: dict[str, SystemDeliveryQueueRoleOut] = Field(default_factory=dict)
+    backpressure_total: int = 0
+    last_backpressure: dict[str, Any] | None = None
+
+
 class SystemMetricsOut(BaseModel):
     """Human-visible system performance metrics (#446).
 
@@ -1993,6 +2079,8 @@ class SystemMetricsOut(BaseModel):
     rss_mib: float
     pool: SystemDbPoolOut
     requests: SystemRequestConcurrencyOut
+    delivery_queue: SystemDeliveryQueueOut = Field(
+        default_factory=SystemDeliveryQueueOut)
     pool_limit: int
     connections_open: int
     connections_active: int

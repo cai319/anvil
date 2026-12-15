@@ -344,6 +344,10 @@ DELIVERY_QUEUE_AGING_SECONDS = float(
     _env("ANVIL_DELIVERY_QUEUE_AGING_SECONDS", "120"))
 DELIVERY_QUEUE_AGING_STEP = int(
     _env("ANVIL_DELIVERY_QUEUE_AGING_STEP", "10"))
+# 每角色内存队列上限（#445 背压）：超出的 run 仍保留在持久化 run_deliveries
+# 排队状态中，只把内存里的轻量引用限制在此深度内，并产生可观测背压信号。
+DELIVERY_QUEUE_MAX_DEPTH = max(1, int(
+    _env("ANVIL_DELIVERY_QUEUE_MAX_DEPTH", "100")))
 
 # #454 角色常驻进程内存治理：按最大连续轮次或单角色进程树 RSS 预算计划内回收。
 # 0 关闭对应触发条件；空闲回收沿用 ROLE_IDLE_RELEASE_MINUTES。

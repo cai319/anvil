@@ -482,6 +482,10 @@ class _Role:
     busy_since: float | None = None
     last_active: float = 0.0
     queue: list[_Queued] = field(default_factory=list)
+    # #445: persisted run rows beyond DELIVERY_QUEUE_MAX_DEPTH stay queued in
+    # run_deliveries (authoritative); this marks an active backpressure episode.
+    queue_overflow: bool = False
+    queue_backpressure_logged: bool = False
     current_run_id: str | None = None
     current_task_id: str | None = None
     current_step_id: str | None = None

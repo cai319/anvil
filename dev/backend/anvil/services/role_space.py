@@ -61,6 +61,11 @@ class SnapshotUnavailable(Exception):
 # the same role-home sandbox allowances still cover them, and they never appear
 # in a manifest (versioned paths are enumerated explicitly).
 RUN_HOMES_DIRNAME = ".anvil/run-homes"
+# Completion marker inside each materialized run home (#445).  Records the
+# exact role snapshot version + manifest digest the home was built from so
+# reuse can verify identity without re-copying; it is written last (atomically)
+# after every snapshot file is in place.
+RUN_HOME_MARKER_NAME = ".anvil-run-home.json"
 
 # 版本化面：只含 Strategy + Experience；不含 logs/scratch/任务快照/MEMORY.md。
 DEFAULT_VERSIONED_PATHS = (
@@ -1357,6 +1362,13 @@ def _copy_unversioned_home(source: Path, target: Path) -> None:
         shutil.copytree(source, target, ignore=_ignore, dirs_exist_ok=True)
 
 
+def _materialize_manifest_files(manifest: dict, cas: Path, target: Path) -> None:
+    """Extract every versioned file from a verified manifest's CAS blobs."""
+    for item in manifest.get("files", []):
+        data = _read_blob(cas, item)
+        _write_role_file(target, item["path"], data)
+
+
 def materialize_snapshot(conn: sqlite3.Connection, slug: str, version: int,
                          digest: str, target: Path) -> Path:
     """Write a pinned snapshot's versioned files into ``target`` (verified).
@@ -1368,10 +1380,7 @@ def materialize_snapshot(conn: sqlite3.Connection, slug: str, version: int,
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
     manifest = get_manifest(conn, slug, int(version))
-    cas = cas_dir(slug)
-    for item in manifest.get("files", []):
-        data = _read_blob(cas, item)
-        _write_role_file(target, item["path"], data)
+    _materialize_manifest_files(manifest, cas_dir(slug), target)
     return target
 
 
@@ -1424,18 +1433,123 @@ def run_home_for_row(conn: sqlite3.Connection, run: dict) -> Path | None:
         run["id"])
 
 
+def _read_run_home_marker(target: Path) -> dict | None:
+    path = target / RUN_HOME_MARKER_NAME
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _run_home_marker_matches(marker: dict | None, slug: str, version: int,
+                             digest: str) -> bool:
+    if not marker:
+        return False
+    try:
+        return (str(marker.get("role") or "") == str(slug)
+                and int(marker.get("version")) == int(version)
+                and str(marker.get("digest") or "") == str(digest))
+    except (TypeError, ValueError):
+        return False
+
+
+def _write_run_home_marker(target: Path, slug: str, version: int,
+                           digest: str) -> None:
+    payload = {
+        "schema_version": 1,
+        "role": str(slug),
+        "version": int(version),
+        "digest": str(digest),
+        "materialized_at": now_iso(),
+    }
+    marker = target / RUN_HOME_MARKER_NAME
+    tmp = target / (RUN_HOME_MARKER_NAME + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                   encoding="utf-8")
+    tmp.replace(marker)
+
+
+def _run_home_files_match(target: Path, manifest: dict) -> bool:
+    """Whether every versioned file in ``target`` still matches the manifest.
+
+    Detects a missing or drifted/disposable home so reuse can rebuild it from
+    the verified snapshot instead of trusting a stale directory.
+    """
+    try:
+        root = target.resolve()
+    except OSError:
+        return False
+    for item in manifest.get("files", []):
+        rel = str(item.get("path") or "")
+        if not rel:
+            return False
+        candidate = (target / rel).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            return False
+        try:
+            data = candidate.read_bytes()
+        except OSError:
+            return False
+        if _sha256_bytes(data) != str(item.get("sha256") or ""):
+            return False
+    return True
+
+
+def _iter_home_versioned_files(home: Path) -> Iterable[str]:
+    for rel in DEFAULT_VERSIONED_PATHS:
+        if (home / rel).is_file():
+            yield rel
+    for dirname in DEFAULT_VERSIONED_DIRS:
+        root = home / dirname
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                yield str(path.relative_to(home)).replace("\\", "/")
+
+
+def _prune_stale_versioned_files(target: Path, keep: set[str]) -> None:
+    """Remove versioned files left by an earlier snapshot/version on rebuild."""
+    for rel in _iter_home_versioned_files(target):
+        if rel in keep:
+            continue
+        try:
+            (target / rel).unlink()
+        except OSError:
+            pass
+
+
 def ensure_run_home(conn: sqlite3.Connection, slug: str, version: int,
                     digest: str, run_id: str) -> Path:
-    """Materialize the pinned snapshot into a disposable per-run home.
+    """Materialize (or reuse) the pinned snapshot in a disposable per-run home.
 
-    Re-verifies the manifest/digest first, copies non-versioned live runtime
-    files, then overlays every versioned file from the snapshot's CAS blobs.
-    Live edits to Strategy/Experience therefore never reach a pinned run.
+    Always re-verifies the snapshot manifest/digest/CAS first (fail closed on
+    missing or drifted snapshots).  Reuse requires the completion marker to
+    match this role's version+digest *and* the materialized versioned files to
+    still match the manifest; otherwise non-versioned live runtime files are
+    copied and every versioned file is rebuilt from the snapshot's CAS blobs.
+    Live Strategy/Experience edits therefore never reach a pinned run.
     """
     target = run_home_path(slug, str(run_id))
+    version = int(version)
+    digest = str(digest)
+    _verify_snapshot(conn, slug, version, digest)
+    manifest = get_manifest(conn, slug, version)
+    marker = _read_run_home_marker(target)
+    if (_run_home_marker_matches(marker, slug, version, digest)
+            and _run_home_files_match(target, manifest)):
+        return target
     target.mkdir(parents=True, exist_ok=True)
     _copy_unversioned_home(role_home(slug), target)
-    materialize_snapshot(conn, slug, version, digest, target)
+    _materialize_manifest_files(manifest, cas_dir(slug), target)
+    _prune_stale_versioned_files(
+        target, {str(item["path"]) for item in manifest.get("files", [])})
+    _write_run_home_marker(target, slug, version, digest)
     return target
 
 

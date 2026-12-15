@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from .. import config, run_status
+from .. import config, perf_metrics, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso, parse_utc
 from . import context_delivery, ledger, run_delivery
@@ -63,13 +63,104 @@ class DeliveryQueueMixin:
         if source.stage is not None:
             target.stage = source.stage
 
+    @staticmethod
+    def _queue_max_depth() -> int:
+        try:
+            return max(1, int(getattr(config, "DELIVERY_QUEUE_MAX_DEPTH", 100)))
+        except (TypeError, ValueError):
+            return 100
+
+    @staticmethod
+    def _persisted_queue_count(conn, role: str) -> int:
+        """Queued + in-flight rows in the authoritative persisted table."""
+        row = conn.execute(
+            "SELECT COUNT(*) FROM run_deliveries WHERE role_slug=? "
+            "AND status IN ('queued','delivering')", (role,)).fetchone()
+        return int(row[0] or 0) if row is not None else 0
+
+    def _observe_queue_state(self, r: _Role, *,
+                             persisted: int | None = None) -> None:
+        perf_metrics.note_delivery_queue_state(
+            r.role, in_memory=len(r.queue), persisted=persisted,
+            max_depth=self._queue_max_depth(),
+            saturated=bool(r.queue_overflow))
+
+    def _observe_queue_after_change_locked(self, conn, r: _Role) -> None:
+        """Refresh gauges/overflow marker from the authoritative persisted rows."""
+        try:
+            persisted = self._persisted_queue_count(conn, r.role)
+        except Exception:  # noqa: BLE001 — observation must not break delivery
+            return
+        in_memory_persisted = sum(
+            1 for q in r.queue if q.persistent and q.run_id)
+        r.queue_overflow = persisted > in_memory_persisted
+        if not r.queue_overflow:
+            r.queue_backpressure_logged = False
+        self._observe_queue_state(r, persisted=persisted)
+
+    def _signal_backpressure(self, conn, r: _Role, *, run_id: str | None = None,
+                             task_id: str | None = None,
+                             persisted: int | None = None,
+                             reason: str = "queue_full") -> None:
+        r.queue_overflow = True
+        max_depth = self._queue_max_depth()
+        perf_metrics.note_delivery_queue_state(
+            r.role, in_memory=len(r.queue), persisted=persisted,
+            max_depth=max_depth, saturated=True)
+        perf_metrics.note_delivery_backpressure(
+            r.role, run_id=run_id, task_id=task_id, in_memory=len(r.queue),
+            persisted=persisted, max_depth=max_depth, reason=reason)
+        if r.queue_backpressure_logged:
+            return
+        r.queue_backpressure_logged = True
+        self._log(
+            r.role,
+            f"[anvil] delivery queue backpressure role={r.role} "
+            f"in_memory={len(r.queue)}/{max_depth} persisted={persisted} "
+            f"run={run_id}")
+        if conn is None:
+            return
+        try:
+            ledger.emit_audit(
+                conn, role_slug=r.role, task_id=task_id,
+                action="queue.backpressure",
+                payload=jdumps({
+                    "role": r.role, "run_id": run_id,
+                    "max_depth": max_depth, "in_memory": len(r.queue),
+                    "persisted": persisted, "reason": reason,
+                }),
+                now=now_iso())
+            conn.commit()
+        except Exception:  # noqa: BLE001 —— 观测信号失败不阻断入队
+            pass
+
+    @classmethod
+    def _trim_queue_locked(cls, r: _Role) -> list[_Queued]:
+        """Keep at most ``max_depth`` in-memory items (worst-ranked evicted).
+
+        Evicted persistent items stay queued in ``run_deliveries``; the DB row
+        remains authoritative and is re-hydrated when a slot frees up.
+        """
+        max_depth = cls._queue_max_depth()
+        evicted: list[_Queued] = []
+        while len(r.queue) > max_depth:
+            dropped = r.queue.pop()
+            evicted.append(dropped)
+            if not dropped.persistent:
+                logger.warning(
+                    "delivery queue backpressure dropped non-persistent "
+                    "message role=%s run=%s", r.role, dropped.run_id)
+        return evicted
+
     def _hydrate_persisted_queue(self) -> None:
-        """Restore persisted queued runs into lightweight in-memory refs.
+        """Restore persisted queued runs into bounded lightweight in-memory refs.
 
         Runs once per manager construction: a previous process may have died
         while rows were ``queued`` or mid-delivery (``delivering`` is returned
-        to ``queued`` so the message is never lost). Nothing is rendered or
-        spawned here; delivery happens on a later idle/turn-end flush.
+        to ``queued`` so the message is never lost). Only the first
+        ``DELIVERY_QUEUE_MAX_DEPTH`` rows per role are referenced in memory;
+        overflow rows stay queued in the authoritative table for later
+        reconciliation. Nothing is rendered or spawned here.
         """
         try:
             conn = open_conn(self.db_path)
@@ -78,35 +169,81 @@ class DeliveryQueueMixin:
         try:
             run_delivery.reset_delivering(conn)
             rows = run_delivery.all_queued(conn)
+            max_depth = self._queue_max_depth()
+            persisted_counts: dict[str, int] = {}
             for row in rows:
-                r = self._role(row["role_slug"])
+                role = str(row["role_slug"])
+                persisted_counts[role] = persisted_counts.get(role, 0) + 1
+            for row in rows:
+                role = str(row["role_slug"])
+                r = self._role(role)
                 with r.lock:
                     if any(q.run_id == row["run_id"] for q in r.queue):
                         continue
+                    if len(r.queue) >= max_depth:
+                        r.queue_overflow = True
+                        perf_metrics.note_delivery_backpressure(
+                            role, run_id=row["run_id"],
+                            task_id=row.get("task_id"),
+                            in_memory=len(r.queue),
+                            persisted=persisted_counts.get(role),
+                            max_depth=max_depth, reason="hydration_cap")
+                        continue
                     r.queue.append(self._queued_item_from_row(row))
                     r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
+            for role, persisted in persisted_counts.items():
+                r = self._role(role)
+                with r.lock:
+                    self._observe_queue_state(r, persisted=persisted)
         except Exception:  # noqa: BLE001 —— schema/legacy test DB best effort
             logger.debug("persisted queue hydration skipped", exc_info=True)
         finally:
             conn.close()
 
     def _sync_persisted_items_locked(self, conn, r: _Role) -> None:
-        """Mirror active persisted queue rows into the role queue (lock held)."""
-        rows = run_delivery.queued_for_role(conn, r.role)
-        by_run = {row["run_id"]: row for row in rows}
-        r.queue = [
-            q for q in r.queue
-            if not (q.persistent and q.run_id not in by_run)]
-        for run_id, row in by_run.items():
-            existing = next((q for q in r.queue if q.run_id == run_id), None)
+        """Rebuild the bounded role queue from authoritative persisted rows.
+
+        Only the top ``max_depth`` queued rows are fetched/kept in memory;
+        overflow rows remain queued in ``run_deliveries``. Stale persistent
+        references are dropped and a backpressure marker is maintained.
+        """
+        max_depth = self._queue_max_depth()
+        total_queued = int(conn.execute(
+            "SELECT COUNT(*) FROM run_deliveries WHERE role_slug=? "
+            "AND status='queued'", (r.role,)).fetchone()[0] or 0)
+        rows = conn.execute(
+            "SELECT * FROM run_deliveries WHERE role_slug=? AND status='queued' "
+            "ORDER BY priority ASC, enqueued_at ASC, id ASC LIMIT ?",
+            (r.role, max_depth)).fetchall()
+        limited_rows = [dict(row) for row in rows]
+        non_persistent = [
+            q for q in r.queue if not (q.persistent and q.run_id)]
+        existing_by_run = {
+            q.run_id: q for q in r.queue if q.run_id is not None}
+        rebuilt: list[_Queued] = []
+        for row in limited_rows:
+            run_id = row["run_id"]
+            existing = existing_by_run.get(run_id)
+            if existing is not None and not existing.persistent:
+                # Keep the legacy concrete item (already in non_persistent);
+                # the persisted row is mirrored by it with no duplicate.
+                continue
             incoming = self._queued_item_from_row(row)
-            if existing is None:
-                r.queue.append(incoming)
+            if existing is not None and existing.persistent:
+                self._merge_light_item(existing, incoming)
+                rebuilt.append(existing)
             else:
-                existing.priority = int(row.get("priority") or existing.priority)
-                existing.enqueued_at = min(
-                    float(existing.enqueued_at), float(incoming.enqueued_at))
+                rebuilt.append(incoming)
+        r.queue = non_persistent + rebuilt
         r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
+        trimmed = self._trim_queue_locked(r)
+        loaded_persisted = sum(
+            1 for q in r.queue if q.persistent and q.run_id)
+        r.queue_overflow = bool(
+            trimmed or total_queued > loaded_persisted)
+        if not r.queue_overflow:
+            r.queue_backpressure_logged = False
+        self._observe_queue_state(r, persisted=total_queued)
 
     @staticmethod
     def _role_has_running_run(conn, role: str, exclude_run_id: str | None = None) -> bool:
@@ -137,9 +274,24 @@ class DeliveryQueueMixin:
                 self._merge_light_item(existing, item)
                 existing.wake_note = item.wake_note
             r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
+            trimmed = self._trim_queue_locked(r)
+            in_memory = any(q.run_id == run_id for q in r.queue)
+            overflow = bool(trimmed) or not in_memory
+            if overflow:
+                persisted_before = self._persisted_queue_count(conn, r.role)
+                self._signal_backpressure(
+                    conn, r, run_id=run_id, task_id=row.get("task_id"),
+                    persisted=persisted_before, reason="queue_full")
             if not r.busy and not self._role_has_running_run(conn, r.role, run_id):
                 self._flush_next_locked(conn, r)
-            queued = any(q.run_id == run_id for q in r.queue)
+            try:
+                persisted = self._persisted_queue_count(conn, r.role)
+            except Exception:  # noqa: BLE001
+                persisted = None
+            self._observe_queue_state(r, persisted=persisted)
+            queued = (
+                any(q.run_id == run_id for q in r.queue)
+                or run_delivery.is_queued(conn, run_id))
             from . import runs as runs_service
             db_row = conn.execute(
                 "SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
@@ -154,6 +306,8 @@ class DeliveryQueueMixin:
                 "alive": bool(r.proc),
                 "queued": queued,
                 "queue_len": len(r.queue),
+                "persisted_queue_len": persisted,
+                "queue_backpressure": overflow,
                 "task_id": row.get("task_id"),
                 "run_status": run_status,
                 "error": delivery_error,
@@ -292,12 +446,18 @@ class DeliveryQueueMixin:
         )
         r = self._role(role)
         with r.lock:
-            self._deliver_locked(conn, r, _Queued(
+            backpressured = self._deliver_locked(conn, r, _Queued(
                 text=prompt, run_id=run_id, task_id=task_id, spec=spec,
                 slice_key=slice_key, slice_id=slice_id, stage=stage,
                 priority=priority,
                 wake_note=self._run_wake_note(conn, run_id)))
             queued = any(item.run_id == run_id for item in r.queue) if run_id else bool(r.queue)
+            if (run_id and backpressured
+                    and run_delivery.is_queued(conn, run_id)):
+                # The legacy concrete item was evicted under backpressure; the
+                # persisted row remains authoritative and will be delivered by
+                # the persistent queue.
+                queued = True
             run_status = None
             delivery_error = None
             if run_id:
@@ -477,7 +637,13 @@ class DeliveryQueueMixin:
             finally:
                 conn.close()
 
-    def _deliver_locked(self, conn, r: _Role, item: _Queued) -> None:
+    def _deliver_locked(self, conn, r: _Role, item: _Queued) -> bool:
+        """Enqueue a concrete in-memory item; return True if it was evicted.
+
+        The in-memory queue is bounded by ``DELIVERY_QUEUE_MAX_DEPTH``. A
+        persistent run's DB row stays queued when its light reference cannot
+        fit; the caller reports it as queued instead of delivering twice.
+        """
         # 同一 run 只保留一条队列项：scheduler/mention/回切可能并发 pump 同一个
         # suspended run；重复投递会造成同一 turn 执行两次。新文本可能包含刚追加的
         # wake_note，用最新 text/spec 覆盖旧项。
@@ -502,12 +668,21 @@ class DeliveryQueueMixin:
                     r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
                     if not r.busy:
                         self._flush_next_locked(conn, r)
-                    return
+                    return False
         r.queue.append(item)
         # 稳定排序：同 priority 内保持 FIFO；return/step 可以插到普通 mention 前。
         r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
+        trimmed = self._trim_queue_locked(r)
+        evicted_item = any(dropped is item for dropped in trimmed)
+        if trimmed:
+            persisted = self._persisted_queue_count(conn, r.role)
+            self._signal_backpressure(
+                conn, r, run_id=item.run_id, task_id=item.task_id,
+                persisted=persisted, reason="queue_full")
+            self._observe_queue_state(r, persisted=persisted)
         if not r.busy:
             self._flush_next_locked(conn, r)
+        return evicted_item
 
     @staticmethod
     def _clear_current_locked(r: _Role) -> None:
@@ -654,7 +829,12 @@ class DeliveryQueueMixin:
     def _flush_next_locked(self, conn, r: _Role) -> None:
         """FIFO 处理队列；跳过已终态/不可投递 run，单条投递失败不阻塞后续消息。"""
         r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
-        while r.queue:
+        while True:
+            if r.queue_overflow and len(r.queue) < self._queue_max_depth():
+                self._sync_persisted_items_locked(conn, r)
+                r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
+            if not r.queue:
+                break
             due_index = next(
                 (i for i, queued in enumerate(r.queue)
                  if self._item_due(conn, queued)),
@@ -710,12 +890,14 @@ class DeliveryQueueMixin:
             if delivered:
                 if item.persistent and item.run_id:
                     run_delivery.mark_delivered(conn, item.run_id)
+                self._observe_queue_after_change_locked(conn, r)
                 return
             # run 在投递前变成不可投递（并发失败/取消/等待人工）：继续下一条。
             reason = item.drop_reason or self._DROP_NON_DISPATCHABLE
             self._queue_drop(conn, r, item, reason)
             if item.persistent and item.run_id:
                 run_delivery.mark_dropped(conn, item.run_id, reason)
+        self._observe_queue_after_change_locked(conn, r)
         self._mark_idle_locked(conn, r)
 
     def _project_before_delivery(self, conn, r: _Role, item: _Queued) -> None:
