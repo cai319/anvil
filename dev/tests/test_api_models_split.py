@@ -190,7 +190,7 @@ from anvil import api_models
 # response fields were already pinned by #433).
 # Re-captured for #453: unified background jobs (jobs routes + BackgroundJobOut
 # and 202 async job-handle responses on the long endpoints).
-OPENAPI_SHA256 = "9379651d10da7866bd2abbec1f4d629ab688bd8d20fd8034a286dfae6257e128"
+OPENAPI_SHA256 = "a7160003c2ed31cceb07d5e09a1b9acea70038599c4411046eb0ee4d006f3f40"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

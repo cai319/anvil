@@ -2037,6 +2037,22 @@ class SystemRequestConcurrencyOut(BaseModel):
     total: int = 0
 
 
+class SystemDeliveryQueueRoleOut(BaseModel):
+    """One role's bounded delivery-queue / backpressure readings (#445)."""
+
+    in_memory: int = 0
+    persisted: int | None = None
+    max_depth: int = 0
+    saturated: bool = False
+
+
+class SystemDeliveryQueueOut(BaseModel):
+    max_depth: int = 0
+    roles: dict[str, SystemDeliveryQueueRoleOut] = Field(default_factory=dict)
+    backpressure_total: int = 0
+    last_backpressure: dict[str, Any] | None = None
+
+
 class SystemMetricsOut(BaseModel):
     """Human-visible system performance metrics (#446).
 
@@ -2049,6 +2065,8 @@ class SystemMetricsOut(BaseModel):
     rss_mib: float
     pool: SystemDbPoolOut
     requests: SystemRequestConcurrencyOut
+    delivery_queue: SystemDeliveryQueueOut = Field(
+        default_factory=SystemDeliveryQueueOut)
     pool_limit: int
     connections_open: int
     connections_active: int

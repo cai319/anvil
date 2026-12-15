@@ -907,6 +907,74 @@
     },
     {
       "id": "15",
+      "title": "delivery hardening (#445)",
+      "summary": "Idempotent pinned-snapshot run-home materialization keyed by role version+digest with reuse verification and fail-closed drift handling, no-op run status write protection preserving CAS/terminal/event semantics, bounded per-role delivery queue with persistent overflow rows, observable backpressure metrics/audit signal, and lossless/duplicate-free restart recovery.",
+      "criteria": [
+        "同一 run 的发布快照 run home 只物化一次，复用前校验版本与 digest；快照缺失/漂移仍失败关闭",
+        "重复对账/投递不会产生状态未变化的 UPDATE/commit 或空审计；终态与 CAS 语义不回归",
+        "队列达到配置上限时可观测且背压生效，不出现无界内存增长；服务重启后排队状态可恢复",
+        "取消任务清队列项、HITL 等待、上下文切换、重启恢复相关既有回归测试全部通过"
+      ],
+      "checks": [
+        {
+          "label": "Idempotent pinned snapshot run-home materialization and fail-closed reuse",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_run_home_materialization.py::test_same_run_home_is_materialized_once_and_marker_identifies_snapshot",
+            "tests/test_run_home_materialization.py::test_reuse_fails_closed_when_snapshot_is_missing_or_drifts",
+            "tests/test_run_home_materialization.py::test_drifted_run_home_is_rebuilt_from_verified_snapshot",
+            "tests/test_run_home_materialization.py::test_marker_version_mismatch_rematerializes_without_using_stale_home",
+            "tests/test_run_snapshot_pin.py::test_run_materialized_home_ignores_live_edits_after_creation"
+          ]
+        },
+        {
+          "label": "Run status no-op write dedup preserving CAS and terminal semantics",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_status_write_dedup.py::test_repeated_same_status_and_fields_skips_update_commit_and_empty_event",
+            "tests/test_status_write_dedup.py::test_terminal_noop_keeps_cas_and_no_resurrection",
+            "tests/test_status_write_dedup.py::test_changed_key_fields_still_write_without_duplicate_status_event",
+            "tests/graph/test_state_cas.py::test_terminal_run_never_moves_to_active"
+          ]
+        },
+        {
+          "label": "Bounded per-role queue, backpressure signal, restart recovery, cancel/HITL",
+          "kind": "pytest",
+          "targets": [
+            "tests/graph/test_delivery_queue_backpressure.py::test_queue_max_depth_bounds_memory_persists_overflow_and_signals",
+            "tests/graph/test_delivery_queue_backpressure.py::test_backpressure_keeps_highest_priority_items_and_drains_in_order",
+            "tests/graph/test_delivery_queue_backpressure.py::test_overflow_queue_recovers_after_restart_and_drains_once",
+            "tests/graph/test_delivery_queue_backpressure.py::test_cancel_task_drops_overflow_rows_outside_memory_queue",
+            "tests/graph/test_delivery_queue_backpressure.py::test_waiting_human_overflow_run_is_dropped_without_delivery",
+            "tests/api/test_system_metrics_api.py::test_system_metrics_exposes_delivery_queue_backpressure_readings"
+          ]
+        },
+        {
+          "label": "Preserved cancel/HITL/context-switch/restart-recovery regressions",
+          "kind": "pytest",
+          "targets": [
+            "tests/graph/test_run_delivery_flow.py::test_cancel_task_drops_persisted_queue_rows",
+            "tests/graph/test_run_delivery_flow.py::test_reset_session_drops_persisted_queue_for_target_task",
+            "tests/graph/test_run_delivery_flow.py::test_restart_restores_persisted_queue_without_duplicate_delivery",
+            "tests/graph/test_run_delivery_flow.py::test_restart_resets_abandoned_delivering_claim",
+            "tests/graph/test_run_delivery_flow.py::test_queued_system_restart_run_does_not_consume_recovery_budget",
+            "tests/test_delivery_queue.py::test_suspended_idle_run_is_dispatchable_but_waiting_human_is_not",
+            "tests/test_delivery_queue.py::test_suspended_queued_item_is_not_dropped",
+            "tests/test_delivery_queue.py::test_waiting_human_queued_item_dropped_with_reason",
+            "tests/test_delivery_queue.py::test_queue_handoff_injected_exactly_once_across_paths",
+            "tests/test_delivery_queue.py::test_resume_failure_retries_with_new_session",
+            "tests/graph/test_lifecycle_core.py::test_spawn_queued_delivery_keeps_run_pre_running"
+          ]
+        }
+      ],
+      "notes": [
+        "DELIVERY_QUEUE_MAX_DEPTH (default 100, env ANVIL_DELIVERY_QUEUE_MAX_DEPTH) bounds in-memory queue refs per role; overflow rows remain authoritative in run_deliveries and re-hydrate when slots free.",
+        "Backpressure is observable via GET /system/metrics delivery_queue (per-role in_memory/persisted/saturated, backpressure_total, last_backpressure) and a queue.backpressure audit record per saturation episode.",
+        "Acceptance areas 12-14 (#444/#449/#448) and earlier areas are unchanged; this area only appends #445 targets."
+      ]
+    },
+    {
+      "id": "16",
       "title": "background jobs & async task-delete cleanup (#453)",
       "summary": "Unified persisted background job module (submit/idempotency/timeout/retry/result-error, bounded worker pool independent from the HTTP request threadpool, no long DB transaction/connection) plus async modes for issue-tracker test, role/report generation, sandbox self-check, dispatch preparation and task-delete workspace/worktree/log cleanup. Task delete commits DB transition immediately and returns; cleanup failures are visible/retryable and HistoryRetention orphan cleanup reclaims deleted workspaces and orphan worktrees as fallback.",
       "criteria": [
