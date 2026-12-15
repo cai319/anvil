@@ -874,6 +874,7 @@ def build_context_packet(
         address_type: str | None = None,
         warm: bool = False,
         wake_note: str | None = None,
+        handoff: str | None = None,
         budget_chars: int | None = None,
         working_set_version: str | None = None,
         candidate_version_id: str | None = None,
@@ -910,6 +911,9 @@ def build_context_packet(
 
     if warm:
         from . import context_assembler
+        if handoff and str(handoff).strip():
+            blocks.append(_Block(
+                "handoff", str(handoff).strip(), kind="timeline"))
         if wake_note and str(wake_note).strip():
             blocks.append(_Block(
                 "wake_note", "## 回到原切片上下文\n" + str(wake_note).strip(),

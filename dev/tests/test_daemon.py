@@ -1655,3 +1655,100 @@ def test_spawn_records_sandbox_instance(env):
     run_row = conn.execute(
         "SELECT sandbox_instance_id FROM runs WHERE id=?", (run["id"],)).fetchone()
     assert run_row["sandbox_instance_id"] == row["id"]
+
+
+# ---- bounded context handoff (recovery Phase 4) ---------------------------
+
+
+def _two_task_handoff_env(env):
+    conn, mgr, fake, log = env
+    ta = tasks_service.create(conn, title="Task A")
+    tb = tasks_service.create(conn, title="Task B")
+    ra = runs_service.create_run(conn, "qa-role", ta["id"])
+    rb = runs_service.create_run(conn, "qa-role", tb["id"])
+    _deliver(mgr, conn, fake, log, ra["id"], "A1", task_id=ta["id"])
+    assert _wait(lambda: _run_status(mgr.db_path, ra["id"]) == "suspended")
+    _deliver(mgr, conn, fake, log, rb["id"], "B1", task_id=tb["id"])
+    assert _wait(lambda: _run_status(mgr.db_path, rb["id"]) == "suspended")
+    return conn, mgr, fake, log, ta, tb, ra, rb
+
+
+def _new_log_tail(conn, run_id, before: str) -> str:
+    body = _role_log(run_id, conn)
+    return body[len(before):] if body.startswith(before) else body
+
+
+def _handoff_section(text: str) -> str:
+    start = text.find("## 你离开任务期间的新进展")
+    if start < 0:
+        return ""
+    end = text.find("当前任务 ID：", start)
+    if end < 0:
+        end = len(text)
+    return text[start:end].strip()
+
+
+def test_resume_handoff_takes_newest_and_drains_older_next_resume(env):
+    conn, mgr, fake, log, ta, tb, ra, rb = _two_task_handoff_env(env)
+    for i in range(1, 46):
+        tasks_service.comment(conn, ta["id"], "human", f"EVENTMARK-{i:02d} 进展")
+
+    before = _role_log(ra["id"], conn)
+    _deliver(mgr, conn, fake, log, ra["id"], "A2", task_id=ta["id"])
+    assert _wait(lambda: _run_status(mgr.db_path, ra["id"]) == "suspended")
+    body = _new_log_tail(conn, ra["id"], before)
+    assert "## 你离开任务期间的新进展" in body
+    assert "EVENTMARK-45" in body and "EVENTMARK-36" in body
+    assert "EVENTMARK-35" not in body and "EVENTMARK-01" not in body
+    assert "另有 35 条更早进展" in body
+
+    # 第二次恢复：上一次未渲染的更早事件必须继续送达，且不重复已送出的最新事件。
+    _deliver(mgr, conn, fake, log, rb["id"], "B2", task_id=tb["id"])
+    assert _wait(lambda: _run_status(mgr.db_path, rb["id"]) == "suspended")
+    before2 = _role_log(ra["id"], conn)
+    _deliver(mgr, conn, fake, log, ra["id"], "A3", task_id=ta["id"])
+    assert _wait(lambda: _run_status(mgr.db_path, ra["id"]) == "suspended")
+    body2 = _new_log_tail(conn, ra["id"], before2)
+    assert "EVENTMARK-35" in body2 and "EVENTMARK-26" in body2
+    assert "EVENTMARK-45" not in body2 and "EVENTMARK-25" not in body2
+    assert "另有 25 条更早进展" in body2
+    run_row = runs_service.get_run(conn, ra["id"])
+    assert run_row["failure_class"] != "context_rotation_loop"
+
+
+def test_resume_handoff_enforces_char_budget(env, monkeypatch):
+    conn, mgr, fake, log, ta, tb, ra, rb = _two_task_handoff_env(env)
+    monkeypatch.setattr(config, "CONTEXT_HANDOFF_MAX_CHARS", 260)
+    monkeypatch.setattr(config, "CONTEXT_HANDOFF_MAX_ITEMS", 10)
+    tasks_service.comment(conn, ta["id"], "human", "LONGBODY " + "Z" * 800)
+    tasks_service.comment(conn, ta["id"], "human", "SECOND " + "Y" * 800)
+
+    before = _role_log(ra["id"], conn)
+    _deliver(mgr, conn, fake, log, ra["id"], "A2", task_id=ta["id"])
+    assert _wait(lambda: _run_status(mgr.db_path, ra["id"]) == "suspended")
+    body = _new_log_tail(conn, ra["id"], before)
+    section = _handoff_section(body)
+    assert section, body[-1000:]
+    assert len(section) <= 260
+    assert "SECOND" in section
+    assert "另有 1 条更早进展" in section
+    assert "Y" * 400 not in section
+
+
+def test_resume_handoff_reaches_warm_context_packet(env):
+    conn, mgr, fake, log, ta, tb, ra, rb = _two_task_handoff_env(env)
+    # 常驻会话 resume 的 warm packet 路径要求 run 有 native session 标记。
+    conn.execute(
+        "UPDATE runs SET native_session_id='rs:qa-role' WHERE id IN (?, ?)",
+        (ra["id"], rb["id"]))
+    conn.commit()
+    tasks_service.comment(conn, ta["id"], "human", "WARMPACKETHANDOFF")
+    before = _role_log(ra["id"], conn)
+    _deliver(mgr, conn, fake, log, ra["id"], "A2", task_id=ta["id"])
+    assert _wait(lambda: _run_status(mgr.db_path, ra["id"]) == "suspended")
+    body = _new_log_tail(conn, ra["id"], before)
+    assert "WARMPACKETHANDOFF" in body
+    # warm Context V2 packet 路径：不再走 legacy task_prefix 拼接。
+    assert "当前任务 ID：" not in body
+    # 同一份 handoff 只出现一次：legacy 前缀与 warm packet 不得重复注入。
+    assert body.count("## 你离开任务期间的新进展") == 1

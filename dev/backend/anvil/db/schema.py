@@ -37,6 +37,7 @@ from .migrations import (
     _migrate_clarification_ledger_v1,
     _migrate_clarification_brief_deltas_v1,
     _migrate_clarification_scope_ack_v1,
+    _migrate_context_handoff_v1,
     _migrate_context_packet_v1,
     _migrate_context_packet_v2,
     _migrate_context_remediations_v1,
@@ -477,6 +478,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_task_workspace_v1(conn)
     _migrate_slice_context_v1(conn)
     _migrate_slice_context_v2(conn)
+    _migrate_context_handoff_v1(conn)
     _migrate_context_packet_v1(conn)
     _migrate_context_stage_v1(conn)
     _migrate_run_recovery_v1(conn)

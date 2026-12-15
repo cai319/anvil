@@ -337,6 +337,8 @@ class DeliveryQueueMixin:
         r.payload_chars = 0
         r.cic_pending = True
         r.handoff_pending = ""
+        r.handoff_selected_ids = []
+        r.handoff_seen_intervals = []
 
     def _delivery_failed(self, conn, r: _Role, item: _Queued, error: Exception) -> None:
         from . import runs as runs_service
@@ -528,6 +530,8 @@ class DeliveryQueueMixin:
         r.context_tokens = int(row["context_tokens"] or 0) if row else 0
         r.payload_chars = 0
         r.handoff_pending = ""
+        r.handoff_selected_ids = []
+        r.handoff_seen_intervals = []
         resume = bool(row and row["session_id"])
         rotate_reason = None
         if resume:
@@ -560,10 +564,19 @@ class DeliveryQueueMixin:
             r.context_tokens = 0
         if resume:
             target_task_id = context_parts(target_key)[0]
+            from .context_engine import _parse_handoff_intervals
+            loaded = (row["handoff_seen_intervals"]
+                      if row is not None
+                      and "handoff_seen_intervals" in row.keys()
+                      else "[]")
+            r.handoff_seen_intervals = _parse_handoff_intervals(loaded)
             # 交接按 cycle 过滤：上下文 identity 是 step_id，但时间线/inbox 属于 cycle。
-            r.handoff_pending = self._slot_handoff(
+            handoff = self._slot_handoff(
                 conn, r.role, target_task_id, item.slice_key, r.slot_seen_activity,
-                slice_id=item.slice_id)
+                slice_id=item.slice_id,
+                seen_intervals=r.handoff_seen_intervals)
+            r.handoff_pending = handoff.text
+            r.handoff_selected_ids = list(handoff.selected_ids)
         self._log(
             r.role,
             f"[anvil] context switch → {target_key} "
@@ -769,7 +782,8 @@ class DeliveryQueueMixin:
                         conn, run_id=item.run_id, task_id=item.task_id,
                         role_slug=r.role, slice_id=item.slice_id,
                         stage=item.stage or None, warm=True,
-                        wake_note=rendered_note)
+                        wake_note=rendered_note,
+                        handoff=(r.handoff_pending or None))
                     context_packet.record(conn, warm)
                     conn.commit()
                     packet_text = warm.render()
@@ -798,7 +812,8 @@ class DeliveryQueueMixin:
                         conn, run_id=item.run_id, role=r.role,
                         task_id=item.task_id, stage=stage, warm=True,
                         slice_key=item.slice_key, slice_id=item.slice_id,
-                        wake_note=rendered_note, memo=memo)
+                        wake_note=rendered_note, memo=memo,
+                        handoff=(r.handoff_pending or None))
                     context_assembler.record_packet(conn, packet)
                     conn.commit()
                     packet_text = packet.render()
@@ -813,7 +828,6 @@ class DeliveryQueueMixin:
                       + self._context_hint(r, item.task_id, item.slice_key,
                                            slice_id=item.slice_id)
                       + task_prefix)
-        r.handoff_pending = ""
         # 入队时的 text 只是快照；真正写 stdin 前重算一遍，纳入排队期间新增的
         # wake_note / 未读 / continuation 头。渲染失败退回快照（快照已含入队时的
         # wake_note，投递后即消费）；排队期间追加的新 note 仍保留给下一次投递。
@@ -881,10 +895,6 @@ class DeliveryQueueMixin:
         r.current_step_id = row["step_id"] if row else None
         r.last_step_id = r.current_step_id
         # 投递成功后才推进「已看到」游标；失败时保留旧游标，下次恢复能补上未送达事件。
-        seen = max(
-            int(r.slot_seen_activity or 0),
-            self._slot_seen_activity(conn, r.role, item.task_id, item.slice_key,
-                                     slice_id=item.slice_id))
         self._slot_persist(r, status="busy", conn=conn)
         self._append_run_log(r, f"\n===== USER（上下文/提示词） @ {now_iso()} =====\n{text}\n")
         self._db_upsert(conn, r, status="busy")
@@ -892,8 +902,26 @@ class DeliveryQueueMixin:
             if r.proc and r.proc.stdin:
                 r.proc.stdin.write(frame_user_message(text).encode("utf-8"))
                 r.proc.stdin.flush()
-                r.slot_seen_activity = seen
-                self._slot_persist(r, status="busy", conn=conn)
+                # 只在目标接受后推进游标并清 handoff_pending；水位只覆盖本次
+                # 实际表示的事件，更早 pending 保留给下一次恢复（同一事务落库）。
+                from .context_engine import _dump_handoff_intervals
+                cursor, intervals = self._handoff_cursor_after_delivery(
+                    conn, r, item.task_id, item.slice_key,
+                    slice_id=item.slice_id,
+                    selected_ids=r.handoff_selected_ids,
+                    intervals=r.handoff_seen_intervals)
+                r.slot_seen_activity = cursor
+                r.handoff_seen_intervals = intervals
+                r.handoff_pending = ""
+                r.handoff_selected_ids = []
+                self._slot_upsert_conn(conn, r, status="busy")
+                if r.context_key:
+                    conn.execute(
+                        "UPDATE role_task_sessions SET handoff_seen_intervals=? "
+                        "WHERE role_slug=? AND task_key=?",
+                        (_dump_handoff_intervals(intervals),
+                         r.role, r.context_key))
+                conn.commit()
                 if item.run_id:
                     # wake_note 是“投递即消费”的一次性 continuation。按写前读到的
                     # 原文 CAS，不清掉渲染后追加的新 note。渲染失败退回入队快照时，

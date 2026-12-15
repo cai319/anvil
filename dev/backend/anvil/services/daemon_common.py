@@ -494,6 +494,10 @@ class _Role:
     # 该槽上次投递时已见过的任务活动 id，用于恢复时生成增量交接。
     slot_seen_activity: int = 0
     handoff_pending: str = ""
+    # 本次恢复 handoff 实际选中（待接受后标记为已表示）的活动 id。
+    handoff_selected_ids: list[int] = field(default_factory=list)
+    # 已交付但尚未并入连续 watermark 的活动 id 区间 [[start, end], ...]。
+    handoff_seen_intervals: list[list[int]] = field(default_factory=list)
     context_tokens: int = 0
     # 当前会话累计的图片/附件 base64 字符数（约等于请求体大小）。
     payload_chars: int = 0
