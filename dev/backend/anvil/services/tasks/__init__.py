@@ -67,9 +67,11 @@ from .timeline import (
     list_activities,
     mention,
     notify_downstream,
+    pending_human_mention,
     timeline,
     timeline_events,
     waiting_for_human,
+    waiting_human_mention_coords,
     withdraw_mention,
 )
 from .transition import (
