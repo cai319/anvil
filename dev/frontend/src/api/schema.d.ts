@@ -4,6 +4,64 @@
  */
 
 export interface paths {
+    "/api/v1/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Jobs */
+        get: operations["list_jobs_api_v1_jobs_get"];
+        put?: never;
+        /**
+         * Submit Job Route
+         * @description Submit one of the public long-operation kinds and return a job handle.
+         *
+         *     ``task.delete_cleanup`` is internal-only (captured from a task delete) and
+         *     cannot be submitted directly with arbitrary paths.
+         */
+        post: operations["submit_job_route_api_v1_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Job */
+        get: operations["get_job_api_v1_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Job */
+        post: operations["retry_job_api_v1_jobs__job_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runtimes": {
         parameters: {
             query?: never;
@@ -368,9 +426,11 @@ export interface paths {
         };
         /**
          * Role Runtime
-         * @description 角色当前运行时：进程忙闲、正在处理的任务、队列、所有任务上下文槽。
+         * @description 角色当前运行时：进程忙闲、内存指标、正在处理的任务、队列、上下文槽。
          *
          *     任务详情用它回答「这个角色现在是不是在忙别的任务、本任务排了几条」。
+         *     RSS/轮次/回收遥测属于进程级人类可见面；Agent 读取自身运行时只保留
+         *     既有上下文 token、队列深度与活跃子代理字段，其余内存遥测脱敏为 null。
          */
         get: operations["role_runtime_api_v1_roles__slug__runtime_get"];
         /**
@@ -638,7 +698,7 @@ export interface paths {
         put?: never;
         /**
          * Generate Role
-         * @description 用角色自己的运行时（未配置时用默认运行时）生成工作模式/技能描述/职责/系统提示。
+         * @description 用角色自己的运行时生成画像；``?async=true`` 返回 job handle。
          */
         post: operations["generate_role_api_v1_roles__slug__generate_post"];
         delete?: never;
@@ -845,6 +905,9 @@ export interface paths {
         /**
          * Delete Task
          * @description 物理删除任务（含 runs/评论/依赖）。有活跃 run 或子任务时需 force=true。
+         *
+         *     数据库状态迁移同步完成并立即返回；大 workspace/worktree/日志清理在后台
+         *     job 中异步执行（可在响应头 ``X-Anvil-Job-Id`` 或 ``GET /jobs`` 查询/重试）。
          */
         delete: operations["delete_task_api_v1_tasks__tid__delete"];
         options?: never;
@@ -6122,7 +6185,9 @@ export interface paths {
         put?: never;
         /**
          * Sandbox Self Check
-         * @description 真实金丝雀；``{"force": true}`` 忽略缓存重跑（修复环境后使用）。
+         * @description 真实金丝雀；``{"force": true}`` 忽略缓存重跑。
+         *
+         *     ``?async=true`` / ``Prefer: respond-async`` 快速返回 job handle。
          */
         post: operations["sandbox_self_check_api_v1_sandbox_self_check_post"];
         delete?: never;
@@ -7798,7 +7863,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test Issue Tracker */
+        /**
+         * Test Issue Tracker
+         * @description 连通性测试；``?async=true`` / ``Prefer: respond-async`` 返回 job handle。
+         */
         post: operations["test_issue_tracker_api_v1_tooling_issue_tracker_test_post"];
         delete?: never;
         options?: never;
@@ -7985,6 +8053,59 @@ export interface components {
             } | null;
             /** Created At */
             created_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BackgroundJobOut */
+        BackgroundJobOut: {
+            /** Id */
+            id: string;
+            /** Job Id */
+            job_id?: string | null;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /** Idempotency Key */
+            idempotency_key?: string | null;
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            } | null;
+            /** Result */
+            result?: unknown | null;
+            /** Error */
+            error?: string | null;
+            /**
+             * Attempts
+             * @default 0
+             */
+            attempts: number;
+            /**
+             * Max Attempts
+             * @default 1
+             */
+            max_attempts: number;
+            /** Timeout Seconds */
+            timeout_seconds?: number | null;
+            /** Owner Role */
+            owner_role?: string | null;
+            /** Owner Task Id */
+            owner_task_id?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Started At */
+            started_at?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Retryable */
+            retryable?: boolean | null;
+            /** Reused */
+            reused?: boolean | null;
+            /** Status Url */
+            status_url?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -13163,6 +13284,30 @@ export interface components {
             queue_global_count: number;
             /** Active Subagents */
             active_subagents?: components["schemas"]["RoleActiveSubagentOut"][];
+            /** Rss Bytes */
+            rss_bytes?: number | null;
+            /** Rss Mib */
+            rss_mib?: number | null;
+            /** Rss Peak Bytes */
+            rss_peak_bytes?: number | null;
+            /** Rss Budget Mib */
+            rss_budget_mib?: number | null;
+            /** Consecutive Turns */
+            consecutive_turns?: number | null;
+            /** Total Turns */
+            total_turns?: number | null;
+            /** Max Consecutive Turns */
+            max_consecutive_turns?: number | null;
+            /** Recycle Count */
+            recycle_count?: number | null;
+            /** Last Recycle Reason */
+            last_recycle_reason?: string | null;
+            /** Last Recycle At */
+            last_recycle_at?: string | null;
+            /** Last Recycle Turns */
+            last_recycle_turns?: number | null;
+            /** Last Recycle Rss Bytes */
+            last_recycle_rss_bytes?: number | null;
             /**
              * Context Tokens
              * @default 0
@@ -14892,6 +15037,50 @@ export interface components {
              */
             synchronous: string;
         };
+        /** SystemDeliveryQueueOut */
+        SystemDeliveryQueueOut: {
+            /**
+             * Max Depth
+             * @default 0
+             */
+            max_depth: number;
+            /** Roles */
+            roles?: {
+                [key: string]: components["schemas"]["SystemDeliveryQueueRoleOut"];
+            };
+            /**
+             * Backpressure Total
+             * @default 0
+             */
+            backpressure_total: number;
+            /** Last Backpressure */
+            last_backpressure?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * SystemDeliveryQueueRoleOut
+         * @description One role's bounded delivery-queue / backpressure readings (#445).
+         */
+        SystemDeliveryQueueRoleOut: {
+            /**
+             * In Memory
+             * @default 0
+             */
+            in_memory: number;
+            /** Persisted */
+            persisted?: number | null;
+            /**
+             * Max Depth
+             * @default 0
+             */
+            max_depth: number;
+            /**
+             * Saturated
+             * @default false
+             */
+            saturated: boolean;
+        };
         /**
          * SystemMetaOut
          * @description v1.8x #227: compatibility probe for schema/definition/API/event versions.
@@ -14938,6 +15127,7 @@ export interface components {
             rss_mib: number;
             pool: components["schemas"]["SystemDbPoolOut"];
             requests: components["schemas"]["SystemRequestConcurrencyOut"];
+            delivery_queue?: components["schemas"]["SystemDeliveryQueueOut"];
             /** Pool Limit */
             pool_limit: number;
             /** Connections Open */
@@ -17698,6 +17888,149 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_jobs_api_v1_jobs_get: {
+        parameters: {
+            query?: {
+                kind?: string | null;
+                status?: string | null;
+                task_id?: string | null;
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_job_route_api_v1_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_job_api_v1_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_job_api_v1_jobs__job_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_runtimes_api_v1_runtimes_get: {
         parameters: {
             query?: never;
@@ -19241,6 +19574,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RoleGenerateOut"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
                 };
             };
             /** @description Validation Error */
@@ -31127,6 +31469,15 @@ export interface operations {
                     "application/json": components["schemas"]["SandboxSelfCheckOut"];
                 };
             };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -35167,6 +35518,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IssueTrackerTestOut"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
                 };
             };
             /** @description Validation Error */

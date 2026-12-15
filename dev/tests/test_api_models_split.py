@@ -188,7 +188,7 @@ from anvil import api_models
 # Re-captured for v1.87.3 version bump: info.version only.
 # Re-captured for v1.87.4 version bump: info.version only (WaitFacts additive
 # response fields were already pinned by #433).
-OPENAPI_SHA256 = "6014a00f7895923194773cd9434ea38ac0acfd1f335d6f1ecbd6b6e3eb13b98e"
+OPENAPI_SHA256 = "980929b0be01a6038cdf9f1d809f861deec54604288ed7f079ac92fc21291e0e"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -305,7 +305,9 @@ def test_response_registry_is_unchanged():
     # pause/terminate plus role rollback (+8).
     # Recaptured for #348: GET /tasks/{tid}/clarification/ledger (+1).
     # Recaptured for v1.87.3: POST /human-todos/{todo_id}/dismiss (+1).
-    assert len(api_models.RESPONSE_MODELS) == 328
+    # Recaptured for #453: POST /jobs, GET /jobs, GET /jobs/{job_id},
+    # POST /jobs/{job_id}/retry (+4).
+    assert len(api_models.RESPONSE_MODELS) == 332
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

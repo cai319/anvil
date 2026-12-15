@@ -64,6 +64,34 @@ async def test_system_metrics_is_human_only(client):
     assert denied.status_code == 403, denied.text
 
 
+async def test_system_metrics_exposes_delivery_queue_backpressure_readings(
+        client, monkeypatch):
+    from anvil import perf_metrics
+    from anvil import config
+
+    monkeypatch.setattr(config, "DELIVERY_QUEUE_MAX_DEPTH", 2)
+    perf_metrics.reset_delivery_queue_stats()
+    try:
+        perf_metrics.note_delivery_queue_state(
+            "dev", in_memory=2, persisted=5, max_depth=2, saturated=True)
+        perf_metrics.note_delivery_backpressure(
+            "dev", run_id="R-BP", task_id="T-BP", in_memory=2,
+            persisted=5, max_depth=2, reason="queue_full")
+        r = await client.get(f"{API}/system/metrics", headers=human_headers())
+        assert r.status_code == 200, r.text
+        dq = r.json()["delivery_queue"]
+        assert dq["max_depth"] == 2
+        assert dq["roles"]["dev"] == {
+            "in_memory": 2, "persisted": 5, "max_depth": 2,
+            "saturated": True,
+        }
+        assert dq["backpressure_total"] == 1
+        assert dq["last_backpressure"]["run_id"] == "R-BP"
+        assert dq["last_backpressure"]["reason"] == "queue_full"
+    finally:
+        perf_metrics.reset_delivery_queue_stats()
+
+
 async def test_system_metrics_is_documented_with_a_typed_response(app):
     spec = app.openapi()
     operation = spec["paths"][f"{API}/system/metrics"]["get"]

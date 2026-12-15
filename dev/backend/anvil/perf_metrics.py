@@ -18,6 +18,9 @@ _lock = threading.Lock()
 _requests_active = 0
 _requests_peak = 0
 _requests_total = 0
+_delivery_queues: dict[str, dict] = {}
+_delivery_backpressure_total = 0
+_delivery_backpressure_last: dict | None = None
 
 
 def request_started() -> None:
@@ -51,6 +54,68 @@ def reset_request_stats() -> None:
         _requests_active = 0
         _requests_peak = 0
         _requests_total = 0
+
+
+def note_delivery_queue_state(role: str, *, in_memory: int, max_depth: int,
+                              persisted: int | None = None,
+                              saturated: bool = False) -> None:
+    """Record one role's delivery-queue depth/backpressure reading (#445)."""
+    with _lock:
+        previous = _delivery_queues.get(role) or {}
+        _delivery_queues[role] = {
+            "in_memory": int(in_memory),
+            "persisted": (int(persisted) if persisted is not None
+                          else previous.get("persisted")),
+            "max_depth": int(max_depth),
+            "saturated": bool(saturated),
+        }
+
+
+def note_delivery_backpressure(role: str, *, run_id: str | None = None,
+                               task_id: str | None = None,
+                               in_memory: int = 0,
+                               persisted: int | None = None,
+                               max_depth: int = 0,
+                               reason: str = "queue_full") -> None:
+    """Increment the observable backpressure signal (#445)."""
+    global _delivery_backpressure_total, _delivery_backpressure_last
+    with _lock:
+        _delivery_backpressure_total += 1
+        _delivery_backpressure_last = {
+            "at": now_iso(),
+            "role": str(role),
+            "run_id": run_id,
+            "task_id": task_id,
+            "in_memory": int(in_memory),
+            "persisted": (int(persisted) if persisted is not None else None),
+            "max_depth": int(max_depth),
+            "reason": str(reason),
+        }
+
+
+def reset_delivery_queue_stats() -> None:
+    """Test helper: reset delivery-queue gauges and backpressure counters."""
+    global _delivery_backpressure_total, _delivery_backpressure_last
+    with _lock:
+        _delivery_queues.clear()
+        _delivery_backpressure_total = 0
+        _delivery_backpressure_last = None
+
+
+def delivery_queue_stats() -> dict:
+    from . import config
+    with _lock:
+        roles = {role: dict(state)
+                 for role, state in _delivery_queues.items()}
+        last = (dict(_delivery_backpressure_last)
+                if _delivery_backpressure_last is not None else None)
+        total = _delivery_backpressure_total
+    return {
+        "max_depth": int(getattr(config, "DELIVERY_QUEUE_MAX_DEPTH", 0) or 0),
+        "roles": roles,
+        "backpressure_total": total,
+        "last_backpressure": last,
+    }
 
 
 def current_rss_bytes() -> int:
@@ -129,6 +194,7 @@ def snapshot() -> dict:
         "rss_mib": round(rss_bytes / (1024 * 1024), 3),
         "pool": pool,
         "requests": requests,
+        "delivery_queue": delivery_queue_stats(),
         # Flat aliases for quick reads / older consumers.
         "pool_limit": pool["limit"],
         "connections_open": pool["open"],

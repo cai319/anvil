@@ -1534,6 +1534,20 @@ class RoleRuntimeStatusOut(BaseModel):
     queue_contexts: list[RoleQueueContextOut] = Field(default_factory=list)
     queue_global_count: int = 0
     active_subagents: list[RoleActiveSubagentOut] = Field(default_factory=list)
+    # #454 process memory governance/observability (human-only; redacted for
+    # agent tokens to null while context/queue/subagent self-reads stay).
+    rss_bytes: int | None = None
+    rss_mib: float | None = None
+    rss_peak_bytes: int | None = None
+    rss_budget_mib: int | None = None
+    consecutive_turns: int | None = None
+    total_turns: int | None = None
+    max_consecutive_turns: int | None = None
+    recycle_count: int | None = None
+    last_recycle_reason: str | None = None
+    last_recycle_at: str | None = None
+    last_recycle_turns: int | None = None
+    last_recycle_rss_bytes: int | None = None
     context_tokens: int = 0
     model_id: str | None = None
     served_model_id: str | None = None
@@ -2037,6 +2051,22 @@ class SystemRequestConcurrencyOut(BaseModel):
     total: int = 0
 
 
+class SystemDeliveryQueueRoleOut(BaseModel):
+    """One role's bounded delivery-queue / backpressure readings (#445)."""
+
+    in_memory: int = 0
+    persisted: int | None = None
+    max_depth: int = 0
+    saturated: bool = False
+
+
+class SystemDeliveryQueueOut(BaseModel):
+    max_depth: int = 0
+    roles: dict[str, SystemDeliveryQueueRoleOut] = Field(default_factory=dict)
+    backpressure_total: int = 0
+    last_backpressure: dict[str, Any] | None = None
+
+
 class SystemMetricsOut(BaseModel):
     """Human-visible system performance metrics (#446).
 
@@ -2049,6 +2079,8 @@ class SystemMetricsOut(BaseModel):
     rss_mib: float
     pool: SystemDbPoolOut
     requests: SystemRequestConcurrencyOut
+    delivery_queue: SystemDeliveryQueueOut = Field(
+        default_factory=SystemDeliveryQueueOut)
     pool_limit: int
     connections_open: int
     connections_active: int

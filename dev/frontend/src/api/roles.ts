@@ -1,4 +1,5 @@
 import { BASE, authFetch, json, req } from "./http";
+import { jobsApi } from "./jobs";
 import type { Schemas } from "./http";
 import type { Run } from "./runs";
 import { invalidateQuery } from "../queryCache";
@@ -244,7 +245,8 @@ export const rolesApi = {
   updateRoleCatalog: (slug: string, skills: string[], mcp: string[]): Promise<{ skills: string[]; mcp: string[] }> =>
     req("PUT", `/roles/${slug}/catalog`, { skills, mcp }).then((r) => json(r)),
   generateRole: (slug: string, brief: string): Promise<{ working_mode?: string; skill_description?: string; responsibilities?: string[]; system_prompt?: string }> =>
-    req("POST", `/roles/${slug}/generate`, { brief }).then((r) => json(r)),
+    req("POST", `/roles/${slug}/generate`, { brief, async: true })
+      .then((r) => jobsApi.resolveAsyncResponse(r)),
   updateRoleTools: (slug: string, body: Record<string, unknown>): Promise<Record<string, unknown>> =>
     req("PUT", `/roles/${slug}/tools`, body).then((r) => json(r)),
   getRoleProfile: (slug: string): Promise<{ system_prompt: string; responsibilities: string[] }> =>

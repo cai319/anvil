@@ -1,7 +1,7 @@
 """Shared task router instances and helpers used across resource modules."""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from ... import services
@@ -9,6 +9,7 @@ from ...api_models import ContractRouter
 from ...deps import Auth
 from ...util import now_iso
 from .. import access, events
+from .. import jobs as jobs_api
 
 router = ContractRouter()
 # 请求消费端点挂在 /api/v1 下，父 step 角色只需请求 id 即可一条命令创建委派。
@@ -90,9 +91,49 @@ def _assignee_slugs(conn, tid: str) -> list[str]:
         "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at", (tid,))]
 
 
+def _deferred_orchestrator(
+    request: Request,
+    *,
+    auth: Auth | None = None,
+    owner_role: str | None = None,
+    owner_task_id: str | None = None,
+    defer_pump: bool = False,
+):
+    """Return a background-job pump proxy for dispatch/plan preparation.
+
+    ``defer_pump=False`` preserves the synchronous orchestrator for mention
+    paths and tests that assert immediate pump calls.
+    """
+    real = getattr(request.app.state, "orchestrator", None)
+    if not defer_pump or real is None:
+        return real
+    if getattr(request.app.state, "background_jobs", None) is None:
+        return real
+    return jobs_api.DeferredPumpOrchestrator(
+        request, auth=auth, owner_role=owner_role,
+        owner_task_id=owner_task_id, real=real)
+
+
+def _ensure_task_workspace(conn, tid: str) -> None:
+    """Cheap synchronous workspace dir creation kept on dispatch requests.
+
+    The heavy projection/snapshot/spawn preparation still runs in the
+    background job; callers historically expect the task workspace directory
+    to exist as soon as dispatch returns.
+    """
+    try:
+        from ...services import task_workspace
+        task_workspace.ensure(conn, tid, create_dir=True)
+    except Exception:  # noqa: BLE001 —— best-effort mirror of projection side effect
+        pass
+
+
 def _clarify_if_needed(conn, request: Request, tid: str, planner: str,
                        assignees: list[str], *, human_message: str | None = None,
-                       sender: str = "human", reason: str | None = None):
+                       sender: str = "human", reason: str | None = None,
+                       response: Response | None = None,
+                       auth: Auth | None = None,
+                       defer_pump: bool = False):
     """首次规划阶段优先进入澄清；返回响应 dict，或 None 表示继续规划。"""
     task = services.tasks.get(conn, tid)
     if task is None or not services.clarification.can_clarify(
@@ -111,11 +152,17 @@ def _clarify_if_needed(conn, request: Request, tid: str, planner: str,
             }
     else:
         return None
+    orchestrator = _deferred_orchestrator(
+        request, auth=auth, owner_role=(auth.role if auth else None),
+        owner_task_id=tid, defer_pump=defer_pump)
+    if defer_pump:
+        _ensure_task_workspace(conn, tid)
     run = services.clarification.start_clarify_run(
         conn, request.app.state.db_path,
-        getattr(request.app.state, "orchestrator", None),
+        orchestrator,
         tid, planner, assignees=assignees, human_message=human_message,
         replace_active=True, reason=reason)
+    jobs_api.set_job_header(response, getattr(orchestrator, "last_job", None))
     state = services.clarification.get_state(conn, tid)
     events.publish(
         "task", {"id": tid, "kind": "clarify", "round": state["round"]})
@@ -136,17 +183,26 @@ def _clarification_planner(conn, task: dict) -> str:
 
 def _start_planner_run(conn, request: Request, tid: str, planner: str,
                        assignees: list[str], extra_constraint: str = "",
-                       replace_active: bool = False):
+                       replace_active: bool = False,
+                       response: Response | None = None,
+                       auth: Auth | None = None,
+                       defer_pump: bool = False):
     """唤醒规划者（onboarding 助理 / 任务 planner）生成草案。"""
+    orchestrator = _deferred_orchestrator(
+        request, auth=auth, owner_role=(auth.role if auth else None),
+        owner_task_id=tid, defer_pump=defer_pump)
+    if defer_pump:
+        _ensure_task_workspace(conn, tid)
     run = services.planning.start_planner_run(
         conn,
         request.app.state.db_path,
-        getattr(request.app.state, "orchestrator", None),
+        orchestrator,
         tid,
         planner,
         assignees=assignees,
         extra_constraint=extra_constraint,
         replace_active=replace_active,
     )
+    jobs_api.set_job_header(response, getattr(orchestrator, "last_job", None))
     events.publish_task(conn, {"id": tid, "kind": "plan", "planner": planner})
     return run

@@ -700,9 +700,24 @@ def export_findings(conn: sqlite3.Connection, task_id: str,
 
 def test_connection(conn: sqlite3.Connection | None, url: str | None = None,
                     *, timeout: float = TEST_TIMEOUT,
-                    actor: str = "human") -> dict:
+                    actor: str = "human",
+                    db_path: str | None = None) -> dict:
+    resolved_url = url
+    if resolved_url is None:
+        if conn is not None:
+            resolved_url = get_settings(conn)["server_url"]
+        elif db_path:
+            from ..db import open_conn
+            probe = open_conn(db_path)
+            try:
+                resolved_url = get_settings(probe)["server_url"]
+            finally:
+                try:
+                    probe.close()
+                except sqlite3.Error:
+                    pass
     try:
-        base = normalize_base_url(url or (get_settings(conn)["server_url"] if conn else ""))
+        base = normalize_base_url(resolved_url or "")
     except ValueError as exc:
         return {"ok": False, "message": str(exc)}
     endpoint = endpoint_url(base)
@@ -753,4 +768,19 @@ def test_connection(conn: sqlite3.Connection | None, url: str | None = None,
             "server_url": base, "ok": ok, "status": status,
         })
         conn.commit()
+    elif db_path:
+        # Background job path: the network request never holds a connection;
+        # the audit write opens a short-lived one afterwards.
+        from ..db import open_conn
+        audit_conn = open_conn(db_path)
+        try:
+            _audit(audit_conn, actor, None, "issue_tracker.test", {
+                "server_url": base, "ok": ok, "status": status,
+            })
+            audit_conn.commit()
+        finally:
+            try:
+                audit_conn.close()
+            except sqlite3.Error:
+                pass
     return result
