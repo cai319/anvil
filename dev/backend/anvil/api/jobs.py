@@ -236,7 +236,7 @@ class DeferredPumpOrchestrator:
 
 
 def _assert_visible(job: dict, auth: Auth) -> None:
-    if auth.role == "human" or auth.test_bypass:
+    if auth.role == "human":
         return
     owner = job.get("owner_role")
     if owner and owner == auth.role:
@@ -349,7 +349,7 @@ def list_jobs(
 ):
     manager = manager_for(request)
     owner_role = None
-    if auth.role != "human" and not auth.test_bypass:
+    if auth.role != "human":
         owner_role = auth.role
     jobs = manager.list_jobs(
         kind=kind, status=status, owner_role=owner_role,

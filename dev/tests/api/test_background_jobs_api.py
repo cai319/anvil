@@ -86,6 +86,9 @@ async def test_role_generate_async_returns_fast_and_reports_progress(
     agent = agent_headers(app, "dev", "bg-agent-token")
     denied = await client.get(f"{API}/jobs/{job['id']}", headers=agent)
     assert denied.status_code == 403
+    denied_other = await client.get(
+        f"{API}/jobs/{job['id']}", headers=auth_headers("pm"))
+    assert denied_other.status_code == 403
 
     gate.set()
     done = await _wait_job(client, job["id"])
