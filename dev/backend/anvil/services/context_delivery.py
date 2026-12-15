@@ -14,8 +14,8 @@ flag-driven branches in ``delivery_queue``:
 
 Queue/send state and the final handoff acknowledgement (clearing
 ``handoff_pending`` only after the target accepted the write and the cursor
-advanced) stay with the caller. ``delivery_queue`` is intentionally not
-migrated in this ticket.
+advanced) stay with the caller. ``delivery_queue`` builds every cold/warm
+delivery through this facade and owns the send/ack transaction.
 """
 from __future__ import annotations
 
