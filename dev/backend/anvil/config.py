@@ -344,6 +344,10 @@ DELIVERY_QUEUE_AGING_SECONDS = float(
     _env("ANVIL_DELIVERY_QUEUE_AGING_SECONDS", "120"))
 DELIVERY_QUEUE_AGING_STEP = int(
     _env("ANVIL_DELIVERY_QUEUE_AGING_STEP", "10"))
+# 每角色内存队列上限（#445 背压）：超出的 run 仍保留在持久化 run_deliveries
+# 排队状态中，只把内存里的轻量引用限制在此深度内，并产生可观测背压信号。
+DELIVERY_QUEUE_MAX_DEPTH = max(1, int(
+    _env("ANVIL_DELIVERY_QUEUE_MAX_DEPTH", "100")))
 
 # 委派被治理闸门阻塞超过该阈值后，升级为可见 inbox/mention 告警。
 STARVATION_ALERT_SECONDS = float(
