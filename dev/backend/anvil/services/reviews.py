@@ -263,6 +263,20 @@ def supersede_pending_packets(conn: sqlite3.Connection, workflow_id: str, *,
     return len(rows)
 
 
+def supersede_step_packets(conn: sqlite3.Connection, workflow_id: str,
+                           step_id: str) -> int:
+    """Close pending gate packets for one step being reset.
+
+    Shared by rework/revision recovery causes; returns how many rows moved
+    without writing an audit row (the caller owns event/activity semantics).
+    """
+    cur = conn.execute(
+        "UPDATE gate_packets SET status='superseded' WHERE workflow_id=? "
+        "AND step_id=? AND status IN ('pending_human','pending_ai')",
+        (workflow_id, step_id))
+    return cur.rowcount or 0
+
+
 def latest_packet(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> dict | None:
     row = conn.execute(
         "SELECT * FROM gate_packets WHERE workflow_id=? AND step_id=? "
