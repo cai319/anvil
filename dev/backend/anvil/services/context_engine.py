@@ -1594,11 +1594,17 @@ class ContextEngineMixin:
         from . import memory_tiers
         return memory_tiers.apply_tiers(blocks)
 
-    def _build_cic(self, conn, role: str, task_id: str | None,
-                   run_id: str | None = None,
-                   slice_key: str | None = None, memo=None, *,
-                   slice_id: str | None = None) -> str:
-        """Constructed Initial Context：任务知识 + 可复用知识 + 最近消息/动作。"""
+    def _build_cic_payload(self, conn, role: str, task_id: str | None,
+                           run_id: str | None = None,
+                           slice_key: str | None = None, memo=None, *,
+                           slice_id: str | None = None,
+                           ) -> tuple[str, int, list[dict]]:
+        """Build CIC text plus its manifest payload without persisting it.
+
+        Shared by the legacy ``_build_cic`` compatibility method and the
+        ``ContextDelivery`` facade so the same blocks/budget are produced and
+        the manifest is only written once per delivery.
+        """
         from . import knowledge as knowledge_service
 
         blocks = self._context_blocks(
@@ -1624,6 +1630,16 @@ class ContextEngineMixin:
         budget_chars = max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000))
         text, manifest = knowledge_service.pack_blocks_with_manifest(
             blocks, budget_chars)
+        return text, budget_chars, manifest
+
+    def _build_cic(self, conn, role: str, task_id: str | None,
+                   run_id: str | None = None,
+                   slice_key: str | None = None, memo=None, *,
+                   slice_id: str | None = None) -> str:
+        """Constructed Initial Context：任务知识 + 可复用知识 + 最近消息/动作。"""
+        text, budget_chars, manifest = self._build_cic_payload(
+            conn, role, task_id, run_id=run_id, slice_key=slice_key,
+            memo=memo, slice_id=slice_id)
         try:
             from . import context_manifest as manifest_service
             manifest_service.record(
