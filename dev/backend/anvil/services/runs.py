@@ -653,6 +653,9 @@ def idle_suspended_run_candidates(
         "AND COALESCE(r.stage,'') <> 'clarify' "
         "AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
         "AND COALESCE(r.started_at, r.ended_at) IS NOT NULL "
+        # #444: queued runs wait for delivery, not idle abandonment.
+        "AND NOT EXISTS (SELECT 1 FROM run_deliveries d WHERE d.run_id=r.id "
+        "AND d.status IN ('queued','delivering')) "
         "AND " + clause + " "
         "ORDER BY COALESCE(r.started_at, r.ended_at) LIMIT ?",
         tuple(params)).fetchall()

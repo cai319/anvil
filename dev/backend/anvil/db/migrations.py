@@ -19,6 +19,7 @@ from .ddl import (
     MENTION_DELIVERIES_SCHEMA,
     ROLE_EVALUATIONS_SCHEMA,
     RSI_OBSERVATIONS_SCHEMA,
+    RUN_DELIVERIES_SCHEMA,
     TASK_DELIVERABLES_SCHEMA,
 )
 from .fts import (
@@ -304,6 +305,20 @@ def _migrate_context_handoff_v1(conn: sqlite3.Connection) -> None:
         conn, "role_task_sessions",
         "handoff_seen_intervals TEXT NOT NULL DEFAULT '[]'")
     _set_setting(conn, "schema.context_handoff_v1", "1")
+    conn.commit()
+
+
+def _migrate_run_deliveries_v1(conn: sqlite3.Connection) -> None:
+    """#444: additive ``run_deliveries`` persistent queue table and indexes.
+
+    Idempotent (``CREATE ... IF NOT EXISTS`` behind a settings marker), additive
+    only, and deliberately does **not** bump ``SCHEMA_VERSION``: existing v5
+    databases keep opening without an offline conversion.
+    """
+    if _setting(conn, "schema.run_deliveries_v1"):
+        return
+    conn.executescript(RUN_DELIVERIES_SCHEMA)
+    _set_setting(conn, "schema.run_deliveries_v1", "1")
     conn.commit()
 
 
