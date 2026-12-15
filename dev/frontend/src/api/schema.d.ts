@@ -5510,6 +5510,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Metrics
+         * @description Human-visible process/database performance readings (#446).
+         *
+         *     Exposes RSS, SQLite connection pool state (limit/open/active/idle/waiters),
+         *     and request concurrency counters. Agent tokens are rejected (403): these
+         *     process-level readings are not task-scoped. The handler itself reads the
+         *     in-process snapshot and does not query the database.
+         */
+        get: operations["get_metrics_api_v1_system_metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/reconcile": {
         parameters: {
             query?: never;
@@ -14763,6 +14788,87 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * SystemDbPoolOut
+         * @description Process-wide SQLite connection pool / PRAGMA readings (#446).
+         */
+        SystemDbPoolOut: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Limit
+             * @default 0
+             */
+            limit: number;
+            /**
+             * Open
+             * @default 0
+             */
+            open: number;
+            /**
+             * Active
+             * @default 0
+             */
+            active: number;
+            /**
+             * Idle
+             * @default 0
+             */
+            idle: number;
+            /**
+             * Waiters
+             * @default 0
+             */
+            waiters: number;
+            /**
+             * Wait Count
+             * @default 0
+             */
+            wait_count: number;
+            /**
+             * Wait Ms
+             * @default 0
+             */
+            wait_ms: number;
+            /**
+             * Wait Timeout Seconds
+             * @default 0
+             */
+            wait_timeout_seconds: number;
+            /**
+             * Peak Active
+             * @default 0
+             */
+            peak_active: number;
+            /**
+             * Acquired Total
+             * @default 0
+             */
+            acquired_total: number;
+            /**
+             * Evicted Total
+             * @default 0
+             */
+            evicted_total: number;
+            /**
+             * Cache Size
+             * @default 0
+             */
+            cache_size: number;
+            /**
+             * Mmap Size Bytes
+             * @default 0
+             */
+            mmap_size_bytes: number;
+            /**
+             * Synchronous
+             * @default NORMAL
+             */
+            synchronous: string;
+        };
+        /**
          * SystemMetaOut
          * @description v1.8x #227: compatibility probe for schema/definition/API/event versions.
          */
@@ -14791,6 +14897,51 @@ export interface components {
              * @default up-to-date
              */
             conversion_status: string;
+        };
+        /**
+         * SystemMetricsOut
+         * @description Human-visible system performance metrics (#446).
+         *
+         *     Later hardening tickets extend this model (scheduler phases, SSE stats,
+         *     request timings) without removing the fields pinned here.
+         */
+        SystemMetricsOut: {
+            /** Captured At */
+            captured_at: string;
+            /** Rss Bytes */
+            rss_bytes: number;
+            /** Rss Mib */
+            rss_mib: number;
+            pool: components["schemas"]["SystemDbPoolOut"];
+            requests: components["schemas"]["SystemRequestConcurrencyOut"];
+            /** Pool Limit */
+            pool_limit: number;
+            /** Connections Open */
+            connections_open: number;
+            /** Connections Active */
+            connections_active: number;
+            /** Connections Idle */
+            connections_idle: number;
+            /** Connections Waiting */
+            connections_waiting: number;
+        };
+        /** SystemRequestConcurrencyOut */
+        SystemRequestConcurrencyOut: {
+            /**
+             * Active
+             * @default 0
+             */
+            active: number;
+            /**
+             * Peak
+             * @default 0
+             */
+            peak: number;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
         };
         /** TaskChildOut */
         TaskChildOut: {
@@ -29624,6 +29775,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemMetaOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_metrics_api_v1_system_metrics_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemMetricsOut"];
                 };
             };
             /** @description Validation Error */

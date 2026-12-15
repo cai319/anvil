@@ -1953,6 +1953,51 @@ class SystemMetaOut(BaseModel):
     conversion_status: str = "up-to-date"
 
 
+class SystemDbPoolOut(BaseModel):
+    """Process-wide SQLite connection pool / PRAGMA readings (#446)."""
+
+    enabled: bool = True
+    limit: int = 0
+    open: int = 0
+    active: int = 0
+    idle: int = 0
+    waiters: int = 0
+    wait_count: int = 0
+    wait_ms: float = 0.0
+    wait_timeout_seconds: float = 0.0
+    peak_active: int = 0
+    acquired_total: int = 0
+    evicted_total: int = 0
+    cache_size: int = 0
+    mmap_size_bytes: int = 0
+    synchronous: str = "NORMAL"
+
+
+class SystemRequestConcurrencyOut(BaseModel):
+    active: int = 0
+    peak: int = 0
+    total: int = 0
+
+
+class SystemMetricsOut(BaseModel):
+    """Human-visible system performance metrics (#446).
+
+    Later hardening tickets extend this model (scheduler phases, SSE stats,
+    request timings) without removing the fields pinned here.
+    """
+
+    captured_at: str
+    rss_bytes: int
+    rss_mib: float
+    pool: SystemDbPoolOut
+    requests: SystemRequestConcurrencyOut
+    pool_limit: int
+    connections_open: int
+    connections_active: int
+    connections_idle: int
+    connections_waiting: int
+
+
 class ReconcileRepairOut(BaseModel):
     action: str
     changed: int

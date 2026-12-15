@@ -93,6 +93,11 @@ LEGACY_IMPORTS: tuple[AllowRule, ...] = (
         "single-source run classification and protocol helpers live in graph.nodes",
     ),
     AllowRule(
+        "anvil.services.delivery_queue", "anvil.graph.nodes", True,
+        "#444 delivery-time plan resolution reuses graph prompt/spec helpers; "
+        "main injects on_resolve_delivery in production and tests may override",
+    ),
+    AllowRule(
         "anvil.workflow_payload", "anvil.services.weights", True,
         "weight normalization is delegated to services without importing the package",
     ),
