@@ -49,15 +49,20 @@ def get_meta(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
 
 
 @router.get("/system/metrics", response_model=SystemMetricsOut)
-def get_metrics(auth: Auth = Depends(require_human)):
-    """Human-visible process/database performance readings (#446).
+def get_metrics(request: Request, auth: Auth = Depends(require_human)):
+    """Human-visible process/database performance readings (#446/#455).
 
     Exposes RSS, SQLite connection pool state (limit/open/active/idle/waiters),
-    and request concurrency counters. Agent tokens are rejected (403): these
-    process-level readings are not task-scoped. The handler itself reads the
-    in-process snapshot and does not query the database.
+    request concurrency, scheduler last-tick timings/counts, SSE subscriber and
+    backpressure counters, role delivery queue depth/retries, and main/graph
+    database + WAL sizes. Agent tokens are rejected (403): these process-level
+    readings are not task-scoped. The handler reads the in-process snapshot and
+    file metadata only; it never opens a database connection.
     """
-    return perf_metrics.snapshot()
+    state = request.app.state
+    return perf_metrics.snapshot(
+        db_path=getattr(state, "db_path", None),
+        graph_db_path=getattr(state, "graph_db_path", None))
 
 
 @router.get("/system/reconcile", response_model=ReconcileReportOut)

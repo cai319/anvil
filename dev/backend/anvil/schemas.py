@@ -2060,18 +2060,79 @@ class SystemDeliveryQueueRoleOut(BaseModel):
     saturated: bool = False
 
 
+class SystemDeliveryQueueTotalsOut(BaseModel):
+    """Aggregated queue depth across roles (#455)."""
+
+    in_memory: int = 0
+    persisted: int = 0
+    saturated_roles: int = 0
+
+
 class SystemDeliveryQueueOut(BaseModel):
     max_depth: int = 0
     roles: dict[str, SystemDeliveryQueueRoleOut] = Field(default_factory=dict)
+    totals: SystemDeliveryQueueTotalsOut = Field(
+        default_factory=SystemDeliveryQueueTotalsOut)
     backpressure_total: int = 0
     last_backpressure: dict[str, Any] | None = None
+    retries_total: int = 0
+    retries_by_role: dict[str, int] = Field(default_factory=dict)
+    attempts_total: int = 0
+    last_retry: dict[str, Any] | None = None
+
+
+class SystemSchedulerOut(BaseModel):
+    """Last scheduler tick timing/run-skip readings (#455)."""
+
+    enabled: bool = False
+    running: bool = False
+    interval_seconds: float = 0.0
+    ticks_total: int = 0
+    last_tick_at: str | None = None
+    last_tick_ms: float = 0.0
+    total_ms: float = 0.0
+    phase_timings_ms: dict[str, float] = Field(default_factory=dict)
+    last_phase_timings_ms: dict[str, float] = Field(default_factory=dict)
+    phases_run: int = 0
+    phases_skipped: int = 0
+    slow_phases: list[str] = Field(default_factory=list)
+    skipped_phases: list[str] = Field(default_factory=list)
+    dirty_phases: list[str] = Field(default_factory=list)
+    changed: bool = False
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class SystemSseOut(BaseModel):
+    """SSE subscriber/queue/backpressure counters (#455)."""
+
+    mode: str = "event"
+    subscribers: int = 0
+    queue_depth: int = 0
+    capacity: int = 0
+    dropped: int = 0
+    coalesced: int = 0
+    published: int = 0
+
+
+class SystemDbFileOut(BaseModel):
+    """On-disk SQLite database/checkpoint file and WAL sizes (#455)."""
+
+    path: str | None = None
+    exists: bool = False
+    size_bytes: int = 0
+    wal_bytes: int = 0
+    shm_bytes: int = 0
+    total_bytes: int = 0
+    size_mib: float = 0.0
+    wal_mib: float = 0.0
 
 
 class SystemMetricsOut(BaseModel):
-    """Human-visible system performance metrics (#446).
+    """Human-visible system performance metrics (#446, extended #455).
 
-    Later hardening tickets extend this model (scheduler phases, SSE stats,
-    request timings) without removing the fields pinned here.
+    Process/database readings for humans only: RSS, SQLite pool/requests,
+    scheduler last-tick timings/counts, SSE subscriber/backpressure counters,
+    role delivery queue depth/backpressure/retries, and main/graph DB sizes.
     """
 
     captured_at: str
@@ -2079,13 +2140,21 @@ class SystemMetricsOut(BaseModel):
     rss_mib: float
     pool: SystemDbPoolOut
     requests: SystemRequestConcurrencyOut
+    scheduler: SystemSchedulerOut = Field(default_factory=SystemSchedulerOut)
+    sse: SystemSseOut = Field(default_factory=SystemSseOut)
     delivery_queue: SystemDeliveryQueueOut = Field(
         default_factory=SystemDeliveryQueueOut)
+    database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)
+    graph_database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)
     pool_limit: int
     connections_open: int
     connections_active: int
     connections_idle: int
     connections_waiting: int
+    db_size_bytes: int = 0
+    db_wal_bytes: int = 0
+    graph_db_size_bytes: int = 0
+    graph_db_wal_bytes: int = 0
 
 
 class ReconcileRepairOut(BaseModel):

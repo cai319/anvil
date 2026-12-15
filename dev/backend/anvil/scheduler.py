@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config
+from . import config, perf_metrics
 from . import scheduler_dirty
 from . import shutdown as shutdown_service
 from .api.events import publish
@@ -130,6 +130,9 @@ class Scheduler(
         # v1.70 rollback：关闭 RESTART_RECOVERY_RECURRING 时回到 v1.69 的一次性
         # 启动恢复；第一次成功 resume 后置位，本进程不再重试被跳过的 run。
         self._startup_recovery_done = False
+        # #455: expose this scheduler's latest tick in /system/metrics.
+        perf_metrics.note_scheduler_state(
+            enabled=True, interval_seconds=self.interval)
 
     def _get_daemon(self):
         """当前 daemon：显式注入优先，否则回退到进程级 manager（旧行为）。"""
@@ -183,6 +186,8 @@ class Scheduler(
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
+        perf_metrics.note_scheduler_state(
+            enabled=True, running=True, interval_seconds=self.interval)
         self._thread = threading.Thread(target=self._run, daemon=True, name="anvil-scheduler")
         self._thread.start()
         self._start_backup_thread()
@@ -190,6 +195,7 @@ class Scheduler(
     def begin_shutdown(self) -> None:
         """干净停机：先打进程级标记，再让调度循环停止派发/巡检。"""
         shutdown_service.begin_shutdown()
+        perf_metrics.note_scheduler_state(running=False)
         self._stop.set()
 
     def stop(self) -> None:
@@ -198,6 +204,7 @@ class Scheduler(
             self._thread.join(timeout=5)
         if self._backup_thread:
             self._backup_thread.join(timeout=5)
+        perf_metrics.note_scheduler_state(running=False)
 
     def _run(self) -> None:
         while not self._stop.is_set() and not shutdown_service.is_shutting_down():
@@ -428,6 +435,11 @@ class Scheduler(
             "dirty_phases": dirty_run,
             "changed": changed,
         }
+        perf_metrics.note_scheduler_tick(
+            metrics=self.last_tick_metrics,
+            phase_timings_ms=self.last_phase_timings_ms,
+            last_tick_ms=self.last_tick_ms,
+        )
         tick_threshold = float(
             getattr(config, "SCHEDULER_TICK_WARN_MS", 0.0) or 0.0)
         if tick_threshold > 0 and self.last_tick_ms >= tick_threshold:

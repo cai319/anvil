@@ -362,25 +362,29 @@ ANVIL_PERF=1 python3 -m pytest -m perf \
 pytest marker `perf` 已在 `dev/pytest.ini` 注册；`ANVIL_PERF=1` 未设置时两个
 测量用例 skip，仅保留毫秒级的 fixture/门禁形状单测。完整运行约 2–3 秒。
 
-## 12. 历史数据夹具与性能基线 Scaffold（#443）
+## 12. 历史数据夹具与性能基线门禁（#443 / #455）
 
 `historical_perf.py` 构造一个固定“历史数据”合成库（默认 120 个历史任务 +
 20 个归档任务 + 3 个重时间线任务 × 600 activities/人类 mention + 8 个排队
 `projecting` run + 437 个历史/排队 run；固定时钟 2026-01-01，无网络/无真实
-模型），用于在后续性能优化票中重复对比改造前基线：
+模型），用于性能硬化的可持续回归验收：
 
 - 读接口：`/tasks`、任务详情、`/timeline`、`/runs`（全量/按任务）、工作流
   历史与 slices 的响应字节与延迟；
-- 读路径 SQL 数：任务列表、timeline、按任务 runs、工作流历史（N+1 基线）；
+- 读路径 SQL 数：任务列表、timeline、按任务 runs、工作流历史、任务详情；
 - 调度 tick：tick 耗时、各 phase 耗时与每 tick 重复 `pump(wake)` 的排队 run 数；
-- 并发读连接内存：8 条并发每请求 SQLite 连接扫描重时间线的子进程 RSS 增量。
+- 并发读连接内存：12 条并发 worker 经有界 SQLite 连接池（8）扫描重时间线的
+  子进程 RSS 增量与等待计数；
+- 系统指标出口：隔离 app 内请求 `GET /api/v1/system/metrics`（人类身份），
+  校验 RSS/连接池/请求、scheduler 最近 tick 与 phase 耗时、SSE 计数、角色队列
+  深度/背压/重试、主库与检查点库 + WAL 大小全部存在且类型/数值有效。
 
 ```bash
 cd dev
 # 只验证夹具确定性（同参数两次构建 digest 相同）
 python -m scripts.benchmarks.historical_perf --verify-fixture
 
-# 运行并归档基线（当前改造前基线已记录在 results/historical-baseline.json）
+# 运行并归档基线（当前改造后基线已记录在 results/historical-baseline.json）
 python -m scripts.benchmarks.historical_perf \
   --output scripts/benchmarks/results/historical-baseline.json
 
@@ -388,7 +392,14 @@ python -m scripts.benchmarks.historical_perf \
 ANVIL_PERF=1 dev/scripts/test.sh -q -m perf tests/test_historical_fixture.py
 ```
 
-门禁预算与理由在 `historical_perf.BUDGETS` / `BUDGET_RATIONALE`；预算刻意宽松，
-仅拦截数量级回退，后续票应随读模型分页、SQL 批量、排队投递与连接池优化逐步
-收紧对应阈值。基线 JSON 的 `meta.fixture.digest` 与固定夹具内容绑定；修改夹具
-后需重新生成基线并由 `tests/test_historical_fixture.py` 校验。
+门禁预算与理由在 `historical_perf.BUDGETS` / `BUDGET_RATIONALE`：#455 在
+#444–#454 改造后收紧读接口载荷/SQL 数、调度 tick、排队重投（0.5）、并发读
+RSS（≤256 MiB），并新增指标完整性 `metrics_completeness` 门禁；`gate_values`
+包含 `read_response_bytes_max`、`read_api_p95_ms`、`read_sql_count_max`、
+`task_list_sql_count`、`timeline_sql_count`、`scheduler_tick_p95_ms`、
+`queued_run_repumps_per_tick`、`connection_rss_delta_mib`、
+`metrics_completeness`。基线 JSON 的 `meta.fixture.digest` 与固定夹具内容绑定；
+修改夹具后需重新生成基线并由 `tests/test_historical_fixture.py` 校验。
+
+人类可见的 `GET /api/v1/system/metrics`（`anvil.perf_metrics`）只对人类 token
+开放，返回同一组进程/数据库读数，供治理页和性能排查使用。
