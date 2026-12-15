@@ -1,0 +1,276 @@
+"""Unified step recovery transitions (#422).
+
+Every path that makes a workflow step runnable again (``pending``) goes
+through this module. Callers name the recovery ``cause``; this module owns the
+source-status CAS guard, the field-clearing policy, lease release and the
+cause-specific side effects.
+
+Transaction boundary: :func:`requeue_step` and :func:`wake_paused_step` never
+commit — the caller owns the transaction. :func:`clear_dispatch_circuit`
+explicitly delegates to :func:`services.dispatch_policy.clear`, keeping that
+seam's persistence and commit semantics.
+"""
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+
+from . import leases, workflow_state
+
+# Cause constants (all recovery paths clustered by #422). This ticket (#428)
+# implements the two release-type causes; T2/T3 register the remaining causes.
+DISPATCH_ABORTED = "dispatch_aborted"
+ORPHANED_RUN = "orphaned_run"
+AUTO_RETRY = "auto_retry"
+CONTEXT_REMEDIATION = "context_remediation"
+PROVIDER_AUTOHEAL = "provider_autoheal"
+HUMAN_RETRY = "human_retry"
+REWORK_DECISION = "rework_decision"
+REWORK_RESET = "rework_reset"
+REWORK_TARGET = "rework_target"
+REVISION_RESTART = "revision_restart"
+
+RELEASE = "release"
+REQUEUE = "requeue"
+
+
+@dataclass(frozen=True)
+class RetrySchedule:
+    """Automatic retry result fields written by schedule-based causes."""
+
+    summary: str | None
+    failure_reason: str | None
+    recovery_count: int
+    next_retry_at: str | None
+    failure_note: str | None = None
+
+
+@dataclass(frozen=True)
+class CausePolicy:
+    """Static recovery policy for one cause."""
+
+    kind: str
+    from_statuses: tuple[str, ...] | None = None
+    status_exclude: tuple[str, ...] | None = None
+    allow_any_status: bool = False
+    allow_terminal_source: bool = False
+    requires_retry: bool = False
+
+
+# Release-type causes only clear execution binding; failure context stays.
+_RELEASE_FIELDS: dict[str, object] = {
+    "run_id": None,
+    "started_at": None,
+    "ended_at": None,
+    "next_retry_at": None,
+    "lease_id": None,
+    "fence_token": 0,
+}
+
+# Requeue-type causes clear prior attempt context; failure_reason, feedback and
+# rework_count are preserved unless the cause overrides them.
+_REQUEUE_FIELDS: dict[str, object] = {
+    "run_id": None,
+    "started_at": None,
+    "ended_at": None,
+    "summary": None,
+    "recovery_count": 0,
+    "next_retry_at": None,
+    "nudge_count": 0,
+    "last_nudge_at": None,
+    "lease_id": None,
+    "fence_token": 0,
+    "failure_note": None,
+}
+
+CAUSE_POLICIES: dict[str, CausePolicy] = {
+    DISPATCH_ABORTED: CausePolicy(kind=RELEASE, from_statuses=("running",)),
+    ORPHANED_RUN: CausePolicy(kind=RELEASE, from_statuses=("running",)),
+    AUTO_RETRY: CausePolicy(
+        kind=REQUEUE, from_statuses=("running",), requires_retry=True),
+    CONTEXT_REMEDIATION: CausePolicy(
+        kind=REQUEUE, from_statuses=("running",), requires_retry=True),
+    PROVIDER_AUTOHEAL: CausePolicy(kind=REQUEUE, from_statuses=("failed",)),
+    HUMAN_RETRY: CausePolicy(
+        kind=REQUEUE, from_statuses=("failed", "rejected", "pending")),
+}
+
+
+def _fields_for_cause(
+    cause: str,
+    policy: CausePolicy,
+    *,
+    retry: object | None,
+) -> dict[str, object]:
+    if policy.kind == RELEASE:
+        return dict(_RELEASE_FIELDS)
+    fields = dict(_REQUEUE_FIELDS)
+    if policy.requires_retry:
+        if not isinstance(retry, RetrySchedule):
+            raise ValueError(
+                f"step recovery cause {cause!r} requires a RetrySchedule")
+        fields.update({
+            "summary": retry.summary,
+            "failure_reason": retry.failure_reason,
+            "recovery_count": retry.recovery_count,
+            "next_retry_at": retry.next_retry_at,
+            "failure_note": retry.failure_note,
+        })
+    elif cause == HUMAN_RETRY:
+        fields["rework_count"] = 0
+    return fields
+
+
+def _apply_side_effects(
+    conn: sqlite3.Connection,
+    cause: str,
+    *,
+    workflow_id: str,
+    step_id: str,
+    row,
+    now: str | None,
+    details: dict | None,
+) -> None:
+    """Cause-specific events/cards; invoked only after a successful CAS."""
+    if cause == HUMAN_RETRY:
+        from . import (
+            ledger, rework_closure, slice_decisions, step_failure,
+        )
+
+        slice_decisions.cancel_for_slice(
+            conn, workflow_id, step_id, reason="slice_rework")
+        rework_closure.resolve_step_escalation(
+            conn, workflow_id, step_id, by="human", note="step_retried",
+            now=now)
+        step_failure.resolve(
+            conn, workflow_id=workflow_id, step_id=step_id, by="human",
+            note="step_retried", now=now)
+        ledger.emit(
+            conn, "step.retried", task_id=row["task_id"],
+            workflow_id=workflow_id, execution_no=row["execution_no"],
+            step_id=step_id, slice_key=row["cycle_key"],
+            actor_type="human", actor="human",
+            payload={"prev_status": row["prev_status"],
+                     "failure_reason": row["failure_reason"]},
+        )
+    elif cause == PROVIDER_AUTOHEAL:
+        from . import ledger, step_failure
+
+        try:
+            step_failure.resolve(
+                conn, workflow_id=workflow_id, step_id=step_id,
+                by="system", note="provider_recovered_auto_retry", now=now)
+        except Exception:  # noqa: BLE001 — card close must not block requeue
+            pass
+        failure_reason = row["failure_reason"]
+        ledger.emit(
+            conn, "step.retried", task_id=row["task_id"],
+            workflow_id=workflow_id, step_id=step_id,
+            actor_type="system", actor="autoheal",
+            payload={"prev_status": "failed",
+                     "failure_reason": failure_reason,
+                     "reason": "provider_recovered_auto_retry"})
+        payload = {
+            "workflow_id": workflow_id,
+            "step_id": step_id,
+            "role_slug": row["role_slug"],
+            "failure_reason": failure_reason,
+        }
+        for key in ("detected_from", "evidence_class"):
+            value = (details or {}).get(key)
+            if value:
+                payload[key] = value
+        ledger.emit_audit(
+            conn, role_slug="autoheal", task_id=row["task_id"],
+            action="autoheal.provider_step_requeued",
+            payload=payload, now=now)
+
+
+def _policy_for(cause: str) -> CausePolicy:
+    policy = CAUSE_POLICIES.get(cause)
+    if policy is None:
+        raise ValueError(f"unknown step recovery cause: {cause!r}")
+    return policy
+
+
+def requeue_step(
+    conn: sqlite3.Connection,
+    workflow_id: str,
+    step_id: str,
+    *,
+    cause: str,
+    now: str | None = None,
+    retry: object | None = None,
+    feedback: str | None = None,
+    rework_count: int | None = None,
+    details: dict | None = None,
+) -> bool:
+    """CAS one step back to ``pending`` according to the cause policy.
+
+    Returns ``False`` without side effects when the status guard does not
+    match. On success the original lease (if any) is released in the caller's
+    transaction. Never commits.
+    """
+    policy = _policy_for(cause)
+    fields = _fields_for_cause(cause, policy, retry=retry)
+    row = conn.execute(
+        "SELECT s.status AS prev_status, s.failure_reason, s.cycle_key, "
+        "s.role_slug, s.lease_id, w.task_id, w.execution_no "
+        "FROM workflow_steps s LEFT JOIN workflows w ON w.id=s.workflow_id "
+        "WHERE s.workflow_id=? AND s.step_id=?",
+        (workflow_id, step_id)).fetchone()
+    lease_id = str(row["lease_id"]) if row is not None and row["lease_id"] else None
+    changed = workflow_state.transition_step(
+        conn, workflow_id, step_id, "pending",
+        from_statuses=policy.from_statuses,
+        status_exclude=policy.status_exclude,
+        allow_any_status=policy.allow_any_status,
+        allow_terminal_source=policy.allow_terminal_source,
+        fields=fields, now=now)
+    if not changed:
+        return False
+    if lease_id:
+        leases.release(conn, lease_id, commit=False)
+    if row is not None:
+        _apply_side_effects(
+            conn, cause, workflow_id=workflow_id, step_id=step_id, row=row,
+            now=now, details=details)
+    return True
+
+
+def wake_paused_step(
+    conn: sqlite3.Connection,
+    workflow_id: str,
+    step_id: str,
+    *,
+    now: str | None = None,
+) -> bool:
+    """Clear the ``next_retry_at`` backoff gate on a pending step.
+
+    CAS-guarded on ``pending``; returns whether one row matched. Never commits.
+    """
+    return workflow_state.update_step_fields(
+        conn, workflow_id, step_id, {"next_retry_at": None},
+        from_statuses=("pending",), now=now) == 1
+
+
+def clear_dispatch_circuit(
+    conn: sqlite3.Connection,
+    *,
+    task_id: str,
+    role: str,
+    actor: str | None,
+    reason: str | None,
+    now: object | None = None,
+) -> dict:
+    """Clear the ``(task, role)`` transient dispatch circuit.
+
+    Delegates to :func:`services.dispatch_policy.clear`: persists the reset
+    marker, audits ``dispatch.circuit_cleared`` and **commits** the connection.
+    """
+    from . import dispatch_policy
+
+    return dispatch_policy.clear(
+        conn, task_id=task_id, role=role,
+        scope=dispatch_policy.SCOPE_TASK_ROLE,
+        actor=actor, reason=reason, now=now)

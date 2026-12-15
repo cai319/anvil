@@ -178,42 +178,50 @@ def create_reminder_run(conn: sqlite3.Connection, role_slug: str, prompt: str) -
     继续处理自己的任务队列（知识管理不抢占、也不终止原有工作）。
 
     Background reminder runs are step-less: they share the runtime/system
-    concurrency pools through the same governance admission gate as other
+    concurrency pools through the same AdmitAndWake admission gate as other
     step-less runs, so a burst of reminders cannot bypass the caps and starve
     workflow steps. Blocked reminders stay pending for a later tick.
     """
     from . import daemon as daemon_service  # 惰性导入避免循环
     from . import governance  # 惰性导入避免循环
-    from . import runs as runs_service  # 惰性导入避免循环
+    from . import step_less_admission  # 惰性导入避免循环
 
-    gate = governance.admission_gate(
-        conn, None, role_slug, surface="reminder")
-    if not gate.allowed:
-        facts = dict(gate.facts or {})
-        if gate.decision:
-            facts.setdefault("dispatch_policy", gate.decision)
-        message = str(gate.reason or facts.get("message") or "reminder blocked")
+    def _record_wake(run: dict) -> None:
+        was_alive = False
+        mgr = daemon_service.get_manager()
+        if mgr is not None:
+            try:
+                was_alive = bool(mgr.status(role_slug).get("alive"))
+            except Exception:  # noqa: BLE001 —— 状态查询失败不影响提醒本身
+                was_alive = False
+        conn.execute(
+            "INSERT OR REPLACE INTO reminder_wakes "
+            "(run_id, role_slug, was_alive, created_at) VALUES (?,?,?,?)",
+            (run["id"], role_slug, 1 if was_alive else 0, now_iso()),
+        )
+
+    outcome = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id=None,
+            role_slug=role_slug,
+            stage=None,
+            surface="reminder",
+            prompt=prompt,
+            completion_policy="turn",
+            aux_context=True,
+            reuse_existing=False,
+            on_created=_record_wake,
+        ),
+    )
+    if not outcome.allowed:
+        facts = dict(outcome.facts or {})
+        if outcome.decision:
+            facts.setdefault("dispatch_policy", outcome.decision)
+        message = str(outcome.reason or facts.get("message") or "reminder blocked")
         facts.setdefault("message", message)
         raise governance.ClaimDenied(message, facts)
-
-    was_alive = False
-    mgr = daemon_service.get_manager()
-    if mgr is not None:
-        try:
-            was_alive = bool(mgr.status(role_slug).get("alive"))
-        except Exception:  # noqa: BLE001 —— 状态查询失败不影响提醒本身
-            was_alive = False
-
-    run = runs_service.create_run(
-        conn, role_slug, None, prompt=prompt, completion_policy="turn",
-        aux_context=True)
-    conn.execute(
-        "INSERT OR REPLACE INTO reminder_wakes (run_id, role_slug, was_alive, created_at) "
-        "VALUES (?,?,?,?)",
-        (run["id"], role_slug, 1 if was_alive else 0, now_iso()),
-    )
-    conn.commit()
-    return run
+    return outcome.run
 
 
 def _daily_review_prompt() -> str:

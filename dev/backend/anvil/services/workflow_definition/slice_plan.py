@@ -19,7 +19,7 @@ from ..workflow_review import (
 from ._shared import (
     _append_collab_rule, _apply_entry, _as_list, _consumer_from_step,
     _decide_stage, _effective_hint, _entry_list, _hint_flag,
-    _is_v2_definition, _merge_unique, _normalize_loop_body_metadata,
+    _is_v2_definition, _merge_unique, _loop_body_metadata,
     _slice_brief_refs, _validated_verifier,
 )
 from .loop import (
@@ -687,7 +687,7 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
         reviewer = _validated_verifier(
             conn, raw.get("reviewer"), raw.get("role"),
             where=f"runtime loop step {sid}")
-        meta = _normalize_loop_body_metadata(
+        meta = _loop_body_metadata(
             raw, where=f"runtime loop step {sid}")
         hint = _effective_hint(
             conn, raw.get("role"), meta["subagent_hint"],
