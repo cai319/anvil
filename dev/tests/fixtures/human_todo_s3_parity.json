@@ -261,7 +261,6 @@
               "expected_effect",
               "evidence"
             ],
-            "checked_at": "<ts>",
             "dimensions": {
               "effect": 0,
               "evidence": 10,

@@ -447,17 +447,17 @@ def _wake_provider_paused_steps(conn: sqlite3.Connection, runtime_id: str, *,
         "AND w.status='running' "
         "AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL",
         (*roles, *classes)).fetchall()
+    from . import workflow_state
     pending_cleared = 0
     pairs: set[tuple[str, str]] = set()
     for row in rows:
         if row["task_id"] and row["role_slug"]:
             pairs.add((str(row["task_id"]), str(row["role_slug"])))
         if row["status"] == "pending" and row["next_retry_at"]:
-            cur = conn.execute(
-                "UPDATE workflow_steps SET next_retry_at=NULL "
-                "WHERE workflow_id=? AND step_id=? AND status='pending'",
-                (row["workflow_id"], row["step_id"]))
-            pending_cleared += int(cur.rowcount or 0)
+            changed = workflow_state.update_step_fields(
+                conn, row["workflow_id"], row["step_id"],
+                {"next_retry_at": None}, from_statuses=("pending",))
+            pending_cleared += int(changed or 0)
     circuits = 0
     for task_id, role in sorted(pairs):
         dispatch_policy.clear(
