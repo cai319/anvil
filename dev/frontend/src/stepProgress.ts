@@ -8,11 +8,9 @@
  * Status aggregation itself lives only in ``workflowViewModel.ts``.
  */
 
-export const DONE_STATUSES: ReadonlySet<string> = new Set(["approved", "skipped"]);
+import { text } from "./valueUtils";
 
-function text(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
+export const DONE_STATUSES: ReadonlySet<string> = new Set(["approved", "skipped"]);
 
 export function isDoneStatus(status: unknown): boolean {
   return DONE_STATUSES.has(text(status));

@@ -137,6 +137,9 @@ def _fields_for_cause(
             fields["rework_count"] = rework_count
     elif cause in (REWORK_RESET, REWORK_TARGET):
         fields["failure_reason"] = None
+    elif cause == REVISION_RESTART:
+        # Revision restart historically preserved the diagnostic failure note.
+        fields.pop("failure_note", None)
     return fields
 
 

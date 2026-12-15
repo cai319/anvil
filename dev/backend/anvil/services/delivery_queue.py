@@ -701,7 +701,7 @@ class DeliveryQueueMixin:
                 role=r.role,
                 run_id=item.run_id,
                 task_id=item.task_id,
-                slice_key=item.slice_key,
+                cycle_key=item.slice_key,
                 slice_id=item.slice_id,
                 stage=item.stage or None,
                 cic_pending=r.cic_pending,

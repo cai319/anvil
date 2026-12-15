@@ -400,6 +400,11 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 feedback=note, rework_count=count, now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "rework", note, extra={"rework_count": count})
+        if escalate:
+            # Escalation bypasses REWORK_DECISION, so cancel the decision
+            # slice's pending decisions here like the pre-change reject path.
+            slice_decisions.cancel_for_slice(
+                conn, wid, step_id, reason="slice_rework")
         reviews.record_decision(
             conn, wf, step, actor_type="human" if role == "human" else "role",
             actor=role or step["role_slug"], decision="reject", feedback=note,

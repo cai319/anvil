@@ -5,13 +5,11 @@
  * UI 共用的术语常量与纯格式化 helper，不持有第二套公共读模型。
  */
 
+import { text } from "./valueUtils";
+
 export const LOOP_TERM = "循环";
 export const CYCLE_TERM = "迭代";
 export const SLICE_TERM = "块";
-
-function text(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 /** cycle 分组标题：有标题时保留人类可读名称，否则用序号。 */
 export function cycleGroupLabel(index: number, title?: string | null): string {

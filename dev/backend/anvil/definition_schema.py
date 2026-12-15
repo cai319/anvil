@@ -10,6 +10,7 @@ from __future__ import annotations
 DELIVERABLE_CATEGORIES = ("source", "design", "tests", "run_instructions",
                           "report", "poc", "evidence", "other")
 
+from .definition_contract_rules import validate_authority_shape
 from .util import ConflictError
 
 DEFINITION_SCHEMA_V2 = 2
@@ -198,6 +199,7 @@ def _validate_step_shapes(step, *, where: str) -> None:
     for key in ("role", "role_slug", "title", "contract"):
         if key in step and step[key] is not None:
             as_optional_str(step[key], where=f"{where}.{key}")
+    validate_authority_shape(step.get("decision_authority"), where=where)
     loop = step.get("loop")
     if loop is not None:
         if not isinstance(loop, dict):

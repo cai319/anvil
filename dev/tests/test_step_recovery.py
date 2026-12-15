@@ -1066,9 +1066,10 @@ def test_revision_restart_accepts_any_status_and_supersedes_packets(conn, status
     assert step["status"] == "pending"
     for column in (
         "run_id", "started_at", "ended_at", "summary", "next_retry_at",
-        "last_nudge_at", "lease_id", "failure_note",
+        "last_nudge_at", "lease_id",
     ):
         assert step[column] is None, column
+    assert step["failure_note"] == "note"
     assert step["fence_token"] == 0
     assert step["recovery_count"] == 0
     assert step["nudge_count"] == 0
@@ -1110,12 +1111,12 @@ def test_revision_restart_resets_rework_count_only_for_decision_steps(conn):
     assert decision["rework_count"] == 0
     assert decision["failure_reason"] == "keep reason"
     assert decision["feedback"] == "keep fb"
-    assert decision["failure_note"] is None
+    assert decision["failure_note"] == "note"
     assert task["status"] == "pending"
     assert task["rework_count"] == 5
     assert task["failure_reason"] == "keep reason"
     assert task["feedback"] == "keep fb"
-    assert task["failure_note"] is None
+    assert task["failure_note"] == "note"
     assert _lease_status(conn, "L1") == "released"
     assert _lease_status(conn, "L2") == "released"
     assert _packet_status(conn, "P-DECISION") == "superseded"

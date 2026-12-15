@@ -1,0 +1,432 @@
+/**
+ * Workflow execution board: transforms the canonical /cycles and
+ * /execution-slices read models into the shared execution view, enriched with
+ * the primary ViewModel's phase/pending-decision/WaitFacts fields.
+ */
+import type { StatusTone } from "./roleStatus";
+import type {
+  ExecutionCycle,
+  ExecutionCyclesResponse,
+  ExecutionSlice,
+  ExecutionSlicesResponse,
+  ExecutionSummary,
+} from "./api/workflows";
+import { isDoneStatus } from "./stepProgress";
+import { SLICE_TERM } from "./sliceModel";
+import { isRecord, numberOr, text, textList, textOrNull } from "./valueUtils";
+import { aggregateWorkflowStatus } from "./workflowDisplay";
+import type {
+  CandidateView,
+  EvidenceView,
+  ExecutionBoard,
+  ExecutionCycleView,
+  ExecutionLoopView,
+  ExecutionPhase,
+  ExecutionSliceView,
+  SubIssueCard,
+  WorkflowExecutionInput,
+  WorkflowStatusMeta,
+  WorkflowViewModel,
+  WorkflowViewModelCycle,
+  WorkflowViewModelSlice,
+  WorkingSetView,
+} from "./workflowViewModelTypes";
+
+
+export const EXECUTION_PHASE_META: Record<ExecutionPhase, WorkflowStatusMeta> = {
+  empty: { label: "尚无执行实例", tone: "gray" },
+  published: { label: "已发布", tone: "green" },
+  running: { label: "执行中", tone: "yellow" },
+  done: { label: "已完成", tone: "green" },
+};
+
+function countOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** git:<sha> / artifact:<digest> 等不可变引用只展示短摘要。 */
+export function shortRef(ref: string, size = 8): string {
+  if (ref.length <= size * 2) return ref;
+  const [prefix, value] = ref.includes(":")
+    ? [ref.slice(0, ref.indexOf(":") + 1), ref.slice(ref.indexOf(":") + 1)]
+    : ["", ref];
+  return `${prefix}${value.slice(0, size)}…`;
+}
+
+const EVIDENCE_LABELS: Record<string, WorkflowStatusMeta> = {
+  recorded: { label: "验收证据已记录", tone: "green" },
+  used_for_release: { label: "证据已用于发布", tone: "green" },
+  accepted_for_review: { label: "证据已受理", tone: "green" },
+  submitted: { label: "证据待核验", tone: "yellow" },
+  invalidated: { label: "证据已失效", tone: "red" },
+  rejected: { label: "证据被驳回", tone: "red" },
+};
+
+function evidenceView(source: Record<string, unknown>): EvidenceView {
+  const status = text(source.acceptance_evidence_status)
+    || text(source.evidence_status);
+  if (!status) {
+    return {
+      available: false, status: null,
+      label: "暂无验收证据", tone: "gray",
+    };
+  }
+  const meta = EVIDENCE_LABELS[status] ?? { label: status, tone: "gray" as StatusTone };
+  return { available: true, status, label: meta.label, tone: meta.tone };
+}
+
+function candidateView(source: Record<string, unknown>): CandidateView {
+  const ref = textOrNull(source.candidate_version_ref);
+  const status = textOrNull(source.candidate_status);
+  if (!ref && !status) {
+    return {
+      available: false, ref: null, status: null,
+      label: "候选版本待登记", tone: "gray",
+    };
+  }
+  const label = ref
+    ? `候选 ${shortRef(ref)}${status ? ` · ${status}` : ""}`
+    : `候选 ${status}`;
+  return {
+    available: true, ref, status, label,
+    tone: status && /reject|invalid|fail/i.test(status) ? "red" : "green",
+  };
+}
+
+function workingSetView(source: Record<string, unknown>): WorkingSetView {
+  const version = countOrNull(source.working_set_version);
+  const bound = Boolean(text(source.working_set_id));
+  if (version !== null && version > 0) {
+    return {
+      available: true, version,
+      label: `Working Set v${version}`, tone: "green",
+    };
+  }
+  if (bound) {
+    return {
+      available: true, version: null,
+      label: "Working Set 已绑定", tone: "green",
+    };
+  }
+  return {
+    available: false, version: null,
+    label: "Working Set 未发布", tone: "gray",
+  };
+}
+
+function subIssueCardOf(
+  cycle: Record<string, unknown>,
+  slices: ExecutionSliceView[],
+): SubIssueCard {
+  const deliverables = textList(cycle.delivers);
+  const blockers = textList(cycle.blocked_by);
+  if (blockers.length === 0) {
+    for (const slice of slices) {
+      for (const key of slice.cycleBlockedBy) {
+        if (!blockers.includes(key)) blockers.push(key);
+      }
+    }
+  }
+  return {
+    deliverables,
+    blockers,
+    hasDeliverables: deliverables.length > 0,
+    hasBlockers: blockers.length > 0,
+  };
+}
+
+function toExecutionSliceView(slice: ExecutionSlice): ExecutionSliceView {
+  return {
+    sliceId: text(slice.slice_id),
+    stepId: textOrNull(slice.step_id),
+    logicalStepId: textOrNull(slice.logical_step_id),
+    cycleId: textOrNull(slice.cycle_id),
+    cycleKey: textOrNull(slice.cycle_key),
+    loopItemId: textOrNull(slice.loop_item_id),
+    isEntrySlice: slice.is_entry_slice === true,
+    status: text(slice.status) || "pending",
+    roleSlug: textOrNull(slice.role_slug),
+    title: textOrNull(slice.title),
+    sliceKind: textOrNull(slice.slice_kind),
+    sliceIndex: countOrNull(slice.slice_index),
+    dependsOn: textList(slice.depends_on),
+    cycleBlockedBy: textList(slice.cycle_blocked_by),
+    workingSet: workingSetView(slice as unknown as Record<string, unknown>),
+    evidence: evidenceView(slice as unknown as Record<string, unknown>),
+    candidate: candidateView(slice as unknown as Record<string, unknown>),
+    pendingDecisionId: null,
+    waitingForHuman: false,
+    waitingReason: null,
+    waitingSince: null,
+    cyclePhase: null,
+  };
+}
+
+function toExecutionCycleView(
+  cycle: ExecutionCycle,
+  slices: ExecutionSliceView[],
+): ExecutionCycleView {
+  const raw = cycle as unknown as Record<string, unknown>;
+  const serverDone = countOrNull(cycle.done_count);
+  const serverSliceCount = countOrNull(cycle.slice_count);
+  const doneCount = serverDone
+    ?? slices.filter((slice) => isDoneStatus(slice.status)).length;
+  return {
+    cycleId: text(cycle.cycle_id),
+    cycleKey: textOrNull(cycle.cycle_key),
+    loopItemId: textOrNull(cycle.loop_item_id),
+    title: textOrNull(cycle.title),
+    state: text(cycle.state) || "published",
+    status: text(cycle.status) || "pending",
+    sliceCount: serverSliceCount ?? slices.length,
+    doneCount,
+    entrySliceId: textOrNull(cycle.entry_slice_id),
+    entryLogicalStepId: textOrNull(cycle.entry_logical_step_id),
+    delivers: textList(cycle.delivers),
+    acceptance: textList(cycle.acceptance),
+    entry: textList(cycle.entry),
+    blockedBy: textList(cycle.blocked_by),
+    splitPlanId: textOrNull(cycle.split_plan_id),
+    workingSet: workingSetView(raw),
+    evidence: evidenceView(raw),
+    candidate: candidateView(raw),
+    subIssue: subIssueCardOf(raw, slices),
+    slices,
+    phase: null,
+    pendingDecisionCount: 0,
+    waitingForHuman: false,
+    waitingReason: null,
+    waitingSince: null,
+  };
+}
+
+function executionSummary(
+  data: Record<string, unknown>,
+): ExecutionSummary | undefined {
+  if (!isRecord(data.summary)) return undefined;
+  return {
+    done_count: numberOr(data.summary.done_count, 0),
+    total_count: numberOr(data.summary.total_count, 0),
+    aggregate_status: text(data.summary.aggregate_status) || "pending",
+  };
+}
+
+function parseExecutionCycles(payload: unknown): ExecutionCyclesResponse {
+  const data = isRecord(payload) ? payload : {};
+  const cycles = (Array.isArray(data.cycles) ? data.cycles : [])
+    .filter(isRecord) as unknown as ExecutionCycle[];
+  const loops = (Array.isArray(data.loops) ? data.loops : [])
+    .filter(isRecord) as unknown as ExecutionCyclesResponse["loops"];
+  return {
+    workflow_id: text(data.workflow_id),
+    cycles,
+    loops,
+    summary: executionSummary(data),
+    total: numberOr(data.total, 0) || cycles.length,
+    limit: countOrNull(data.limit),
+    offset: numberOr(data.offset, 0),
+  };
+}
+
+function parseExecutionSlices(payload: unknown): ExecutionSlicesResponse {
+  const data = isRecord(payload) ? payload : {};
+  const slices = (Array.isArray(data.slices) ? data.slices : [])
+    .filter(isRecord) as unknown as ExecutionSlice[];
+  return {
+    workflow_id: text(data.workflow_id),
+    slices,
+    summary: executionSummary(data),
+    total: numberOr(data.total, 0) || slices.length,
+    limit: countOrNull(data.limit),
+    offset: numberOr(data.offset, 0),
+  };
+}
+
+function isActiveStatus(status: string): boolean {
+  return status === "running" || status === "submitted"
+    || status === "rejected" || status === "failed";
+}
+
+function computeExecutionPhase(
+  totalCycles: number,
+  totalSlices: number,
+  slices: ExecutionSliceView[],
+): ExecutionPhase {
+  if (totalCycles === 0 && totalSlices === 0) return "empty";
+  const aggregate = aggregateWorkflowStatus(slices.map((slice) => slice.status));
+  if (slices.some((slice) => isActiveStatus(slice.status))
+    || isActiveStatus(aggregate)) {
+    return "running";
+  }
+  if (slices.length > 0 && slices.every((slice) => isDoneStatus(slice.status))) {
+    return "done";
+  }
+  return "published";
+}
+
+function computeExecutionPhaseFromSummary(
+  summary: ExecutionSummary,
+): ExecutionPhase {
+  if (summary.total_count === 0) return "empty";
+  if (summary.done_count >= summary.total_count) return "done";
+  if (isActiveStatus(summary.aggregate_status)) return "running";
+  return "published";
+}
+
+function cycleLookup(
+  primary: Pick<WorkflowViewModel, "cycles" | "slices">,
+) {
+  const byLoopKey = new Map<string, WorkflowViewModelCycle>();
+  const byKey = new Map<string, WorkflowViewModelCycle>();
+  for (const cycle of primary.cycles) {
+    byLoopKey.set(`${text(cycle.loop_id)}::${cycle.cycle_key}`, cycle);
+    if (!byKey.has(cycle.cycle_key)) byKey.set(cycle.cycle_key, cycle);
+  }
+  const find = (
+    loopItemId: string | null | undefined,
+    cycleKey: string | null | undefined,
+  ): WorkflowViewModelCycle | null => {
+    const key = text(cycleKey);
+    return byLoopKey.get(`${text(loopItemId)}::${key}`)
+      ?? (key ? byKey.get(key) ?? null : null);
+  };
+  const sliceById = new Map<string, WorkflowViewModelSlice>();
+  for (const slice of primary.slices) {
+    sliceById.set(slice.step_id, slice);
+    sliceById.set(slice.slice_id, slice);
+  }
+  return { find, sliceById };
+}
+
+function enrichExecutionBoard(
+  board: ExecutionBoard,
+  primary: Pick<WorkflowViewModel, "cycles" | "slices">,
+): ExecutionBoard {
+  const { find, sliceById } = cycleLookup(primary);
+  const enrichSlice = (
+    slice: ExecutionSliceView,
+    fallbackCycle?: WorkflowViewModelCycle | null,
+  ): ExecutionSliceView => {
+    const primarySlice = sliceById.get(slice.sliceId)
+      ?? (slice.stepId ? sliceById.get(slice.stepId) : undefined);
+    const primaryCycle = find(slice.loopItemId, slice.cycleKey)
+      ?? fallbackCycle
+      ?? (primarySlice ? find(primarySlice.loop_id, primarySlice.cycle_key) : null);
+    const waitSource = primarySlice ?? primaryCycle;
+    return {
+      ...slice,
+      pendingDecisionId: primarySlice?.pending_decision_id ?? null,
+      waitingForHuman: waitSource?.waiting_for_human ?? false,
+      waitingReason: waitSource?.waiting_reason ?? null,
+      waitingSince: waitSource?.waiting_since ?? null,
+      cyclePhase: primaryCycle?.phase ?? null,
+    };
+  };
+  const cycles = board.cycles.map((cycle) => {
+    const primaryCycle = find(cycle.loopItemId, cycle.cycleKey);
+    return {
+      ...cycle,
+      phase: primaryCycle?.phase ?? null,
+      pendingDecisionCount: primaryCycle?.pending_decision_count ?? 0,
+      waitingForHuman: primaryCycle?.waiting_for_human ?? false,
+      waitingReason: primaryCycle?.waiting_reason ?? null,
+      waitingSince: primaryCycle?.waiting_since ?? null,
+      slices: cycle.slices.map((slice) => enrichSlice(slice, primaryCycle)),
+    };
+  });
+  return {
+    ...board,
+    cycles,
+    standalone: board.standalone.map((slice) => enrichSlice(slice)),
+    unmatched: board.unmatched.map((slice) => enrichSlice(slice)),
+  };
+}
+
+export function buildExecutionBoard(
+  input: WorkflowExecutionInput | null | undefined,
+  primary: Pick<WorkflowViewModel, "cycles" | "slices">,
+): ExecutionBoard {
+  const cyclesResponse = input?.cycles == null
+    ? null : parseExecutionCycles(input.cycles);
+  const slicesResponse = input?.slices == null
+    ? null : parseExecutionSlices(input.slices);
+  const cyclesRaw = cyclesResponse?.cycles ?? [];
+  const slicesRaw = slicesResponse?.slices ?? [];
+  const slices = slicesRaw.map(toExecutionSliceView);
+
+  const byCycle = new Map<string, ExecutionSliceView[]>();
+  for (const slice of slices) {
+    if (!slice.cycleId) continue;
+    const list = byCycle.get(slice.cycleId);
+    if (list) list.push(slice);
+    else byCycle.set(slice.cycleId, [slice]);
+  }
+  const cycles = cyclesRaw.map((cycle) => {
+    const cycleId = text(cycle.cycle_id);
+    return toExecutionCycleView(cycle, byCycle.get(cycleId) ?? []);
+  });
+  const known = new Set(cycles.map((cycle) => cycle.cycleId));
+  const standalone: ExecutionSliceView[] = [];
+  const unmatched: ExecutionSliceView[] = [];
+  for (const slice of slices) {
+    if (!slice.cycleId) standalone.push(slice);
+    else if (!known.has(slice.cycleId)) unmatched.push(slice);
+  }
+  const loops: ExecutionLoopView[] = (cyclesResponse?.loops ?? []).map((loop) => ({
+    loopItemId: text(loop.loop_item_id),
+    status: text(loop.status) || "pending",
+    sliceCount: numberOr(loop.slice_count, 0),
+    doneCount: numberOr(loop.done_count, 0),
+    cycleCount: numberOr(loop.cycle_count, 0),
+  }));
+  const summary = slicesResponse?.summary ?? cyclesResponse?.summary;
+  const totalSlices = summary?.total_count ?? slices.length;
+  const phase = summary
+    ? computeExecutionPhaseFromSummary(summary)
+    : computeExecutionPhase(cycles.length, totalSlices, slices);
+  return enrichExecutionBoard({
+    workflowId: text(cyclesResponse?.workflow_id)
+      || text(slicesResponse?.workflow_id),
+    cycles,
+    standalone,
+    unmatched,
+    loops,
+    totalCycles: cycles.length,
+    totalSlices,
+    phase,
+    phaseLabel: EXECUTION_PHASE_META[phase].label,
+  }, primary);
+}
+
+/** 入口 Slice 徽标：优先用 cycle 声明的 entry_slice_id，退回 Slice 标记。 */
+export function isEntrySlice(
+  cycle: ExecutionCycleView,
+  slice: ExecutionSliceView,
+): boolean {
+  if (slice.isEntrySlice) return true;
+  return Boolean(cycle.entrySliceId && cycle.entrySliceId === slice.sliceId);
+}
+
+/** 入口 Slice 的显示名：logical_step_id 优先，其次 slice_id。 */
+export function entrySliceLabel(cycle: ExecutionCycleView): string {
+  if (cycle.entryLogicalStepId) return cycle.entryLogicalStepId;
+  if (cycle.entrySliceId) return shortRef(cycle.entrySliceId, 10);
+  return "未声明";
+}
+
+/** Cycle 卡标题：cycle_key + title，身份另在 mono 中显示。 */
+export function cycleCardTitle(cycle: ExecutionCycleView): string {
+  const key = cycle.cycleKey || shortRef(cycle.cycleId, 10);
+  return cycle.title && cycle.title !== cycle.cycleKey
+    ? `${key} · ${cycle.title}`
+    : key;
+}
+
+/** Slice 卡标题：logical_step_id 优先，其次 slice_id。 */
+export function sliceCardTitle(slice: ExecutionSliceView): string {
+  return slice.logicalStepId || slice.title || shortRef(slice.sliceId, 12);
+}
+
+export function sliceProgress(cycle: ExecutionCycleView): string {
+  return `${cycle.doneCount}/${cycle.sliceCount} ${SLICE_TERM}`;
+}

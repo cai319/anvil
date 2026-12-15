@@ -44,16 +44,12 @@ class ReplySlotRequest:
     mark_reply_run: bool = True
 
 
-ReplySlotBinding = ReplySlotRequest
-
-
 @dataclass(frozen=True)
 class AdmissionRequest:
     """Descriptor of one step-less admission/wake request."""
 
     task_id: str | None = None
     role_slug: str = ""
-    role: str | None = None
     stage: str | None = None
     surface: str = "dispatch"
     origin: str | None = None
@@ -63,7 +59,6 @@ class AdmissionRequest:
     request_id: str | None = None
     step_id: str | None = None
     cycle_key: str | None = None
-    slice_key: str | None = None
     completion_policy: str | None = None
     aux_context: bool = False
     task: Any = None
@@ -81,20 +76,6 @@ class AdmissionRequest:
     create_override: Callable[[], dict] | None = None
     on_created: Callable[[dict], None] | None = None
     reply: ReplySlotRequest | None = None
-    routing: dict | None = None
-    source: dict | None = None
-    source_context_address: Mapping | None = None
-    target_context_address: Mapping | None = None
-    handled_in_context_address: Mapping | None = None
-    reply_scope: str | None = None
-    reply_to: str | None = None
-    message: str | None = None
-    candidate_version_id: str | None = None
-    source_slot: Mapping | None = None
-    reply_queued: bool = False
-    temporary: bool = False
-    ignored_cycle_key: str | None = None
-    metadata: dict = field(default_factory=dict)
     # Existing-run admission (mention resume/coalesce, scheduler wake reuse):
     # gate the run explicitly and append the wake note before pumping.
     existing_run: Mapping | None = None
@@ -110,9 +91,6 @@ class AdmissionRequest:
         [dict, "AdmissionOutcome", BaseException], None] | None = None
     outcome_sink: dict | None = None
     outcome_extra: dict = field(default_factory=dict)
-
-
-AdmitRequest = AdmissionRequest
 
 
 @dataclass(frozen=True)
@@ -173,17 +151,6 @@ class AdmissionOutcome:
             reason=reason,
             outcome=outcome or DEFERRED,
         )
-
-
-def deferred_outcome(
-    reason: str,
-    *,
-    run: dict | None = None,
-    run_id: str | None = None,
-    outcome: str | None = None,
-) -> AdmissionOutcome:
-    return AdmissionOutcome.deferred(
-        reason, run=run, run_id=run_id, outcome=outcome)
 
 
 def _as_task_dict(task) -> dict:
@@ -406,34 +373,12 @@ def _create_run(conn: sqlite3.Connection, request: AdmissionRequest) -> dict:
         prompt=request.prompt,
         step_id=request.step_id,
         workflow_id=request.workflow_id,
-        slice_key=(request.cycle_key if request.cycle_key is not None
-                   else request.slice_key),
+        slice_key=request.cycle_key,
         stage=request.stage,
         origin=request.origin,
         commit=False,
         completion_policy=request.completion_policy,
         aux_context=request.aux_context,
-    )
-
-
-def _resolve_reply(request: AdmissionRequest) -> ReplySlotRequest | None:
-    if request.reply is not None:
-        return request.reply
-    if request.reply_scope is None:
-        return None
-    return ReplySlotRequest(
-        source_address=request.source_context_address,
-        target_address=request.target_context_address,
-        handled_address=request.handled_in_context_address,
-        reply_scope=request.reply_scope,
-        reply_to=request.reply_to,
-        message=(request.message if request.message is not None
-                 else (request.prompt or request.wake_note)),
-        candidate_version_id=request.candidate_version_id,
-        source_slot=request.source_slot,
-        queued=request.reply_queued,
-        temporary=request.temporary,
-        ignored_cycle_key=request.ignored_cycle_key,
     )
 
 
@@ -505,6 +450,8 @@ def _finish_admission(
     conn: sqlite3.Connection,
     request: AdmissionRequest,
     outcome: AdmissionOutcome,
+    *,
+    began: bool,
 ) -> AdmissionOutcome:
     """Run post-commit hooks/pump and record the structured outcome."""
     run = outcome.run
@@ -514,7 +461,7 @@ def _finish_admission(
 
     if request.on_admitted is not None:
         request.on_admitted(run, outcome)
-        if request.commit and conn.in_transaction:
+        if began and request.commit and conn.in_transaction:
             conn.commit()
 
     if request.pump is None:
@@ -545,7 +492,7 @@ def _finish_admission(
             request.on_pumped(run, outcome)
     elif request.on_pump_failed is not None:
         request.on_pump_failed(run, outcome, error)
-    if request.commit and conn.in_transaction:
+    if began and request.commit and conn.in_transaction:
         conn.commit()
     return outcome
 
@@ -565,9 +512,6 @@ def admit_and_wake(
 
     if isinstance(request.reply, Mapping):
         request = replace(request, reply=ReplySlotRequest(**dict(request.reply)))
-    resolved_reply = _resolve_reply(request)
-    if resolved_reply is not request.reply:
-        request = replace(request, reply=resolved_reply)
 
     from . import governance
 
@@ -575,7 +519,7 @@ def admit_and_wake(
         _as_task_dict(request.existing_run)
         if request.existing_run is not None else None)
     role = str(
-        request.role_slug or request.role
+        request.role_slug
         or (existing_input or {}).get("role_slug") or "")
     task_id = str(request.task_id or "") or None
     if not task_id:
@@ -715,7 +659,7 @@ def admit_and_wake(
             except sqlite3.Error:
                 pass
         raise
-    return _finish_admission(conn, request, outcome)
+    return _finish_admission(conn, request, outcome, began=began)
 
 
 def _audit_blocked(
@@ -726,6 +670,8 @@ def _audit_blocked(
     task_id: str | None,
     role: str | None,
 ) -> None:
+    if not request.audit:
+        return
     from . import governance
     result = governance.AdmissionResult(
         outcome=governance.ADMISSION_BLOCKED,

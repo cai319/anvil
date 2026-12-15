@@ -133,6 +133,7 @@ def _decision_meta_issues(node: dict, issues: list, *, node_id: str,
         label=f"{node_kind} {node_id}",
         path=f"{node_kind} {node_id}",
         node_id=detail,
+        restrict_default_ai=False,
     )
     for item in result.issues:
         issue_node_id = item.get("node_id")
@@ -439,7 +440,7 @@ def _compiled_decision_meta(node: dict, *, kind: str,
                             in_loop_body: bool = False) -> dict:
     return definition_contract.normalize_metadata(
         node, kind="decision" if kind == "decision" else "task",
-        in_loop_body=in_loop_body)
+        in_loop_body=in_loop_body, restrict_default_ai=False)
 
 
 def _iter_meeple_refs(definition: dict):

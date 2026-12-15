@@ -486,3 +486,158 @@ def test_step_wait_facts_query_count_does_not_grow_with_idle_steps(conn):
     for index in range(2, 8):
         _step(conn, step_id=f"S{index}", status="pending")
     assert _count_wait_queries(conn, "W1") == baseline
+
+
+# ---------------------------------------------------------------------------
+# ADR-0015: evidence probes live in the signal catalogue (no duplicate SQL).
+# ---------------------------------------------------------------------------
+
+def _seed_s7(conn):
+    _task(conn, status="in_review")
+    _workflow(conn, status="done")
+    _board(conn, status="completed")
+    _finding(conn, status="submitted")
+
+
+@pytest.mark.parametrize("seed,signal", [
+    pytest.param(_seed_s1, "decision_packet", id="S1"),
+    pytest.param(_seed_s2, "gate", id="S2"),
+    pytest.param(_seed_s3, "decision_packet", id="S3"),
+    pytest.param(_seed_s4, "suspended", id="S4"),
+    pytest.param(_seed_s5, "slice_decision", id="S5"),
+    pytest.param(_seed_s6, "legacy_mention", id="S6"),
+    pytest.param(_seed_s7, "findings", id="S7"),
+    pytest.param(_seed_s8, "acceptance", id="S8"),
+    pytest.param(_seed_s9, "rework_escalation", id="S9"),
+])
+def test_signal_evidence_matches_detector_and_wait_facts(conn, seed, signal):
+    if signal == "acceptance":
+        config.ACCEPTANCE_STEP_ENABLED = True
+    seed(conn)
+    sig = next(item for item in human_wait.SIGNALS if item.id == signal)
+    assert sig.evidence is not None
+    ids = ["T1"] if sig.scope == "task" else ["W1"]
+
+    evidence = sig.evidence(conn, ids)
+    evidence_ids = {hit.item_id for hit in evidence}
+    detected = sig.detect(conn, ids)
+    assert evidence_ids == detected
+    assert ids[0] in detected
+
+    collected, step_ids = human_wait._collect_wait_evidence(
+        conn, "W1", "T1")
+    collected_signals = {item.signal for item in collected}
+    assert signal in collected_signals
+    if signal == "acceptance":
+        assert collected_signals == {"acceptance"}
+    if sig.scope == "workflow":
+        assert step_ids
+        winner = min(
+            collected_signals,
+            key=lambda sid: next(
+                item.precedence for item in human_wait.SIGNALS
+                if item.id == sid),
+        )
+        matched = human_wait.evaluate_workflow_signals(conn, ["W1"])
+        assert matched["W1"].id == winner
+    else:
+        fact = human_wait.workflow_wait_fact(conn, "W1")
+        assert fact.waiting_reason == signal
+        assert fact.waiting_since == evidence[0].since
+
+
+# ---------------------------------------------------------------------------
+# Service-layer parity (moved from API tests per #440 review).
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("case,expected_signal,expected_kind", [
+    ("gate", "gate", "gate"),
+    ("decision_packet", "decision_packet", "decision"),
+    ("acceptance", "acceptance", "decision"),
+    ("findings", "findings", "finding_board"),
+])
+def test_inbox_and_workflow_wait_agree_for_wait_signals(
+        conn, case, expected_signal, expected_kind):
+    from tests.inbox_support import collect_inbox
+
+    if case == "acceptance":
+        config.ACCEPTANCE_STEP_ENABLED = True
+        _task(conn)
+        _workflow(conn, definition=ACCEPTS_TASK_DEF)
+        _step(conn, status="submitted", kind="decision")
+        _packet(conn)
+    elif case == "gate":
+        _task(conn); _workflow(conn)
+        _step(conn, status="submitted", gate=1)
+    elif case == "decision_packet":
+        _task(conn); _workflow(conn)
+        _step(conn, status="submitted", kind="decision")
+        _packet(conn)
+    else:  # findings
+        _task(conn, status="in_review")
+        _workflow(conn, status="done")
+        _board(conn, status="completed")
+        _finding(conn, status="submitted")
+
+    fact = human_wait.workflow_wait_fact(conn, "W1")
+    assert fact.waiting_for_human is True
+    assert fact.waiting_reason == expected_signal
+    items = collect_inbox(conn)["items"]
+    if case == "acceptance":
+        assert any(i["kind"] in ("decision", "gate") for i in items)
+    else:
+        assert any(i["kind"] == expected_kind for i in items)
+
+
+def test_inbox_workflow_and_step_facts_agree_for_gate(conn):
+    from tests.inbox_support import collect_inbox
+
+    _task(conn); _workflow(conn)
+    _step(conn, status="submitted", gate=1)
+
+    items = collect_inbox(conn)["items"]
+    assert [i["kind"] for i in items if i["kind"] == "gate"] == ["gate"]
+    assert human_wait.workflow_wait_fact(conn, "W1").waiting_reason == "gate"
+    facts = human_wait.step_wait_facts(conn, "W1")
+    assert facts["S1"].waiting_reason == "gate"
+    assert facts["S1"].waiting_since == OLD
+
+
+def test_pending_human_mention_stays_until_that_role_is_answered(conn):
+    """Historical frontend timeline behavior now lives in WaitFacts/mentions."""
+    _task(conn); _workflow(conn)
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, workflow_id, step_id, "
+        "status, started_at) VALUES "
+        "('R-dev','developer','T1','W1','S1','running',?), "
+        "('R-pm','picky-pm','T1','W1','S2','running',?)", (OLD, OLD))
+    conn.commit()
+    tasks_service.mention(
+        conn, "T1", "developer", "human", "A/B/C?", step_id="S1",
+        run_id="R-dev", need_reply=True, park=True)
+    tasks_service.mention(
+        conn, "T1", "picky-pm", "human", "restart?", step_id="S2",
+        run_id="R-pm", need_reply=True, park=True)
+    conn.commit()
+
+    facts = human_wait.step_wait_facts(conn, "W1")
+    assert facts["S1"].waiting_reason == "legacy_mention"
+    assert facts["S2"].waiting_reason == "legacy_mention"
+
+    # A human answer to picky-pm clears only picky-pm's wait.
+    tasks_service.mention(
+        conn, "T1", "human", "picky-pm", "done", step_id="S2")
+    # A role-to-role mention does not clear a pending @human.
+    tasks_service.mention(
+        conn, "T1", "picky-pm", "developer", "review done", step_id="S1")
+    conn.commit()
+    facts = human_wait.step_wait_facts(conn, "W1")
+    assert facts["S1"].waiting_for_human is True
+    assert facts["S1"].waiting_reason == "legacy_mention"
+    assert facts["S2"].waiting_for_human is False
+
+    # A human comment clears the remaining wait.
+    tasks_service.comment(conn, "T1", "human", "all done")
+    conn.commit()
+    facts = human_wait.step_wait_facts(conn, "W1")
+    assert facts["S1"].waiting_for_human is False

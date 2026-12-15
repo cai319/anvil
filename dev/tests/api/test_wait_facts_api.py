@@ -1,11 +1,11 @@
 """WaitFacts API contract (#433): workflow steps and slices read models.
 
-The read model exposes the same stable wait facts as ``human_wait`` and the
-inbox; these tests drive the HTTP seams only and lock the additive fields.
+These tests drive the HTTP seams only and lock the additive response fields
+plus minimal cross-layer smoke. Service-layer facts and inbox parity live in
+``dev/tests/test_wait_facts.py``.
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -21,7 +21,7 @@ from tests.conftest import (  # noqa: E402
     task_payload,
 )
 from tests.api.conftest import create_workflow as _create_workflow, list_slices as _slices  # noqa: E402
-from tests.inbox_support import collect_inbox, sync_todos  # noqa: E402
+from tests.inbox_support import sync_todos  # noqa: E402
 
 OLD = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
 
@@ -133,10 +133,8 @@ async def test_workflow_and_slices_anchor_stable_across_started_at_rotation(
                    + timedelta(seconds=45)).isoformat()
         conn.execute("UPDATE runs SET started_at=? WHERE id='R-1'", (rotated,))
         conn.commit()
+    finally:
         conn.close()
-    except Exception:
-        conn.close()
-        raise
 
     wf_body = (await client.get(
         f"{API}/workflows/{wf['id']}", headers=auth_headers())).json()
@@ -188,8 +186,7 @@ async def test_api_inbox_and_human_wait_agree_for_wait_signals(
                 "execution_no, step_id, kind, status, authority, question, "
                 "created_at) VALUES ('P1','T-SIG',?,1,'S1','decision',"
                 "'pending_human','human','q?',?)", (wf["id"], OLD))
-            expected_kind = ("decision" if case == "decision_packet"
-                             else "decision")
+            expected_kind = "decision"
         else:  # findings
             conn.execute(
                 "UPDATE tasks SET status='in_review' WHERE id='T-SIG'")
@@ -213,38 +210,34 @@ async def test_api_inbox_and_human_wait_agree_for_wait_signals(
             "acceptance": "acceptance",
             "findings": "findings",
         }[case]
-        wf_fact = human_wait.workflow_wait_fact(conn, wf["id"])
-        assert wf_fact.waiting_for_human is True
-        assert wf_fact.waiting_reason == expected_signal
-        items = collect_inbox(conn)["items"]
-        if case == "findings":
-            assert any(i["kind"] == "finding_board" for i in items)
-        elif case == "acceptance":
-            assert any(i["kind"] in ("decision", "gate") for i in items)
-        else:
-            assert any(i["kind"] == expected_kind for i in items)
-
-        slices = _slices_result(await _slices(client, wf["id"]))
-        if case == "findings":
-            assert slices["waiting_for_human"] is True
-            assert slices["waiting_reason"] == "findings"
-            assert slices["waiting_since"] == OLD
-            wf_body = (await client.get(
-                f"{API}/workflows/{wf['id']}",
-                headers=auth_headers())).json()
-            assert wf_body["waiting_for_human"] is True
-            assert wf_body["waiting_reason"] == "findings"
-            assert wf_body["waiting_since"] == OLD
-        else:
-            by_step = {s["step_id"]: s for s in slices["slices"]}
-            assert by_step["S1"]["waiting_for_human"] is True
-            assert by_step["S1"]["waiting_reason"] == expected_signal
+        # Minimal cross-layer smoke: the HTTP read model mirrors the service fact.
+        assert human_wait.workflow_wait_fact(
+            conn, wf["id"]).waiting_reason == expected_signal
     finally:
         conn.close()
 
+    slices = await _slices(client, wf["id"])
+    if case == "findings":
+        assert slices["waiting_for_human"] is True
+        assert slices["waiting_reason"] == "findings"
+        assert slices["waiting_since"] == OLD
+        wf_body = (await client.get(
+            f"{API}/workflows/{wf['id']}",
+            headers=auth_headers())).json()
+        assert wf_body["waiting_for_human"] is True
+        assert wf_body["waiting_reason"] == "findings"
+        assert wf_body["waiting_since"] == OLD
+    else:
+        by_step = {s["step_id"]: s for s in slices["slices"]}
+        assert by_step["S1"]["waiting_for_human"] is True
+        assert by_step["S1"]["waiting_reason"] == expected_signal
 
-def _slices_result(body):
-    return body
+    sync_todos(client)
+    inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
+    if case == "acceptance":
+        assert any(i["kind"] in ("decision", "gate") for i in inbox["items"])
+    else:
+        assert any(i["kind"] == expected_kind for i in inbox["items"])
 
 
 async def test_human_gate_decision_clears_wait_fields(client, app):
@@ -297,15 +290,15 @@ async def test_workflow_api_inbox_consistency_after_sync(client, app):
             "submitted_at=? WHERE workflow_id=? AND step_id='S1'",
             (OLD, wf["id"]))
         conn.commit()
-        inbox_items = collect_inbox(conn)["items"]
-        assert [i["kind"] for i in inbox_items if i["kind"] == "gate"] == ["gate"]
-        wf_fact = human_wait.workflow_wait_fact(conn, wf["id"])
-        assert wf_fact.waiting_reason == "gate"
-        step_facts = human_wait.step_wait_facts(conn, wf["id"])
-        assert step_facts["S1"].waiting_reason == "gate"
-        assert step_facts["S1"].waiting_since == OLD
     finally:
         conn.close()
     sync_todos(client)
+
+    wf_body = (await client.get(
+        f"{API}/workflows/{wf['id']}", headers=auth_headers())).json()
+    step = next(s for s in wf_body["steps"] if s["step_id"] == "S1")
+    assert step["waiting_for_human"] is True
+    assert step["waiting_reason"] == "gate"
+    assert step["waiting_since"] == OLD
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
-    assert any(i["kind"] == "gate" for i in inbox["items"])
+    assert [i["kind"] for i in inbox["items"] if i["kind"] == "gate"] == ["gate"]

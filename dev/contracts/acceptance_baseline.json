@@ -379,7 +379,8 @@
           "kind": "pytest",
           "targets": [
             "tests/test_step_recovery.py",
-            "tests/test_review_packets.py::test_supersede_step_packets_closes_only_pending_packets_for_step"
+            "tests/test_review_packets.py::test_supersede_step_packets_closes_only_pending_packets_for_step",
+            "tests/test_workflow.py::test_decision_reject_cancels_pending_slice_decisions"
           ]
         },
         {
@@ -401,7 +402,9 @@
           "label": "DefinitionContract validation + DB projection parity (#434/#435)",
           "kind": "pytest",
           "targets": [
-            "tests/test_definition_contract.py"
+            "tests/test_definition_contract.py",
+            "tests/test_definition_schema_strict.py::test_v2_rejects_invalid_decision_authority_with_legacy_shape_message",
+            "tests/test_definition_schema_strict.py::test_v2_rejects_non_string_decision_authority_with_legacy_shape_message"
           ]
         },
         {
