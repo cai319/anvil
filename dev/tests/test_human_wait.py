@@ -783,3 +783,118 @@ def test_inbox_acceptance_decision_makes_completion_consequence_clear(conn):
     assert "通过即结项" in item["title"]
     assert "通过即结项" in item["detail"]
     assert item["meta"]["accepts_task"] is True
+
+
+# ---------------------------------------------------------------------------
+# Stable HITL wait anchor: mutable run.started_at / resume must not move it.
+# ---------------------------------------------------------------------------
+
+def _advance_run_started_at(conn, run_id="R-legacy", *, seconds=30):
+    from anvil.util import now_iso
+    from datetime import datetime, timezone, timedelta
+
+    stamp = (datetime.now(timezone.utc)
+             + timedelta(seconds=seconds)).isoformat()
+    conn.execute("UPDATE runs SET started_at=? WHERE id=?", (stamp, run_id))
+    conn.commit()
+    return stamp
+
+
+def test_waiting_survives_run_started_at_rotation_after_unanswered_mention(conn):
+    """Resume/spawn rotates started_at; the unanswered @human wait must stay."""
+    _task(conn); _workflow(conn)
+    _human_mention(conn)
+
+    stamp = _advance_run_started_at(conn)
+
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1", since=stamp) is True
+
+
+def test_waiting_survives_legacy_unflagged_mention_after_since_advances(conn):
+    """Pre-upgrade rows without anchor flags still surface an existing wait."""
+    _task(conn); _workflow(conn)
+    conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+        "created_at, step_id) VALUES ('T1','dev','mention',?,?, 'S1')",
+        (json.dumps({"target": "human", "message": "历史等待确认"}), OLD))
+    conn.commit()
+
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1", since=NOW) is True
+
+
+def test_answered_older_mention_stays_settled_after_resume(conn):
+    _task(conn); _workflow(conn)
+    _human_mention(conn)
+    _human_activity(conn, step_id="S1", ts=(
+        datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat())
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1") is False
+
+    stamp = _advance_run_started_at(conn)
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1", since=stamp) is False
+
+
+def test_human_reply_then_new_human_mention_starts_a_new_wait(conn):
+    _task(conn); _workflow(conn)
+    _human_mention(conn)
+    tasks_service.comment(conn, "T1", "human", "同意")
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1") is False
+
+    tasks_service.mention(
+        conn, "T1", "dev", "human", "还有一处需要确认", step_id="S1",
+        run_id="R-legacy", need_reply=True, park=True)
+    stamp = _advance_run_started_at(conn)
+
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1", since=stamp) is True
+
+
+def test_non_human_mention_by_waiting_role_does_not_clear_human_wait(conn):
+    """A role-to-role mention is newer but is not the @human wait anchor."""
+    _task(conn); _workflow(conn)
+    _human_mention(conn)
+
+    tasks_service.mention(
+        conn, "T1", "dev", "tester", "请复核这一步", step_id="S1",
+        run_id="R-legacy")
+
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1") is True
+
+
+def test_nonparking_notice_between_blocking_ask_and_reply_keeps_wait(conn):
+    _task(conn); _workflow(conn)
+    _human_mention(conn)
+
+    tasks_service.mention(
+        conn, "T1", "dev", "human", "进度通知：仍在等待", step_id="S1",
+        run_id="R-legacy", notify=True)
+
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1") is True
+
+    _human_activity(conn, step_id="S1", ts=(
+        datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat())
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1") is False
+
+
+def test_withdrawn_latest_mention_falls_back_to_older_open_wait(conn):
+    """The anchor is the newest *unresolved* parked @human mention."""
+    _task(conn); _workflow(conn)
+    _human_mention(conn)
+
+    tasks_service.mention(
+        conn, "T1", "dev", "human", "补充通知", step_id="S1",
+        run_id="R-legacy", park=True)
+    latest_id = int(conn.execute(
+        "SELECT id FROM activities WHERE kind='mention' ORDER BY id DESC "
+        "LIMIT 1").fetchone()["id"])
+    tasks_service.withdraw_mention(conn, latest_id, actor="dev")
+
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", step_id="S1") is True

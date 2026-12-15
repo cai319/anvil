@@ -1388,6 +1388,8 @@ def test_rework_threshold_creates_one_l1_escalation_todo(conn, monkeypatch):
 
 def test_gate_review_threshold_stops_loop_and_escalates(conn, monkeypatch):
     monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    monkeypatch.delenv("HUMAN_TODO_WRITE", raising=False)
+    monkeypatch.setenv("ANVIL_HUMAN_TODO_WRITE", "0")
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "S2", "title": "审核", "role": "qa", "gate": True,
@@ -1414,6 +1416,10 @@ def test_gate_review_threshold_stops_loop_and_escalates(conn, monkeypatch):
     assert todos[0].object_id == f"{wf['id']}:S2"
     assert todos[0].context["recent_rejections"][-1][
         "acceptance_criteria"] == ["补证据"]
+    shadow = conn.execute(
+        "SELECT COUNT(*) AS n FROM audit "
+        "WHERE action='hitl.rework_escalation_shadow'").fetchone()["n"]
+    assert shadow == 0
 
 
 def test_rework_escalation_retry_continues_and_resolves_todo(conn, monkeypatch):
@@ -1798,6 +1804,8 @@ def test_one_running_workflow_per_task_constraint(conn):
 def test_rework_escalation_creates_one_todo(conn, monkeypatch):
     """H9: the Nth reject creates one escalation todo; there is no shadow-only path."""
     monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    monkeypatch.delenv("HUMAN_TODO_WRITE", raising=False)
+    monkeypatch.setenv("ANVIL_HUMAN_TODO_WRITE", "0")
     wf = _decision_workflow(conn)
     conn.execute(
         "UPDATE workflow_steps SET status='running', rework_count=1 "
