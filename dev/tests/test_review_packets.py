@@ -483,4 +483,5 @@ def test_attach_evidence_replaces_upstream_copy_and_refreshes(tmp_path):
     assert row["evidence_digest"] == dp.entries_digest(entries)
     assert row["evidence_digest"] != "old-digest"
     assert dp.packet_has_stale_evidence(
-        {"evidence": entries, "upstream": [{"step_id": "S1"}]}) is False
+        {"evidence": entries, "upstream": [{"step_id": "S1"}]},
+        now=moment) is False

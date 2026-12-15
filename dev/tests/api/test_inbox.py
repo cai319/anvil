@@ -761,6 +761,30 @@ async def test_inbox_invalid_question_block_is_mention_with_diagnostic(client, s
     assert row["payload"]["invalid_question"]
 
 
+async def test_inbox_mention_meta_exposes_activity_id_for_deep_link(
+        client, app, seeded):
+    """v1.83: mention items expose meta.activity_id so the UI can deep-link."""
+    await client.post("/api/v1/tasks", json=task_payload(id="T-ACTID"),
+                      headers=auth_headers())
+    await client.post("/api/v1/tasks/T-ACTID/mention",
+                      json={"target": "human", "message": "请确认规则",
+                            "need_reply": True},
+                      headers=auth_headers("pm"))
+
+    body = await _inbox(client)
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    conn = open_conn(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT id FROM activities WHERE task_id='T-ACTID' "
+            "AND kind='mention'").fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert item["meta"]["activity_id"] == str(row["id"])
+    assert item["id"] == f"mention:T-ACTID:{row['id']}"
+
+
 async def test_inbox_need_reply_creates_actionable_mention(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-ASK"),
                       headers=auth_headers())

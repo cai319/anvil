@@ -1,0 +1,425 @@
+{
+  "version": 1,
+  "ticket": 443,
+  "parent_spec": 442,
+  "description": "Traceable mapping from historically fixed production bugs/regressions to deterministic acceptance tests/checks. Every target is deterministic (in-process HTTP/SQLite, fake process manager/orchestrator, fixed inputs/clocks; no real CLI, model call or external network).",
+  "deterministic": true,
+  "areas": [
+    "subagent_hint",
+    "issue_board_inbox",
+    "evidence_ttl",
+    "quota_failure",
+    "run_lifecycle_queue_recovery",
+    "prompt_wake_context",
+    "human_mention_lifecycle",
+    "human_todo_inbox",
+    "lesson_consolidation",
+    "published_snapshot_pinning",
+    "task_workflow_timeline_reads",
+    "refusals_permissions_contracts",
+    "workspace_lease_and_managed_paths",
+    "task_delete_and_termination",
+    "planning_brief_pin_and_reconcile",
+    "recent_recovery_hitl_and_loop"
+  ],
+  "entries": [
+    {
+      "id": "subagent-hint-default-wake",
+      "area": "subagent_hint",
+      "historical_fix": "Deliver the subagent hint on the default cold wake path with capability/step gating; tolerate non-dict stream messages.",
+      "source": "docs/v1.87.2-release.md (area 1); v1.87.0 #372; #411 stream tolerance",
+      "status": "covered",
+      "acceptance_area": "1",
+      "verification": [
+        "tests/test_subagent.py::test_default_wake_packet_hint_matrix",
+        "tests/test_v18x_visibility_packet.py::test_hint_block_absent_when_step_not_hinted",
+        "tests/test_acceptance_subagent_stream.py::test_reader_loop_tolerates_non_dict_stream_messages"
+      ]
+    },
+    {
+      "id": "issue-board-one-card-and-hidden-states",
+      "area": "issue_board_inbox",
+      "historical_fix": "One finding_board inbox card per in_review task; suppress per-finding cards; hide archived/done/closed; keep reconcile workflow-scoped.",
+      "source": "docs/v1.87.2-release.md (area 2); v1.87.1 production fix 1",
+      "status": "covered",
+      "acceptance_area": "2",
+      "verification": [
+        "tests/test_board_facts.py::test_inbox_one_board_card_per_task",
+        "tests/test_human_wait.py::test_inbox_board_is_one_card_only_when_task_in_review",
+        "tests/api/test_issue_board_api.py::test_inbox_lists_pending_finding_board"
+      ]
+    },
+    {
+      "id": "evidence-ttl-upstream-exempt-and-refresh",
+      "area": "evidence_ttl",
+      "historical_fix": "Upstream evidence is TTL-exempt; current-step stale evidence still gates; explicit re-supply refreshes captured_at/freshness; escalate accepts evidence.",
+      "source": "docs/v1.87.2-release.md (area 3); v1.87.1 production fix 2",
+      "status": "covered",
+      "acceptance_area": "3",
+      "verification": [
+        "tests/test_decision_packet.py::test_upstream_stale_evidence_does_not_age_packet",
+        "tests/test_decision_packet.py::test_refresh_entry_refreshes_captured_at_and_recomputes_freshness",
+        "tests/api/test_acceptance_evidence_api.py::test_escalate_api_with_evidence_refreshes_packet_end_to_end"
+      ]
+    },
+    {
+      "id": "quota-failure-classification-and-circuit",
+      "area": "quota_failure",
+      "historical_fix": "Classify provider quota/rate-limit failures on exit 0/None and watchdog stalls; open a runtime circuit; one escalation card per incident; resume-and-retry clears task/role circuit and reset scope.",
+      "source": "docs/v1.87.3-release.md §1, §5, §7, §8; docs/v1.87.2-release.md (area 4)",
+      "status": "covered",
+      "acceptance_area": "4",
+      "verification": [
+        "tests/test_failure_taxonomy.py::test_provider_limit_classes_are_non_retryable",
+        "tests/test_runtime_quota_circuit.py::test_one_escalation_per_quota_incident",
+        "tests/test_quota_resume_recovery.py::test_resume_and_retry_clears_task_role_circuit_and_requeues",
+        "tests/test_autoheal.py::test_autoheal_requeues_provider_failed_step_once_runtime_allows"
+      ]
+    },
+    {
+      "id": "run-admission-queued-run-and-idle-reaper",
+      "area": "run_lifecycle_queue_recovery",
+      "historical_fix": "Unify step-less run admission/reuse; queued delivery does not mark_spawned/set running before acceptance; boundedly reap idle step-less suspended runs.",
+      "source": "docs/v1.87.3-release.md §1 Phase 1 and §9",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_recovery_phase1.py::test_wake_consults_governance_and_does_not_duplicate",
+        "tests/test_recovery_phase1.py::test_mention_defers_reusing_running_step_run_without_reply_run",
+        "tests/test_recovery_phase1.py::test_reaper_abandons_only_old_idle_step_less_runs",
+        "tests/graph/test_lifecycle_core.py::test_spawn_queued_delivery_keeps_run_pre_running"
+      ]
+    },
+    {
+      "id": "system-restart-suspend-adr-0007",
+      "area": "run_lifecycle_queue_recovery",
+      "historical_fix": "Planned/OS restart suspends are not agent failures and do not consume recovery budget; restart recovery resumes step and non-step runs once, skipping waiting_human.",
+      "source": "docs/v1.70.0-release.md §1.1; ADR-0007; v1.87.3 restart-recovery follow-ups",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_runs_lifecycle.py::test_suspend_active_marks_system_restart_without_budget",
+        "tests/test_runs_lifecycle.py::test_heal_stale_runs_marks_system_restart",
+        "tests/api/test_restart_auto_resume.py::test_first_tick_resumes_system_restart_step_and_plain_runs",
+        "tests/api/test_restart_auto_resume.py::test_first_tick_skips_waiting_human_run",
+        "tests/api/test_restart_auto_resume.py::test_busy_skipped_non_step_run_recovers_on_later_tick",
+        "tests/graph/test_state_cas.py::test_terminal_run_never_moves_to_active"
+      ]
+    },
+    {
+      "id": "delivery-queue-hitl-drop-semantics",
+      "area": "run_lifecycle_queue_recovery",
+      "historical_fix": "Suspended runs stay dispatchable; waiting_human/workflow_paused ordinary deliveries are dropped with structured reasons; stale step wake has its own reason.",
+      "source": "docs/v1.87.3-release.md §1 Phase 1",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_delivery_queue.py::test_suspended_idle_run_is_dispatchable_but_waiting_human_is_not",
+        "tests/test_delivery_queue.py::test_waiting_human_queued_item_dropped_with_reason",
+        "tests/test_delivery_queue.py::test_stale_step_wake_drop_reason_is_distinct"
+      ]
+    },
+    {
+      "id": "prompt-warm-delta-and-bounded-handoff",
+      "area": "prompt_wake_context",
+      "historical_fix": "Warm wake sends delta only; bounded handoff takes newest events, drains older ones on next resume, enforces item/char budgets and is injected exactly once.",
+      "source": "docs/v1.87.3-release.md §1 Phase 4; v1.87.0 #373",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_delivery_queue.py::test_warm_task_delivery_uses_delta_only",
+        "tests/test_daemon.py::test_resume_handoff_takes_newest_and_drains_older_next_resume",
+        "tests/test_daemon.py::test_resume_handoff_enforces_char_budget",
+        "tests/test_delivery_queue.py::test_queue_handoff_injected_exactly_once_across_paths",
+        "tests/graph/test_prompt_context.py::test_step_prompt_uses_agent_inbox_and_stays_small"
+      ]
+    },
+    {
+      "id": "human-mention-lifecycle-adr-0015",
+      "area": "human_mention_lifecycle",
+      "historical_fix": "Single lifecycle owner for live/answered/superseded/suppressed; blocking human requests stay live through role chatter; in-scope human activity clears waits.",
+      "source": "docs/v1.86.0-release.md §1.8; ADR-0015; v1.86.1 blocking-request fix",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_mention_lifecycle.py::test_state_table",
+        "tests/test_mention_lifecycle.py::test_responded_parity_with_inbox",
+        "tests/test_mention_lifecycle.py::test_in_scope_human_activity_marks_answered",
+        "tests/test_mention_lifecycle.py::test_in_scope_mention_back_supersedes"
+      ]
+    },
+    {
+      "id": "mention-request-identity-v1-86-1",
+      "area": "human_mention_lifecycle",
+      "historical_fix": "Each mention delivery is one reply request; a reply settles exactly the specified request and returns to the asking slice; ambiguous old clients do not guess; multi-recipient human requests stay open.",
+      "source": "docs/v1.86.0-release.md §1.1",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/api/test_mention_requests.py::test_reply_request_settles_exactly_one_of_two_open_requests",
+        "tests/api/test_mention_requests.py::test_reply_without_request_id_does_not_guess_between_open_requests",
+        "tests/api/test_mention_requests.py::test_request_reply_returns_to_the_asking_slice",
+        "tests/api/test_mention_requests.py::test_multi_at_role_reply_keeps_the_human_request_open"
+      ]
+    },
+    {
+      "id": "mention-wait-anchor-and-delivery-deferral",
+      "area": "human_mention_lifecycle",
+      "historical_fix": "tasks.timeline.waiting_for_human derives from the latest parked @human mention, not mutable run.started_at; non-human mentions keep human wait; review-target deliveries defer without consuming attempts/L3 cards.",
+      "source": "docs/v1.87.3-release.md §1 Phase 2",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_human_wait.py::test_waiting_survives_run_started_at_rotation_after_unanswered_mention",
+        "tests/test_human_wait.py::test_non_human_mention_by_waiting_role_does_not_clear_human_wait",
+        "tests/test_recovery_phase4.py::test_non_human_mention_queues_note_and_keeps_human_wait",
+        "tests/test_recovery_phase4.py::test_wake_mention_on_reviewing_run_is_deferred_not_blocked"
+      ]
+    },
+    {
+      "id": "mention-delivery-outbox-l3-cards",
+      "area": "human_mention_lifecycle",
+      "historical_fix": "Repeated failed mention deliveries aggregate one L3 ops card per target; successful delivery resolves it; withdraw resolves all recipients.",
+      "source": "docs/v1.87.3-release.md §1 Phase 2; docs/v1.86.0-release.md §1.7",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_mention_delivery.py::test_repeated_failed_mentions_aggregate_one_l3_card_per_target",
+        "tests/test_mention_delivery.py::test_successful_delivery_resolves_target_l3_card",
+        "tests/test_mention_edit_withdraw.py::test_withdraw_suppresses_retry_exhausted_deliveries_too"
+      ]
+    },
+    {
+      "id": "human-todo-single-source-and-mention-context",
+      "area": "human_todo_inbox",
+      "historical_fix": "HumanTodo is the single human inbox source; derived todos are idempotent and owner-scoped; mention flags are derived on projection, not hand-written into todo context; inbox exposes meta.activity_id for deep links.",
+      "source": "docs/v1.86.0-release.md §1.7; v1.81 HumanTodo cutover; v1.83 inbox deep-link fix; v1.81 todo context flag cleanup",
+      "status": "gap-filled",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_human_todos.py::test_sync_resolves_l2_mention_when_human_replies",
+        "tests/test_human_todos.py::test_repeated_mentions_leave_only_one_open_l2_todo",
+        "tests/test_human_todo_source_parity.py::test_derive_all_matches_the_frozen_parity_snapshot",
+        "tests/test_human_todo_source_contract.py::test_per_source_derive_keys_match_the_frozen_snapshot",
+        "tests/test_human_todos.py::test_mention_todo_context_keeps_flags_out_while_inbox_resolves_them",
+        "tests/api/test_inbox.py::test_inbox_mention_meta_exposes_activity_id_for_deep_link"
+      ]
+    },
+    {
+      "id": "human-todo-dismiss-and-governance-inbox",
+      "area": "human_todo_inbox",
+      "historical_fix": "L2 blocker escalation todos can be dismissed (human-only); L3 ops stay out of the business inbox; governance approvals resolve after the business action.",
+      "source": "docs/v1.87.3-release.md §8; docs/v1.86.0-release.md §1.7",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/api/test_human_todos_api.py::test_dismiss_only_blocker_escalation_todos",
+        "tests/test_human_todos.py::test_reconcile_l3_ops_are_visible_in_governance_not_business_inbox",
+        "tests/test_human_todos.py::test_sync_resolves_governance_todo_after_business_action"
+      ]
+    },
+    {
+      "id": "lesson-consolidation-adr-0020",
+      "area": "lesson_consolidation",
+      "historical_fix": "Lesson consolidation shadow audits decisions without writing lessons; enforce applies duplicate/update/supersede with rollback; ambiguous matches create one exception queue card; old rows never physically deleted.",
+      "source": "docs/v1.86.0-release.md §1.6; ADR-0020; v1.87.3 noop audit suppression",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_lesson_consolidation.py::test_shadow_mode_audits_each_decision_and_never_writes_lessons",
+        "tests/test_lesson_consolidation_pool.py::test_enforce_pool_skips_noop_audits_for_approved_unrelated_cards",
+        "tests/test_lesson_consolidation_apply.py::test_undo_supersede_restores_old_cards_and_retires_the_canonical",
+        "tests/test_lesson_consolidation_resolve.py::test_merge_folds_the_cluster_and_closes_the_exception"
+      ]
+    },
+    {
+      "id": "lesson-identity-hidden-and-candidate-index",
+      "area": "lesson_consolidation",
+      "historical_fix": "Public lesson view hides fingerprint/dedup_key storage identity; sparse candidate index still sees older similar cards and cross-repo matches are link suggestions.",
+      "source": "v1.84.1 lesson identity/candidate index fix; v1.83.4 lesson public view fix",
+      "status": "gap-filled",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_lesson_candidate_index.py::test_candidate_generation_sees_a_similar_card_outside_the_newest_200",
+        "tests/test_lesson_identity.py::test_create_writes_fingerprint_and_repo_scoped_dedup_key",
+        "tests/api/test_lesson_detail.py::test_lesson_public_projection_hides_storage_identity"
+      ]
+    },
+    {
+      "id": "published-snapshot-pinning-adr-0021",
+      "area": "published_snapshot_pinning",
+      "historical_fix": "Runs pin immutable published snapshots; missing snapshot or digest drift fails closed; knowledge retrieval stays pinned; role snapshot GC protects referenced snapshots.",
+      "source": "docs/v1.86.0-release.md §1.4-1.5; ADR-0021; v1.85.1 snapshot fixes",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_run_snapshot_pin.py::test_missing_published_snapshot_fails_closed_at_creation",
+        "tests/test_run_snapshot_pin.py::test_digest_mismatch_fails_closed_at_creation",
+        "tests/test_snapshot_knowledge_pin.py::test_pinned_run_excludes_note_inserted_after_publish",
+        "tests/test_execution_snapshot_ref.py::test_resolver_fails_closed_on_digest_drift",
+        "tests/test_role_snapshot_gc.py::test_gc_removes_only_unreferenced_snapshot_and_keeps_references"
+      ]
+    },
+    {
+      "id": "workflow-snapshot-map-and-unpinned-migration",
+      "area": "published_snapshot_pinning",
+      "historical_fix": "Workflow creation pins the role snapshot map; retries/children inherit it after restart; legacy unpinned rows are isolated from role aggregation.",
+      "source": "docs/v1.86.0-release.md §1.4-1.5; v1.85.1 #338/#339",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_workflow_snapshot_map.py::test_workflow_creation_persists_role_snapshot_map",
+        "tests/test_workflow_snapshot_map.py::test_retry_and_child_task_inherit_persisted_map_after_restart",
+        "tests/test_unpinned_migration.py::test_unpinned_is_excluded_from_evaluation_and_promotion_evidence"
+      ]
+    },
+    {
+      "id": "task-workflow-timeline-read-models",
+      "area": "task_workflow_timeline_reads",
+      "historical_fix": "Timeline exposes mention lifecycle state; workflow slices/cycles and history reads remain compatible; empty workflow history reports waiting_human_count=0 not null.",
+      "source": "docs/v1.70.0-release.md; docs/v1.81.0-release.md; v1.68 empty waiting-history coalesce fix",
+      "status": "gap-filled",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/api/test_timeline.py::test_timeline_mention_payload_exposes_lifecycle_state",
+        "tests/api/test_tasks.py::test_task_role_states_batch_endpoint",
+        "tests/api/test_runs_api.py::test_run_read_uses_cycle_key_for_backfilled_row",
+        "tests/api/test_workflow_slices_api.py::test_flat_workflow_exposes_one_slice_per_step",
+        "tests/api/test_workflow_api.py::test_workflow_history_marks_waiting_human",
+        "tests/api/test_workflow_api.py::test_workflow_history_empty_step_waiting_count_is_zero"
+      ]
+    },
+    {
+      "id": "refusals-permissions-and-contracts",
+      "area": "refusals_permissions_contracts",
+      "historical_fix": "Human-only boundaries and permission matrix enforced in service/API; agent token scoping; OpenAPI success responses typed and synced; path/scope refusal guards.",
+      "source": "docs/v1.70.0-release.md §1.7; docs/v1.81.0-release.md; v1.83 HITL permission seam; v1.87.2 area 5",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_permissions.py::test_permission_matrix",
+        "tests/test_permissions.py::test_denied_decisions_name_the_boundary",
+        "tests/api/test_security_hardening.py::test_shared_token_cannot_impersonate_agent",
+        "tests/api/test_security_human_only.py::test_agent_cannot_review_task",
+        "tests/api/test_human_todos_api.py::test_endpoints_are_human_only",
+        "tests/test_findings_correction.py::test_human_only_boundaries_are_enforced_in_the_service",
+        "tests/test_openapi_contract.py::test_every_json_success_response_is_typed"
+      ]
+    },
+    {
+      "id": "workspace-write-lease-release-paths",
+      "area": "workspace_lease_and_managed_paths",
+      "historical_fix": "One task workspace has one writer; different tasks do not block; release is idempotent and happens on process exit and kill.",
+      "source": "docs/v1.86.0-release.md §1.2; v1.86.1 workspace lease fix",
+      "status": "gap-filled",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_workspace_lease.py::test_one_task_workspace_has_exactly_one_writer",
+        "tests/test_workspace_lease.py::test_different_tasks_do_not_block_each_other",
+        "tests/test_workspace_lease.py::test_process_exit_releases_workspace_lease",
+        "tests/test_workspace_lease.py::test_process_kill_releases_workspace_lease"
+      ]
+    },
+    {
+      "id": "projected-mcp-json-managed-path",
+      "area": "workspace_lease_and_managed_paths",
+      "historical_fix": "Runtime-projected .mcp.json (and other Anvil-managed projection files) are excluded from agent changed paths on submit.",
+      "source": "v1.83.4 fix(tasks): ignore projected .mcp.json in changed paths",
+      "status": "gap-filled",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_sandbox_policy.py::test_sandbox_home_is_excluded_from_changed_paths",
+        "tests/test_sandbox_policy.py::test_projected_mcp_json_is_managed_and_not_a_changed_path"
+      ]
+    },
+    {
+      "id": "terminated-task-not-scored",
+      "area": "task_delete_and_termination",
+      "historical_fix": "Cancelled/terminated tasks are not scored for role evaluation; API reads eligible=false with no rows; reopen restores eligibility.",
+      "source": "docs/v1.86.0-release.md §1.3; v1.86.1 evaluation fix",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_role_evaluation.py::test_cancel_does_not_produce_evaluation",
+        "tests/test_role_evaluation.py::test_close_after_workflow_termination_does_not_evaluate",
+        "tests/api/test_role_evaluations_api.py::test_terminated_task_reads_as_not_eligible"
+      ]
+    },
+    {
+      "id": "task-delete-cleanup-scope",
+      "area": "task_delete_and_termination",
+      "historical_fix": "Task deletion snapshots knowledge before cleanup; force delete archives delegation children and clears child scope/runtime/clarification rows.",
+      "source": "docs/v1.81.0-release.md §1.8; v1.85.2 clarification ledger cleanup fix",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_task_delete_cleanup.py::test_delete_task_snapshots_knowledge_before_cleanup",
+        "tests/test_task_delete_cleanup.py::test_force_delete_archives_delegation_children",
+        "tests/test_task_delete_cleanup.py::test_force_delete_clears_clarification_ledger"
+      ]
+    },
+    {
+      "id": "brief-version-pin-stale-guards",
+      "area": "planning_brief_pin_and_reconcile",
+      "historical_fix": "Planner runs pin the confirmed brief version; stale briefs fail closed on cold wake/failed recovery/restart/session loss; manual reset rejects expired pins.",
+      "source": "docs/v1.81.0-release.md §1.2; v1.81 #282",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_brief_version_pin.py::test_stale_clarification_terminates_pinned_run_on_cold_wake",
+        "tests/test_brief_version_pin.py::test_restart_recovery_does_not_resume_expired_pinned_planner_run",
+        "tests/test_brief_version_pin.py::test_cold_wake_failure_marks_exhausted_and_notifies_once"
+      ]
+    },
+    {
+      "id": "reconcile-stale-workflow-waiting-human",
+      "area": "planning_brief_pin_and_reconcile",
+      "historical_fix": "Reconcile stale-workflow repair skips workflows waiting for human/decision; self-heal never advances waiting_human runs.",
+      "source": "docs/v1.81.0-release.md §1.4; docs/v1.70.0-release.md §1.3",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_reconcile.py::test_repair_stale_workflows_skips_waiting_human_by_default",
+        "tests/test_reconcile.py::test_report_excludes_workflow_waiting_on_pending_decision",
+        "tests/test_reconcile.py::test_self_heal_never_advances_waiting_human_run"
+      ]
+    },
+    {
+      "id": "loop-metadata-and-body-gate",
+      "area": "recent_recovery_hitl_and_loop",
+      "historical_fix": "Loop expansion preserves decision metadata and rejects loop-body gate:true server-side; escalate remains unconditional.",
+      "source": "docs/v1.87.3-release.md §1 Phase 3",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_loop_kinds.py::test_loop_body_decision_metadata_persists_to_each_cycle",
+        "tests/test_loop_kinds.py::test_loop_body_gate_true_is_rejected_server_side",
+        "tests/test_loop_kinds.py::test_escalate_list_is_an_unconditional_trigger"
+      ]
+    },
+    {
+      "id": "rework-escalation-backfill-and-wait",
+      "area": "recent_recovery_hitl_and_loop",
+      "historical_fix": "Historical rework_escalated failed steps backfill one l1_gate todo idempotently; rework escalation enters awaiting_human as a wait decision, not a red failure.",
+      "source": "docs/v1.87.3-release.md §1 Phase 2 and §9",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_rework_escalation_backfill.py::test_apply_creates_one_gate_todo_and_is_idempotent",
+        "tests/test_human_wait.py::test_rework_escalated_step_waits_for_human_decision"
+      ]
+    },
+    {
+      "id": "utility-one-shot-effort-model",
+      "area": "recent_recovery_hitl_and_loop",
+      "historical_fix": "Utility one-shot CLI calls receive explicit effort/model instead of a literal template placeholder.",
+      "source": "docs/v1.87.0-release.md §2; v1.87.0 #361",
+      "status": "covered",
+      "acceptance_area": "7",
+      "verification": [
+        "tests/test_utility.py::test_generate_accepts_explicit_effort_and_model",
+        "tests/test_utility.py::test_generate_omits_model_when_empty"
+      ]
+    }
+  ]
+}
