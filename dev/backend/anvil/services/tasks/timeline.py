@@ -505,16 +505,21 @@ def _resolve_mention_todos(conn: sqlite3.Connection, row: sqlite3.Row,
                            actor: str) -> None:
     """A withdrawal makes the related todo disappear, not just stale."""
     from .. import human_todos
+    from .. import mentions as mentions_service
 
     try:
         todos = conn.execute(
             "SELECT id FROM human_todos WHERE object_type='mention' "
             "AND object_id=? AND state='open'", (str(row["id"]),)).fetchall()
     except sqlite3.OperationalError:  # pragma: no cover - pre-H3 schema
-        return
+        todos = []
     for todo in todos:
         human_todos.resolve(
             conn, str(todo["id"]), by=actor, note="mention withdrawn")
+    # L3 delivery-ops cards are aggregated per (task_id, role_slug); resolve
+    # every recipient target's card for this withdrawn/cancelled mention.
+    mentions_service.resolve_activity_delivery_ops(
+        conn, int(row["id"]), by=actor, note="mention withdrawn")
 
 
 def edit_mention(conn: sqlite3.Connection, mention_id: int, *,
@@ -668,21 +673,53 @@ def has_mention_after(conn: sqlite3.Connection, task_id: str, entry: dict,
         "SELECT 1 FROM activities WHERE " + " AND ".join(clauses) +
         " LIMIT 1", tuple(params)).fetchone() is not None
 
+def _waiting_human_candidates(conn: sqlite3.Connection, task_id: str,
+                              role: str, slice_key: str | None,
+                              step_id: str | None) -> list[sqlite3.Row]:
+    """Parked ``@human`` mentions authored by ``role``, newest first.
+
+    The anchor is the mention identity/``created_at``, never ``run.started_at``:
+    a resume/spawn rotates ``started_at`` and must not move an unanswered wait.
+    Only human-target mentions qualify so a newer role-to-role mention from the
+    same role cannot clear a blocking human wait.
+    """
+    clauses = [
+        "task_id=?", "kind='mention'", "role_slug=?",
+        f"{mention_intent.parked_sql()} != 0",
+        "json_extract(payload_json, '$.target')='human'",
+    ]
+    params: list = [task_id, role]
+    scope, scope_params = _mention_scope_sql(slice_key, step_id)
+    clauses.extend(scope)
+    params.extend(scope_params)
+    return conn.execute(
+        "SELECT id, role_slug, task_id, run_id, kind, payload_json, created_at, "
+        "event_id, workflow_id, step_id, cycle_key, execution_no "
+        "FROM activities WHERE " + " AND ".join(clauses) +
+        " ORDER BY created_at DESC, id DESC",
+        tuple(params),
+    ).fetchall()
+
+
 def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
                       role: str, slice_key: str | None = None, *,
                       step_id: str | None = None,
                       since: str | None = None) -> bool:
-    """该角色最后一条 @ 是 @human 且生命周期仍为 live → 合法 HITL 等待。
+    """该角色最新未结算 parked @human 的生命周期仍为 live → 合法 HITL 等待。
 
     判定统一委托 :func:`anvil.services.mention_lifecycle.resolve_mention_lifecycle`；
     本函数只保留调度器专属的收窄条件：
 
     - ``slice_key``/``step_id``：传给 lifecycle 作为证据作用域（与 timeline 一致）。
       没有 step 坐标的旧事件仍按 ``slice_key``（旧 cycle）归属，避免跨 cycle 误判。
-    - ``since``：只考虑该时间点（通常是当前 run 的 ``started_at``）之后的提及；
-      已被新一次执行取代的旧等待等价于取消。
+    - 等待锚点是最新一条**未结算** parked ``@human`` mention 的身份/创建时间，
+      不再由可变 ``run.started_at`` 推导：``mark_spawned``/resume/session reset
+      重置 ``started_at`` 不会把未回答的旧等待推走；人类回复后已结算的旧锚点
+      保持已结算，新的 ``@human`` mention 自然推进锚点。``since`` 仅为兼容既有
+      调用签名保留，不再用于过滤——旧数据（无持久化标志的 legacy mention）也会
+      保守地按 parked 可见，避免升级后看不见已有等待。
     - 带 ``decision_id`` 的提及由新决策路径的状态决定（pending 阻塞、answered/
-      cancelled 放行），不进入旧启发式；新路径优先。
+      cancelled 放行），不进入旧启发式；遇到决策提及即停止回退，新路径优先。
 
     lifecycle 的两个事实在这里这样用：``responded``（人类直接回应）与
     ``human_activity``（作用域内任何后续人类活动）都会放行；``superseded``
@@ -693,27 +730,24 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
     """
     if not task_id:
         return False
-    last = last_mention(
-        conn, task_id, role, slice_key=slice_key, step_id=step_id, since=since)
-    if last is None:
-        return False
-    payload = last.get("payload") or {}
-    # ``last_mention`` already filters with ``parked_sql()``: explicit
-    # ``park_run=false`` mentions never get here, while legacy plain mentions
-    # without flags intentionally stay parked so an upgrade does not
-    # auto-recover runs that were still waiting on a human.
-    # 新 slice 级决策路径优先：决策提及不参与旧启发式。
-    if payload.get("decision_id"):
-        return False
-    if payload.get("target") != "human":
-        return False
-    lc = mention_lifecycle.resolve_mention_lifecycle(
-        conn, int(last["id"]), slice_key=slice_key, step_id=step_id)
-    return not (
-        lc.responded
-        or lc.human_activity
-        or lc.state is mention_lifecycle.MentionState.SUPERSEDED
-        or lc.reason == mention_lifecycle.WITHDRAWN)
+    del since  # compatibility parameter; the anchor is the mention, not started_at
+    for row in _waiting_human_candidates(
+            conn, task_id, role, slice_key, step_id):
+        entry = _timeline_row("activity", row)
+        payload = entry.get("payload") or {}
+        # 新 slice 级决策路径优先：决策提及不参与旧启发式，也不回退到更早的等待。
+        if payload.get("decision_id"):
+            return False
+        lc = mention_lifecycle.resolve_mention_lifecycle(
+            conn, int(row["id"]), slice_key=slice_key, step_id=step_id)
+        settled = (
+            lc.responded
+            or lc.human_activity
+            or lc.state is mention_lifecycle.MentionState.SUPERSEDED
+            or lc.reason == mention_lifecycle.WITHDRAWN)
+        if not settled:
+            return True
+    return False
 
 def timeline_events(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """timeline 的别名；避免调用方为了一个判断反复拼 audit/activities。"""

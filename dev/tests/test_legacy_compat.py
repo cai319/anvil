@@ -5,7 +5,9 @@
 
 - 只作用于当前 slice（同 cycle 的兄弟 slice 不被牵连）；
 - 新的 slice 级 ``decision_requests`` 优先，决策被回答/取消后旧提及不再阻塞；
-- 已被新一次执行取代的旧提及不再阻塞（等价于取消），但仍可被 human 回复回答。
+- 等待锚点是未结算的 parked ``@human`` mention 本身，``run.started_at`` 轮换
+  （resume/spawn/session reset）不会把未回答等待推走；human 回复或更新的
+  ``@human`` 请求才会结算/推进锚点。
 """
 from __future__ import annotations
 
@@ -156,10 +158,10 @@ def test_legacy_wait_is_cleared_by_role_mention_back(tmp_path, monkeypatch):
     assert ("R1", "resume") in orch.pumped
 
 
-def test_legacy_wait_is_cancelled_by_newer_execution(tmp_path, monkeypatch):
-    """旧提及早于当前 run 的开始时间 → 已被新执行取代，不再阻塞。"""
+def test_legacy_wait_survives_newer_run_started_at(tmp_path, monkeypatch):
+    """等待锚点是 mention 身份/创建时间；run.started_at 轮换不推走未回答等待。"""
     conn, sched, orch = _scheduler(tmp_path, monkeypatch)
-    # 新 run 从 1 小时前开始，旧 @human 提及（2 小时前）属于上个 execution。
+    # 新 run 从 1 小时前开始，未回答的 @human 提及（2 小时前）仍属于等待锚点。
     _seed(conn, run_started=_old(3600))
     conn.execute(
         "UPDATE activities SET created_at=? WHERE kind='mention' "
@@ -168,7 +170,7 @@ def test_legacy_wait_is_cancelled_by_newer_execution(tmp_path, monkeypatch):
 
     sched._nudge_stalled(conn)
 
-    assert ("R1", "resume") in orch.pumped
+    assert ("R1", "resume") not in orch.pumped
 
 
 def test_legacy_context_columns_backfill_is_null_only(tmp_path, monkeypatch):

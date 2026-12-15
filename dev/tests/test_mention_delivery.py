@@ -502,7 +502,8 @@ def test_outbox_retries_with_backoff_then_raises_l3_ops(conn, monkeypatch):
     todos = human_todos.list_todos(conn)
     assert len(todos) == 1
     assert todos[0].kind.value == "l3_ops"
-    assert todos[0].object_id == delivery_id
+    assert todos[0].object_id == mentions.ops_target_id("T1", "ghost")
+    assert todos[0].context["delivery_id"] == delivery_id
     assert "ghost" in todos[0].title
 
 
@@ -546,3 +547,145 @@ def test_outbox_leaves_future_and_human_deliveries_alone(conn, monkeypatch):
         conn, now=_iso(datetime(2026, 3, 1, tzinfo=timezone.utc)),
         orchestrator=object(), db_path="db")
     assert report["attempted"] == 0
+
+
+# --- L3 ops aggregation / resolution per target -----------------------------
+
+
+def _open_l3(conn):
+    from anvil.services import human_todos
+
+    return [t for t in human_todos.list_open(conn, kinds=["l3_ops"])
+            if t.object_type == "mention_delivery"]
+
+
+def test_repeated_failed_mentions_aggregate_one_l3_card_per_target(
+        conn, monkeypatch):
+    from anvil import config
+    from anvil.services import human_todos
+
+    monkeypatch.setattr(config, "MENTION_DELIVERY_MAX_ATTEMPTS", 1)
+    mentions.send(conn, task_id="T1", sender="pm", body="第一次",
+                  mentions=["ghost"])
+    _due(conn, _iso(datetime(2026, 2, 1, tzinfo=timezone.utc)))
+    first_todo = _open_l3(conn)
+    assert len(first_todo) == 1
+
+    second = mentions.send(conn, task_id="T1", sender="pm", body="第二次",
+                           mentions=["ghost"])
+    _due(conn, _iso(datetime(2026, 2, 1, tzinfo=timezone.utc)))
+    second_delivery = _deliveries(conn, second["activity_id"])[0]
+
+    open_todos = _open_l3(conn)
+    assert len(open_todos) == 1
+    todo = open_todos[0]
+    assert todo.id == first_todo[0].id
+    assert todo.context["role_slug"] == "ghost"
+    assert todo.context["delivery_id"] == second_delivery["id"]
+    assert set(todo.context["delivery_ids"]) == {
+        d["id"] for d in _deliveries(conn)}
+    assert human_todos.list_open(conn, kinds=["l1_gate", "l2_request"]) == []
+
+
+def test_aggregated_card_supersedes_legacy_per_delivery_cards(
+        conn, monkeypatch):
+    from anvil import config
+    from anvil.services import human_todos
+
+    monkeypatch.setattr(config, "MENTION_DELIVERY_MAX_ATTEMPTS", 1)
+    first = mentions.send(conn, task_id="T1", sender="pm", body="第一次",
+                          mentions=["ghost"])
+    _due(conn, _iso(datetime(2026, 2, 1, tzinfo=timezone.utc)))
+    first_delivery_id = _deliveries(conn, first["activity_id"])[0]["id"]
+    legacy = human_todos.upsert(
+        conn, "mention_delivery", first_delivery_id, "repair", "l3_ops",
+        source="mention_delivery", blocking=False, title="legacy per-delivery",
+        context={"delivery_id": first_delivery_id, "task_id": "T1",
+                 "role_slug": "ghost"},
+        task_id="T1", provenance="mention_delivery")
+
+    mentions.send(conn, task_id="T1", sender="pm", body="第二次",
+                  mentions=["ghost"])
+    _due(conn, _iso(datetime(2026, 2, 1, tzinfo=timezone.utc)))
+
+    open_todos = _open_l3(conn)
+    assert len(open_todos) == 1
+    assert open_todos[0].object_id != first_delivery_id
+    assert human_todos.get(conn, legacy.id).state is (
+        human_todos.HumanTodoState.RESOLVED)
+
+
+def test_successful_delivery_resolves_target_l3_card(conn, monkeypatch):
+    from anvil import config
+    from anvil.services import human_todos, mention_wake
+
+    monkeypatch.setattr(config, "MENTION_DELIVERY_MAX_ATTEMPTS", 1)
+    mentions.send(conn, task_id="T1", sender="pm", body="第一次",
+                  mentions=["ghost"])
+    _due(conn, _iso(datetime(2026, 2, 1, tzinfo=timezone.utc)))
+    card = _open_l3(conn)[0]
+
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO roles (slug, display_name, home_path, created_at, "
+        "updated_at, enabled) VALUES ('ghost','Ghost','agents/ghost',?,?,1)",
+        (now, now))
+    conn.commit()
+    monkeypatch.setattr(
+        mention_wake, "wake_mentioned_role", lambda *a, **k: True)
+    mentions.send(conn, task_id="T1", sender="pm", body="重试成功",
+                  mentions=["ghost"])
+    report = _due(conn, _iso(datetime(2026, 2, 1, tzinfo=timezone.utc)))
+
+    assert report["woken"] == 1
+    assert _open_l3(conn) == []
+    assert human_todos.get(conn, card.id).state is (
+        human_todos.HumanTodoState.RESOLVED)
+
+
+def test_multi_recipient_failures_get_one_card_each_and_withdraw_resolves_all(
+        conn, monkeypatch):
+    from anvil import config
+    from anvil.services import human_todos
+
+    monkeypatch.setattr(config, "MENTION_DELIVERY_MAX_ATTEMPTS", 1)
+    result = mentions.send(
+        conn, task_id="T1", sender="pm", body="请处理",
+        mentions=["ghost", "ghost2"])
+    _due(conn, _iso(datetime(2026, 2, 1, tzinfo=timezone.utc)))
+
+    open_todos = _open_l3(conn)
+    assert {t.context["role_slug"] for t in open_todos} == {"ghost", "ghost2"}
+    assert len(open_todos) == 2
+
+    tasks_service.withdraw_mention(conn, result["activity_id"], actor="pm")
+
+    assert _open_l3(conn) == []
+    for todo in open_todos:
+        assert human_todos.get(conn, todo.id).state is (
+            human_todos.HumanTodoState.RESOLVED)
+
+
+def test_one_recipient_success_keeps_other_targets_card(conn, monkeypatch):
+    from anvil import config
+    from anvil.services import mention_wake
+
+    monkeypatch.setattr(config, "MENTION_DELIVERY_MAX_ATTEMPTS", 1)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO roles (slug, display_name, home_path, created_at, "
+        "updated_at, enabled) VALUES ('ghost2','Ghost2','agents/ghost2',?,?,1)",
+        (now, now))
+    conn.commit()
+
+    def fake_wake(conn, orchestrator, db_path, task, target, message, sender,
+                  wf, **kwargs):
+        return target == "ghost2"
+
+    monkeypatch.setattr(mention_wake, "wake_mentioned_role", fake_wake)
+    mentions.send(conn, task_id="T1", sender="pm", body="请处理",
+                  mentions=["ghost", "ghost2"])
+    _due(conn, _iso(datetime(2026, 2, 1, tzinfo=timezone.utc)))
+
+    open_todos = _open_l3(conn)
+    assert {t.context["role_slug"] for t in open_todos} == {"ghost"}
