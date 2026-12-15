@@ -744,6 +744,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tasks Page
+         * @description 任务列表紧凑投影 + 游标分页 (#449)。
+         *
+         *     默认只返回活跃窗口（未归档的 todo/in_progress/in_review），历史
+         *     done/closed 用 ``scope=history`` 或 ``status=`` 查看，归档用
+         *     ``scope=archived``。旧的 ``GET /tasks`` 保留给 CLI/旧调用方兼容。
+         */
+        get: operations["list_tasks_page_api_v1_tasks_page_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/status-summary": {
         parameters: {
             query?: never;
@@ -2662,6 +2686,43 @@ export interface paths {
         };
         /** Get Task Workflow */
         get: operations["get_task_workflow_api_v1_tasks__tid__workflow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/workflow/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Task Workflow Summary
+         * @description Compact workflow polling payload (#448): no definition or heavy detail.
+         */
+        get: operations["get_task_workflow_summary_api_v1_tasks__tid__workflow_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workflow Summary */
+        get: operations["get_workflow_summary_api_v1_workflows__wid__summary_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -15443,6 +15504,124 @@ export interface components {
             /** Steps */
             steps?: components["schemas"]["TaskLeaseStepOut"][];
         };
+        /**
+         * TaskListItemOut
+         * @description Compact task projection for paginated lobby/window lists (#449).
+         *
+         *     Omits heavy detail fields (description, intent brief, scope/acceptance,
+         *     knowledge repos, plan seed) while keeping everything task cards need for
+         *     status, waiting-human, roster/claims and workflow summaries.
+         */
+        TaskListItemOut: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Type */
+            type?: string | null;
+            status: components["schemas"]["TaskStatus"];
+            /**
+             * Awaiting Human
+             * @default false
+             */
+            awaiting_human: boolean;
+            /** Awaiting Human Reason */
+            awaiting_human_reason?: string | null;
+            /** Priority */
+            priority?: unknown;
+            /** Tags */
+            tags?: string[];
+            /** Repo */
+            repo?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
+            workspace?: components["schemas"]["WorkspaceRefOut"] | null;
+            /** Assignee */
+            assignee?: string | null;
+            /** Assignees */
+            assignees?: string[];
+            /** Roster */
+            roster?: string[];
+            /** Planner */
+            planner?: string | null;
+            /** Workflow Weight */
+            workflow_weight?: string | null;
+            /** Workflow Weight Source */
+            workflow_weight_source?: string | null;
+            /** Workflow Weight Reason */
+            workflow_weight_reason?: string | null;
+            /** Requested Weight */
+            requested_weight?: string | null;
+            /** Requested Weight Source */
+            requested_weight_source?: string | null;
+            /** Requested Weight Reason */
+            requested_weight_reason?: string | null;
+            /**
+             * Clarification Status
+             * @default none
+             */
+            clarification_status: string;
+            /**
+             * Planning Active
+             * @default false
+             */
+            planning_active: boolean;
+            /** Role Claims */
+            role_claims?: components["schemas"]["TaskRoleClaimOut"][];
+            /** Lease Expires At */
+            lease_expires_at?: string | null;
+            /** Claimed At */
+            claimed_at?: string | null;
+            /** Parent Id */
+            parent_id?: string | null;
+            /** Parent Step Id */
+            parent_step_id?: string | null;
+            /** Source Task Id */
+            source_task_id?: string | null;
+            /** Source Cycle Key */
+            source_cycle_key?: string | null;
+            /** Source Step Id */
+            source_step_id?: string | null;
+            /** Source Workflow Id */
+            source_workflow_id?: string | null;
+            /** Dispatch Status */
+            dispatch_status?: string | null;
+            /** Due At */
+            due_at?: string | null;
+            /** Depends On */
+            depends_on?: string[];
+            /**
+             * Issue Board Enabled
+             * @default false
+             */
+            issue_board_enabled: boolean;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Archived At */
+            archived_at?: string | null;
+        };
+        /**
+         * TaskListPageOut
+         * @description Cursor-paginated compact task list (#449).
+         */
+        TaskListPageOut: {
+            /** Items */
+            items?: components["schemas"]["TaskListItemOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        };
         /** TaskOut */
         TaskOut: {
             /** Id */
@@ -17110,6 +17289,169 @@ export interface components {
          * @enum {string}
          */
         WorkflowStepStatus: "pending" | "running" | "submitted" | "approved" | "rejected" | "failed" | "skipped";
+        /**
+         * WorkflowStepSummaryOut
+         * @description Compact step row for workflow polling (#448); excludes heavy definition fields.
+         */
+        WorkflowStepSummaryOut: {
+            /** Workflow Id */
+            workflow_id: string;
+            /** Step Id */
+            step_id: string;
+            /** Title */
+            title: string;
+            /** Role Slug */
+            role_slug?: string | null;
+            status: components["schemas"]["WorkflowStepStatus"];
+            /**
+             * Kind
+             * @default task
+             */
+            kind: string;
+            /**
+             * Gate
+             * @default false
+             */
+            gate: boolean;
+            /**
+             * Slice Kind
+             * @default plain
+             * @enum {string}
+             */
+            slice_kind: "plain" | "loop_body" | "loop_header";
+            /** Cycle Key */
+            cycle_key?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Logical Step Id */
+            logical_step_id?: string | null;
+            /** Parent Slice Id */
+            parent_slice_id?: string | null;
+            /** Source Step Id */
+            source_step_id?: string | null;
+            /** Slice Index */
+            slice_index?: number | null;
+            /** Depends On */
+            depends_on?: string[];
+            /** On Reject */
+            on_reject?: string[];
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * Subagent Hint
+             * @default false
+             */
+            subagent_hint: boolean;
+            /** Verifier Role */
+            verifier_role?: string | null;
+            /** Reviewer */
+            reviewer?: string | null;
+            /**
+             * Recovery Count
+             * @default 0
+             */
+            recovery_count: number;
+            /** Next Retry At */
+            next_retry_at?: string | null;
+            /** Failure Reason */
+            failure_reason?: string | null;
+            /** Decision Authority */
+            decision_authority?: ("ai" | "human" | "joint" | "") | null;
+            /** Risk Level */
+            risk_level?: string | null;
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
+            /**
+             * Waiting For Human
+             * @default false
+             */
+            waiting_for_human: boolean;
+            /** Waiting Reason */
+            waiting_reason?: string | null;
+            /** Waiting Since */
+            waiting_since?: string | null;
+        };
+        /**
+         * WorkflowSummaryOut
+         * @description Workflow polling summary (#448): status, step summaries, progress, WaitFacts.
+         *
+         *     Full definition, history, slices and execution read models stay on their
+         *     dedicated on-demand endpoints.
+         */
+        WorkflowSummaryOut: {
+            /** Id */
+            id: string;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "done" | "terminated";
+            /** Created By */
+            created_by?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Approved At */
+            approved_at?: string | null;
+            /** Updated At */
+            updated_at: string;
+            /** Termination Reason */
+            termination_reason?: string | null;
+            /** Terminated At */
+            terminated_at?: string | null;
+            /** Previous Workflow Id */
+            previous_workflow_id?: string | null;
+            /**
+             * Execution No
+             * @default 1
+             */
+            execution_no: number;
+            /** Weight */
+            weight?: ("light" | "standard" | "strict") | null;
+            /** Weight Source */
+            weight_source?: string | null;
+            /** Weight Reason */
+            weight_reason?: string | null;
+            /** Definition Hash */
+            definition_hash?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Template Id */
+            template_id?: string | null;
+            /** Template Version */
+            template_version?: number | null;
+            /** Steps */
+            steps?: components["schemas"]["WorkflowStepSummaryOut"][];
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count: number;
+            /**
+             * Total Count
+             * @default 0
+             */
+            total_count: number;
+            /**
+             * Aggregate Status
+             * @default pending
+             */
+            aggregate_status: string;
+            pending_revision?: components["schemas"]["PendingRevisionOut"] | null;
+            /**
+             * Waiting For Human
+             * @default false
+             */
+            waiting_for_human: boolean;
+            /** Waiting Reason */
+            waiting_reason?: string | null;
+            /** Waiting Since */
+            waiting_since?: string | null;
+        };
         /** WorkflowTemplateOut */
         WorkflowTemplateOut: {
             /** Id */
@@ -19170,6 +19512,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlannerRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tasks_page_api_v1_tasks_page_get: {
+        parameters: {
+            query?: {
+                /** @description active (default) | history | all | archived */
+                scope?: string | null;
+                /** @description status filter; comma-separated allowed */
+                status?: string | null;
+                assignee?: string | null;
+                workspace_id?: string | null;
+                type?: string | null;
+                tag?: string | null;
+                parent_id?: string | null;
+                include_archived?: boolean;
+                archived_only?: boolean;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListPageOut"];
                 };
             };
             /** @description Validation Error */
@@ -23251,6 +23639,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_task_workflow_summary_api_v1_tasks__tid__workflow_summary_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowSummaryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_workflow_summary_api_v1_workflows__wid__summary_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowSummaryOut"];
                 };
             };
             /** @description Validation Error */

@@ -188,7 +188,7 @@ from anvil import api_models
 # Re-captured for v1.87.3 version bump: info.version only.
 # Re-captured for v1.87.4 version bump: info.version only (WaitFacts additive
 # response fields were already pinned by #433).
-OPENAPI_SHA256 = "2c8dc8e0923660f75cd9ee88ea6db3d79d985a067b14fbc01f0d70267ba4cad3"
+OPENAPI_SHA256 = "9626460ff511533026d01b27cbf54791271e06ba17597975d366084f6e3cf896"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

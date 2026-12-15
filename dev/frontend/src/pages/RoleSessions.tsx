@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   api,
   type ContextManifest, type Role, type RoleRuntimeStatus, type RunSummary, type SubagentRecord,
-  type Task, type TaskDispatch, type TaskRoleState, type TimelineEvent, type Workflow,
+  type Task, type TaskDispatch, type TaskRoleState, type TimelineEvent,
 } from "../api/client";
+import type { WorkflowHeaderInput } from "../api/workflows";
 import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
 import { roleStatusFromServer, taskRoleState } from "../roleStatus";
 import { refreshCadence } from "./taskDetail/taskRefreshPlan";
@@ -39,7 +40,7 @@ export function RoleSessions({
 }: {
   task: Task;
   roles: Role[];
-  workflow?: Workflow | null;
+  workflow?: WorkflowHeaderInput | null;
   dispatches?: TaskDispatch[];
   relatedTaskIds?: string[];
   roleStates?: Record<string, TaskRoleState>;
@@ -127,7 +128,7 @@ export function RoleSessions({
   // 工作流任务优先展示该角色最后一个「步骤 run」，避免被后来的回复 run 干扰
   const stepRunByRole = new Map<string, string>();
   for (const st of workflow?.steps ?? []) {
-    if (st.run_id) stepRunByRole.set(st.role_slug, st.run_id);
+    if (st.run_id && st.role_slug) stepRunByRole.set(st.role_slug, st.run_id);
   }
   const roleName = (slug: string) => roles.find((r) => r.slug === slug)?.display_name ?? slug;
   const roleFor = (slug: string) => roles.find((r) => r.slug === slug);

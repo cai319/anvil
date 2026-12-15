@@ -1,4 +1,4 @@
-import type { RoleRuntimeStatus, Task, Workflow } from "./api/client";
+import type { RoleRuntimeStatus, Task } from "./api/client";
 import type { RunStatus, TaskRoleState, WorkflowStepStatus } from "./generated/statusVocabulary";
 import { isDoneStatus } from "./stepProgress";
 
@@ -36,7 +36,19 @@ export interface RoleStatus {
   busyElsewhere: boolean;
 }
 
-type WorkflowRoleInput = Pick<Workflow, "status" | "steps">;
+interface WorkflowRoleStep {
+  role_slug?: string | null;
+  status?: string | null;
+  cycle_key?: string | null;
+  recovery_count?: number | null;
+  next_retry_at?: string | null;
+  failure_reason?: string | null;
+}
+
+interface WorkflowRoleInput {
+  status: string;
+  steps: ReadonlyArray<WorkflowRoleStep>;
+}
 
 interface WorkflowRoleSignal {
   hasSteps: boolean;
@@ -75,8 +87,12 @@ function workflowRoleSignal(
   };
 }
 
+type TaskRoleTaskRef = Pick<Task, "id" | "status"> & {
+  role_claims?: Task["role_claims"] | null;
+};
+
 interface TaskRoleStateInput {
-  task: Task;
+  task: TaskRoleTaskRef;
   role: string;
   runtime?: RoleRuntimeStatus;
   workflow?: WorkflowRoleInput | null;

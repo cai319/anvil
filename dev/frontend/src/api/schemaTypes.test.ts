@@ -7,9 +7,13 @@ import type {
   RunSummary,
   TaskWeightResult,
   WorkflowStepStatus,
+  WorkflowStatus,
+  WorkflowSummary,
+  WorkflowSummaryStep,
   WorkflowWeight,
 } from "./client";
 import type { Channel, Participant } from "./channels";
+import type { TaskListItem, TaskListPage } from "./tasks";
 import type { Reminder } from "./reminders";
 import type { Proposal, RuntimeProposal } from "./proposals";
 import type { FeatureFlag, IssueTrackerSettings, IssueTrackerTestResult } from "./tooling";
@@ -43,11 +47,36 @@ describe("API types derived from generated OpenAPI schema", () => {
     expectTypeOf<RunSummary["status"]>().toEqualTypeOf<RunStatus>();
   });
 
+  it("task list page models come from the generated schema (#449)", () => {
+    expectTypeOf<TaskListItem>().toEqualTypeOf<
+      Required<Schemas["TaskListItemOut"]>
+    >();
+    expectTypeOf<TaskListPage["items"]>().toEqualTypeOf<TaskListItem[]>();
+    expectTypeOf<TaskListPage["has_more"]>().toEqualTypeOf<boolean>();
+    expectTypeOf<TaskListPage["next_cursor"]>().toEqualTypeOf<string | null>();
+  });
+
   it("WorkflowWeight is the generated workflow weight literal", () => {
     expectTypeOf<WorkflowWeight>().toEqualTypeOf<
       NonNullable<Schemas["WorkflowOut"]["weight"]>
     >();
     expectTypeOf<WorkflowWeight>().toEqualTypeOf<"light" | "standard" | "strict">();
+  });
+
+  it("workflow summary types come from the generated contract without definition", () => {
+    expectTypeOf<WorkflowSummaryStep>().toEqualTypeOf<
+      Required<Schemas["WorkflowStepSummaryOut"]>
+    >();
+    expectTypeOf<WorkflowSummary>().toEqualTypeOf<
+      Required<Omit<Schemas["WorkflowSummaryOut"], "steps" | "status">> & {
+        status: WorkflowStatus;
+        steps: WorkflowSummaryStep[];
+      }
+    >();
+    type HasDefinition = "definition" extends keyof WorkflowSummary ? true : false;
+    expectTypeOf<HasDefinition>().toEqualTypeOf<false>();
+    type HasStepInstructions = "instructions" extends keyof WorkflowSummaryStep ? true : false;
+    expectTypeOf<HasStepInstructions>().toEqualTypeOf<false>();
   });
 
   it("DecisionAuthority is the generated authority literal including the empty override", () => {

@@ -812,6 +812,101 @@
     },
     {
       "id": "13",
+      "title": "lobby task list pagination, compact projection & history window (#449)",
+      "summary": "Cursor-paginated compact task list with active/history/archive scopes and status/workspace filters; batched dependencies/assignees/claims/planning/status summaries; Lobby loads only the visible active window with view switching and load-more, and requests role states/summaries only for visible task IDs; legacy GET /tasks and CLI stay compatible.",
+      "criteria": [
+        "任务列表分页/筛选/紧凑投影接口返回分页信息（items/next_cursor/has_more/total），默认仅活跃窗口，历史与归档可按 scope/status 查看",
+        "列表（分页与旧列表）与状态摘要查询数保持常数级，不随任务总数或历史任务量线性增长，分页索引存在且被使用",
+        "紧凑投影省略重字段但保留任务卡所需状态：等待人工、planning_active、依赖/指派/认领与工作区",
+        "大厅默认请求活跃窗口并支持历史/归档视图与加载更多；角色状态与摘要只请求可见任务 ID",
+        "旧 GET /tasks 与 CLI task list 保持兼容，OpenAPI 与前端类型检查通过"
+      ],
+      "checks": [
+        {
+          "label": "Paginated compact task list, filters, projection and bounded SQL (#449)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_task_list_page.py::test_task_list_page_defaults_to_active_window_and_walks_cursor",
+            "tests/api/test_task_list_page.py::test_task_list_page_filters_scope_status_archive_and_workspace",
+            "tests/api/test_task_list_page.py::test_task_list_page_preserves_waiting_human_and_planning_state",
+            "tests/api/test_task_list_page.py::test_task_list_page_filters_for_agent_participants",
+            "tests/api/test_task_list_page.py::test_compact_projection_matches_legacy_task_card_fields",
+            "tests/test_task_list_query.py::test_task_list_page_sql_count_is_constant_as_history_grows",
+            "tests/test_task_list_query.py::test_legacy_task_list_sql_count_is_constant_as_tasks_grow",
+            "tests/test_task_list_query.py::test_list_page_projects_compact_fields_and_keeps_card_state",
+            "tests/test_task_list_query.py::test_list_page_scope_and_status_filter_semantics",
+            "tests/test_task_list_query.py::test_status_summary_sql_count_is_constant_as_task_count_grows",
+            "tests/test_task_list_query.py::test_task_list_page_indexes_are_present_and_used",
+            "tests/cli/test_cli_task_list_compat.py::test_task_list_default_still_requests_legacy_tasks_endpoint",
+            "tests/cli/test_cli_task_list_compat.py::test_task_list_filters_stay_on_legacy_endpoint"
+          ]
+        },
+        {
+          "label": "Lobby window loading and visible-ID-scoped summary requests (#449)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/pages/lobby/lobbyWindow.test.ts",
+            "src/pages/lobby/lobbyBoard.test.ts",
+            "src/api/tasks.test.ts",
+            "src/api/schemaTypes.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Acceptance area 5 still runs the full frontend tsc + vitest suite and the contract checks run OpenAPI digest/import lint/task router contract.",
+        "Legacy GET /tasks and CLI task list are intentionally retained for compatibility; new lobby read path uses GET /tasks/page with compact TaskListItemOut projection."
+      ]
+    },
+    {
+      "id": "14",
+      "title": "task workflow read model: summary polling & on-demand detail (#448)",
+      "summary": "Task-detail workflow polling fetches a compact summary (status, step summaries, progress, WaitFacts) from /tasks/{tid}/workflow/summary (and /workflows/{wid}/summary); full definition, expanded steps, execution history and slices/execution read models stay on their existing on-demand endpoints. WorkflowViewModel remains the slices-first single owner with legacy step fallback, loop/slice/cycle display and history matching preserved; the frontend polls only the summary and loads full detail/history/leases once per summary fingerprint while viewing the workflow tab.",
+      "criteria": [
+        "工作流摘要接口只返回状态、步骤摘要、进度与等待事实；不含完整定义/重步骤明细，响应载荷显著小于完整详情",
+        "完整定义、执行历史、切片/执行读模型仍按需从原有详情接口加载；工作流页轮询只拉紧凑摘要，完整详情仅在查看工作流页签且摘要变化/首次查看时加载",
+        "步骤与 workflow 级 waiting_for_human/waiting_reason/waiting_since 在摘要、完整详情与 slices 读模型间一致，等待清除/锚点稳定语义不回归",
+        "WorkflowViewModel 单一 owner、loop/slice/cycle 展示、历史工作流查看与不匹配回退语义不回归；摘要直接作为 legacy fallback 输入也保持展示",
+        "新增后端契约与前端刷新/视图回归用例纳入验收基线，既有工作流/等待事实/切片回归测试保持通过"
+      ],
+      "checks": [
+        {
+          "label": "Workflow summary contract, WaitFacts parity and loop coordinates (#448)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_excludes_heavy_definition_and_keeps_progress",
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_wait_facts_match_detail_and_slices",
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_preserves_loop_slice_coordinates",
+            "tests/api/test_wait_facts_api.py::test_workflow_steps_and_slices_expose_wait_facts",
+            "tests/api/test_workflow_slices_api.py::test_flat_workflow_exposes_one_slice_per_step",
+            "tests/api/test_workflow_loop_mode.py::test_loop_step_expands_to_header_and_slices",
+            "tests/api/test_workflow_api.py::test_workflow_history_marks_waiting_human"
+          ]
+        },
+        {
+          "label": "Workflow summary polling + on-demand detail frontend gates (#448)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/pages/taskDetail/taskWorkflowRefresh.test.ts",
+            "src/api/workflows.test.ts",
+            "src/api/schemaTypes.test.ts",
+            "src/pages/taskDetail/taskWorkflowViewModel.test.ts",
+            "src/pages/taskDetail/taskRefreshPlan.test.ts",
+            "src/workflowViewModel.test.ts",
+            "src/workflowViews.test.ts",
+            "src/roleStatus.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Polling plan keeps its existing chat/workflow/bootstrap flags; taskWorkflowRefresh.shouldLoadWorkflowDetail gates actual detail/history/lease requests so chat/bootstrap polls never transfer the full definition and workflow-tab polls skip unchanged summaries.",
+        "Summary step rows include workflow/slice/loop coordinates and WaitFacts for role/tab/status consumers; heavy definition, instructions, acceptance, evidence, deliverables, specs and snapshot maps stay on GET /tasks/{tid}/workflow and GET /workflows/{wid}.",
+        "Existing areas 1-13 and all prior workflow/slices/wait-facts checks are unchanged; area 5 still runs the complete frontend tsc + vitest suite."
+      ]
+    },
+    {
+      "id": "15",
       "title": "delivery hardening (#445)",
       "summary": "Idempotent pinned-snapshot run-home materialization keyed by role version+digest with reuse verification and fail-closed drift handling, no-op run status write protection preserving CAS/terminal/event semantics, bounded per-role delivery queue with persistent overflow rows, observable backpressure metrics/audit signal, and lossless/duplicate-free restart recovery.",
       "criteria": [
@@ -875,7 +970,7 @@
       "notes": [
         "DELIVERY_QUEUE_MAX_DEPTH (default 100, env ANVIL_DELIVERY_QUEUE_MAX_DEPTH) bounds in-memory queue refs per role; overflow rows remain authoritative in run_deliveries and re-hydrate when slots free.",
         "Backpressure is observable via GET /system/metrics delivery_queue (per-role in_memory/persisted/saturated, backpressure_total, last_backpressure) and a queue.backpressure audit record per saturation episode.",
-        "Acceptance area 12 (#444) and earlier areas are unchanged; this area only appends #445 targets."
+        "Acceptance areas 12-14 (#444/#449/#448) and earlier areas are unchanged; this area only appends #445 targets."
       ]
     }
   ]

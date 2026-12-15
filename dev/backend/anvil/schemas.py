@@ -637,6 +637,76 @@ class WorkflowOut(BaseModel):
     waiting_since: str | None = None
 
 
+class WorkflowStepSummaryOut(BaseModel):
+    """Compact step row for workflow polling (#448); excludes heavy definition fields."""
+
+    workflow_id: str
+    step_id: str
+    title: str
+    role_slug: str | None = None
+    status: WorkflowStepStatus
+    kind: str = "task"
+    gate: bool = False
+    slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
+    cycle_key: str | None = None
+    loop_item_id: str | None = None
+    logical_step_id: str | None = None
+    parent_slice_id: str | None = None
+    source_step_id: str | None = None
+    slice_index: int | None = None
+    depends_on: list[str] = Field(default_factory=list)
+    on_reject: list[str] = Field(default_factory=list)
+    run_id: str | None = None
+    subagent_hint: bool = False
+    verifier_role: str | None = None
+    reviewer: str | None = None
+    recovery_count: int = 0
+    next_retry_at: str | None = None
+    failure_reason: str | None = None
+    decision_authority: Literal["ai", "human", "joint", ""] | None = None
+    risk_level: str | None = None
+    updated_at: str = ""
+    # WaitFacts (#433): per-step human wait fact owned by human_wait.
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
+
+
+class WorkflowSummaryOut(BaseModel):
+    """Workflow polling summary (#448): status, step summaries, progress, WaitFacts.
+
+    Full definition, history, slices and execution read models stay on their
+    dedicated on-demand endpoints.
+    """
+
+    id: str
+    task_id: str
+    status: Literal[*WORKFLOW_STATUSES]
+    created_by: str | None = None
+    created_at: str
+    approved_at: str | None = None
+    updated_at: str
+    termination_reason: str | None = None
+    terminated_at: str | None = None
+    previous_workflow_id: str | None = None
+    execution_no: int = 1
+    weight: Literal["light", "standard", "strict"] | None = None
+    weight_source: str | None = None
+    weight_reason: str | None = None
+    definition_hash: str | None = None
+    finished_at: str | None = None
+    template_id: str | None = None
+    template_version: int | None = None
+    steps: list[WorkflowStepSummaryOut] = Field(default_factory=list)
+    done_count: int = 0
+    total_count: int = 0
+    aggregate_status: str = "pending"
+    pending_revision: PendingRevisionOut | None = None
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
+
+
 class WorkflowMetricsStepsOut(BaseModel):
     total: int = 0
     done: int = 0
@@ -923,6 +993,64 @@ class TaskOut(BaseModel):
     created_at: str
     updated_at: str
     archived_at: str | None = None
+
+
+class TaskListItemOut(BaseModel):
+    """Compact task projection for paginated lobby/window lists (#449).
+
+    Omits heavy detail fields (description, intent brief, scope/acceptance,
+    knowledge repos, plan seed) while keeping everything task cards need for
+    status, waiting-human, roster/claims and workflow summaries.
+    """
+
+    id: str
+    title: str
+    type: str | None = None
+    status: TaskStatus
+    awaiting_human: bool = False
+    awaiting_human_reason: str | None = None
+    priority: Any = None
+    tags: list[str] = Field(default_factory=list)
+    repo: str | None = None
+    workspace_id: str | None = None
+    workspace: WorkspaceRefOut | None = None
+    assignee: str | None = None
+    assignees: list[str] = Field(default_factory=list)
+    roster: list[str] = Field(default_factory=list)
+    planner: str | None = None
+    workflow_weight: str | None = None
+    workflow_weight_source: str | None = None
+    workflow_weight_reason: str | None = None
+    requested_weight: str | None = None
+    requested_weight_source: str | None = None
+    requested_weight_reason: str | None = None
+    clarification_status: str = "none"
+    planning_active: bool = False
+    role_claims: list[TaskRoleClaimOut] = Field(default_factory=list)
+    lease_expires_at: str | None = None
+    claimed_at: str | None = None
+    parent_id: str | None = None
+    parent_step_id: str | None = None
+    source_task_id: str | None = None
+    source_cycle_key: str | None = None
+    source_step_id: str | None = None
+    source_workflow_id: str | None = None
+    dispatch_status: str | None = None
+    due_at: str | None = None
+    depends_on: list[str] = Field(default_factory=list)
+    issue_board_enabled: bool = False
+    created_at: str
+    updated_at: str
+    archived_at: str | None = None
+
+
+class TaskListPageOut(BaseModel):
+    """Cursor-paginated compact task list (#449)."""
+
+    items: list[TaskListItemOut] = Field(default_factory=list)
+    next_cursor: str | None = None
+    has_more: bool = False
+    total: int = 0
 
 
 FindingStatusLiteral = Literal[*FINDING_STATUSES]

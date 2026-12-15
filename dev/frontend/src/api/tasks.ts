@@ -20,6 +20,29 @@ export interface TaskRoleStatusSummary {
 
 export type Task = Required<Schemas["TaskOut"]>;
 
+/** Compact task projection returned by the paginated lobby list (#449). */
+export type TaskListItem = Required<Schemas["TaskListItemOut"]>;
+
+export type TaskListPage = Required<Omit<Schemas["TaskListPageOut"], "items">> & {
+  items: TaskListItem[];
+};
+
+export type TaskListScope = "active" | "history" | "all" | "archived";
+
+export interface TaskListPageParams {
+  scope?: TaskListScope;
+  status?: string;
+  workspace_id?: string;
+  parent_id?: string;
+  assignee?: string;
+  type?: string;
+  tag?: string;
+  include_archived?: boolean;
+  archived_only?: boolean;
+  limit?: number;
+  cursor?: string | null;
+}
+
 /** Slice 级人工决策（GET /tasks/{id}/decisions）。 */
 export interface TaskDecision {
   id: string;
@@ -299,6 +322,23 @@ export const tasksApi = {
     if (params?.status) qs.set("status", params.status);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return authFetch(`${BASE}/tasks${suffix}`).then((r) => json<Task[]>(r));
+  },
+  /** Cursor-paginated compact task window (#449); legacy listTasks stays compatible. */
+  listTasksPage: (params?: TaskListPageParams): Promise<TaskListPage> => {
+    const qs = new URLSearchParams();
+    if (params?.scope) qs.set("scope", params.scope);
+    if (params?.status) qs.set("status", params.status);
+    if (params?.workspace_id) qs.set("workspace_id", params.workspace_id);
+    if (params?.parent_id) qs.set("parent_id", params.parent_id);
+    if (params?.assignee) qs.set("assignee", params.assignee);
+    if (params?.type) qs.set("type", params.type);
+    if (params?.tag) qs.set("tag", params.tag);
+    if (params?.limit != null) qs.set("limit", String(params.limit));
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    if (params?.include_archived) qs.set("include_archived", "true");
+    if (params?.archived_only) qs.set("archived_only", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return authFetch(`${BASE}/tasks/page${suffix}`).then((r) => json<TaskListPage>(r));
   },
   getTask: (id: string): Promise<Task> => authFetch(`${BASE}/tasks/${id}`).then((r) => json<Task>(r)),
   getTaskRoleStates: (id: string): Promise<{ task_id: string; roles: TaskRoleState[] }> =>

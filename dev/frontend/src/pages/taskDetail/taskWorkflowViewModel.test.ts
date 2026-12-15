@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Workflow } from "../../api/client";
-import type { WorkflowSlices } from "../../api/workflows";
+import type { WorkflowSlices, WorkflowSummary } from "../../api/workflows";
 import { step } from "../../testUtils";
 import { buildTaskDetailWorkflowViewModel } from "./taskWorkflowViewModel";
 
@@ -165,5 +165,87 @@ describe("buildTaskDetailWorkflowViewModel", () => {
     });
     expect(stale?.execution.cycles).toEqual([]);
     expect(stale?.execution.standalone).toEqual([]);
+  });
+
+  it("renders the workflow view model from a compact summary fallback", () => {
+    const summary: WorkflowSummary = {
+      id: "W1",
+      task_id: "T1",
+      status: "running",
+      created_by: "pm",
+      created_at: "2026-12-15T00:00:00Z",
+      approved_at: null,
+      updated_at: "2026-12-15T00:00:00Z",
+      termination_reason: null,
+      terminated_at: null,
+      previous_workflow_id: null,
+      execution_no: 1,
+      weight: "standard",
+      weight_source: "default",
+      weight_reason: null,
+      definition_hash: null,
+      finished_at: null,
+      template_id: null,
+      template_version: null,
+      pending_revision: null,
+      steps: [
+        {
+          workflow_id: "W1", step_id: "S1", title: "实现", role_slug: "dev",
+          status: "running", kind: "task", gate: false, slice_kind: "plain",
+          cycle_key: "S1", loop_item_id: null, logical_step_id: "S1",
+          parent_slice_id: null, source_step_id: null, slice_index: 0,
+          depends_on: [], on_reject: [], run_id: "R1", subagent_hint: false,
+          verifier_role: null, reviewer: null, recovery_count: 0,
+          next_retry_at: null, failure_reason: null, decision_authority: "",
+          risk_level: "normal", updated_at: "2026-12-15T00:00:00Z",
+          waiting_for_human: true, waiting_reason: "gate",
+          waiting_since: "2026-12-15T01:00:00Z",
+        },
+        {
+          workflow_id: "W1", step_id: "S2", title: "验证", role_slug: "qa",
+          status: "pending", kind: "task", gate: false, slice_kind: "plain",
+          cycle_key: "S2", loop_item_id: null, logical_step_id: "S2",
+          parent_slice_id: null, source_step_id: null, slice_index: 0,
+          depends_on: ["S1"], on_reject: [], run_id: null, subagent_hint: false,
+          verifier_role: null, reviewer: null, recovery_count: 0,
+          next_retry_at: null, failure_reason: null, decision_authority: "",
+          risk_level: "normal", updated_at: "2026-12-15T00:00:00Z",
+          waiting_for_human: false, waiting_reason: null,
+          waiting_since: null,
+        },
+      ],
+      done_count: 0,
+      total_count: 2,
+      aggregate_status: "running",
+      waiting_for_human: true,
+      waiting_reason: "gate",
+      waiting_since: "2026-12-15T01:00:00Z",
+    };
+
+    const fallback = buildTaskDetailWorkflowViewModel(summary, null);
+    expect(fallback?.source).toBe("steps");
+    expect(fallback?.workflow_id).toBe("W1");
+    expect(fallback?.total_count).toBe(2);
+    expect(fallback?.standalone.map((slice) => slice.step_id))
+      .toEqual(["S1", "S2"]);
+    expect(fallback?.standalone[0]).toMatchObject({
+      waiting_for_human: true,
+      waiting_reason: "gate",
+      waiting_since: "2026-12-15T01:00:00Z",
+      run_id: "R1",
+    });
+    expect(fallback?.waiting_for_human).toBe(true);
+
+    // A stale slices payload from another execution must not override the summary.
+    const mismatched = buildTaskDetailWorkflowViewModel(summary, slices("W-OLD"));
+    expect(mismatched?.source).toBe("steps");
+    expect(mismatched?.standalone.map((slice) => slice.step_id))
+      .toEqual(["S1", "S2"]);
+
+    // Matching slices remain the single WorkflowViewModel source and keep WaitFacts.
+    const slicesFirst = buildTaskDetailWorkflowViewModel(summary, slices("W1"));
+    expect(slicesFirst?.source).toBe("slices");
+    expect(slicesFirst?.loops[0].cycles[0].waiting_for_human).toBe(true);
+    expect(slicesFirst?.loops[0].cycles[0].waiting_reason).toBe("decision_pending");
   });
 });

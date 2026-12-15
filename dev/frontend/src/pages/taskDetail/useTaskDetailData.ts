@@ -4,13 +4,16 @@ import {
   type BoardDraft, type ClarificationState, type Delegation, type FindingSummary,
   type Role, type RunSummary, type Task, type TaskChild, type TaskDecision, type TaskDeliverables,
   type TaskDispatch, type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow,
-  type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
-  type WorkflowSlices, type WorkflowStep,
+  type WorkflowGraphResponse, type WorkflowHeaderInput, type WorkflowHistoryItem,
+  type WorkflowMetrics, type WorkflowSlices, type WorkflowStep, type WorkflowSummary,
 } from "../../api/client";
 import type {
   ExecutionCyclesResponse,
   ExecutionSlicesResponse,
 } from "../../api/workflows";
+import {
+  shouldLoadWorkflowDetail, workflowSummaryFingerprint,
+} from "./taskWorkflowRefresh";
 import { queries } from "../../queries";
 import {
   isNotFound,
@@ -133,6 +136,7 @@ export function useTaskDetailData(id: string) {
     setHighlightKey(null);
   }, []);
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
+  const [workflowSummary, setWorkflowSummary] = useState<WorkflowSummary | null>(null);
   const [workflowHistory, setWorkflowHistory] = useState<WorkflowHistoryItem[]>([]);
   const [viewingWorkflow, setViewingWorkflow] = useState<Workflow | null>(null);
   const [workflowLoaded, setWorkflowLoaded] = useState(false);
@@ -147,7 +151,12 @@ export function useTaskDetailData(id: string) {
   const [graphDiff, setGraphDiff] = useState<WorkflowGraphResponse | null>(null);
   const [taskLeases, setTaskLeases] = useState<TaskLeases | null>(null);
   const workflowReqRef = useRef(0);
+  const workflowDetailReqRef = useRef(0);
   const workflowDetailsReqRef = useRef(0);
+  const workflowSummaryRef = useRef<WorkflowSummary | null>(null);
+  const workflowDetailFpRef = useRef<string | null>(null);
+  const viewingWorkflowRef = useRef<Workflow | null>(null);
+  const workflowOnDemandRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
   const [reserveInput, setReserveInput] = useState("");
   const [reviewStep, setReviewStep] = useState<WorkflowStep | null>(null);
   const [delegations, setDelegations] = useState<Delegation[]>([]);
@@ -183,9 +192,17 @@ export function useTaskDetailData(id: string) {
   const bootstrapPendingRef = useRef(true);
   const firstMountIdRef = useRef<string | null>(null);
 
-  const displayWorkflow = viewingWorkflow ?? workflow;
+  workflowSummaryRef.current = workflowSummary;
+  viewingWorkflowRef.current = viewingWorkflow;
+  const currentWorkflow = workflow
+    && (!workflowSummary || workflow.id === workflowSummary.id)
+    ? workflow : null;
+  const displayWorkflow = viewingWorkflow ?? currentWorkflow;
   const isViewingHistory = Boolean(viewingWorkflow);
   const displayWorkflowId = displayWorkflow?.id ?? "";
+  const workflowHeader: WorkflowHeaderInput | null = workflowSummary ?? workflow;
+  const workflowSummaryVersion = workflowSummaryFingerprint(workflowSummary);
+  const currentWorkflowVersion = isViewingHistory ? "" : workflowSummaryVersion;
   // 唯一工作流视图模型（#436/#437）：slices 优先，内部 legacy fallback；
   // 执行看板读模型只作为同一 ViewModel 的 execution 段并入。
   const workflowViewModel = useMemo(
@@ -218,7 +235,7 @@ export function useTaskDetailData(id: string) {
     }
   }, [displayWorkflowId]);
 
-  // 执行看板只在看板视图激活时加载；切走/换工作流时清空，避免陈旧数据。
+  // 执行看板只在看板视图激活时加载；切走/换工作流或摘要变化时刷新。
   useEffect(() => {
     executionReqRef.current += 1;
     setExecutionCycles(null);
@@ -227,22 +244,32 @@ export function useTaskDetailData(id: string) {
     setExecutionLoading(false);
     if (!displayWorkflowId || tab !== "workflow" || wfView !== "exec") return;
     void refreshExecution();
-  }, [displayWorkflowId, tab, wfView, refreshExecution]);
+  }, [displayWorkflowId, currentWorkflowVersion, tab, wfView, refreshExecution]);
 
-  // 工作流本体与“历史 + 租约”拆开：会话页只要 status，工作流页才需要后者。
-  const refreshWorkflowCore = useCallback(() => {
+  // #448：轮询只拉紧凑摘要；完整定义、历史/租约与切片按需加载。
+  const refreshWorkflowSummary = useCallback(() => {
     const req = ++workflowReqRef.current;
-    return api.getTaskWorkflow(id)
-      .then((wf) => {
+    return api.getTaskWorkflowSummary(id)
+      .then((summary) => {
         if (req !== workflowReqRef.current) return;
-        setWorkflow(wf);
+        const previous = workflowSummaryRef.current;
+        workflowSummaryRef.current = summary;
+        setWorkflowSummary(summary);
         setWorkflowLoaded(true);
         setWorkflowError(null);
+        if (!previous || previous.id !== summary.id) {
+          // 新执行替换旧执行：旧的完整详情已不对应当前 workflow。
+          workflowDetailFpRef.current = null;
+          setWorkflow((prev) => (prev && prev.id !== summary.id ? null : prev));
+        }
       })
       .catch((e) => {
         if (req !== workflowReqRef.current) return;
         setWorkflowLoaded(true);
         if (isNotFound(e)) {
+          workflowSummaryRef.current = null;
+          workflowDetailFpRef.current = null;
+          setWorkflowSummary(null);
           setWorkflow(null);
           setWorkflowError(null);
         } else {
@@ -251,7 +278,30 @@ export function useTaskDetailData(id: string) {
       });
   }, [id]);
 
-  const refreshWorkflowDetails = useCallback(() => {
+  const refreshWorkflowDetail = useCallback(() => {
+    const req = ++workflowDetailReqRef.current;
+    const fp = workflowSummaryFingerprint(workflowSummaryRef.current);
+    return api.getTaskWorkflow(id)
+      .then((wf) => {
+        if (req !== workflowDetailReqRef.current) return;
+        const summary = workflowSummaryRef.current;
+        if (summary && summary.id !== wf.id) return;
+        setWorkflow(wf);
+        workflowDetailFpRef.current = fp || null;
+        setWorkflowError(null);
+      })
+      .catch((e) => {
+        if (req !== workflowDetailReqRef.current) return;
+        if (isNotFound(e)) {
+          workflowDetailFpRef.current = null;
+          setWorkflow(null);
+        } else {
+          setWorkflowError(String(e));
+        }
+      });
+  }, [id]);
+
+  const refreshWorkflowHistory = useCallback(() => {
     const req = ++workflowDetailsReqRef.current;
     return Promise.all([
       api.listTaskWorkflows(id).then((items) => {
@@ -267,10 +317,36 @@ export function useTaskDetailData(id: string) {
     ]);
   }, [id]);
 
-  // 供用户动作/评审抽屉复用：一次把本体与明细都刷新。
+  const refreshWorkflowOnDemand = useCallback((force = false): Promise<void> => {
+    const summary = workflowSummaryRef.current;
+    if (!shouldLoadWorkflowDetail({
+      summary,
+      loadedFingerprint: workflowDetailFpRef.current,
+      tab: tabRef.current,
+      isViewingHistory: Boolean(viewingWorkflowRef.current),
+      force,
+    })) return Promise.resolve();
+    const fp = workflowSummaryFingerprint(summary);
+    const key = `${force ? "force:" : ""}${fp}`;
+    const inFlight = workflowOnDemandRef.current;
+    if (inFlight && inFlight.key === key) return inFlight.promise;
+    const promise = Promise.all([
+      refreshWorkflowDetail(),
+      refreshWorkflowHistory(),
+    ]).then(() => undefined).finally(() => {
+      if (workflowOnDemandRef.current?.promise === promise) {
+        workflowOnDemandRef.current = null;
+      }
+    });
+    workflowOnDemandRef.current = { key, promise };
+    return promise;
+  }, [refreshWorkflowDetail, refreshWorkflowHistory]);
+
+  // 供用户动作/评审抽屉复用：先刷新摘要，再在需要时强制加载完整详情。
   const refreshWorkflow = useCallback(
-    () => Promise.all([refreshWorkflowCore(), refreshWorkflowDetails()]),
-    [refreshWorkflowCore, refreshWorkflowDetails],
+    (): Promise<void> => refreshWorkflowSummary()
+      .then(() => refreshWorkflowOnDemand(true)),
+    [refreshWorkflowSummary, refreshWorkflowOnDemand],
   );
 
   useEffect(() => {
@@ -293,7 +369,16 @@ export function useTaskDetailData(id: string) {
       .then((s) => alive && setWorkflowSlices(s))
       .catch(() => alive && setWorkflowSlices(null));
     return () => { alive = false; };
-  }, [displayWorkflow?.id, displayWorkflow?.updated_at, tab, isViewingHistory]);
+  }, [displayWorkflow?.id, displayWorkflow?.updated_at, tab, isViewingHistory,
+      currentWorkflowVersion]);
+
+  // 进入工作流页签、摘要变化或从历史执行返回当前执行时，按需补拉完整详情。
+  useEffect(() => {
+    if (gone || tab !== "workflow" || viewingWorkflow) return;
+    if (!workflowSummaryRef.current) return;
+    void refreshWorkflowOnDemand();
+  }, [tab, viewingWorkflow, workflowSummaryVersion, gone,
+      refreshWorkflowOnDemand]);
 
   /** 统一子任务投影；旧后端无 /children 时回退到两个旧端点。 */
   const refreshChildren = useCallback(() => {
@@ -428,8 +513,14 @@ export function useTaskDetailData(id: string) {
       setGone(false);
       const jobs: Promise<unknown>[] = [];
       if (plan.chat) jobs.push(refreshChat(t));
-      if (plan.workflow) jobs.push(refreshWorkflowCore());
-      if (plan.workflowDetails) jobs.push(refreshWorkflowDetails());
+      if (plan.workflow) {
+        // 轮询先拿紧凑摘要；完整详情只在工作流页签且摘要变化/首次查看时按需拉取。
+        jobs.push(refreshWorkflowSummary().then(() => (
+          plan.workflowDetails ? refreshWorkflowOnDemand() : undefined
+        )));
+      } else if (plan.workflowDetails) {
+        jobs.push(refreshWorkflowOnDemand());
+      }
       if (plan.deliverables) jobs.push(refreshDeliverables());
       if (plan.children) jobs.push(refreshChildren());
       if (plan.roleStates) jobs.push(refreshRoleStates());
@@ -442,8 +533,8 @@ export function useTaskDetailData(id: string) {
       else setError(String(e));
       return null;
     }),
-  [id, refreshChat, refreshWorkflowCore, refreshWorkflowDetails, refreshDeliverables,
-    refreshChildren, refreshRoleStates, refreshFindingSummary]);
+  [id, refreshChat, refreshWorkflowSummary, refreshWorkflowOnDemand,
+    refreshDeliverables, refreshChildren, refreshRoleStates, refreshFindingSummary]);
 
   /** 用户动作后的刷新：任务本体 + 当前页签数据。 */
   const refresh = useCallback(
@@ -507,7 +598,13 @@ export function useTaskDetailData(id: string) {
     if (gone) return; // 任务已删除：不再刷新、不再订阅事件
     // 切换任务时丢弃上一个任务的 workflow 状态和未完成的旧请求。
     workflowReqRef.current += 1;
+    workflowDetailReqRef.current += 1;
     workflowDetailsReqRef.current += 1;
+    workflowSummaryRef.current = null;
+    workflowDetailFpRef.current = null;
+    viewingWorkflowRef.current = null;
+    workflowOnDemandRef.current = null;
+    setWorkflowSummary(null);
     setWorkflow(null);
     setViewingWorkflow(null);
     setWorkflowHistory([]);
@@ -754,7 +851,7 @@ export function useTaskDetailData(id: string) {
           task: t,
           role: slug,
           runtime: rt,
-          workflow,
+          workflow: workflowHeader,
           relatedTaskIds,
           sliceKey: wfSlice,
           runStatus: latestRun?.status ?? null,
@@ -783,15 +880,15 @@ export function useTaskDetailData(id: string) {
       slug, rt, claim: (t.role_claims ?? []).find((c) => c.role_slug === slug),
       state, queued: state.queued, detail, title: `${display}：${state.title}`,
     };
-  }, [task, roleRuntimes, runs, dispatches, roleStates, workflow,
+  }, [task, roleRuntimes, runs, dispatches, roleStates, workflowHeader,
     relatedTaskIds, roles]);
 
   // 面板边界模型：依赖刻意收窄到各面板真正读取的字段，
   // 输入框草稿等局部状态变化不会让头部/侧栏重新渲染。
   const headerModel = useMemo<TaskDetailHeaderModel>(() => ({
-    id, task, busy, act, timeline, workflow, findingSummary, children,
-    deliverables, panel, tab, selectTab, setError, setBusy,
-  }), [id, task, busy, act, timeline, workflow, findingSummary, children,
+    id, task, busy, act, timeline, workflow: workflowHeader, findingSummary,
+    children, deliverables, panel, tab, selectTab, setError, setBusy,
+  }), [id, task, busy, act, timeline, workflowHeader, findingSummary, children,
     deliverables, panel, tab, selectTab]);
 
   const sideModel = useMemo<TaskDetailSideModel>(() => ({
@@ -834,7 +931,10 @@ export function useTaskDetailData(id: string) {
     pinnedRef,
     initialScrollRef,
     autoScrollingRef,
-    workflow, setWorkflow,
+    workflow: currentWorkflow,
+    workflowSummary,
+    workflowHeader,
+    setWorkflow,
     workflowHistory, setWorkflowHistory,
     viewingWorkflow, setViewingWorkflow,
     workflowLoaded, setWorkflowLoaded,
