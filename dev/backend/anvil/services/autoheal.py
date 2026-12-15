@@ -19,9 +19,9 @@ from datetime import datetime
 
 from .. import config
 from ..util import jdumps, jloads, now_iso, now_utc, parse_utc
-from . import dispatch_policy, failure_taxonomy, ledger
+from . import dispatch_policy, failure_taxonomy, step_recovery
 from . import runs as runs_service, runtime_quota
-from . import tasks as tasks_service, workflow_state
+from . import tasks as tasks_service
 from .failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
 
 DAILY_KEY = "autoheal.daily"
@@ -115,45 +115,15 @@ def _provider_step_candidates(conn: sqlite3.Connection, *,
 
 def _requeue_provider_step(conn: sqlite3.Connection, item: dict, *,
                            now: str) -> bool:
-    from . import step_failure
-
-    changed = workflow_state.reset_step(
-        conn, item["workflow_id"], item["step_id"],
-        from_statuses=("failed",),
-        fields={"run_id": None, "started_at": None, "ended_at": None,
-                "summary": None, "recovery_count": 0, "next_retry_at": None,
-                "nudge_count": 0, "last_nudge_at": None,
-                "lease_id": None, "fence_token": 0, "failure_note": None},
-        now=now)
-    if not changed:
-        return False
-    try:
-        step_failure.resolve(
-            conn, workflow_id=item["workflow_id"], step_id=item["step_id"],
-            by="system", note="provider_recovered_auto_retry", now=now)
-    except Exception:  # noqa: BLE001 —— card close must not block requeue
-        pass
-    ledger.emit(
-        conn, "step.retried", task_id=item.get("task_id"),
-        workflow_id=item["workflow_id"], step_id=item["step_id"],
-        actor_type="system", actor="autoheal",
-        payload={"prev_status": "failed",
-                 "failure_reason": item.get("failure_reason"),
-                 "reason": "provider_recovered_auto_retry"})
-    payload = {
-        "workflow_id": item["workflow_id"], "step_id": item["step_id"],
-        "role_slug": item.get("role_slug"),
-        "failure_reason": item.get("failure_reason"),
+    details = {
+        key: item[key]
+        for key in ("detected_from", "evidence_class")
+        if item.get(key)
     }
-    if item.get("detected_from"):
-        payload["detected_from"] = item["detected_from"]
-    if item.get("evidence_class"):
-        payload["evidence_class"] = item["evidence_class"]
-    ledger.emit_audit(
-        conn, role_slug="autoheal", task_id=item.get("task_id"),
-        action="autoheal.provider_step_requeued",
-        payload=jdumps(payload), now=now)
-    return True
+    return step_recovery.requeue_step(
+        conn, item["workflow_id"], item["step_id"],
+        cause=step_recovery.PROVIDER_AUTOHEAL,
+        details=details or None, now=now)
 
 
 def _legacy_provider_candidates(conn: sqlite3.Connection, *, now: str,

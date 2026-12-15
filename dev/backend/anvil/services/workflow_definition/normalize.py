@@ -17,6 +17,7 @@ from ._shared import (
     _hint_flag, _merge_unique, _slice_brief_refs, _validated_verifier,
     validate_loop_body_metadata_tree,
 )
+from .. import definition_contract
 from ._shared import (
     LOOP_HINT_PHASES, LOOP_V2_BODY_MAX, LOOP_V2_BODY_MIN, LOOP_V2_KINDS,
     LOOP_V2_MAX_CYCLES, LOOP_V2_MAX_DEPTH, LOOP_V2_MAX_EXPANDED_SLICES,
@@ -846,6 +847,87 @@ def _validate_accepts_task_steps(raw: dict[str, dict], ancestors) -> None:
                 f"step {other} depends on it")
 
 
+def _legacy_metadata_scalar(raw, *, default: str = "") -> str:
+    if isinstance(raw, str):
+        return raw.strip().lower()
+    return str(raw or default).strip().lower()
+
+
+def _step_metadata_conflict(sid: str, issue: dict) -> ConflictError:
+    """Thin adapter: DefinitionContract issue -> legacy ConflictError text."""
+    code = issue["code"]
+    raw = issue.get("value")
+    reason = issue.get("reason")
+    if code == "invalid_decision_authority":
+        return ConflictError(
+            f"step {sid}: invalid decision_authority "
+            f"{_legacy_metadata_scalar(raw)!r}")
+    if code == "invalid_gate":
+        return ConflictError(f"step {sid}: gate must be a boolean")
+    if code == "loop_body_gate":
+        return ConflictError(
+            f"step {sid}: loop body steps cannot set gate=true")
+    if code == "ai_gate":
+        return ConflictError(f"step {sid}: a gate cannot use ai authority")
+    if code == "invalid_risk_level":
+        return ConflictError(
+            f"step {sid}: invalid risk_level "
+            f"{_legacy_metadata_scalar(raw)!r}")
+    if code == "invalid_reversible":
+        return ConflictError(f"step {sid}: reversible must be a boolean")
+    if code == "invalid_evidence_required":
+        return ConflictError(
+            f"step {sid}: evidence_required must be a boolean")
+    if code == "invalid_escalate":
+        if reason == "not_list":
+            return ConflictError(f"step {sid}: escalate must be a list")
+        return ConflictError(
+            f"step {sid}: escalate must be a list of strings")
+    if code == "invalid_decision_options":
+        return ConflictError(
+            f"step {sid}: decision_options must be a list")
+    if code == "invalid_decision_option":
+        if reason == "not_object":
+            return ConflictError(
+                f"step {sid}: each decision option must be an object")
+        return ConflictError(
+            f"step {sid}: option decision must be approve|reject|escalate")
+    if code == "invalid_decision_question":
+        return ConflictError(
+            f"step {sid}: decision_question must be a string")
+    if code == "invalid_scope_paths":
+        if reason == "not_list":
+            return ConflictError(
+                f"step {sid}: scope_paths must be a list")
+        return ConflictError(
+            f"step {sid}: scope_paths must be a list of strings")
+    if code == "invalid_subagent_hint":
+        return ConflictError(
+            f"step {sid}.subagent_hint must be a JSON boolean (true|false)")
+    if code == "accepts_task_boolean":
+        return ConflictError(
+            f"step {sid}: accepts_task must be a boolean")
+    if code == "accepts_task_requires_decision":
+        return ConflictError(
+            f"step {sid}: accepts_task requires kind=decision")
+    if code == "accepts_task_authority":
+        return ConflictError(
+            f"step {sid}: accepts_task requires decision_authority human or joint")
+    if code == "accepts_task_loop_body":
+        return ConflictError(
+            f"step {sid}: accepts_task is not allowed inside a loop body")
+    if code == "decision_gate_conflict":
+        return ConflictError(
+            f"decision step {sid} cannot be a human gate")
+    if code == "ai_irreversible_decision":
+        return ConflictError(
+            f"step {sid}: irreversible decisions cannot use ai authority")
+    if code == "ai_critical_decision":
+        return ConflictError(
+            f"step {sid}: critical-risk decisions cannot use ai authority")
+    return ConflictError(f"step {sid}: {issue['message']}")
+
+
 def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
                 task_id: str | None = None,
                 workflow_id: str | None = None):
@@ -902,38 +984,16 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
         kind = str(s.get("kind") or "task")
         if kind not in ("task", "decision", "plan_slices"):
             raise ConflictError(f"step {sid}: invalid kind {kind!r}")
+        metadata = definition_contract.check_metadata(
+            s, kind=kind,
+            in_loop_body=str(s.get("slice_kind") or "") in (
+                "loop_body", "loop_header"),
+            label=f"step {sid}", path=f"step {sid}", node_id=sid)
+        if metadata.issues:
+            raise _step_metadata_conflict(sid, metadata.issues[0])
+        values = metadata.values
         gate = 1 if s.get("gate") else 0
-        authority = str(s.get("decision_authority") or "").strip().lower()
-        if authority not in ("", "ai", "human", "joint"):
-            raise ConflictError(f"step {sid}: invalid decision_authority {authority!r}")
-        if gate and authority == "ai":
-            raise ConflictError(f"step {sid}: a gate cannot use ai authority")
-        risk_level = str(s.get("risk_level") or "normal").strip().lower()
-        if risk_level not in ("normal", "high", "critical"):
-            raise ConflictError(f"step {sid}: invalid risk_level {risk_level!r}")
-        reversible = 1 if s.get("reversible", True) else 0
-        if kind == "decision" and not reversible and authority == "ai":
-            raise ConflictError(
-                f"step {sid}: irreversible decisions cannot use ai authority")
-        if kind == "decision" and risk_level == "critical" and authority == "ai":
-            raise ConflictError(
-                f"step {sid}: critical-risk decisions cannot use ai authority")
-        triggers = s.get("escalate") or []
-        if not isinstance(triggers, list):
-            raise ConflictError(f"step {sid}: escalate must be a list")
-        options = s.get("decision_options") or []
-        if not isinstance(options, list):
-            raise ConflictError(f"step {sid}: decision_options must be a list")
-        for opt in options:
-            if not isinstance(opt, dict):
-                raise ConflictError(f"step {sid}: each decision option must be an object")
-            if str(opt.get("decision") or "") not in ("approve", "reject", "escalate"):
-                raise ConflictError(
-                    f"step {sid}: option decision must be approve|reject|escalate")
-        question = str(s.get("decision_question") or "").strip() or None
-        scope_paths = s.get("scope_paths") or []
-        if not isinstance(scope_paths, list):
-            raise ConflictError(f"step {sid}: scope_paths must be a list")
+        authority = values["decision_authority"]
         _entry_list(s.get("entry"), where=f"step {sid}")
         # 设计/契约步骤可声明 artifact spec（共享分支 canonical + 文件指纹）。
         from .. import artifact_gate
@@ -944,16 +1004,16 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
             raise ConflictError(str(exc)) from exc
         meta = {
             "decision_authority": authority,
-            "risk_level": risk_level,
-            "reversible": reversible,
-            "escalate": [str(x) for x in triggers],
-            "decision_question": question,
-            "decision_options": options,
-            "evidence_required": 1 if s.get("evidence_required") else 0,
-            "scope_paths": [str(x) for x in scope_paths],
+            "risk_level": values["risk_level"],
+            "reversible": 1 if values["reversible"] else 0,
+            "escalate": list(values["escalate"]),
+            "decision_question": values["decision_question"],
+            "decision_options": list(values["decision_options"]),
+            "evidence_required": 1 if values["evidence_required"] else 0,
+            "scope_paths": list(values["scope_paths"]),
             "artifact": artifact_spec,
             "subagent_hint": _effective_hint(
-                conn, role, s.get("subagent_hint"), where=f"step {sid}",
+                conn, role, values["subagent_hint"], where=f"step {sid}",
                 task_id=task_id, workflow_id=workflow_id),
         }
         on_reject: list[str] = []
@@ -968,8 +1028,6 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
             if s.get("on_reject"):
                 raise ConflictError(f"step {sid}: on_reject is only valid for decision steps")
         elif kind == "decision":
-            if gate:
-                raise ConflictError(f"decision step {sid} cannot be a human gate")
             if not (s.get("depends_on") or []):
                 raise ConflictError(f"decision step {sid} requires depends_on")
             targets = [str(x) for x in (s.get("on_reject") or [])]

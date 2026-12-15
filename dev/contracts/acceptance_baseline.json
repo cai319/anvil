@@ -348,6 +348,13 @@
           ]
         },
         {
+          "label": "DefinitionContract metadata validation/normalization + escalate characterization (#434)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_definition_contract.py"
+          ]
+        },
+        {
           "label": "Frontend tsc + vitest (incl. src/jsxTextSpacing.test.ts)",
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh"
