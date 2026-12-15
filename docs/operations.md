@@ -4,7 +4,7 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.8x（当前 v1.87.2，离线 v4→v5 转换）
+## 升级到 v1.8x（当前 v1.87.3，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
 > 后端启动与 `anvil upgrade --migrate` 都会失败关闭。v5 库不能被 1.7x 打开。
@@ -23,21 +23,41 @@
    指向新的 v5 数据目录/库，再启动后端。
 5. 自检：
    ```bash
-   anvil --version                 # 预期 anvil 1.87.2
+   anvil --version                 # 预期 anvil 1.87.3
    anvil upgrade --check           # current_version=5, conversion: up-to-date
    curl -s -H "X-Anvil-Session: <token>" http://127.0.0.1:7317/api/v1/system/meta
    anvil upgrade --doctor
    ```
 6. 回退边界：切换前源 v4 未改动，可直接回退；切换后 v5 接收的新事实不会回写 v4，
    切回会丢失这些新增事实。不要让两个版本指向同一个在线库。详见
-   `docs/migration-v1.8x.md`、`docs/v1.87.2-release.md`、
-   `docs/v1.87.1-release.md`、`docs/v1.87.0-release.md`、
+   `docs/migration-v1.8x.md`、`docs/v1.87.3-release.md`、
+   `docs/v1.87.2-release.md`、`docs/v1.87.1-release.md`、`docs/v1.87.0-release.md`、
    `docs/v1.86.0-release.md`、`docs/v1.81.0-release.md` 与
    `docs/v1.80.0-release.md`。
 
+## 升级到 v1.87.3（恢复链路与 HITL 噪音修复）
+
+`SCHEMA_VERSION=5` 不变；新增 additive 列 `role_task_sessions.handoff_seen_intervals`
+（幂等迁移，旧库直接打开）：
+
+1. 停止后端并备份 `data/`，更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
+2. 确认旧构建已替换：活跃 run 失败应带 `failure_log_tail_ref`，配额事件写入
+   `runtime_quota_incidents`，运行日志出现 `dispatch.enforced` / `dispatch.decision`。
+3. 历史 rework 升级回填（默认 dry-run，确认后 apply）：
+   ```bash
+   python dev/scripts/backfill_rework_escalations.py --db <data>/anvil.db --dry-run
+   python dev/scripts/backfill_rework_escalations.py --db <data>/anvil.db --apply
+   ```
+4. 清理历史占用：可在治理/运维侧把已 `suspended/idle` 的无步骤 mention/reply run
+   标记 `abandoned`（新版本也会按 TTL 自动回收）；随后通过
+   `POST /api/v1/workflows/{wid}/steps/{sid}/retry` 重试已耗尽步骤，不要手工 rebind。
+5. 自检：`anvil --version`（预期 1.87.3）、`dev/scripts/verify-acceptance.sh`、
+   `dev/scripts/check-contracts.sh`。详细修复见 `docs/v1.87.3-release.md`。
+
 ## 升级到 v1.87.2（上下文成本治理 / 自动修复 / 架构深化）
 
-v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移：
+v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移（v1.87.3 也保持
+`SCHEMA_VERSION=5`，仅新增可幂等补上的 additive 列）：
 
 1. 停止后端与所有 Agent 子进程，备份 `data/`。
 2. 更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
