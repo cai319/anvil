@@ -13,7 +13,6 @@ DELIVERABLE_CATEGORIES = ("source", "design", "tests", "run_instructions",
 from .util import ConflictError
 
 DEFINITION_SCHEMA_V2 = 2
-_DECISION_AUTHORITIES = ("", "ai", "human", "joint")
 
 
 def definition_schema_version(definition) -> int:
@@ -199,11 +198,6 @@ def _validate_step_shapes(step, *, where: str) -> None:
     for key in ("role", "role_slug", "title", "contract"):
         if key in step and step[key] is not None:
             as_optional_str(step[key], where=f"{where}.{key}")
-    authority = step.get("decision_authority")
-    if authority is not None and authority not in _DECISION_AUTHORITIES:
-        raise ConflictError(
-            f"{where}.decision_authority must be one of ai|human|joint, got "
-            f"{authority!r}")
     loop = step.get("loop")
     if loop is not None:
         if not isinstance(loop, dict):
