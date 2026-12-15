@@ -12,6 +12,7 @@ import codecs
 import hashlib
 import sqlite3
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import config, run_status
@@ -605,6 +606,65 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     if commit:
         conn.commit()
     return True
+
+
+def reap_idle_suspended_runs(conn: sqlite3.Connection, *,
+                             now: str | None = None,
+                             ttl_seconds: float | None = None,
+                             limit: int = 200) -> int:
+    """Bounded TTL reaper for idle step-less suspended runs on active tasks.
+
+    Only ``suspended/idle`` runs with no step/workflow on non-terminal tasks
+    are terminalized (``abandoned``, never physically deleted). Waiting-human
+    / clarify / step runs are excluded. Returns the number reaped.
+    """
+    ttl = float(config.SUSPENDED_IDLE_RUN_TTL_SECONDS
+                if ttl_seconds is None else ttl_seconds)
+    if ttl <= 0:
+        return 0
+    stamp_dt = parse_utc(now) or now_utc()
+    stamp = stamp_dt.isoformat()
+    cutoff = (stamp_dt - timedelta(seconds=ttl)).isoformat()
+    rows = conn.execute(
+        "SELECT r.* FROM runs r JOIN tasks t ON t.id=r.task_id "
+        "WHERE r.status='suspended' AND r.suspend_kind=? "
+        "AND (r.step_id IS NULL OR r.step_id='') "
+        "AND (r.workflow_id IS NULL OR r.workflow_id='') "
+        "AND COALESCE(r.origin,'') <> 'clarify' "
+        "AND COALESCE(r.stage,'') <> 'clarify' "
+        "AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
+        "AND COALESCE(r.started_at, r.ended_at) IS NOT NULL "
+        "AND COALESCE(r.started_at, r.ended_at) < ? "
+        "ORDER BY COALESCE(r.started_at, r.ended_at) LIMIT ?",
+        (SUSPEND_IDLE, cutoff, max(1, int(limit)))).fetchall()
+    reaped = 0
+    for raw in rows:
+        run = dict(raw)
+        # Never reap a run that is actually waiting on a human reply/decision.
+        try:
+            if _slice_has_pending_decision(conn, run):
+                continue
+            if _legacy_waiting_for_human(conn, run):
+                continue
+        except Exception:  # noqa: BLE001 —— 分类失败按保守跳过
+            continue
+        if set_status(
+                conn, run["id"], "abandoned", ended_at=stamp,
+                from_statuses=("suspended",), commit=False):
+            ledger.emit_audit(
+                conn, role_slug=run.get("role_slug"),
+                task_id=run.get("task_id"), action="run.idle_reaped",
+                payload=jdumps({
+                    "run_id": run["id"],
+                    "reason": "idle_suspended_ttl",
+                    "ttl_seconds": ttl,
+                    "started_at": run.get("started_at"),
+                }),
+                now=stamp)
+            reaped += 1
+    if reaped:
+        conn.commit()
+    return reaped
 
 
 def abandon_active_runs_for_task(conn: sqlite3.Connection, task_id: str, *,

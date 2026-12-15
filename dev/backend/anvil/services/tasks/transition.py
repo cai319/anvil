@@ -220,9 +220,10 @@ def claim(conn: sqlite3.Connection, tid: str, role: str,
         # surface. Shadow mode (flag off) only audits; it must not change the
         # existing claim result or error text.
         decision = dispatch_policy.evaluate(conn, t, role)
-        if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
-            # #305: structured denial (outcome/scope/backoff_until/
-            # consecutive_failures/reason/evidence) plus a readable message.
+        if dispatch_policy.should_block(decision):
+            # #305/#308: provider runtime circuits enforce unconditionally;
+            # transient task/role circuits keep DISPATCH_CIRCUIT_BREAKER.
+            decision = dispatch_policy.enforce(decision)
             raise dispatch_policy.DispatchBlockedError(decision)
         lease = (datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)).isoformat()
         now = now_iso()

@@ -223,3 +223,139 @@ def test_new_session_id_is_not_persisted_before_cli_confirmation(
     finally:
         conn.close()
         mgr.shutdown()
+
+
+# ---- Phase 1: suspended queue semantics + structured drop reasons ----------
+
+
+def _queue_conn(tmp_path, monkeypatch):
+    from anvil.db import connect
+    from anvil.services import daemon as daemon_service
+    from anvil.services import roles as roles_service
+    from anvil.services import tasks as tasks_service
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "data" / "agents")
+    db_path = str(tmp_path / "queue.db")
+    conn = connect(db_path)
+    roles_service.create(conn, slug="qa", display_name="QA", definition={})
+    tasks_service.create(conn, id="T-Q", title="q", created_by="human")
+    conn.commit()
+    mgr = daemon_service.DaemonManager(db_path, enabled=False)
+    return conn, mgr
+
+
+def _seed_queue_run(conn, run_id, *, status="suspended", suspend_kind=None,
+                    step_id=None, workflow_id=None):
+    from anvil.services import runs as runs_service
+    from anvil.util import now_iso
+
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, suspend_kind, "
+        "workflow_id, step_id, started_at) VALUES (?,?,?,?,?,?,?,?)",
+        (run_id, "qa", "T-Q", status, suspend_kind, workflow_id, step_id,
+         now_iso()))
+    conn.commit()
+    return runs_service
+
+
+def _queue_item(run_id):
+    from anvil.services.daemon_common import _Queued, _SpawnSpec
+    return _Queued(
+        text="x", run_id=run_id, task_id="T-Q",
+        spec=_SpawnSpec(executable="true", args_new=[], args_resume=[],
+                        ctx={}, cwd=".", env={}))
+
+
+def test_suspended_idle_run_is_dispatchable_but_waiting_human_is_not(
+        tmp_path, monkeypatch):
+    conn, mgr = _queue_conn(tmp_path, monkeypatch)
+    try:
+        _seed_queue_run(conn, "R-IDLE", suspend_kind="idle")
+        _seed_queue_run(conn, "R-WAIT", suspend_kind="waiting_human")
+        _seed_queue_run(conn, "R-PAUSED", suspend_kind="workflow_paused")
+        assert mgr._run_dispatchable(conn, "R-IDLE") is True
+        assert mgr._run_dispatchable(conn, "R-WAIT") is False
+        assert mgr._run_dispatchable(conn, "R-PAUSED") is False
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+def test_suspended_queued_item_is_not_dropped(tmp_path, monkeypatch):
+    conn, mgr = _queue_conn(tmp_path, monkeypatch)
+    try:
+        _seed_queue_run(conn, "R-IDLE", suspend_kind="idle")
+        role = mgr._role("qa")
+        role.queue.append(_queue_item("R-IDLE"))
+        called = []
+        monkeypatch.setattr(
+            mgr, "_switch_context_locked",
+            lambda conn_, r, item: called.append(item.run_id) or True)
+        mgr._flush_next_locked(conn, role)
+        assert called == ["R-IDLE"]
+        dropped = conn.execute(
+            "SELECT COUNT(*) AS n FROM audit WHERE action='queue.dropped'"
+        ).fetchone()["n"]
+        assert dropped == 0
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+def test_waiting_human_queued_item_dropped_with_reason(
+        tmp_path, monkeypatch):
+    import json
+    conn, mgr = _queue_conn(tmp_path, monkeypatch)
+    try:
+        _seed_queue_run(conn, "R-WAIT", suspend_kind="waiting_human")
+        role = mgr._role("qa")
+        role.queue.append(_queue_item("R-WAIT"))
+        monkeypatch.setattr(
+            mgr, "_switch_context_locked",
+            lambda *a, **k: pytest.fail("waiting_human must not be delivered"))
+        mgr._flush_next_locked(conn, role)
+        row = conn.execute(
+            "SELECT payload_json FROM audit WHERE action='queue.dropped' "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+        assert row is not None
+        payload = json.loads(row["payload_json"])
+        assert payload["run_id"] == "R-WAIT"
+        assert payload["reason"] == "run_became_non_dispatchable"
+        assert conn.execute(
+            "SELECT status FROM runs WHERE id='R-WAIT'").fetchone()[0] == "suspended"
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+def test_stale_step_wake_drop_reason_is_distinct(tmp_path, monkeypatch):
+    import json
+    from anvil.services import workflow as wf_service
+    conn, mgr = _queue_conn(tmp_path, monkeypatch)
+    try:
+        wf = wf_service.create_workflow(conn, "T-Q", {"steps": [
+            {"id": "S1", "title": "s", "role": "qa"}]})
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved' "
+            "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+        conn.commit()
+        _seed_queue_run(conn, "R-STEP", suspend_kind="idle",
+                        workflow_id=wf["id"], step_id="S1")
+        role = mgr._role("qa")
+        role.queue.append(_queue_item("R-STEP"))
+        monkeypatch.setattr(
+            mgr, "_switch_context_locked",
+            lambda conn_, r, item: mgr._send_locked(conn_, r, item))
+        mgr._flush_next_locked(conn, role)
+        row = conn.execute(
+            "SELECT payload_json FROM audit WHERE action='queue.dropped' "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+        assert row is not None
+        assert json.loads(row["payload_json"])["reason"] == "stale_step_wake"
+        assert conn.execute(
+            "SELECT 1 FROM audit WHERE action='delivery.stale_step_wake' "
+            "AND role_slug='qa'").fetchone() is not None
+    finally:
+        conn.close()
+        mgr.shutdown()

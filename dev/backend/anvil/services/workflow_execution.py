@@ -1,6 +1,7 @@
 """Workflow 执行层：推进、提交、重试/重启、租约续期与失败收口。"""
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
@@ -404,6 +405,31 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
     )
 
 
+def _emit_dispatch_deferred_once(conn: sqlite3.Connection, wf: dict,
+                                 step: dict, role: str | None,
+                                 payload: dict) -> bool:
+    """Emit dispatch.deferred once per unchanged reason (avoid per-tick spam)."""
+    row = conn.execute(
+        "SELECT payload_json FROM events WHERE event_type='dispatch.deferred' "
+        "AND task_id=? AND step_id=? ORDER BY id DESC LIMIT 1",
+        (wf["task_id"], step["step_id"])).fetchone()
+    if row is not None:
+        try:
+            if json.dumps(jloads(row["payload_json"], {}), ensure_ascii=False,
+                          sort_keys=True) == json.dumps(
+                              payload, ensure_ascii=False, sort_keys=True):
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+    ledger.emit(
+        conn, "dispatch.deferred", task_id=wf["task_id"],
+        workflow_id=wf["id"], execution_no=wf.get("execution_no"),
+        step_id=step["step_id"], slice_key=step.get("cycle_key"),
+        actor_type="system", actor="scheduler",
+        payload=payload)
+    return True
+
+
 def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
     """诊断 pending 步骤为何没有被 advance 激活（只读，不改变状态）。"""
     from . import governance
@@ -455,6 +481,16 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
                     governance.check_claim_allowed(conn, dict(task), role)
                 except ConflictError as exc:
                     reasons.append(f"governance={exc}")
+                try:
+                    from . import dispatch_policy
+                    policy_decision = dispatch_policy.guard(
+                        conn, dict(task), role, audit=False, audit_allow=False)
+                    if dispatch_policy.should_block(policy_decision):
+                        reasons.append(
+                            f"dispatch_policy={policy_decision.outcome}:"
+                            f"{policy_decision.reason}")
+                except Exception:  # noqa: BLE001
+                    pass
             lease = conn.execute(
                 "SELECT id, holder, expires_at FROM leases WHERE resource_type='step' "
                 "AND resource_key=? AND status='active'",
@@ -557,13 +593,9 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         if s.get("kind") == "decision":
             pending_green = _pending_green_checks(conn, wf, s)
             if pending_green:
-                ledger.emit(
-                    conn, "dispatch.deferred", task_id=wf["task_id"],
-                    workflow_id=wid, execution_no=wf.get("execution_no"),
-                    step_id=s["step_id"], slice_key=s.get("cycle_key"),
-                    actor_type="system", actor="scheduler",
-                    payload={"reason": "green_checks_pending",
-                             "jobs": pending_green})
+                _emit_dispatch_deferred_once(
+                    conn, wf, s, s.get("role_slug"),
+                    {"reason": "green_checks_pending", "jobs": pending_green})
                 continue
         # human authority decision: no AI decider run at all — dependencies are
         # enough to open the packet and put it in the human inbox.
@@ -628,25 +660,37 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 workflow_state.update_step_fields(
                     conn, wid, s["step_id"], {"failure_reason": reason},
                     from_statuses=("pending",))
-                ledger.emit(
-                    conn, "dispatch.deferred", task_id=wf["task_id"],
-                    workflow_id=wid, execution_no=wf.get("execution_no"),
-                    step_id=s["step_id"], slice_key=s.get("cycle_key"),
-                    actor_type="system", actor="scheduler",
-                    payload={"role": role, "reason": "runtime_unavailable",
-                             "detail": reason})
+            _emit_dispatch_deferred_once(
+                conn, wf, s, role,
+                {"role": role, "reason": "runtime_unavailable",
+                 "detail": reason})
             continue
         if task:
             from . import governance
             try:
                 governance.check_claim_allowed(conn, dict(task), role)
             except ConflictError as exc:
-                ledger.emit(
-                    conn, "dispatch.deferred", task_id=wf["task_id"],
-                    workflow_id=wid, execution_no=wf.get("execution_no"),
-                    step_id=s["step_id"], actor_type="system", actor="scheduler",
-                    payload={"role": role, "reason": str(exc)},
-                )
+                facts = getattr(exc, "facts", None)
+                _emit_dispatch_deferred_once(
+                    conn, wf, s, role,
+                    {"role": role, "reason": "governance_denied",
+                     "detail": str(exc), "blocked_by": "governance",
+                     "claim_denial": facts})
+                continue
+            from . import dispatch_policy
+            decision = dispatch_policy.guard(
+                conn, dict(task), role, now=now_iso(),
+                surface="workflow_step", audit=True, audit_allow=False)
+            if dispatch_policy.should_block(decision):
+                facts = {k: v for k, v in decision.as_dict().items()
+                         if k != "observed_at"}
+                _emit_dispatch_deferred_once(
+                    conn, wf, s, role,
+                    {"role": role, "reason": decision.outcome,
+                     "scope": decision.scope, "detail": decision.reason,
+                     "runtime_id": decision.runtime_id,
+                     "backoff_until": decision.backoff_until,
+                     "dispatch_policy": facts})
                 continue
         try:
             lease = leases.acquire(

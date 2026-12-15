@@ -681,8 +681,10 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         run = route.get("run")
         if orchestrator is not None and run and not route.get("queued"):
             try:
+                event = ("resume" if str(run.get("status")) == "suspended"
+                         else "wake")
                 orchestrator.pump(
-                    request.app.state.db_path, run["id"], "wake", {})
+                    request.app.state.db_path, run["id"], event, {})
             except Exception:  # noqa: BLE001 —— 回复已落库，pump 失败由调度重试
                 logger.exception("reply run pump failed run=%s", run["id"])
     if settled is not None:

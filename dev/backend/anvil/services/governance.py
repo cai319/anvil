@@ -5,6 +5,7 @@ owner 口径：成本统一用 token 量，不计算金额；Token 预算未设�
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -43,6 +44,43 @@ class ClaimDenied(ConflictError):
         super().__init__(message)
         self.facts = dict(facts or {})
         self.facts.setdefault("message", message)
+
+
+ADMISSION_ALLOWED = "allowed"
+ADMISSION_REUSED = "reused"
+ADMISSION_BLOCKED = "blocked"
+
+
+@dataclass(frozen=True)
+class AdmissionResult:
+    """Structured outcome of the shared step-less run admission gate.
+
+    ``outcome`` is one of ``allowed`` (caller may create), ``reused`` (an
+    existing non-terminal run matches and coalesces) or ``blocked`` (explicit
+    ``reason``/``blocked_by``; callers must not fall back to another path).
+    """
+
+    outcome: str
+    allowed: bool
+    reused: bool = False
+    run: dict | None = None
+    run_id: str | None = None
+    reason: str | None = None
+    blocked_by: str | None = None
+    facts: dict | None = None
+    decision: dict | None = None
+
+    def as_dict(self) -> dict:
+        return {
+            "outcome": self.outcome,
+            "allowed": self.allowed,
+            "reused": self.reused,
+            "run_id": self.run_id,
+            "reason": self.reason,
+            "blocked_by": self.blocked_by,
+            "facts": self.facts,
+            "decision": self.decision,
+        }
 
 
 def get_setting(conn: sqlite3.Connection, key: str, default=None):
@@ -130,18 +168,22 @@ def runtime_of_role(conn: sqlite3.Connection, role: str,
 # 集合来自 `anvil.run_status.EXECUTING_RUN_STATUSES`（单一来源，T36）。
 
 
-def _active_run_rows(conn: sqlite3.Connection):
+def _active_run_rows(conn: sqlite3.Connection, *,
+                     exclude_run_id: str | None = None):
     """当前活跃 run（正在创建/投影/运行）；空闲 claim 与挂起会话不占并发额度。"""
-    return conn.execute(
-        "SELECT role_slug, task_id FROM runs WHERE status IN "
-        f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
-        run_status.EXECUTING_RUN_STATUSES,
-    ).fetchall()
+    q = ("SELECT role_slug, task_id FROM runs WHERE status IN "
+         f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})")
+    params: list = list(run_status.EXECUTING_RUN_STATUSES)
+    if exclude_run_id:
+        q += " AND id<>?"
+        params.append(str(exclude_run_id))
+    return conn.execute(q, params).fetchall()
 
 
 def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None,
-                  *, role_definitions: dict[str, dict] | None = None) -> int:
-    rows = _active_run_rows(conn)
+                  *, role_definitions: dict[str, dict] | None = None,
+                  exclude_run_id: str | None = None) -> int:
+    rows = _active_run_rows(conn, exclude_run_id=exclude_run_id)
     if runtime_id is None:
         return len(rows)
     # 一次取角色定义后按 runtime 归属计数；不再为每个角色单独查 roles。
@@ -154,36 +196,43 @@ def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None,
     )
 
 
-def _role_active_count(conn: sqlite3.Connection, role: str) -> int:
-    row = conn.execute(
-        "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN "
-        f"({run_status.sql_placeholders(run_status.CONCURRENCY_RUN_STATUSES)})",
-        (role, *run_status.CONCURRENCY_RUN_STATUSES),
-    ).fetchone()
+def _role_active_count(conn: sqlite3.Connection, role: str,
+                       *, exclude_run_id: str | None = None) -> int:
+    q = ("SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN "
+         f"({run_status.sql_placeholders(run_status.CONCURRENCY_RUN_STATUSES)})")
+    params: list = [role, *run_status.CONCURRENCY_RUN_STATUSES]
+    if exclude_run_id:
+        q += " AND id<>?"
+        params.append(str(exclude_run_id))
+    row = conn.execute(q, params).fetchone()
     return int(row["n"])
 
 
-def _active_role_rows(conn: sqlite3.Connection):
+def _active_role_rows(conn: sqlite3.Connection, *,
+                      exclude_run_id: str | None = None):
     """角色额度统计口径（projecting/running）；created 只是排队项。"""
-    return conn.execute(
-        "SELECT role_slug FROM runs WHERE status IN "
-        f"({run_status.sql_placeholders(run_status.CONCURRENCY_RUN_STATUSES)})",
-        run_status.CONCURRENCY_RUN_STATUSES,
-    ).fetchall()
+    q = ("SELECT role_slug FROM runs WHERE status IN "
+         f"({run_status.sql_placeholders(run_status.CONCURRENCY_RUN_STATUSES)})")
+    params: list = list(run_status.CONCURRENCY_RUN_STATUSES)
+    if exclude_run_id:
+        q += " AND id<>?"
+        params.append(str(exclude_run_id))
+    return conn.execute(q, params).fetchall()
 
 
 def _pool_occupants(conn: sqlite3.Connection, pool: str, *,
                     role: str | None = None, runtime_id: str | None = None,
-                    role_definitions: dict[str, dict] | None = None) -> dict:
+                    role_definitions: dict[str, dict] | None = None,
+                    exclude_run_id: str | None = None) -> dict:
     """当前占用该额度池的角色/运行时（供结构化拒绝事实展示）。
 
     口径与计数保持一致：角色池只看 projecting/running（created 不占角色额度），
     运行时/系统池看 EXECUTING（含 created）。
     """
     if pool == "role":
-        rows = _active_role_rows(conn)
+        rows = _active_role_rows(conn, exclude_run_id=exclude_run_id)
     else:
-        rows = _active_run_rows(conn)
+        rows = _active_run_rows(conn, exclude_run_id=exclude_run_id)
     definitions = (role_definitions if role_definitions is not None
                    else _load_role_definitions(conn))
     roles: set[str] = set()
@@ -414,15 +463,6 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
         # same runtime (observability only; never decides enforcement).
         runtime_incidents = dispatch_policy.load_runtime_incidents(conn)
 
-        def _enforced_skip_audit(task_id: str, role: str | None,
-                                 decision, surface: str) -> None:
-            """Record why enforcement skipped a wake (not only claim denials)."""
-            ledger.emit_audit(
-                conn, role_slug=role, task_id=task_id,
-                action="dispatch.enforced",
-                payload=jdumps({"surface": surface, **decision.as_dict()}),
-                now=now)
-
         def _dispatch_decision(task_row: dict, role: str):
             runtime_id = runtime_of_role(
                 conn, role, role_definitions=role_definitions)
@@ -433,14 +473,15 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                         dispatch_policy.load_runtime_history(
                             conn, runtime_id, now=now))
                 runtime_history = runtime_history_cache[runtime_id]
-            return dispatch_policy.evaluate(
+            return dispatch_policy.guard(
                 conn, task_row, role, now=now, runtime_id=runtime_id,
                 runtime_history=runtime_history,
                 # An absent incident is passed as ``{}`` (known-empty) so the
                 # evaluator does not fall back to a per-candidate DB query.
                 runtime_incident=(runtime_incidents.get(runtime_id, {})
                                   if runtime_id else {}),
-                circuit_resets=circuit_resets, audit_allow=False)
+                circuit_resets=circuit_resets, audit_allow=False,
+                surface="scheduler")
         for t in conn.execute(
             "SELECT * FROM tasks WHERE status='todo' AND archived_at IS NULL "
             "AND NOT EXISTS ("
@@ -476,12 +517,12 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                     # decision surface. While the flag is off the decision is
                     # audited only; dispatch ordering is unchanged.
                     decision = _dispatch_decision(task_dict, role)
-                    if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
+                    if not decision.allows_dispatch() and dispatch_policy.should_block(decision):
                         blocked.append(
                             f"{role}: {decision.outcome}: {decision.reason}")
-                        _enforced_skip_audit(t["id"], role, decision, "scheduler")
                         continue
-                    if _wake(conn, role, t["id"]):
+                    if _wake(conn, role, t["id"],
+                             role_definitions=role_definitions):
                         woken += 1
                         woke = True
                 if not woke:
@@ -492,19 +533,15 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                         # Structured claim-denial facts: the alert and the HTTP
                         # error render this same object, never parse the prose.
                         payload["claim_denials"] = blocked_facts
-                    ledger.emit_audit(
-                        conn, role_slug=None,
-                        task_id=t["id"],
-                        action="starvation",
-                        payload=jdumps(payload),
-                        now=now)
+                    dispatch_policy._audit_once(
+                        conn, action="starvation", role_slug=None,
+                        task_id=t["id"], payload=payload, now=now)
                     # 被治理闸门卡住：blockage 模块记录首次阻塞/原因历史（#304）。
                     # 可见告警仍沿用旧口径：只有委派子任务会 @ PM/父步骤角色。
                     starvation_service.observe_gate(
                         conn, t["id"], reason, now,
                         facts=(blocked_facts[0] if blocked_facts else None))
-                    if str(t["type"] or "") == "delegation":
-                        starvation_service.alert(conn, t["id"], now)
+                    starvation_service.alert(conn, t["id"], now)
                     starved += 1
                 else:
                     starvation_service.clear(conn, t["id"])
@@ -516,28 +553,29 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                 role_definitions=role_definitions)
             if role:
                 decision = _dispatch_decision(task_dict, role)
-                if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
-                    _enforced_skip_audit(t["id"], role, decision, "scheduler")
-                    ledger.emit_audit(
-                        conn, role_slug=None,
+                if not decision.allows_dispatch() and dispatch_policy.should_block(decision):
+                    dispatch_policy._audit_once(
+                        conn, action="starvation", role_slug=None,
                         task_id=t["id"],
-                        action="starvation",
-                        payload=jdumps({
+                        payload={
                             "reason": f"{decision.outcome}: {decision.reason}",
+                            "outcome": decision.outcome,
+                            "scope": decision.scope,
                             "dispatch_policy": decision.as_dict(),
-                        }),
+                        },
                         now=now)
                     starved += 1
-                elif _wake(conn, role, t["id"]):
+                elif _wake(conn, role, t["id"],
+                           role_definitions=role_definitions):
                     woken += 1
             else:
-                # 饥饿升级：无 eligible agent → 审计告警
-                ledger.emit_audit(
-                    conn, role_slug=None,
-                    task_id=t["id"],
-                    action="starvation",
-                    payload=jdumps({"reason": "no eligible agent"}),
-                    now=now)
+                # 饥饿升级：无 eligible agent → 记录阻塞并告警（不只 delegation）
+                reason = "no eligible agent"
+                dispatch_policy._audit_once(
+                    conn, action="starvation", role_slug=None,
+                    task_id=t["id"], payload={"reason": reason}, now=now)
+                starvation_service.observe_gate(conn, t["id"], reason, now)
+                starvation_service.alert(conn, t["id"], now)
                 starved += 1
         starvation_service.prune(conn)
     conn.commit()
@@ -727,18 +765,282 @@ def _assigned_roles(conn: sqlite3.Connection, task_id: str) -> list[str]:
     return roster_roles(conn, task_id)
 
 
-def _wake(conn: sqlite3.Connection, role: str, task_id: str) -> bool:
-    """唤醒：为该任务创建 run（created，快照+worktree）并记审计；已有活跃 run 则跳过。"""
+def _as_task_dict(task) -> dict:
+    if isinstance(task, sqlite3.Row):
+        return dict(task)
+    if isinstance(task, dict):
+        return dict(task)
+    try:
+        return dict(task)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def find_step_less_run(conn: sqlite3.Connection, task_id: str, role: str,
+                       *, stage: str | None = None,
+                       any_stage: bool = False) -> dict | None:
+    """Latest non-terminal step-less run for ``(task, role, stage)``."""
+    q = ("SELECT * FROM runs WHERE task_id=? AND role_slug=? "
+         "AND status NOT IN "
+         f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
+         "AND COALESCE(step_id,'')=''")
+    params: list = [task_id, role]
+    if not any_stage:
+        q += " AND COALESCE(stage,'')=?"
+        params.append(str(stage or ""))
+    q += " ORDER BY started_at DESC, rowid DESC LIMIT 1"
+    row = conn.execute(q, params).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _admission_blocked(*, reason: str, blocked_by: str,
+                       facts: dict | None = None,
+                       decision: dict | None = None) -> AdmissionResult:
+    return AdmissionResult(
+        outcome=ADMISSION_BLOCKED, allowed=False, reason=reason,
+        blocked_by=blocked_by, facts=facts, decision=decision)
+
+
+def _audit_admission_blocked(conn: sqlite3.Connection, *,
+                             result: AdmissionResult, task_id: str | None,
+                             role: str | None, stage: str | None,
+                             surface: str, now: str | None = None) -> None:
+    if result.allowed:
+        return
+    from . import dispatch_policy
+    payload: dict = {
+        "surface": surface,
+        "role": role,
+        "stage": stage or None,
+        "blocked_by": result.blocked_by,
+        "outcome": "blocked",
+        "reason": result.reason,
+    }
+    if result.facts:
+        payload["facts"] = result.facts
+        payload["claim_denial"] = result.facts
+        payload["outcome"] = result.facts.get("pool") or "blocked"
+    if result.decision:
+        decision = result.decision
+        payload.update({
+            "outcome": decision.get("outcome"),
+            "scope": decision.get("scope"),
+            "runtime_id": decision.get("runtime_id"),
+            "backoff_until": decision.get("backoff_until"),
+            "reason": decision.get("reason") or result.reason,
+            "enforced": decision.get("enforced"),
+            "evidence": decision.get("evidence"),
+            "dispatch_policy": decision,
+        })
+    try:
+        dispatch_policy._audit_once(
+            conn, action="dispatch.suppressed",
+            role_slug=role, task_id=task_id, payload=payload,
+            now=now or now_iso())
+    except Exception:  # noqa: BLE001 —— audit must not break admission
+        pass
+
+
+def admission_gate(conn: sqlite3.Connection, task, role: str, *,
+                   stage: str | None = None,
+                   work_class: str | None = None,
+                   now: str | None = None,
+                   surface: str = "dispatch",
+                   exclude_run_id: str | None = None,
+                   role_definitions: dict[str, dict] | None = None,
+                   audit: bool = True,
+                   check_runtime_env: bool = True) -> AdmissionResult:
+    """Run the shared admission gates for a step-less run dispatch.
+
+    Reuses the claim gate (freeze/budget/concurrency), the runtime
+    environment guard and the shared dispatch guard (provider runtime circuit
+    always enforced; transient circuits follow ``DISPATCH_CIRCUIT_BREAKER``).
+    Returns a structured :class:`AdmissionResult`; never raises for a denied
+    dispatch.
+    """
+    task_dict = _as_task_dict(task)
+    task_id = str(task_dict.get("id") or "") or None
+    role = str(role or "")
+    stage = stage or None
+    try:
+        resolved = resolve_work_class(conn, task_dict, work_class)
+    except ClaimDenied as exc:
+        result = _admission_blocked(
+            reason=str(exc), blocked_by="governance", facts=exc.facts)
+        if audit:
+            _audit_admission_blocked(
+                conn, result=result, task_id=task_id, role=role,
+                stage=stage, surface=surface, now=now)
+        return result
+    try:
+        check_claim_allowed(
+            conn, task_dict, role, work_class=resolved,
+            role_definitions=role_definitions, exclude_run_id=exclude_run_id)
+    except ClaimDenied as exc:
+        result = _admission_blocked(
+            reason=str(exc), blocked_by="governance", facts=exc.facts)
+        if audit:
+            _audit_admission_blocked(
+                conn, result=result, task_id=task_id, role=role,
+                stage=stage, surface=surface, now=now)
+        return result
+    except ConflictError as exc:
+        facts = {
+            "work_class": resolved, "pool": "governance",
+            "pool_name": "governance", "current": None, "limit": None,
+            "occupants": {"roles": [], "runtimes": []}, "message": str(exc),
+        }
+        result = _admission_blocked(
+            reason=str(exc), blocked_by="governance", facts=facts)
+        if audit:
+            _audit_admission_blocked(
+                conn, result=result, task_id=task_id, role=role,
+                stage=stage, surface=surface, now=now)
+        return result
+
+    if check_runtime_env:
+        from . import sandbox as sandbox_service
+        try:
+            ready, unavailable = sandbox_service.runtime_dispatch_guard(
+                conn, role_slug=role, task=task_dict)
+        except Exception as exc:  # noqa: BLE001 —— check failure denies dispatch
+            ready, unavailable = False, f"runtime dispatch guard failed: {exc}"
+        if not ready:
+            result = _admission_blocked(
+                reason=str(unavailable or "runtime unavailable"),
+                blocked_by="runtime_env",
+                facts={"message": str(unavailable or "runtime unavailable")})
+            if audit:
+                _audit_admission_blocked(
+                    conn, result=result, task_id=task_id, role=role,
+                    stage=stage, surface=surface, now=now)
+            return result
+
+    from . import dispatch_policy
+    runtime_id = None
+    if role_definitions is not None:
+        runtime_id = runtime_of_role(
+            conn, role, role_definitions=role_definitions)
+    decision = dispatch_policy.guard(
+        conn, task_dict, role, now=now, surface=surface,
+        audit=audit, audit_allow=False, runtime_id=runtime_id)
+    if dispatch_policy.should_block(decision):
+        result = _admission_blocked(
+            reason=f"{decision.outcome}: {decision.reason}",
+            blocked_by="dispatch_policy", decision=decision.as_dict())
+        if audit:
+            _audit_admission_blocked(
+                conn, result=result, task_id=task_id, role=role,
+                stage=stage, surface=surface, now=now)
+        return result
+    return AdmissionResult(
+        outcome=ADMISSION_ALLOWED, allowed=True,
+        decision=decision.as_dict())
+
+
+def admit_step_less_run(conn: sqlite3.Connection, *, task, role: str,
+                        stage: str | None = None,
+                        create=None,
+                        work_class: str | None = None,
+                        now: str | None = None,
+                        surface: str = "dispatch",
+                        role_definitions: dict[str, dict] | None = None,
+                        audit: bool = True,
+                        check_runtime_env: bool = True,
+                        commit: bool = True,
+                        any_stage: bool = False) -> AdmissionResult:
+    """Transactional admission for a step-less run (create or reuse).
+
+    One non-terminal run per ``(task, role, stage)`` (queued/suspended
+    included): an existing run is returned as ``reused`` and ``create`` is not
+    invoked. Otherwise gates run and ``create`` builds the run inside the same
+    write transaction. A blocked outcome carries an explicit reason so callers
+    can audit it and must not fall back to another run path.
+    """
+    from . import runs as runs_service  # noqa: F401 —— callers may pass create
+    task_dict = _as_task_dict(task)
+    task_id = str(task_dict.get("id") or "")
+    role = str(role or "")
+    if not task_id or not role:
+        result = _admission_blocked(
+            reason="task_id and role are required for admission",
+            blocked_by="governance")
+        if audit:
+            _audit_admission_blocked(
+                conn, result=result, task_id=task_id or None, role=role or None,
+                stage=stage, surface=surface, now=now)
+        return result
+
+    began = False
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        began = True
+    try:
+        existing = find_step_less_run(
+            conn, task_id, role, stage=stage, any_stage=any_stage)
+        if existing is not None:
+            result = AdmissionResult(
+                outcome=ADMISSION_REUSED, allowed=True, reused=True,
+                run=existing, run_id=existing.get("id"))
+            if began and commit:
+                conn.commit()
+            return result
+        gate = admission_gate(
+            conn, task_dict, role, stage=stage, work_class=work_class,
+            now=now, surface=surface, role_definitions=role_definitions,
+            audit=audit, check_runtime_env=check_runtime_env)
+        if not gate.allowed:
+            # Always persist the blocked audit and release the write lock; no
+            # run was created, so there is nothing to defer to the caller.
+            if began:
+                conn.commit()
+            return gate
+        if create is None:
+            result = AdmissionResult(
+                outcome=ADMISSION_ALLOWED, allowed=True,
+                decision=gate.decision)
+            if began and commit:
+                conn.commit()
+            return result
+        run = create()
+        run_dict = runs_service.get_run(conn, run["id"]) if isinstance(run, dict) else None
+        result = AdmissionResult(
+            outcome=ADMISSION_ALLOWED, allowed=True, run=run_dict or run,
+            run_id=(run.get("id") if isinstance(run, dict) else None),
+            decision=gate.decision)
+        if began and commit:
+            conn.commit()
+        return result
+    except BaseException:
+        if began:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+        raise
+
+
+def _wake(conn: sqlite3.Connection, role: str, task_id: str, *,
+          role_definitions: dict[str, dict] | None = None) -> bool:
+    """唤醒：为该任务创建 run（created，快照+worktree）并记审计；已有活跃 run 则跳过。
+
+    Goes through the shared transactional admission: one non-terminal
+    step-less run per (task, role), governance/runtime/dispatch gates included.
+    """
     from . import runs as runs_service  # 惰性导入避免 tasks↔governance↔runs 循环
 
-    existing = conn.execute(
-        "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-        "AND status IN ('created','projecting','running','submitted','reviewing')",
-        (task_id, role),
-    ).fetchone()
-    if existing:
+    task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if task is None:
         return False
-    runs_service.create_run(conn, role, task_id)
+    result = admit_step_less_run(
+        conn, task=dict(task), role=role, stage=None, any_stage=True,
+        surface="governance._wake",
+        role_definitions=role_definitions,
+        create=lambda: runs_service.create_run(
+            conn, role, task_id, commit=False),
+    )
+    if not result.allowed or result.reused:
+        return False
     ledger.emit_audit(
         conn, role_slug=role,
         task_id=task_id,
@@ -765,7 +1067,8 @@ def set_freeze(conn: sqlite3.Connection, frozen: bool) -> dict:
 
 def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
                         *, work_class: str | None = None,
-                        role_definitions: dict[str, dict] | None = None) -> None:
+                        role_definitions: dict[str, dict] | None = None,
+                        exclude_run_id: str | None = None) -> None:
     """认领前的治理闸门：全场冻结 / 每日 Token 预算达限 / 并发达限 → ClaimDenied(409)。
 
     ``work_class`` 缺省按 execution；closeout/verification 可使用保留槽位，
@@ -797,10 +1100,12 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
         cap = _reserved_cap(
             max_parallel, limits["closeout_reserve_role"],
             work_class=resolved)
-        active = _role_active_count(conn, role)
+        active = _role_active_count(
+            conn, role, exclude_run_id=exclude_run_id)
         if active >= cap:
             occupants = _pool_occupants(
-                conn, "role", role=role, role_definitions=role_definitions)
+                conn, "role", role=role, role_definitions=role_definitions,
+                exclude_run_id=exclude_run_id)
             reserved_note = (
                 f", reserved for {', '.join(sorted(RESERVED_WORK_CLASSES))}"
                 if resolved == WORK_CLASS_EXECUTION else "")
@@ -820,11 +1125,13 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
         work_class=resolved)
     if runtime_id is not None:
         active = _active_count(
-            conn, runtime_id, role_definitions=role_definitions)
+            conn, runtime_id, role_definitions=role_definitions,
+            exclude_run_id=exclude_run_id)
         if active >= runtime_cap:
             occupants = _pool_occupants(
                 conn, "runtime", runtime_id=runtime_id,
-                role_definitions=role_definitions)
+                role_definitions=role_definitions,
+                exclude_run_id=exclude_run_id)
             message = (
                 f"runtime {runtime_id} concurrency limit {runtime_cap} reached "
                 f"(work class {resolved}, current {active})")
@@ -835,10 +1142,11 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
 
     # 并发闸门：系统级（对所有工作类别一致，保留槽位不豁免系统上限）
     system_cap = limits["max_parallel_system"]
-    system_active = _active_count(conn)
+    system_active = _active_count(conn, exclude_run_id=exclude_run_id)
     if system_active >= system_cap:
         occupants = _pool_occupants(
-            conn, "system", role_definitions=role_definitions)
+            conn, "system", role_definitions=role_definitions,
+            exclude_run_id=exclude_run_id)
         message = (
             f"system concurrency limit {system_cap} reached "
             f"(work class {resolved}, current {system_active})")
