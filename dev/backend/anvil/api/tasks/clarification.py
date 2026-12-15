@@ -1,15 +1,16 @@
 """Task brief clarification lifecycle."""
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 
 from ... import services
 from ...deps import Auth, get_auth, get_db, require_human
 from ...services.tasks import ConflictError
 from .. import events
+from .. import jobs as jobs_api
 from ._core import (
     _assert_session_task, _assignee_slugs, _clarification_planner,
-    _start_planner_run, router,
+    _deferred_orchestrator, _start_planner_run, router,
 )
 
 
@@ -34,7 +35,8 @@ def get_clarification_ledger(tid: str, conn=Depends(get_db),
 
 
 @router.post("/{tid}/clarification/start", status_code=201)
-def start_clarification(tid: str, request: Request, body: dict | None = None,
+def start_clarification(tid: str, request: Request, response: Response,
+                        body: dict | None = None,
                         conn=Depends(get_db), auth: Auth = Depends(require_human)):
     """human 主动开始/重新开始首次规划前的澄清。"""
     _assert_session_task(conn, auth, tid)
@@ -46,10 +48,15 @@ def start_clarification(tid: str, request: Request, body: dict | None = None,
     try:
         services.clarification.start(
             conn, tid, planner=planner, actor="human", reason=reason)
+        orchestrator = _deferred_orchestrator(
+            request, auth=auth, owner_role=auth.role, owner_task_id=tid,
+            defer_pump=True)
         run = services.clarification.start_clarify_run(
             conn, request.app.state.db_path,
-            getattr(request.app.state, "orchestrator", None),
+            orchestrator,
             tid, planner, assignees=_assignee_slugs(conn, tid), reason=reason)
+        jobs_api.set_job_header(
+            response, getattr(orchestrator, "last_job", None))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": tid, "kind": "clarify"})
@@ -88,6 +95,7 @@ def save_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
 
 @router.post("/{tid}/clarification/confirm")
 def confirm_clarification(tid: str, body: dict, request: Request,
+                          response: Response,
                           conn=Depends(get_db), auth: Auth = Depends(require_human)):
     """human 确认简报：写版本/强度，自动启动 planner run。"""
     _assert_session_task(conn, auth, tid)
@@ -108,13 +116,14 @@ def confirm_clarification(tid: str, body: dict, request: Request,
         raise HTTPException(status_code=422, detail=str(exc))
     run = _start_planner_run(
         conn, request, tid, planner, _assignee_slugs(conn, tid),
-        replace_active=True)
+        replace_active=True, response=response, auth=auth, defer_pump=True)
     return {"clarification": services.clarification.get_state(conn, tid),
             "run": run}
 
 
 @router.post("/{tid}/clarification/skip")
-def skip_clarification(tid: str, request: Request, body: dict | None = None,
+def skip_clarification(tid: str, request: Request, response: Response,
+                       body: dict | None = None,
                        conn=Depends(get_db), auth: Auth = Depends(require_human)):
     """human 跳过澄清：按今天的行为启动 planner（无简报）。"""
     _assert_session_task(conn, auth, tid)
@@ -130,13 +139,14 @@ def skip_clarification(tid: str, request: Request, body: dict | None = None,
         raise HTTPException(status_code=409, detail=str(exc))
     run = _start_planner_run(
         conn, request, tid, planner, _assignee_slugs(conn, tid),
-        replace_active=True)
+        replace_active=True, response=response, auth=auth, defer_pump=True)
     return {"clarification": services.clarification.get_state(conn, tid),
             "run": run}
 
 
 @router.put("/{tid}/clarification/brief")
 def edit_clarification_brief(tid: str, body: dict, request: Request,
+                             response: Response,
                              conn=Depends(get_db),
                              auth: Auth = Depends(require_human)):
     """human 编辑已确认简报；有活跃 planner run / pending 草案时拒绝。
@@ -168,7 +178,8 @@ def edit_clarification_brief(tid: str, body: dict, request: Request,
             planner = _clarification_planner(conn, task)
             _start_planner_run(
                 conn, request, tid, planner, _assignee_slugs(conn, tid),
-                replace_active=True)
+                replace_active=True, response=response, auth=auth,
+                defer_pump=True)
     # API 契约不变：成功响应仍是澄清状态（plan 事件已被 _start_planner_run 发布）。
     return services.clarification.get_state(conn, tid)
 

@@ -2407,6 +2407,43 @@ def _migrate_lobby_indexes_v1(conn: sqlite3.Connection) -> None:
         "ON runs(task_id, role_slug, started_at DESC)")
 
 
+def _migrate_background_jobs_v1(conn: sqlite3.Connection) -> None:
+    """#453: additive background job ledger (idempotent; SCHEMA_VERSION stays 5).
+
+    Stores the unified background job records so job status/idempotency/retry
+    survive process restarts; handlers never hold a connection across work.
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS background_jobs (
+            id               TEXT PRIMARY KEY,
+            kind             TEXT NOT NULL,
+            status           TEXT NOT NULL,
+            idempotency_key  TEXT,
+            payload_json     TEXT NOT NULL DEFAULT '{}',
+            result_json      TEXT,
+            error            TEXT,
+            attempts         INTEGER NOT NULL DEFAULT 0,
+            max_attempts     INTEGER NOT NULL DEFAULT 1,
+            timeout_seconds  REAL,
+            owner_role       TEXT,
+            owner_task_id    TEXT,
+            created_at       TEXT NOT NULL,
+            started_at       TEXT,
+            finished_at      TEXT,
+            updated_at       TEXT NOT NULL
+        )""")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_background_jobs_idempotency "
+        "ON background_jobs(kind, idempotency_key) "
+        "WHERE idempotency_key IS NOT NULL")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_background_jobs_status "
+        "ON background_jobs(status, created_at)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_background_jobs_owner "
+        "ON background_jobs(owner_role, created_at DESC)")
+
+
 def _migrate_retention_indexes_v1(conn: sqlite3.Connection) -> None:
     """#452: history retention cutoff / rollback lookup indexes (idempotent).
 

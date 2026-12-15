@@ -664,6 +664,64 @@
         "Retention policy knobs: HISTORY_EVENT_RETENTION_DAYS, HISTORY_AUDIT_RETENTION_DAYS, HISTORY_LEASE_RETENTION_DAYS, LESSON_RETRIEVAL_EVENT_RETENTION_DAYS, RUN_CHECKPOINT_RETENTION_DAYS, TASK_WORKSPACE_RETENTION_DAYS, ROLE_RUN_HOME_RETENTION_HOURS, ROLE_LOG_RETENTION_DAYS, SANDBOX_*_RETENTION_DAYS, BACKUP_KEEP_DAYS; space maintenance via HISTORY_RETENTION_VACUUM/ANALYZE.",
         "Additive index migration _migrate_retention_indexes_v1 keeps SCHEMA_VERSION=5 (ADR-0009); existing area 7 and earlier areas are unchanged."
       ]
+    },
+    {
+      "id": "10",
+      "title": "background jobs & async task-delete cleanup (#453)",
+      "summary": "Unified persisted background job module (submit/idempotency/timeout/retry/result-error, bounded worker pool independent from the HTTP request threadpool, no long DB transaction/connection) plus async modes for issue-tracker test, role/report generation, sandbox self-check, dispatch preparation and task-delete workspace/worktree/log cleanup. Task delete commits DB transition immediately and returns; cleanup failures are visible/retryable and HistoryRetention orphan cleanup reclaims deleted workspaces and orphan worktrees as fallback.",
+      "criteria": [
+        "统一后台 job 接口：提交返回 job 标识/状态，支持超时、幂等、重试与结果/错误查询；独立有界 worker 池不占用请求线程池、不持有长数据库事务/连接",
+        "长耗时操作（issue-tracker 测试、角色/报告生成、沙箱自检、dispatch 准备）支持快速返回 job handle，既有同步行为/权限边界保持兼容",
+        "任务删除先完成数据库状态迁移并快速返回；workspace/worktree/logs 异步清理、失败可见可重试，HistoryRetention 孤儿清理兜底，删除后不可见不可复活语义保持",
+        "API/Service/CLI/前端回归与新增快速返回、job 状态、幂等、超时、重试、有界并发隔离用例通过并纳入验收基线"
+      ],
+      "checks": [
+        {
+          "label": "Background job core: submit/idempotency/timeout/retry/bounded pool/no long DB connection",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_background_jobs.py",
+            "tests/api/test_background_jobs_api.py",
+            "tests/cli/test_jobs_cli.py"
+          ]
+        },
+        {
+          "label": "Task delete async state transition, retryable cleanup and orphan-cleanup fallback",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_task_delete_background.py",
+            "tests/test_task_delete_cleanup.py",
+            "tests/test_history_retention.py"
+          ]
+        },
+        {
+          "label": "Existing long endpoint, dispatch and permission behavior preserved",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_role_generate.py",
+            "tests/api/test_sandbox_api.py",
+            "tests/api/test_tooling.py",
+            "tests/api/test_issue_board_export.py::test_export_permissions_and_tooling_test",
+            "tests/api/test_dispatch_onboarding.py",
+            "tests/api/test_plan_first_api.py",
+            "tests/api/test_clarification_api.py",
+            "tests/api/test_role_deletion_contract.py"
+          ]
+        },
+        {
+          "label": "Frontend background job polling helper",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/api/jobs.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Long endpoints keep their synchronous default for backward compatibility and expose `?async=true` / `Prefer: respond-async` returning 202 with BackgroundJobOut (GET /api/v1/jobs/{id}, POST /api/v1/jobs/{id}/retry).",
+        "Task delete stays 204 and returns the cleanup job id in X-Anvil-Job-Id; filesystem cleanup runs in the bounded background pool. HistoryRetention.cleanup_orphans() now also reclaims deleted task_workspaces and orphan per-run worktrees.",
+        "Status vocabulary gains BackgroundJobStatus (queued/running/succeeded/failed/timed_out/canceled); SCHEMA_VERSION stays 5 via additive background_jobs migration."
+      ]
     }
   ]
 }

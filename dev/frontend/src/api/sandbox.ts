@@ -1,4 +1,5 @@
 import { BASE, authFetch, json, req } from "./http";
+import { jobsApi } from "./jobs";
 
 interface SandboxCapabilities {
   backend: string;
@@ -97,7 +98,8 @@ export const sandboxApi = {
   getSandboxStatus: (): Promise<SandboxStatus> =>
     authFetch(`${BASE}/sandbox/status`).then((r) => json<SandboxStatus>(r)),
   runSandboxSelfCheck: (force = false): Promise<SandboxSelfCheck> =>
-    req("POST", "/sandbox/self-check", { force }).then((r) => json<SandboxSelfCheck>(r)),
+    req("POST", "/sandbox/self-check", { force, async: true })
+      .then((r) => jobsApi.resolveAsyncResponse<SandboxSelfCheck>(r)),
   provisionSandbox: (consent = true): Promise<{
     ok: boolean; distro?: string; returncode?: number; log?: string;
   }> =>

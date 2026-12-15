@@ -33,6 +33,7 @@ from typing import Any
 
 _EXPORTS: dict[str, str] = {
     "ApiModel": ".base",
+    "BackgroundJobOut": ".jobs",
     "ActivityOut": ".shared",
     "DecisionOut": ".shared",
     "GatePacketOut": ".shared",

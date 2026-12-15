@@ -1,13 +1,14 @@
 """Task dispatches (dispatch child tasks) and dependencies."""
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 
 from ... import services
 from ...deps import Auth, get_auth, get_db
 from ...public_contract import strip_deprecated_cycle_fields
 from ...schemas import DepIn, TaskDispatchOut, TaskOut
 from .. import events
+from .. import jobs as jobs_api
 from ..cycle_input import reject_legacy_execution_inputs
 from ._core import _assert_session_task, router
 
@@ -22,7 +23,8 @@ def add_deps(tid: str, body: DepIn, conn=Depends(get_db),
 
 
 @router.post("/{tid}/dispatches", status_code=201)
-def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db),
+def create_dispatch(tid: str, body: dict, request: Request, response: Response,
+                    conn=Depends(get_db),
                     auth: Auth = Depends(get_auth)):
     """创建一张来源 task 下的**派遣子任务**（不是 delegation，也不是顶层任务）。
 
@@ -76,10 +78,16 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
     run = result.get("run")
     orch = getattr(request.app.state, "orchestrator", None)
     if orch and run and not result.get("reused"):
-        try:
-            orch.pump(request.app.state.db_path, run["id"], "wake", {})
-        except Exception:  # noqa: BLE001
-            pass
+        job = jobs_api.dispatch_pump_job(
+            request, run_id=run["id"], event="wake", auth=auth,
+            owner_task_id=str(result.get("task", {}).get("id") or tid))
+        if job is not None:
+            jobs_api.set_job_header(response, job)
+        else:
+            try:
+                orch.pump(request.app.state.db_path, run["id"], "wake", {})
+            except Exception:  # noqa: BLE001
+                pass
     events.publish("task", {"id": tid, "kind": "dispatch"})
     return strip_deprecated_cycle_fields(result)
 

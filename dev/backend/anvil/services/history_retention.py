@@ -242,18 +242,21 @@ def _blank_result(now_dt: datetime) -> dict:
         "writes": 0,
         "checkpoint_blobs": 0,
         "task_workspaces": 0,
+        "worktrees": 0,
         "run_homes": 0,
         "role_logs": 0,
         "sandbox_jobs": 0,
         "sandbox_instances": 0,
         "backups": 0,
         "orphan_task_workspaces": 0,
+        "orphan_worktrees": 0,
         "orphan_run_homes": 0,
         "orphan_role_logs": 0,
         "orphan_sandbox_jobs": 0,
         "orphan_sandbox_instances": 0,
         "removed": {
             "task_workspaces": [],
+            "worktrees": [],
             "run_homes": [],
             "role_logs": [],
             "sandbox_jobs": [],
@@ -674,8 +677,13 @@ class HistoryRetention:
         referenced: set[Path] = set()
         try:
             for row in self.conn.execute(
-                    "SELECT path FROM task_workspaces WHERE path IS NOT NULL "
+                    "SELECT path, status FROM task_workspaces WHERE path IS NOT NULL "
                     "AND path <> ''"):
+                # #453: a deleted task workspace whose background cleanup job
+                # failed is not a live reference; orphan cleanup is the
+                # idempotent fallback that reclaims it.
+                if str(row["status"] or "") == "deleted":
+                    continue
                 resolved = self._safe_resolve(row["path"])
                 if resolved is not None:
                     referenced.add(resolved)
@@ -731,6 +739,40 @@ class HistoryRetention:
                     continue
             if self._remove_directory(child):
                 removed.append(task_id)
+        return removed
+
+    def _cleanup_orphan_worktrees(
+        self, now_dt: datetime, policy: RetentionPolicy
+    ) -> list[str]:
+        """#453 fallback: remove per-run worktree dirs whose run row is gone."""
+        root = Path(getattr(config, "DATA_DIR")) / "worktrees"
+        if not root.is_dir():
+            return []
+        try:
+            root_resolved = root.resolve()
+        except OSError:
+            return []
+        try:
+            run_ids = {str(row[0]) for row in self.conn.execute(
+                "SELECT id FROM runs")}
+        except sqlite3.Error:
+            return []
+        removed: list[str] = []
+        try:
+            children = list(root_resolved.iterdir())
+        except OSError:
+            return []
+        for child in children:
+            if child.is_symlink() or not child.is_dir():
+                continue
+            try:
+                child.resolve().relative_to(root_resolved)
+            except (OSError, ValueError):
+                continue
+            if child.name in run_ids:
+                continue
+            if self._remove_directory(child):
+                removed.append(child.name)
         return removed
 
     def _cleanup_expired_run_homes(
@@ -1036,6 +1078,7 @@ class HistoryRetention:
 
         expired_workspaces = self._cleanup_expired_workspaces(now_dt, policy)
         orphan_workspaces = self._cleanup_orphan_workspaces(now_dt, policy)
+        orphan_worktrees = self._cleanup_orphan_worktrees(now_dt, policy)
         expired_homes = self._cleanup_expired_run_homes(now_dt, policy)
         orphan_homes = self._cleanup_orphan_run_homes()
         logs_removed, orphan_logs = self._cleanup_role_logs(now_dt, policy)
@@ -1046,6 +1089,9 @@ class HistoryRetention:
         result["orphan_task_workspaces"] = len(orphan_workspaces)
         result["removed"]["task_workspaces"] = (
             list(expired_workspaces) + list(orphan_workspaces))
+        result["worktrees"] = len(orphan_worktrees)
+        result["orphan_worktrees"] = len(orphan_worktrees)
+        result["removed"]["worktrees"] = list(orphan_worktrees)
         result["run_homes"] = len(expired_homes) + len(orphan_homes)
         result["orphan_run_homes"] = len(orphan_homes)
         result["removed"]["run_homes"] = list(expired_homes) + list(orphan_homes)
@@ -1091,6 +1137,7 @@ class HistoryRetention:
         for table in _GRAPH_TABLES:
             result[table] = int(cp_counts.get(table, 0))
         orphan_workspaces = self._cleanup_orphan_workspaces(now_dt, policy)
+        orphan_worktrees = self._cleanup_orphan_worktrees(now_dt, policy)
         orphan_homes = self._cleanup_orphan_run_homes()
         _logs_removed, orphan_logs = self._cleanup_role_logs(
             now_dt, policy, include_expired=False)
@@ -1099,6 +1146,9 @@ class HistoryRetention:
         result["task_workspaces"] = len(orphan_workspaces)
         result["orphan_task_workspaces"] = len(orphan_workspaces)
         result["removed"]["task_workspaces"] = list(orphan_workspaces)
+        result["worktrees"] = len(orphan_worktrees)
+        result["orphan_worktrees"] = len(orphan_worktrees)
+        result["removed"]["worktrees"] = list(orphan_worktrees)
         result["run_homes"] = len(orphan_homes)
         result["orphan_run_homes"] = len(orphan_homes)
         result["removed"]["run_homes"] = list(orphan_homes)

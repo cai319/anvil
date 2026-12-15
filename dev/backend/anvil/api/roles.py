@@ -8,15 +8,17 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from .. import services
+from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import RoleIn, RoleOut, RoleRuntimeStatusOut, ToolsIn
-from ..services import ledger, role_space, tokens as tokens_service, utility
+from ..services import ledger, role_generation, role_space, tokens as tokens_service, utility
 from ..services.mention_intent import MentionContext
 from ..util import ConflictError
 from . import access
 
-from ..api_models import ContractRouter
+from ..api_models import BackgroundJobOut, ContractRouter
+from ..services import background_jobs
+from . import jobs as jobs_api
 
 router = ContractRouter()
 logger = logging.getLogger("anvil.roles")
@@ -752,87 +754,37 @@ def update_role_profile(slug: str, body: dict, conn=Depends(get_db),
     return services.roles.update_profile(conn, slug, system_prompt, responsibilities)
 
 
-@router.post("/roles/{slug}/generate")
-def generate_role(slug: str, body: dict, conn=Depends(get_db),
+@router.post(
+    "/roles/{slug}/generate",
+    responses={202: {"model": BackgroundJobOut}},
+)
+def generate_role(slug: str, body: dict, request: Request,
+                  conn=Depends(get_db),
                   auth: Auth = Depends(require_human)):
-    """用角色自己的运行时（未配置时用默认运行时）生成工作模式/技能描述/职责/系统提示。"""
+    """用角色自己的运行时生成画像；``?async=true`` 返回 job handle。"""
+    payload = body or {}
+    brief = str(payload.get("brief") or "").strip()
     role = services.roles.get(conn, slug)
     if role is None:
         raise HTTPException(status_code=404, detail="role not found")
-    brief = str(body.get("brief") or "").strip()
     if not brief:
         raise HTTPException(status_code=422, detail="brief is required")
-    prompt = (
-        "根据以下对 AI 角色的简短描述，生成该角色的完整画像，只返回 JSON（不要 markdown 代码块）：\n"
-        f"角色描述：{brief}\n\n"
-        'JSON 字段：\n'
-        '  "working_mode": 工作模式（一句话：自主性/协作方式/关注点）\n'
-        '  "skill_description": 职业技能描述（一句话，擅长什么）\n'
-        '  "responsibilities": 职责列表（3-5 条字符串）\n'
-        '  "system_prompt": 系统提示（一段话：角色身份与行为准则；须明确写出该角色在团队协作时'
-        '会主动在任务会话用 anvil task comment 同步思考进展、用 anvil task mention @提及'
-        '需要协作的其它角色；写给人类的 @human / 提交摘要要让非技术读者看懂：先写结论与'
-        '需要人类做什么，给选项/推荐/下一步；涉及交付件时列出性质、内容简介与绝对路径，'
-        '没有则明确写本次无具体交付件；若该角色负责规划/设计，须先产出方案/设计，'
-        '并用通俗、自包含的消息 @human 请确认（说明要批什么、推荐、确认后下一步、交付件路径），'
-        '收到 human 确认后再实施）\n'
-    )
-    definition = role.get("definition") or {}
-    runtime = definition.get("runtime")
-    runtime_id = runtime.get("id") if isinstance(runtime, dict) else (str(runtime) if runtime else None)
-    started = time.monotonic()
+    if jobs_api.wants_async(request, payload):
+        timeout = jobs_api.request_timeout_seconds(
+            request, payload, default=config.UTILITY_TIMEOUT_SECONDS)
+        job = jobs_api.submit_job(
+            request,
+            kind=background_jobs.KIND_ROLE_GENERATE,
+            payload={"slug": slug, "brief": brief, "timeout": timeout},
+            auth=auth,
+            timeout_seconds=timeout,
+            idempotency_key=jobs_api.request_idempotency_key(request, payload),
+        )
+        return jobs_api.accepted_response(job)
     try:
-        text = utility.generate(conn, prompt, runtime_id=runtime_id)
-    except Exception as exc:  # noqa: BLE001
-        elapsed = time.monotonic() - started
-        raise HTTPException(status_code=502, detail=f"生成画像失败（{elapsed:.1f}s）: {exc}")
-
-    data = _extract_json(text)
-    if data is None:
-        elapsed = time.monotonic() - started
-        snippet = (text or "")[:500]
-        logger.warning(
-            "role profile generation: no JSON slug=%s runtime=%s elapsed=%.1fs output=%r",
-            slug, runtime_id or "default", elapsed, (text or "")[:2000],
-        )
-        raise HTTPException(
-            status_code=502,
-            detail=f"运行时未返回有效的 JSON 画像（{elapsed:.1f}s）。原始输出片段: {snippet}",
-        )
-
-    missing: list[str] = []
-    if not isinstance(data.get("working_mode"), str) or not data["working_mode"].strip():
-        missing.append("working_mode")
-    if not isinstance(data.get("skill_description"), str) or not data["skill_description"].strip():
-        missing.append("skill_description")
-    if not isinstance(data.get("system_prompt"), str) or not data["system_prompt"].strip():
-        missing.append("system_prompt")
-    responsibilities = data.get("responsibilities")
-    if not isinstance(responsibilities, list) or not any(
-        isinstance(x, str) and x.strip() for x in responsibilities
-    ):
-        missing.append("responsibilities")
-
-    elapsed = time.monotonic() - started
-    if missing:
-        snippet = (text or "")[:500]
-        logger.warning(
-            "role profile generation incomplete slug=%s runtime=%s elapsed=%.1fs missing=%s output=%r",
-            slug, runtime_id or "default", elapsed, missing, (text or "")[:2000],
-        )
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                f"运行时返回的画像不完整（{elapsed:.1f}s；缺少/为空：{', '.join(missing)}）。"
-                f"原始输出片段: {snippet}"
-            ),
-        )
-
-    logger.info(
-        "role profile generated slug=%s runtime=%s elapsed=%.1fs",
-        slug, runtime_id or "default", elapsed,
-    )
-    return data
+        return role_generation.generate_profile(conn, slug, brief)
+    except role_generation.RoleGenerationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 @router.post("/roles/{slug}/clone", status_code=201, response_model=RoleOut)

@@ -1105,25 +1105,34 @@ def archive_completed(conn: sqlite3.Connection, workspace_id: str | None = None,
     return [get(conn, tid) for tid in ids]
 
 def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
-           role: str | None = None) -> bool:
+           role: str | None = None, manager=None,
+           cleanup_sink: dict | None = None) -> bool:
     """物理删除任务（区别于 cancel：cancel 保留历史）。
 
     - 有活跃 run 或子任务时默认拒绝（409）；`force=True` 终止活跃 run、把子任务挂到根。
     - 级联删除 task_deps / task_assignees / activities / 关联 runs / audit。
+    - 传入 ``manager`` 时，数据库迁移提交后立即返回，workspace / worktree /
+      log / checkpoint / sandbox 目录清理交给可重试后台 job；``cleanup_sink``
+      会收到 ``job_id``。没有 manager 的同步调用（服务单测/脚本）仍在提交后
+      尽力完成同一清理，保持旧行为。
     """
+    from .. import background_jobs, task_cleanup
+
+    use_async = manager is not None
     t = get(conn, tid)
     if t is None:
         return False
 
-    try:
-        from .. import sandbox as sandbox_service
-        sandbox_service.cleanup_task_jobs(conn, tid)
-    except Exception:  # noqa: BLE001 —— 作业清理失败不阻断任务删除
-        pass
+    if not use_async:
+        try:
+            from .. import sandbox as sandbox_service
+            sandbox_service.cleanup_task_jobs(conn, tid)
+        except Exception:  # noqa: BLE001 —— 作业清理失败不阻断任务删除
+            pass
 
     runs = conn.execute(
-        "SELECT id, role_slug, native_session_id, status, started_at "
-        "FROM runs WHERE task_id=?", (tid,)
+        "SELECT id, role_slug, native_session_id, status, started_at, "
+        "worktree_path, log_path FROM runs WHERE task_id=?", (tid,)
     ).fetchall()
     active = [r for r in runs if r["status"] not in ("completed", "failed", "abandoned")]
     if active and not force:
@@ -1135,10 +1144,18 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     if children and not force:
         raise ConflictError(f"task {tid} has child tasks; delete them first or use force")
 
-    # 任务删除路径：立即回收该任务所有 run 的 LangGraph 检查点/写入线程；
+    # 捕获清理计划必须在级联删除前完成（workspace/worktree/logs/sandbox run ids）。
+    cleanup_plan = None
+    try:
+        cleanup_plan = task_cleanup.capture_delete_plan(conn, tid, runs=runs)
+    except Exception:  # noqa: BLE001 —— 清理计划失败不阻断删除
+        logger.exception("task delete cleanup plan failed task=%s", tid)
+
+    # 任务删除路径：同步调用立即回收 LangGraph 检查点/写入线程；异步模式由
+    # background job 执行，失败时由 HistoryRetention 的孤儿线程清理兜底。
     # 发布快照位于独立 role_space 存储，不受此清理影响（ADR-0021）。
     run_ids = [str(r["id"]) for r in runs]
-    if run_ids:
+    if run_ids and not use_async:
         try:
             from .. import history_retention
             history_retention.delete_task_run_checkpoints(conn, run_ids)
@@ -1151,7 +1168,7 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
         "AND COALESCE(type,'') IN ('dispatch','dispatched')", (tid,)).fetchall()]
     for cid in dispatch_children:
         try:
-            delete(conn, cid, force=True, role=role)
+            delete(conn, cid, force=True, role=role, manager=manager)
         except Exception:  # noqa: BLE001 —— 级联清理失败不应阻断父任务删除
             pass
 
@@ -1350,7 +1367,7 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.execute("DELETE FROM tasks WHERE id=?", (tid,))
     # 留一条删除审计（task_id 仍可读，便于知道这个 id 曾经存在）；
     # events 不再回指已删除的任务，避免 id 复用后串入新任务的时间线。
-    ledger.emit_audit(
+    audit_id = ledger.emit_audit(
         conn, role_slug=role,
         task_id=tid,
         event_task_id=None,
@@ -1359,9 +1376,33 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
             "title": t.get("title"), "force": force,
             "consolidated_roles": consolidated,
             "consolidation_errors": consolidation_errors,
+            "cleanup_async": bool(use_async and cleanup_plan is not None),
         }),
         now=now_iso())
     conn.commit()
+    if cleanup_plan is not None:
+        if use_async:
+            try:
+                job = manager.submit(
+                    background_jobs.KIND_TASK_DELETE_CLEANUP,
+                    cleanup_plan,
+                    idempotency_key=f"task-delete:{tid}:{audit_id}",
+                    timeout_seconds=config.BACKGROUND_JOB_TIMEOUT_SECONDS,
+                    max_attempts=config.TASK_DELETE_CLEANUP_MAX_ATTEMPTS,
+                    owner_role=role or "human",
+                )
+                if cleanup_sink is not None:
+                    cleanup_sink["job_id"] = job["id"]
+                    cleanup_sink["job"] = job
+            except Exception:  # noqa: BLE001 —— 提交失败由孤儿清理兜底
+                logger.exception(
+                    "task delete cleanup job submit failed task=%s", tid)
+        else:
+            try:
+                task_cleanup.execute_delete_cleanup_plan(
+                    {**cleanup_plan, "sandbox_cleanup": False})
+            except Exception:  # noqa: BLE001 —— 清理失败不影响删除结果
+                logger.exception("task delete inline cleanup failed task=%s", tid)
     return True
 
 def _assert_claimable(conn: sqlite3.Connection, t: dict) -> None:
