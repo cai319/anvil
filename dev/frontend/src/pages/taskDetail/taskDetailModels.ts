@@ -13,8 +13,8 @@ import type {
   TaskChild,
   TaskDeliverables,
   TimelineEvent,
-  Workflow,
 } from "../../api/client";
+import type { WorkflowHeaderInput } from "../../api/workflows";
 import type { RoleStatus } from "../../roleStatus";
 import type { TaskTab } from "../../taskTab";
 import type { PanelLayout } from "../../usePanelLayout";
@@ -38,7 +38,7 @@ export interface TaskDetailHeaderModel {
   busy: boolean;
   act: (fn: () => Promise<unknown>) => Promise<void>;
   timeline: TimelineEvent[];
-  workflow: Workflow | null;
+  workflow: WorkflowHeaderInput | null;
   findingSummary: FindingSummary | null;
   children: TaskChild[];
   deliverables: TaskDeliverables | null;

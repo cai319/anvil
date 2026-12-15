@@ -24,7 +24,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
   const task = model.task;
   if (!task) return null;
   const {
-    id, busy, act, workflow, setWorkflow, displayWorkflow,
+    id, busy, act, setWorkflow, displayWorkflow, workflowSummary,
     isViewingHistory, workflowHistory, viewingWorkflow, setViewingWorkflow,
     workflowLoaded, workflowError, workflowMetrics, graphDiff, taskLeases,
     workflowViewModel, executionLoading, executionError, refreshExecution,
@@ -166,7 +166,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
           )}
           {!isViewingHistory && st && (slice.status === "failed" || slice.status === "rejected") && (
             <button className="small" onClick={() => act(async () => {
-              const w = await api.retryWorkflowStep(workflow!.id, slice.step_id);
+              const w = await api.retryWorkflowStep(displayWorkflow!.id, slice.step_id);
               setWorkflow(w);
             })}>重试</button>
           )}
@@ -233,9 +233,14 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     );
   };
 
+  // 摘要已到但完整详情尚未到达：工作流页按需加载详情，不能误报“还没有工作流”。
+  const workflowDetailPending = Boolean(workflowSummary)
+    && !displayWorkflow && !workflowError;
+
   return (
     <div className={`workflow-view ${wfView === "graph" ? "is-graph" : wfView === "exec" ? "is-exec" : "is-list"}`}>
-      {!displayWorkflow && !workflowLoaded && !workflowError && (
+      {!displayWorkflow && !workflowError
+        && (!workflowLoaded || workflowDetailPending) && (
         <p className="muted">正在加载工作流…</p>
       )}
       {!displayWorkflow && workflowError && (
@@ -244,7 +249,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
           <button className="small" onClick={() => void refreshWorkflow()}>重试</button>
         </div>
       )}
-      {!displayWorkflow && workflowLoaded && !workflowError && (
+      {!displayWorkflow && workflowLoaded && !workflowError && !workflowSummary && (
         <p className="muted">还没有工作流。多角色任务启动后，Cindy 会生成步骤状态机并在此展示。</p>
       )}
       {displayWorkflow && workflowError && (
@@ -404,7 +409,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               readOnly={isViewingHistory}
               onOpenReview={(step) => setReviewStep(step)}
               onRetry={(step) => act(async () => {
-                setWorkflow(await api.retryWorkflowStep(workflow!.id, step.step_id));
+                setWorkflow(await api.retryWorkflowStep(displayWorkflow!.id, step.step_id));
               })}
               onOpenRoleContext={(role, sliceKey) => {
                 setRuntimeFocus({ role, sliceKey });

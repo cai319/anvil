@@ -7,6 +7,9 @@ import type {
   RunSummary,
   TaskWeightResult,
   WorkflowStepStatus,
+  WorkflowStatus,
+  WorkflowSummary,
+  WorkflowSummaryStep,
   WorkflowWeight,
 } from "./client";
 import type { Channel, Participant } from "./channels";
@@ -58,6 +61,22 @@ describe("API types derived from generated OpenAPI schema", () => {
       NonNullable<Schemas["WorkflowOut"]["weight"]>
     >();
     expectTypeOf<WorkflowWeight>().toEqualTypeOf<"light" | "standard" | "strict">();
+  });
+
+  it("workflow summary types come from the generated contract without definition", () => {
+    expectTypeOf<WorkflowSummaryStep>().toEqualTypeOf<
+      Required<Schemas["WorkflowStepSummaryOut"]>
+    >();
+    expectTypeOf<WorkflowSummary>().toEqualTypeOf<
+      Required<Omit<Schemas["WorkflowSummaryOut"], "steps" | "status">> & {
+        status: WorkflowStatus;
+        steps: WorkflowSummaryStep[];
+      }
+    >();
+    type HasDefinition = "definition" extends keyof WorkflowSummary ? true : false;
+    expectTypeOf<HasDefinition>().toEqualTypeOf<false>();
+    type HasStepInstructions = "instructions" extends keyof WorkflowSummaryStep ? true : false;
+    expectTypeOf<HasStepInstructions>().toEqualTypeOf<false>();
   });
 
   it("DecisionAuthority is the generated authority literal including the empty override", () => {
