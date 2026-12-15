@@ -3,7 +3,7 @@ import { api } from "../../api/client";
 import type { WorkflowContract } from "../../api/workflows";
 import { Icon } from "../../components/Icon";
 import { formatDateTime } from "../../time";
-import { workflowContractView } from "../../workflowContract";
+import { shouldShowContractPanel, workflowContractView } from "../../workflowContract";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 /**
@@ -84,6 +84,8 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
 
   // 历史执行视图只读；契约只属于当前 revision。
   if (!displayWorkflow || isViewingHistory) return null;
+  // 已批准且没有待审内容的契约会与下方图谱重复，不渲染“重影”面板。
+  if (!shouldShowContractPanel(view, contract !== null, loadError !== null)) return null;
 
   return (
     <details

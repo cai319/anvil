@@ -190,6 +190,34 @@ def test_mention_creation_reuses_existing_reply_run(env):
     assert orch.calls == [(run_id, "resume")]
 
 
+def test_mention_defers_reusing_running_step_run_without_reply_run(env):
+    """A5b: a running step run is left alone; no second step-less run."""
+    conn = env
+    _task(conn, "T-RSTEP", assignee="dev")
+    wid = _wf(conn, "T-RSTEP")["id"]
+    run = runs_service.create_run(
+        conn, "dev", "T-RSTEP", workflow_id=wid, step_id="S1", origin="step")
+    assert runs_service.set_status(
+        conn, run["id"], "running", from_statuses=("created",))
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', run_id=? "
+        "WHERE workflow_id=? AND step_id='S1'", (run["id"], wid))
+    conn.commit()
+    orch = _Orch()
+    outcome: dict = {}
+    woke = mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn, "T-RSTEP"), "dev",
+        "请补充说明", "human", _wf_row(conn, wid), outcome=outcome)
+    assert woke is False
+    assert outcome["status"] == "deferred"
+    assert outcome["reason"] == "target_step_running"
+    assert outcome["run_id"] == run["id"]
+    assert orch.calls == []
+    runs = _nonterminal_runs(conn, "T-RSTEP")
+    assert [r["id"] for r in runs] == [run["id"]]
+    assert runs[0]["step_id"] == "S1"
+
+
 def test_replies_create_reuses_existing_reply_run_and_blocks_governance(env):
     conn = env
     _task(conn, "T-REP", assignee="dev")

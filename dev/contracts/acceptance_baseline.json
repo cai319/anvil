@@ -161,7 +161,7 @@
     {
       "id": "4",
       "title": "quota failure",
-      "summary": "Provider-limit classification on exit 0/None and watchdog stalls, runtime circuit/incident, one escalation card per incident, non-quota step_failure non-blocking todo, resume+retry resets only the failed step; resume-and-retry clears the target task/role circuit (including pending backoff), provider failures create a retryable step card with workflow/step ids and failure_class, quota steps auto-retry after the cooldown without consuming recovery_count, stale provider cards are reaped and provider-failed steps auto-requeued when dispatch allows, idle step-less runs are bounded, abandoned failed-run recovery, recovery_reason audit markers, and stable lesson HITL card context.",
+      "summary": "Provider-limit classification on exit 0/None and watchdog stalls, runtime circuit/incident, one escalation card per incident, non-quota step_failure non-blocking todo, resume+retry resets only the failed step; resume-and-retry clears the target task/role circuit (including pending backoff), provider failures create a retryable step card with workflow/step ids and failure_class, quota steps auto-retry after the cooldown without consuming recovery_count, stale provider cards are reaped and provider-failed steps auto-requeued when dispatch allows, idle step-less runs are bounded, abandoned failed-run recovery, recovery_reason audit markers, and stable lesson HITL card context; running-step mention reuse without new step-less runs, step-less admission reservation for step capacity, reminder/wake admission gating, legacy agent_error provider-evidence requeue, rework_escalation human-wait signal, noop lesson.consolidation audit suppression, and workflow-view de-duplication (hidden approved flat contract panel, separated multi-target rework arcs, non-colliding step summary styling).",
       "criteria": [
         "退出码 0/None 与看门狗停滞路径的分类",
         "运行时熔断打开（runtime-scoped incident/circuit）",
@@ -171,7 +171,12 @@
         "恢复并重试只重置 failed 步骤",
         "恢复并重试清除对应 task/role 熔断（含 pending 退避步骤）",
         "provider 失败步骤级卡带 workflow_id/step_id 与 failure_class",
-        "已有配额 incident 卡后续补齐 workflow_id/step_id"
+        "已有配额 incident 卡后续补齐 workflow_id/step_id",
+        "A5b mention running step-run defer reuse",
+        "step-less 预留并发名额与 reminder/wake 准入",
+        "rework_escalation 等待信号",
+        "lesson.consolidation 无变化审计抑制",
+        "workflow 视图去重：已批准扁平契约不再与图谱重影、多目标打回边错开、列表摘要不复用概览卡样式"
       ],
       "checks": [
         {
@@ -266,6 +271,19 @@
             "tests/test_autoheal.py::test_restart_recovery_skips_step_less_mention_without_message",
             "tests/test_autoheal.py::test_lesson_sync_is_stable_across_ticks",
             "tests/api/test_human_todos_api.py::test_dismiss_only_blocker_escalation_todos"
+          ]
+        },
+        {
+          "label": "Recovery follow-up: rework gate, step-less admission/reserve, legacy evidence, audit noise",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_recovery_phase1.py::test_mention_defers_reusing_running_step_run_without_reply_run",
+            "tests/test_autoheal.py::test_autoheal_requeues_legacy_agent_error_only_with_provider_log_evidence",
+            "tests/test_autoheal.py::test_restart_recovery_skips_step_less_mention_without_message",
+            "tests/test_lesson_consolidation_pool.py::test_enforce_pool_skips_noop_audits_for_approved_unrelated_cards",
+            "tests/test_weekly_reminders.py::test_due_reminder_defers_when_runtime_capacity_is_reserved",
+            "tests/test_task_concurrency.py::test_step_less_admission_leaves_a_slot_for_step_runs",
+            "tests/test_human_wait.py::test_rework_escalated_step_waits_for_human_decision"
           ]
         }
       ]

@@ -1677,6 +1677,12 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
             affected.update(
                 str(item or "shared") for item in (applied.get("repos") or ()))
         elif decision.action == "new":
+            if status == "approved":
+                # Already-approved card with no similar card above the
+                # ambiguous threshold: nothing changed. Re-auditing the same
+                # noop every hourly pass wrote dozens of rows/commits and
+                # contended on SQLite's write lock (P9 follow-up).
+                continue
             approved = False
             if (status == "pending"
                     and config.LESSON_CONSOLIDATION_AUTO_APPROVE):

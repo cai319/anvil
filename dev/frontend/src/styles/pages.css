@@ -756,7 +756,7 @@ dd { margin: 0; }
 .wf-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
 .wf-role { font-size: 11px; color: var(--muted); font-weight: 400; }
 .wf-gate { background: var(--paper-2); color: var(--yellow); font-size: 11px; }
-.wf-deps, .wf-summary { font-size: 12px; margin-top: 2px; }
+.wf-deps, .wf-summary, .wf-step-summary { font-size: 12px; margin-top: 2px; }
 .wf-actions { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
 
 /* ---- 工作流图谱 ---------------------------------------------------------- */
@@ -891,7 +891,7 @@ dd { margin: 0; }
 /* ---- 长路径 / 长英文换行（会话、侧栏、工作流、收件箱）------------------- */
 .thread-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .thread-meta { flex-wrap: wrap; }
-.side-p, .side-list li, .wf-detail-text, .wf-contract, .wf-deps, .wf-summary,
+.side-p, .side-list li, .wf-detail-text, .wf-contract, .wf-deps, .wf-summary, .wf-step-summary,
 .rs-timeline li, .inbox-item, .child-title, .card strong, .run-log,
 .session-meta, .thread-meta .mono {
   overflow-wrap: anywhere;

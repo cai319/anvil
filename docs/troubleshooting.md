@@ -702,6 +702,18 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   - 历史 `failure_reason=rework_escalated` 且缺 `l1_gate` 待办的失败步骤可用
     `python dev/scripts/backfill_rework_escalations.py --db <anvil.db> --dry-run|--apply`
     幂等回填（不写 shadow）。
+  - 到期 reminder 与 task wake request 创建 run 也走同一准入闸门；无步骤 run
+    在 runtime/system 池保留 step 名额（`ANVIL_STEP_LESS_RESERVE_RUNTIME/SYSTEM`，
+    默认 1）。被并发挡住的 reminder 保持 pending，下轮重试；`fire-now` 返回 409。
+  - 目标角色已有 running 步骤 run 时，mention 返回 deferred（`target_step_running`）
+    并在步骤 run 可恢复后复用，不再新建无步骤 run。
+  - 运行中 workflow 的 `rework_escalated` 失败步骤通过 S9 信号标记
+    `awaiting_human`（reason=decision），大厅显示待人工决策而非执行失败红标。
+  - `autoheal` 会用最后 run 日志证据识别旧版误分类为 `agent_error`/`agent_exit_*`
+    的 provider 限流步骤并在允许时重排（审计带 `detected_from=legacy_run_evidence`）；
+    无日志证据时不自动重排，需人工重试。
+  - `lesson.consolidation` pool job 不再为已批准且无状态变化的 lesson 写
+    `noop` 审计；lesson 收件箱卡上下文稳定，不随时间字段刷新。
 - 升级/重启后先确认新构建生效（`failure_log_tail_ref`、`runtime_quota_incidents`、
   `dispatch.enforced` 出现），再清理历史无步骤 run、回填 rework 待办并重试耗尽步骤。
   handoff 预算可用 `ANVIL_CONTEXT_HANDOFF_MAX_ITEMS`（10）与

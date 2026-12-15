@@ -485,6 +485,14 @@ PROVIDER_STEP_AUTO_RETRY_SECONDS = float(
 # step-less run cleanup. Daily cap covers all auto-heal actions combined.
 AUTO_HEAL_ENABLED = _env("ANVIL_AUTO_HEAL", "1") != "0"
 AUTO_HEAL_DAILY_LIMIT = int(_env("ANVIL_AUTO_HEAL_DAILY_LIMIT", "200"))
+# A5/A8: reserve execution slots for workflow step runs so background
+# step-less runs (mentions, reminders, planning) cannot fill the runtime/system
+# pools and starve pending steps. Applied only to step-less admission; caps
+# <= 1 are never reduced to zero.
+STEP_LESS_RESERVE_RUNTIME = int(
+    _env("ANVIL_STEP_LESS_RESERVE_RUNTIME", "1"))
+STEP_LESS_RESERVE_SYSTEM = int(
+    _env("ANVIL_STEP_LESS_RESERVE_SYSTEM", "1"))
 # 父 step 等待委派负责人干活时，看门狗最多静默多久（秒）；超时后恢复 nudge，
 # 由父 step 明确上报/等待人工处理，避免无限期静默。
 DELEGATION_WAIT_SECONDS = float(

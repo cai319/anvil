@@ -266,6 +266,17 @@ class WakePhases:
             wake_service.mark(conn, req_id, "done", f"delivered to run {run['id']}")
             conn.commit()
             return
+        from ..services import governance
+        gate = governance.admission_gate(
+            conn, task, role, surface="wake.request")
+        if not gate.allowed:
+            # Keep the request pending; retry on the next tick once capacity
+            # frees. The admission gate already persisted the deduped reason.
+            wake_service.mark(
+                conn, req_id, "pending",
+                f"deferred by governance: {gate.reason or gate.blocked_by or 'blocked'}")
+            conn.commit()
+            return
         created = runs_service.create_run(
             conn, role, req["task_id"],
             # #338: inherit the workflow's fixed map when the wake is scoped to

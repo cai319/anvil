@@ -13,6 +13,7 @@ Signals:
   S6 legacy role->human mention with no human activity after it
   S7 issue board completed with at least one ``submitted`` finding
   S8 acceptance step (``accepts_task``) with a pending human packet
+  S9 failed step escalated after exhausting reworks (``rework_escalated``)
 """
 from __future__ import annotations
 
@@ -207,6 +208,16 @@ def _seed_s8(conn):
     _packet(conn)
 
 
+def _seed_s9(conn):
+    _task(conn)
+    _workflow(conn)
+    _step(conn, status="failed")
+    conn.execute(
+        "UPDATE workflow_steps SET failure_reason='rework_escalated' "
+        "WHERE workflow_id='W1' AND step_id='S1'")
+    conn.commit()
+
+
 SIGNAL_CASES = [
     pytest.param(_seed_s1, "decision", id="S1-pending-decision-packet"),
     pytest.param(_seed_s2, "gate", id="S2-gate-submitted"),
@@ -216,6 +227,7 @@ SIGNAL_CASES = [
     pytest.param(_seed_s6, "mention", id="S6-legacy-human-mention"),
     pytest.param(_seed_s7, "findings", id="S7-completed-board-submitted-finding"),
     pytest.param(_seed_s8, "acceptance", id="S8-acceptance-pending-packet"),
+    pytest.param(_seed_s9, "decision", id="S9-rework-escalated-step"),
 ]
 
 
@@ -227,6 +239,14 @@ def test_latest_workflow_awaiting_human_signal(conn, seed, reason):
     result = human_wait.task_awaiting_human(conn, _task_model(conn))
     assert result.awaiting is True
     assert result.reason == reason
+
+
+def test_rework_escalated_step_waits_for_human_decision(conn):
+    _seed_s9(conn)
+    result = human_wait.task_awaiting_human(conn, _task_model(conn))
+    assert result.awaiting is True
+    assert result.reason == "decision"
+    assert result.signal == "rework_escalation"
 
 
 @pytest.mark.parametrize("seed,reason", SIGNAL_CASES)

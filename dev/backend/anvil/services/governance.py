@@ -321,6 +321,20 @@ def _reserved_cap(limit: int | None, reserve: int | None, *,
     return base
 
 
+def _step_less_cap(limit: int | None, reserve: int | None) -> int | None:
+    """Effective cap for step-less admission: reserve slots for step runs.
+
+    Caps <= 1 are never reduced to zero (a single-slot runtime must still be
+    usable by mentions/reminders when it is idle).
+    """
+    if limit is None:
+        return None
+    base = int(limit)
+    if base <= 1:
+        return base
+    return max(1, base - max(0, int(reserve or 0)))
+
+
 def _step_less_active_count(conn: sqlite3.Connection, pool: str, *,
                             role: str | None = None,
                             runtime_id: str | None = None,
@@ -913,7 +927,9 @@ def admission_gate(conn: sqlite3.Connection, task, role: str, *,
     try:
         check_claim_allowed(
             conn, task_dict, role, work_class=resolved,
-            role_definitions=role_definitions, exclude_run_id=exclude_run_id)
+            role_definitions=role_definitions,
+            exclude_run_id=exclude_run_id,
+            step_less=True)
     except ClaimDenied as exc:
         result = _admission_blocked(
             reason=str(exc), blocked_by="governance", facts=exc.facts)
@@ -1106,11 +1122,13 @@ def set_freeze(conn: sqlite3.Connection, frozen: bool) -> dict:
 def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
                         *, work_class: str | None = None,
                         role_definitions: dict[str, dict] | None = None,
-                        exclude_run_id: str | None = None) -> None:
+                        exclude_run_id: str | None = None,
+                        step_less: bool = False) -> None:
     """认领前的治理闸门：全场冻结 / 每日 Token 预算达限 / 并发达限 → ClaimDenied(409)。
 
     ``work_class`` 缺省按 execution；closeout/verification 可使用保留槽位，
-    但系统级上限对所有工作类别一视同仁。
+    但系统级上限对所有工作类别一视同仁。``step_less=True`` 用于无步骤 run
+    准入：运行时/系统池额外预留 step 名额，避免背景无步骤 run 长期占满。
     """
     resolved = resolve_work_class(conn, task, work_class)
     if is_frozen(conn):
@@ -1165,6 +1183,9 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
     runtime_cap = _reserved_cap(
         limits["max_parallel_runtime"], limits["closeout_reserve_runtime"],
         work_class=resolved)
+    if step_less and resolved == WORK_CLASS_EXECUTION:
+        runtime_cap = _step_less_cap(
+            runtime_cap, getattr(config, "STEP_LESS_RESERVE_RUNTIME", 1))
     if runtime_id is not None:
         active = _active_count(
             conn, runtime_id, role_definitions=role_definitions,
@@ -1188,6 +1209,9 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
 
     # 并发闸门：系统级（对所有工作类别一致，保留槽位不豁免系统上限）
     system_cap = limits["max_parallel_system"]
+    if step_less and resolved == WORK_CLASS_EXECUTION:
+        system_cap = _step_less_cap(
+            system_cap, getattr(config, "STEP_LESS_RESERVE_SYSTEM", 1))
     system_active = _active_count(conn, exclude_run_id=exclude_run_id)
     if system_active >= system_cap:
         occupants = _pool_occupants(

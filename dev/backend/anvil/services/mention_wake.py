@@ -321,6 +321,16 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
         # running：不能 resume（会重复投递）。若已有排队 run，合并到那一条
         # （跨 task 也合并）；否则才新建一条排队 run，避免连续 @ 生成多个
         # 同任务 run 占满并发额度。
+        if status == "running" and using_step_run:
+            # A5b: the target already has a running workflow step run. Do not
+            # create a second step-less reply run alongside it (two active
+            # runs for one role/turn consume concurrency and duplicate the
+            # context). Defer this mention until the step run is resumable
+            # (suspend) or finishes; the outbox retry will then reuse it.
+            _record_outcome(
+                outcome, status="deferred", reason="target_step_running",
+                run_id=active["id"])
+            return False
         if status == "running":
             queued = conn.execute(
                 "SELECT * FROM runs WHERE task_id=? AND role_slug=? "
