@@ -348,10 +348,92 @@
           ]
         },
         {
+          "label": "DefinitionContract metadata validation/normalization + escalate characterization (#434)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_definition_contract.py"
+          ]
+        },
+        {
           "label": "Frontend tsc + vitest (incl. src/jsxTextSpacing.test.ts)",
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh"
         }
+      ]
+    },
+    {
+      "id": "6",
+      "title": "architecture deepening (v1.87.4)",
+      "summary": "Six deep modules introduced in v1.87.4 (#428-#439): StepRecovery owns all step release/retry/rework/revision policies and side effects with CAS/transaction boundaries; AdmitAndWake owns every step-less run admission, reuse, blocked/deferred outcome and pump; WaitFacts owns the human-wait read model with stable anchors and read-model wait fields; DefinitionContract owns metadata validation/defaults/normalization, loop-body gate rejection and DB projection; WorkflowViewModel is the single slices-first workflow view model consumed by graph/list/summary/execution views; ContextDelivery owns the three cold/warm context paths with exactly-once handoff and single manifest/ack semantics.",
+      "criteria": [
+        "StepRecovery: REWORK_DECISION/REWORK_RESET/REWORK_TARGET/REVISION_RESTART、retry/auto-heal/human retry 策略统一，CAS 失败与事务回滚无副作用（#428/#429/#430）",
+        "AdmitAndWake: replies/reminders/mention_wake/scheduler task wake/governance wake 统一走无步骤 run 准入、复用、blocked/deferred 与 pump（#431/#432）",
+        "WaitFacts: human_wait 统一 WaitFact/step/workflow/run 等待事实与稳定锚点，workflow steps/slices 暴露 waiting_for_human/reason/since，前端不再使用 run.started_at 启发式（#433）",
+        "DefinitionContract: 模板/草案/loop 三条路径与 DB 投影共用同一元数据常量、校验、默认值、规范化与 loop body gate 拒绝（#434/#435）",
+        "WorkflowViewModel: 单一 slices-first 视图模型，图谱/列表/摘要/执行面板共用；旧 workflowView/workflowGroups/executionModel 平行模型删除且测试覆盖保留/迁移（#436/#437）",
+        "ContextDelivery: legacy CIC / context_assembler / context_packet 三条路径通过统一 facade，handoff exactly-once，单条 manifest 与 ack/cursor 语义（#438/#439）"
+      ],
+      "checks": [
+        {
+          "label": "StepRecovery policies, CAS/transaction boundaries and rework/revision paths (#428-#430)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_step_recovery.py",
+            "tests/test_review_packets.py::test_supersede_step_packets_closes_only_pending_packets_for_step",
+            "tests/test_workflow.py::test_decision_reject_cancels_pending_slice_decisions"
+          ]
+        },
+        {
+          "label": "AdmitAndWake admission/reuse/blocked/deferred/pump migrations (#431/#432)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_step_less_admission.py"
+          ]
+        },
+        {
+          "label": "WaitFacts unified human-wait read model and API fields (#433)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_wait_facts.py",
+            "tests/api/test_wait_facts_api.py"
+          ]
+        },
+        {
+          "label": "DefinitionContract validation + DB projection parity (#434/#435)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_definition_contract.py",
+            "tests/test_definition_schema_strict.py::test_v2_rejects_invalid_decision_authority_with_legacy_shape_message",
+            "tests/test_definition_schema_strict.py::test_v2_rejects_non_string_decision_authority_with_legacy_shape_message"
+          ]
+        },
+        {
+          "label": "WorkflowViewModel frontend model + view migration suites (#436/#437)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/workflowViewModel.test.ts",
+            "src/workflowViews.test.ts",
+            "src/pages/taskDetail/taskWorkflowViewModel.test.ts",
+            "src/executionModel.test.ts",
+            "src/sliceModel.test.ts",
+            "src/workflowGroups.test.ts",
+            "src/workflowView.test.ts"
+          ]
+        },
+        {
+          "label": "ContextDelivery facade paths and queue migration (#438/#439)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_context_delivery.py",
+            "tests/test_delivery_queue.py"
+          ]
+        }
+      ],
+      "notes": [
+        "Frontend WorkflowViewModel files run under the scoped vitest half of frontend-check.sh; area 5 still runs the complete tsc + vitest suite.",
+        "DefinitionContract validation (#434) is also guarded in area 5; the duplicate target here keeps module-level acceptance self-contained.",
+        "These suites are deterministic (tmp SQLite, fake process managers, fixed payloads) and extend, without replacing, the existing #411 regression areas."
       ]
     }
   ]

@@ -157,3 +157,33 @@ def test_v1_definition_keeps_legacy_shapes_and_records_version(conn):
     assert row["definition_schema_version"] == 1
     stored = json.loads(row["definition_json"])
     assert stored["feedback_rules"] == ["条件：动作"]
+
+
+def test_v2_rejects_invalid_decision_authority_with_legacy_shape_message(conn):
+    """#434: decision_authority shape validation keeps the old error surface."""
+    for definition, where in (
+        (_v2([{"id": "S1", "title": "决策", "role": "pm", "kind": "decision",
+               "decision_authority": "robot", "depends_on": [],
+               "on_reject": []}]), "definition.steps[0].decision_authority"),
+        ({"schema_version": 2, "children": [
+            {"id": "S1", "title": "决策", "role": "pm", "kind": "decision",
+             "decision_authority": "robot", "depends_on": [],
+             "on_reject": []}]},
+         "definition.children[0].decision_authority"),
+    ):
+        with pytest.raises(ConflictError) as exc:
+            wf_service.create_workflow(conn, "T1", definition)
+        assert str(exc.value) == (
+            f"{where} must be one of ai|human|joint, got 'robot'")
+
+
+def test_v2_rejects_non_string_decision_authority_with_legacy_shape_message(conn):
+    definition = _v2([
+        {"id": "S1", "title": "决策", "role": "pm", "kind": "decision",
+         "decision_authority": 1, "depends_on": [], "on_reject": []},
+    ])
+    with pytest.raises(ConflictError) as exc:
+        wf_service.create_workflow(conn, "T1", definition)
+    assert str(exc.value) == (
+        "definition.steps[0].decision_authority must be one of "
+        "ai|human|joint, got 1")

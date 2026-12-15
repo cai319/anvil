@@ -832,17 +832,9 @@ def find_step_less_run(conn: sqlite3.Connection, task_id: str, role: str,
                        *, stage: str | None = None,
                        any_stage: bool = False) -> dict | None:
     """Latest non-terminal step-less run for ``(task, role, stage)``."""
-    q = ("SELECT * FROM runs WHERE task_id=? AND role_slug=? "
-         "AND status NOT IN "
-         f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
-         "AND COALESCE(step_id,'')=''")
-    params: list = [task_id, role]
-    if not any_stage:
-        q += " AND COALESCE(stage,'')=?"
-        params.append(str(stage or ""))
-    q += " ORDER BY started_at DESC, rowid DESC LIMIT 1"
-    row = conn.execute(q, params).fetchone()
-    return dict(row) if row is not None else None
+    from . import step_less_admission
+    return step_less_admission.find_step_less_run(
+        conn, task_id, role, stage=stage, any_stage=any_stage)
 
 
 def _admission_blocked(*, reason: str, blocked_by: str,
@@ -1003,105 +995,102 @@ def admit_step_less_run(conn: sqlite3.Connection, *, task, role: str,
                         check_runtime_env: bool = True,
                         commit: bool = True,
                         any_stage: bool = False) -> AdmissionResult:
-    """Transactional admission for a step-less run (create or reuse).
+    """Legacy compatibility delegate over :mod:`step_less_admission`.
 
-    One non-terminal run per ``(task, role, stage)`` (queued/suspended
-    included): an existing run is returned as ``reused`` and ``create`` is not
-    invoked. Otherwise gates run and ``create`` builds the run inside the same
-    write transaction. A blocked outcome carries an explicit reason so callers
-    can audit it and must not fall back to another run path.
+    Keeps the historical ``AdmissionResult`` shape for existing callers while
+    all transactional reuse/gate/create policy lives in the AdmitAndWake deep
+    module.
     """
-    from . import runs as runs_service  # noqa: F401 —— callers may pass create
-    task_dict = _as_task_dict(task)
-    task_id = str(task_dict.get("id") or "")
-    role = str(role or "")
-    if not task_id or not role:
-        result = _admission_blocked(
-            reason="task_id and role are required for admission",
-            blocked_by="governance")
-        if audit:
-            _audit_admission_blocked(
-                conn, result=result, task_id=task_id or None, role=role or None,
-                stage=stage, surface=surface, now=now)
-        return result
+    from . import step_less_admission
 
-    began = False
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
-        began = True
-    try:
-        existing = find_step_less_run(
-            conn, task_id, role, stage=stage, any_stage=any_stage)
-        if existing is not None:
-            result = AdmissionResult(
-                outcome=ADMISSION_REUSED, allowed=True, reused=True,
-                run=existing, run_id=existing.get("id"))
-            if began and commit:
-                conn.commit()
-            return result
-        gate = admission_gate(
-            conn, task_dict, role, stage=stage, work_class=work_class,
-            now=now, surface=surface, role_definitions=role_definitions,
-            audit=audit, check_runtime_env=check_runtime_env)
-        if not gate.allowed:
-            # Always persist the blocked audit and release the write lock; no
-            # run was created, so there is nothing to defer to the caller.
-            if began:
-                conn.commit()
-            return gate
-        if create is None:
-            result = AdmissionResult(
-                outcome=ADMISSION_ALLOWED, allowed=True,
-                decision=gate.decision)
-            if began and commit:
-                conn.commit()
-            return result
-        run = create()
-        run_dict = runs_service.get_run(conn, run["id"]) if isinstance(run, dict) else None
-        result = AdmissionResult(
-            outcome=ADMISSION_ALLOWED, allowed=True, run=run_dict or run,
-            run_id=(run.get("id") if isinstance(run, dict) else None),
-            decision=gate.decision)
-        if began and commit:
-            conn.commit()
-        return result
-    except BaseException:
-        if began:
-            try:
-                conn.rollback()
-            except sqlite3.Error:
-                pass
-        raise
+    task_dict = _as_task_dict(task)
+    task_id = str(task_dict.get("id") or "") or None
+    outcome = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id=task_id,
+            role_slug=str(role or ""),
+            stage=stage,
+            surface=surface,
+            task=task_dict,
+            work_class=work_class,
+            now=now,
+            role_definitions=role_definitions,
+            any_stage=any_stage,
+            require_task=True,
+            reuse_existing=True,
+            audit=audit,
+            check_runtime_env=check_runtime_env,
+            commit=commit,
+            create_if_allowed=create is not None,
+            create_override=create,
+        ),
+    )
+    if outcome.status == step_less_admission.BLOCKED:
+        return AdmissionResult(
+            outcome=ADMISSION_BLOCKED, allowed=False,
+            reason=outcome.reason, blocked_by=outcome.blocked_by,
+            facts=outcome.facts, decision=outcome.decision,
+        )
+    if outcome.status in (
+            step_less_admission.REUSED, step_less_admission.COALESCED):
+        return AdmissionResult(
+            outcome=ADMISSION_REUSED, allowed=True, reused=True,
+            run=outcome.run, run_id=outcome.run_id,
+            decision=outcome.decision,
+        )
+    if outcome.status == step_less_admission.CREATED:
+        return AdmissionResult(
+            outcome=ADMISSION_ALLOWED, allowed=True,
+            run=outcome.run, run_id=outcome.run_id,
+            decision=outcome.decision,
+        )
+    return AdmissionResult(
+        outcome=ADMISSION_ALLOWED, allowed=True,
+        decision=outcome.decision,
+    )
 
 
 def _wake(conn: sqlite3.Connection, role: str, task_id: str, *,
           role_definitions: dict[str, dict] | None = None) -> bool:
     """唤醒：为该任务创建 run（created，快照+worktree）并记审计；已有活跃 run 则跳过。
 
-    Goes through the shared transactional admission: one non-terminal
-    step-less run per (task, role), governance/runtime/dispatch gates included.
+    Goes through AdmitAndWake: one non-terminal step-less run per (task, role),
+    governance/runtime/dispatch gates included; the wake audit is written in
+    the same admission transaction.
     """
-    from . import runs as runs_service  # 惰性导入避免 tasks↔governance↔runs 循环
+    from . import step_less_admission
 
     task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
     if task is None:
         return False
-    result = admit_step_less_run(
-        conn, task=dict(task), role=role, stage=None, any_stage=True,
-        surface="governance._wake",
-        role_definitions=role_definitions,
-        create=lambda: runs_service.create_run(
-            conn, role, task_id, commit=False),
+
+    def _audit_wake(_run: dict) -> None:
+        ledger.emit_audit(
+            conn, role_slug=role,
+            task_id=task_id,
+            action="wake",
+            payload=jdumps({"hint": task_id}),
+            now=now_iso())
+
+    outcome = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id=task_id,
+            role_slug=role,
+            stage=None,
+            any_stage=True,
+            surface="governance._wake",
+            task=dict(task),
+            role_definitions=role_definitions,
+            require_task=True,
+            reuse_existing=True,
+            on_created=_audit_wake,
+        ),
     )
-    if not result.allowed or result.reused:
+    if not outcome.allowed or outcome.reused:
         return False
-    ledger.emit_audit(
-        conn, role_slug=role,
-        task_id=task_id,
-        action="wake",
-        payload=jdumps({"hint": task_id}),
-        now=now_iso())
-    return True
+    return outcome.status == step_less_admission.CREATED
 
 
 def is_frozen(conn: sqlite3.Connection) -> bool:

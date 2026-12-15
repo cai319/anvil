@@ -12,13 +12,12 @@ from datetime import datetime, timedelta, timezone
 from .. import config
 from ..services import dispatch as dispatch_service
 from ..services import knowledge_completion
-from ..services import leases
 from ..services import runs as runs_service
 from ..services import slice_decisions
+from ..services import step_recovery
 from ..services import tasks as tasks_service
 from ..services import wake as wake_service
 from ..services import workflow as workflow_service
-from ..services import workflow_state
 from ..util import now_iso
 
 logger = logging.getLogger("anvil.scheduler")
@@ -149,17 +148,9 @@ class WakePhases:
                 "created", "projecting", "running", "suspended"):
             # 步骤 running 但 run 丢失/终态：与 nudge 的恢复路径一致，释放 lease
             # 后重置 pending，重新启动。
-            lease_row = conn.execute(
-                "SELECT lease_id FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-                (req["workflow_id"], req["step_id"])).fetchone()
-            leases.release(
-                conn, lease_row["lease_id"] if lease_row else None, commit=False)
-            workflow_state.reset_step(
+            step_recovery.requeue_step(
                 conn, req["workflow_id"], req["step_id"],
-                from_statuses=("running",),
-                fields={"run_id": None, "started_at": None,
-                        "next_retry_at": None, "lease_id": None,
-                        "fence_token": 0})
+                cause=step_recovery.ORPHANED_RUN)
             wake_service.mark(conn, req_id, "done", "step reset to pending")
             conn.commit()
             self._advance_workflows(conn)
@@ -210,6 +201,8 @@ class WakePhases:
 
     def _deliver_task_wake(self, conn, req: dict, marker: str) -> None:
         """唤醒 child task 的责任角色（如委派被打回后返工）。"""
+        from ..services import step_less_admission
+
         req_id = int(req["id"])
         task = tasks_service.get(conn, req["task_id"])
         if task is None or task["status"] in ("done", "closed"):
@@ -234,63 +227,120 @@ class WakePhases:
             wake_service.mark(conn, req_id, "skipped", f"role {role} disabled")
             conn.commit()
             return
-        run = runs_service.find_active_run(conn, req["task_id"], role)
+        task_id = req["task_id"]
+
+        def _link_run(run, _outcome=None):
+            knowledge_completion.link_run(
+                conn, wake_request_id=req_id, run_id=run["id"],
+                status="running")
+
+        def _mark_blocked(outcome):
+            wake_service.mark(
+                conn, req_id, "pending",
+                "deferred by governance: "
+                f"{outcome.reason or outcome.blocked_by or 'blocked'}")
+            conn.commit()
+
+        run = runs_service.find_active_run(conn, task_id, role)
         if run is not None:
             if run["status"] in ("submitted", "reviewing"):
                 wake_service.mark(conn, req_id, "skipped", "run is in HITL review")
                 conn.commit()
                 return
             if run["status"] == "running":
-                self._retry_or_persist_note(conn, req, run, marker)
+                step_less_admission.admit_and_wake(
+                    conn,
+                    step_less_admission.AdmissionRequest(
+                        task_id=task_id, role_slug=role, task=task,
+                        stage=run.get("stage"), surface="wake.request",
+                        existing_run=run, deferred_reason="target_running",
+                        wake_note=req["note"], wake_note_once_marker=marker,
+                    ),
+                )
+                attempts = int(req.get("attempts") or 0) + 1
+                if attempts >= config.WAKE_REQUEST_MAX_ATTEMPTS:
+                    wake_service.mark(
+                        conn, req_id, "done", "run running; note persisted")
+                else:
+                    wake_service.requeue(conn, req_id, "run running; retrying")
+                conn.commit()
                 return
             if tasks_service.waiting_for_human(
-                    conn, req["task_id"], role,
-                    run.get("cycle_key"),
+                    conn, task_id, role, run.get("cycle_key"),
                     step_id=run.get("step_id"), since=run.get("started_at")):
-                dispatch_service.append_wake_note(
-                    conn, run["id"], req["note"], once_marker=marker)
+                step_less_admission.admit_and_wake(
+                    conn,
+                    step_less_admission.AdmissionRequest(
+                        task_id=task_id, role_slug=role, task=task,
+                        stage=run.get("stage"), surface="wake.request",
+                        existing_run=run,
+                        deferred_reason="waiting_for_human",
+                        wake_note=req["note"], wake_note_once_marker=marker,
+                    ),
+                )
                 wake_service.mark(conn, req_id, "done",
                                   "queued while waiting for human")
                 conn.commit()
                 return
-            knowledge_completion.link_run(
-                conn, wake_request_id=req_id, run_id=run["id"], status="running")
-            dispatch_service.append_wake_note(
-                conn, run["id"], req["note"], once_marker=marker)
-            conn.commit()
-            if not self._pump(
-                    run["id"], "wake" if run["status"] == "created" else "resume"):
+            event = "wake" if run["status"] == "created" else "resume"
+
+            def _reused_pumped(admitted, outcome):
+                wake_service.mark(
+                    conn, req_id, "done",
+                    f"delivered to run {admitted['id']}")
+
+            def _reused_failed(admitted, outcome, exc):
                 wake_service.requeue(conn, req_id, "pump failed")
-                conn.commit()
-                return
-            wake_service.mark(conn, req_id, "done", f"delivered to run {run['id']}")
-            conn.commit()
+
+            outcome = step_less_admission.admit_and_wake(
+                conn,
+                step_less_admission.AdmissionRequest(
+                    task_id=task_id, role_slug=role, task=task,
+                    stage=run.get("stage"), surface="wake.request",
+                    existing_run=run, wake_note=req["note"],
+                    wake_note_once_marker=marker,
+                    on_admitted=_link_run,
+                    pump=lambda admitted, _event: self._pump(
+                        admitted["id"], event),
+                    pump_event=event,
+                    on_pumped=_reused_pumped,
+                    on_pump_failed=_reused_failed,
+                ),
+            )
+            if outcome.status == step_less_admission.BLOCKED:
+                _mark_blocked(outcome)
             return
-        from ..services import governance
-        gate = governance.admission_gate(
-            conn, task, role, surface="wake.request")
-        if not gate.allowed:
-            # Keep the request pending; retry on the next tick once capacity
-            # frees. The admission gate already persisted the deduped reason.
-            wake_service.mark(
-                conn, req_id, "pending",
-                f"deferred by governance: {gate.reason or gate.blocked_by or 'blocked'}")
-            conn.commit()
-            return
-        created = runs_service.create_run(
-            conn, role, req["task_id"],
-            # #338: inherit the workflow's fixed map when the wake is scoped to
-            # a step instead of re-resolving the publish pointer.
-            workflow_id=req.get("workflow_id"), step_id=req.get("step_id"))
-        knowledge_completion.link_run(
-            conn, wake_request_id=req_id, run_id=created["id"], status="running")
-        dispatch_service.append_wake_note(
-            conn, created["id"], req["note"], once_marker=marker)
-        conn.commit()
-        if not self._pump(created["id"], "wake"):
+
+        def _created_pumped(admitted, outcome):
+            detail = (f"delivered to run {admitted['id']}"
+                      if outcome.reused
+                      else f"created run {admitted['id']}")
+            wake_service.mark(conn, req_id, "done", detail)
+
+        def _created_failed(admitted, outcome, exc):
             wake_service.requeue(conn, req_id, "pump failed after create")
-            conn.commit()
-            return
-        wake_service.mark(conn, req_id, "done", f"created run {created['id']}")
-        conn.commit()
+
+        def _pump_admitted(admitted, _event):
+            event = ("wake" if str(admitted.get("status") or "") == "created"
+                     else "resume")
+            return self._pump(admitted["id"], event)
+
+        outcome = step_less_admission.admit_and_wake(
+            conn,
+            step_less_admission.AdmissionRequest(
+                task_id=task_id, role_slug=role, task=task, stage=None,
+                surface="wake.request",
+                # #338: inherit the workflow's fixed map when the wake is
+                # scoped to a step instead of re-resolving the publish pointer.
+                workflow_id=req.get("workflow_id"),
+                step_id=req.get("step_id"),
+                wake_note=req["note"], wake_note_on_create=True,
+                wake_note_once_marker=marker,
+                reuse_existing=True, on_admitted=_link_run,
+                pump=_pump_admitted, on_pumped=_created_pumped,
+                on_pump_failed=_created_failed,
+            ),
+        )
+        if outcome.status == step_less_admission.BLOCKED:
+            _mark_blocked(outcome)
 

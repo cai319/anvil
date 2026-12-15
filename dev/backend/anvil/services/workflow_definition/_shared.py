@@ -9,7 +9,7 @@ from ...definition_schema import (
 from ...util import (
     ConflictError,
 )
-from .. import ledger
+from .. import definition_contract, ledger
 from ..subagent_hint import _role_runtime_id
 from ..workflow_common import (
     logger,
@@ -22,46 +22,117 @@ def _as_list(value) -> list:
 
 def _hint_flag(value, where: str) -> int:
     """subagent_hint 只接受 JSON bool（内部生成步骤也允许 0/1）。"""
-    if value is None:
-        return 0
-    if isinstance(value, bool):
-        return 1 if value else 0
-    if isinstance(value, int) and value in (0, 1):
-        return value
-    raise ConflictError(f"{where}.subagent_hint must be a JSON boolean (true|false)")
+    return definition_contract.parse_hint_flag(value, where=where)
+
+
+def _insert_workflow_step_row(conn: sqlite3.Connection, row: dict) -> None:
+    """Insert one ``workflow_steps`` row from a column-dict.
+
+    Lets callers merge the DefinitionContract metadata projection without
+    maintaining positional INSERT column lists.
+    """
+    columns = list(row)
+    conn.execute(
+        "INSERT INTO workflow_steps ("
+        + ", ".join(columns) + ") VALUES ("
+        + ",".join("?" for _ in columns) + ")",
+        tuple(row[column] for column in columns),
+    )
 
 
 # ---- loop body 审核/证据元数据 -------------------------------------------
 #
 # loop 展开会重建 body 步骤；展开前必须先把 decision/evidence 元数据规范化并
-# 校验，否则非法值会被静默丢弃/落到默认值。规则与 normalize._plan_steps /
-# template_v2 的 decision 元数据校验保持一致。
-
-_LOOP_BODY_AUTHORITIES = ("", "ai", "human", "joint")
-_LOOP_BODY_RISK_LEVELS = ("normal", "high", "critical")
-_DECISION_OPTION_VALUES = ("approve", "reject", "escalate")
+# 校验，否则非法值会被静默丢弃/落到默认值。校验/归一化规则唯一 owner 是
+# ``services.definition_contract``；这里只做旧 ConflictError 文案适配。
 
 
-def _loop_body_text_list(value, *, where: str) -> list[str]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise ConflictError(f"{where} must be a list of strings")
-    out: list[str] = []
-    for index, item in enumerate(value):
-        if not isinstance(item, str) or not item.strip():
-            raise ConflictError(
-                f"{where}[{index}] must be a non-empty string")
-        out.append(item.strip())
-    return out
+def _loop_body_issue_conflict(where: str, issue: dict) -> ConflictError:
+    code = issue["code"]
+    raw = issue.get("value")
+    reason = issue.get("reason")
+    index = issue.get("index")
+    if code == "invalid_gate":
+        return ConflictError(f"{where}.gate must be a boolean")
+    if code == "loop_body_gate":
+        return ConflictError(
+            f"{where}: loop body steps cannot set gate=true; human gates belong "
+            "on static steps (the final task review covers human acceptance)")
+    if code == "invalid_decision_authority":
+        if reason == "not_string":
+            return ConflictError(f"{where}.decision_authority must be a string")
+        return ConflictError(
+            f"{where}: invalid decision_authority {raw!r}; expected "
+            "ai|human|joint")
+    if code == "invalid_risk_level":
+        if reason == "not_string":
+            return ConflictError(
+                f"{where}.risk_level must be normal|high|critical")
+        return ConflictError(
+            f"{where}: invalid risk_level {raw!r}; expected "
+            "normal|high|critical")
+    if code == "invalid_reversible":
+        return ConflictError(f"{where}.reversible must be a boolean")
+    if code == "invalid_evidence_required":
+        return ConflictError(f"{where}.evidence_required must be a boolean")
+    if code == "invalid_escalate":
+        if reason == "not_list":
+            return ConflictError(
+                f"{where}.escalate must be a list of strings")
+        return ConflictError(
+            f"{where}.escalate[{index}] must be a non-empty string")
+    if code == "invalid_decision_options":
+        return ConflictError(f"{where}.decision_options must be a list")
+    if code == "invalid_decision_option":
+        if reason == "not_object":
+            return ConflictError(
+                f"{where}.decision_options[{index}] must be an object")
+        return ConflictError(
+            f"{where}.decision_options[{index}].decision must be "
+            "approve|reject|escalate")
+    if code == "invalid_decision_question":
+        return ConflictError(f"{where}.decision_question must be a string")
+    if code == "invalid_scope_paths":
+        if reason == "not_list":
+            return ConflictError(
+                f"{where}.scope_paths must be a list of strings")
+        return ConflictError(
+            f"{where}.scope_paths[{index}] must be a non-empty string")
+    if code == "invalid_subagent_hint":
+        return ConflictError(
+            f"{where}.subagent_hint must be a JSON boolean (true|false)")
+    if code == "accepts_task_loop_body":
+        return ConflictError(
+            f"{where}: accepts_task is not allowed inside a loop body")
+    if code == "accepts_task_boolean":
+        return ConflictError(f"{where}.accepts_task must be a boolean")
+    if code == "accepts_task_requires_decision":
+        return ConflictError(
+            f"{where}: accepts_task requires a decision step")
+    if code == "accepts_task_authority":
+        return ConflictError(
+            f"{where}: accepts_task requires human or joint authority")
+    if code == "ai_gate":
+        return ConflictError(f"{where}: a gate cannot use ai authority")
+    if code == "decision_gate_conflict":
+        return ConflictError(
+            f"{where}: decision step cannot be a human gate")
+    if code == "ai_irreversible_decision":
+        return ConflictError(
+            f"{where}: irreversible decisions cannot use ai authority")
+    if code == "ai_critical_decision":
+        return ConflictError(
+            f"{where}: critical-risk decisions cannot use ai authority")
+    return ConflictError(f"{where}: {issue['message']}")
 
 
-def _normalize_loop_body_metadata(spec: dict, *, where: str) -> dict:
+def _loop_body_metadata(spec: dict, *, where: str) -> dict:
     """校验并归一化 loop body 步骤上的 decision/evidence 元数据。
 
-    返回可复制到展开行（以及运行时 workflow_steps 行）的稳定字段。非法值直接
-    ``ConflictError``，不静默降级；loop body 不允许 ``gate:true``（人工门禁
-    放在静态步骤，最终 task review 承担 human 审核）。
+    返回可复制到展开行（以及运行时 workflow_steps 行）的稳定字段。规则唯一
+    owner 是 ``definition_contract``；非法值直接 ``ConflictError``，不静默降级；
+    loop body 不允许 ``gate:true``（人工门禁放在静态步骤，最终 task review
+    承担 human 审核）。
     """
     if not isinstance(spec, dict):
         raise ConflictError(f"{where} must be an object")
@@ -69,94 +140,26 @@ def _normalize_loop_body_metadata(spec: dict, *, where: str) -> dict:
     kind = str(spec.get("kind") or "task").strip()
     if not is_loop_node and kind not in ("task", "decision"):
         raise ConflictError(f"{where}: kind must be task or decision")
-
-    gate = spec.get("gate")
-    if gate is not None and not isinstance(gate, bool):
-        raise ConflictError(f"{where}.gate must be a boolean")
-    if gate is True:
-        raise ConflictError(
-            f"{where}: loop body steps cannot set gate=true; human gates belong "
-            "on static steps (the final task review covers human acceptance)")
-
-    authority_raw = spec.get("decision_authority")
-    if authority_raw is None:
-        authority = ""
-    elif not isinstance(authority_raw, str):
-        raise ConflictError(f"{where}.decision_authority must be a string")
-    else:
-        authority = authority_raw.strip().lower()
-    if authority not in _LOOP_BODY_AUTHORITIES:
-        raise ConflictError(
-            f"{where}: invalid decision_authority {authority_raw!r}; expected "
-            "ai|human|joint")
-    if kind == "decision" and not is_loop_node and not authority:
-        authority = "ai"
-
-    risk_raw = spec.get("risk_level")
-    if risk_raw is None:
-        risk = "normal"
-    elif not isinstance(risk_raw, str):
-        raise ConflictError(
-            f"{where}.risk_level must be normal|high|critical")
-    else:
-        risk = risk_raw.strip().lower()
-    if risk not in _LOOP_BODY_RISK_LEVELS:
-        raise ConflictError(
-            f"{where}: invalid risk_level {risk_raw!r}; expected "
-            "normal|high|critical")
-
-    reversible = spec.get("reversible", True)
-    if not isinstance(reversible, bool):
-        raise ConflictError(f"{where}.reversible must be a boolean")
-
-    escalate = _loop_body_text_list(
-        spec.get("escalate"), where=f"{where}.escalate")
-
-    options_raw = spec.get("decision_options")
-    options: list[dict] = []
-    if options_raw is not None:
-        if not isinstance(options_raw, list):
-            raise ConflictError(f"{where}.decision_options must be a list")
-        for index, option in enumerate(options_raw):
-            if not isinstance(option, dict):
-                raise ConflictError(
-                    f"{where}.decision_options[{index}] must be an object")
-            if str(option.get("decision") or "") not in _DECISION_OPTION_VALUES:
-                raise ConflictError(
-                    f"{where}.decision_options[{index}].decision must be "
-                    "approve|reject|escalate")
-            options.append(dict(option))
-
-    question_raw = spec.get("decision_question")
-    if question_raw is None:
-        question = None
-    elif not isinstance(question_raw, str):
-        raise ConflictError(f"{where}.decision_question must be a string")
-    else:
-        question = question_raw.strip() or None
-
-    scope_paths = _loop_body_text_list(
-        spec.get("scope_paths"), where=f"{where}.scope_paths")
-
-    hint = _hint_flag(spec.get("subagent_hint"), where)
-
-    if kind == "decision" and not is_loop_node:
-        if not reversible and authority == "ai":
-            raise ConflictError(
-                f"{where}: irreversible decisions cannot use ai authority")
-        if risk == "critical" and authority == "ai":
-            raise ConflictError(
-                f"{where}: critical-risk decisions cannot use ai authority")
-
+    result = definition_contract.check_metadata(
+        spec,
+        kind="task" if is_loop_node else kind,
+        in_loop_body=True,
+        label=where,
+        path=where,
+    )
+    if result.issues:
+        raise _loop_body_issue_conflict(where, result.issues[0])
+    values = result.values
     return {
-        "decision_authority": authority,
-        "risk_level": risk,
-        "reversible": reversible,
-        "escalate": escalate,
-        "decision_question": question,
-        "decision_options": options,
-        "scope_paths": scope_paths,
-        "subagent_hint": hint,
+        "decision_authority": values["decision_authority"],
+        "risk_level": values["risk_level"],
+        "reversible": values["reversible"],
+        "escalate": values["escalate"],
+        "decision_question": values["decision_question"],
+        "decision_options": values["decision_options"],
+        "scope_paths": values["scope_paths"],
+        "subagent_hint": 1 if values["subagent_hint"] else 0,
+        "evidence_required": values["evidence_required"],
     }
 
 
@@ -174,7 +177,7 @@ def _validate_loop_body_tree(step: dict, *, where: str) -> None:
         if not isinstance(spec, dict):
             continue
         spec_where = f"{where}.loop.body[{index}]"
-        _normalize_loop_body_metadata(spec, where=spec_where)
+        _loop_body_metadata(spec, where=spec_where)
         _validate_loop_body_tree(spec, where=spec_where)
 
 

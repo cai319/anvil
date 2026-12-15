@@ -1,21 +1,19 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import type { Role, TaskChild, Workflow, WorkflowStep } from "../api/client";
+import type { Role, TaskChild, WorkflowStep } from "../api/client";
 import {
-  STATUS_META, WAITING_WAKE_META, displayStepMeta, stepWaitingWake,
-  isDynamicStep,
-  slicePhases,
-  summarizeLoops,
-  type LoopSummary,
-} from "../workflowGroups";
+  STATUS_META,
+  cycleDisplayMeta,
+  displayStepMeta,
+  loopDisplayMeta,
+  phaseDisplayMeta,
+  waitingFactTitle,
+  type WorkflowViewModel,
+  type WorkflowViewModelLoop,
+  type WorkflowViewModelSlice,
+} from "../workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../sliceModel";
 import { TONE_COLOR, type StatusTone } from "../roleStatus";
 import { childState } from "../components/ChildTaskCard";
-import {
-  loopConcurrencyEntries,
-  loopKindLabel,
-  type LoopKind,
-  type WorkflowView,
-} from "../workflowView";
 import { Icon } from "../components/Icon";
 import { formatDateTime } from "../time";
 import { layoutReworkEdges, type ReworkEdgeGeometry } from "../workflowGraphLayout";
@@ -87,56 +85,48 @@ function nodeTitleClass(title: string): string {
 }
 
 type VisualNode =
-  | { id: string; kind: "step"; step: WorkflowStep; deps: string[] }
-  | { id: string; kind: "loop"; loop: LoopSummary; deps: string[] };
+  | { id: string; kind: "step"; slice: WorkflowViewModelSlice; deps: string[] }
+  | { id: string; kind: "loop"; loop: WorkflowViewModelLoop; deps: string[] };
 
-/** 把真实步骤折叠成「静态步骤 + 每个 plan_slices 一个循环节点」。 */
-function buildVisualModel(workflow: Workflow): VisualNode[] {
-  const stepById = new Map(workflow.steps.map((s) => [s.step_id, s]));
-  const visualId = (stepId: string): string => {
-    const s = stepById.get(stepId);
-    if (!s) return `step:${stepId}`;
-    // loop-mode：header 与 body 都归属同一个循环节点。
-    if (s.loop_item_id) return `loop:${s.loop_item_id}`;
-    return isDynamicStep(s) ? `loop:${s.source_step_id}` : `step:${s.step_id}`;
-  };
+function visualIdMap(viewModel: WorkflowViewModel): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const loop of viewModel.loops) {
+    map.set(loop.loop_id, `loop:${loop.loop_id}`);
+  }
+  for (const slice of viewModel.slices) {
+    if (slice.slice_kind === "loop_header") {
+      map.set(slice.step_id, `loop:${slice.loop_id ?? slice.step_id}`);
+    } else if (slice.loop_id) {
+      map.set(slice.step_id, `loop:${slice.loop_id}`);
+    } else {
+      map.set(slice.step_id, `step:${slice.step_id}`);
+    }
+  }
+  return map;
+}
+
+/** 把 ViewModel 的静态步骤与循环折叠成图谱节点。 */
+function buildVisualModel(viewModel: WorkflowViewModel): VisualNode[] {
+  const visualIds = visualIdMap(viewModel);
+  const visualId = (stepId: string): string => (
+    visualIds.get(stepId) ?? `step:${stepId}`
+  );
 
   const nodes: VisualNode[] = [];
-  for (const step of workflow.steps) {
-    // loop header 是聚合节点，不在图谱里画成独立块。
-    if (step.slice_kind === "loop_header") continue;
-    if (isDynamicStep(step)) continue;
-    const id = `step:${step.step_id}`;
-    const deps = [...new Set(step.depends_on.map(visualId))].filter((d) => d !== id);
-    nodes.push({ id, kind: "step", step, deps });
+  for (const slice of viewModel.standalone) {
+    if (slice.slice_kind === "loop_header") continue;
+    const id = `step:${slice.step_id}`;
+    const deps = [...new Set(
+      (slice.step?.depends_on ?? []).map(visualId),
+    )].filter((d) => d !== id);
+    nodes.push({ id, kind: "step", slice, deps });
   }
-  for (const loop of summarizeLoops(workflow.steps)) {
-    const selfId = `loop:${loop.sourceStepId}`;
-    const sourceVisual = visualId(loop.sourceStepId);
-    const deps = new Set<string>(
-      sourceVisual && sourceVisual !== selfId ? [sourceVisual] : []);
-    // loop 节点代表 header 步骤本身；它自己的 depends_on（如 S1）必须连进来，
-    // 否则 visualId(header) 会解析成自身，图上看不到 S1 → S2。
-    for (const dep of stepById.get(loop.sourceStepId)?.depends_on ?? []) {
-      const depVisual = visualId(dep);
-      if (depVisual !== selfId) deps.add(depVisual);
-    }
-    // 嵌套 loop：从外层 loop 连到内层 loop，展示层级归属。
-    if (loop.parentSourceStepId) deps.add(`loop:${loop.parentSourceStepId}`);
-    // 旁路验证节点回链到某个迭代时，把它作为循环节点的上游画出来。
-    for (const step of workflow.steps) {
-      if (step.source_step_id !== loop.sourceStepId) continue;
-      for (const depId of step.depends_on) {
-        if (stepById.get(depId)?.kind === "external") {
-          deps.add(`step:${depId}`);
-        }
-      }
-    }
+  for (const loop of viewModel.loops) {
     nodes.push({
-      id: `loop:${loop.sourceStepId}`,
+      id: `loop:${loop.loop_id}`,
       kind: "loop",
       loop,
-      deps: [...deps],
+      deps: [...new Set(loop.graph_deps)],
     });
   }
   return nodes;
@@ -160,10 +150,9 @@ function computeLayers(nodes: VisualNode[]): Map<string, number> {
   return layers;
 }
 
-export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, suspendedStepIds, childTasks, onOpenReview, onRetry, onOpenRoleContext }: {
-  workflow: Workflow;
-  /** slices 读模型视图；为空时回退到 workflow.steps。 */
-  view?: WorkflowView | null;
+export function WorkflowGraph({ viewModel, roles, busy, readOnly = false, suspendedStepIds, childTasks, onOpenReview, onRetry, onOpenRoleContext }: {
+  /** 唯一工作流视图模型（图谱只渲染，不做读取/分组/聚合）。 */
+  viewModel: WorkflowViewModel;
   roles: Role[];
   /** 运行期子任务（委派/派遣）；图谱只画委派，且不写入模板。 */
   childTasks?: TaskChild[];
@@ -176,38 +165,31 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
 }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedSliceKey, setSelectedSliceKey] = useState<string | null>(null);
-  const visualNodes = useMemo(() => buildVisualModel(workflow), [workflow]);
-  // 并发方式来自 slices 读模型；为空时回退为串行。
-  const loopConcurrency = useMemo(
-    () => new Map((view ? loopConcurrencyEntries(view) : [])
-      .map((entry) => [entry.loop_id, entry])),
-    [view],
-  );
-  // 循环类型来自 slices 读模型；旧 workflow 缺失时为 null，不渲染标签。
-  const loopKinds = useMemo(
-    () => new Map<string, LoopKind | null>(
-      (view ? view.loops : []).map((loop) => [loop.loop_id, loop.kind]),
-    ),
-    [view],
-  );
+  const visualNodes = useMemo(() => buildVisualModel(viewModel), [viewModel]);
   const parallelLoops = useMemo(
-    () => [...loopConcurrency.values()].filter((entry) => entry.parallel),
-    [loopConcurrency],
+    () => viewModel.loops.filter((loop) => loop.parallel),
+    [viewModel],
   );
   const selectedNode = visualNodes.find((n) => n.id === selected) ?? null;
-  const selectedStep = selectedNode?.kind === "step" ? selectedNode.step : null;
+  const selectedSlice = selectedNode?.kind === "step" ? selectedNode.slice : null;
+  const selectedStep = selectedSlice?.step ?? null;
   const selectedLoop = selectedNode?.kind === "loop" ? selectedNode.loop : null;
   // 点击循环节点默认展开“当前迭代”；也可以在迭代列表里切换查看任意一个。
-  const activeGroup = selectedLoop
-    ? (selectedLoop.groups.find((g) => g.key === selectedSliceKey)
-      ?? selectedLoop.currentGroup
-      ?? selectedLoop.groups[0]
+  const activeCycle = selectedLoop
+    ? (selectedLoop.cycles.find((c) => c.cycle_key === selectedSliceKey)
+      ?? selectedLoop.current_cycle
+      ?? selectedLoop.cycles[0]
       ?? null)
     : null;
-  const activePhases = activeGroup ? slicePhases(activeGroup) : [];
-  const activeStep = activeGroup?.active ?? null;
-  const activeGroupMeta = activeGroup && stepWaitingWake(activeStep, suspendedStepIds)
-    ? WAITING_WAKE_META : STATUS_META[activeGroup?.status ?? "pending"];
+  const activePhases = activeCycle?.phases ?? [];
+  const activeSlice = activeCycle?.active_slice ?? null;
+  const activeStep = activeSlice?.step ?? null;
+  const activeGroupMeta = activeCycle
+    ? cycleDisplayMeta(activeCycle, suspendedStepIds)
+    : STATUS_META.pending;
+  const selectedSliceMeta = selectedSlice
+    ? displayStepMeta(selectedSlice, suspendedStepIds)
+    : null;
   const wrapRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
@@ -226,7 +208,8 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
       column.length * NODE_H + Math.max(0, column.length - 1) * GAP_Y);
     const maxColumnHeight = Math.max(NODE_H, ...columnHeights);
     const hasRejectEdge = visualNodes.some((n) =>
-      n.kind === "step" && n.step.kind === "decision" && (n.step.on_reject?.length ?? 0) > 0);
+      n.kind === "step" && n.slice.step?.kind === "decision"
+      && (n.slice.step.on_reject?.length ?? 0) > 0);
     const topPad = hasRejectEdge ? PAD_TOP : PAD_BOTTOM;
     const pos = new Map<string, { x: number; y: number }>();
     columns.forEach((column, li) => {
@@ -252,18 +235,15 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
       }
     }
     // 静态 decision 步骤的打回回边；动态 decision 已折叠进循环节点，不单独画。
-    const stepById = new Map(workflow.steps.map((s) => [s.step_id, s]));
+    const stepVisualId = visualIdMap(viewModel);
     const rs: ReworkEdgeGeometry[] = [];
     for (const node of visualNodes) {
-      if (node.kind !== "step" || node.step.kind !== "decision") continue;
+      if (node.kind !== "step" || node.slice.step?.kind !== "decision") continue;
       const p2 = pos.get(node.id);
       if (!p2) continue;
       const targets: { x: number; y: number }[] = [];
-      for (const target of node.step.on_reject ?? []) {
-        const targetStep = stepById.get(target);
-        const targetId = targetStep
-          ? (isDynamicStep(targetStep) ? `loop:${targetStep.source_step_id}` : `step:${targetStep.step_id}`)
-          : `step:${target}`;
+      for (const target of node.slice.step.on_reject ?? []) {
+        const targetId = stepVisualId.get(target) ?? `step:${target}`;
         if (targetId === node.id) continue;
         const p1 = pos.get(targetId);
         if (!p1) continue;
@@ -272,15 +252,6 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
       rs.push(...layoutReworkEdges(p2, targets, NODE_W));
     }
     // 运行期委派子任务：不进入 DAG 依赖，只在父步骤下方派生一个小块。
-    const stepVisualId = new Map<string, string>();
-    for (const step of workflow.steps) {
-      if (step.loop_item_id) {
-        stepVisualId.set(step.step_id, `loop:${step.loop_item_id}`);
-        continue;
-      }
-      stepVisualId.set(step.step_id,
-        isDynamicStep(step) ? `loop:${step.source_step_id}` : `step:${step.step_id}`);
-    }
     const orderIndex = new Map(visualNodes.map((n, i) => [n.id, i]));
     const byCreated = (a: TaskChild, b: TaskChild) =>
       String(a.created_at ?? "").localeCompare(String(b.created_at ?? ""));
@@ -352,7 +323,7 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
       width: PAD_X * 2 + columns.length * NODE_W + Math.max(0, columns.length - 1) * GAP_X,
       height: chips.length ? laneTop + laneHeight + 8 : baseHeight,
     };
-  }, [visualNodes, workflow.steps, childTasks]);
+  }, [visualNodes, viewModel, childTasks]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -503,18 +474,21 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
             if (!p) return null;
             if (node.kind === "loop") {
               const loop = node.loop;
-              const concurrency = loopConcurrency.get(loop.sourceStepId);
-              const kindLabel = loopKindLabel(loopKinds.get(loop.sourceStepId));
-              const meta = stepWaitingWake(loop.currentStep, suspendedStepIds)
-                ? WAITING_WAKE_META : STATUS_META[loop.status];
+              const currentCycle = loop.current_cycle;
+              const kindLabel = loop.kind_label;
+              const meta = loopDisplayMeta(loop, suspendedStepIds);
+              const waitTitle = waitingFactTitle(loop)
+                ?? waitingFactTitle(currentCycle);
               // 进度条表达“当前迭代的闭环进度”；整体迭代数/块数在标题里。
-              const pct = loop.currentGroup
-                ? Math.round((loop.currentGroup.done
-                    / Math.max(1, loop.currentGroup.total)) * 100)
+              const pct = currentCycle
+                ? Math.round((currentCycle.done_count
+                    / Math.max(1, currentCycle.slice_count)) * 100)
                 : 100;
-              const current = loop.currentGroup
-                ? `${loop.currentGroup.title} · ${loop.currentPhase}（${loop.currentProgress}）`
+              const current = currentCycle
+                ? `${currentCycle.title ?? currentCycle.cycle_key} · ${loop.current_phase}（${loop.current_progress}）${currentCycle.phase ? ` · 阶段 ${currentCycle.phase}` : ""}`
                 : "全部完成";
+              const pendingNote = loop.pending_decision_count > 0
+                ? ` · 待决策 ${loop.pending_decision_count}` : "";
               return (
                 <button
                   key={node.id}
@@ -522,7 +496,7 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
                   style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
                     borderColor: meta.color, background: meta.bg }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
-                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.totalSlices} 个${CYCLE_TERM} / ${loop.totalSteps} 个${SLICE_TERM}`}
+                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.total_cycles} 个${CYCLE_TERM} / ${loop.total_steps} 个${SLICE_TERM}${pendingNote}${waitTitle ? ` · ${waitTitle}` : ""}`}
                 >
                   <span className="wf-node-top">
                     <span className="wf-node-id mono"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
@@ -531,40 +505,43 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
                         {kindLabel}
                       </span>
                     )}
-                    {concurrency && (
-                      <span
-                        className={`wf-node-concurrency is-${concurrency.concurrency}`}
-                        title={concurrency.parallel
-                          ? `后端声明该${LOOP_TERM}内 cycle 可并行：未阻塞的 cycle 可同时推进`
-                          : `后端声明该${LOOP_TERM}内 cycle 串行推进`}
-                      >{concurrency.label}</span>
-                    )}
-                    <span className="wf-node-status" style={{ color: meta.color }}>{meta.label}</span>
+                    <span
+                      className={`wf-node-concurrency is-${loop.concurrency}`}
+                      title={loop.parallel
+                        ? `后端声明该${LOOP_TERM}内 cycle 可并行：未阻塞的 cycle 可同时推进`
+                        : `后端声明该${LOOP_TERM}内 cycle 串行推进`}
+                    >{loop.concurrency_label}</span>
+                    <span className="wf-node-status" style={{ color: meta.color }}
+                      title={waitTitle}>{meta.label}</span>
                   </span>
                   <span className="wf-node-title">
-                    {loop.totalSlices} 个{CYCLE_TERM} · {loop.totalSteps} 个{SLICE_TERM}
-                    {" "}· 完成 {loop.doneSlices}/{loop.totalSlices}
+                    {loop.total_cycles} 个{CYCLE_TERM} · {loop.total_steps} 个{SLICE_TERM}
+                    {" "}· 完成 {loop.done_cycles}/{loop.total_cycles}{pendingNote}
                   </span>
                   <span className="wf-node-role wf-loop-current" title={current}>{current}</span>
                   <span className="wf-loop-progress"
-                    title={loop.currentGroup
-                      ? `本${CYCLE_TERM}进度 ${loop.currentGroup.done}/${loop.currentGroup.total} · 总计 ${loop.doneSteps}/${loop.totalSteps}`
-                      : `全部完成 ${loop.doneSteps}/${loop.totalSteps}`}>
+                    title={currentCycle
+                      ? `本${CYCLE_TERM}进度 ${currentCycle.done_count}/${currentCycle.slice_count} · 总计 ${loop.done_steps}/${loop.total_steps}`
+                      : `全部完成 ${loop.done_steps}/${loop.total_steps}`}>
                     <i style={{ width: `${pct}%`, background: meta.color }} />
                   </span>
                 </button>
               );
             }
-            const s = node.step;
-            const meta = displayStepMeta(s, suspendedStepIds);
+            const slice = node.slice;
+            const s = slice.step;
+            const stepId = slice.step_id;
+            const title = slice.title ?? s?.title ?? stepId;
+            const roleSlug = slice.role_slug ?? s?.role_slug ?? "";
+            const meta = displayStepMeta(slice, suspendedStepIds);
             const nodeTags = [
-              s.gate ? "审核门" : "",
-              s.kind === "decision"
+              s?.gate ? "审核门" : "",
+              s?.kind === "decision"
                 ? (s.decision_authority === "human" ? "人工决策"
                   : s.decision_authority === "joint" ? "联合决策" : "决策")
                 : "",
-              s.evidence_required ? "证据" : "",
-              s.kind === "plan_slices" ? `${LOOP_TERM}计划` : "",
+              s?.evidence_required ? "证据" : "",
+              s?.kind === "plan_slices" ? `${LOOP_TERM}计划` : "",
             ].filter(Boolean);
             return (
               <button
@@ -573,22 +550,23 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
                 style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
                   borderColor: meta.color, background: meta.bg }}
                 onClick={() => setSelected(selected === node.id ? null : node.id)}
-                aria-label={`${s.step_id} ${s.title} · ${meta.label}`}
-                title={`${s.step_id} ${s.title} · ${meta.label}${s.gate ? " · 审核门" : ""}${s.kind === "decision" ? " · 决策" : ""}${s.kind === "external" ? " · 旁路验证" : ""}`}
+                aria-label={`${stepId} ${title} · ${meta.label}`}
+                title={`${stepId} ${title} · ${meta.label}${s?.gate ? " · 审核门" : ""}${s?.kind === "decision" ? " · 决策" : ""}${s?.kind === "external" ? " · 旁路验证" : ""}`}
               >
                 <span className="wf-node-top">
-                  <span className="wf-node-id mono">{s.step_id}</span>
+                  <span className="wf-node-id mono">{stepId}</span>
                   {nodeTags.length > 0 && (
                     <span className="wf-node-tags" title={nodeTags.join(" · ")}>
                       {nodeTags.join(" · ")}
                     </span>
                   )}
-                  <span className="wf-node-status" style={{ color: meta.color }}>{meta.label}</span>
+                  <span className="wf-node-status" style={{ color: meta.color }}
+                    title={waitingFactTitle(slice)}>{meta.label}</span>
                 </span>
-                <span className={`wf-node-title ${nodeTitleClass(s.title)}`} title={s.title}>
-                  {fitNodeTitle(s.title)}
+                <span className={`wf-node-title ${nodeTitleClass(title)}`} title={title}>
+                  {fitNodeTitle(title)}
                 </span>
-                <span className="wf-node-role" title={roleName(s.role_slug)}>{roleName(s.role_slug)}</span>
+                <span className="wf-node-role" title={roleName(roleSlug)}>{roleName(roleSlug)}</span>
               </button>
             );
           })}
@@ -642,53 +620,62 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
       )}
 
       <div ref={detailRef} className="wf-detail-anchor">
-      {selectedLoop && activeGroup && (
+      {selectedLoop && activeCycle && (
         <div className="wf-detail card">
           <div className="wf-detail-head">
             <strong>
               <Icon name="refresh" size={12} /> {LOOP_TERM}
-              {loopKindLabel(loopKinds.get(selectedLoop.sourceStepId))
-                ? ` · ${loopKindLabel(loopKinds.get(selectedLoop.sourceStepId))}` : ""}
-              {" · "}{activeGroup.title}
+              {selectedLoop.kind_label
+                ? ` · ${selectedLoop.kind_label}` : ""}
+              {" · "}{activeCycle.title ?? activeCycle.cycle_key}
             </strong>
             <span className="muted">
-              第 {selectedLoop.groups.findIndex((g) => g.key === activeGroup.key) + 1}/{selectedLoop.totalSlices} 个{CYCLE_TERM}
-              {" · "}本{CYCLE_TERM} {activeGroup.done}/{activeGroup.total} {SLICE_TERM}
+              第 {selectedLoop.cycles.findIndex((c) => c.cycle_key === activeCycle.cycle_key) + 1}/{selectedLoop.total_cycles} 个{CYCLE_TERM}
+              {" · "}本{CYCLE_TERM} {activeCycle.done_count}/{activeCycle.slice_count} {SLICE_TERM}
             </span>
-            <span className="status" style={{ color: activeGroupMeta.color }}>
+            <span className="status" style={{ color: activeGroupMeta.color }}
+              title={waitingFactTitle(activeCycle)}>
               {activeGroupMeta.label}
             </span>
+            {activeCycle.phase && (
+              <span className="badge wf-gate">阶段 {activeCycle.phase}</span>
+            )}
+            {activeCycle.pending_decision_count > 0 && (
+              <span className="badge wf-gate">
+                待决策 {activeCycle.pending_decision_count}
+              </span>
+            )}
           </div>
           <div className="muted">
-            整体进度：{selectedLoop.doneSlices}/{selectedLoop.totalSlices} 个{CYCLE_TERM}，
-            {" "}{selectedLoop.doneSteps}/{selectedLoop.totalSteps} 个{SLICE_TERM}
+            整体进度：{selectedLoop.done_cycles}/{selectedLoop.total_cycles} 个{CYCLE_TERM}，
+            {" "}{selectedLoop.done_steps}/{selectedLoop.total_steps} 个{SLICE_TERM}
           </div>
-          {selectedLoop.currentGroup && selectedLoop.currentGroup.key !== activeGroup.key && (
-            <button className="small" onClick={() => setSelectedSliceKey(selectedLoop.currentGroup!.key)}>
-              回到当前{CYCLE_TERM}：{selectedLoop.currentGroup.title}
+          {selectedLoop.current_cycle
+            && selectedLoop.current_cycle.cycle_key !== activeCycle.cycle_key && (
+            <button className="small"
+              onClick={() => setSelectedSliceKey(selectedLoop.current_cycle!.cycle_key)}>
+              回到当前{CYCLE_TERM}：{selectedLoop.current_cycle.title ?? selectedLoop.current_cycle.cycle_key}
             </button>
           )}
 
           {/* 单一循环流程：scope -> execute -> verify -> fix -> verify2 -> decide */}
           <div className="wf-loop-flow">
             {activePhases.map((phase, i) => {
-              const meta = phase.status === "running"
-                && phase.steps.some((s) => stepWaitingWake(s, suspendedStepIds))
-                ? WAITING_WAKE_META : STATUS_META[phase.status];
-              const isCurrent = Boolean(activeStep
-                && phase.steps.some((s) => s.step_id === activeStep.step_id));
+              const meta = phaseDisplayMeta(phase, suspendedStepIds);
+              const isCurrent = Boolean(activeSlice
+                && phase.slices.some((s) => s.step_id === activeSlice.step_id));
               return (
                 <Fragment key={phase.key}>
                   {i > 0 && <span className="wf-flow-arrow"><Icon name="chevron-right" size={12} /></span>}
                   <div
                     className={`wf-flow-phase ${isCurrent ? "active" : ""}`}
                     style={{ borderColor: meta.color, background: meta.bg }}
-                    title={phase.steps.map((s) => s.title).join(" / ")}
+                    title={phase.slices.map((s) => s.title ?? s.step_id).join(" / ")}
                   >
                     <div className="wf-flow-phase-head">
                       <span className="wf-flow-phase-label">
                         {phase.label}
-                        {phase.subagentCount > 0 && (
+                        {phase.subagent_count > 0 && (
                           <span className="wf-subagent-mark"
                             title="该阶段允许使用运行时只读子代理（不独立验收）">
                             <Icon name="network" size={12} />
@@ -697,7 +684,7 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
                       </span>
                       <span className="wf-flow-phase-count">{phase.done}/{phase.total}</span>
                     </div>
-                    <div className="wf-flow-phase-role">{roleName(phase.roleSlug)}</div>
+                    <div className="wf-flow-phase-role">{roleName(phase.role_slug)}</div>
                     {phase.total > 1 && <div className="wf-flow-phase-sub">{phase.total} {SLICE_TERM}</div>}
                     {isCurrent && <span className="wf-flow-current">当前</span>}
                   </div>
@@ -706,58 +693,65 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
             })}
           </div>
 
-          {activeStep ? (
+          {activeSlice ? (
             <div className="muted wf-loop-current-step">
-              当前步骤：{activeStep.step_id} · {activeStep.title}
-              {" "}· {roleName(activeStep.role_slug)}
-              {activeStep.run_id && (
-                <> · <a href={`/runs/${activeStep.run_id}`}>查看会话</a></>
+              当前步骤：{activeSlice.step_id} · {activeSlice.title ?? activeStep?.title ?? activeSlice.step_id}
+              {" "}· {roleName(activeSlice.role_slug ?? activeStep?.role_slug ?? "")}
+              {(activeSlice.run_id ?? activeStep?.run_id) && (
+                <> · <a href={`/runs/${activeSlice.run_id ?? activeStep!.run_id}`}>查看会话</a></>
               )}
             </div>
-          ) : activeGroup.current ? (
+          ) : activeCycle.current_slice ? (
             <div className="muted wf-loop-current-step">
-              下一步骤：{activeGroup.current.step_id} · {activeGroup.current.title}
-              {" "}· {roleName(activeGroup.current.role_slug)}
+              下一步骤：{activeCycle.current_slice.step_id} · {activeCycle.current_slice.title ?? activeCycle.current_slice.step_id}
+              {" "}· {roleName(activeCycle.current_slice.role_slug ?? "")}
             </div>
           ) : null}
-          {onOpenRoleContext && (activeStep?.role_slug || activeGroup.roleSlug) && (
+          {onOpenRoleContext
+            && (activeSlice?.role_slug || activeStep?.role_slug || activeCycle.role_slug) && (
             <button className="small"
               onClick={() => onOpenRoleContext(
-                activeStep?.role_slug || activeGroup.roleSlug,
-                activeGroup.sliceKey,
-                activeStep?.run_id ?? activeGroup.current?.run_id ?? null,
+                activeSlice?.role_slug || activeStep?.role_slug || activeCycle.role_slug,
+                activeCycle.cycle_key,
+                activeSlice?.run_id ?? activeStep?.run_id
+                  ?? activeCycle.current_slice?.run_id ?? null,
               )}>查看角色上下文</button>
           )}
           {!readOnly && activeStep
-            && (activeStep.status === "failed" || activeStep.status === "rejected") && (
+            && (activeSlice?.status === "failed" || activeSlice?.status === "rejected") && (
             <button className="small" disabled={busy}
               onClick={() => onRetry(activeStep)}>重试当前步骤</button>
           )}
 
           <details open className="wf-slice-steps">
-            <summary>本{CYCLE_TERM}的{SLICE_TERM}（{activeGroup.done}/{activeGroup.total}）</summary>
+            <summary>本{CYCLE_TERM}的{SLICE_TERM}（{activeCycle.done_count}/{activeCycle.slice_count}）</summary>
             <div className="wf-slice-step-list">
-              {activeGroup.steps.map((s) => {
-                const meta = displayStepMeta(s, suspendedStepIds);
+              {activeCycle.slices.map((slice) => {
+                const meta = displayStepMeta(slice, suspendedStepIds);
+                const s = slice.step;
+                const title = slice.title ?? s?.title ?? slice.step_id;
+                const roleSlug = slice.role_slug ?? s?.role_slug ?? "";
+                const runId = slice.run_id ?? s?.run_id;
                 return (
                   <div
-                    key={s.step_id}
-                    className={`wf-slice-step ${s.step_id === activeStep?.step_id ? "active" : ""}`}
+                    key={slice.step_id}
+                    className={`wf-slice-step ${slice.step_id === activeSlice?.step_id ? "active" : ""}`}
                   >
                     <i className="wf-slice-dot" style={{ background: meta.color }} />
-                    <span className="mono wf-slice-step-id">{s.step_id}</span>
-                    <span className="wf-slice-step-title" title={s.title}>
-                      {s.title}
-                      {s.subagent_hint && (
+                    <span className="mono wf-slice-step-id">{slice.step_id}</span>
+                    <span className="wf-slice-step-title" title={title}>
+                      {title}
+                      {slice.subagent_hint && (
                         <span className="wf-subagent-mark"
                           title="该步骤允许使用运行时只读子代理（不独立验收）">
                           <Icon name="network" size={12} />
                         </span>
                       )}
                     </span>
-                    <span className="muted wf-slice-step-role">{roleName(s.role_slug)}</span>
-                    <span style={{ color: meta.color }}>{meta.label}</span>
-                    {s.run_id && <a href={`/runs/${s.run_id}`}>会话</a>}
+                    <span className="muted wf-slice-step-role">{roleName(roleSlug)}</span>
+                    <span style={{ color: meta.color }}
+                      title={waitingFactTitle(slice)}>{meta.label}</span>
+                    {runId && <a href={`/runs/${runId}`}>会话</a>}
                   </div>
                 );
               })}
@@ -765,35 +759,43 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
           </details>
 
           <details className="wf-slice-details">
-            <summary>切换{CYCLE_TERM}（{selectedLoop.totalSlices}）</summary>
+            <summary>切换{CYCLE_TERM}（{selectedLoop.total_cycles}）</summary>
             <div className="wf-slice-list">
-              {selectedLoop.groups.map((g, idx) => (
+              {selectedLoop.cycles.map((cycle, idx) => (
                 <div
-                  key={g.key}
-                  className={`wf-slice-row ${g.key === activeGroup.key ? "active" : ""}`}
+                  key={`${selectedLoop.loop_id}::${cycle.cycle_key}`}
+                  className={`wf-slice-row ${cycle.cycle_key === activeCycle.cycle_key ? "active" : ""}`}
                 >
                   <button
                     type="button"
                     className="wf-slice-row-btn"
-                    onClick={() => setSelectedSliceKey(g.key)}
+                    onClick={() => setSelectedSliceKey(cycle.cycle_key)}
                   >
                     <i className="wf-slice-dot" style={{
-                      background: stepWaitingWake(g.active, suspendedStepIds)
-                        ? WAITING_WAKE_META.color : STATUS_META[g.status].color,
+                      background: cycleDisplayMeta(cycle, suspendedStepIds).color,
                     }} />
-                    <span className="wf-slice-name" title={g.title}>{idx + 1}. {g.title}</span>
-                    <span className="muted">{g.done}/{g.total} {SLICE_TERM}</span>
-                    <span className="muted">{g.phase}</span>
+                    <span className="wf-slice-name" title={cycle.title ?? cycle.cycle_key}>
+                      {idx + 1}. {cycle.title ?? cycle.cycle_key}
+                    </span>
+                    <span className="muted">{cycle.done_count}/{cycle.slice_count} {SLICE_TERM}</span>
+                    <span className="muted">{cycle.phase_label}</span>
+                    {cycle.phase && (
+                      <span className="muted">阶段 {cycle.phase}</span>
+                    )}
+                    {cycle.pending_decision_count > 0 && (
+                      <span className="muted">待决策 {cycle.pending_decision_count}</span>
+                    )}
                   </button>
-                  {onOpenRoleContext && (g.current?.role_slug || g.roleSlug) && (
+                  {onOpenRoleContext
+                    && (cycle.current_slice?.role_slug || cycle.role_slug) && (
                     <button
                       type="button"
                       className="small wf-slice-context"
                       title={`查看该${CYCLE_TERM}对应角色执行上下文`}
                       onClick={() => onOpenRoleContext(
-                        g.current?.role_slug || g.roleSlug,
-                        g.sliceKey,
-                        g.current?.run_id ?? g.active?.run_id ?? null,
+                        cycle.current_slice?.role_slug || cycle.role_slug,
+                        cycle.cycle_key,
+                        cycle.current_slice?.run_id ?? cycle.active_slice?.run_id ?? null,
                       )}
                     >上下文</button>
                   )}
@@ -814,12 +816,27 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
             <span className="wf-step-id mono">{selectedStep.step_id}</span>
             <strong className="wf-step-title">{selectedStep.title}</strong>
             <span className="wf-step-role">{roleName(selectedStep.role_slug)}</span>
-            <span className="status" style={{ color: displayStepMeta(selectedStep, suspendedStepIds).color }}>
-              {displayStepMeta(selectedStep, suspendedStepIds).label}
+            <span className="status" style={{ color: selectedSliceMeta?.color }}>
+              {selectedSliceMeta?.label}
             </span>
           </div>
 
           <div className="wf-step-facts">
+            {selectedSlice?.waiting_for_human && selectedSlice.waiting_reason && (
+              <div className="wf-step-fact is-wide">
+                <span className="wf-step-label">等待人工</span>
+                <p>
+                  {selectedSlice.waiting_reason}
+                  {selectedSlice.waiting_since ? ` · 自 ${selectedSlice.waiting_since}` : ""}
+                </p>
+              </div>
+            )}
+            {selectedSlice?.pending_decision_id && (
+              <div className="wf-step-fact">
+                <span className="wf-step-label">待决策</span>
+                <strong className="mono">{selectedSlice.pending_decision_id}</strong>
+              </div>
+            )}
             {(selectedStep.verifier_role ?? selectedStep.reviewer) && (
               <div className="wf-step-fact">
                 <span className="wf-step-label">验证者</span>

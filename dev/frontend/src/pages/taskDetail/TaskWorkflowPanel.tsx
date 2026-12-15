@@ -1,13 +1,16 @@
-import { api, type WorkflowStep } from "../../api/client";
+import { api } from "../../api/client";
 import { Icon } from "../../components/Icon";
 import { WorkflowSummary } from "../../components/WorkflowSummary";
 import { WorkflowGraph } from "../WorkflowGraph";
 import { formatDateTime } from "../../time";
 import {
-  STATUS_META, WAITING_HUMAN_META, displayStepMeta, isDynamicStep,
-  pendingHumanMentions, stepWaitingHuman, stepWaitingWake, summarizeLoops,
-  type LoopSummary,
-} from "../../workflowGroups";
+  cycleDisplayMeta,
+  displayStepMeta,
+  loopDisplayMeta,
+  waitingFactTitle,
+  type WorkflowViewModelLoop,
+  type WorkflowViewModelSlice,
+} from "../../workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../../sliceModel";
 import { childState } from "../../components/ChildTaskCard";
 import { delegationBlockLabel } from "../../delegationObservability";
@@ -24,51 +27,36 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     id, busy, act, workflow, setWorkflow, displayWorkflow,
     isViewingHistory, workflowHistory, viewingWorkflow, setViewingWorkflow,
     workflowLoaded, workflowError, workflowMetrics, graphDiff, taskLeases,
-    workflowView, loopConcurrency, timeline,
+    workflowViewModel, executionLoading, executionError, refreshExecution,
     reserveInput, setReserveInput,
     wfView, setWfView, roles, children, runs, setReviewStep,
     setRuntimeFocus, selectTab, refreshWorkflow,
   } = model;
 
-  // 历史执行也要显示挂起状态：查看旧执行时用 viewingWorkflow 的步骤。
-  const displayedSteps = isViewingHistory
-    ? (viewingWorkflow?.steps ?? [])
-    : (workflow?.steps ?? []);
+  // 历史执行也要显示挂起状态：suspended 由 ViewModel 的 slice 与 runs 对照得出。
   const suspendedStepIds = new Set(
-    displayedSteps
-      .filter((s) => s.status === "running" && s.run_id
-        && runs.some((r) => r.id === s.run_id && r.status === "suspended"))
-      .map((s) => s.step_id),
-  );
-  // run 已 idle 但该角色仍有未回复的 @human 时，也算等待人工。
-  const pendingHumans = pendingHumanMentions(timeline ?? []);
-  const waitingHumanStepIds = new Set(
-    displayedSteps
-      .filter((s) => {
-        if (s.status !== "running") return false;
-        if (s.run_id && runs.some((r) => r.id === s.run_id
-          && r.status === "suspended" && r.suspend_kind === "waiting_human")) {
-          return true;
-        }
-        const askedAt = s.role_slug ? pendingHumans.get(s.role_slug) : undefined;
-        return Boolean(askedAt && askedAt >= (s.started_at ?? ""));
-      })
-      .map((s) => s.step_id),
+    (workflowViewModel?.slices ?? [])
+      .filter((slice) => slice.status === "running" && slice.run_id
+        && runs.some((r) => r.id === slice.run_id && r.status === "suspended"))
+      .map((slice) => slice.step_id),
   );
 
-  const isReviewable = (st: WorkflowStep) =>
-    !isViewingHistory && (
-      (st.gate && st.status === "submitted")
-      || (st.kind === "decision"
-        && (st.status === "submitted" || st.status === "running")));
+  const isReviewable = (slice: WorkflowViewModelSlice): boolean => {
+    const st = slice.step;
+    return !isViewingHistory && (
+      (Boolean(st?.gate) && slice.status === "submitted")
+      || (st?.kind === "decision"
+        && (slice.status === "submitted" || slice.status === "running")));
+  };
 
-  const renderStepRow = (st: WorkflowStep) => {
-    const meta = stepWaitingHuman(st, waitingHumanStepIds)
-      ? WAITING_HUMAN_META
-      : displayStepMeta(st, suspendedStepIds);
+  const renderStepRow = (slice: WorkflowViewModelSlice) => {
+    const st = slice.step;
+    const meta = displayStepMeta(slice, suspendedStepIds);
     const tone = meta.tone;
     const label = meta.label;
-    const stepChildren = children.filter((c) => c.parent_step_id === st.step_id);
+    const title = slice.title ?? st?.title ?? slice.step_id;
+    const roleSlug = slice.role_slug ?? st?.role_slug ?? "";
+    const stepChildren = children.filter((c) => c.parent_step_id === slice.step_id);
     // 门禁只看委派：派遣是非阻塞软关联，不参与父 step 收口。
     const stepDelegations = stepChildren.filter((c) => c.relation_type === "delegation");
     const stepDispatches = stepChildren.filter((c) => c.relation_type === "dispatch");
@@ -76,30 +64,36 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
       (d) => d.status !== "done" && d.status !== "closed");
     const reviewPending = openDelegations.some((d) => d.status === "in_review");
     return (
-      <div key={st.step_id} className="wf-step">
-        <span className="wf-id mono">{st.step_id}</span>
+      <div key={slice.step_id} className="wf-step">
+        <span className="wf-id mono">{slice.step_id}</span>
         <div className="wf-main">
           <div className="wf-title">
-            {st.title}
-            {st.subagent_hint && (
+            {title}
+            {st?.subagent_hint && (
               <span className="wf-subagent-mark"
                 title="该步骤允许使用运行时只读子代理（不独立验收）">
                 <Icon name="network" size={12} />
               </span>
             )}
-            <span className="wf-role">{st.role_slug}</span>
-            {(st.verifier_role ?? st.reviewer) && (
-              <span className="wf-role">验证：{st.verifier_role ?? st.reviewer}</span>
+            <span className="wf-role">{roleSlug}</span>
+            {(st?.verifier_role ?? st?.reviewer) && (
+              <span className="wf-role">验证：{st?.verifier_role ?? st?.reviewer}</span>
             )}
-            {st.gate && <span className="badge wf-gate">审核门</span>}
-            {st.kind === "decision" && (
+            {st?.gate && <span className="badge wf-gate">审核门</span>}
+            {st?.kind === "decision" && (
               <span className={`badge wf-gate ${stepAuthority(st) === "joint" ? "is-joint" : ""}`}>
                 {stepAuthority(st) === "human" ? "人工决策"
                   : stepAuthority(st) === "joint" ? "联合决策" : "AI 决策"}
               </span>
             )}
-            {st.risk_level && st.risk_level !== "normal" && (
+            {st?.risk_level && st.risk_level !== "normal" && (
               <span className="badge gate-stale">风险 {st.risk_level}</span>
+            )}
+            {slice.pending_decision_id && (
+              <span className="badge wf-gate"
+                title={`decision_id: ${slice.pending_decision_id}`}>
+                待决策
+              </span>
             )}
             {stepDelegations.length > 0 && (
               <span className="badge wf-gate" title="本步骤的委派工单">
@@ -111,7 +105,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                 派遣 {stepDispatches.length}
               </span>
             )}
-            {st.status === "running" && openDelegations.length > 0 && (
+            {slice.status === "running" && openDelegations.length > 0 && (
               <span className="badge wf-gate"
                 title={reviewPending
                   ? "委派已提交，等待本步骤角色验收"
@@ -119,24 +113,33 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                 {reviewPending ? "待验收委派" : "等待委派"} {openDelegations.length}
               </span>
             )}
-            <span className={`status tone-${tone}`}>{label}</span>
+            <span className={`status tone-${tone}`}
+              title={waitingFactTitle(slice)}>{label}</span>
           </div>
-          {st.depends_on?.length > 0 && <div className="muted wf-deps">依赖：{st.depends_on.join("、")}</div>}
-          {(st.blocked_by ?? []).map((b) => (
+          {slice.waiting_for_human && slice.waiting_reason && (
+            <div className="muted wf-deps">
+              等待原因：{slice.waiting_reason}
+              {slice.waiting_since ? ` · 自 ${slice.waiting_since}` : ""}
+            </div>
+          )}
+          {(st?.depends_on?.length ?? 0) > 0 && (
+            <div className="muted wf-deps">依赖：{st!.depends_on.join("、")}</div>
+          )}
+          {(st?.blocked_by ?? []).map((b) => (
             <div key={b.task_id} className="muted wf-deps wf-blocked-delegation"
               title={b.lineage || undefined}>
               {delegationBlockLabel(b)}
             </div>
           ))}
-          {st.contract && <div className="muted wf-deps">契约：{st.contract}</div>}
-          {st.failure_reason && <div className="muted wf-deps">失败归因：{st.failure_reason}</div>}
-          {st.lease_holder && (
+          {st?.contract && <div className="muted wf-deps">契约：{st.contract}</div>}
+          {st?.failure_reason && <div className="muted wf-deps">失败归因：{st.failure_reason}</div>}
+          {st?.lease_holder && (
             <div className="muted wf-deps">
               执行租约：{st.lease_holder}
               {st.lease_expires_at ? ` · 到期 ${formatDateTime(st.lease_expires_at)}` : ""}
             </div>
           )}
-          {st.summary && <div className="muted wf-step-summary">{st.summary}</div>}
+          {st?.summary && <div className="muted wf-step-summary">{st.summary}</div>}
           {stepChildren.length > 0 && (
             <div className="wf-delegations">
               {stepChildren.map((c) => {
@@ -153,15 +156,17 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
           )}
         </div>
         <div className="wf-actions">
-          {st.run_id && <a href={`/runs/${st.run_id}`}>会话</a>}
-          {isReviewable(st) && (
+          {(slice.run_id ?? st?.run_id) && (
+            <a href={`/runs/${slice.run_id ?? st!.run_id}`}>会话</a>
+          )}
+          {st && isReviewable(slice) && (
             <button className="small primary" onClick={() => setReviewStep(st)}>
               {st.kind === "decision" ? "人工决策" : "审查"}
             </button>
           )}
-          {!isViewingHistory && (st.status === "failed" || st.status === "rejected") && (
+          {!isViewingHistory && st && (slice.status === "failed" || slice.status === "rejected") && (
             <button className="small" onClick={() => act(async () => {
-              const w = await api.retryWorkflowStep(workflow!.id, st.step_id);
+              const w = await api.retryWorkflowStep(workflow!.id, slice.step_id);
               setWorkflow(w);
             })}>重试</button>
           )}
@@ -170,50 +175,57 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     );
   };
 
-  const renderLoopList = (loop: LoopSummary) => {
-    const meta = stepWaitingWake(loop.currentStep, suspendedStepIds)
-      ? { label: "等待唤醒", tone: "gray" as const }
-      : { label: STATUS_META[loop.status].label, tone: STATUS_META[loop.status].tone };
+  const renderLoopList = (loop: WorkflowViewModelLoop) => {
+    const meta = loopDisplayMeta(loop, suspendedStepIds);
+    const currentCycle = loop.current_cycle;
     return (
-      <details key={`loop-${loop.sourceStepId}`} className="wf-loop-list"
+      <details key={`loop-${loop.loop_id}`} className="wf-loop-list"
         style={loop.depth ? { marginLeft: loop.depth * 16 } : undefined}>
         <summary className="wf-loop-summary">
           <span className="wf-loop-mark"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
-          <span className={`status tone-${meta.tone}`}>{meta.label}</span>
-          {loopConcurrency.get(loop.sourceStepId) && (
-            <span
-              className={`chip wf-loop-concurrency is-${loopConcurrency.get(loop.sourceStepId)!.concurrency}`}
-              title={loopConcurrency.get(loop.sourceStepId)!.parallel
-                ? "该循环内未阻塞的 cycle 可同时推进"
-                : "该循环内 cycle 按依赖串行推进"}
-            >
-              {loopConcurrency.get(loop.sourceStepId)!.label}
-            </span>
-          )}
-          <span className="muted">
-            {loop.totalSlices} 个{CYCLE_TERM} · {loop.totalSteps} 个{SLICE_TERM}
-            · 已完成 {loop.doneSlices}/{loop.totalSlices} 个{CYCLE_TERM}
+          <span className={`status tone-${meta.tone}`}
+            title={waitingFactTitle(loop)}>{meta.label}</span>
+          <span
+            className={`chip wf-loop-concurrency is-${loop.concurrency}`}
+            title={loop.parallel
+              ? "该循环内未阻塞的 cycle 可同时推进"
+              : "该循环内 cycle 按依赖串行推进"}
+          >
+            {loop.concurrency_label}
           </span>
-          {loop.currentGroup && (
+          <span className="muted">
+            {loop.total_cycles} 个{CYCLE_TERM} · {loop.total_steps} 个{SLICE_TERM}
+            · 已完成 {loop.done_cycles}/{loop.total_cycles} 个{CYCLE_TERM}
+          </span>
+          {loop.pending_decision_count > 0 && (
+            <span className="muted">待决策 {loop.pending_decision_count}</span>
+          )}
+          {currentCycle && (
             <span className="muted">
-              当前{CYCLE_TERM} {loop.currentGroup.title} · {loop.currentPhase}（{loop.currentProgress}）
+              当前{CYCLE_TERM} {currentCycle.title ?? currentCycle.cycle_key} · {loop.current_phase}（{loop.current_progress}）
+              {currentCycle.phase ? ` · 阶段 ${currentCycle.phase}` : ""}
             </span>
           )}
         </summary>
         <div className="wf-slice-list">
-          {loop.groups.map((g, index) => (
-            <details key={g.key} className="wf-slice-item">
-              <summary className="wf-slice-item-summary">
+          {loop.cycles.map((g, index) => (
+            <details key={`${loop.loop_id}::${g.cycle_key}`} className="wf-slice-item">
+              <summary className="wf-slice-item-summary"
+                title={waitingFactTitle(g)}>
                 <i className="wf-slice-dot" style={{
-                  background: stepWaitingHuman(g.active, waitingHumanStepIds)
-                    ? WAITING_HUMAN_META.color
-                    : stepWaitingWake(g.active, suspendedStepIds)
-                      ? "var(--status-gray)" : STATUS_META[g.status].color,
+                  background: cycleDisplayMeta(g, suspendedStepIds).color,
                 }} />
-                <span className="wf-slice-name" title={g.title}>{index + 1}. {g.title}</span>
-                <span className="muted">{g.done}/{g.total} {SLICE_TERM} · {g.phase}</span>
+                <span className="wf-slice-name" title={g.title ?? g.cycle_key}>
+                  {index + 1}. {g.title ?? g.cycle_key}
+                </span>
+                <span className="muted">
+                  {g.done_count}/{g.slice_count} {SLICE_TERM} · {g.phase_label}
+                  {g.phase ? ` · 阶段 ${g.phase}` : ""}
+                  {g.pending_decision_count > 0
+                    ? ` · 待决策 ${g.pending_decision_count}` : ""}
+                </span>
               </summary>
-              <div className="wf-steps">{g.steps.map(renderStepRow)}</div>
+              <div className="wf-steps">{g.slices.map(renderStepRow)}</div>
             </details>
           ))}
         </div>
@@ -241,11 +253,11 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
           <button className="small" onClick={() => void refreshWorkflow()}>重试</button>
         </div>
       )}
-      {displayWorkflow && (
+      {displayWorkflow && workflowViewModel && (
         <>
           <WorkflowContractPanel model={model} />
           <WorkflowSummary workflow={displayWorkflow} taskStatus={task.status}
-            metrics={workflowMetrics} diff={graphDiff} view={workflowView} />
+            metrics={workflowMetrics} diff={graphDiff} viewModel={workflowViewModel} />
           {!isViewingHistory && taskLeases && (
             <details className="wf-leases">
               <summary>
@@ -376,11 +388,15 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               onClick={() => setWfView("exec")}>执行看板</button>
           </div>
           {wfView === "exec" ? (
-            <ExecutionPanel model={model} />
+            <ExecutionPanel
+              viewModel={workflowViewModel}
+              loading={executionLoading}
+              error={executionError}
+              onRefresh={() => { void refreshExecution(); }}
+            />
           ) : wfView === "graph" ? (
             <WorkflowGraph
-              workflow={displayWorkflow}
-              view={workflowView}
+              viewModel={workflowViewModel}
               roles={roles}
               childTasks={children}
               suspendedStepIds={suspendedStepIds}
@@ -396,34 +412,13 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               }}
             />
           ) : (
-            (() => {
-              const loops = summarizeLoops(displayWorkflow.steps);
-              const loopBySource = new Map(loops.map((l) => [l.sourceStepId, l]));
-              const rendered = new Set<string>();
-              const rows = displayWorkflow.steps.flatMap((st) => {
-                // loop header 是聚合节点：原位渲染循环层级，不单独画成块。
-                if (st.slice_kind === "loop_header") {
-                  const loop = loopBySource.get(st.step_id);
-                  if (loop && !rendered.has(loop.sourceStepId)) {
-                    rendered.add(loop.sourceStepId);
-                    return [renderLoopList(loop)];
-                  }
-                  return [];
-                }
-                if (isDynamicStep(st)) return [];
-                const row = renderStepRow(st);
-                const loop = loopBySource.get(st.step_id);
-                if (loop && !rendered.has(loop.sourceStepId)) {
-                  rendered.add(loop.sourceStepId);
-                  return [row, renderLoopList(loop)];
-                }
-                return [row];
-              });
-              for (const loop of loops) {
-                if (!rendered.has(loop.sourceStepId)) rows.push(renderLoopList(loop));
-              }
-              return <div className="wf-steps">{rows}</div>;
-            })()
+            <div className="wf-steps">
+              {workflowViewModel.list_entries.map((entry) => (
+                entry.kind === "loop"
+                  ? renderLoopList(entry.loop)
+                  : renderStepRow(entry.slice)
+              ))}
+            </div>
           )}
         </>
       )}

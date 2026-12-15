@@ -5,7 +5,7 @@ import sqlite3
 
 from ..util import ConflictError, jdumps, jloads, now_iso
 from ..db.v18x_expand import shadow_execution_expand
-from . import dossier, ledger, weights, workflow_state
+from . import dossier, ledger, step_recovery, weights, workflow_state
 from .workflow_common import (
     _transitive_downstream, definition_accepts_task_ids, get_workflow,
     workflow_lifecycle_lock,
@@ -976,19 +976,9 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
         workflow_state.record_step_dependencies(
             conn, wid, entry, jdumps(deps), now=now)
     for sid in state["restart_steps"]:
-        workflow_state.reset_step(
-            conn, wid, sid, allow_any_status=True, allow_terminal_source=True,
-            fields={"run_id": None, "started_at": None, "ended_at": None,
-                    "summary": None, "recovery_count": 0, "next_retry_at": None,
-                    "nudge_count": 0, "last_nudge_at": None,
-                    "lease_id": None, "fence_token": 0}, now=now)
-        conn.execute(
-            "UPDATE gate_packets SET status='superseded' "
-            "WHERE workflow_id=? AND step_id=? "
-            "AND status IN ('pending_human','pending_ai')",
-            (wid, sid))
-        workflow_state.reset_rework_count(
-            conn, wid, sid, extra_where="kind='decision'")
+        step_recovery.requeue_step(
+            conn, wid, sid, cause=step_recovery.REVISION_RESTART,
+            now=now)
     if state.get("workflow_was_done"):
         workflow_state.reopen_workflow(conn, wid, now=now)
     else:

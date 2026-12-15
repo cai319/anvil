@@ -186,7 +186,9 @@ from anvil import api_models
 # breakdown/top_runs/metrics query fields, plus version-pinned info.version.
 # Re-captured for v1.87.2 version bump: info.version only.
 # Re-captured for v1.87.3 version bump: info.version only.
-OPENAPI_SHA256 = "571c8b62a1d22e0eee3d7c259631639e9f9dff01781beaaa7ec5d6981d810578"
+# Re-captured for v1.87.4 version bump: info.version only (WaitFacts additive
+# response fields were already pinned by #433).
+OPENAPI_SHA256 = "e3f1da2a201e8de95c57d96e93ca571a8af9e4ee74ef572330397bf0c0e782fc"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

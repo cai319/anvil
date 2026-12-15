@@ -27,6 +27,17 @@ cannot drift: each detector accepts a list of ids, which makes the scalar call
 a one-element batch. Detectors run in precedence order and only for ids not yet
 matched, which keeps the SQL grouped (no N+1) while preserving the "legacy
 mention is a fallback" cost model.
+
+WaitFacts (#424 / #433)
+------------------------
+``WaitFact`` is the per-step / per-run read model consumed by workflow/slices
+APIs and the workflow UI.  ``waiting_reason`` is a stable enum equal to the
+matching ``SIGNALS`` id: ``acceptance``, ``decision_packet``, ``gate``,
+``suspended``, ``slice_decision``, ``legacy_mention``, ``findings``,
+``rework_escalation``.  ``waiting_since`` is always a stable anchor
+(packet/decision/mention/board ``created_at``, gate ``submitted_at``, step
+``ended_at/updated_at``) and never the mutable ``run.started_at``.  A generic
+suspended wait without underlying evidence leaves ``waiting_since`` null.
 """
 from __future__ import annotations
 
@@ -74,6 +85,29 @@ class HumanWait:
 
 
 NOT_WAITING = HumanWait()
+
+
+@dataclass(frozen=True)
+class WaitFact:
+    """Per-step / per-run wait fact (the three additive read-model fields).
+
+    ``waiting_reason`` is one of ``ALL_SIGNALS`` when ``waiting_for_human`` is
+    true; ``waiting_since`` is the stable evidence anchor or ``None``.
+    """
+
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
+
+    def as_fields(self) -> dict:
+        return {
+            "waiting_for_human": self.waiting_for_human,
+            "waiting_reason": self.waiting_reason,
+            "waiting_since": self.waiting_since,
+        }
+
+
+NOT_WAITING_FACT = WaitFact()
 
 
 def _as_dict(value) -> dict | None:
@@ -185,7 +219,7 @@ def submitted_gate_steps(conn: sqlite3.Connection, *,
     """S2: ``gate=1`` step submitted and waiting for human review."""
     sql = (
         "SELECT s.workflow_id, s.step_id, s.title, s.role_slug, s.summary, "
-        "s.kind, s.updated_at, w.task_id, t.title AS task_title "
+        "s.kind, s.submitted_at, s.updated_at, w.task_id, t.title AS task_title "
         "FROM workflow_steps s "
         "JOIN workflows w ON w.id=s.workflow_id "
         "LEFT JOIN tasks t ON t.id=w.task_id "
@@ -295,126 +329,274 @@ def completed_boards_with_submitted_findings(
 
 
 # ---------------------------------------------------------------------------
-# Detectors. Every detector answers the same question for a set of ids, so the
-# scalar fold is just a batch of one. They return only ids that matched.
+# Signal probes. Each canonical evidence probe powers both the detector fold
+# and the WaitFacts evidence collection, so the two can never drift.
 # ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SignalEvidence:
+    """One piece of wait evidence for a workflow/step or task."""
+
+    item_id: str
+    step_id: str | None = None
+    since: str | None = None
+
 
 def _placeholders(ids: list[str]) -> str:
     return ",".join("?" for _ in ids)
 
 
-def _pending_decision_rows(conn: sqlite3.Connection,
-                           workflow_ids: list[str]) -> list[sqlite3.Row]:
-    """S1/S3 evidence rows (with definition) for the given workflows."""
+def _ids_from_evidence(items: list[SignalEvidence]) -> set[str]:
+    return {item.item_id for item in items}
+
+
+def _pending_packet_evidence(
+        conn: sqlite3.Connection,
+        workflow_ids: list[str],
+) -> list[tuple[SignalEvidence, bool]]:
+    """S1/S3/S8: pending human packets on running decision steps."""
     ids = [str(w) for w in workflow_ids]
     if not ids:
         return []
-    return conn.execute(
-        "SELECT p.workflow_id, p.step_id, w.definition_json "
+    rows = conn.execute(
+        "SELECT p.workflow_id, p.step_id, p.created_at, w.definition_json "
         + _PENDING_DECISION_JOINS
         + _PENDING_DECISION_WHERE
         + f" AND p.workflow_id IN ({_placeholders(ids)}) "
         "ORDER BY p.created_at", ids).fetchall()
-
-
-def _detect_acceptance(conn: sqlite3.Connection,
-                       workflow_ids: list[str]) -> set[str]:
-    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        return set()
-    from .workflow_common import definition_accepts_task_ids
+    acceptance_enabled = getattr(config, "ACCEPTANCE_STEP_ENABLED", False)
     accepts: dict[str, set[str]] = {}
-    hits: set[str] = set()
-    for row in _pending_decision_rows(conn, workflow_ids):
+    out: list[tuple[SignalEvidence, bool]] = []
+    for row in rows:
         wid = str(row["workflow_id"])
-        if wid not in accepts:
-            # ``accepts_task`` lives in the workflow definition JSON
-            # (ADR-0010), never on ``workflow_steps``.
-            accepts[wid] = definition_accepts_task_ids(
-                jloads(row["definition_json"], {}))
-        if str(row["step_id"]) in accepts[wid]:
-            hits.add(wid)
-    return hits
+        sid = str(row["step_id"]) if row["step_id"] else None
+        accepted = False
+        if acceptance_enabled and sid:
+            if wid not in accepts:
+                # ``accepts_task`` lives in the workflow definition JSON
+                # (ADR-0010), never on ``workflow_steps``.
+                from .workflow_common import definition_accepts_task_ids
+                accepts[wid] = definition_accepts_task_ids(
+                    jloads(row["definition_json"], {}))
+            accepted = sid in accepts[wid]
+        out.append((SignalEvidence(wid, sid, row["created_at"]), accepted))
+    return out
 
 
-def _detect_decision_packet(conn: sqlite3.Connection,
-                            workflow_ids: list[str]) -> set[str]:
+def _acceptance_evidence(conn: sqlite3.Connection,
+                         workflow_ids: list[str]) -> list[SignalEvidence]:
+    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
+        return []
+    return [
+        hit for hit, accepted in _pending_packet_evidence(conn, workflow_ids)
+        if accepted
+    ]
+
+
+def _decision_packet_evidence(conn: sqlite3.Connection,
+                              workflow_ids: list[str]) -> list[SignalEvidence]:
+    return [hit for hit, _accepted in _pending_packet_evidence(
+        conn, workflow_ids)]
+
+
+def _gate_evidence(conn: sqlite3.Connection,
+                   workflow_ids: list[str]) -> list[SignalEvidence]:
     ids = [str(w) for w in workflow_ids]
     if not ids:
-        return set()
-    return {str(r["workflow_id"]) for r in conn.execute(
-        "SELECT DISTINCT p.workflow_id "
-        + _PENDING_DECISION_JOINS
-        + _PENDING_DECISION_WHERE
-        + f" AND p.workflow_id IN ({_placeholders(ids)})", ids).fetchall()}
-
-
-def _detect_gate(conn: sqlite3.Connection,
-                 workflow_ids: list[str]) -> set[str]:
-    ids = [str(w) for w in workflow_ids]
-    if not ids:
-        return set()
-    return {str(r["workflow_id"]) for r in conn.execute(
-        "SELECT DISTINCT s.workflow_id FROM workflow_steps s "
-        "JOIN workflows w ON w.id=s.workflow_id "
+        return []
+    rows = conn.execute(
+        "SELECT s.workflow_id, s.step_id, s.submitted_at, s.updated_at "
+        "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
         "WHERE s.gate=1 AND s.status='submitted' AND w.status='running' "
-        f" AND s.workflow_id IN ({_placeholders(ids)})", ids).fetchall()}
+        f" AND s.workflow_id IN ({_placeholders(ids)}) "
+        "ORDER BY s.updated_at", ids).fetchall()
+    return [
+        SignalEvidence(
+            str(row["workflow_id"]),
+            str(row["step_id"]) if row["step_id"] else None,
+            row["submitted_at"] or row["updated_at"])
+        for row in rows
+    ]
 
 
-def _detect_suspended(conn: sqlite3.Connection,
-                      workflow_ids: list[str]) -> set[str]:
-    return suspended_waiting_human_ids(conn, workflow_ids)
-
-
-def _detect_slice_decision(conn: sqlite3.Connection,
-                           workflow_ids: list[str]) -> set[str]:
-    return pending_slice_decision_ids(conn, workflow_ids)
-
-
-def _detect_legacy_mention(conn: sqlite3.Connection,
-                           workflow_ids: list[str]) -> set[str]:
+def _slice_decision_evidence(
+        conn: sqlite3.Connection,
+        workflow_ids: list[str],
+) -> list[SignalEvidence]:
     ids = [str(w) for w in workflow_ids]
     if not ids:
-        return set()
-    runs_by_workflow: dict[str, list[dict]] = {}
-    task_by_workflow: dict[str, str] = {}
-    for row in conn.execute(
-            "SELECT r.workflow_id, r.role_slug, r.step_id, r.cycle_key, "
-            "r.started_at, w.task_id FROM runs r "
-            "JOIN workflows w ON w.id=r.workflow_id "
-            "WHERE r.status IN ('running','submitted') "
-            f" AND r.workflow_id IN ({_placeholders(ids)})", ids).fetchall():
+        return []
+    rows = conn.execute(
+        "SELECT workflow_id, slice_id, created_at FROM decision_requests "
+        "WHERE state='pending' "
+        f"AND workflow_id IN ({_placeholders(ids)}) "
+        "ORDER BY created_at, rowid", ids).fetchall()
+    return [
+        SignalEvidence(
+            str(row["workflow_id"]),
+            str(row["slice_id"]) if row["slice_id"] else None,
+            row["created_at"])
+        for row in rows
+    ]
+
+
+def _legacy_mention_evidence(
+        conn: sqlite3.Connection,
+        workflow_ids: list[str],
+) -> list[SignalEvidence]:
+    ids = [str(w) for w in workflow_ids]
+    if not ids:
+        return []
+    from . import tasks as tasks_service
+
+    rows = conn.execute(
+        "SELECT r.workflow_id, r.role_slug, r.step_id, r.cycle_key, "
+        "w.task_id FROM runs r JOIN workflows w ON w.id=r.workflow_id "
+        "WHERE r.status IN ('running','submitted') "
+        f"AND r.workflow_id IN ({_placeholders(ids)})", ids).fetchall()
+    out: list[SignalEvidence] = []
+    seen: set[tuple] = set()
+    for row in rows:
         wid = str(row["workflow_id"])
-        runs_by_workflow.setdefault(wid, []).append(dict(row))
-        task_by_workflow[wid] = str(row["task_id"])
-    return {
-        wid for wid, runs in runs_by_workflow.items()
-        if legacy_mention_wait_for_runs(conn, task_by_workflow.get(wid), runs)
-    }
+        role = str(row["role_slug"] or "")
+        if not role:
+            continue
+        scope = (wid, role, row["step_id"], row["cycle_key"])
+        if scope in seen:
+            continue
+        seen.add(scope)
+        mention = tasks_service.pending_human_mention(
+            conn, str(row["task_id"]), role, row["cycle_key"],
+            step_id=row["step_id"])
+        if mention is None:
+            continue
+        sid = str(row["step_id"] or mention.get("step_id") or "") or None
+        out.append(SignalEvidence(wid, sid, mention.get("created_at")))
+    return out
 
 
-def _detect_findings(conn: sqlite3.Connection,
-                     task_ids: list[str]) -> set[str]:
+def _suspended_evidence(conn: sqlite3.Connection,
+                        workflow_ids: list[str]) -> list[SignalEvidence]:
+    ids = [str(w) for w in workflow_ids]
+    if not ids:
+        return []
+    from . import slice_decisions
+    from . import tasks as tasks_service
+
+    rows = conn.execute(
+        "SELECT r.workflow_id, r.step_id, r.cycle_key, r.role_slug, w.task_id "
+        "FROM runs r JOIN workflows w ON w.id=r.workflow_id "
+        "WHERE r.status='suspended' AND r.suspend_kind='waiting_human' "
+        f"AND r.workflow_id IN ({_placeholders(ids)})", ids).fetchall()
+    if not rows:
+        return []
+    wf_ids = sorted({str(row["workflow_id"]) for row in rows})
+    decision_anchor: dict[tuple[str, str], str] = {}
+    for wid in wf_ids:
+        for decision in slice_decisions.pending_facts_for_workflow(
+                conn, wid):
+            sid = str(decision.get("slice_id") or "") or None
+            since = decision.get("created_at")
+            if sid and since:
+                decision_anchor.setdefault((wid, sid), since)
+    mention_anchor: dict[tuple[str, str], str] = {}
+    for hit in _legacy_mention_evidence(conn, wf_ids):
+        if hit.step_id and hit.since:
+            mention_anchor.setdefault((hit.item_id, hit.step_id), hit.since)
+    out: list[SignalEvidence] = []
+    for row in rows:
+        wid = str(row["workflow_id"])
+        sid = str(row["step_id"] or "") or None
+        since = decision_anchor.get((wid, sid)) if sid else None
+        if since is None and sid:
+            since = mention_anchor.get((wid, sid))
+        if since is None and row["role_slug"] and row["task_id"]:
+            mention = tasks_service.pending_human_mention(
+                conn, str(row["task_id"]), str(row["role_slug"]),
+                row["cycle_key"], step_id=row["step_id"])
+            if mention is not None:
+                since = mention.get("created_at")
+        out.append(SignalEvidence(wid, sid, since))
+    return out
+
+
+def _findings_evidence(conn: sqlite3.Connection,
+                       task_ids: list[str]) -> list[SignalEvidence]:
     from . import board_facts
 
     ids = [str(t) for t in task_ids if t]
     if not ids:
-        return set()
-    return {fact.task_id for fact in board_facts.waiting_boards(
-        conn, task_ids=ids)}
+        return []
+    return [
+        SignalEvidence(fact.task_id, None, fact.completed_at)
+        for fact in board_facts.waiting_boards(conn, task_ids=ids)
+    ]
+
+
+def _rework_escalation_evidence(
+        conn: sqlite3.Connection,
+        workflow_ids: list[str],
+) -> list[SignalEvidence]:
+    """S9: a failed step escalated for a human rework decision."""
+    ids = [str(w) for w in workflow_ids]
+    if not ids:
+        return []
+    rows = conn.execute(
+        "SELECT s.workflow_id, s.step_id, "
+        "COALESCE(s.ended_at, s.updated_at) AS since "
+        "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
+        "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
+        "AND w.status='running' "
+        f"AND s.workflow_id IN ({_placeholders(ids)})", ids).fetchall()
+    return [
+        SignalEvidence(
+            str(row["workflow_id"]),
+            str(row["step_id"]) if row["step_id"] else None,
+            row["since"])
+        for row in rows
+    ]
+
+
+# Detectors fold the same evidence probes to the matching ids.
+def _detect_acceptance(conn: sqlite3.Connection,
+                       workflow_ids: list[str]) -> set[str]:
+    return _ids_from_evidence(_acceptance_evidence(conn, workflow_ids))
+
+
+def _detect_decision_packet(conn: sqlite3.Connection,
+                            workflow_ids: list[str]) -> set[str]:
+    return _ids_from_evidence(_decision_packet_evidence(conn, workflow_ids))
+
+
+def _detect_gate(conn: sqlite3.Connection,
+                 workflow_ids: list[str]) -> set[str]:
+    return _ids_from_evidence(_gate_evidence(conn, workflow_ids))
+
+
+def _detect_suspended(conn: sqlite3.Connection,
+                      workflow_ids: list[str]) -> set[str]:
+    return _ids_from_evidence(_suspended_evidence(conn, workflow_ids))
+
+
+def _detect_slice_decision(conn: sqlite3.Connection,
+                           workflow_ids: list[str]) -> set[str]:
+    return _ids_from_evidence(_slice_decision_evidence(conn, workflow_ids))
+
+
+def _detect_legacy_mention(conn: sqlite3.Connection,
+                           workflow_ids: list[str]) -> set[str]:
+    return _ids_from_evidence(_legacy_mention_evidence(conn, workflow_ids))
+
+
+def _detect_findings(conn: sqlite3.Connection,
+                     task_ids: list[str]) -> set[str]:
+    return _ids_from_evidence(_findings_evidence(conn, task_ids))
 
 
 def _detect_rework_escalation(conn: sqlite3.Connection,
                               workflow_ids: list[str]) -> set[str]:
-    """S9: a failed step escalated for a human rework decision."""
-    ids = [str(w) for w in workflow_ids]
-    if not ids:
-        return set()
-    return {str(row["workflow_id"]) for row in conn.execute(
-        "SELECT DISTINCT s.workflow_id FROM workflow_steps s "
-        "JOIN workflows w ON w.id=s.workflow_id "
-        "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
-        "AND w.status='running' "
-        f"AND s.workflow_id IN ({_placeholders(ids)})", ids).fetchall()}
+    return _ids_from_evidence(_rework_escalation_evidence(
+        conn, workflow_ids))
 
 
 # ---------------------------------------------------------------------------
@@ -430,33 +612,39 @@ class SignalDef:
     scope: str            # "workflow" (S1-S6, S8) or "task" (S7 findings)
     reconcile: bool       # may a waiting workflow be exempt from reconcile?
     detect: Callable[[sqlite3.Connection, list[str]], set[str]]
+    evidence: Callable[
+        [sqlite3.Connection, list[str]], list[SignalEvidence]] | None = None
 
 
 SIGNALS: tuple[SignalDef, ...] = (
     # S8 must precede S1/S3 or an acceptance packet would read as a generic
     # decision wait.
     SignalDef(SIGNAL_ACCEPTANCE, REASON_ACCEPTANCE, 0, "workflow", True,
-              _detect_acceptance),
+              _detect_acceptance, _acceptance_evidence),
     SignalDef(SIGNAL_DECISION_PACKET, REASON_DECISION, 1, "workflow", True,
-              _detect_decision_packet),
-    SignalDef(SIGNAL_GATE, REASON_GATE, 2, "workflow", True, _detect_gate),
+              _detect_decision_packet, _decision_packet_evidence),
+    SignalDef(SIGNAL_GATE, REASON_GATE, 2, "workflow", True, _detect_gate,
+              _gate_evidence),
     SignalDef(SIGNAL_SUSPENDED, REASON_MENTION, 3, "workflow", True,
-              _detect_suspended),
+              _detect_suspended, _suspended_evidence),
     SignalDef(SIGNAL_SLICE_DECISION, REASON_SLICE_DECISION, 4, "workflow",
-              True, _detect_slice_decision),
+              True, _detect_slice_decision, _slice_decision_evidence),
     SignalDef(SIGNAL_LEGACY_MENTION, REASON_MENTION, 5, "workflow", True,
-              _detect_legacy_mention),
+              _detect_legacy_mention, _legacy_mention_evidence),
     # S7 is board/task-level: a completed board waits on a human even after
     # the workflow finished, and it never applies to a running workflow.
     SignalDef(SIGNAL_FINDINGS, REASON_FINDINGS, 6, "task", False,
-              _detect_findings),
+              _detect_findings, _findings_evidence),
     # S9: a rework-exhausted failed step is a human decision gate, not an
     # execution failure that should keep the lobby badge red.
     SignalDef(SIGNAL_REWORK_ESCALATION, REASON_DECISION, 7, "workflow", True,
-              _detect_rework_escalation),
+              _detect_rework_escalation, _rework_escalation_evidence),
 )
 
 ALL_SIGNALS = frozenset(s.id for s in SIGNALS)
+
+#: Stable ``waiting_reason`` vocabulary = the signal catalogue ids.
+WAIT_REASONS: frozenset[str] = ALL_SIGNALS
 
 # Reconcile must not terminate a workflow that is waiting on a human (#288).
 # Derived from the table so a new workflow-level signal cannot be forgotten.
@@ -637,3 +825,238 @@ def attach_awaiting_human(
         wait = waits.get(str(task.get("id"))) or NOT_WAITING
         task.update(wait.as_fields())
     return tasks
+
+
+# ---------------------------------------------------------------------------
+# WaitFacts: per-step / per-run read model (#424 / #433)
+# ---------------------------------------------------------------------------
+
+_PRECEDENCE = {sig.id: sig.precedence for sig in SIGNALS}
+
+
+@dataclass(frozen=True)
+class _WaitEvidence:
+    signal: str
+    step_id: str | None
+    since: str | None
+
+
+def _workflow_row(conn: sqlite3.Connection, workflow_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT id, task_id, status FROM workflows WHERE id=?",
+        (str(workflow_id),)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _task_active_by_id(conn: sqlite3.Connection, task_id: str | None) -> bool:
+    if not task_id:
+        return False
+    row = conn.execute(
+        "SELECT status, archived_at FROM tasks WHERE id=?",
+        (str(task_id),)).fetchone()
+    return row is not None and _task_active(dict(row))
+
+
+def _known_step_ids(conn: sqlite3.Connection, workflow_id: str) -> set[str]:
+    """All executable slice/step ids known for a workflow (no loop headers)."""
+    ids: set[str] = set()
+    for row in conn.execute(
+            "SELECT step_id, slice_kind FROM workflow_steps WHERE workflow_id=?",
+            (workflow_id,)).fetchall():
+        if str(row["slice_kind"] or "") != "loop_header":
+            ids.add(str(row["step_id"]))
+    try:
+        for row in conn.execute(
+                "SELECT slice_id FROM workflow_slices WHERE workflow_id=?",
+                (workflow_id,)).fetchall():
+            ids.add(str(row["slice_id"]))
+    except sqlite3.OperationalError:  # pragma: no cover - pre-v1.8x schema
+        pass
+    for row in conn.execute(
+            "SELECT DISTINCT step_id FROM runs WHERE workflow_id=? "
+            "AND step_id IS NOT NULL AND step_id<>''",
+            (workflow_id,)).fetchall():
+        ids.add(str(row["step_id"]))
+    for row in conn.execute(
+            "SELECT DISTINCT slice_id FROM decision_requests WHERE workflow_id=?",
+            (workflow_id,)).fetchall():
+        if row["slice_id"]:
+            ids.add(str(row["slice_id"]))
+    for row in conn.execute(
+            "SELECT DISTINCT step_id FROM gate_packets WHERE workflow_id=?",
+            (workflow_id,)).fetchall():
+        if row["step_id"]:
+            ids.add(str(row["step_id"]))
+    return ids
+
+
+def _collect_wait_evidence(conn: sqlite3.Connection, workflow_id: str,
+                           task_id: str | None
+                           ) -> tuple[list[_WaitEvidence], set[str]]:
+    """Gather per-step wait evidence from the canonical signal catalogue.
+
+    Each entry in :data:`SIGNALS` owns both its detector and its evidence probe,
+    so this collection cannot introduce a second predicate.  Workflow-scoped
+    probes take the workflow id; the task-scoped findings probe takes the task
+    id.
+    """
+    evidence: list[_WaitEvidence] = []
+    step_ids: set[str] = set()
+    accepted_packets: set[tuple[str, str | None]] = set()
+    for sig in SIGNALS:
+        if sig.evidence is None:
+            continue
+        if sig.scope == "workflow":
+            ids = [str(workflow_id)]
+        else:
+            ids = [str(task_id)] if task_id else []
+        if not ids:
+            continue
+        hits = sig.evidence(conn, ids)
+        if sig.id == SIGNAL_ACCEPTANCE:
+            accepted_packets.update(
+                (hit.item_id, hit.step_id) for hit in hits)
+        elif sig.id == SIGNAL_DECISION_PACKET and accepted_packets:
+            # An acceptance packet is reported as S8, not also as S1/S3.
+            hits = [
+                hit for hit in hits
+                if (hit.item_id, hit.step_id) not in accepted_packets
+            ]
+        for hit in hits:
+            if hit.item_id != ids[0]:
+                continue
+            if hit.step_id:
+                step_ids.add(hit.step_id)
+            evidence.append(_WaitEvidence(sig.id, hit.step_id, hit.since))
+    return evidence, step_ids
+
+def _fact_from_evidence(items: list[_WaitEvidence]) -> WaitFact:
+    if not items:
+        return NOT_WAITING_FACT
+    winner = min(
+        items, key=lambda item: _PRECEDENCE.get(item.signal, 1_000_000))
+    anchors = [
+        item.since for item in items
+        if item.signal == winner.signal and item.since]
+    return WaitFact(
+        waiting_for_human=True,
+        waiting_reason=winner.signal,
+        waiting_since=min(anchors) if anchors else None,
+    )
+
+
+def _signal_since(evidence: list[_WaitEvidence], signal: str) -> str | None:
+    anchors = [
+        item.since for item in evidence
+        if item.signal == signal and item.since]
+    return min(anchors) if anchors else None
+
+
+def step_wait_facts(conn: sqlite3.Connection,
+                    workflow_id: str) -> dict[str, WaitFact]:
+    """``step_id/slice_id -> WaitFact`` for every known step of a workflow.
+
+    Steps without waiting evidence map to ``NOT_WAITING_FACT`` (so callers can
+    index directly).  Inactive tasks/archived tasks report no waits.
+    """
+    wf = _workflow_row(conn, workflow_id)
+    if wf is None:
+        return {}
+    task_id = str(wf["task_id"]) if wf.get("task_id") else None
+    known = _known_step_ids(conn, str(workflow_id))
+    if not _task_active_by_id(conn, task_id):
+        return {sid: NOT_WAITING_FACT for sid in known}
+    evidence, evidence_steps = _collect_wait_evidence(
+        conn, str(workflow_id), task_id)
+    known = known | evidence_steps
+    grouped: dict[str, list[_WaitEvidence]] = {}
+    for item in evidence:
+        if item.step_id:
+            grouped.setdefault(item.step_id, []).append(item)
+    out = {sid: NOT_WAITING_FACT for sid in known}
+    for sid, items in grouped.items():
+        out[sid] = _fact_from_evidence(items)
+    return out
+
+
+def workflow_wait_fact(conn: sqlite3.Connection, workflow_id: str, *,
+                       task_id: str | None = None) -> WaitFact:
+    """Workflow-level WaitFact (workflow signals first, then BoardFacts S7)."""
+    wf = _workflow_row(conn, workflow_id)
+    if wf is None:
+        return NOT_WAITING_FACT
+    tid = str(task_id or wf.get("task_id") or "")
+    if not _task_active_by_id(conn, tid):
+        return NOT_WAITING_FACT
+
+    matched = evaluate_workflow_signals(
+        conn, [str(workflow_id)]).get(str(workflow_id))
+    evidence, _ = _collect_wait_evidence(conn, str(workflow_id), tid)
+    if matched is not None:
+        return WaitFact(
+            waiting_for_human=True,
+            waiting_reason=matched.id,
+            waiting_since=_signal_since(evidence, matched.id),
+        )
+
+    findings = [
+        item for item in evidence if item.signal == SIGNAL_FINDINGS]
+    if findings:
+        return WaitFact(
+            waiting_for_human=True,
+            waiting_reason=SIGNAL_FINDINGS,
+            waiting_since=_signal_since(findings, SIGNAL_FINDINGS),
+        )
+    return NOT_WAITING_FACT
+
+
+def run_wait_fact(conn: sqlite3.Connection,
+                  run: dict | sqlite3.Row | None) -> WaitFact:
+    """Per-run wait fact shared by mention wake/scheduling callers.
+
+    Pending slice decisions take priority; otherwise the legacy mention anchor
+    decides.  Never derives from ``run.started_at``.
+    """
+    run = _as_dict(run)
+    if not run:
+        return NOT_WAITING_FACT
+    try:
+        from . import slice_decisions
+        pending = slice_decisions.pending_for_run(conn, run)
+    except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
+        pending = None
+    if pending is not None:
+        return WaitFact(
+            waiting_for_human=True,
+            waiting_reason=SIGNAL_SLICE_DECISION,
+            waiting_since=pending.get("created_at"),
+        )
+    task_id = run.get("task_id")
+    role = run.get("role_slug")
+    if not task_id or not role:
+        return NOT_WAITING_FACT
+    try:
+        from . import tasks as tasks_service
+        mention = tasks_service.pending_human_mention(
+            conn, str(task_id), str(role), run.get("cycle_key"),
+            step_id=run.get("step_id"))
+    except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
+        return NOT_WAITING_FACT
+    if mention is None:
+        return NOT_WAITING_FACT
+    return WaitFact(
+        waiting_for_human=True,
+        waiting_reason=SIGNAL_LEGACY_MENTION,
+        waiting_since=mention.get("created_at"),
+    )
+
+
+def attach_wait_facts(conn: sqlite3.Connection, workflow_id: str,
+                      items: list[dict]) -> list[dict]:
+    """Attach the three additive WaitFact fields to steps/slices in place."""
+    facts = step_wait_facts(conn, workflow_id)
+    for item in items:
+        key = item.get("step_id") or item.get("slice_id")
+        fact = facts.get(str(key)) if key is not None else None
+        item.update((fact or NOT_WAITING_FACT).as_fields())
+    return items

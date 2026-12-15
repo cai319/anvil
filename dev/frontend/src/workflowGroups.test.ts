@@ -1,17 +1,25 @@
+// @ts-nocheck -- source scan needs node:fs; frontend tsconfig has no @types/node.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import * as workflowViewModel from "./workflowViewModel";
 import {
   WAITING_HUMAN_META,
-  groupSliceLoops,
-  isDynamicStep,
+  WAITING_WAKE_META,
+  buildWorkflowViewModel,
+  displayStepMeta,
   isLoopHeader,
-  loopKeyOf,
-  pendingHumanMentions,
   stepWaitingHuman,
-  slicePhases,
-  summarizeLoops,
-  type HumanWaitEvent,
-} from "./workflowGroups";
+} from "./workflowViewModel";
 import { step } from "./testUtils";
+
+function viewFromSteps(steps) {
+  return buildWorkflowViewModel({ slices: [] }, {
+    id: "W1",
+    task_id: "T1",
+    steps,
+  });
+}
 
 describe("loop-mode rows", () => {
   it("folds body rows into one loop with per-cycle groups", () => {
@@ -36,21 +44,20 @@ describe("loop-mode rows", () => {
     ];
 
     // header 是聚合节点，不折叠成动态块；body 属于循环。
-    expect(isDynamicStep(steps[0])).toBe(false);
-    expect(isDynamicStep(steps[1])).toBe(true);
-    expect(loopKeyOf(steps[1])).toBe("deliver");
+    expect(isLoopHeader(steps[0])).toBe(true);
+    expect(isLoopHeader(steps[1])).toBe(false);
 
-    const loops = summarizeLoops(steps);
-    expect(loops).toHaveLength(1);
-    expect(loops[0].sourceStepId).toBe("deliver");
-    expect(loops[0].groups.map((g) => g.title)).toEqual(["c1", "c2"]);
-    expect(loops[0].groups[0].total).toBe(2);
-    expect(loops[0].groups[0].done).toBe(1);
-    expect(loops[0].totalSteps).toBe(3);
-    expect(loops[0].doneSteps).toBe(1);
-    expect(loops[0].status).toBe("running");
-    expect(loops[0].currentGroup?.title).toBe("c1");
-    expect(loops[0].currentProgress).toBe("1/2");
+    const view = viewFromSteps(steps);
+    expect(view.loops).toHaveLength(1);
+    expect(view.loops[0].loop_id).toBe("deliver");
+    expect(view.loops[0].cycles.map((c) => c.title)).toEqual(["c1", "c2"]);
+    expect(view.loops[0].cycles[0].slice_count).toBe(2);
+    expect(view.loops[0].cycles[0].done_count).toBe(1);
+    expect(view.loops[0].total_steps).toBe(3);
+    expect(view.loops[0].done_steps).toBe(1);
+    expect(view.loops[0].status).toBe("running");
+    expect(view.loops[0].current_cycle?.title).toBe("c1");
+    expect(view.loops[0].current_progress).toBe("1/2");
   });
 
   it("nests a loop under its parent loop header", () => {
@@ -73,14 +80,14 @@ describe("loop-mode rows", () => {
         body_step_id: "check", title: "验证循环 · m1 · 检查",
       }),
     ];
-    const loops = summarizeLoops(steps);
-    const byId = new Map(loops.map((loop) => [loop.sourceStepId, loop]));
+    const view = viewFromSteps(steps);
+    const byId = new Map(view.loops.map((loop) => [loop.loop_id, loop]));
     expect(byId.get("deliver")?.depth).toBe(0);
-    expect(byId.get("deliver")?.parentSourceStepId).toBeNull();
+    expect(byId.get("deliver")?.parent_loop_id).toBeNull();
     expect(byId.get("deliver.c1.verify")?.depth).toBe(1);
-    expect(byId.get("deliver.c1.verify")?.parentSourceStepId).toBe("deliver");
+    expect(byId.get("deliver.c1.verify")?.parent_loop_id).toBe("deliver");
     // 父 loop 先渲染，嵌套 loop 紧随其后。
-    expect(loops.map((loop) => loop.sourceStepId)).toEqual([
+    expect(view.loops.map((loop) => loop.loop_id)).toEqual([
       "deliver", "deliver.c1.verify",
     ]);
   });
@@ -92,44 +99,66 @@ describe("loop-mode rows", () => {
       step({ step_id: "P1.a.verify", source_step_id: "P1", cycle_key: "a",
         status: "approved", title: "切片 a · 验证" }),
     ];
-    const loops = summarizeLoops(steps);
-    expect(loops).toHaveLength(1);
-    expect(loops[0].sourceStepId).toBe("P1");
-    expect(loops[0].groups).toHaveLength(1);
-    expect(loops[0].groups[0].done).toBe(2);
-    expect(loops[0].groups[0].title).toBe("切片 a");
-
-    const groups = groupSliceLoops(steps);
-    expect(groups.map((g) => g.key)).toEqual(["P1::a"]);
+    const view = viewFromSteps(steps);
+    expect(view.loops).toHaveLength(1);
+    expect(view.loops[0].loop_id).toBe("P1");
+    expect(view.loops[0].cycles).toHaveLength(1);
+    expect(view.loops[0].cycles[0].done_count).toBe(2);
+    expect(view.loops[0].cycles[0].title).toBe("切片 a");
+    expect(view.loops[0].cycles.map((c) => c.cycle_key)).toEqual(["a"]);
   });
 
-  it("distinguishes waiting-human runs from idle wake", () => {
-    const running = step({ step_id: "R1", status: "running" });
-    expect(stepWaitingHuman(running, new Set(["R1"]))).toBe(true);
-    expect(stepWaitingHuman(running, new Set())).toBe(false);
-    expect(stepWaitingHuman(step({ step_id: "R1" }), new Set(["R1"]))).toBe(false);
+  it("reads waiting-human state from the read model field", () => {
+    const waiting = step({
+      step_id: "R1", status: "running", waiting_for_human: true,
+      waiting_reason: "legacy_mention", waiting_since: "2026-01-01T00:00:00Z",
+    });
+    expect(stepWaitingHuman(waiting)).toBe(true);
+    expect(stepWaitingHuman(step({ step_id: "R1", status: "running" }))).toBe(false);
+    expect(stepWaitingHuman(null)).toBe(false);
+    // Submitted gate/decision steps can wait on a human too; the read model
+    // decides, not the local step status.
+    expect(stepWaitingHuman(step({
+      step_id: "S1", status: "submitted", waiting_for_human: true,
+    }))).toBe(true);
     expect(WAITING_HUMAN_META.label).toBe("等待人工");
   });
 
-  it("keeps a pending @human until that role is answered", () => {
-    const events: HumanWaitEvent[] = [
-      { kind: "mention", role: "developer", ts: "2026-01-01T01:00:00Z",
-        payload: { target: "human", message: "A/B/C?" } },
-      { kind: "mention", role: "picky-pm", ts: "2026-01-01T01:01:00Z",
-        payload: { target: "human", message: "restart?" } },
-      { kind: "mention", role: "human", ts: "2026-01-01T01:02:00Z",
-        payload: { target: "picky-pm", message: "done" } },
-      { kind: "mention", role: "picky-pm", ts: "2026-01-01T01:03:00Z",
-        payload: { target: "developer", message: "review done" } },
-    ];
-    const pending = pendingHumanMentions(events);
-    expect(pending.get("developer")).toBe("2026-01-01T01:00:00Z");
-    expect(pending.has("picky-pm")).toBe(false);
-    // 人类评论清掉全部；角色之间的 mention 不清。
-    expect(pendingHumanMentions([
-      ...events,
-      { kind: "comment", role: "human", ts: "2026-01-01T01:04:00Z" },
-    ]).size).toBe(0);
+  it("gives waiting-human display precedence over wake and status", () => {
+    const waiting = step({
+      step_id: "R1", status: "running", waiting_for_human: true,
+    });
+    expect(displayStepMeta(waiting, new Set(["R1"]))).toBe(WAITING_HUMAN_META);
+    expect(displayStepMeta(
+      step({ step_id: "R2", status: "running" }), new Set(["R2"]),
+    )).toBe(WAITING_WAKE_META);
+  });
+
+  it("distinguishes waiting-human runs from idle wake", () => {
+    // Read-model WaitFacts replace the deleted timeline heuristic: a running
+    // step with waiting_for_human is waiting; an idle running step is not.
+    const waiting = step({
+      step_id: "R1", status: "running", waiting_for_human: true,
+      waiting_reason: "legacy_mention", waiting_since: "2026-01-01T00:00:00Z",
+    });
+    expect(stepWaitingHuman(waiting)).toBe(true);
+    expect(stepWaitingHuman(step({ step_id: "R1", status: "running" }))).toBe(false);
+    expect(stepWaitingHuman(step({ step_id: "R1", status: "pending" }))).toBe(false);
+    expect(WAITING_HUMAN_META.label).toBe("等待人工");
+  });
+
+  it("removes the legacy timeline wait heuristic from the workflow UI", () => {
+    expect("pendingHumanMentions" in workflowViewModel).toBe(false);
+    const panel = readFileSync(
+      fileURLToPath(new URL("./pages/taskDetail/TaskWorkflowPanel.tsx",
+        import.meta.url)), "utf8");
+    const model = readFileSync(
+      fileURLToPath(new URL("./workflowViewModel.ts", import.meta.url)), "utf8");
+    expect(panel).not.toContain("pendingHumanMentions");
+    expect(panel).not.toContain("askedAt");
+    expect(panel).toContain("displayStepMeta");
+    expect(model).not.toContain("pendingHumanMentions");
+    expect(model).not.toContain("HumanWaitEvent");
   });
 
   it("detects loop headers for exclusion from counts and lists", () => {
@@ -161,10 +190,9 @@ describe("slicePhases", () => {
         role_slug: "picky-pm", status: "pending",
       }),
     ];
-    const group = groupSliceLoops(steps)[0];
-    const phases = slicePhases(group);
+    const phases = viewFromSteps(steps).loops[0].cycles[0].phases;
     expect(phases.map((p) => p.label)).toEqual(["audit", "reproduce", "决策"]);
-    expect(phases.map((p) => p.roleSlug)).toEqual(
+    expect(phases.map((p) => p.role_slug)).toEqual(
       ["sec-tester", "vuln-verifier", "picky-pm"]);
     expect(phases.map((p) => p.total)).toEqual([1, 1, 1]);
   });
@@ -178,7 +206,7 @@ describe("slicePhases", () => {
       step({ step_id: "L1.c1.decide", slice_kind: "loop_body",
              loop_id: "L1", cycle_key: "c1", role_slug: "pm" }),
     ];
-    const phases = slicePhases(groupSliceLoops(steps)[0]);
+    const phases = viewFromSteps(steps).loops[0].cycles[0].phases;
     expect(phases.map((p) => p.label)).toEqual(["执行", "验证", "决策"]);
   });
 });

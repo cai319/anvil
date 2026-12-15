@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from ..util import jloads, now_iso
 from . import (
     context_budget, context_fit, context_fit_escalation, context_fit_policy,
-    ledger, planning_feedback, workflow_state,
+    ledger, planning_feedback, step_recovery,
 )
 
 TRIGGER_BY_FAILURE = {
@@ -425,16 +425,12 @@ def try_remediation(conn: sqlite3.Connection, *, workflow_id: str, wf: dict,
         jitter=random.random())
     next_at = (datetime.now(timezone.utc)
                + timedelta(seconds=delay)).isoformat()
-    retried = workflow_state.reset_step(
-        conn, workflow_id, str(step.get("step_id")), from_statuses=("running",),
-        fields={
-            "run_id": None, "started_at": None, "ended_at": None,
-            "summary": reason, "failure_reason": category,
-            "recovery_count": recovery, "next_retry_at": next_at,
-            "lease_id": None, "fence_token": 0, "nudge_count": 0,
-            "last_nudge_at": None, "failure_note": note,
-        },
-        now=stamp)
+    schedule = step_recovery.RetrySchedule(
+        summary=reason, failure_reason=category, recovery_count=recovery,
+        next_retry_at=next_at, failure_note=note)
+    retried = step_recovery.requeue_step(
+        conn, workflow_id, str(step.get("step_id")),
+        cause=step_recovery.CONTEXT_REMEDIATION, retry=schedule, now=stamp)
     if not retried:
         return "noop"
     try:

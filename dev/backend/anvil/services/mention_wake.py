@@ -15,9 +15,10 @@ from ..util import jdumps, now_iso
 from . import context_window_policy, context_router, ledger
 from . import dispatch as dispatch_service
 from . import findings as findings_service
-from . import governance as governance_service
+from . import human_wait
 from . import roles as roles_service
 from . import runs as runs_service
+from . import step_less_admission
 
 logger = logging.getLogger("anvil.services.mention_wake")
 
@@ -28,47 +29,14 @@ def _record_outcome(sink: dict | None, **fields) -> None:
         sink.update(fields)
 
 
-def _admission_blocked(conn: sqlite3.Connection, task: dict, target: str,
-                       result) -> None:
-    """Persist the explicit blocked reason so outbox/callers can audit it."""
-    try:
-        conn.commit()
-    except sqlite3.Error:
-        pass
+def _pump_callback(orchestrator, db_path: str):
+    if orchestrator is None:
+        return None
 
+    def _pump(run: dict, event: str):
+        orchestrator.pump(db_path, run["id"], event, {})
 
-def _admission_gate(conn: sqlite3.Connection, task: dict, target: str, *,
-                    stage: str | None = None,
-                    exclude_run_id: str | None = None,
-                    surface: str):
-    return governance_service.admission_gate(
-        conn, task, target, stage=stage, surface=surface,
-        exclude_run_id=exclude_run_id, audit=True)
-
-
-def _run_waiting_for_human(conn: sqlite3.Connection, run: dict) -> bool:
-    """True when a suspended run is parked on a human wait anchor.
-
-    New slice-level pending decisions take priority; legacy waits derive from
-    the latest unresolved parked @human mention (stable anchor, not started_at).
-    """
-    try:
-        from . import slice_decisions
-        if slice_decisions.pending_for_run(conn, run):
-            return True
-    except Exception:  # noqa: BLE001 —— 判定失败时按普通挂起处理
-        pass
-    task_id = run.get("task_id")
-    role = run.get("role_slug")
-    if not task_id or not role:
-        return False
-    try:
-        from . import tasks as tasks_service
-        return tasks_service.waiting_for_human(
-            conn, task_id, role, run.get("cycle_key"),
-            step_id=run.get("step_id"), since=run.get("started_at"))
-    except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
-        return False
+    return _pump
 
 
 def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
@@ -79,7 +47,10 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                         source_step_id: str | None = None,
                         request_id: str | None = None,
                         explicit_mode: str | None = None,
-                        outcome: dict | None = None) -> bool:
+                        outcome: dict | None = None,
+                        source_context_address: dict | None = None,
+                        target_context_address: dict | None = None,
+                        reply_scope: str | None = None) -> bool:
     """Route and wake an @-mentioned role.
 
     Returns ``True`` when a run was woken/created (the outbox marks the
@@ -166,8 +137,9 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
         except dispatch_service.DispatchError as exc:
             if str(exc).startswith("dispatch blocked by governance"):
                 # frozen/预算/并发/配额熔断：不能退化成 reply run 绕过治理闸门。
-                # admission_gate already persisted dispatch.suppressed; commit
-                # so the audit survives when the caller treats this as no-op.
+                # The dispatch admission gate already persisted
+                # dispatch.suppressed; commit so the audit survives when the
+                # caller treats this as no-op.
                 try:
                     conn.commit()
                 except Exception:  # noqa: BLE001
@@ -210,114 +182,113 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
     active = step_run or runs_service.find_active_run(
         conn, target_task_id, target, slice_key=target_slice)
     using_step_run = active is step_run and step_run is not None
+    pump = _pump_callback(orchestrator, db_path)
     if active:
         status = str(active.get("status") or "")
+        active_id = active["id"]
         if status == "suspended":
             # 挂起等待下一条消息：resume 现有 run，复用该上下文。
             # 但若该 run 正在等待人工（稳定 @human 锚点 / pending 决策），
             # 非人类 mention 不能借 resume 绕过 HITL：保留 wake_note 并继续等待，
             # 等人工回复后由人工路径唤醒。显式 human 回复/mention 仍可 resume。
             if (sender not in (None, "human")
-                    and _run_waiting_for_human(conn, active)):
-                try:
-                    dispatch_service.append_wake_note(
-                        conn, active["id"],
-                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
-                        f"{request_note}\n\n"
-                        "（该 run 正在等待人工确认，消息已保留；人工处理后继续。）")
-                    conn.commit()
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "wake note append failed run=%s role=%s",
-                        active["id"], target)
-                _record_outcome(
-                    outcome, status="deferred", reason="target_waiting_human",
-                    run_id=active["id"])
+                    and human_wait.run_wait_fact(conn, active).waiting_for_human):
+                waiting_note = (
+                    f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
+                    f"{request_note}\n\n"
+                    "（该 run 正在等待人工确认，消息已保留；人工处理后继续。）")
+                step_less_admission.admit_and_wake(
+                    conn,
+                    step_less_admission.AdmissionRequest(
+                        task_id=target_task_id, role_slug=target, task=task,
+                        stage=active.get("stage"),
+                        surface="mention.waiting_human",
+                        existing_run=active,
+                        deferred_reason="target_waiting_human",
+                        wake_note=waiting_note,
+                        outcome_sink=outcome,
+                    ),
+                )
                 return True
-            gate = _admission_gate(
-                conn, task, target, stage=active.get("stage"),
-                exclude_run_id=active["id"], surface="mention.resume")
-            if not gate.allowed:
-                _admission_blocked(conn, task, target, gate)
-                _record_outcome(
-                    outcome, status="blocked", reason=gate.reason,
-                    blocked_by=gate.blocked_by, outcome=gate.outcome,
-                    run_id=active["id"])
-                return False
             hidden = (
                 target_task_id != task["id"]
                 or (source_slice_key is not None
                     and source_slice_key != target_slice))
+            hidden_note = None
             if hidden:
                 # 跨 task/跨切片的 mention 不在目标 run 的 transcript 里；
                 # 用一次性 wake_note 把请求本身带过去。
+                hidden_note = (
+                    f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
+                    f"{request_note}\n\n"
+                    "请在本上下文处理该请求；处理完按系统回切提示返回原上下文。")
+
+            def _resume_ready(run, admitted):
+                if mode == "switch" and not using_step_run:
+                    try:
+                        dispatch_service.record_context_return(
+                            conn, switched_run_id=run["id"],
+                            return_context_key=decision.get("current_context_key"),
+                            return_run_id=decision.get("current_run_id"))
+                    except Exception:  # noqa: BLE001
+                        pass
+                # A new mention message starts a fresh idle-suspension window;
+                # the bounded reaper only abandons runs that keep suspending
+                # with no new messages.
                 try:
-                    dispatch_service.append_wake_note(
-                        conn, active["id"],
-                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
-                        f"{request_note}\n\n"
-                        "请在本上下文处理该请求；处理完按系统回切提示返回原上下文。")
-                except Exception:  # noqa: BLE001
+                    runs_service.reset_idle_suspend_count(conn, run["id"])
+                    conn.commit()
+                except Exception:  # noqa: BLE001 —— counter reset is best effort
                     pass
-            if mode == "switch" and not using_step_run:
-                try:
-                    dispatch_service.record_context_return(
-                        conn, switched_run_id=active["id"],
-                        return_context_key=decision.get("current_context_key"),
-                        return_run_id=decision.get("current_run_id"))
-                except Exception:  # noqa: BLE001
-                    pass
-            # A new mention message starts a fresh idle-suspension window; the
-            # bounded reaper only abandons runs that keep suspending with no
-            # new messages.
-            try:
-                runs_service.reset_idle_suspend_count(conn, active["id"])
-                conn.commit()
-            except Exception:  # noqa: BLE001 —— counter reset is best effort
-                pass
-            if orchestrator:
-                try:
-                    orchestrator.pump(db_path, active["id"], "resume", {})
-                    return True
-                except Exception:  # noqa: BLE001
-                    return False
-            return False
+
+            resumed = step_less_admission.admit_and_wake(
+                conn,
+                step_less_admission.AdmissionRequest(
+                    task_id=target_task_id, role_slug=target, task=task,
+                    stage=active.get("stage"), surface="mention.resume",
+                    existing_run=active, gate_existing=True,
+                    exclude_run_id=active_id, wake_note=hidden_note,
+                    pump=pump, pump_event="resume",
+                    on_admitted=_resume_ready,
+                    outcome_sink=outcome,
+                ),
+            )
+            return (bool(orchestrator) and resumed.allowed
+                    and not resumed.pump_failed)
         if status in ("submitted", "reviewing"):
             # HITL 评审中的 run 不能被 mention 拉回执行；这是临时等待而非
             # 终态不可达：outbox 据此延后重投，不消耗重试预算/不建 L3 卡。
-            _record_outcome(
-                outcome, status="deferred", reason="target_in_review",
-                run_id=active["id"], target_status=status)
+            step_less_admission.admit_and_wake(
+                conn,
+                step_less_admission.AdmissionRequest(
+                    task_id=target_task_id, role_slug=target, task=task,
+                    stage=active.get("stage"), surface="mention.review",
+                    existing_run=active,
+                    deferred_reason="target_in_review",
+                    outcome_sink=outcome,
+                    outcome_extra={"target_status": status},
+                ),
+            )
             return False
         if status in ("created", "projecting"):
             # run 还没真正启动：把 mention 作为一次性 wake_note 带过去，由它
             # 自己的 spawn 渲染进提示词，不另建 reply run。
-            gate = _admission_gate(
-                conn, task, target, stage=active.get("stage"),
-                exclude_run_id=active["id"], surface="mention.coalesce")
-            if not gate.allowed:
-                _admission_blocked(conn, task, target, gate)
-                _record_outcome(
-                    outcome, status="blocked", reason=gate.reason,
-                    blocked_by=gate.blocked_by, outcome=gate.outcome,
-                    run_id=active["id"])
-                return False
-            try:
-                dispatch_service.append_wake_note(
-                    conn, active["id"],
-                    f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
-                    f"{request_note}")
-                conn.commit()
-            except Exception:  # noqa: BLE001
-                logger.exception(
-                    "wake note append failed run=%s role=%s", active["id"], target)
-            if orchestrator:
-                try:
-                    orchestrator.pump(db_path, active["id"], "wake", {})
-                    return True
-                except Exception:  # noqa: BLE001
-                    return False
-            return False
+            coalesce_note = (
+                f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
+                f"{request_note}")
+            coalesced = step_less_admission.admit_and_wake(
+                conn,
+                step_less_admission.AdmissionRequest(
+                    task_id=target_task_id, role_slug=target, task=task,
+                    stage=active.get("stage"), surface="mention.coalesce",
+                    existing_run=active, gate_existing=True,
+                    exclude_run_id=active_id, wake_note=coalesce_note,
+                    pump=pump, pump_event="wake",
+                    outcome_sink=outcome,
+                ),
+            )
+            return (bool(orchestrator) and coalesced.allowed
+                    and not coalesced.pump_failed)
         # running：不能 resume（会重复投递）。若已有排队 run，合并到那一条
         # （跨 task 也合并）；否则才新建一条排队 run，避免连续 @ 生成多个
         # 同任务 run 占满并发额度。
@@ -327,48 +298,46 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
             # runs for one role/turn consume concurrency and duplicate the
             # context). Defer this mention until the step run is resumable
             # (suspend) or finishes; the outbox retry will then reuse it.
-            _record_outcome(
-                outcome, status="deferred", reason="target_step_running",
-                run_id=active["id"])
+            step_less_admission.admit_and_wake(
+                conn,
+                step_less_admission.AdmissionRequest(
+                    task_id=target_task_id, role_slug=target, task=task,
+                    stage=active.get("stage"),
+                    surface="mention.deferred",
+                    existing_run=active,
+                    deferred_reason="target_step_running",
+                    outcome_sink=outcome,
+                ),
+            )
             return False
         if status == "running":
-            queued = conn.execute(
+            queued_row = conn.execute(
                 "SELECT * FROM runs WHERE task_id=? AND role_slug=? "
                 "AND status IN ('created','projecting') "
                 "AND COALESCE(step_id,'')='' "
                 "ORDER BY started_at DESC, rowid DESC LIMIT 1",
                 (target_task_id, target),
             ).fetchone()
-            if queued:
-                gate = _admission_gate(
-                    conn, task, target, stage=queued["stage"],
-                    exclude_run_id=queued["id"], surface="mention.coalesce")
-                if not gate.allowed:
-                    _admission_blocked(conn, task, target, gate)
-                    _record_outcome(
-                        outcome, status="blocked", reason=gate.reason,
-                        blocked_by=gate.blocked_by, outcome=gate.outcome,
-                        run_id=queued["id"])
-                    return False
+            if queued_row:
+                queued = dict(queued_row)
                 prefix = (f"来源任务 {task['id']} 的 {sender} @你：\n"
                           if target_task_id != task["id"] else
                           f"{sender} @你：\n")
-                try:
-                    dispatch_service.append_wake_note(
-                        conn, queued["id"], f"{prefix}{message}{request_note}")
-                    conn.commit()
-                except Exception:  # noqa: BLE001
-                    pass
-                if orchestrator:
-                    try:
-                        orchestrator.pump(db_path, queued["id"], "wake", {})
-                        _record_outcome(
-                            outcome, status="reused", run_id=queued["id"],
-                            reused=True)
-                        return True
-                    except Exception:  # noqa: BLE001
-                        return False
-                return False
+                reused = step_less_admission.admit_and_wake(
+                    conn,
+                    step_less_admission.AdmissionRequest(
+                        task_id=target_task_id, role_slug=target, task=task,
+                        stage=queued.get("stage"),
+                        surface="mention.coalesce",
+                        existing_run=queued, gate_existing=True,
+                        exclude_run_id=queued["id"],
+                        wake_note=f"{prefix}{message}{request_note}",
+                        pump=pump, pump_event="wake",
+                        outcome_sink=outcome,
+                    ),
+                )
+                return (bool(orchestrator) and reused.allowed
+                        and not reused.pump_failed)
 
     source_note = (
         f"来源任务：{task['id']}"
@@ -377,93 +346,18 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
            f"`anvil task mention --request-id {request_id}`）"
            if request_id else "")
         + f"\n路由：{mode}（{', '.join(decision.get('reasons') or [])}）\n\n")
-    if findings_mode:
-        admission = governance_service.admit_step_less_run(
-            conn, task=task, role=target, stage=None,
-            surface="mention.findings",
-            create=lambda: runs_service.create_run(
-                conn, target, target_task_id,
-                prompt=("[anvil:findings]你在任务会话中被 "
-                        f"{sender} @：\n{message}\n\n"
-                        "请复核/更新问题板 findings；完成后执行 "
-                        "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。"),
-                # #338: a handoff within a workflow inherits its fixed map.
-                workflow_id=(wf.get("id") if wf else None),
-                commit=False))
-    elif wf is not None or target == roles_service.ONBOARDING_SLUG:
-        admission = governance_service.admit_step_less_run(
-            conn, task=task, role=target,
-            stage=context_window_policy.REPLY_STAGE,
-            surface="mention.reply",
-            create=lambda: runs_service.create_run(
-                conn, target, target_task_id,
-                prompt=("[anvil:reply]你在任务会话中被 "
-                        f"{sender} @：\n{source_note}{message}\n\n"
-                        "请评估该反馈并回复你的判断与依据。"),
-                workflow_id=(wf.get("id") if wf else None),
-                # #375: no active Slice work Run -> Task-level reply slot. The run
-                # must not carry a Cycle key: that would address a Cycle slot and
-                # can race/overwrite the Slice work slot.
-                slice_key=None, stage=context_window_policy.REPLY_STAGE,
-                origin="mention", commit=False))
-    else:
-        admission = governance_service.admit_step_less_run(
-            conn, task=task, role=target,
-            stage=context_window_policy.REPLY_STAGE,
-            surface="mention.reply",
-            create=lambda: runs_service.create_run(
-                conn, target, target_task_id,
-                workflow_id=(wf.get("id") if wf else None),
-                slice_key=None, stage=context_window_policy.REPLY_STAGE,
-                origin="mention", commit=False))
-    if not admission.allowed:
-        conn.commit()
-        _record_outcome(
-            outcome, status="blocked", reason=admission.reason,
-            blocked_by=admission.blocked_by, outcome=admission.outcome)
-        return False
-    run = admission.run
-    if admission.reused and run is not None:
-        # Concurrent creator won the race: merge into the existing run.
-        try:
-            dispatch_service.append_wake_note(
-                conn, run["id"], f"来源任务 {task['id']} 的 {sender} @你：\n"
-                f"{message}{request_note}")
-            conn.commit()
-        except Exception:  # noqa: BLE001
-            pass
-        if orchestrator:
-            try:
-                event = ("resume" if str(run.get("status")) == "suspended"
-                         else "wake")
-                orchestrator.pump(db_path, run["id"], event, {})
-            except Exception:  # noqa: BLE001
-                return False
-        _record_outcome(
-            outcome, status="reused", run_id=run.get("id"), reused=True)
-        return bool(orchestrator)
-    if not findings_mode:
-        # #375: record the resolved Task-level reply slot. The source Cycle is
-        # kept only as an ignored coordinate for audit.
-        try:
-            ledger.emit_audit(
-                conn, role_slug=target, task_id=target_task_id,
-                action="context.reply_slot_resolved",
-                payload=jdumps({
-                    "run_id": run["id"],
-                    "context_key": context_window_policy.reply_slot(target_task_id),
-                    "target_role_slug": target,
-                    "reply_scope": "mention",
-                    "ignored_cycle_key": target_slice,
-                }),
-                now=now_iso())
-            conn.commit()
-        except Exception:  # noqa: BLE001 —— 审计失败不阻断唤醒
-            pass
-    # 回复 run 结束后应回到步骤 run：即使 mode=reuse（同 task+slice），只要
-    # 已找到 running step 的 run 也要 arm 回切，而不是只写一条 activity。
-    return_run_id = step_run["id"] if step_run else decision.get("current_run_id")
-    if return_run_id and (step_run or mode == "switch"):
+    reuse_note = (
+        f"来源任务 {task['id']} 的 {sender} @你：\n{message}{request_note}")
+
+    def _arm_return(run, admitted):
+        if admitted.status != step_less_admission.CREATED:
+            return
+        # 回复 run 结束后应回到步骤 run：即使 mode=reuse（同 task+slice），
+        # 只要已找到 running step 的 run 也要 arm 回切。
+        return_run_id = (step_run["id"] if step_run
+                         else decision.get("current_run_id"))
+        if not return_run_id or not (step_run or mode == "switch"):
+            return
         return_key = decision.get("current_context_key")
         if step_run:
             from . import daemon as daemon_service
@@ -476,13 +370,80 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                 return_context_key=return_key, return_run_id=return_run_id)
         except Exception:  # noqa: BLE001
             pass
-    if orchestrator:
-        try:
-            orchestrator.pump(db_path, run["id"], "wake", {})
-            _record_outcome(
-                outcome, status="created", run_id=run.get("id"),
-                reused=False)
-            return True
-        except Exception:  # noqa: BLE001
-            return False
-    return False
+
+    explicit_envelope = any(
+        value is not None
+        for value in (source_context_address, target_context_address,
+                      reply_scope))
+    reply_request = None
+    if not findings_mode:
+        # #375: the resolved Task-level reply slot is recorded/audited once
+        # inside AdmitAndWake. Legacy mention wakes keep ordinary work runs;
+        # an explicit reply envelope marks and binds the reply run.
+        reply_request = step_less_admission.ReplySlotRequest(
+            source_address=source_context_address,
+            target_address=(target_context_address
+                            or {"task_id": target_task_id}),
+            handled_address=None,
+            reply_scope=reply_scope or "mention",
+            reply_to=None,
+            message=message,
+            candidate_version_id=None,
+            source_slot=None,
+            queued=False,
+            temporary=False,
+            ignored_cycle_key=target_slice,
+            bind_slot=bool(explicit_envelope),
+            mark_reply_run=bool(explicit_envelope),
+        )
+
+    if findings_mode:
+        prompt = (
+            "[anvil:findings]你在任务会话中被 "
+            f"{sender} @：\n{message}\n\n"
+            "请复核/更新问题板 findings；完成后执行 "
+            "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。")
+        request = step_less_admission.AdmissionRequest(
+            task_id=target_task_id, role_slug=target, task=task,
+            stage=None, surface="mention.findings",
+            # #338: a handoff within a workflow inherits its fixed map.
+            workflow_id=(wf.get("id") if wf else None),
+            prompt=prompt, wake_note=reuse_note,
+            pump=pump, on_admitted=_arm_return,
+            outcome_sink=outcome,
+        )
+    elif wf is not None or target == roles_service.ONBOARDING_SLUG:
+        request = step_less_admission.AdmissionRequest(
+            task_id=target_task_id, role_slug=target, task=task,
+            stage=context_window_policy.REPLY_STAGE,
+            surface="mention.reply",
+            workflow_id=(wf.get("id") if wf else None),
+            origin="mention",
+            prompt=("[anvil:reply]你在任务会话中被 "
+                    f"{sender} @：\n{source_note}{message}\n\n"
+                    "请评估该反馈并回复你的判断与依据。"),
+            wake_note=reuse_note,
+            reply=reply_request,
+            pump=pump, on_admitted=_arm_return,
+            outcome_sink=outcome,
+        )
+    else:
+        request = step_less_admission.AdmissionRequest(
+            task_id=target_task_id, role_slug=target, task=task,
+            stage=context_window_policy.REPLY_STAGE,
+            surface="mention.reply",
+            workflow_id=(wf.get("id") if wf else None),
+            origin="mention",
+            wake_note=reuse_note,
+            reply=reply_request,
+            pump=pump, on_admitted=_arm_return,
+            outcome_sink=outcome,
+        )
+    admission = step_less_admission.admit_and_wake(conn, request)
+    if not admission.allowed:
+        return False
+    if admission.reused:
+        return bool(orchestrator) and not admission.pump_failed
+    if admission.pump_failed:
+        return False
+    return bool(orchestrator)

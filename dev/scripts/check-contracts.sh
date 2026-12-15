@@ -44,6 +44,7 @@ echo "check-contracts.sh: contract tests" >&2
   tests/test_import_lint.py \
   tests/test_openapi_contract.py \
   tests/test_api_models_split.py \
+  tests/test_canonical_contract.py \
   tests/api/test_task_api_split.py \
   -q
 

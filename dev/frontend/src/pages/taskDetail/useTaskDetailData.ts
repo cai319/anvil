@@ -7,6 +7,10 @@ import {
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
   type WorkflowSlices, type WorkflowStep,
 } from "../../api/client";
+import type {
+  ExecutionCyclesResponse,
+  ExecutionSlicesResponse,
+} from "../../api/workflows";
 import { queries } from "../../queries";
 import {
   isNotFound,
@@ -24,7 +28,7 @@ import { useRoleRuntimes } from "../../useRoleRuntimes";
 import { usePanelLayout } from "../../usePanelLayout";
 import { childFromDelegation, childFromDispatch } from "../../components/ChildTaskCard";
 import { CYCLE_TERM } from "../../sliceModel";
-import { loopConcurrencyEntries, toWorkflowView } from "../../workflowView";
+import { buildTaskDetailWorkflowViewModel } from "./taskWorkflowViewModel";
 import {
   DEFAULT_TL_KIND, readInitialTaskRoute,
   type TaskTab, type TimelineFilter,
@@ -115,6 +119,11 @@ export function useTaskDetailData(id: string) {
   const [workflowError, setWorkflowError] = useState<string | null>(null);
   const [workflowMetrics, setWorkflowMetrics] = useState<WorkflowMetrics | null>(null);
   const [workflowSlices, setWorkflowSlices] = useState<WorkflowSlices | null>(null);
+  const [executionCycles, setExecutionCycles] = useState<ExecutionCyclesResponse | null>(null);
+  const [executionSlices, setExecutionSlices] = useState<ExecutionSlicesResponse | null>(null);
+  const [executionLoading, setExecutionLoading] = useState(false);
+  const [executionError, setExecutionError] = useState<string | null>(null);
+  const executionReqRef = useRef(0);
   const [graphDiff, setGraphDiff] = useState<WorkflowGraphResponse | null>(null);
   const [taskLeases, setTaskLeases] = useState<TaskLeases | null>(null);
   const workflowReqRef = useRef(0);
@@ -156,17 +165,49 @@ export function useTaskDetailData(id: string) {
 
   const displayWorkflow = viewingWorkflow ?? workflow;
   const isViewingHistory = Boolean(viewingWorkflow);
-  // 工作流页直接消费 slices 读模型；读模型为空时 toWorkflowView 回退到 workflow.steps。
-  const workflowView = useMemo(() => {
-    if (!displayWorkflow) return null;
-    const slices = workflowSlices?.workflow_id === displayWorkflow.id ? workflowSlices : null;
-    return toWorkflowView(slices, displayWorkflow);
-  }, [workflowSlices, displayWorkflow]);
-  const loopConcurrency = useMemo(
-    () => new Map((workflowView ? loopConcurrencyEntries(workflowView) : [])
-      .map((entry) => [entry.loop_id, entry])),
-    [workflowView],
+  const displayWorkflowId = displayWorkflow?.id ?? "";
+  // 唯一工作流视图模型（#436/#437）：slices 优先，内部 legacy fallback；
+  // 执行看板读模型只作为同一 ViewModel 的 execution 段并入。
+  const workflowViewModel = useMemo(
+    () => buildTaskDetailWorkflowViewModel(
+      displayWorkflow, workflowSlices,
+      { cycles: executionCycles, slices: executionSlices },
+    ),
+    [workflowSlices, displayWorkflow, executionCycles, executionSlices],
   );
+
+  const refreshExecution = useCallback(async (): Promise<void> => {
+    const wid = displayWorkflowId;
+    if (!wid) return;
+    const req = ++executionReqRef.current;
+    setExecutionLoading(true);
+    setExecutionError(null);
+    try {
+      const [cycleRows, sliceRows] = await Promise.all([
+        api.getExecutionCycles(wid),
+        api.getExecutionSlices(wid),
+      ]);
+      if (req !== executionReqRef.current) return;
+      setExecutionCycles(cycleRows);
+      setExecutionSlices(sliceRows);
+    } catch (err) {
+      if (req !== executionReqRef.current) return;
+      setExecutionError(String(err));
+    } finally {
+      if (req === executionReqRef.current) setExecutionLoading(false);
+    }
+  }, [displayWorkflowId]);
+
+  // 执行看板只在看板视图激活时加载；切走/换工作流时清空，避免陈旧数据。
+  useEffect(() => {
+    executionReqRef.current += 1;
+    setExecutionCycles(null);
+    setExecutionSlices(null);
+    setExecutionError(null);
+    setExecutionLoading(false);
+    if (!displayWorkflowId || tab !== "workflow" || wfView !== "exec") return;
+    void refreshExecution();
+  }, [displayWorkflowId, tab, wfView, refreshExecution]);
 
   // 工作流本体与“历史 + 租约”拆开：会话页只要 status，工作流页才需要后者。
   const refreshWorkflowCore = useCallback(() => {
@@ -761,8 +802,10 @@ export function useTaskDetailData(id: string) {
     panel,
     displayWorkflow,
     isViewingHistory,
-    workflowView,
-    loopConcurrency,
+    workflowViewModel,
+    executionLoading,
+    executionError,
+    refreshExecution,
     refreshWorkflow,
     refreshChildren,
     refreshDeliverables,

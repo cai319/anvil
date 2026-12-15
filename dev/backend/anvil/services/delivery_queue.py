@@ -6,7 +6,7 @@ import time
 from .. import config, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso
-from . import context_window_policy, ledger
+from . import context_delivery, ledger
 from .wake_context import WakeMemo
 from .daemon_common import (
     _DeliveryError, _Queued, _Role, _SpawnSpec, clear_session, context_key,
@@ -692,149 +692,44 @@ class DeliveryQueueMixin:
         if item.slice_key:
             task_prefix += (f"当前切片：{item.slice_key}\n"
                             "（本切片的会话上下文与其他切片隔离）\n\n")
-        packet_text = None
         rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
-        if context_window_policy.is_cold_delivery(r.cic_pending):
-            # v1.8x #221：Slice 冷唤醒优先使用公开 context_packet（按地址
-            # 必选/可选区块）。默认关闭；必选输入缺失时记录 blocked 清单并
-            # 回退旧链路，避免阻塞存量执行。
-            cold_packet_done = False
-            if (getattr(config, "CONTEXT_PACKET_V18X", False)
-                    and item.slice_id):
-                from . import context_packet
-                try:
-                    cold = context_packet.build_context_packet(
-                        conn, run_id=item.run_id, task_id=item.task_id,
-                        role_slug=r.role, slice_id=item.slice_id,
-                        stage=item.stage or None, warm=False,
-                        wake_note=rendered_note)
-                except context_packet.MissingRequiredInput as exc:
-                    cold = None
-                    try:
-                        blocked = context_packet.build_context_packet(
-                            conn, run_id=item.run_id, task_id=item.task_id,
-                            role_slug=r.role, slice_id=item.slice_id,
-                            stage=item.stage or None, warm=False,
-                            wake_note=rendered_note, allow_blocked=True)
-                        context_packet.record(conn, blocked)
-                        conn.commit()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    self._audit_session(
-                        conn, r.role, item.task_id, "context_packet.blocked",
-                        {"run_id": item.run_id, "missing": exc.missing})
-                if cold is not None:
-                    if memo is not None:
-                        memo.flush(conn, commit=False)
-                    context_packet.record(conn, cold)
-                    conn.commit()
-                    packet_text = cold.render()
-                    r.cic_pending = False
-                    cold_packet_done = True
-            if not cold_packet_done:
-                # 规划/澄清冷唤醒：由上下文装配器产出唯一一个上下文包，替代
-                # “CIC + run prompt” 的双份注入。
-                stage = None
-                if item.run_id and getattr(config, "CONTEXT_ASSEMBLER_V2", True):
-                    from . import context_assembler
-                    stage = context_assembler.packet_stage_for_run(
-                        conn, item.run_id)
-                if stage:
-                    # 只有本 run 的 L0 投影确实写过，才从包里省略重复原则；
-                    # 投影失败/未执行时仍保留完整包，避免丢内容。
-                    projected = (
-                        item.run_id is not None
-                        and r.last_projected_run_id == item.run_id)
-                    packet = context_assembler.build_wake_packet(
-                        conn, run_id=item.run_id, role=r.role,
-                        task_id=item.task_id, stage=stage, warm=False,
-                        slice_key=item.slice_key, wake_note=rendered_note,
-                        memo=memo,
-                        dedupe_projection=bool(
-                            projected and getattr(
-                                config, "CONTEXT_PACKET_DEDUPE", False)))
-                    if memo is not None:
-                        # 命中批量写与包的 manifest 落库共用同一次提交。
-                        memo.flush(conn, commit=False)
-                    context_assembler.record_packet(conn, packet)
-                    conn.commit()
-                    packet_text = packet.render()
-                    r.cic_pending = False
-                else:
-                    prefix = self._build_cic(
-                        conn, r.role, item.task_id, run_id=item.run_id,
-                        slice_key=item.slice_key, memo=memo,
-                        slice_id=item.slice_id) + "\n\n" + task_prefix
-                    r.cic_pending = False
-        elif item.run_id:
-            # warm 唤醒：native session 已存在且 cic_pending=false，只投递增量
-            # （wake note / 新未读 / 简报-workflow 状态），不重复完整上下文包。
-            warm_packet_done = False
-            row = conn.execute(
-                "SELECT native_session_id FROM runs WHERE id=?",
-                (item.run_id,)).fetchone()
-            if (getattr(config, "CONTEXT_PACKET_V18X", False)
-                    and item.slice_id and row is not None
-                    and row["native_session_id"]):
-                from . import context_packet
-                try:
-                    warm = context_packet.build_context_packet(
-                        conn, run_id=item.run_id, task_id=item.task_id,
-                        role_slug=r.role, slice_id=item.slice_id,
-                        stage=item.stage or None, warm=True,
-                        wake_note=rendered_note,
-                        handoff=(r.handoff_pending or None))
-                    context_packet.record(conn, warm)
-                    conn.commit()
-                    packet_text = warm.render()
-                    warm_packet_done = True
-                except Exception:  # noqa: BLE001 —— 回退旧增量包
-                    warm_packet_done = False
-            if not warm_packet_done:
-                from . import context_assembler
-                stage = None
-                if getattr(config, "CONTEXT_ASSEMBLER_V2", True):
-                    stage = context_assembler.packet_stage_for_run(
-                        conn, item.run_id)
-                    # #373：非阶段 task/findings run 的热唤醒同样只投递增量；
-                    # 仅限任务级 run，避免把无任务 run 的实际载荷当成可丢弃描述。
-                    if (stage is None and item.task_id
-                            and getattr(config, "WARM_DELTA_GENERIC", False)):
-                        stage = context_assembler.warm_packet_stage_for_run(
-                            conn, item.run_id)
-                has_native_session = (
-                    row is not None and bool(row["native_session_id"]))
-                if (stage and context_window_policy.delivery_mode(
-                        cic_pending=False,
-                        has_native_session=has_native_session)
-                        == context_window_policy.WARM):
-                    packet = context_assembler.build_wake_packet(
-                        conn, run_id=item.run_id, role=r.role,
-                        task_id=item.task_id, stage=stage, warm=True,
-                        slice_key=item.slice_key, slice_id=item.slice_id,
-                        wake_note=rendered_note, memo=memo,
-                        handoff=(r.handoff_pending or None))
-                    context_assembler.record_packet(conn, packet)
-                    conn.commit()
-                    packet_text = packet.render()
-                else:
-                    prefix = (r.handoff_pending
-                              + self._context_hint(
-                                  r, item.task_id, item.slice_key,
-                                  slice_id=item.slice_id)
-                              + task_prefix)
-        else:
-            prefix = (r.handoff_pending
-                      + self._context_hint(r, item.task_id, item.slice_key,
-                                           slice_id=item.slice_id)
-                      + task_prefix)
+        # 三条 builder 路径（legacy CIC / context_assembler / context_packet）、
+        # handoff 注入与单条 manifest 写入统一由 ContextDelivery facade 负责。
+        delivery = context_delivery.ContextDelivery().build(
+            conn,
+            context_delivery.ContextDeliveryRequest(
+                role=r.role,
+                run_id=item.run_id,
+                task_id=item.task_id,
+                cycle_key=item.slice_key,
+                slice_id=item.slice_id,
+                stage=item.stage or None,
+                cic_pending=r.cic_pending,
+                wake_note=rendered_note,
+                handoff=r.handoff_pending,
+                handoff_selected_ids=tuple(r.handoff_selected_ids or ()),
+                memo=memo,
+                projection_written=bool(
+                    item.run_id is not None
+                    and r.last_projected_run_id == item.run_id),
+                context_hint=self._context_hint(
+                    r, item.task_id, item.slice_key,
+                    slice_id=item.slice_id),
+                task_prefix=task_prefix,
+                body="",
+            ),
+        )
+        if not delivery.warm:
+            r.cic_pending = False
         # 入队时的 text 只是快照；真正写 stdin 前重算一遍，纳入排队期间新增的
         # wake_note / 未读 / continuation 头。渲染失败退回快照（快照已含入队时的
         # wake_note，投递后即消费）；排队期间追加的新 note 仍保留给下一次投递。
-        if packet_text is not None:
-            text = packet_text
+        # 只有 legacy 路径回传未拼接 body 的前缀；packet/assembler 路径替换 body。
+        if delivery.replaces_body:
+            text = delivery.rendered_text
             rendered_ok = True
         else:
+            prefix = delivery.rendered_text
             rendered_ok = not item.run_id
             text = prefix + item.text
             if item.run_id:
@@ -904,15 +799,18 @@ class DeliveryQueueMixin:
                 r.proc.stdin.flush()
                 # 只在目标接受后推进游标并清 handoff_pending；水位只覆盖本次
                 # 实际表示的事件，更早 pending 保留给下一次恢复（同一事务落库）。
+                # facade 回传的 selected_ids 驱动本次 ack。
+                ack = delivery.handoff
                 from .context_engine import _dump_handoff_intervals
                 cursor, intervals = self._handoff_cursor_after_delivery(
                     conn, r, item.task_id, item.slice_key,
                     slice_id=item.slice_id,
-                    selected_ids=r.handoff_selected_ids,
+                    selected_ids=ack.selected_ids,
                     intervals=r.handoff_seen_intervals)
                 r.slot_seen_activity = cursor
                 r.handoff_seen_intervals = intervals
-                r.handoff_pending = ""
+                if ack.pending:
+                    r.handoff_pending = ""
                 r.handoff_selected_ids = []
                 self._slot_upsert_conn(conn, r, status="busy")
                 if r.context_key:
@@ -926,10 +824,12 @@ class DeliveryQueueMixin:
                     # wake_note 是“投递即消费”的一次性 continuation。按写前读到的
                     # 原文 CAS，不清掉渲染后追加的新 note。渲染失败退回入队快照时，
                     # 快照已包含入队时的 note，也必须消费它，否则下一次唤醒会重复投递。
-                    if packet_text is not None or self.on_render is None or rendered_ok:
+                    if (delivery.replaces_body or self.on_render is None
+                            or rendered_ok):
                         expected = (
                             rendered_note
-                            if (self.on_render is not None or packet_text is not None)
+                            if (self.on_render is not None
+                                or delivery.replaces_body)
                             else item.wake_note)
                         consume = True
                     else:

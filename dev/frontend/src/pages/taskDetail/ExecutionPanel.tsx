@@ -1,27 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../../api/client";
-import type {
-  ExecutionCyclesResponse,
-  ExecutionSlicesResponse,
-} from "../../api/workflows";
 import { Icon } from "../../components/Icon";
 import {
   EXECUTION_PHASE_META,
-  buildExecutionBoard,
+  WAITING_HUMAN_META,
+  executionStatusBadge,
   cycleCardTitle,
   entrySliceLabel,
-  executionStatusMeta,
   isEntrySlice,
-  parseExecutionCycles,
-  parseExecutionSlices,
   shortRef,
   sliceCardTitle,
   sliceProgress,
-  type ExecutionBoard,
+  waitingFactTitle,
   type ExecutionCycleView,
   type ExecutionSliceView,
-} from "../../executionModel";
-import type { TaskDetailModel } from "./useTaskDetailData";
+  type WorkflowViewModel,
+} from "../../workflowViewModel";
 
 function IdChip({ label, value }: { label: string; value: string }) {
   return (
@@ -32,8 +24,20 @@ function IdChip({ label, value }: { label: string; value: string }) {
 }
 
 function StatusChip({ status }: { status: string }) {
-  const meta = executionStatusMeta(status);
+  const meta = executionStatusBadge(status);
   return <span className={`status tone-${meta.tone}`}>{meta.label}</span>;
+}
+
+function WaitBadge({ wait }: {
+  wait: Pick<ExecutionCycleView,
+    "waitingForHuman" | "waitingReason" | "waitingSince">;
+}) {
+  if (!wait.waitingForHuman) return null;
+  return (
+    <span className="status tone-yellow" title={waitingFactTitle(wait)}>
+      {WAITING_HUMAN_META.label}
+    </span>
+  );
 }
 
 function OptionChips({ slice }: { slice: ExecutionSliceView }) {
@@ -68,6 +72,12 @@ function SliceRow({ slice, entry }: { slice: ExecutionSliceView; entry: boolean 
         <span className="exec-slice-name mono">{sliceCardTitle(slice)}</span>
         {entry && <span className="badge exec-entry-badge">入口 Slice</span>}
         <StatusChip status={slice.status} />
+        <WaitBadge wait={slice} />
+        {slice.pendingDecisionId && (
+          <span className="badge wf-gate" title={`decision_id: ${slice.pendingDecisionId}`}>
+            待决策
+          </span>
+        )}
         {slice.roleSlug && <span className="muted exec-role">{slice.roleSlug}</span>}
       </div>
       <div className="exec-slice-ids">
@@ -76,6 +86,9 @@ function SliceRow({ slice, entry }: { slice: ExecutionSliceView; entry: boolean 
           <IdChip label="logical_step_id" value={slice.logicalStepId} />
         )}
         {slice.loopItemId && <IdChip label="loop_item_id" value={slice.loopItemId} />}
+        {slice.cyclePhase && (
+          <span className="muted exec-slice-phase">阶段 {slice.cyclePhase}</span>
+        )}
       </div>
       {slice.dependsOn.length > 0 && (
         <div className="muted exec-deps">
@@ -93,7 +106,7 @@ function SliceRow({ slice, entry }: { slice: ExecutionSliceView; entry: boolean 
 }
 
 function CycleCard({ cycle }: { cycle: ExecutionCycleView }) {
-  const meta = executionStatusMeta(cycle.status);
+  const meta = executionStatusBadge(cycle.status);
   const entryId = cycle.entrySliceId;
   return (
     <article className="exec-cycle-card" data-testid="exec-cycle-card"
@@ -104,7 +117,16 @@ function CycleCard({ cycle }: { cycle: ExecutionCycleView }) {
         </span>
         <IdChip label="cycle_id" value={cycle.cycleId} />
         <span className={`status tone-${meta.tone}`}>{meta.label}</span>
+        <WaitBadge wait={cycle} />
         <span className="muted exec-progress">{sliceProgress(cycle)}</span>
+        {cycle.phase && (
+          <span className="badge exec-cycle-phase">阶段 {cycle.phase}</span>
+        )}
+        {cycle.pendingDecisionCount > 0 && (
+          <span className="badge wf-gate">
+            待决策 {cycle.pendingDecisionCount}
+          </span>
+        )}
       </header>
 
       <div className="exec-cycle-badges">
@@ -183,52 +205,27 @@ function FlatSlices({ title, slices, note }: {
 /**
  * Execution 视图（#230）：canonical cycle 分组与 Slice 卡。
  *
- * 只读 ``/cycles`` 与 ``/execution-slices``；显示入口 Slice 徽标、
+ * 只渲染传入的唯一 WorkflowViewModel 的 execution 段；显示入口 Slice 徽标、
  * Working Set 版本、Evidence/Candidate 状态（后端未落地时占位），以及
  * 每个 Cycle 的 deliverables/blockers。绝不渲染兄弟 Slice 的原始会话。
  */
-export function ExecutionPanel({ model }: { model: TaskDetailModel }) {
-  const wid = model.displayWorkflow?.id ?? "";
-  const [cycles, setCycles] = useState<ExecutionCyclesResponse | null>(null);
-  const [slices, setSlices] = useState<ExecutionSlicesResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async (): Promise<void> => {
-    if (!wid) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [cycleRows, sliceRows] = await Promise.all([
-        api.getExecutionCycles(wid),
-        api.getExecutionSlices(wid),
-      ]);
-      setCycles(cycleRows);
-      setSlices(sliceRows);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [wid]);
-
-  useEffect(() => {
-    setCycles(null);
-    setSlices(null);
-    setError(null);
-    if (!wid) return;
-    void load();
-  }, [wid, load]);
-
-  const board = useMemo<ExecutionBoard>(
-    () => buildExecutionBoard(
-      cycles ? parseExecutionCycles(cycles) : null,
-      slices ? parseExecutionSlices(slices) : null,
-    ),
-    [cycles, slices],
-  );
-
-  if (!wid) return null;
+export function ExecutionPanel({
+  viewModel,
+  loading,
+  error,
+  onRefresh,
+}: {
+  viewModel: WorkflowViewModel;
+  loading: boolean;
+  error: string | null;
+  onRefresh: () => void;
+}) {
+  const board = viewModel.execution;
+  if (!viewModel.workflow_id && !board.workflowId) return null;
+  const empty = board.phase === "empty";
+  const loaded = Boolean(board.workflowId);
+  const hasRows = board.cycles.length > 0 || board.standalone.length > 0
+    || board.unmatched.length > 0;
 
   return (
     <div className="exec-board" data-testid="execution-board"
@@ -244,7 +241,7 @@ export function ExecutionPanel({ model }: { model: TaskDetailModel }) {
         <span className="muted exec-counts">
           {board.totalCycles} 个迭代 · {board.totalSlices} 块
         </span>
-        <button className="small" disabled={loading} onClick={() => void load()}>
+        <button className="small" disabled={loading} onClick={onRefresh}>
           {loading ? "刷新中…" : "刷新"}
         </button>
       </header>
@@ -252,17 +249,17 @@ export function ExecutionPanel({ model }: { model: TaskDetailModel }) {
         使用 canonical cycle_id / slice_id；cycle_key 仅为可读标签。Working Set、Evidence 与 Candidate 由后端读模型提供，未就绪时显示占位。此处不展示兄弟 Slice 的原始会话。
       </p>
 
-      {loading && !cycles && !slices && (
+      {loading && empty && !hasRows && (
         <p className="muted">正在加载执行读模型…</p>
       )}
       {error && (
         <div className="wf-refresh-error">
           <p className="error">执行读模型加载失败：{error}</p>
-          <button className="small" onClick={() => void load()}>重试</button>
+          <button className="small" onClick={onRefresh}>重试</button>
         </div>
       )}
 
-      {!error && cycles && slices && board.phase === "empty" && (
+      {!error && !loading && empty && loaded && (
         <div className="exec-empty" data-testid="execution-empty">
           <Icon name="network" size={26} />
           <p>还没有执行实例。</p>
@@ -272,8 +269,7 @@ export function ExecutionPanel({ model }: { model: TaskDetailModel }) {
         </div>
       )}
 
-      {!error && (board.cycles.length > 0 || board.standalone.length > 0
-        || board.unmatched.length > 0) && (
+      {!error && hasRows && (
         <>
           {board.cycles.length > 0 && (
             <div className="exec-cycle-list">

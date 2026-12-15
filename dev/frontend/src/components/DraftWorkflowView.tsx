@@ -1,6 +1,6 @@
 import type { BoardDraft } from "../api/board";
 import { CYCLE_TERM } from "../sliceModel";
-import { cyclePhaseOf } from "../workflowView";
+import { cyclePhaseOf } from "../workflowViewModel";
 import {
   draftStepViews,
   draftSummaryNote,

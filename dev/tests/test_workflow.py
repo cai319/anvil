@@ -1457,6 +1457,40 @@ def test_rework_escalation_terminate_expires_todo(conn, monkeypatch):
     assert human_todos_service.get(conn, todo.id).state.value == "expired"
 
 
+@pytest.mark.parametrize("escalate", [False, True])
+def test_decision_reject_cancels_pending_slice_decisions(
+        conn, monkeypatch, escalate):
+    """#430: reject cancels pending slice decisions on both pending and escalate."""
+    from anvil.services import slice_decisions
+    monkeypatch.setattr(
+        config, "HITL_REWORK_ESCALATE_AFTER", 1 if escalate else 0)
+    monkeypatch.setattr(
+        slice_decisions, "blocked_for_slice", lambda *args, **kwargs: None)
+    wf = _decision_workflow(conn)
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', rework_count=0 "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.execute(
+        "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
+        "slice_id, state, created_at) VALUES "
+        "('DR-D1','T1',?,1,'D1','pending',?), "
+        "('DR-OTHER','T1',?,1,'OTHER','pending',?)",
+        (wf["id"], now_iso(), wf["id"], now_iso()))
+    conn.commit()
+
+    wf_service.decide_step(conn, wf["id"], "D1", "lead", False, "缺证据")
+
+    steps = _steps_by_id(conn, wf["id"])
+    if escalate:
+        assert steps["D1"]["status"] == "failed"
+        assert steps["D1"]["failure_reason"] == "rework_escalated"
+    else:
+        assert steps["D1"]["status"] == "pending"
+    states = {row["id"]: row["state"] for row in conn.execute(
+        "SELECT id, state FROM decision_requests")}
+    assert states == {"DR-D1": "cancelled", "DR-OTHER": "pending"}
+
+
 def test_rework_exhausted_retry_resets_on_reject_targets(conn):
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},

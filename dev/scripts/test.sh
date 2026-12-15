@@ -34,6 +34,9 @@ if [[ -z "$PYTHON_BIN" ]]; then
 fi
 
 export PYTHONPATH="$DEV_DIR/backend:$DEV_DIR/agentcli${PYTHONPATH:+:$PYTHONPATH}"
+# CLI mock-backend contract tests hit loopback; bypass system/global proxies.
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost"
+export no_proxy="$NO_PROXY"
 echo "test.sh: python=$PYTHON_BIN dev=$DEV_DIR" >&2
 cd "$DEV_DIR"
 exec "$PYTHON_BIN" -m pytest "$@"
