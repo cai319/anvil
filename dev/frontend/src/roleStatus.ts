@@ -87,8 +87,12 @@ function workflowRoleSignal(
   };
 }
 
+type TaskRoleTaskRef = Pick<Task, "id" | "status"> & {
+  role_claims?: Task["role_claims"] | null;
+};
+
 interface TaskRoleStateInput {
-  task: Task;
+  task: TaskRoleTaskRef;
   role: string;
   runtime?: RoleRuntimeStatus;
   workflow?: WorkflowRoleInput | null;

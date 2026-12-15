@@ -744,6 +744,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tasks Page
+         * @description 任务列表紧凑投影 + 游标分页 (#449)。
+         *
+         *     默认只返回活跃窗口（未归档的 todo/in_progress/in_review），历史
+         *     done/closed 用 ``scope=history`` 或 ``status=`` 查看，归档用
+         *     ``scope=archived``。旧的 ``GET /tasks`` 保留给 CLI/旧调用方兼容。
+         */
+        get: operations["list_tasks_page_api_v1_tasks_page_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/status-summary": {
         parameters: {
             query?: never;
@@ -15435,6 +15459,124 @@ export interface components {
             /** Steps */
             steps?: components["schemas"]["TaskLeaseStepOut"][];
         };
+        /**
+         * TaskListItemOut
+         * @description Compact task projection for paginated lobby/window lists (#449).
+         *
+         *     Omits heavy detail fields (description, intent brief, scope/acceptance,
+         *     knowledge repos, plan seed) while keeping everything task cards need for
+         *     status, waiting-human, roster/claims and workflow summaries.
+         */
+        TaskListItemOut: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Type */
+            type?: string | null;
+            status: components["schemas"]["TaskStatus"];
+            /**
+             * Awaiting Human
+             * @default false
+             */
+            awaiting_human: boolean;
+            /** Awaiting Human Reason */
+            awaiting_human_reason?: string | null;
+            /** Priority */
+            priority?: unknown;
+            /** Tags */
+            tags?: string[];
+            /** Repo */
+            repo?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
+            workspace?: components["schemas"]["WorkspaceRefOut"] | null;
+            /** Assignee */
+            assignee?: string | null;
+            /** Assignees */
+            assignees?: string[];
+            /** Roster */
+            roster?: string[];
+            /** Planner */
+            planner?: string | null;
+            /** Workflow Weight */
+            workflow_weight?: string | null;
+            /** Workflow Weight Source */
+            workflow_weight_source?: string | null;
+            /** Workflow Weight Reason */
+            workflow_weight_reason?: string | null;
+            /** Requested Weight */
+            requested_weight?: string | null;
+            /** Requested Weight Source */
+            requested_weight_source?: string | null;
+            /** Requested Weight Reason */
+            requested_weight_reason?: string | null;
+            /**
+             * Clarification Status
+             * @default none
+             */
+            clarification_status: string;
+            /**
+             * Planning Active
+             * @default false
+             */
+            planning_active: boolean;
+            /** Role Claims */
+            role_claims?: components["schemas"]["TaskRoleClaimOut"][];
+            /** Lease Expires At */
+            lease_expires_at?: string | null;
+            /** Claimed At */
+            claimed_at?: string | null;
+            /** Parent Id */
+            parent_id?: string | null;
+            /** Parent Step Id */
+            parent_step_id?: string | null;
+            /** Source Task Id */
+            source_task_id?: string | null;
+            /** Source Cycle Key */
+            source_cycle_key?: string | null;
+            /** Source Step Id */
+            source_step_id?: string | null;
+            /** Source Workflow Id */
+            source_workflow_id?: string | null;
+            /** Dispatch Status */
+            dispatch_status?: string | null;
+            /** Due At */
+            due_at?: string | null;
+            /** Depends On */
+            depends_on?: string[];
+            /**
+             * Issue Board Enabled
+             * @default false
+             */
+            issue_board_enabled: boolean;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Archived At */
+            archived_at?: string | null;
+        };
+        /**
+         * TaskListPageOut
+         * @description Cursor-paginated compact task list (#449).
+         */
+        TaskListPageOut: {
+            /** Items */
+            items?: components["schemas"]["TaskListItemOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        };
         /** TaskOut */
         TaskOut: {
             /** Id */
@@ -19325,6 +19467,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlannerRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tasks_page_api_v1_tasks_page_get: {
+        parameters: {
+            query?: {
+                /** @description active (default) | history | all | archived */
+                scope?: string | null;
+                /** @description status filter; comma-separated allowed */
+                status?: string | null;
+                assignee?: string | null;
+                workspace_id?: string | null;
+                type?: string | null;
+                tag?: string | null;
+                parent_id?: string | null;
+                include_archived?: boolean;
+                archived_only?: boolean;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListPageOut"];
                 };
             };
             /** @description Validation Error */

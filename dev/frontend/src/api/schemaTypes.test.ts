@@ -13,6 +13,7 @@ import type {
   WorkflowWeight,
 } from "./client";
 import type { Channel, Participant } from "./channels";
+import type { TaskListItem, TaskListPage } from "./tasks";
 import type { Reminder } from "./reminders";
 import type { Proposal, RuntimeProposal } from "./proposals";
 import type { FeatureFlag, IssueTrackerSettings, IssueTrackerTestResult } from "./tooling";
@@ -44,6 +45,15 @@ describe("API types derived from generated OpenAPI schema", () => {
     expectTypeOf<RunSummary>().toEqualTypeOf<Required<Schemas["RunSummaryOut"]>>();
     expectTypeOf<Run>().toEqualTypeOf<Required<Schemas["RunOut"]>>();
     expectTypeOf<RunSummary["status"]>().toEqualTypeOf<RunStatus>();
+  });
+
+  it("task list page models come from the generated schema (#449)", () => {
+    expectTypeOf<TaskListItem>().toEqualTypeOf<
+      Required<Schemas["TaskListItemOut"]>
+    >();
+    expectTypeOf<TaskListPage["items"]>().toEqualTypeOf<TaskListItem[]>();
+    expectTypeOf<TaskListPage["has_more"]>().toEqualTypeOf<boolean>();
+    expectTypeOf<TaskListPage["next_cursor"]>().toEqualTypeOf<string | null>();
   });
 
   it("WorkflowWeight is the generated workflow weight literal", () => {

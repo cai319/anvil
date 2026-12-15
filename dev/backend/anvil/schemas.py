@@ -995,6 +995,64 @@ class TaskOut(BaseModel):
     archived_at: str | None = None
 
 
+class TaskListItemOut(BaseModel):
+    """Compact task projection for paginated lobby/window lists (#449).
+
+    Omits heavy detail fields (description, intent brief, scope/acceptance,
+    knowledge repos, plan seed) while keeping everything task cards need for
+    status, waiting-human, roster/claims and workflow summaries.
+    """
+
+    id: str
+    title: str
+    type: str | None = None
+    status: TaskStatus
+    awaiting_human: bool = False
+    awaiting_human_reason: str | None = None
+    priority: Any = None
+    tags: list[str] = Field(default_factory=list)
+    repo: str | None = None
+    workspace_id: str | None = None
+    workspace: WorkspaceRefOut | None = None
+    assignee: str | None = None
+    assignees: list[str] = Field(default_factory=list)
+    roster: list[str] = Field(default_factory=list)
+    planner: str | None = None
+    workflow_weight: str | None = None
+    workflow_weight_source: str | None = None
+    workflow_weight_reason: str | None = None
+    requested_weight: str | None = None
+    requested_weight_source: str | None = None
+    requested_weight_reason: str | None = None
+    clarification_status: str = "none"
+    planning_active: bool = False
+    role_claims: list[TaskRoleClaimOut] = Field(default_factory=list)
+    lease_expires_at: str | None = None
+    claimed_at: str | None = None
+    parent_id: str | None = None
+    parent_step_id: str | None = None
+    source_task_id: str | None = None
+    source_cycle_key: str | None = None
+    source_step_id: str | None = None
+    source_workflow_id: str | None = None
+    dispatch_status: str | None = None
+    due_at: str | None = None
+    depends_on: list[str] = Field(default_factory=list)
+    issue_board_enabled: bool = False
+    created_at: str
+    updated_at: str
+    archived_at: str | None = None
+
+
+class TaskListPageOut(BaseModel):
+    """Cursor-paginated compact task list (#449)."""
+
+    items: list[TaskListItemOut] = Field(default_factory=list)
+    next_cursor: str | None = None
+    has_more: bool = False
+    total: int = 0
+
+
 FindingStatusLiteral = Literal[*FINDING_STATUSES]
 
 

@@ -32,6 +32,33 @@ def assert_task_bound(conn: sqlite3.Connection, auth: Auth, tid: str) -> None:
     _assert_task_bound(conn, auth, tid)
 
 
+def task_read_filter(conn: sqlite3.Connection,
+                     auth: Auth) -> tuple[str | None, list]:
+    """SQL predicate mirroring :func:`can_task_read` for paginated lists.
+
+    Returns ``(clause, params)`` using the ``t`` alias for ``tasks``; ``None``
+    means unrestricted (human or onboarding planner).
+    """
+    if not is_agent(auth):
+        return None, []
+    if auth.task_id:
+        return "t.id = ?", [auth.task_id]
+    if _is_onboarding(conn, auth.role):
+        return None, []
+    role = auth.role or ""
+    clause = (
+        "(t.assignee=? OR t.planner=?"
+        " OR EXISTS(SELECT 1 FROM task_assignees a WHERE a.task_id=t.id"
+        " AND a.role_slug=?)"
+        " OR EXISTS(SELECT 1 FROM task_reviewers rv WHERE rv.task_id=t.id"
+        " AND rv.role_slug=?)"
+        " OR (COALESCE(t.assignee,'')='' AND COALESCE(t.planner,'')=''"
+        " AND NOT EXISTS(SELECT 1 FROM task_assignees a2 WHERE a2.task_id=t.id)"
+        " AND NOT EXISTS(SELECT 1 FROM task_reviewers rv2 WHERE rv2.task_id=t.id)))"
+    )
+    return clause, [role, role, role, role]
+
+
 def can_task_read(conn: sqlite3.Connection, auth: Auth, tid: str) -> bool:
     """不抛异常的参与范围判定，用于 list 过滤。"""
     try:

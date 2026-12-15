@@ -62,6 +62,21 @@
       "include_in_schema": true
     },
     {
+      "path": "/page",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_tasks_page",
+      "endpoint": "list_tasks_page",
+      "status_code": null,
+      "response_model": "TaskListPageOut",
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "include_in_schema": true
+    },
+    {
       "path": "/status-summary",
       "methods": [
         "GET"
@@ -1164,7 +1179,7 @@
       "include_in_schema": true
     }
   ],
-  "openapi_path_count": 103,
-  "openapi_schema_count": 66,
-  "openapi_task_contract_sha256": "b03e64df9b1e1341d49c003ef2264af76ebf7ab143bd0c82e8ed883fc34a22e2"
+  "openapi_path_count": 104,
+  "openapi_schema_count": 67,
+  "openapi_task_contract_sha256": "7ed0870ffc75ba7a1e077dbb8152a336644feb3d2d67c7cb0191f6e42dccf685"
 }

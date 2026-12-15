@@ -117,6 +117,7 @@ from .migrations import (
     _migrate_task_blockage_v1,
     _migrate_task_deliverables_v1,
     _migrate_task_knowledge_version_v1,
+    _migrate_task_list_indexes_v1,
     _migrate_task_rework_v1,
     _migrate_task_starvation_v1,
     _migrate_task_workspace_v1,
@@ -568,6 +569,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # #351: tasks columns recording who/when accepted assumption/risk impact.
     _migrate_clarification_scope_ack_v1(conn)
     _migrate_lobby_indexes_v1(conn)
+    # #449: task list pagination/filter indexes (idempotent; same-v5 safe).
+    _migrate_task_list_indexes_v1(conn)
     # #452: retention/history query indexes (idempotent; same-v5 restart safe).
     _migrate_retention_indexes_v1(conn)
     _migrate_sandbox_v160(conn)
