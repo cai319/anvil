@@ -80,7 +80,7 @@ def register_graph_db_path(
     db_path: str | None, graph_db_path: str | None
 ) -> None:
     """Remember the app's graph DB for conn-only paths such as task deletion."""
-    if db_path and graph_db_path:
+    if db_path and db_path != ":memory:" and graph_db_path:
         _GRAPH_DB_PATHS[_db_path_key(db_path)] = str(graph_db_path)
 
 
@@ -148,7 +148,7 @@ def resolve_graph_db_path(
     if not db_path:
         return None
     if db_path == ":memory:":
-        return str(config.GRAPH_DB_PATH)
+        return None
     try:
         if Path(db_path).resolve() == Path(config.SQLITE_PATH).resolve():
             return str(config.GRAPH_DB_PATH)

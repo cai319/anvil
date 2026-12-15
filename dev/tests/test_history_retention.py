@@ -1049,3 +1049,33 @@ def test_prune_shrinks_fixed_historical_fixture_and_keeps_reads_working(
         assert active_run in threads
     finally:
         conn.close()
+
+
+def test_in_memory_prune_never_touches_shared_graph_database(
+        tmp_path, monkeypatch):
+    """An in-memory main DB cannot prove checkpoint orphans; leave graph file alone."""
+    from anvil.services import history_retention
+
+    graph_path = tmp_path / "anvil-graph.db"
+    g = _graph_db(graph_path)
+    try:
+        _seed_checkpoint(g, "R-UNRELATED")
+        g.commit()
+    finally:
+        g.close()
+    monkeypatch.setattr(config, "GRAPH_DB_PATH", graph_path)
+
+    conn = connect(":memory:")
+    try:
+        result = history_retention.prune(conn, now=NOW)
+        assert result["checkpoints"] == 0
+        assert result["writes"] == 0
+    finally:
+        conn.close()
+    g = sqlite3.connect(str(graph_path))
+    try:
+        threads = {r[0] for r in g.execute(
+            "SELECT DISTINCT thread_id FROM checkpoints")}
+    finally:
+        g.close()
+    assert threads == {"R-UNRELATED"}

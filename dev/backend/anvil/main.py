@@ -329,8 +329,11 @@ def create_app(
     try:
         from .services import history_retention as history_retention_service
         history_retention_service.register_graph_db_path(path, graph_db_path)
+        # An in-memory main DB cannot prove which checkpoint threads are
+        # orphaned, so never let startup cleanup touch a shared graph file.
+        startup_graph_path = None if path == ":memory:" else graph_db_path
         history_retention_service.startup_cleanup(
-            _init, graph_db_path=graph_db_path)
+            _init, graph_db_path=startup_graph_path)
     except Exception:  # noqa: BLE001 —— 孤儿清理失败不阻断启动
         logger.exception("startup orphan cleanup failed")
     # HumanTodo is the inbox source of truth: materialize after orphan cleanup,
