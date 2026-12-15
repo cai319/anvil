@@ -1055,30 +1055,42 @@ def _wake(conn: sqlite3.Connection, role: str, task_id: str, *,
           role_definitions: dict[str, dict] | None = None) -> bool:
     """唤醒：为该任务创建 run（created，快照+worktree）并记审计；已有活跃 run 则跳过。
 
-    Goes through the shared transactional admission: one non-terminal
-    step-less run per (task, role), governance/runtime/dispatch gates included.
+    Goes through AdmitAndWake: one non-terminal step-less run per (task, role),
+    governance/runtime/dispatch gates included; the wake audit is written in
+    the same admission transaction.
     """
-    from . import runs as runs_service  # 惰性导入避免 tasks↔governance↔runs 循环
+    from . import step_less_admission
 
     task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
     if task is None:
         return False
-    result = admit_step_less_run(
-        conn, task=dict(task), role=role, stage=None, any_stage=True,
-        surface="governance._wake",
-        role_definitions=role_definitions,
-        create=lambda: runs_service.create_run(
-            conn, role, task_id, commit=False),
+
+    def _audit_wake(_run: dict) -> None:
+        ledger.emit_audit(
+            conn, role_slug=role,
+            task_id=task_id,
+            action="wake",
+            payload=jdumps({"hint": task_id}),
+            now=now_iso())
+
+    outcome = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id=task_id,
+            role_slug=role,
+            stage=None,
+            any_stage=True,
+            surface="governance._wake",
+            task=dict(task),
+            role_definitions=role_definitions,
+            require_task=True,
+            reuse_existing=True,
+            on_created=_audit_wake,
+        ),
     )
-    if not result.allowed or result.reused:
+    if not outcome.allowed or outcome.reused:
         return False
-    ledger.emit_audit(
-        conn, role_slug=role,
-        task_id=task_id,
-        action="wake",
-        payload=jdumps({"hint": task_id}),
-        now=now_iso())
-    return True
+    return outcome.status == step_less_admission.CREATED
 
 
 def is_frozen(conn: sqlite3.Connection) -> bool:

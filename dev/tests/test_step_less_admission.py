@@ -1,11 +1,14 @@
-"""#431: deep step-less admission/wake module and replies/reminders migration.
+"""#431/#432: deep step-less admission/wake module and entry migration.
 
 The module owns transactional admission, one non-terminal run per
-``(task, role, stage)`` (queued/suspended included), reply slot binding/audit
-and blocked-reason persistence.  Tests exercise the public service seams.
+``(task, role, stage)`` (queued/suspended included), reply slot binding/audit,
+outcome recording and pump/backoff result handling. Tests exercise the public
+service seams: ``admit_and_wake`` plus mention_wake, scheduler wake and
+``governance._wake``.
 """
 from __future__ import annotations
 
+import json
 import threading
 
 import pytest
@@ -13,12 +16,15 @@ import pytest
 from anvil import config
 from anvil.db import connect, open_conn
 from anvil.services import governance
+from anvil.services import mention_wake
 from anvil.services import reminders
 from anvil.services import replies
 from anvil.services import roles as roles_service
 from anvil.services import runs as runs_service
 from anvil.services import step_less_admission
 from anvil.services import tasks as tasks_service
+from anvil.services import wake as wake_service
+from anvil.services import workflow as workflow_service
 from anvil.util import now_iso
 
 
@@ -389,3 +395,575 @@ def test_concurrent_admission_creates_only_one_nonterminal_run(env):
     assert rows[0]["id"] == outcomes[0].run_id
     assert rows[0]["status"] == "created"
 
+
+
+# ---------------------------------------------------------------------------
+# #432: pump/backoff, existing-run admission and outcome sink
+# ---------------------------------------------------------------------------
+
+
+class _PumpOrch:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.fail = fail
+
+    def pump(self, db_path, run_id, event, payload=None):
+        if self.fail:
+            raise RuntimeError("pump failed")
+        self.calls.append((run_id, event))
+
+
+def _task_row(conn, tid: str) -> dict:
+    return dict(conn.execute(
+        "SELECT * FROM tasks WHERE id=?", (tid,)).fetchone())
+
+
+def _wf(conn, tid: str, role: str = "dev") -> dict:
+    return workflow_service.create_workflow(
+        conn, tid, {"steps": [{"id": "S1", "title": "slice", "role": role}]})
+
+
+def _wf_row(conn, wid: str) -> dict:
+    return dict(conn.execute(
+        "SELECT * FROM workflows WHERE id=?", (wid,)).fetchone())
+
+
+def test_admit_and_wake_pumps_created_run_and_records_sink(env):
+    conn = env
+    _task(conn, "T-PUMP")
+    pumped: list = []
+    sink: dict = {}
+
+    outcome = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id="T-PUMP", role_slug="dev", stage="reply",
+            surface="test.pump", prompt="p", wake_note="note body",
+            wake_note_on_create=True,
+            pump=lambda run, event: pumped.append((run["id"], event)),
+            outcome_sink=sink,
+        ),
+    )
+
+    assert outcome.status == "created"
+    assert outcome.pumped is True
+    assert outcome.pump_failed is False
+    assert pumped == [(outcome.run_id, "wake")]
+    assert "note body" in (outcome.run["wake_note"] or "")
+    assert sink == {
+        "status": "created", "run_id": outcome.run_id, "reused": False}
+
+
+def test_admit_and_wake_pump_failure_records_backoff_outcome(env):
+    conn = env
+    _task(conn, "T-PFAIL")
+    failed: list = []
+    sink: dict = {}
+
+    def _pump(run, event):
+        raise RuntimeError("boom")
+
+    outcome = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id="T-PFAIL", role_slug="dev", stage="reply",
+            surface="test.pump.fail", prompt="p", pump=_pump,
+            on_pump_failed=lambda run, out, exc: failed.append(
+                (run["id"], str(exc), out.backoff)),
+            outcome_sink=sink,
+        ),
+    )
+
+    assert outcome.status == "created"
+    assert outcome.pumped is False
+    assert outcome.pump_failed is True
+    assert outcome.backoff is True
+    assert "boom" in (outcome.pump_error or "")
+    assert failed == [(outcome.run_id, "boom", True)]
+    assert sink["status"] == "pump_failed"
+    assert sink["backoff"] is True
+    assert len(_task_runs(conn, "T-PFAIL")) == 1
+
+
+def test_admit_and_wake_gates_existing_run_and_pumps_resume(env):
+    conn = env
+    _task(conn, "T-EXIST")
+    first = step_less_admission.admit_and_wake(
+        conn, task_id="T-EXIST", role_slug="dev", stage="reply",
+        surface="test", prompt="first",
+    )
+    assert runs_service.set_status(
+        conn, first.run_id, "suspended",
+        suspend_kind=runs_service.SUSPEND_IDLE, from_statuses=("created",))
+    conn.commit()
+    existing = runs_service.get_run(conn, first.run_id)
+
+    sink: dict = {}
+    governance.set_freeze(conn, True)
+    blocked = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id="T-EXIST", role_slug="dev", existing_run=existing,
+            gate_existing=True, surface="test.resume", outcome_sink=sink,
+        ),
+    )
+    assert blocked.status == "blocked"
+    assert blocked.run_id == first.run_id
+    assert sink["status"] == "blocked"
+    assert sink["run_id"] == first.run_id
+    assert "freeze" in (sink["reason"] or "")
+    audit = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id='T-EXIST' "
+        "AND action='dispatch.suppressed' ORDER BY id DESC LIMIT 1").fetchone()
+    assert audit is not None
+    assert "freeze" in json.loads(audit["payload_json"])["reason"]
+
+    governance.set_freeze(conn, False)
+    pumped: list = []
+    resumed = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id="T-EXIST", role_slug="dev", existing_run=existing,
+            gate_existing=True, surface="test.resume", wake_note="again",
+            pump=lambda run, event: pumped.append((run["id"], event)),
+            pump_event="resume", outcome_sink=sink,
+        ),
+    )
+    assert resumed.status == "coalesced"
+    assert resumed.reused is True
+    assert pumped == [(first.run_id, "resume")]
+    assert sink["status"] == "reused"
+    assert sink["run_id"] == first.run_id
+    assert len(_task_runs(conn, "T-EXIST")) == 1
+
+
+def test_admit_and_wake_deferred_reason_appends_note_and_records_sink(env):
+    conn = env
+    _task(conn, "T-DEFER")
+    run = runs_service.create_run(conn, "dev", "T-DEFER", stage="reply")
+    sink: dict = {}
+
+    outcome = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id="T-DEFER", role_slug="dev", existing_run=run,
+            deferred_reason="target_waiting_human",
+            wake_note="queued for human", outcome_sink=sink,
+        ),
+    )
+
+    assert outcome.status == "deferred"
+    assert outcome.reason == "target_waiting_human"
+    assert outcome.run_id == run["id"]
+    assert outcome.allowed is False
+    assert sink == {
+        "status": "deferred", "reason": "target_waiting_human",
+        "run_id": run["id"]}
+    row = conn.execute(
+        "SELECT wake_note FROM runs WHERE id=?", (run["id"],)).fetchone()
+    assert "queued for human" in (row["wake_note"] or "")
+
+
+def test_mention_wake_creation_goes_through_admit_and_wake(env, monkeypatch):
+    conn = env
+    _task(conn, "T-MCREATE", assignee="dev")
+    wf = _wf(conn, "T-MCREATE")
+    calls = _spy_admit_and_wake(monkeypatch)
+    orch = _PumpOrch()
+    outcome: dict = {}
+
+    woke = mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn, "T-MCREATE"), "dev", "请处理",
+        "human", _wf_row(conn, wf["id"]), outcome=outcome)
+
+    assert woke is True
+    assert len(calls) == 1
+    request = calls[0]
+    assert request.surface == "mention.reply"
+    assert request.task_id == "T-MCREATE"
+    assert request.role_slug == "dev"
+    assert request.stage == "reply"
+    assert "请处理" in (request.wake_note or "")
+    assert request.reply is not None
+    assert request.reply.reply_scope == "mention"
+    assert request.outcome_sink is outcome
+    runs = _task_runs(conn, "T-MCREATE")
+    assert len(runs) == 1
+    assert runs[0]["stage"] == "reply"
+    assert runs[0]["run_kind"] in (None, "", "work")
+    assert orch.calls == [(runs[0]["id"], "wake")]
+    assert outcome == {
+        "status": "created", "run_id": runs[0]["id"], "reused": False}
+    assert not hasattr(mention_wake, "_admission_gate")
+    assert not hasattr(mention_wake, "_admission_blocked")
+
+
+def test_mention_wake_blocked_creation_records_reason(env, monkeypatch):
+    conn = env
+    _task(conn, "T-MBLOCK", assignee="dev")
+    wf = _wf(conn, "T-MBLOCK")
+    calls = _spy_admit_and_wake(monkeypatch)
+    governance.set_freeze(conn, True)
+    orch = _PumpOrch()
+    outcome: dict = {}
+
+    woke = mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn, "T-MBLOCK"), "dev", "请处理",
+        "human", _wf_row(conn, wf["id"]), outcome=outcome)
+
+    assert woke is False
+    assert len(calls) == 1
+    assert calls[0].outcome_sink is outcome
+    assert _task_runs(conn, "T-MBLOCK") == []
+    assert orch.calls == []
+    assert outcome["status"] == "blocked"
+    assert outcome["blocked_by"] == "governance"
+    assert "freeze" in outcome["reason"]
+    audit = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id='T-MBLOCK' "
+        "AND action='dispatch.suppressed' ORDER BY id DESC LIMIT 1").fetchone()
+    assert audit is not None
+    assert "freeze" in json.loads(audit["payload_json"])["reason"]
+
+
+def test_mention_wake_suspended_resume_goes_through_admit_and_wake(
+        env, monkeypatch):
+    conn = env
+    _task(conn, "T-MRESUME", assignee="dev")
+    run = runs_service.create_run(
+        conn, "dev", "T-MRESUME", stage="reply", origin="mention")
+    assert runs_service.set_status(
+        conn, run["id"], "suspended",
+        suspend_kind=runs_service.SUSPEND_IDLE, from_statuses=("created",))
+    conn.commit()
+    calls = _spy_admit_and_wake(monkeypatch)
+    orch = _PumpOrch()
+    outcome: dict = {}
+
+    woke = mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn, "T-MRESUME"), "dev", "继续",
+        "human", None, outcome=outcome)
+
+    assert woke is True
+    assert len(calls) == 1
+    request = calls[0]
+    assert request.surface == "mention.resume"
+    assert request.existing_run["id"] == run["id"]
+    assert request.gate_existing is True
+    assert orch.calls == [(run["id"], "resume")]
+    assert len(_task_runs(conn, "T-MRESUME")) == 1
+    assert outcome.get("status") == "reused"
+    assert outcome.get("run_id") == run["id"]
+
+
+def test_mention_wake_waiting_human_defers_through_admit_and_wake(
+        env, monkeypatch):
+    conn = env
+    _task(conn, "T-MWAIT", assignee="dev")
+    run = runs_service.create_run(
+        conn, "dev", "T-MWAIT", stage="reply", origin="mention")
+    assert runs_service.set_status(
+        conn, run["id"], "running", from_statuses=("created",))
+    assert runs_service.set_status(
+        conn, run["id"], "suspended",
+        suspend_kind=runs_service.SUSPEND_WAITING_HUMAN,
+        from_statuses=("running",))
+    tasks_service.mention(
+        conn, "T-MWAIT", "dev", "human", "请确认", need_reply=True,
+        park=True, run_id=run["id"])
+    conn.commit()
+    calls = _spy_admit_and_wake(monkeypatch)
+    orch = _PumpOrch()
+    outcome: dict = {}
+
+    woke = mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn, "T-MWAIT"), "dev", "补充线索",
+        "pm", None, outcome=outcome)
+
+    assert woke is True
+    assert orch.calls == []
+    assert len(calls) == 1
+    request = calls[0]
+    assert request.deferred_reason == "target_waiting_human"
+    assert request.existing_run["id"] == run["id"]
+    assert outcome == {
+        "status": "deferred", "reason": "target_waiting_human",
+        "run_id": run["id"]}
+    row = conn.execute(
+        "SELECT wake_note FROM runs WHERE id=?", (run["id"],)).fetchone()
+    assert "补充线索" in (row["wake_note"] or "")
+
+
+def test_mention_wake_deferred_review_and_step_running_reasons(
+        env, monkeypatch):
+    conn = env
+    _task(conn, "T-MREVIEW", assignee="dev")
+    run = runs_service.create_run(
+        conn, "dev", "T-MREVIEW", stage="reply", origin="mention")
+    assert runs_service.set_status(
+        conn, run["id"], "running", from_statuses=("created",))
+    assert runs_service.set_status(
+        conn, run["id"], "submitted", from_statuses=("running",))
+    calls = _spy_admit_and_wake(monkeypatch)
+    outcome: dict = {}
+
+    assert mention_wake.wake_mentioned_role(
+        conn, _PumpOrch(), "db", _task_row(conn, "T-MREVIEW"), "dev",
+        "请处理", "human", None, outcome=outcome) is False
+    assert calls[-1].deferred_reason == "target_in_review"
+    assert outcome["status"] == "deferred"
+    assert outcome["reason"] == "target_in_review"
+    assert outcome["run_id"] == run["id"]
+    assert outcome["target_status"] == "submitted"
+
+    _task(conn, "T-MSTEP", assignee="dev")
+    wf = _wf(conn, "T-MSTEP")
+    step_run = runs_service.create_run(
+        conn, "dev", "T-MSTEP", workflow_id=wf["id"], step_id="S1",
+        origin="step")
+    assert runs_service.set_status(
+        conn, step_run["id"], "running", from_statuses=("created",))
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', run_id=? "
+        "WHERE workflow_id=? AND step_id='S1'", (step_run["id"], wf["id"]))
+    conn.commit()
+    outcome2: dict = {}
+
+    assert mention_wake.wake_mentioned_role(
+        conn, _PumpOrch(), "db", _task_row(conn, "T-MSTEP"), "dev",
+        "请处理", "human", _wf_row(conn, wf["id"]),
+        outcome=outcome2) is False
+    assert calls[-1].deferred_reason == "target_step_running"
+    assert outcome2 == {
+        "status": "deferred", "reason": "target_step_running",
+        "run_id": step_run["id"]}
+
+
+def test_mention_wake_pump_failure_records_backoff_outcome(
+        env, monkeypatch):
+    conn = env
+    _task(conn, "T-MPFAIL", assignee="dev")
+    wf = _wf(conn, "T-MPFAIL")
+    _spy_admit_and_wake(monkeypatch)
+    orch = _PumpOrch(fail=True)
+    outcome: dict = {}
+
+    woke = mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn, "T-MPFAIL"), "dev", "请处理",
+        "human", _wf_row(conn, wf["id"]), outcome=outcome)
+
+    assert woke is False
+    assert len(_task_runs(conn, "T-MPFAIL")) == 1
+    assert outcome.get("status") == "pump_failed"
+    assert outcome.get("backoff") is True
+
+
+def test_mention_wake_preserves_reply_envelope(env, monkeypatch):
+    conn = env
+    _task(conn, "T-MENV", assignee="dev")
+    wf = _wf(conn, "T-MENV")
+    calls = _spy_admit_and_wake(monkeypatch)
+    orch = _PumpOrch()
+    source = {"task_id": "T-MENV", "workflow_id": wf["id"],
+              "slice_id": "S1", "stage": "work"}
+    target = {"task_id": "T-MENV", "stage": "reply"}
+
+    woke = mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn, "T-MENV"), "dev", "回复内容",
+        "human", _wf_row(conn, wf["id"]),
+        source_context_address=source, target_context_address=target,
+        reply_scope="slice")
+
+    assert woke is True
+    assert len(calls) == 1
+    runs = _task_runs(conn, "T-MENV")
+    assert len(runs) == 1
+    run = runs[0]
+    assert run["run_kind"] == "reply"
+    assert run["reply_scope"] == "slice"
+    assert json.loads(run["source_context_address"]) == source
+    assert json.loads(run["target_context_address"]) == target
+    audits = conn.execute(
+        "SELECT COUNT(*) AS n FROM audit WHERE task_id='T-MENV' "
+        "AND action='context.reply_slot_resolved'").fetchone()["n"]
+    assert audits == 1
+
+
+def test_concurrent_mention_wake_creates_one_step_less_run(env):
+    conn = env
+    _task(conn, "T-MCONC", assignee="dev")
+    wf = _wf(conn, "T-MCONC")
+    db_path = conn.execute("PRAGMA database_list").fetchone()["file"]
+    task_row = _task_row(conn, "T-MCONC")
+    wf_row = _wf_row(conn, wf["id"])
+    barrier = threading.Barrier(2)
+    outcomes: list = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def worker(index: int) -> None:
+        c = open_conn(db_path)
+        try:
+            barrier.wait(timeout=5)
+            outcome: dict = {}
+            woke = mention_wake.wake_mentioned_role(
+                c, _PumpOrch(), db_path, task_row, "dev", f"消息{index}",
+                "human", wf_row, outcome=outcome)
+            with lock:
+                outcomes.append((woke, outcome))
+        except BaseException as exc:  # noqa: BLE001
+            with lock:
+                errors.append(exc)
+        finally:
+            c.close()
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert not errors
+    assert all(woke for woke, _ in outcomes)
+    rows = _task_runs(conn, "T-MCONC")
+    assert len(rows) == 1
+    assert all(outcome.get("run_id") == rows[0]["id"]
+               for _, outcome in outcomes)
+
+
+def _scheduler_task_wake_env(conn, tid: str = "T-WAKE-TASK") -> dict:
+    _task(conn, tid, assignee="dev")
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id=?", (tid,))
+    conn.commit()
+    return _task_row(conn, tid)
+
+
+def test_scheduler_task_wake_creates_run_through_admit_and_wake(
+        env, monkeypatch):
+    pytest.importorskip("anvil.graph")
+    from anvil.scheduler import Scheduler
+
+    conn = env
+    _scheduler_task_wake_env(conn, "T-WAKE-TASK")
+    calls = _spy_admit_and_wake(monkeypatch)
+    orch = _PumpOrch()
+    sched = Scheduler(
+        conn.execute("PRAGMA database_list").fetchone()["file"], orch)
+    req_id = wake_service.enqueue(
+        conn, task_id="T-WAKE-TASK", role_slug="dev",
+        reason="delegation.rejected", note="[委派打回] 请返工")
+    conn.commit()
+
+    sched._flush_wake_requests(conn)
+
+    assert len(calls) == 1
+    request = calls[0]
+    assert request.surface == "wake.request"
+    assert request.task_id == "T-WAKE-TASK"
+    assert request.wake_note == "[委派打回] 请返工"
+    assert request.wake_note_on_create is True
+    runs = _task_runs(conn, "T-WAKE-TASK")
+    assert len(runs) == 1
+    assert "[委派打回]" in (runs[0]["wake_note"] or "")
+    assert orch.calls == [(runs[0]["id"], "wake")]
+    row = conn.execute(
+        "SELECT status FROM wake_requests WHERE id=?", (req_id,)).fetchone()
+    assert row["status"] == "done"
+
+
+def test_scheduler_task_wake_blocked_keeps_request_pending(env, monkeypatch):
+    pytest.importorskip("anvil.graph")
+    from anvil.scheduler import Scheduler
+
+    conn = env
+    _scheduler_task_wake_env(conn, "T-WAKE-BLK")
+    calls = _spy_admit_and_wake(monkeypatch)
+    governance.set_freeze(conn, True)
+    orch = _PumpOrch()
+    sched = Scheduler(
+        conn.execute("PRAGMA database_list").fetchone()["file"], orch)
+    req_id = wake_service.enqueue(
+        conn, task_id="T-WAKE-BLK", role_slug="dev",
+        reason="delegation.rejected", note="[委派打回] 请返工")
+    conn.commit()
+
+    sched._flush_wake_requests(conn)
+
+    assert len(calls) == 1
+    assert _task_runs(conn, "T-WAKE-BLK") == []
+    assert orch.calls == []
+    row = conn.execute(
+        "SELECT status, detail FROM wake_requests WHERE id=?",
+        (req_id,)).fetchone()
+    assert row["status"] == "pending"
+    assert "freeze" in (row["detail"] or "")
+    audit = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id='T-WAKE-BLK' "
+        "AND action='dispatch.suppressed' ORDER BY id DESC LIMIT 1").fetchone()
+    assert audit is not None
+    assert "freeze" in json.loads(audit["payload_json"])["reason"]
+
+
+def test_scheduler_task_wake_reuses_run_and_requeues_on_pump_failure(
+        env, monkeypatch):
+    pytest.importorskip("anvil.graph")
+    from anvil.scheduler import Scheduler
+
+    conn = env
+    _scheduler_task_wake_env(conn, "T-WAKE-RUN")
+    run = runs_service.create_run(
+        conn, "dev", "T-WAKE-RUN", stage="reply", origin="mention")
+    assert runs_service.set_status(
+        conn, run["id"], "suspended",
+        suspend_kind=runs_service.SUSPEND_IDLE, from_statuses=("created",))
+    conn.commit()
+    calls = _spy_admit_and_wake(monkeypatch)
+    orch = _PumpOrch(fail=True)
+    sched = Scheduler(
+        conn.execute("PRAGMA database_list").fetchone()["file"], orch)
+    req_id = wake_service.enqueue(
+        conn, task_id="T-WAKE-RUN", role_slug="dev",
+        reason="delegation.rejected", note="[委派打回] 请返工")
+    conn.commit()
+
+    sched._flush_wake_requests(conn)
+
+    assert len(calls) == 1
+    request = calls[0]
+    assert request.existing_run["id"] == run["id"]
+    assert "请返工" in (request.wake_note or "")
+    assert len(_task_runs(conn, "T-WAKE-RUN")) == 1
+    row = conn.execute(
+        "SELECT status, attempts FROM wake_requests WHERE id=?",
+        (req_id,)).fetchone()
+    assert row["status"] == "pending"
+    assert row["attempts"] == 1
+    run_row = conn.execute(
+        "SELECT wake_note FROM runs WHERE id=?", (run["id"],)).fetchone()
+    assert "请返工" in (run_row["wake_note"] or "")
+
+
+def test_governance_wake_goes_through_admit_and_wake_and_audits(
+        env, monkeypatch):
+    conn = env
+    _task(conn, "T-GW", assignee="dev")
+    calls = _spy_admit_and_wake(monkeypatch)
+
+    assert governance._wake(conn, "dev", "T-GW") is True
+    assert len(calls) == 1
+    request = calls[0]
+    assert request.surface == "governance._wake"
+    assert request.task_id == "T-GW"
+    assert request.on_created is not None
+    conn.commit()
+    assert len(_task_runs(conn, "T-GW")) == 1
+    audit = conn.execute(
+        "SELECT 1 FROM audit WHERE task_id='T-GW' AND action='wake'").fetchone()
+    assert audit is not None
+
+    assert governance._wake(conn, "dev", "T-GW") is False
+    assert len(_task_runs(conn, "T-GW")) == 1
+    conn.commit()
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM audit WHERE task_id='T-GW' "
+        "AND action='wake'").fetchone()["n"] == 1
