@@ -16,6 +16,7 @@ from . import context_window_policy, context_router, ledger
 from . import dispatch as dispatch_service
 from . import findings as findings_service
 from . import governance as governance_service
+from . import human_wait
 from . import roles as roles_service
 from . import runs as runs_service
 
@@ -44,31 +45,6 @@ def _admission_gate(conn: sqlite3.Connection, task: dict, target: str, *,
     return governance_service.admission_gate(
         conn, task, target, stage=stage, surface=surface,
         exclude_run_id=exclude_run_id, audit=True)
-
-
-def _run_waiting_for_human(conn: sqlite3.Connection, run: dict) -> bool:
-    """True when a suspended run is parked on a human wait anchor.
-
-    New slice-level pending decisions take priority; legacy waits derive from
-    the latest unresolved parked @human mention (stable anchor, not started_at).
-    """
-    try:
-        from . import slice_decisions
-        if slice_decisions.pending_for_run(conn, run):
-            return True
-    except Exception:  # noqa: BLE001 —— 判定失败时按普通挂起处理
-        pass
-    task_id = run.get("task_id")
-    role = run.get("role_slug")
-    if not task_id or not role:
-        return False
-    try:
-        from . import tasks as tasks_service
-        return tasks_service.waiting_for_human(
-            conn, task_id, role, run.get("cycle_key"),
-            step_id=run.get("step_id"), since=run.get("started_at"))
-    except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
-        return False
 
 
 def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
@@ -218,7 +194,7 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
             # 非人类 mention 不能借 resume 绕过 HITL：保留 wake_note 并继续等待，
             # 等人工回复后由人工路径唤醒。显式 human 回复/mention 仍可 resume。
             if (sender not in (None, "human")
-                    and _run_waiting_for_human(conn, active)):
+                    and human_wait.run_wait_fact(conn, active).waiting_for_human):
                 try:
                     dispatch_service.append_wake_note(
                         conn, active["id"],

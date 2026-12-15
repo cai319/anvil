@@ -461,6 +461,10 @@ class WorkflowStepOut(BaseModel):
     lease_holder: str | None = None
     lease_expires_at: str | None = None
     lease_fence: int | None = None
+    # WaitFacts (#433): per-step human wait fact owned by human_wait.
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
 
 
 class SliceCriteriaOut(BaseModel):
@@ -496,6 +500,10 @@ class WorkflowSliceOut(BaseModel):
     cycle_spec: dict | None = None
     # T16：slice 自己细化后的入口/验收准则（缺失带非阻断 warning）。
     criteria: SliceCriteriaOut | None = None
+    # WaitFacts (#433): per-slice human wait fact owned by human_wait.
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
 
 
 class WorkflowCycleOut(BaseModel):
@@ -542,6 +550,10 @@ class WorkflowSlicesOut(BaseModel):
     done_count: int = 0
     total_count: int = 0
     aggregate_status: str = "pending"
+    # WaitFacts (#433): workflow-level human wait fact.
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
 
 
 class WorkflowOut(BaseModel):
@@ -585,6 +597,10 @@ class WorkflowOut(BaseModel):
     aggregate_status: str = "pending"
     dispatch: dict[str, Any] | None = None
     pending_revision: PendingRevisionOut | None = None
+    # WaitFacts (#433): workflow-level human wait fact.
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
 
 
 class WorkflowMetricsStepsOut(BaseModel):
