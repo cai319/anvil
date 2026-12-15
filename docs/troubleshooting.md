@@ -656,6 +656,12 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   `POST /api/v1/control/runtime-circuits/{runtime_id}/resume` 附带
   `retry: {"workflow_id": "...", "step_id": "..."}`；`retry_step` 只重置失败步骤，
   已批准/未受影响的步骤不重跑。
+- 同版补充：resume 携带 `retry` 或人工直接 `retry_step` 时，会同时清除该步骤
+  所属 `(task, role)` 的 transient 熔断标记，并允许重置处于 `pending` 自动退避
+  （`next_retry_at`）的步骤，避免“恢复运行时”后仍被任务/角色熔断挡住。provider
+  失败也会创建带 `workflow_id`/`step_id`/`failure_class` 的非阻塞 `step_failure`
+  卡；`step_stalled` 卡 reason 会带上 failure_class，不再误标配额失败；已有配额
+  incident 卡会在后续带 step 的失败中补齐坐标。
 - 非配额、非唤醒预算的终止性停滞会产生一条非阻塞 `step_failure` HumanTodo，
   处理方式同样是恢复并重试或人工介入。
 
