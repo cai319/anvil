@@ -130,6 +130,8 @@ async def _submit_rework(client, tid: str) -> None:
 async def test_repeated_final_review_rejects_escalate_once(client, app, monkeypatch):
     """H9: threshold creates one l1_gate todo; later rejects keep one row."""
     monkeypatch.setattr(app_config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    monkeypatch.delenv("HUMAN_TODO_WRITE", raising=False)
+    monkeypatch.setenv("ANVIL_HUMAN_TODO_WRITE", "0")
     tid = "T-RJ-ESC"
     await _make_review_task(client, app, tid)
 
@@ -151,9 +153,13 @@ async def test_repeated_final_review_rejects_escalate_once(client, app, monkeypa
         open_escalations = [
             todo for todo in open_escalations
             if todo.action == "rework_escalation"]
+        shadow = conn.execute(
+            "SELECT COUNT(*) AS n FROM audit "
+            "WHERE action='hitl.rework_escalation_shadow'").fetchone()["n"]
     finally:
         conn.close()
 
+    assert shadow == 0
     assert task["review_rework_count"] == 2
     assert task["review_escalated_at"]
     assert len(open_escalations) == 1

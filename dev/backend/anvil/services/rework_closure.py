@@ -19,8 +19,8 @@ import sqlite3
 from typing import Any, Iterable
 
 from .. import config
-from ..util import ConflictError, jloads
-from . import human_todo_sources, human_todos
+from ..util import ConflictError, jloads, now_iso
+from . import human_todo_sources, human_todos, ledger
 
 ESCALATION_ACTION = "rework_escalation"
 MAX_RECENT_REJECTIONS = 5
@@ -275,6 +275,111 @@ def expire_step_escalation(conn: sqlite3.Connection, workflow_id: str,
                            now: str | None = None) -> int:
     return _expire(conn, "workflow_step", step_object_id(workflow_id, step_id),
                    by=by, note=note, now=now)
+
+
+# --- historical repair (shadow-only escalation backfill) --------------------
+
+
+def _step_row_to_dict(row) -> dict:
+    keys = set(row.keys())
+    return {
+        "step_id": str(row["step_id"]),
+        "workflow_id": str(row["workflow_id"]),
+        "title": row["title"],
+        "role_slug": row["role_slug"],
+        "status": row["status"],
+        "summary": row["summary"],
+        "failure_reason": row["failure_reason"],
+        "failure_note": row["failure_note"] if "failure_note" in keys else None,
+        "rework_count": int(row["rework_count"] or 0),
+        "feedback": row["feedback"],
+        "slice_replan": jloads(row["slice_replan_json"] or "{}", {}) or None,
+        "diff_stats": jloads(row["diff_stats_json"] or "{}", {}) or {},
+        "acceptance": jloads(row["acceptance_json"] or "[]", []),
+        "packet_id": row["packet_id"],
+    }
+
+
+def _missing_escalation_rows(conn: sqlite3.Connection):
+    rows = conn.execute(
+        "SELECT s.*, w.task_id AS wf_task_id "
+        "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
+        "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
+        "ORDER BY w.created_at, w.id, s.slice_index, s.step_id").fetchall()
+    missing = []
+    for row in rows:
+        wid = str(row["workflow_id"])
+        sid = str(row["step_id"])
+        key = ("workflow_step", step_object_id(wid, sid), ESCALATION_ACTION)
+        existing = human_todos.get(conn, key)
+        if (existing is not None
+                and existing.state is human_todos.HumanTodoState.OPEN
+                and existing.kind is human_todos.HumanTodoKind.L1_GATE):
+            continue
+        missing.append(row)
+    return missing
+
+
+def missing_step_escalations(conn: sqlite3.Connection) -> list[dict]:
+    """Historical failed ``rework_escalated`` steps lacking an open gate todo."""
+    return [{
+        "workflow_id": str(row["workflow_id"]),
+        "step_id": str(row["step_id"]),
+        "task_id": row["wf_task_id"],
+        "title": row["title"],
+        "role_slug": row["role_slug"],
+        "rework_count": int(row["rework_count"] or 0),
+    } for row in _missing_escalation_rows(conn)]
+
+
+def backfill_step_escalations(conn: sqlite3.Connection, *, apply: bool = False,
+                              now: str | None = None) -> dict:
+    """Idempotently repair shadow-only rework escalations.
+
+    Dry-run by default: lists failed ``rework_escalated`` steps that lack one
+    open ``l1_gate`` escalation todo. ``apply=True`` writes through the normal
+    :func:`record_step_escalation` seam keyed by ``(workflow_id, step_id)`` —
+    never a shadow audit row — and records one backfill audit per repair.
+    The caller owns the transaction.
+    """
+    rows = _missing_escalation_rows(conn)
+    candidates = [{
+        "workflow_id": str(row["workflow_id"]),
+        "step_id": str(row["step_id"]),
+        "task_id": row["wf_task_id"],
+        "title": row["title"],
+        "role_slug": row["role_slug"],
+        "rework_count": int(row["rework_count"] or 0),
+    } for row in rows]
+    report = {
+        "dry_run": not apply,
+        "candidates": candidates,
+        "applied": 0,
+        "todos": [],
+    }
+    if not apply:
+        return report
+    stamp = now or now_iso()
+    for row in rows:
+        wf = {"id": str(row["workflow_id"]), "task_id": row["wf_task_id"]}
+        step = _step_row_to_dict(row)
+        count = int(step.get("rework_count") or 0)
+        if count <= 0:
+            count = max(
+                len(recent_step_rejections(conn, wf["id"], step["step_id"])), 1)
+        todo = record_step_escalation(
+            conn, wf, step, count=count, actor="backfill", now=stamp)
+        report["applied"] += 1
+        if todo is not None:
+            report["todos"].append(todo.id)
+        ledger.emit_audit(
+            conn, role_slug="backfill", task_id=wf.get("task_id"),
+            action="rework.escalation_backfilled",
+            payload={"workflow_id": wf["id"], "step_id": step["step_id"],
+                     "todo_id": todo.id if todo is not None else None,
+                     "rework_count": count},
+            now=stamp)
+    return report
 
 
 # --- task final-review escalation ------------------------------------------
