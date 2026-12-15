@@ -32,7 +32,7 @@ from . import (
     context_window_policy,
     ledger,
 )
-from .context_engine import ContextEngineMixin
+from .context_engine import build_cic_payload
 
 
 PATH_CONTEXT_PACKET = "context_packet"
@@ -84,7 +84,10 @@ class ContextDeliveryRequest:
     role: str
     run_id: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    # Canonical coordinates: ``cycle_key`` is legacy cycle scope (passed to
+    # legacy builders and recorded in the legacy manifest ``slice_key``
+    # column); ``slice_id`` is the Slice identity.
+    cycle_key: str | None = None
     slice_id: str | None = None
     stage: str | None = None
     cic_pending: bool = False
@@ -156,7 +159,7 @@ def _legacy_packet_manifest(
         "budget_chars": _cic_budget(),
         "total_chars": None,  # filled from the final context text
         "blocks": [],
-        "slice_key": request.slice_key,
+        "slice_key": request.cycle_key,
     }
 
 
@@ -202,8 +205,6 @@ class ContextDelivery:
             fallback_from=candidate.fallback_from,
         )
 
-    deliver = build
-
     # ---- selection + internal adapters -----------------------------------
 
     def _build_cold(
@@ -228,10 +229,7 @@ class ContextDelivery:
                 fallback_from = PATH_CONTEXT_PACKET
                 self._audit_blocked(conn, request, missing)
 
-        stage = None
-        if request.run_id and getattr(config, "CONTEXT_ASSEMBLER_V2", True):
-            stage = context_assembler.packet_stage_for_run(
-                conn, request.run_id)
+        stage = self._assembler_stage(conn, request, warm=False)
         if stage:
             candidate = self._adapter_context_assembler(
                 conn, request, warm=False, stage=stage,
@@ -252,10 +250,8 @@ class ContextDelivery:
         if not request.run_id:
             return self._adapter_legacy_warm(conn, request)
 
-        row = conn.execute(
-            "SELECT native_session_id FROM runs WHERE id=?",
-            (request.run_id,)).fetchone()
-        has_native_session = row is not None and bool(row["native_session_id"])
+        has_native_session = self._has_native_session(
+            conn, request.run_id)
 
         if (getattr(config, "CONTEXT_PACKET_V18X", False)
                 and request.slice_id and has_native_session):
@@ -266,14 +262,7 @@ class ContextDelivery:
             except Exception:  # noqa: BLE001 —— 回退旧增量包
                 pass
 
-        stage = None
-        if getattr(config, "CONTEXT_ASSEMBLER_V2", True):
-            stage = context_assembler.packet_stage_for_run(
-                conn, request.run_id)
-            if (stage is None and request.task_id
-                    and getattr(config, "WARM_DELTA_GENERIC", False)):
-                stage = context_assembler.warm_packet_stage_for_run(
-                    conn, request.run_id)
+        stage = self._assembler_stage(conn, request, warm=True)
         if (stage and context_window_policy.delivery_mode(
                 cic_pending=False,
                 has_native_session=has_native_session)
@@ -282,6 +271,34 @@ class ContextDelivery:
                 conn, request, warm=True, stage=stage,
                 handoff_active=handoff_active)
         return self._adapter_legacy_warm(conn, request)
+
+    @staticmethod
+    def _assembler_stage(
+            conn: sqlite3.Connection,
+            request: ContextDeliveryRequest,
+            *,
+            warm: bool,
+    ) -> str | None:
+        if not (request.run_id
+                and getattr(config, "CONTEXT_ASSEMBLER_V2", True)):
+            return None
+        stage = context_assembler.packet_stage_for_run(
+            conn, request.run_id)
+        if (warm and stage is None and request.task_id
+                and getattr(config, "WARM_DELTA_GENERIC", False)):
+            stage = context_assembler.warm_packet_stage_for_run(
+                conn, request.run_id)
+        return stage
+
+    @staticmethod
+    def _has_native_session(
+            conn: sqlite3.Connection, run_id: str | None) -> bool:
+        if not run_id:
+            return False
+        row = conn.execute(
+            "SELECT native_session_id FROM runs WHERE id=?",
+            (run_id,)).fetchone()
+        return row is not None and bool(row["native_session_id"])
 
     # ---- adapters --------------------------------------------------------
 
@@ -327,7 +344,7 @@ class ContextDelivery:
         kwargs = dict(
             run_id=request.run_id, role=request.role,
             task_id=request.task_id, stage=stage, warm=warm,
-            slice_key=request.slice_key,
+            slice_key=request.cycle_key,
             wake_note=request.wake_note, memo=request.memo,
             handoff=(request.handoff if (warm and handoff_active) else None),
             budget_chars=request.budget_chars)
@@ -351,9 +368,9 @@ class ContextDelivery:
             conn: sqlite3.Connection,
             request: ContextDeliveryRequest,
     ) -> _Candidate:
-        cic_text, budget_chars, blocks = ContextEngineMixin()._build_cic_payload(
+        cic_text, budget_chars, blocks = build_cic_payload(
             conn, request.role, request.task_id,
-            run_id=request.run_id, slice_key=request.slice_key,
+            run_id=request.run_id, slice_key=request.cycle_key,
             memo=request.memo, slice_id=request.slice_id)
         text = cic_text + "\n\n" + request.task_prefix
         return _Candidate(
@@ -364,7 +381,7 @@ class ContextDelivery:
                 "budget_chars": budget_chars,
                 "total_chars": len(cic_text),
                 "blocks": blocks,
-                "slice_key": request.slice_key,
+                "slice_key": request.cycle_key,
             },
             replaces_body=False,
         )
@@ -397,6 +414,24 @@ class ContextDelivery:
             return handoff.strip()
         return handoff.strip() + "\n\n" + candidate.text
 
+    def _finish_manifest(
+            self,
+            conn: sqlite3.Connection,
+            request: ContextDeliveryRequest,
+            *,
+            manifest_id: int | None,
+            kind: str,
+            delivery_status: str,
+    ) -> ManifestResult:
+        if request.commit:
+            conn.commit()
+        return ManifestResult(
+            id=manifest_id,
+            status="recorded" if manifest_id is not None else "disabled",
+            kind=kind,
+            delivery_status=delivery_status,
+        )
+
     def _write_manifest(
             self,
             conn: sqlite3.Connection,
@@ -404,27 +439,19 @@ class ContextDelivery:
             candidate: _Candidate,
     ) -> ManifestResult:
         if candidate.path == PATH_CONTEXT_PACKET:
-            manifest_id = context_packet.record(conn, candidate.packet)
-            if request.commit:
-                conn.commit()
-            return ManifestResult(
-                id=manifest_id,
-                status="recorded" if manifest_id is not None else "disabled",
+            return self._finish_manifest(
+                conn, request,
+                manifest_id=context_packet.record(conn, candidate.packet),
                 kind="context_packet",
                 delivery_status=(
-                    "blocked" if candidate.blocked else "delivered"),
-            )
+                    "blocked" if candidate.blocked else "delivered"))
         if candidate.path == PATH_CONTEXT_ASSEMBLER:
-            manifest_id = context_assembler.record_packet(
-                conn, candidate.packet)
-            if request.commit:
-                conn.commit()
-            return ManifestResult(
-                id=manifest_id,
-                status="recorded" if manifest_id is not None else "disabled",
+            return self._finish_manifest(
+                conn, request,
+                manifest_id=context_assembler.record_packet(
+                    conn, candidate.packet),
                 kind="packet",
-                delivery_status="delivered",
-            )
+                delivery_status="delivered")
         info = candidate.legacy_manifest or _legacy_packet_manifest(request)
         kind = str(info.get("kind") or "legacy")
         total_chars = info.get("total_chars")
@@ -433,19 +460,14 @@ class ContextDelivery:
         try:
             manifest_id = context_manifest.record(
                 conn, run_id=request.run_id, role_slug=request.role,
-                task_id=request.task_id, slice_key=request.slice_key,
+                task_id=request.task_id, slice_key=request.cycle_key,
                 kind=kind, budget_chars=int(info.get("budget_chars")
                                             or _cic_budget()),
                 total_chars=int(total_chars),
                 blocks=list(info.get("blocks") or []))
-            if request.commit:
-                conn.commit()
-            return ManifestResult(
-                id=manifest_id,
-                status="recorded" if manifest_id is not None else "disabled",
-                kind=kind,
-                delivery_status="delivered",
-            )
+            return self._finish_manifest(
+                conn, request, manifest_id=manifest_id, kind=kind,
+                delivery_status="delivered")
         except Exception:  # noqa: BLE001 —— legacy manifest 失败不影响投递
             return ManifestResult(
                 id=None, status="failed", kind=kind,
@@ -472,17 +494,6 @@ class ContextDelivery:
             pass
 
 
-_DEFAULT_DELIVERY = ContextDelivery()
-
-
-def build_context_delivery(
-        conn: sqlite3.Connection,
-        request: ContextDeliveryRequest,
-) -> ContextDeliveryResult:
-    """Module-level convenience wrapper around :class:`ContextDelivery`."""
-    return _DEFAULT_DELIVERY.build(conn, request)
-
-
 __all__ = [
     "ContextDelivery",
     "ContextDeliveryRequest",
@@ -493,5 +504,4 @@ __all__ = [
     "PATH_CONTEXT_ASSEMBLER",
     "PATH_CONTEXT_PACKET",
     "PATH_LEGACY",
-    "build_context_delivery",
 ]

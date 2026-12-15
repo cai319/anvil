@@ -445,3 +445,26 @@ def test_builder_public_signatures_and_flag_defaults_preserved():
     assert cic_defaults["slice_key"].default is None
     assert cic_defaults["memo"].default is None
     assert cic_defaults["slice_id"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_context_delivery_request_uses_canonical_fields_and_single_build_seam():
+    import dataclasses
+
+    assert not hasattr(context_delivery.ContextDelivery, "deliver")
+    assert not hasattr(context_delivery, "build_context_delivery")
+    fields = {
+        item.name
+        for item in dataclasses.fields(context_delivery.ContextDeliveryRequest)
+    }
+    assert "cycle_key" in fields and "slice_id" in fields
+    assert "slice_key" not in fields
+
+
+def test_legacy_manifest_maps_canonical_cycle_key_to_slice_key_column(env):
+    conn, _task_id = env
+    result = context_delivery.ContextDelivery().build(conn, _request(
+        run_id=None, task_id=None, cycle_key="CYC-AUTH", cic_pending=False,
+        context_hint="HINT\n", body="DIRECT"))
+    assert result.path == "legacy"
+    row = _manifest_rows(conn)[0]
+    assert row["cycle_key"] == "CYC-AUTH"

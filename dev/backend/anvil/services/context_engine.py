@@ -1653,6 +1653,22 @@ class ContextEngineMixin:
         return text
 
 
+def build_cic_payload(conn, role: str, task_id: str | None,
+                      *, run_id: str | None = None,
+                      slice_key: str | None = None, memo=None,
+                      slice_id: str | None = None
+                      ) -> tuple[str, int, list[dict]]:
+    """模块级入口：构建 legacy CIC 文本与 manifest 负载（不落库）。
+
+    ``slice_key`` 是 legacy cycle 坐标，``slice_id`` 是 Slice 身份；两者都
+    原样传给同一份 CIC 块构建逻辑，供 legacy ``_build_cic`` 与
+    ``ContextDelivery`` facade 共用。
+    """
+    return ContextEngineMixin()._build_cic_payload(
+        conn, role, task_id, run_id=run_id, slice_key=slice_key,
+        memo=memo, slice_id=slice_id)
+
+
 def build_context_blocks(conn, role: str, task_id: str | None,
                          *, slice_key: str | None = None,
                          memo=None, slice_id: str | None = None,

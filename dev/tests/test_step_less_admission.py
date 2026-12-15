@@ -787,6 +787,10 @@ def test_mention_wake_preserves_reply_envelope(env, monkeypatch):
         "SELECT COUNT(*) AS n FROM audit WHERE task_id='T-MENV' "
         "AND action='context.reply_slot_resolved'").fetchone()["n"]
     assert audits == 1
+    slots = conn.execute(
+        "SELECT COUNT(*) AS n FROM context_slots WHERE task_id='T-MENV' "
+        "AND role_slug='dev' AND scope='reply'").fetchone()["n"]
+    assert slots == 1
 
 
 def test_concurrent_mention_wake_creates_one_step_less_run(env):
@@ -967,3 +971,146 @@ def test_governance_wake_goes_through_admit_and_wake_and_audits(
     assert conn.execute(
         "SELECT COUNT(*) AS n FROM audit WHERE task_id='T-GW' "
         "AND action='wake'").fetchone()["n"] == 1
+
+
+# ---------------------------------------------------------------------------
+# #431 transaction boundary, audit flag, canonical request fields
+# ---------------------------------------------------------------------------
+
+
+def test_admit_and_wake_preserves_caller_owned_transaction(env):
+    """Caller-owned transactions stay atomic even with hooks and pump."""
+    conn = env
+    _task(conn, "T-TX-ROLLBACK")
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)",
+        ("caller_tx_marker", "1", now_iso()))
+    assert conn.in_transaction
+    pumped: list = []
+
+    outcome = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id="T-TX-ROLLBACK", role_slug="dev", stage="reply",
+            surface="test.tx", prompt="tx",
+            on_admitted=lambda run, admitted: None,
+            pump=lambda run, event: pumped.append((run["id"], event)),
+        ),
+    )
+
+    assert outcome.status == "created"
+    assert pumped == [(outcome.run_id, "wake")]
+    assert conn.in_transaction
+    conn.rollback()
+    assert _task_runs(conn, "T-TX-ROLLBACK") == []
+
+    _task(conn, "T-TX-COMMIT")
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)",
+        ("caller_tx_commit", "1", now_iso()))
+    assert conn.in_transaction
+    committed = step_less_admission.admit_and_wake(
+        conn,
+        step_less_admission.AdmissionRequest(
+            task_id="T-TX-COMMIT", role_slug="dev", stage="reply",
+            surface="test.tx", prompt="tx",
+            on_admitted=lambda run, admitted: None,
+            pump=lambda run, event: None,
+        ),
+    )
+    assert committed.status == "created"
+    assert conn.in_transaction
+    conn.commit()
+    assert [row["id"] for row in _task_runs(conn, "T-TX-COMMIT")] == [
+        committed.run_id]
+
+
+def test_admit_and_wake_respects_audit_false_for_early_blocks(env):
+    conn = env
+
+    def _suppressed_count():
+        return conn.execute(
+            "SELECT COUNT(*) AS n FROM audit "
+            "WHERE action='dispatch.suppressed'").fetchone()["n"]
+
+    before = _suppressed_count()
+    _task(conn, "T-NA")
+    missing_role = governance.admit_step_less_run(
+        conn, task=_task_row(conn, "T-NA"), role="", audit=False)
+    missing_task = step_less_admission.admit_and_wake(
+        conn, task_id="T-MISSING", role_slug="dev", surface="test.audit",
+        audit=False)
+
+    assert missing_role.allowed is False
+    assert missing_task.allowed is False
+    assert _suppressed_count() == before
+
+    audited_role = governance.admit_step_less_run(
+        conn, task=None, role="", audit=True)
+    assert audited_role.allowed is False
+    assert _suppressed_count() == before + 1
+    audited_task = step_less_admission.admit_and_wake(
+        conn, task_id="T-MISSING", role_slug="dev", surface="test.audit",
+        audit=True)
+    assert audited_task.allowed is False
+    assert _suppressed_count() == before + 2
+
+
+def test_admission_module_exposes_canonical_fields_only():
+    import dataclasses
+
+    assert not hasattr(step_less_admission, "ReplySlotBinding")
+    assert not hasattr(step_less_admission, "AdmitRequest")
+    assert not hasattr(step_less_admission, "deferred_outcome")
+    names = {
+        item.name
+        for item in dataclasses.fields(step_less_admission.AdmissionRequest)
+    }
+    assert "role_slug" in names and "cycle_key" in names
+    for legacy in ("role", "slice_key", "routing", "source", "metadata",
+                   "source_context_address", "target_context_address",
+                   "reply_scope"):
+        assert legacy not in names, legacy
+
+
+# ---------------------------------------------------------------------------
+# #432 mention reply envelope: backfilled task-scope mention vs explicit reply
+# ---------------------------------------------------------------------------
+
+
+def test_backfilled_task_scope_mention_wake_stays_ordinary_work_run(env):
+    from anvil.services import mentions
+
+    conn = env
+    _task(conn, "T-MBACK", assignee="dev")
+    tasks_service.mention(
+        conn, "T-MBACK", "human", "dev", "请确认", need_reply=True, park=True)
+    conn.commit()
+    row = conn.execute(
+        "SELECT id FROM mention_deliveries WHERE task_id='T-MBACK' "
+        "AND role_slug='dev'").fetchone()
+    assert row is not None
+    # Simulate the v1.86.1 migration backfill of legacy task-scope rows.
+    conn.execute(
+        "UPDATE mention_deliveries SET state='pending', reply_required=1, "
+        "source_context_address=?, target_context_address=?, "
+        "reply_scope='task', attempts=0, next_attempt_at=NULL WHERE id=?",
+        (json.dumps({"task_id": "T-MBACK"}),
+         json.dumps({"task_id": "T-MBACK"}), row["id"]))
+    conn.commit()
+
+    orch = _PumpOrch()
+    report = mentions.process_due(
+        conn, orchestrator=orch, db_path="db", now=now_iso())
+
+    assert report["woken"] == 1
+    runs = _task_runs(conn, "T-MBACK")
+    assert len(runs) == 1
+    run = runs[0]
+    assert run["run_kind"] in (None, "", "work")
+    assert not run["reply_scope"]
+    slots = conn.execute(
+        "SELECT COUNT(*) AS n FROM context_slots WHERE task_id='T-MBACK' "
+        "AND role_slug='dev' AND scope='reply'").fetchone()["n"]
+    assert slots == 0
+    assert orch.calls == [(run["id"], "wake")]

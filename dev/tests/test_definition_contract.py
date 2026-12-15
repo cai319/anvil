@@ -447,7 +447,7 @@ def test_draft_plan_rejects_invalid_metadata_with_existing_messages(tmp_path):
     try:
         cases = [
             (_draft_definition(_draft_decision(decision_authority="robot")),
-             "invalid decision_authority 'robot'"),
+             "decision_authority must be one of ai|human|joint, got 'robot'"),
             (_draft_definition(_draft_decision(risk_level="extremely high")),
              "invalid risk_level 'extremely high'"),
             (_draft_definition(_draft_decision(reversible="yes")), "reversible"),
@@ -1028,5 +1028,81 @@ def test_slice_plan_generated_steps_write_full_metadata_columns(tmp_path):
             {}, kind="decision")
         assert execute_row == definition_contract.project_workflow_step_metadata(
             {}, kind="task")
+    finally:
+        conn.close()
+
+
+def test_template_v2_default_authority_keeps_old_acceptance_semantics():
+    """#434 regression: omitted authority does not trigger AI restrictions."""
+    from anvil.services.template_v2 import (
+        compile_template_v2, validate_template_v2,
+    )
+
+    mapping = {"meeple_impl": "developer", "meeple_review": "tester",
+               "meeple_decide": "reviewer"}
+    for override in ({"reversible": False}, {"risk_level": "critical"}):
+        definition = _template_definition(override)
+        definition["steps"][1].pop("decision_authority", None)
+        errors = [issue for issue in validate_template_v2(definition)
+                  if issue["severity"] == "error"]
+        assert errors == [], (override, errors)
+        compiled = compile_template_v2(definition, mapping)
+        decision = {step["id"]: step for step in compiled["steps"]}["S2"]
+        assert decision["decision_authority"] == "ai"
+
+    for override, code in (
+        ({"decision_authority": "ai", "reversible": False},
+         "ai_irreversible_decision"),
+        ({"decision_authority": "ai", "risk_level": "critical"},
+         "ai_critical_decision"),
+    ):
+        definition = _template_definition(override)
+        codes = {issue["code"] for issue in validate_template_v2(definition)
+                 if issue["severity"] == "error"}
+        assert code in codes
+
+
+def test_slice_plan_generated_steps_do_not_add_metadata_validation(
+        tmp_path, monkeypatch):
+    """#435 regression: generated-step insertion keeps legacy acceptance."""
+    from anvil.services.workflow_definition import slice_plan
+    from tests.conftest import advance_workflow as _advance
+
+    conn = _projection_conn(tmp_path)
+    try:
+        wf = wf_service.create_workflow(
+            conn, "T4", _legacy_slice_plan_definition())
+        assert _advance(conn, wf) == ["P1"]
+
+        def _legacy_generated(conn_, wf_, step_id, plan):
+            execute_id = f"{step_id}.auth.execute"
+            decide_id = f"{step_id}.auth.decide"
+            return [
+                {"id": execute_id, "title": "执行", "role": "developer",
+                 "depends_on": [step_id], "source_step_id": step_id,
+                 "cycle_key": "auth", "decision_authority": "robot",
+                 "risk_level": "extreme", "reversible": "legacy",
+                 "escalate": "not-a-list", "scope_paths": "src/",
+                 "subagent_hint": "maybe", "evidence_required": "yes"},
+                {"id": decide_id, "title": "决策", "role": "pm",
+                 "kind": "decision", "depends_on": [execute_id],
+                 "on_reject": [execute_id], "source_step_id": step_id,
+                 "cycle_key": "auth", "decision_authority": "robot",
+                 "risk_level": "extreme", "reversible": "legacy",
+                 "decision_options": "approve", "escalate": "not-a-list"},
+            ]
+
+        monkeypatch.setattr(
+            slice_plan, "_generated_steps_for_plan", _legacy_generated)
+        wf = wf_service.apply_slice_plan(
+            conn, wf["id"], "P1", "lead",
+            {"slices": [{"id": "auth", "title": "认证模块"}]})
+
+        execute_row = _projection_row(conn, wf["id"], "P1.auth.execute")
+        decide_row = _projection_row(conn, wf["id"], "P1.auth.decide")
+        assert execute_row == definition_contract.project_workflow_step_metadata(
+            {}, kind="task")
+        assert decide_row == definition_contract.project_workflow_step_metadata(
+            {}, kind="decision")
     finally:
         conn.close()

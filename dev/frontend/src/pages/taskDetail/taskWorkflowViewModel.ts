@@ -1,14 +1,11 @@
 import type { Workflow } from "../../api/client";
 import type { WorkflowSlices } from "../../api/workflows";
+import { isRecord } from "../../valueUtils";
 import {
   buildWorkflowViewModel,
   type WorkflowExecutionInput,
   type WorkflowViewModel,
 } from "../../workflowViewModel";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
 
 function scopedPayload(payload: unknown, workflowId: string): unknown {
   if (payload == null) return null;

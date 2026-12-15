@@ -573,13 +573,10 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
     last_decide = None
     for raw_step in generated:
         kind = str(raw_step.get("kind") or "task")
-        metadata = definition_contract.check_metadata(
-            raw_step, kind=kind,
-            label=f"generated step {raw_step.get('id') or '?'}",
-            path=f"generated step {raw_step.get('id') or '?'}",
-            node_id=raw_step.get("id"))
-        if metadata.issues:
-            raise ConflictError(metadata.issues[0]["message"])
+        # Generated steps historically projected with contract defaults and
+        # never raised metadata validation errors; normalize only.
+        metadata_values = definition_contract.normalize_metadata(
+            raw_step, kind=kind)
         reviewer = _validated_verifier(
             conn, raw_step.get("reviewer"), raw_step.get("role"),
             where=f"generated step {raw_step.get('id') or '?'}")
@@ -600,7 +597,7 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
             "max_rework": int(raw_step.get("max_rework") or 0),
             "rework_count": 0,
             **definition_contract.project_workflow_step_metadata(
-                {**metadata.values, "artifact": raw_step.get("artifact")},
+                {**metadata_values, "artifact": raw_step.get("artifact")},
                 kind=kind),
             "deliverables_json": jdumps(raw_step.get("deliverables") or []),
             "source_step_id": raw_step.get("source_step_id"),

@@ -134,6 +134,19 @@ describe("loop-mode rows", () => {
     )).toBe(WAITING_WAKE_META);
   });
 
+  it("distinguishes waiting-human runs from idle wake", () => {
+    // Read-model WaitFacts replace the deleted timeline heuristic: a running
+    // step with waiting_for_human is waiting; an idle running step is not.
+    const waiting = step({
+      step_id: "R1", status: "running", waiting_for_human: true,
+      waiting_reason: "legacy_mention", waiting_since: "2026-01-01T00:00:00Z",
+    });
+    expect(stepWaitingHuman(waiting)).toBe(true);
+    expect(stepWaitingHuman(step({ step_id: "R1", status: "running" }))).toBe(false);
+    expect(stepWaitingHuman(step({ step_id: "R1", status: "pending" }))).toBe(false);
+    expect(WAITING_HUMAN_META.label).toBe("等待人工");
+  });
+
   it("removes the legacy timeline wait heuristic from the workflow UI", () => {
     expect("pendingHumanMentions" in workflowViewModel).toBe(false);
     const panel = readFileSync(

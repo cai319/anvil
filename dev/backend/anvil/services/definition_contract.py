@@ -18,9 +18,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..definition_contract_rules import (
+    DECISION_AUTHORITY_VALUES,
+    validate_authority_shape,
+)
 from ..util import ConflictError, jdumps
 
-DECISION_AUTHORITIES = frozenset({"", "ai", "human", "joint"})
+DECISION_AUTHORITIES = frozenset(DECISION_AUTHORITY_VALUES)
 RISK_LEVELS = frozenset({"normal", "high", "critical"})
 DECISION_OPTION_DECISIONS = frozenset({"approve", "reject", "escalate"})
 
@@ -104,7 +108,37 @@ def parse_hint_flag(value: Any, *, where: str) -> int:
     return 1 if normalized else 0
 
 
-def _text_list(value: Any, *, field_name: str, label: str, path: str,
+def _parse_authority(raw: Any) -> tuple[str, bool, str | None]:
+    if raw is None:
+        return "", True, None
+    if not isinstance(raw, str):
+        return "", False, "not_string"
+    value = raw.strip().lower()
+    if value not in DECISION_AUTHORITIES:
+        return "", False, "not_allowed"
+    return value, True, None
+
+
+def _parse_risk(raw: Any) -> tuple[str, bool, str | None]:
+    if raw is None:
+        return "normal", True, None
+    if not isinstance(raw, str):
+        return "normal", False, "not_string"
+    value = raw.strip().lower()
+    if value not in RISK_LEVELS:
+        return "normal", False, "not_allowed"
+    return value, True, None
+
+
+def _parse_question(raw: Any) -> tuple[str | None, bool]:
+    if raw is None:
+        return None, True
+    if not isinstance(raw, str):
+        return None, False
+    return raw.strip() or None, True
+
+
+def _text_list(value: Any, *, field_name: str, path: str,
                node_id: Any, code: str, non_list_message: str,
                item_message: str) -> tuple[list[str], list[dict]]:
     issues: list[dict] = []
@@ -130,11 +164,17 @@ def check_metadata(node: Any, *, kind: str = "task",
                    in_loop_body: bool = False,
                    label: str | None = None,
                    path: str | None = None,
-                   node_id: Any = None) -> MetadataResult:
+                   node_id: Any = None,
+                   restrict_default_ai: bool = True) -> MetadataResult:
     """Validate and normalize all decision/step metadata on ``node``.
 
     Returns canonical values (defaults applied, strings trimmed/lowered) and
     structured error issues. Never mutates ``node``.
+
+    ``restrict_default_ai`` controls whether the default decision authority
+    (``ai`` when omitted) is also subject to the AI-only restrictions. Template
+    v2 historically only restricted an explicit ``ai`` authority; loop bodies
+    restricted the defaulted value too.
     """
     if not isinstance(node, dict):
         node = {}
@@ -163,54 +203,29 @@ def check_metadata(node: Any, *, kind: str = "task",
 
     # ---- decision_authority ------------------------------------------------
     raw_authority = node.get("decision_authority")
-    authority = ""
-    authority_valid = True
-    if raw_authority is None:
-        authority = ""
-    elif not isinstance(raw_authority, str):
-        authority_valid = False
+    authority, authority_valid, authority_reason = _parse_authority(
+        raw_authority)
+    if not authority_valid:
         issues.append(_issue(
             code="invalid_decision_authority",
-            message=f"{text_label} 的 decision_authority 必须是 ai|human|joint 或留空",
+            message=(
+                f"{text_label} 的 decision_authority 必须是 "
+                "ai|human|joint 或留空"),
             path=location, node_id=node_id, field="decision_authority",
-            value=raw_authority, reason="not_string"))
-        authority = ""
-    else:
-        authority = raw_authority.strip().lower()
-        if authority not in DECISION_AUTHORITIES:
-            authority_valid = False
-            issues.append(_issue(
-                code="invalid_decision_authority",
-                message=(
-                    f"{text_label} 的 decision_authority 必须是 "
-                    "ai|human|joint 或留空"),
-                path=location, node_id=node_id, field="decision_authority",
-                value=raw_authority, reason="not_allowed"))
-            authority = ""
+            value=raw_authority, reason=authority_reason))
     explicit_ai = authority_valid and authority == "ai"
     if authority_valid and is_decision and not authority:
         authority = "ai"
 
     # ---- risk_level --------------------------------------------------------
     raw_risk = node.get("risk_level")
-    risk = "normal"
-    if raw_risk is None:
-        risk = "normal"
-    elif not isinstance(raw_risk, str):
+    risk, risk_valid, risk_reason = _parse_risk(raw_risk)
+    if not risk_valid:
         issues.append(_issue(
             code="invalid_risk_level",
             message=f"{text_label} 的 risk_level 必须是 normal|high|critical",
             path=location, node_id=node_id, field="risk_level",
-            value=raw_risk, reason="not_string"))
-    else:
-        risk = raw_risk.strip().lower()
-        if risk not in RISK_LEVELS:
-            issues.append(_issue(
-                code="invalid_risk_level",
-                message=f"{text_label} 的 risk_level 必须是 normal|high|critical",
-                path=location, node_id=node_id, field="risk_level",
-                value=raw_risk, reason="not_allowed"))
-            risk = "normal"
+            value=raw_risk, reason=risk_reason))
 
     # ---- reversible / evidence_required -----------------------------------
     raw_reversible = node.get("reversible", True)
@@ -238,7 +253,7 @@ def check_metadata(node: Any, *, kind: str = "task",
     # ---- escalate ----------------------------------------------------------
     raw_escalate = node.get("escalate")
     escalate, escalate_issues = _text_list(
-        raw_escalate, field_name="escalate", label=text_label, path=location,
+        raw_escalate, field_name="escalate", path=location,
         node_id=node_id, code="invalid_escalate",
         non_list_message=f"{text_label} 的 escalate 必须是数组",
         item_message=f"{text_label} 的 escalate 必须是字符串数组")
@@ -278,22 +293,18 @@ def check_metadata(node: Any, *, kind: str = "task",
 
     # ---- decision_question -------------------------------------------------
     raw_question = node.get("decision_question")
-    question: str | None = None
-    if raw_question is None:
-        question = None
-    elif not isinstance(raw_question, str):
+    question, question_valid = _parse_question(raw_question)
+    if not question_valid:
         issues.append(_issue(
             code="invalid_decision_question",
             message=f"{text_label} 的 decision_question 必须是字符串",
             path=location, node_id=node_id, field="decision_question",
             value=raw_question, reason="not_string"))
-    else:
-        question = raw_question.strip() or None
 
     # ---- scope_paths -------------------------------------------------------
     raw_scope = node.get("scope_paths")
     scope_paths, scope_issues = _text_list(
-        raw_scope, field_name="scope_paths", label=text_label, path=location,
+        raw_scope, field_name="scope_paths", path=location,
         node_id=node_id, code="invalid_scope_paths",
         non_list_message=f"{text_label} 的 scope_paths 必须是数组",
         item_message=f"{text_label} 的 scope_paths 必须是字符串数组")
@@ -353,20 +364,22 @@ def check_metadata(node: Any, *, kind: str = "task",
 
     # ---- decision-specific restrictions -----------------------------------
     if is_decision:
+        authority_restricted_ai = authority == "ai" and (
+            restrict_default_ai or explicit_ai)
         if gate_is_true:
             issues.append(_issue(
                 code="decision_gate_conflict",
                 message=f"{text_label} 是 decision 步骤，不能同时是人工审核门",
                 path=location, node_id=node_id, field="gate", value=raw_gate,
                 reason="decision_gate"))
-        if not reversible and authority == "ai":
+        if not reversible and authority_restricted_ai:
             issues.append(_issue(
                 code="ai_irreversible_decision",
                 message=(
                     f"{text_label} 的 decision 不可逆，不能使用 ai authority"),
                 path=location, node_id=node_id, field="reversible",
                 value=raw_reversible, reason="ai_irreversible"))
-        if risk == "critical" and authority == "ai":
+        if risk == "critical" and authority_restricted_ai:
             issues.append(_issue(
                 code="ai_critical_decision",
                 message=(
@@ -401,14 +414,16 @@ def validate_metadata(node: Any, *, kind: str = "task",
 
 
 def normalize_metadata(node: Any, *, kind: str = "task",
-                       in_loop_body: bool = False) -> dict:
+                       in_loop_body: bool = False,
+                       restrict_default_ai: bool = True) -> dict:
     """Return canonical metadata values without raising on invalid input.
 
     Callers that need rejection should use :func:`check_metadata` and inspect
     issues (to keep their own error surface).
     """
     values = check_metadata(
-        node, kind=kind, in_loop_body=in_loop_body).values
+        node, kind=kind, in_loop_body=in_loop_body,
+        restrict_default_ai=restrict_default_ai).values
     return {name: values[name] for name in DECISION_META_FIELDS}
 
 
@@ -460,25 +475,14 @@ def project_workflow_step_metadata(
     project's canonical ``jdumps``.
     """
     source = metadata if isinstance(metadata, dict) else {}
-    raw_authority = source.get("decision_authority")
-    authority = (
-        raw_authority.strip().lower() if isinstance(raw_authority, str) else "")
-    if authority not in DECISION_AUTHORITIES:
-        authority = ""
+    authority, _valid, _reason = _parse_authority(
+        source.get("decision_authority"))
     if not authority and str(kind or "task") == "decision":
         authority = "ai"
 
-    raw_risk = source.get("risk_level")
-    risk = raw_risk.strip().lower() if isinstance(raw_risk, str) else ""
-    if risk not in RISK_LEVELS:
-        risk = "normal"
-
-    raw_question = source.get("decision_question")
-    question = (
-        raw_question.strip() or None if isinstance(raw_question, str) else None)
-
-    raw_options = source.get("decision_options")
-    options = _projection_list(raw_options)
+    risk, _valid, _reason = _parse_risk(source.get("risk_level"))
+    question, _valid = _parse_question(source.get("decision_question"))
+    options = _projection_list(source.get("decision_options"))
 
     raw_artifact = source.get("artifact")
     artifact = raw_artifact if raw_artifact else {}
