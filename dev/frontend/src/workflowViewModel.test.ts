@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { buildWorkflowViewModel } from "./workflowViewModel";
+import {
+  WAITING_HUMAN_META,
+  WAITING_WAKE_META,
+  buildWorkflowViewModel,
+  cycleDisplayMeta,
+  displayStepMeta,
+  loopDisplayMeta,
+  sliceCriteriaRows,
+  missingCriteriaSlices,
+  loopConcurrencyEntries,
+  loopKindLabel,
+  concurrencyLabel,
+  cyclePhaseOf,
+  type WorkflowViewModel,
+} from "./workflowViewModel";
 import { step } from "./testUtils";
 
 describe("buildWorkflowViewModel with a slices read model", () => {
@@ -546,5 +560,187 @@ describe("buildWorkflowViewModel missing fields and determinism", () => {
     expect(workflow).toEqual(beforeWorkflow);
     expect(first.loops[0].cycles[0].phase).toBe("expand");
     expect(first.pending_decision_count).toBe(1);
+  });
+});
+
+describe("render-facing derivation from the single WorkflowViewModel", () => {
+  const slices = {
+    workflow_id: "WR1",
+    task_id: "TR1",
+    loops: [{
+      loop_item_id: "L1",
+      kind: "delivery",
+      cycles: ["c1", "c2"],
+      body: ["execute", "verify"],
+      concurrency: "parallel",
+    }],
+    cycles: [
+      {
+        cycle_key: "c1", title: "认证", loop_item_id: "L1",
+        pending_decision_count: 1, phase: null,
+      },
+      {
+        cycle_key: "c2", title: "支付", loop_item_id: "L1",
+        pending_decision_count: 0, phase: null,
+      },
+    ],
+    slices: [
+      {
+        step_id: "scope", title: "范围", cycle_key: "scope",
+        slice_kind: "plain", status: "approved",
+      },
+      {
+        step_id: "L1.c1.execute", title: "实现", role_slug: "dev",
+        cycle_key: "c1", loop_item_id: "L1", logical_step_id: "execute",
+        slice_kind: "loop_body", status: "running", run_id: "run-1",
+        subagent_hint: true, pending_decision_id: "dec-1",
+        waiting_for_human: true, waiting_reason: "decision_pending",
+        waiting_since: "2026-12-15T01:00:00Z",
+      },
+      {
+        step_id: "L1.c1.verify", title: "验证", role_slug: "qa",
+        cycle_key: "c1", loop_item_id: "L1", logical_step_id: "verify",
+        slice_kind: "loop_body", status: "pending",
+      },
+      {
+        step_id: "L1.c2.execute", title: "支付实现", role_slug: "dev",
+        cycle_key: "c2", loop_item_id: "L1", logical_step_id: "execute",
+        slice_kind: "loop_body", status: "pending",
+      },
+    ],
+  };
+
+  it("derives phases, current cycle, counts, status counts and list entries", () => {
+    const view = buildWorkflowViewModel(slices, { id: "WR1", task_id: "TR1", steps: [] });
+    const loop = view.loops[0];
+    expect(loop.total_cycles).toBe(2);
+    expect(loop.done_cycles).toBe(0);
+    expect(loop.total_steps).toBe(3);
+    expect(loop.done_steps).toBe(0);
+    expect(loop.current_cycle?.cycle_key).toBe("c1");
+    expect(loop.current_slice?.step_id).toBe("L1.c1.execute");
+    expect(loop.current_phase).toBe("执行");
+    expect(loop.current_progress).toBe("0/2");
+
+    const c1 = loop.cycles[0];
+    expect(c1.phase_label).toBe("执行");
+    expect(c1.active_slice?.step_id).toBe("L1.c1.execute");
+    expect(c1.current_slice?.step_id).toBe("L1.c1.execute");
+    expect(c1.role_slug).toBe("dev");
+    expect(c1.subagent_count).toBe(1);
+    expect(c1.phases.map((p) => p.label)).toEqual(["执行", "验证"]);
+    expect(c1.phases[0]).toMatchObject({
+      status: "running",
+      role_slug: "dev",
+      subagent_count: 1,
+      total: 1,
+    });
+
+    expect(view.slices.map((s) => s.step_id)).toEqual([
+      "scope", "L1.c1.execute", "L1.c1.verify", "L1.c2.execute",
+    ]);
+    expect(view.status_counts).toMatchObject({ approved: 1, running: 1, pending: 2 });
+    expect(view.list_entries.map((e) => (
+      e.kind === "step" ? `step:${e.slice.step_id}` : `loop:${e.loop.loop_id}`
+    ))).toEqual(["step:scope", "loop:L1"]);
+    expect(view.list_entries[1].kind === "loop"
+      && view.list_entries[1].loop.loop_id).toBe("L1");
+  });
+
+  it("formats display metadata and waiting facts from view model slices", () => {
+    const view = buildWorkflowViewModel(slices, { id: "WR1", task_id: "TR1", steps: [] });
+    const waiting = view.loops[0].cycles[0].slices[0];
+    expect(waiting.waiting_reason).toBe("decision_pending");
+    expect(displayStepMeta(waiting)).toBe(WAITING_HUMAN_META);
+    expect(displayStepMeta(
+      { ...waiting, waiting_for_human: false },
+      new Set(["L1.c1.execute"]),
+    )).toBe(WAITING_WAKE_META);
+    expect(WAITING_HUMAN_META.label).toBe("等待人工");
+    expect(WAITING_WAKE_META.label).toBe("等待唤醒");
+    expect(cycleDisplayMeta(view.loops[0].cycles[0])).toBe(WAITING_HUMAN_META);
+    expect(loopDisplayMeta(view.loops[0])).toBe(WAITING_HUMAN_META);
+    expect(cycleDisplayMeta(view.loops[0].cycles[1]).label).toBe("待办");
+  });
+
+  it("keeps criteria, concurrency and loop-kind formatting helpers on the model", () => {
+    const view = buildWorkflowViewModel({
+      workflow_id: "WR2",
+      task_id: "TR2",
+      loops: [{
+        loop_item_id: "L1", kind: "refactor", concurrency: "parallel",
+        cycles: ["expand"],
+      }],
+      cycles: [{
+        cycle_key: "expand", title: "盘点", loop_item_id: "L1",
+        phase: "expand", entry: ["入口"], acceptance: ["验收"],
+      }],
+      slices: [{
+        step_id: "L1.expand.execute", title: "执行", cycle_key: "expand",
+        loop_item_id: "L1", logical_step_id: "execute", slice_kind: "loop_body",
+        status: "running",
+        criteria: {
+          present: true, entry: ["入口"], acceptance: ["验收"],
+          invalid: false, warning: null,
+        },
+      }, {
+        step_id: "L1.expand.verify", title: "验证", cycle_key: "expand",
+        loop_item_id: "L1", logical_step_id: "verify", slice_kind: "loop_body",
+        status: "pending",
+        criteria: {
+          present: false, entry: [], acceptance: [], invalid: false,
+          warning: "尚未记录细化准则",
+        },
+      }],
+    }, { id: "WR2", task_id: "TR2", steps: [] });
+    expect(loopKindLabel(view.loops[0].kind)).toBe("重构");
+    expect(view.loops[0].cycles[0].phase).toBe("expand");
+    expect(cyclePhaseOf("contract")).toBe("contract");
+    expect(concurrencyLabel("parallel")).toBe("并行");
+    expect(loopConcurrencyEntries(view)).toEqual([{
+      loop_id: "L1", concurrency: "parallel", label: "并行", parallel: true,
+    }]);
+    expect(sliceCriteriaRows(view).map((row) => row.slice_step_id))
+      .toEqual(["L1.expand.execute", "L1.expand.verify"]);
+    expect(missingCriteriaSlices(view).map((row) => row.slice_step_id))
+      .toEqual(["L1.expand.verify"]);
+  });
+
+  it("derives render fields from legacy steps without leaving the view model", () => {
+    const workflow = {
+      id: "WL1",
+      task_id: "TL1",
+      steps: [
+        step({ step_id: "deliver", slice_kind: "loop_header", loop_id: "deliver" }),
+        step({
+          step_id: "deliver.c1.audit", slice_kind: "loop_body",
+          loop_id: "deliver", cycle_key: "c1", body_step_id: "audit",
+          role_slug: "sec-tester", status: "approved",
+          title: "交付循环 · c1 · 审计",
+        }),
+        step({
+          step_id: "deliver.c1.reproduce", slice_kind: "loop_body",
+          loop_id: "deliver", cycle_key: "c1", body_step_id: "reproduce",
+          role_slug: "verifier", status: "running",
+          title: "交付循环 · c1 · 复核",
+          waiting_for_human: true, waiting_reason: "gate",
+        }),
+        step({ step_id: "plain", title: "收尾", status: "pending" }),
+      ],
+    };
+    const view: WorkflowViewModel = buildWorkflowViewModel({ slices: [] }, workflow);
+    expect(view.source).toBe("steps");
+    expect(view.loops[0].cycles[0].phases.map((p) => [p.label, p.role_slug]))
+      .toEqual([["audit", "sec-tester"], ["reproduce", "verifier"]]);
+    expect(view.loops[0].cycles[0].current_slice?.step_id)
+      .toBe("deliver.c1.reproduce");
+    expect(view.loops[0].cycles[0].phase_label).toBe("执行");
+    expect(view.loops[0].current_phase).toBe(
+      view.loops[0].cycles[0].phase_label,
+    );
+    expect(loopDisplayMeta(view.loops[0])).toBe(WAITING_HUMAN_META);
+    expect(view.list_entries.map((e) => (
+      e.kind === "step" ? `step:${e.slice.step_id}` : `loop:${e.loop.loop_id}`
+    ))).toEqual(["loop:deliver", "step:plain"]);
   });
 });

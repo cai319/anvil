@@ -9,9 +9,19 @@
  * ``aggregateWorkflowStatus``，并附带统一的 ``status_meta`` 展示元数据。
  * 纯函数，不依赖 React，也不修改入参。
  */
-import type { Workflow } from "./api/client";
-import type { WorkflowSlices } from "./api/workflows";
-import type { StatusTone } from "./roleStatus";
+import type { Workflow, WorkflowStep } from "./api/client";
+import type {
+  ExecutionCycle,
+  ExecutionCyclesResponse,
+  ExecutionSlice,
+  ExecutionSlicesResponse,
+  ExecutionSummary,
+  WorkflowSlices,
+} from "./api/workflows";
+import type { WorkflowStepStatus } from "./generated/statusVocabulary";
+import {
+  TONE_BG, TONE_COLOR, workflowStepTone, type StatusTone,
+} from "./roleStatus";
 import { isDoneStatus } from "./stepProgress";
 
 export type WorkflowViewModelSource = "slices" | "steps";
@@ -33,6 +43,11 @@ export interface WorkflowStatusMeta {
   tone: StatusTone;
 }
 
+export interface WorkflowDisplayStatusMeta extends WorkflowStatusMeta {
+  color: string;
+  bg: string;
+}
+
 export interface WorkflowViewModelWait {
   waiting_for_human: boolean;
   waiting_reason: string | null;
@@ -49,6 +64,7 @@ export interface SliceCriteriaView {
 }
 
 export interface WorkflowViewModelSlice extends WorkflowViewModelWait {
+  slice_id: string;
   step_id: string;
   title: string | null;
   role_slug: string | null;
@@ -61,6 +77,22 @@ export interface WorkflowViewModelSlice extends WorkflowViewModelWait {
   status_meta: WorkflowStatusMeta;
   pending_decision_id: string | null;
   criteria: SliceCriteriaView | null;
+  run_id: string | null;
+  subagent_hint: boolean;
+  /** 原始渲染字段（详情卡/动作回调）；业务聚合只用归一化字段。 */
+  step: WorkflowStep | null;
+}
+
+export interface WorkflowViewModelPhase {
+  key: string;
+  label: string;
+  slices: WorkflowViewModelSlice[];
+  status: string;
+  status_meta: WorkflowStatusMeta;
+  done: number;
+  total: number;
+  subagent_count: number;
+  role_slug: string;
 }
 
 export interface WorkflowViewModelCycle extends WorkflowViewModelWait {
@@ -78,6 +110,12 @@ export interface WorkflowViewModelCycle extends WorkflowViewModelWait {
   entry: string[];
   blocked_by: string[];
   slices: WorkflowViewModelSlice[];
+  active_slice: WorkflowViewModelSlice | null;
+  current_slice: WorkflowViewModelSlice | null;
+  phase_label: string;
+  role_slug: string;
+  subagent_count: number;
+  phases: WorkflowViewModelPhase[];
 }
 
 export interface WorkflowViewModelLoop extends WorkflowViewModelWait {
@@ -97,7 +135,22 @@ export interface WorkflowViewModelLoop extends WorkflowViewModelWait {
   pending_decision_count: number;
   cycles: WorkflowViewModelCycle[];
   slices: WorkflowViewModelSlice[];
+  current_cycle: WorkflowViewModelCycle | null;
+  current_slice: WorkflowViewModelSlice | null;
+  current_phase: string;
+  current_progress: string;
+  total_cycles: number;
+  done_cycles: number;
+  total_steps: number;
+  done_steps: number;
+  subagent_count: number;
+  /** 图谱循环节点的上游 visual id（由 legacy header/依赖换算）。 */
+  graph_deps: string[];
 }
+
+export type WorkflowViewModelListEntry =
+  | { kind: "step"; slice: WorkflowViewModelSlice }
+  | { kind: "loop"; loop: WorkflowViewModelLoop };
 
 export interface WorkflowViewModel extends WorkflowViewModelWait {
   workflow_id: string;
@@ -111,6 +164,14 @@ export interface WorkflowViewModel extends WorkflowViewModelWait {
   loops: WorkflowViewModelLoop[];
   cycles: WorkflowViewModelCycle[];
   standalone: WorkflowViewModelSlice[];
+  /** 归一化后的 slice 全集（与 loops/cycles/standalone 共享对象）。 */
+  slices: WorkflowViewModelSlice[];
+  /** 各状态的可执行 slice 计数（排除 loop_header）。 */
+  status_counts: Record<string, number>;
+  /** 列表视图的渲染顺序（静态步骤 + 循环锚点）。 */
+  list_entries: WorkflowViewModelListEntry[];
+  /** 执行看板（canonical cycle_id/slice_id + 共享 slices 字段）。 */
+  execution: ExecutionBoard;
 }
 
 const LOOP_KINDS = new Set<LoopKind>([
@@ -143,6 +204,13 @@ export function cyclePhaseOf(value: unknown): CyclePhase | null {
 
 export function concurrencyLabel(value: LoopConcurrency): string {
   return value === "parallel" ? "并行" : "串行";
+}
+
+/** loop header 是聚合节点，不是 slice/步骤；展示与计数时应排除。 */
+export function isLoopHeader(
+  step: { slice_kind?: string | null } | null | undefined,
+): boolean {
+  return step?.slice_kind === "loop_header";
 }
 
 const AGGREGATE_PRIORITY = [
@@ -186,6 +254,157 @@ export function workflowStatusMeta(status: unknown): WorkflowStatusMeta {
   return WORKFLOW_STATUS_META[key] ?? { label: key || "未知", tone: "gray" };
 }
 
+/** Execution 视图沿用既有文案与 tone，其余复用统一状态元数据。 */
+const EXECUTION_STATUS_OVERRIDES: Record<string, WorkflowStatusMeta> = {
+  running: { label: "进行中", tone: "yellow" },
+  approved: { label: "已通过", tone: "green" },
+};
+
+export function executionStatusBadge(status: unknown): WorkflowStatusMeta {
+  return EXECUTION_STATUS_OVERRIDES[text(status)] ?? workflowStatusMeta(status);
+}
+
+function withDisplayColors(meta: WorkflowStatusMeta): WorkflowDisplayStatusMeta {
+  return {
+    ...meta,
+    color: TONE_COLOR[meta.tone],
+    bg: TONE_BG[meta.tone],
+  };
+}
+
+export function workflowStatusDisplayMeta(
+  status: unknown,
+): WorkflowDisplayStatusMeta {
+  return withDisplayColors(workflowStatusMeta(status));
+}
+
+function stepDisplayMeta(status: WorkflowStepStatus): WorkflowDisplayStatusMeta {
+  const tone = workflowStepTone(status);
+  const label = workflowStatusMeta(status).label;
+  return { label, tone, color: TONE_COLOR[tone], bg: TONE_BG[tone] };
+}
+
+/** 工作流步骤状态的展示元数据（图谱与列表共用）；tone 由统一状态函数给出。 */
+export const STATUS_META: Record<WorkflowStepStatus, WorkflowDisplayStatusMeta> = {
+  // 橙=处理中，黄=等人工，红=需关注，绿=完成，灰=未开始/结束
+  pending: stepDisplayMeta("pending"),
+  running: stepDisplayMeta("running"),
+  submitted: stepDisplayMeta("submitted"),
+  approved: stepDisplayMeta("approved"),
+  rejected: stepDisplayMeta("rejected"),
+  failed: stepDisplayMeta("failed"),
+  skipped: stepDisplayMeta("skipped"),
+};
+
+export const WAITING_WAKE_META: WorkflowDisplayStatusMeta = {
+  label: "等待唤醒",
+  tone: "gray",
+  color: TONE_COLOR.gray,
+  bg: TONE_BG.gray,
+};
+
+/** 等待 human 回复的 run 用黄色，避免和“空闲等待唤醒”混为一谈。 */
+export const WAITING_HUMAN_META: WorkflowDisplayStatusMeta = {
+  label: "等待人工",
+  tone: "yellow",
+  color: TONE_COLOR.yellow,
+  bg: TONE_BG.yellow,
+};
+
+interface DisplayStepLike {
+  step_id?: string | null;
+  status?: string | null;
+  waiting_for_human?: boolean | null;
+  waiting_reason?: string | null;
+  waiting_since?: string | null;
+}
+
+/** 步骤/slice 是否正在等待人工：只消费 read model 的 WaitFacts 字段。 */
+export function stepWaitingHuman(
+  step: { waiting_for_human?: boolean | null } | null | undefined,
+): boolean {
+  return Boolean(step?.waiting_for_human);
+}
+
+/** 步骤/slice 已派发但 run 处于 suspended：工作流侧也应显示“等待唤醒”。 */
+export function stepWaitingWake(
+  step: Pick<DisplayStepLike, "step_id" | "status"> | null | undefined,
+  suspendedStepIds?: Set<string>,
+): boolean {
+  return Boolean(
+    step && suspendedStepIds && step.status === "running"
+    && step.step_id && suspendedStepIds.has(step.step_id));
+}
+
+export function displayStepMeta(
+  step: DisplayStepLike | null | undefined,
+  suspendedStepIds?: Set<string>,
+): WorkflowDisplayStatusMeta {
+  if (stepWaitingHuman(step)) {
+    return WAITING_HUMAN_META;
+  }
+  if (stepWaitingWake(step, suspendedStepIds)) {
+    return WAITING_WAKE_META;
+  }
+  return workflowStatusDisplayMeta(step?.status ?? "pending");
+}
+
+/** 等待事实的 title 文案：让等待原因/起始时间在悬停时可见。 */
+export function waitingFactTitle(
+  wait: {
+    waiting_for_human?: boolean | null;
+    waiting_reason?: string | null;
+    waiting_since?: string | null;
+    waitingForHuman?: boolean | null;
+    waitingReason?: string | null;
+    waitingSince?: string | null;
+  } | null | undefined,
+): string | undefined {
+  const active = Boolean(wait?.waiting_for_human ?? wait?.waitingForHuman);
+  if (!active) return undefined;
+  const reason = wait?.waiting_reason ?? wait?.waitingReason ?? null;
+  const since = wait?.waiting_since ?? wait?.waitingSince ?? null;
+  const parts = [WAITING_HUMAN_META.label];
+  if (reason) parts.push(reason);
+  if (since) parts.push(`自 ${since}`);
+  return parts.join(" · ");
+}
+
+export function cycleDisplayMeta(
+  cycle: Pick<WorkflowViewModelCycle, "status" | "active_slice" | "waiting_for_human">,
+  suspendedStepIds?: Set<string>,
+): WorkflowDisplayStatusMeta {
+  const active = cycle.active_slice;
+  if (cycle.waiting_for_human || stepWaitingHuman(active)) return WAITING_HUMAN_META;
+  if (stepWaitingWake(active, suspendedStepIds)) return WAITING_WAKE_META;
+  return workflowStatusDisplayMeta(cycle.status);
+}
+
+export function loopDisplayMeta(
+  loop: Pick<WorkflowViewModelLoop, "status" | "current_slice" | "waiting_for_human">,
+  suspendedStepIds?: Set<string>,
+): WorkflowDisplayStatusMeta {
+  const current = loop.current_slice;
+  if (loop.waiting_for_human || stepWaitingHuman(current)) return WAITING_HUMAN_META;
+  if (stepWaitingWake(current, suspendedStepIds)) return WAITING_WAKE_META;
+  return workflowStatusDisplayMeta(loop.status);
+}
+
+export function phaseDisplayMeta(
+  phase: Pick<WorkflowViewModelPhase, "status" | "slices">,
+  suspendedStepIds?: Set<string>,
+): WorkflowDisplayStatusMeta {
+  if (phase.status === "running"
+    && phase.slices.some((slice) => slice.waiting_for_human)) {
+    return WAITING_HUMAN_META;
+  }
+  if (phase.status === "running"
+    && phase.slices.some((slice) => stepWaitingWake(slice, suspendedStepIds))) {
+    return WAITING_WAKE_META;
+  }
+  return workflowStatusDisplayMeta(phase.status);
+}
+
 interface SliceCriteriaInput {
   present?: boolean | null;
   entry?: string[] | null;
@@ -209,6 +428,8 @@ export interface WorkflowSlicesSliceInput {
   slice_index?: number | null;
   status?: string | null;
   pending_decision_id?: string | null;
+  run_id?: string | null;
+  subagent_hint?: boolean | null;
   cycle_spec?: Record<string, unknown> | null;
   criteria?: SliceCriteriaInput | null;
   waiting_for_human?: boolean | null;
@@ -284,6 +505,8 @@ export interface WorkflowStepInput {
   slice_index?: number | null;
   status?: string | null;
   pending_decision_id?: string | null;
+  run_id?: string | null;
+  subagent_hint?: boolean | null;
   criteria?: SliceCriteriaInput | null;
   waiting_for_human?: boolean | null;
   waiting_reason?: string | null;
@@ -403,12 +626,14 @@ function withStatus(
 
 function toSliceFromSlicesInput(
   raw: WorkflowSlicesSliceInput,
+  rawStep: WorkflowStep | null,
 ): WorkflowViewModelSlice {
   const stepId = text(raw.step_id) || text(raw.slice_id);
   const loopId = textOrNull(raw.loop_item_id ?? raw.loop_id);
   const status = text(raw.status) || "pending";
   const sliceKind = sliceKindOf({ slice_kind: raw.slice_kind, loop_id: loopId });
   return {
+    slice_id: text(raw.slice_id) || stepId,
     step_id: stepId,
     title: textOrNull(raw.title),
     role_slug: textOrNull(raw.role_slug),
@@ -420,7 +645,296 @@ function toSliceFromSlicesInput(
     ...withStatus(status),
     pending_decision_id: textOrNull(raw.pending_decision_id),
     criteria: criteriaOf(raw.criteria),
-    ...normalizeWait(raw),
+    run_id: textOrNull(raw.run_id ?? rawStep?.run_id),
+    subagent_hint: Boolean(raw.subagent_hint ?? rawStep?.subagent_hint),
+    step: rawStep,
+    ...normalizeWait({
+      waiting_for_human: raw.waiting_for_human ?? rawStep?.waiting_for_human,
+      waiting_reason: raw.waiting_reason ?? rawStep?.waiting_reason,
+      waiting_since: raw.waiting_since ?? rawStep?.waiting_since,
+    }),
+  };
+}
+
+const KNOWN_PHASE_KEYS = new Set([
+  "scope", "execute", "verify", "fix", "verify2", "decide",
+]);
+
+const PHASE_ORDER: { key: string; label: string }[] = [
+  { key: "scope", label: "范围确认" },
+  { key: "execute", label: "执行" },
+  { key: "verify", label: "验证" },
+  { key: "fix", label: "修复" },
+  { key: "verify2", label: "复验" },
+  { key: "decide", label: "决策" },
+];
+
+const STEP_PHASE_LABELS: Record<string, string> = {
+  scope: "范围确认",
+  verify: "验证",
+  fix: "修复",
+  verify2: "复验",
+  decide: "决策",
+};
+
+function stepSuffix(slice: WorkflowViewModelSlice): string {
+  return slice.step_id.split(".").pop() || "";
+}
+
+function slicePhaseLabel(slice: WorkflowViewModelSlice): string {
+  return STEP_PHASE_LABELS[stepSuffix(slice)] ?? "执行";
+}
+
+function phaseKeyOfSlice(slice: WorkflowViewModelSlice): string {
+  const suffix = stepSuffix(slice);
+  if (KNOWN_PHASE_KEYS.has(suffix)) return suffix;
+  return `custom:${slice.body_step_id || suffix || slice.step_id}`;
+}
+
+function buildPhases(
+  slices: WorkflowViewModelSlice[],
+): WorkflowViewModelPhase[] {
+  const buckets = new Map<string, WorkflowViewModelSlice[]>();
+  const customOrder: string[] = [];
+  for (const slice of slices) {
+    const key = phaseKeyOfSlice(slice);
+    const list = buckets.get(key);
+    if (list) list.push(slice);
+    else {
+      buckets.set(key, [slice]);
+      if (key.startsWith("custom:")) customOrder.push(key);
+    }
+  }
+  const labels = new Map<string, string>(
+    PHASE_ORDER.map(({ key, label }) => [key, label]),
+  );
+  for (const key of customOrder) {
+    labels.set(key, key.slice("custom:".length));
+  }
+  // v2 loop 的 body 自定义顺序优先；旧形状保持 scope → execute → … → decide。
+  const keys: { key: string; label: string }[] = customOrder.length > 0
+    ? [...new Set(slices.map(phaseKeyOfSlice))].map((key) => ({
+        key,
+        label: labels.get(key) ?? key,
+      }))
+    : PHASE_ORDER;
+  return keys.flatMap(({ key, label }) => {
+    const phaseSlices = buckets.get(key);
+    if (!phaseSlices || phaseSlices.length === 0) return [];
+    const status = aggregateWorkflowStatus(
+      phaseSlices.map((slice) => slice.status),
+    );
+    return [{
+      key,
+      label,
+      slices: phaseSlices,
+      ...withStatus(status),
+      done: countDone(phaseSlices),
+      total: phaseSlices.length,
+      subagent_count: phaseSlices.filter((slice) => slice.subagent_hint).length,
+      role_slug: phaseSlices[0].role_slug || "",
+    }];
+  });
+}
+
+function activeSliceOf(
+  slices: WorkflowViewModelSlice[],
+): WorkflowViewModelSlice | null {
+  return slices.find((slice) => (
+    slice.status === "running" || slice.status === "submitted"
+    || slice.status === "rejected" || slice.status === "failed"
+  )) ?? null;
+}
+
+function currentSliceOf(
+  slices: WorkflowViewModelSlice[],
+): WorkflowViewModelSlice | null {
+  return activeSliceOf(slices)
+    ?? slices.find((slice) => slice.status === "pending")
+    ?? null;
+}
+
+function finalizeCycle(
+  base: Omit<WorkflowViewModelCycle,
+    "active_slice" | "current_slice" | "phase_label" | "role_slug"
+    | "subagent_count" | "phases">,
+): WorkflowViewModelCycle {
+  const active = activeSliceOf(base.slices);
+  const current = currentSliceOf(base.slices);
+  return {
+    ...base,
+    active_slice: active,
+    current_slice: current,
+    phase_label: current ? slicePhaseLabel(current) : "完成",
+    role_slug: current?.role_slug || "",
+    subagent_count: base.slices.filter((slice) => slice.subagent_hint).length,
+    phases: buildPhases(base.slices),
+  };
+}
+
+function currentCycleOf(
+  cycles: WorkflowViewModelCycle[],
+): WorkflowViewModelCycle | null {
+  return cycles.find((cycle) => (
+    cycle.status === "running" || cycle.status === "rejected"
+  ))
+    ?? cycles.find((cycle) => cycle.status !== "approved")
+    ?? cycles[cycles.length - 1]
+    ?? null;
+}
+
+function finalizeLoop(
+  base: Omit<WorkflowViewModelLoop,
+    "current_cycle" | "current_slice" | "current_phase" | "current_progress"
+    | "total_cycles" | "done_cycles" | "total_steps" | "done_steps"
+    | "subagent_count" | "graph_deps">,
+  graphDeps: string[] = [],
+): WorkflowViewModelLoop {
+  const currentCycle = currentCycleOf(base.cycles);
+  return {
+    ...base,
+    current_cycle: currentCycle,
+    current_slice: currentCycle?.current_slice ?? null,
+    current_phase: currentCycle?.phase_label ?? "完成",
+    current_progress: currentCycle
+      ? `${currentCycle.done_count}/${currentCycle.slice_count}`
+      : "0/0",
+    total_cycles: base.cycles.length,
+    done_cycles: base.cycles.filter((cycle) => cycle.status === "approved").length,
+    total_steps: base.slices.length,
+    done_steps: countDone(base.slices),
+    subagent_count: base.slices.filter((slice) => slice.subagent_hint).length,
+    graph_deps: graphDeps,
+  };
+}
+
+function rawWorkflowSteps(
+  workflow: WorkflowFallbackInput | null | undefined,
+): WorkflowStep[] {
+  const raw = Array.isArray(workflow?.steps) ? workflow.steps : [];
+  return raw.filter(
+    (step) => (
+      Boolean(step) && typeof step === "object"
+      && typeof (step as unknown as WorkflowStep).step_id === "string"
+    ),
+  ) as unknown as WorkflowStep[];
+}
+
+function rawStepIndex(steps: WorkflowStep[]): Map<string, WorkflowStep> {
+  const byId = new Map<string, WorkflowStep>();
+  for (const step of steps) byId.set(step.step_id, step);
+  return byId;
+}
+
+function isDynamicRawStep(step: WorkflowStep): boolean {
+  return Boolean(step.source_step_id) || step.slice_kind === "loop_body";
+}
+
+function computeLoopGraphDeps(
+  loop: WorkflowViewModelLoop,
+  rawSteps: WorkflowStep[],
+): string[] {
+  if (rawSteps.length === 0) return [];
+  const byId = rawStepIndex(rawSteps);
+  const visualId = (stepId: string): string => {
+    const step = byId.get(stepId);
+    if (!step) return `step:${stepId}`;
+    if (step.loop_item_id) return `loop:${step.loop_item_id}`;
+    return isDynamicRawStep(step) ? `loop:${step.source_step_id}` : `step:${step.step_id}`;
+  };
+  const selfId = `loop:${loop.loop_id}`;
+  const deps = new Set<string>();
+  const sourceVisual = visualId(loop.loop_id);
+  if (sourceVisual && sourceVisual !== selfId) deps.add(sourceVisual);
+  for (const dep of byId.get(loop.loop_id)?.depends_on ?? []) {
+    const target = visualId(dep);
+    if (target !== selfId) deps.add(target);
+  }
+  if (loop.parent_loop_id) deps.add(`loop:${loop.parent_loop_id}`);
+  for (const step of rawSteps) {
+    if (step.source_step_id !== loop.loop_id) continue;
+    for (const depId of step.depends_on ?? []) {
+      if (byId.get(depId)?.kind === "external") deps.add(`step:${depId}`);
+    }
+  }
+  return [...deps];
+}
+
+function buildListEntries(
+  loops: WorkflowViewModelLoop[],
+  slices: WorkflowViewModelSlice[],
+  standalone: WorkflowViewModelSlice[],
+  rawSteps: WorkflowStep[],
+): WorkflowViewModelListEntry[] {
+  const sliceById = new Map(slices.map((slice) => [slice.step_id, slice]));
+  const loopById = new Map(loops.map((loop) => [loop.loop_id, loop]));
+  const entries: WorkflowViewModelListEntry[] = [];
+  const renderedLoops = new Set<string>();
+  const renderedSlices = new Set<string>();
+  const emitLoop = (id: string) => {
+    const loop = loopById.get(id);
+    if (!loop || renderedLoops.has(id)) return;
+    renderedLoops.add(id);
+    entries.push({ kind: "loop", loop });
+  };
+  const emitStandalone = () => {
+    for (const slice of standalone) {
+      if (slice.slice_kind === "loop_header") continue;
+      if (renderedSlices.has(slice.step_id)) continue;
+      renderedSlices.add(slice.step_id);
+      entries.push({ kind: "step", slice });
+    }
+  };
+  if (rawSteps.length === 0) {
+    emitStandalone();
+    for (const loop of loops) emitLoop(loop.loop_id);
+    return entries;
+  }
+  for (const raw of rawSteps) {
+    if (raw.slice_kind === "loop_header") {
+      emitLoop(text(raw.loop_item_id) || raw.step_id);
+      continue;
+    }
+    if (isDynamicRawStep(raw)) continue;
+    const slice = sliceById.get(raw.step_id);
+    if (slice && slice.slice_kind !== "loop_header") {
+      renderedSlices.add(slice.step_id);
+      entries.push({ kind: "step", slice });
+    }
+    emitLoop(raw.step_id);
+  }
+  for (const loop of loops) emitLoop(loop.loop_id);
+  emitStandalone();
+  return entries;
+}
+
+function statusCountsOf(
+  slices: WorkflowViewModelSlice[],
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const slice of slices) {
+    if (slice.slice_kind === "loop_header") continue;
+    counts[slice.status] = (counts[slice.status] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function assembleViewModel(
+  base: Omit<WorkflowViewModel,
+    "slices" | "status_counts" | "list_entries" | "execution">,
+  slices: WorkflowViewModelSlice[],
+  rawSteps: WorkflowStep[],
+): Omit<WorkflowViewModel, "execution"> {
+  const loops = base.loops.map((loop) => ({
+    ...loop,
+    graph_deps: computeLoopGraphDeps(loop, rawSteps),
+  }));
+  return {
+    ...base,
+    loops,
+    slices,
+    status_counts: statusCountsOf(slices),
+    list_entries: buildListEntries(loops, slices, base.standalone, rawSteps),
   };
 }
 
@@ -435,7 +949,7 @@ function toCycleFromSlicesInput(
   const status = text(raw.status)
     || aggregateWorkflowStatus(cycleSlices.map((slice) => slice.status));
   const loopId = textOrNull(raw.loop_item_id ?? raw.loop_id);
-  return {
+  return finalizeCycle({
     cycle_key: text(raw.cycle_key),
     title: textOrNull(raw.title),
     loop_id: loopId,
@@ -453,7 +967,7 @@ function toCycleFromSlicesInput(
     blocked_by: textList(raw.blocked_by),
     slices: cycleSlices,
     ...mergeWait(cycleSlices, raw),
-  };
+  });
 }
 
 function toLoopFromSlicesInput(
@@ -467,7 +981,7 @@ function toLoopFromSlicesInput(
   const concurrency: LoopConcurrency =
     text(raw.concurrency) === "parallel" ? "parallel" : "serial";
   const kind = loopKindOf(raw.kind);
-  return {
+  return finalizeLoop({
     loop_id: loopId,
     kind,
     kind_label: loopKindLabel(kind),
@@ -489,16 +1003,24 @@ function toLoopFromSlicesInput(
     cycles: loopCycles,
     slices: loopSlices,
     ...mergeWait(loopSlices, raw),
-  };
+  });
 }
 
 function viewModelFromSlices(
   input: WorkflowSlicesModelInput,
   workflow: WorkflowFallbackInput | null | undefined,
-): WorkflowViewModel {
+): Omit<WorkflowViewModel, "execution"> {
+  const rawSteps = rawWorkflowSteps(workflow);
+  const rawById = rawStepIndex(rawSteps);
   const slices = (Array.isArray(input.slices) ? input.slices : [])
     .filter((slice) => Boolean(slice) && typeof slice === "object")
-    .map(toSliceFromSlicesInput);
+    .map((raw) => {
+      const stepId = text(raw.step_id) || text(raw.slice_id);
+      return toSliceFromSlicesInput(
+        raw,
+        rawById.get(stepId) ?? rawById.get(text(raw.slice_id)) ?? null,
+      );
+    });
 
   const slicesByCycle = new Map<string, WorkflowViewModelSlice[]>();
   for (const slice of slices) {
@@ -537,7 +1059,7 @@ function viewModelFromSlices(
   const status = text(input.aggregate_status)
     || aggregateWorkflowStatus(executableSlices.map((slice) => slice.status));
 
-  return {
+  return assembleViewModel({
     workflow_id: text(input.workflow_id) || text(workflow?.id),
     task_id: text(input.task_id) || text(workflow?.task_id),
     source: "slices",
@@ -550,13 +1072,11 @@ function viewModelFromSlices(
     ),
     loops,
     cycles,
-    standalone: slices.filter((slice) => !slice.loop_id),
+    standalone: slices.filter(
+      (slice) => !slice.loop_id && slice.slice_kind !== "loop_header",
+    ),
     ...mergeWait(slices, input),
-  };
-}
-
-function isLoopHeader(step: WorkflowStepInput): boolean {
-  return step.slice_kind === "loop_header";
+  }, slices, rawSteps);
 }
 
 function isDynamicStep(step: WorkflowStepInput): boolean {
@@ -579,6 +1099,7 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
   const status = text(step.status) || "pending";
   const sliceKind = sliceKindOf({ slice_kind: step.slice_kind, loop_id: loopId });
   return {
+    slice_id: stepId,
     step_id: stepId,
     title: textOrNull(step.title),
     role_slug: textOrNull(step.role_slug),
@@ -590,6 +1111,9 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
     ...withStatus(status),
     pending_decision_id: textOrNull(step.pending_decision_id),
     criteria: criteriaOf(step.criteria),
+    run_id: textOrNull(step.run_id),
+    subagent_hint: Boolean(step.subagent_hint),
+    step: step as unknown as WorkflowStep,
     ...normalizeWait(step),
   };
 }
@@ -614,7 +1138,7 @@ function toFallbackCycle(
   const status = aggregateWorkflowStatus(
     cycleSlices.map((slice) => slice.status),
   );
-  return {
+  return finalizeCycle({
     cycle_key: cycleKey || groupKey,
     title: legacyCycleTitle(steps[0], cycleKey),
     loop_id: null,
@@ -629,19 +1153,14 @@ function toFallbackCycle(
     blocked_by: [],
     slices: cycleSlices,
     ...mergeWait(cycleSlices),
-  };
+  });
 }
 
 function viewModelFromSteps(
   workflow: WorkflowFallbackInput | null | undefined,
-): WorkflowViewModel {
-  const rawSteps = Array.isArray(workflow?.steps) ? workflow.steps : [];
-  const steps = rawSteps.filter(
-    (step): step is WorkflowStepInput => (
-      Boolean(step) && typeof step === "object"
-      && typeof (step as WorkflowStepInput).step_id === "string"
-    ),
-  );
+): Omit<WorkflowViewModel, "execution"> {
+  const rawSteps = rawWorkflowSteps(workflow);
+  const steps = rawSteps as unknown as WorkflowStepInput[];
 
   const loopOrder: string[] = [];
   const loopSteps = new Map<string, WorkflowStepInput[]>();
@@ -710,7 +1229,7 @@ function viewModelFromSteps(
         loopSlices.map((slice) => slice.status),
       );
       const parent = parentOf.get(loopId) ?? null;
-      return {
+      return finalizeLoop({
         loop_id: loopId,
         kind: null,
         kind_label: "",
@@ -727,7 +1246,7 @@ function viewModelFromSteps(
         cycles,
         slices: loopSlices,
         ...mergeWait(loopSlices),
-      };
+      });
     })
     .sort((a, b) => a.depth - b.depth);
 
@@ -740,7 +1259,7 @@ function viewModelFromSteps(
   const status = text(workflow?.aggregate_status)
     || aggregateWorkflowStatus(allSlices.map((slice) => slice.status));
 
-  return {
+  return assembleViewModel({
     workflow_id: text(workflow?.id),
     task_id: text(workflow?.task_id),
     source: "steps",
@@ -752,7 +1271,82 @@ function viewModelFromSteps(
     cycles,
     standalone,
     ...mergeWait(allSlices, workflow),
-  };
+  }, allSlices, rawSteps);
+}
+
+export interface LoopConcurrencyEntry {
+  loop_id: string;
+  concurrency: LoopConcurrency;
+  label: string;
+  parallel: boolean;
+}
+
+/** 工作流页用：逐 loop 暴露后端声明的并发方式（并行 cycle 可同时推进）。 */
+export function loopConcurrencyEntries(
+  view: Pick<WorkflowViewModel, "loops">,
+): LoopConcurrencyEntry[] {
+  return view.loops.map((loop) => ({
+    loop_id: loop.loop_id,
+    concurrency: loop.concurrency,
+    label: loop.concurrency_label,
+    parallel: loop.parallel,
+  }));
+}
+
+/** 看板用：把每个 slice 的细化准则与所属 cycle 要求并排成一行。 */
+export interface SliceCriteriaRow {
+  cycle_key: string;
+  cycle_title: string | null;
+  cycle_entry: string[];
+  cycle_acceptance: string[];
+  slice_step_id: string;
+  slice_title: string | null;
+  slice_role: string | null;
+  criteria: SliceCriteriaView | null;
+}
+
+export function sliceCriteriaRows(
+  view: Pick<WorkflowViewModel, "loops" | "standalone">,
+): SliceCriteriaRow[] {
+  const rows: SliceCriteriaRow[] = [];
+  for (const loop of view.loops) {
+    for (const cycle of loop.cycles) {
+      for (const slice of cycle.slices) {
+        rows.push({
+          cycle_key: cycle.cycle_key,
+          cycle_title: cycle.title,
+          cycle_entry: cycle.entry ?? [],
+          cycle_acceptance: cycle.acceptance ?? [],
+          slice_step_id: slice.step_id,
+          slice_title: slice.title,
+          slice_role: slice.role_slug,
+          criteria: slice.criteria,
+        });
+      }
+    }
+  }
+  for (const slice of view.standalone) {
+    rows.push({
+      cycle_key: "",
+      cycle_title: null,
+      cycle_entry: [],
+      cycle_acceptance: [],
+      slice_step_id: slice.step_id,
+      slice_title: slice.title,
+      slice_role: slice.role_slug,
+      criteria: slice.criteria,
+    });
+  }
+  return rows;
+}
+
+/** 缺失或格式非法的准则记录：只用于提醒，不阻止任何操作。 */
+export function missingCriteriaSlices(
+  view: Pick<WorkflowViewModel, "loops" | "standalone">,
+): SliceCriteriaRow[] {
+  return sliceCriteriaRows(view).filter(
+    (row) => row.criteria !== null && !row.criteria.present,
+  );
 }
 
 /**
@@ -765,6 +1359,7 @@ function viewModelFromSteps(
 export function buildWorkflowViewModel(
   slicesResponse: WorkflowSlicesModelInput | WorkflowSlices | null | undefined,
   workflow: WorkflowFallbackInput | Workflow | null | undefined,
+  execution?: WorkflowExecutionInput | null,
 ): WorkflowViewModel {
   const hasSlicesModel = Boolean(
     slicesResponse
@@ -772,13 +1367,530 @@ export function buildWorkflowViewModel(
       || (slicesResponse.loops?.length ?? 0) > 0
       || (slicesResponse.cycles?.length ?? 0) > 0),
   );
-  if (hasSlicesModel) {
-    return viewModelFromSlices(
-      slicesResponse as WorkflowSlicesModelInput,
-      workflow as WorkflowFallbackInput | null | undefined,
-    );
+  const primary = hasSlicesModel
+    ? viewModelFromSlices(
+        slicesResponse as WorkflowSlicesModelInput,
+        workflow as WorkflowFallbackInput | null | undefined,
+      )
+    : viewModelFromSteps(
+        workflow as WorkflowFallbackInput | null | undefined,
+      );
+  return {
+    ...primary,
+    execution: buildExecutionBoard(execution, primary),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Execution board (canonical /cycles + /execution-slices read model)
+// ---------------------------------------------------------------------------
+
+export const EXEC_CYCLE_TERM = "迭代";
+export const EXEC_SLICE_TERM = "块";
+
+export interface WorkingSetView {
+  available: boolean;
+  version: number | null;
+  label: string;
+  tone: StatusTone;
+}
+
+export interface EvidenceView {
+  available: boolean;
+  status: string | null;
+  label: string;
+  tone: StatusTone;
+}
+
+export interface CandidateView {
+  available: boolean;
+  ref: string | null;
+  status: string | null;
+  label: string;
+  tone: StatusTone;
+}
+
+export interface SubIssueCard {
+  deliverables: string[];
+  blockers: string[];
+  hasDeliverables: boolean;
+  hasBlockers: boolean;
+}
+
+export interface ExecutionSliceView {
+  sliceId: string;
+  stepId: string | null;
+  logicalStepId: string | null;
+  cycleId: string | null;
+  cycleKey: string | null;
+  loopItemId: string | null;
+  isEntrySlice: boolean;
+  status: string;
+  roleSlug: string | null;
+  title: string | null;
+  sliceKind: string | null;
+  sliceIndex: number | null;
+  dependsOn: string[];
+  cycleBlockedBy: string[];
+  workingSet: WorkingSetView;
+  evidence: EvidenceView;
+  candidate: CandidateView;
+  pendingDecisionId: string | null;
+  waitingForHuman: boolean;
+  waitingReason: string | null;
+  waitingSince: string | null;
+  cyclePhase: CyclePhase | null;
+}
+
+export interface ExecutionCycleView {
+  cycleId: string;
+  cycleKey: string | null;
+  loopItemId: string | null;
+  title: string | null;
+  state: string;
+  status: string;
+  sliceCount: number;
+  doneCount: number;
+  entrySliceId: string | null;
+  entryLogicalStepId: string | null;
+  delivers: string[];
+  acceptance: string[];
+  entry: string[];
+  blockedBy: string[];
+  splitPlanId: string | null;
+  workingSet: WorkingSetView;
+  evidence: EvidenceView;
+  candidate: CandidateView;
+  subIssue: SubIssueCard;
+  slices: ExecutionSliceView[];
+  phase: CyclePhase | null;
+  pendingDecisionCount: number;
+  waitingForHuman: boolean;
+  waitingReason: string | null;
+  waitingSince: string | null;
+}
+
+export interface ExecutionLoopView {
+  loopItemId: string;
+  status: string;
+  sliceCount: number;
+  doneCount: number;
+  cycleCount: number;
+}
+
+export type ExecutionPhase = "empty" | "published" | "running" | "done";
+
+export const EXECUTION_PHASE_META: Record<ExecutionPhase, WorkflowStatusMeta> = {
+  empty: { label: "尚无执行实例", tone: "gray" },
+  published: { label: "已发布", tone: "green" },
+  running: { label: "执行中", tone: "yellow" },
+  done: { label: "已完成", tone: "green" },
+};
+
+export interface ExecutionBoard {
+  workflowId: string;
+  cycles: ExecutionCycleView[];
+  standalone: ExecutionSliceView[];
+  unmatched: ExecutionSliceView[];
+  loops: ExecutionLoopView[];
+  totalCycles: number;
+  totalSlices: number;
+  phase: ExecutionPhase;
+  phaseLabel: string;
+}
+
+export interface WorkflowExecutionInput {
+  cycles?: unknown;
+  slices?: unknown;
+}
+
+function countOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** git:<sha> / artifact:<digest> 等不可变引用只展示短摘要。 */
+export function shortRef(ref: string, size = 8): string {
+  if (ref.length <= size * 2) return ref;
+  const [prefix, value] = ref.includes(":")
+    ? [ref.slice(0, ref.indexOf(":") + 1), ref.slice(ref.indexOf(":") + 1)]
+    : ["", ref];
+  return `${prefix}${value.slice(0, size)}…`;
+}
+
+const EVIDENCE_LABELS: Record<string, WorkflowStatusMeta> = {
+  recorded: { label: "验收证据已记录", tone: "green" },
+  used_for_release: { label: "证据已用于发布", tone: "green" },
+  accepted_for_review: { label: "证据已受理", tone: "green" },
+  submitted: { label: "证据待核验", tone: "yellow" },
+  invalidated: { label: "证据已失效", tone: "red" },
+  rejected: { label: "证据被驳回", tone: "red" },
+};
+
+function evidenceView(source: Record<string, unknown>): EvidenceView {
+  const status = text(source.acceptance_evidence_status)
+    || text(source.evidence_status);
+  if (!status) {
+    return {
+      available: false, status: null,
+      label: "暂无验收证据", tone: "gray",
+    };
   }
-  return viewModelFromSteps(
-    workflow as WorkflowFallbackInput | null | undefined,
-  );
+  const meta = EVIDENCE_LABELS[status] ?? { label: status, tone: "gray" as StatusTone };
+  return { available: true, status, label: meta.label, tone: meta.tone };
+}
+
+function candidateView(source: Record<string, unknown>): CandidateView {
+  const ref = textOrNull(source.candidate_version_ref);
+  const status = textOrNull(source.candidate_status);
+  if (!ref && !status) {
+    return {
+      available: false, ref: null, status: null,
+      label: "候选版本待登记", tone: "gray",
+    };
+  }
+  const label = ref
+    ? `候选 ${shortRef(ref)}${status ? ` · ${status}` : ""}`
+    : `候选 ${status}`;
+  return {
+    available: true, ref, status, label,
+    tone: status && /reject|invalid|fail/i.test(status) ? "red" : "green",
+  };
+}
+
+function workingSetView(source: Record<string, unknown>): WorkingSetView {
+  const version = countOrNull(source.working_set_version);
+  const bound = Boolean(text(source.working_set_id));
+  if (version !== null && version > 0) {
+    return {
+      available: true, version,
+      label: `Working Set v${version}`, tone: "green",
+    };
+  }
+  if (bound) {
+    return {
+      available: true, version: null,
+      label: "Working Set 已绑定", tone: "green",
+    };
+  }
+  return {
+    available: false, version: null,
+    label: "Working Set 未发布", tone: "gray",
+  };
+}
+
+function subIssueCardOf(
+  cycle: Record<string, unknown>,
+  slices: ExecutionSliceView[],
+): SubIssueCard {
+  const deliverables = textList(cycle.delivers);
+  const blockers = textList(cycle.blocked_by);
+  if (blockers.length === 0) {
+    for (const slice of slices) {
+      for (const key of slice.cycleBlockedBy) {
+        if (!blockers.includes(key)) blockers.push(key);
+      }
+    }
+  }
+  return {
+    deliverables,
+    blockers,
+    hasDeliverables: deliverables.length > 0,
+    hasBlockers: blockers.length > 0,
+  };
+}
+
+function toExecutionSliceView(slice: ExecutionSlice): ExecutionSliceView {
+  return {
+    sliceId: text(slice.slice_id),
+    stepId: textOrNull(slice.step_id),
+    logicalStepId: textOrNull(slice.logical_step_id),
+    cycleId: textOrNull(slice.cycle_id),
+    cycleKey: textOrNull(slice.cycle_key),
+    loopItemId: textOrNull(slice.loop_item_id),
+    isEntrySlice: slice.is_entry_slice === true,
+    status: text(slice.status) || "pending",
+    roleSlug: textOrNull(slice.role_slug),
+    title: textOrNull(slice.title),
+    sliceKind: textOrNull(slice.slice_kind),
+    sliceIndex: countOrNull(slice.slice_index),
+    dependsOn: textList(slice.depends_on),
+    cycleBlockedBy: textList(slice.cycle_blocked_by),
+    workingSet: workingSetView(slice as unknown as Record<string, unknown>),
+    evidence: evidenceView(slice as unknown as Record<string, unknown>),
+    candidate: candidateView(slice as unknown as Record<string, unknown>),
+    pendingDecisionId: null,
+    waitingForHuman: false,
+    waitingReason: null,
+    waitingSince: null,
+    cyclePhase: null,
+  };
+}
+
+function toExecutionCycleView(
+  cycle: ExecutionCycle,
+  slices: ExecutionSliceView[],
+): ExecutionCycleView {
+  const raw = cycle as unknown as Record<string, unknown>;
+  const serverDone = countOrNull(cycle.done_count);
+  const serverSliceCount = countOrNull(cycle.slice_count);
+  const doneCount = serverDone
+    ?? slices.filter((slice) => isDoneStatus(slice.status)).length;
+  return {
+    cycleId: text(cycle.cycle_id),
+    cycleKey: textOrNull(cycle.cycle_key),
+    loopItemId: textOrNull(cycle.loop_item_id),
+    title: textOrNull(cycle.title),
+    state: text(cycle.state) || "published",
+    status: text(cycle.status) || "pending",
+    sliceCount: serverSliceCount ?? slices.length,
+    doneCount,
+    entrySliceId: textOrNull(cycle.entry_slice_id),
+    entryLogicalStepId: textOrNull(cycle.entry_logical_step_id),
+    delivers: textList(cycle.delivers),
+    acceptance: textList(cycle.acceptance),
+    entry: textList(cycle.entry),
+    blockedBy: textList(cycle.blocked_by),
+    splitPlanId: textOrNull(cycle.split_plan_id),
+    workingSet: workingSetView(raw),
+    evidence: evidenceView(raw),
+    candidate: candidateView(raw),
+    subIssue: subIssueCardOf(raw, slices),
+    slices,
+    phase: null,
+    pendingDecisionCount: 0,
+    waitingForHuman: false,
+    waitingReason: null,
+    waitingSince: null,
+  };
+}
+
+function executionSummary(
+  data: Record<string, unknown>,
+): ExecutionSummary | undefined {
+  if (!isRecord(data.summary)) return undefined;
+  return {
+    done_count: numberOr(data.summary.done_count, 0),
+    total_count: numberOr(data.summary.total_count, 0),
+    aggregate_status: text(data.summary.aggregate_status) || "pending",
+  };
+}
+
+function parseExecutionCycles(payload: unknown): ExecutionCyclesResponse {
+  const data = isRecord(payload) ? payload : {};
+  const cycles = (Array.isArray(data.cycles) ? data.cycles : [])
+    .filter(isRecord) as unknown as ExecutionCycle[];
+  const loops = (Array.isArray(data.loops) ? data.loops : [])
+    .filter(isRecord) as unknown as ExecutionCyclesResponse["loops"];
+  return {
+    workflow_id: text(data.workflow_id),
+    cycles,
+    loops,
+    summary: executionSummary(data),
+    total: numberOr(data.total, 0) || cycles.length,
+    limit: countOrNull(data.limit),
+    offset: numberOr(data.offset, 0),
+  };
+}
+
+function parseExecutionSlices(payload: unknown): ExecutionSlicesResponse {
+  const data = isRecord(payload) ? payload : {};
+  const slices = (Array.isArray(data.slices) ? data.slices : [])
+    .filter(isRecord) as unknown as ExecutionSlice[];
+  return {
+    workflow_id: text(data.workflow_id),
+    slices,
+    summary: executionSummary(data),
+    total: numberOr(data.total, 0) || slices.length,
+    limit: countOrNull(data.limit),
+    offset: numberOr(data.offset, 0),
+  };
+}
+
+function isActiveStatus(status: string): boolean {
+  return status === "running" || status === "submitted"
+    || status === "rejected" || status === "failed";
+}
+
+function computeExecutionPhase(
+  totalCycles: number,
+  totalSlices: number,
+  slices: ExecutionSliceView[],
+): ExecutionPhase {
+  if (totalCycles === 0 && totalSlices === 0) return "empty";
+  const aggregate = aggregateWorkflowStatus(slices.map((slice) => slice.status));
+  if (slices.some((slice) => isActiveStatus(slice.status))
+    || isActiveStatus(aggregate)) {
+    return "running";
+  }
+  if (slices.length > 0 && slices.every((slice) => isDoneStatus(slice.status))) {
+    return "done";
+  }
+  return "published";
+}
+
+function computeExecutionPhaseFromSummary(
+  summary: ExecutionSummary,
+): ExecutionPhase {
+  if (summary.total_count === 0) return "empty";
+  if (summary.done_count >= summary.total_count) return "done";
+  if (isActiveStatus(summary.aggregate_status)) return "running";
+  return "published";
+}
+
+function cycleLookup(
+  primary: Pick<WorkflowViewModel, "cycles" | "slices">,
+) {
+  const byLoopKey = new Map<string, WorkflowViewModelCycle>();
+  const byKey = new Map<string, WorkflowViewModelCycle>();
+  for (const cycle of primary.cycles) {
+    byLoopKey.set(`${text(cycle.loop_id)}::${cycle.cycle_key}`, cycle);
+    if (!byKey.has(cycle.cycle_key)) byKey.set(cycle.cycle_key, cycle);
+  }
+  const find = (
+    loopItemId: string | null | undefined,
+    cycleKey: string | null | undefined,
+  ): WorkflowViewModelCycle | null => {
+    const key = text(cycleKey);
+    return byLoopKey.get(`${text(loopItemId)}::${key}`)
+      ?? (key ? byKey.get(key) ?? null : null);
+  };
+  const sliceById = new Map<string, WorkflowViewModelSlice>();
+  for (const slice of primary.slices) {
+    sliceById.set(slice.step_id, slice);
+    sliceById.set(slice.slice_id, slice);
+  }
+  return { find, sliceById };
+}
+
+function enrichExecutionBoard(
+  board: ExecutionBoard,
+  primary: Pick<WorkflowViewModel, "cycles" | "slices">,
+): ExecutionBoard {
+  const { find, sliceById } = cycleLookup(primary);
+  const enrichSlice = (
+    slice: ExecutionSliceView,
+    fallbackCycle?: WorkflowViewModelCycle | null,
+  ): ExecutionSliceView => {
+    const primarySlice = sliceById.get(slice.sliceId)
+      ?? (slice.stepId ? sliceById.get(slice.stepId) : undefined);
+    const primaryCycle = find(slice.loopItemId, slice.cycleKey)
+      ?? fallbackCycle
+      ?? (primarySlice ? find(primarySlice.loop_id, primarySlice.cycle_key) : null);
+    const waitSource = primarySlice ?? primaryCycle;
+    return {
+      ...slice,
+      pendingDecisionId: primarySlice?.pending_decision_id ?? null,
+      waitingForHuman: waitSource?.waiting_for_human ?? false,
+      waitingReason: waitSource?.waiting_reason ?? null,
+      waitingSince: waitSource?.waiting_since ?? null,
+      cyclePhase: primaryCycle?.phase ?? null,
+    };
+  };
+  const cycles = board.cycles.map((cycle) => {
+    const primaryCycle = find(cycle.loopItemId, cycle.cycleKey);
+    return {
+      ...cycle,
+      phase: primaryCycle?.phase ?? null,
+      pendingDecisionCount: primaryCycle?.pending_decision_count ?? 0,
+      waitingForHuman: primaryCycle?.waiting_for_human ?? false,
+      waitingReason: primaryCycle?.waiting_reason ?? null,
+      waitingSince: primaryCycle?.waiting_since ?? null,
+      slices: cycle.slices.map((slice) => enrichSlice(slice, primaryCycle)),
+    };
+  });
+  return {
+    ...board,
+    cycles,
+    standalone: board.standalone.map((slice) => enrichSlice(slice)),
+    unmatched: board.unmatched.map((slice) => enrichSlice(slice)),
+  };
+}
+
+function buildExecutionBoard(
+  input: WorkflowExecutionInput | null | undefined,
+  primary: Pick<WorkflowViewModel, "cycles" | "slices">,
+): ExecutionBoard {
+  const cyclesResponse = input?.cycles == null
+    ? null : parseExecutionCycles(input.cycles);
+  const slicesResponse = input?.slices == null
+    ? null : parseExecutionSlices(input.slices);
+  const cyclesRaw = cyclesResponse?.cycles ?? [];
+  const slicesRaw = slicesResponse?.slices ?? [];
+  const slices = slicesRaw.map(toExecutionSliceView);
+
+  const byCycle = new Map<string, ExecutionSliceView[]>();
+  for (const slice of slices) {
+    if (!slice.cycleId) continue;
+    const list = byCycle.get(slice.cycleId);
+    if (list) list.push(slice);
+    else byCycle.set(slice.cycleId, [slice]);
+  }
+  const cycles = cyclesRaw.map((cycle) => {
+    const cycleId = text(cycle.cycle_id);
+    return toExecutionCycleView(cycle, byCycle.get(cycleId) ?? []);
+  });
+  const known = new Set(cycles.map((cycle) => cycle.cycleId));
+  const standalone: ExecutionSliceView[] = [];
+  const unmatched: ExecutionSliceView[] = [];
+  for (const slice of slices) {
+    if (!slice.cycleId) standalone.push(slice);
+    else if (!known.has(slice.cycleId)) unmatched.push(slice);
+  }
+  const loops: ExecutionLoopView[] = (cyclesResponse?.loops ?? []).map((loop) => ({
+    loopItemId: text(loop.loop_item_id),
+    status: text(loop.status) || "pending",
+    sliceCount: numberOr(loop.slice_count, 0),
+    doneCount: numberOr(loop.done_count, 0),
+    cycleCount: numberOr(loop.cycle_count, 0),
+  }));
+  const summary = slicesResponse?.summary ?? cyclesResponse?.summary;
+  const totalSlices = summary?.total_count ?? slices.length;
+  const phase = summary
+    ? computeExecutionPhaseFromSummary(summary)
+    : computeExecutionPhase(cycles.length, totalSlices, slices);
+  return enrichExecutionBoard({
+    workflowId: text(cyclesResponse?.workflow_id)
+      || text(slicesResponse?.workflow_id),
+    cycles,
+    standalone,
+    unmatched,
+    loops,
+    totalCycles: cycles.length,
+    totalSlices,
+    phase,
+    phaseLabel: EXECUTION_PHASE_META[phase].label,
+  }, primary);
+}
+
+/** 入口 Slice 徽标：优先用 cycle 声明的 entry_slice_id，退回 Slice 标记。 */
+export function isEntrySlice(
+  cycle: ExecutionCycleView,
+  slice: ExecutionSliceView,
+): boolean {
+  if (slice.isEntrySlice) return true;
+  return Boolean(cycle.entrySliceId && cycle.entrySliceId === slice.sliceId);
+}
+
+/** 入口 Slice 的显示名：logical_step_id 优先，其次 slice_id。 */
+export function entrySliceLabel(cycle: ExecutionCycleView): string {
+  if (cycle.entryLogicalStepId) return cycle.entryLogicalStepId;
+  if (cycle.entrySliceId) return shortRef(cycle.entrySliceId, 10);
+  return "未声明";
+}
+
+/** Cycle 卡标题：cycle_key + title，身份另在 mono 中显示。 */
+export function cycleCardTitle(cycle: ExecutionCycleView): string {
+  const key = cycle.cycleKey || shortRef(cycle.cycleId, 10);
+  return cycle.title && cycle.title !== cycle.cycleKey
+    ? `${key} · ${cycle.title}`
+    : key;
+}
+
+/** Slice 卡标题：logical_step_id 优先，其次 slice_id。 */
+export function sliceCardTitle(slice: ExecutionSliceView): string {
+  return slice.logicalStepId || slice.title || shortRef(slice.sliceId, 12);
+}
+
+export function sliceProgress(cycle: ExecutionCycleView): string {
+  return `${cycle.doneCount}/${cycle.sliceCount} ${EXEC_SLICE_TERM}`;
 }

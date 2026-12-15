@@ -2,49 +2,47 @@ import type {
   Workflow, WorkflowGraphResponse, WorkflowMetrics,
 } from "../api/client";
 import type { TaskStatus, WorkflowStepStatus } from "../generated/statusVocabulary";
-import { STATUS_META } from "../workflowGroups";
-import { LOOP_TERM, SLICE_TERM } from "../sliceModel";
 import {
+  STATUS_META,
   loopConcurrencyEntries,
   missingCriteriaSlices,
   sliceCriteriaRows,
-  type WorkflowView,
-} from "../workflowView";
+  WAITING_HUMAN_META,
+  waitingFactTitle,
+  type WorkflowViewModel,
+} from "../workflowViewModel";
+import { LOOP_TERM, SLICE_TERM } from "../sliceModel";
 import { workflowStatusLabel } from "../statusPresentation";
 import { formatDuration } from "../time";
 import { Icon } from "./Icon";
 import { WEIGHT_META } from "./WorkflowWeightDialog";
 import { delegationMetricItems } from "../delegationObservability";
-import { isDoneStatus } from "../stepProgress";
 
-export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
+export function WorkflowSummary({ workflow, taskStatus, metrics, diff, viewModel }: {
   workflow: Workflow;
   taskStatus: TaskStatus;
   metrics: WorkflowMetrics | null;
   diff: WorkflowGraphResponse | null;
-  view?: WorkflowView | null;
+  viewModel: WorkflowViewModel;
 }) {
-  // loop header 是聚合节点，不计入块进度。进度数字以服务端 canonical
-  // Slice 读模型为准；本地步骤只在旧负载缺少计数字段时兜底。
-  const blocks = workflow.steps.filter((s) => s.slice_kind !== "loop_header");
-  const total = workflow.total_count ?? blocks.length;
-  const done = workflow.done_count
-    ?? blocks.filter((s) => isDoneStatus(s.status)).length;
+  // 进度与状态计数只消费唯一 WorkflowViewModel；loop header 已排除。
+  const total = viewModel.total_count;
+  const done = viewModel.done_count;
   const percent = total ? Math.round((done / total) * 100) : 0;
   const stateLabel = workflowStatusLabel(workflow.status, taskStatus);
-  const loopConcurrency = view ? loopConcurrencyEntries(view) : [];
+  const loopConcurrency = loopConcurrencyEntries(viewModel);
   const parallelLoops = loopConcurrency.filter((entry) => entry.parallel);
   const counts = (Object.keys(STATUS_META) as WorkflowStepStatus[])
     .map((status) => ({
       status,
-      count: blocks.filter((s) => s.status === status).length,
+      count: viewModel.status_counts[status] ?? 0,
     }))
     .filter(({ status, count }) => count > 0 && status !== "approved");
   const feedbackRules = workflow.definition?.feedback_rules ?? [];
   const verification = workflow.definition?.verification ?? [];
   // T16：slice 细化准则与 cycle 要求一起在看板展示；缺失仅提醒、不阻断。
-  const criteriaRows = view ? sliceCriteriaRows(view) : [];
-  const missingCriteria = view ? missingCriteriaSlices(view) : [];
+  const criteriaRows = sliceCriteriaRows(viewModel);
+  const missingCriteria = missingCriteriaSlices(viewModel);
 
   return (
     <div className={`wf-summary is-${workflow.status}`}>
@@ -72,6 +70,18 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
           <span className="chip wf-summary-criteria-missing"
             title="这些 slice 尚未用 anvil-slice-criteria 记录细化准则；仅提醒，不阻断提交">
             准则缺失 {missingCriteria.length}
+          </span>
+        )}
+        {viewModel.pending_decision_count > 0 && (
+          <span className="chip wf-summary-decisions"
+            title="当前 pending 的人工决策数量">
+            待决策 {viewModel.pending_decision_count}
+          </span>
+        )}
+        {viewModel.waiting_for_human && (
+          <span className="chip wf-summary-waiting"
+            title={waitingFactTitle(viewModel)}>
+            {WAITING_HUMAN_META.label}
           </span>
         )}
         <div className="wf-summary-progress">

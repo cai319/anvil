@@ -15,7 +15,7 @@ import { stripSliceCriteria } from "../internalMarkers";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { formatClock, formatDateTime, formatDuration, secondsBetween } from "../time";
-import { STATUS_META, isLoopHeader } from "../workflowGroups";
+import { STATUS_META, isLoopHeader } from "../workflowViewModel";
 import { METRIC_TIPS } from "../metricsHelp";
 import { runStatusShortLabel } from "../statusPresentation";
 import { isDoneStatus } from "../stepProgress";

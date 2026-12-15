@@ -577,20 +577,6 @@
           "path": "backend/anvil/db/migrations.py"
         },
         {
-          "surface": "frontend",
-          "name": "body_step_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/sliceModel.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "body_step_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/workflowView.ts"
-        },
-        {
           "surface": "db",
           "name": "body_step_id",
           "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
@@ -630,6 +616,13 @@
           "path": "frontend/src/testUtils.ts",
           "reason": "test-only helper maps legacy test fixture aliases to canonical fields; names are never emitted",
           "remove_in": "n/a (test helper)"
+        },
+        {
+          "surface": "frontend",
+          "name": "body_step_id",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
+          "remove_in": "#242",
+          "path": "frontend/src/workflowViewModel.ts"
         }
       ]
     },
@@ -838,20 +831,6 @@
           "path": "backend/anvil/db/migrations.py"
         },
         {
-          "surface": "frontend",
-          "name": "loop_header_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/sliceModel.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "loop_header_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/workflowView.ts"
-        },
-        {
           "surface": "db",
           "name": "loop_header_id",
           "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
@@ -926,34 +905,6 @@
           "path": "frontend/src/pages/WorkflowGraph.tsx"
         },
         {
-          "surface": "frontend",
-          "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/taskDetail/useTaskDetailData.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/sliceModel.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/workflowGroups.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/workflowView.ts"
-        },
-        {
           "surface": "db",
           "name": "loop_id",
           "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
@@ -993,6 +944,20 @@
           "path": "frontend/src/testUtils.ts",
           "reason": "test-only helper maps legacy test fixture aliases to canonical fields; names are never emitted",
           "remove_in": "n/a (test helper)"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
+          "remove_in": "#242",
+          "path": "frontend/src/workflowViewModel.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
+          "remove_in": "#242",
+          "path": "frontend/src/pages/taskDetail/TaskWorkflowPanel.tsx"
         }
       ]
     },

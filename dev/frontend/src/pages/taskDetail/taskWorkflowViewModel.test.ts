@@ -121,4 +121,49 @@ describe("buildTaskDetailWorkflowViewModel", () => {
     const second = buildTaskDetailWorkflowViewModel(wf, sl);
     expect(first).toEqual(second);
   });
+
+  it("scopes execution read models to the displayed workflow", () => {
+    const wf = workflow("W1");
+    const sl = slices("W1");
+    const cycles = {
+      workflow_id: "W1",
+      cycles: [{
+        cycle_id: "cyc_1", cycle_key: "c1", loop_item_id: "L1",
+        title: "认证", state: "published", status: "running",
+        slice_count: 1, done_count: 0, entry_slice_id: "L1.c1.implement",
+        entry_logical_step_id: "implement", delivers: [], acceptance: [],
+        entry: [], blocked_by: [],
+      }],
+      loops: [],
+      total: 1,
+    };
+    const executionSlices = {
+      workflow_id: "W1",
+      slices: [{
+        slice_id: "L1.c1.implement", step_id: "L1.c1.implement",
+        logical_step_id: "implement", cycle_id: "cyc_1", cycle_key: "c1",
+        loop_item_id: "L1", is_entry_slice: true, status: "running",
+        role_slug: "dev", title: "实现", slice_kind: "loop_slice",
+        slice_index: 0, depends_on: [], cycle_blocked_by: [],
+      }],
+      total: 1,
+    };
+
+    const matched = buildTaskDetailWorkflowViewModel(wf, sl, {
+      cycles, slices: executionSlices,
+    });
+    expect(matched?.execution.cycles[0].cycleId).toBe("cyc_1");
+    expect(matched?.execution.cycles[0].slices[0]).toMatchObject({
+      pendingDecisionId: null,
+      waitingForHuman: true,
+      waitingReason: "decision_pending",
+    });
+
+    const stale = buildTaskDetailWorkflowViewModel(wf, sl, {
+      cycles: { ...cycles, workflow_id: "W-OLD" },
+      slices: { ...executionSlices, workflow_id: "W-OLD" },
+    });
+    expect(stale?.execution.cycles).toEqual([]);
+    expect(stale?.execution.standalone).toEqual([]);
+  });
 });
