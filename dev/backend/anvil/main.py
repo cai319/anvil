@@ -287,6 +287,7 @@ def create_app(
     """
     cfg = cfg or {}
     path = _db_path(cfg.get("db_url"))
+    graph_db_path = _graph_db_path(path)
     if path != ":memory:":
         data_dir = Path(path).parent
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -323,6 +324,15 @@ def create_app(
     clarification_service.backfill_ledger_once(_init)
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)
+    # #452: 启动时一次幂等孤儿清理（checkpoint 线程、workspace/run home/日志/
+    # 沙箱目录）；保留期清理由调度维护 phase 执行。
+    try:
+        from .services import history_retention as history_retention_service
+        history_retention_service.register_graph_db_path(path, graph_db_path)
+        history_retention_service.startup_cleanup(
+            _init, graph_db_path=graph_db_path)
+    except Exception:  # noqa: BLE001 —— 孤儿清理失败不阻断启动
+        logger.exception("startup orphan cleanup failed")
     # HumanTodo is the inbox source of truth: materialize after orphan cleanup,
     # before serving reads. A failure must not prevent startup; the scheduler retries.
     try:
@@ -351,7 +361,6 @@ def create_app(
 
     # 编排控制面：同步 LangGraph + SqliteSaver（长驻 app 生命周期）。
     # 可注入编译好的图/检查点/编排器；未注入时按生产默认构造。
-    graph_db_path = _graph_db_path(path)
     if checkpointer is _UNSET:
         checkpointer = get_checkpointer(graph_db_path)
     if graph is _UNSET:
@@ -418,7 +427,8 @@ def create_app(
     # 默认调度器直接持有当前 daemon（不再依赖它去查全局 manager）。
     if scheduler is _UNSET:
         scheduler = (
-            Scheduler(path, orchestrator, daemon=role_daemon)
+            Scheduler(path, orchestrator, daemon=role_daemon,
+                      graph_db_path=graph_db_path)
             if cfg_scheduler_enabled else None
         )
     if eval_worker is _UNSET:

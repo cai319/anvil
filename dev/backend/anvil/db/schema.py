@@ -80,6 +80,7 @@ from .migrations import (
     _migrate_notes_metadata,
     _migrate_notes_repo_ids_v2,
     _migrate_repo_split_v1,
+    _migrate_retention_indexes_v1,
     _migrate_schema_v170,
     _migrate_schema_v171,
     _migrate_schema_v172,
@@ -125,6 +126,15 @@ from . import queries
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
+    # New databases use incremental auto-vacuum so retention cleanup can
+    # reclaim free pages without a full VACUUM on every pass.
+    try:
+        has_tables = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone()
+        if has_tables is None:
+            conn.execute("PRAGMA auto_vacuum=INCREMENTAL").fetchall()
+    except sqlite3.OperationalError:
+        pass
     conn.executescript(SCHEMA)
     try:
         conn.execute(FTS_SCHEMA)
@@ -554,6 +564,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # #351: tasks columns recording who/when accepted assumption/risk impact.
     _migrate_clarification_scope_ack_v1(conn)
     _migrate_lobby_indexes_v1(conn)
+    # #452: retention/history query indexes (idempotent; same-v5 restart safe).
+    _migrate_retention_indexes_v1(conn)
     _migrate_sandbox_v160(conn)
     _migrate_sandbox_jobs_v160(conn)
     _migrate_slice_spec_v1(conn)

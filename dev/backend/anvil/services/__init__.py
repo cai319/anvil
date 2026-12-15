@@ -26,7 +26,7 @@ _MODULES = frozenset({
     "evidence", "evidence_release", "eval_runner",
     "eval_suite", "experience_capture", "failure_attribution", "features",
     "finding_artifacts", "findings", "governance",
-    "harvest", "hitl_metrics", "human_todo_sources", "human_todos",
+    "harvest", "history_retention", "hitl_metrics", "human_todo_sources", "human_todos",
     "human_wait", "inbox",
     "interrupt_policy",
     "issue_tracker",

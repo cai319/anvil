@@ -67,6 +67,8 @@ SLOW_PHASES = frozenset({
 PHASE_INTERVALS = {
     "maintenance.consolidate_lessons":
         "LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS",
+    "maintenance.history_retention":
+        "HISTORY_RETENTION_INTERVAL_SECONDS",
 }
 
 
@@ -87,9 +89,10 @@ class Scheduler(
     ReconcilePhases,
 ):
     def __init__(self, db_path: str, orchestrator, interval: float | None = None,
-                 daemon=_UNINJECTED) -> None:
+                 daemon=_UNINJECTED, graph_db_path: str | None = None) -> None:
         self.db_path = db_path
         self.orchestrator = orchestrator
+        self.graph_db_path = graph_db_path
         # daemon 可注入（create_app 传入当前 manager）；未注入时保持旧的全局查找。
         self._daemon = None if daemon is None else daemon
         self._daemon_injected = daemon is not _UNINJECTED
@@ -235,6 +238,8 @@ class Scheduler(
                  lambda: self._backfill_knowledge_harvest(conn)),
                 ("consolidate_lessons",
                  lambda: self._consolidate_lessons(conn)),
+                ("history_retention",
+                 lambda: self._history_retention(conn)),
             )),
             ("evolution", (
                 ("rsi_dispatch_reflections", lambda: self._rsi_dispatch(conn)),
