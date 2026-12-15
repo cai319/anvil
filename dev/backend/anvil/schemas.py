@@ -1534,6 +1534,20 @@ class RoleRuntimeStatusOut(BaseModel):
     queue_contexts: list[RoleQueueContextOut] = Field(default_factory=list)
     queue_global_count: int = 0
     active_subagents: list[RoleActiveSubagentOut] = Field(default_factory=list)
+    # #454 process memory governance/observability (human-only; redacted for
+    # agent tokens to null while context/queue/subagent self-reads stay).
+    rss_bytes: int | None = None
+    rss_mib: float | None = None
+    rss_peak_bytes: int | None = None
+    rss_budget_mib: int | None = None
+    consecutive_turns: int | None = None
+    total_turns: int | None = None
+    max_consecutive_turns: int | None = None
+    recycle_count: int | None = None
+    last_recycle_reason: str | None = None
+    last_recycle_at: str | None = None
+    last_recycle_turns: int | None = None
+    last_recycle_rss_bytes: int | None = None
     context_tokens: int = 0
     model_id: str | None = None
     served_model_id: str | None = None

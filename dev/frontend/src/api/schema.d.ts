@@ -426,9 +426,11 @@ export interface paths {
         };
         /**
          * Role Runtime
-         * @description 角色当前运行时：进程忙闲、正在处理的任务、队列、所有任务上下文槽。
+         * @description 角色当前运行时：进程忙闲、内存指标、正在处理的任务、队列、上下文槽。
          *
          *     任务详情用它回答「这个角色现在是不是在忙别的任务、本任务排了几条」。
+         *     RSS/轮次/回收遥测属于进程级人类可见面；Agent 读取自身运行时只保留
+         *     既有上下文 token、队列深度与活跃子代理字段，其余内存遥测脱敏为 null。
          */
         get: operations["role_runtime_api_v1_roles__slug__runtime_get"];
         /**
@@ -13282,6 +13284,30 @@ export interface components {
             queue_global_count: number;
             /** Active Subagents */
             active_subagents?: components["schemas"]["RoleActiveSubagentOut"][];
+            /** Rss Bytes */
+            rss_bytes?: number | null;
+            /** Rss Mib */
+            rss_mib?: number | null;
+            /** Rss Peak Bytes */
+            rss_peak_bytes?: number | null;
+            /** Rss Budget Mib */
+            rss_budget_mib?: number | null;
+            /** Consecutive Turns */
+            consecutive_turns?: number | null;
+            /** Total Turns */
+            total_turns?: number | null;
+            /** Max Consecutive Turns */
+            max_consecutive_turns?: number | null;
+            /** Recycle Count */
+            recycle_count?: number | null;
+            /** Last Recycle Reason */
+            last_recycle_reason?: string | null;
+            /** Last Recycle At */
+            last_recycle_at?: string | null;
+            /** Last Recycle Turns */
+            last_recycle_turns?: number | null;
+            /** Last Recycle Rss Bytes */
+            last_recycle_rss_bytes?: number | null;
             /**
              * Context Tokens
              * @default 0

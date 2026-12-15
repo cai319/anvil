@@ -188,9 +188,7 @@ from anvil import api_models
 # Re-captured for v1.87.3 version bump: info.version only.
 # Re-captured for v1.87.4 version bump: info.version only (WaitFacts additive
 # response fields were already pinned by #433).
-# Re-captured for #453: unified background jobs (jobs routes + BackgroundJobOut
-# and 202 async job-handle responses on the long endpoints).
-OPENAPI_SHA256 = "a7160003c2ed31cceb07d5e09a1b9acea70038599c4411046eb0ee4d006f3f40"
+OPENAPI_SHA256 = "26e57e3a0793c3bdcc44cf48a30019df8be42be4f13e0740dff7a5e50551093f"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

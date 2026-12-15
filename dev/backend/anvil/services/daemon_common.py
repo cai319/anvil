@@ -538,6 +538,19 @@ class _Role:
     current_log_path: str | None = None
     # 当前 run 中运行时原生 subagent（Task/Agent）的观测状态；不是 Anvil 任务。
     active_subagents: dict[str, dict] = field(default_factory=dict)
+    # #454 进程内存观测与计划内回收计数（仅 manager 存活期间保留；审计落库）。
+    rss_bytes: int = 0
+    rss_mib: float = 0.0
+    rss_peak_bytes: int = 0
+    rss_pid: int | None = None
+    rss_sampled_at: float = 0.0
+    consecutive_turns: int = 0
+    total_turns: int = 0
+    recycle_count: int = 0
+    last_recycle_reason: str | None = None
+    last_recycle_at: str | None = None
+    last_recycle_turns: int | None = None
+    last_recycle_rss_bytes: int | None = None
     log_lock: threading.Lock = field(default_factory=threading.Lock)
     lock: threading.Lock = field(default_factory=threading.Lock)
     reader: threading.Thread | None = None

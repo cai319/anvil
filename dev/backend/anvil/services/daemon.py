@@ -37,17 +37,35 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
 
     def __init__(self, db_path: str, enabled: bool = True,
                  idle_release_minutes: float | None = None,
-                 max_roles: int | None = None) -> None:
+                 max_roles: int | None = None,
+                 max_consecutive_turns: int | None = None,
+                 rss_budget_mib: int | None = None,
+                 rss_sample_interval_seconds: float | None = None) -> None:
         self.db_path = db_path
         self.enabled = enabled
         self.idle_release_minutes = (
             idle_release_minutes if idle_release_minutes is not None
             else config.ROLE_IDLE_RELEASE_MINUTES
         )
+        # #454 计划内回收阈值：0 关闭对应触发条件。
+        self.max_consecutive_turns = max(0, int(
+            config.ROLE_MAX_CONSECUTIVE_TURNS
+            if max_consecutive_turns is None else max_consecutive_turns))
+        self.rss_budget_mib = max(0, int(
+            config.ROLE_RSS_BUDGET_MIB
+            if rss_budget_mib is None else rss_budget_mib))
+        self.rss_sample_interval_seconds = max(0.0, float(
+            config.ROLE_RSS_SAMPLE_INTERVAL_SECONDS
+            if rss_sample_interval_seconds is None
+            else rss_sample_interval_seconds))
         # P2-3 内存边界：角色表按 LRU 淘汰死亡且空闲的条目；活跃条目保留，
         # 因此上限是软约束（并发活跃角色数本身有系统级 MAX_ROLES 约束）。
         self.max_roles = max(1, int(
             config.DAEMON_ROLE_TABLE_MAX if max_roles is None else max_roles))
+        # 进程树 RSS 采样快照缓存（同一轮状态查询/空闲扫描复用一次 ps 调用）。
+        self._rss_lock = threading.Lock()
+        self._rss_table = None
+        self._rss_table_at = 0.0
         # 回调(role, exit_code, current_run_id)：由 create_app 注入，只泵实际执行的 run。
         self.on_exit = None
         # 回调(role, run_id, reason)：上下文溢出被主动/被动终止后，由 create_app
