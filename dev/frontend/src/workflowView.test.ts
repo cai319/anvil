@@ -5,13 +5,13 @@ import {
   loopKindLabel,
   missingCriteriaSlices,
   sliceCriteriaRows,
-  toWorkflowView,
-} from "./workflowView";
+  buildWorkflowViewModel,
+} from "./workflowViewModel";
 import { step } from "./testUtils";
 
 describe("toWorkflowView with a slices read model", () => {
   it("groups slices into cycles and loops and exposes parallel concurrency", () => {
-    const view = toWorkflowView({
+    const view = buildWorkflowViewModel({
       workflow_id: "W1",
       task_id: "T1",
       loops: [{
@@ -94,7 +94,7 @@ describe("toWorkflowView with a slices read model", () => {
 
 describe("loop kind in the slices read model", () => {
   it("exposes loop kind with its cycles and child slices", () => {
-    const view = toWorkflowView({
+    const view = buildWorkflowViewModel({
       workflow_id: "W4",
       task_id: "T4",
       loops: [{
@@ -136,7 +136,7 @@ describe("loop kind in the slices read model", () => {
     expect(loopKindLabel(null)).toBe("");
     expect(loopKindLabel("unknown")).toBe("");
 
-    const legacy = toWorkflowView({
+    const legacy = buildWorkflowViewModel({
       workflow_id: "W5", task_id: "T5",
       loops: [{ loop_id: "L1", concurrency: "serial" }],
       cycles: [], slices: [],
@@ -147,7 +147,7 @@ describe("loop kind in the slices read model", () => {
 
 describe("loop concurrency for the workflow page", () => {
   it("surfaces the backend's parallel/serial declaration per loop", () => {
-    const view = toWorkflowView({
+    const view = buildWorkflowViewModel({
       workflow_id: "W2",
       task_id: "T2",
       loops: [
@@ -167,7 +167,7 @@ describe("loop concurrency for the workflow page", () => {
   });
 
   it("reports serial loops for the steps fallback", () => {
-    const view = toWorkflowView(
+    const view = buildWorkflowViewModel(
       { workflow_id: "W3", task_id: "T3", slices: [] },
       {
         id: "W3",
@@ -219,7 +219,7 @@ describe("toWorkflowView fallback for old responses", () => {
       ],
     };
 
-    const view = toWorkflowView(
+    const view = buildWorkflowViewModel(
       { workflow_id: "W9", task_id: "T9", slices: [] },
       workflow,
     );
@@ -237,7 +237,7 @@ describe("toWorkflowView fallback for old responses", () => {
 
 describe("toWorkflowView cycle_key contract (T46)", () => {
   it("uses cycle_key and falls back to the step id when absent", () => {
-    const view = toWorkflowView(
+    const view = buildWorkflowViewModel(
       {
         workflow_id: "W1",
         task_id: "T1",
@@ -257,7 +257,7 @@ describe("toWorkflowView cycle_key contract (T46)", () => {
 
 describe("slice refined criteria and cycle requirements", () => {
   it("maps criteria per slice and pairs them with cycle requirements", () => {
-    const view = toWorkflowView({
+    const view = buildWorkflowViewModel({
       workflow_id: "W10",
       task_id: "T10",
       loops: [{
@@ -311,7 +311,7 @@ describe("slice refined criteria and cycle requirements", () => {
 
 describe("refactor cycle phases in the slices read model", () => {
   it("exposes expand → migrate → contract on cycles and null elsewhere", () => {
-    const view = toWorkflowView({
+    const view = buildWorkflowViewModel({
       workflow_id: "W10",
       task_id: "T10",
       loops: [{

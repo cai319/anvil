@@ -25,7 +25,7 @@ import {
   runStatusShortLabel,
   workflowStatusLabel,
 } from "./statusPresentation";
-import { STATUS_META } from "./workflowGroups";
+import { STATUS_META } from "./workflowViewModel";
 import {
   globalRoleState,
   legacyStatusTone,

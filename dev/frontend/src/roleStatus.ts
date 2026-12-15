@@ -1,4 +1,4 @@
-import type { RoleRuntimeStatus, Task, Workflow, WorkflowStep } from "./api/client";
+import type { RoleRuntimeStatus, Task, Workflow } from "./api/client";
 import type { RunStatus, TaskRoleState, WorkflowStepStatus } from "./generated/statusVocabulary";
 import { isDoneStatus } from "./stepProgress";
 
@@ -317,30 +317,6 @@ export function workflowStepTone(status: WorkflowStepStatus): StatusTone {
     case "failed": return "red";
     default: return "gray";
   }
-}
-
-/** slice 聚合：failed > rejected > running > submitted > 全部完成 > pending。 */
-export function workflowSliceState(steps: WorkflowStep[]): {
-  key: string;
-  label: string;
-  tone: StatusTone;
-} {
-  if (steps.some((s) => s.status === "failed")) {
-    return { key: "failed", label: "失败", tone: "red" };
-  }
-  if (steps.some((s) => s.status === "rejected")) {
-    return { key: "rejected", label: "返工", tone: "red" };
-  }
-  if (steps.some((s) => s.status === "running")) {
-    return { key: "running", label: "进行中", tone: "orange" };
-  }
-  if (steps.some((s) => s.status === "submitted")) {
-    return { key: "submitted", label: "待审核", tone: "yellow" };
-  }
-  if (steps.length > 0 && steps.every((s) => isDoneStatus(s.status))) {
-    return { key: "done", label: "完成", tone: "green" };
-  }
-  return { key: "pending", label: "待办", tone: "gray" };
 }
 
 /** 兼容旧组件传入的状态字符串；新代码直接用 tone。 */

@@ -1,20 +1,19 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildExecutionBoard,
-  cycleCardTitle,
-  entrySliceLabel,
-  isEntrySlice,
-  parseExecutionCycles,
-  parseExecutionSlices,
-  shortRef,
-  sliceCardTitle,
-  sliceProgress,
-  type ExecutionBoard,
-} from "./executionModel";
 import type {
   ExecutionCycle,
   ExecutionSlice,
 } from "./api/workflows";
+import {
+  buildWorkflowViewModel,
+  cycleCardTitle,
+  entrySliceLabel,
+  executionStatusBadge,
+  isEntrySlice,
+  shortRef,
+  sliceCardTitle,
+  sliceProgress,
+  type ExecutionBoard,
+} from "./workflowViewModel";
 
 function cycle(overrides: Partial<ExecutionCycle> = {}): ExecutionCycle {
   return {
@@ -56,30 +55,48 @@ function slice(overrides: Partial<ExecutionSlice> = {}): ExecutionSlice {
   };
 }
 
-function board(cycles: ExecutionCycle[], slices: ExecutionSlice[]): ExecutionBoard {
-  return buildExecutionBoard(
-    parseExecutionCycles({
+function board(
+  cycles: ExecutionCycle[],
+  slices: ExecutionSlice[],
+  extra?: {
+    cyclesPayload?: unknown;
+    slicesPayload?: unknown;
+  },
+): ExecutionBoard {
+  return buildWorkflowViewModel(null, null, {
+    cycles: extra?.cyclesPayload ?? {
       workflow_id: "W1", cycles, loops: [], total: cycles.length,
-    }),
-    parseExecutionSlices({
+    },
+    slices: extra?.slicesPayload ?? {
       workflow_id: "W1", slices, total: slices.length,
-    }),
-  );
+    },
+  }).execution;
 }
 
-describe("parse selectors", () => {
+describe("execution view model parsing", () => {
   it("tolerates partial/legacy payloads", () => {
-    const cycles = parseExecutionCycles({});
-    expect(cycles.cycles).toEqual([]);
-    expect(cycles.loops).toEqual([]);
-    expect(cycles.total).toBe(0);
-    const slices = parseExecutionSlices({ slices: [null, "bad", { slice_id: "S1" }] });
-    expect(slices.slices.map((row) => row.slice_id)).toEqual(["S1"]);
+    const view = board([], [], {
+      cyclesPayload: {},
+      slicesPayload: { slices: [null, "bad", { slice_id: "S1" }] },
+    });
+    expect(view.cycles).toEqual([]);
+    expect(view.loops).toEqual([]);
+    expect(view.totalCycles).toBe(0);
+    expect(view.standalone.map((row) => row.sliceId)).toEqual(["S1"]);
   });
 
   it("shortens immutable refs", () => {
     expect(shortRef("git:0123456789abcdef")).toBe("git:01234567…");
     expect(shortRef("short")).toBe("short");
+  });
+
+  it("keeps execution status copy while sharing one status vocabulary", () => {
+    expect(executionStatusBadge("approved")).toEqual({
+      label: "已通过", tone: "green",
+    });
+    expect(executionStatusBadge("running")).toEqual({
+      label: "进行中", tone: "yellow",
+    });
   });
 });
 
@@ -127,13 +144,16 @@ describe("empty / published / running states", () => {
   });
 
   it("uses the server summary for phase and totals", () => {
-    const view = buildExecutionBoard(null, {
-      workflow_id: "W1",
-      slices: [],
-      summary: { done_count: 2, total_count: 2, aggregate_status: "approved" },
-      total: 0,
-      limit: null,
-      offset: 0,
+    const view = board([], [], {
+      cyclesPayload: null,
+      slicesPayload: {
+        workflow_id: "W1",
+        slices: [],
+        summary: { done_count: 2, total_count: 2, aggregate_status: "approved" },
+        total: 0,
+        limit: null,
+        offset: 0,
+      },
     });
     expect(view.phase).toBe("done");
     expect(view.totalSlices).toBe(2);
@@ -242,5 +262,67 @@ describe("sub-issue card deliverables and blockers", () => {
     expect(view.cycles[0].subIssue.deliverables).toEqual([]);
     expect(view.cycles[0].subIssue.hasDeliverables).toBe(false);
     expect(view.cycles[0].subIssue.blockers).toEqual(["C0"]);
+  });
+});
+
+describe("execution board shares slices read-model fields", () => {
+  it("carries cycle phase, pending decision counts and waiting facts enriches into execution cards", () => {
+    const view = buildWorkflowViewModel({
+      workflow_id: "W1",
+      task_id: "T1",
+      loops: [{
+        loop_item_id: "L1", kind: "refactor", cycles: ["C1"],
+        concurrency: "serial",
+      }],
+      cycles: [{
+        cycle_key: "C1", title: "认证", loop_item_id: "L1",
+        pending_decision_count: 2, phase: "expand",
+        waiting_for_human: true, waiting_reason: "decision_pending",
+        waiting_since: "2026-12-15T01:00:00Z",
+      }],
+      slices: [{
+        step_id: "sl_impl", slice_id: "sl_impl", title: "实现",
+        cycle_key: "C1", loop_item_id: "L1", logical_step_id: "impl",
+        slice_kind: "loop_body", status: "running",
+        pending_decision_id: "dec-1",
+        waiting_for_human: true, waiting_reason: "decision_pending",
+        waiting_since: "2026-12-15T01:00:00Z",
+      }],
+    }, { id: "W1", task_id: "T1", steps: [] }, {
+      cycles: {
+        workflow_id: "W1",
+        cycles: [cycle({ cycle_key: "C1", loop_item_id: "L1" })],
+        loops: [],
+        total: 1,
+      },
+      slices: {
+        workflow_id: "W1",
+        slices: [slice({ slice_id: "sl_impl", step_id: "sl_impl", cycle_key: "C1" })],
+        total: 1,
+      },
+    });
+
+    expect(view.execution.cycles[0]).toMatchObject({
+      cycleKey: "C1",
+      phase: "expand",
+      pendingDecisionCount: 2,
+      waitingForHuman: true,
+      waitingReason: "decision_pending",
+      waitingSince: "2026-12-15T01:00:00Z",
+    });
+    expect(view.execution.cycles[0].slices[0]).toMatchObject({
+      sliceId: "sl_impl",
+      pendingDecisionId: "dec-1",
+      waitingForHuman: true,
+      waitingReason: "decision_pending",
+      waitingSince: "2026-12-15T01:00:00Z",
+      cyclePhase: "expand",
+    });
+  });
+
+  it("still builds an empty execution board when execution inputs are absent", () => {
+    const view = buildWorkflowViewModel({ slices: [] }, { id: "W1" });
+    expect(view.execution.phase).toBe("empty");
+    expect(view.execution.cycles).toEqual([]);
   });
 });
