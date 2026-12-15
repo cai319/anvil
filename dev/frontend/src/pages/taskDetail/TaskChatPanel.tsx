@@ -69,7 +69,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     id, clarification, timeline, roles, assignee, setAssignee, comment, setComment,
     mention, setMention, mentionIndex, setMentionIndex, inputRef, blurTimerRef,
     drafts, setDrafts, dispatchNote, setDispatchNote, tlKind, setTlKind,
-    workflow, plannerActive, planningActive, refresh, refreshWorkflow, act,
+    workflowHeader: workflow, plannerActive, planningActive, refresh, refreshWorkflow, act,
     busy, decisionsById, answerDecision, panel, scrollToBottom, scrollToTop,
     onThreadScroll, threadRef, pinnedRef, highlightKey, finishHighlight,
     autoScrollingRef, timelineHasMore, timelineLoadingEarlier, loadEarlierTimeline,

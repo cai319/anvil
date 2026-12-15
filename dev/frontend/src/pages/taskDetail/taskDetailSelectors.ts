@@ -15,9 +15,9 @@ export interface TabBadge {
 export interface TaskTabBadgeInput {
   timelineLength: number;
   workflow: {
-    steps: readonly { status: string }[];
-    done_count?: number;
-    total_count?: number;
+    steps?: readonly { status?: string | null }[];
+    done_count?: number | null;
+    total_count?: number | null;
   } | null;
   /** `core_count` 优先生效；旧后端缺该字段时回退 `count`。 */
   deliverables: { count: number; core_count?: number } | null;
@@ -59,9 +59,10 @@ export function taskTabBadges(
     badges.chat = { text: String(input.timelineLength) };
   }
   if (input.workflow) {
+    const steps = input.workflow.steps ?? [];
     const done = input.workflow.done_count
-      ?? input.workflow.steps.filter((step) => isDoneStatus(step.status)).length;
-    const total = input.workflow.total_count ?? input.workflow.steps.length;
+      ?? steps.filter((step) => isDoneStatus(step.status)).length;
+    const total = input.workflow.total_count ?? steps.length;
     badges.workflow = {
       text: `${done}/${total}`,
     };

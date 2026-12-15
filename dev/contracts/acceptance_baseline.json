@@ -708,6 +708,53 @@
       "notes": [
         "Existing timeline/run regression tests were migrated to the paginated envelope and run detail endpoint without weakening their assertions; area 5 still runs the complete frontend tsc + vitest suite."
       ]
+    },
+    {
+      "id": "11",
+      "title": "task workflow read model: summary polling & on-demand detail (#448)",
+      "summary": "Task-detail workflow polling fetches a compact summary (status, step summaries, progress, WaitFacts) from /tasks/{tid}/workflow/summary (and /workflows/{wid}/summary); full definition, expanded steps, execution history and slices/execution read models stay on their existing on-demand endpoints. WorkflowViewModel remains the slices-first single owner with legacy step fallback, loop/slice/cycle display and history matching preserved; the frontend polls only the summary and loads full detail/history/leases once per summary fingerprint while viewing the workflow tab.",
+      "criteria": [
+        "工作流摘要接口只返回状态、步骤摘要、进度与等待事实；不含完整定义/重步骤明细，响应载荷显著小于完整详情",
+        "完整定义、执行历史、切片/执行读模型仍按需从原有详情接口加载；工作流页轮询只拉紧凑摘要，完整详情仅在查看工作流页签且摘要变化/首次查看时加载",
+        "步骤与 workflow 级 waiting_for_human/waiting_reason/waiting_since 在摘要、完整详情与 slices 读模型间一致，等待清除/锚点稳定语义不回归",
+        "WorkflowViewModel 单一 owner、loop/slice/cycle 展示、历史工作流查看与不匹配回退语义不回归；摘要直接作为 legacy fallback 输入也保持展示",
+        "新增后端契约与前端刷新/视图回归用例纳入验收基线，既有工作流/等待事实/切片回归测试保持通过"
+      ],
+      "checks": [
+        {
+          "label": "Workflow summary contract, WaitFacts parity and loop coordinates (#448)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_excludes_heavy_definition_and_keeps_progress",
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_wait_facts_match_detail_and_slices",
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_preserves_loop_slice_coordinates",
+            "tests/api/test_wait_facts_api.py::test_workflow_steps_and_slices_expose_wait_facts",
+            "tests/api/test_workflow_slices_api.py::test_flat_workflow_exposes_one_slice_per_step",
+            "tests/api/test_workflow_loop_mode.py::test_loop_step_expands_to_header_and_slices",
+            "tests/api/test_workflow_api.py::test_workflow_history_marks_waiting_human"
+          ]
+        },
+        {
+          "label": "Workflow summary polling + on-demand detail frontend gates (#448)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/pages/taskDetail/taskWorkflowRefresh.test.ts",
+            "src/api/workflows.test.ts",
+            "src/api/schemaTypes.test.ts",
+            "src/pages/taskDetail/taskWorkflowViewModel.test.ts",
+            "src/pages/taskDetail/taskRefreshPlan.test.ts",
+            "src/workflowViewModel.test.ts",
+            "src/workflowViews.test.ts",
+            "src/roleStatus.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Polling plan keeps its existing chat/workflow/bootstrap flags; taskWorkflowRefresh.shouldLoadWorkflowDetail gates actual detail/history/lease requests so chat/bootstrap polls never transfer the full definition and workflow-tab polls skip unchanged summaries.",
+        "Summary step rows include workflow/slice/loop coordinates and WaitFacts for role/tab/status consumers; heavy definition, instructions, acceptance, evidence, deliverables, specs and snapshot maps stay on GET /tasks/{tid}/workflow and GET /workflows/{wid}.",
+        "Existing areas 1-10 and all prior workflow/slices/wait-facts checks are unchanged; area 5 still runs the complete frontend tsc + vitest suite."
+      ]
     }
   ]
 }
