@@ -50,7 +50,8 @@ class DeliveryQueueMixin:
                            context_window_floor: int | None = None,
                            runtime_id: str | None = None,
                            workspace_path: str | None = None,
-                           sandbox_policy: dict | None = None) -> dict:
+                           sandbox_policy: dict | None = None,
+                           timeout_seconds: float | None = None) -> dict:
         """确保角色进程存活（必要时 --resume/新建）并投递一条消息。
 
         消息按 task_id 进入角色队列；如果角色正忙（或前面排着别的任务），
@@ -64,6 +65,8 @@ class DeliveryQueueMixin:
             context_window_floor=(int(context_window_floor)
                                   if context_window_floor not in (None, "", 0) else None),
             runtime_id=runtime_id, workspace_path=workspace_path,
+            timeout_seconds=(float(timeout_seconds)
+                             if timeout_seconds not in (None, "") else None),
             sandbox_policy=dict(sandbox_policy or {}),
             sandbox_policy_digest=(str(sandbox_policy.get("policy_digest"))
                                    if isinstance(sandbox_policy, dict)
@@ -267,13 +270,32 @@ class DeliveryQueueMixin:
             self._slot_persist(r, status="idle", conn=conn)
         self._db_upsert(conn, r, status="idle")
 
+    # Ordinary queue delivery must not resurrect HITL wait states; explicit
+    # human reply/resume goes through the graph resume path (which clears
+    # suspend_kind by moving to projecting) and is therefore not blocked here.
+    _NON_DISPATCHABLE_SUSPEND_KINDS = ("waiting_human", "workflow_paused")
+    _DROP_STALE_STEP_WAKE = "stale_step_wake"
+    _DROP_NON_DISPATCHABLE = "run_became_non_dispatchable"
+
+    def _run_drop_reason(self, conn, run_id: str | None) -> str | None:
+        """Return a structured drop reason when the target run is not deliverable."""
+        if not run_id:
+            return None
+        from . import runs as runs_service
+        row = conn.execute(
+            "SELECT status, suspend_kind FROM runs WHERE id=?", (run_id,)
+        ).fetchone()
+        if row is None or not runs_service.is_dispatchable_status(row["status"]):
+            return self._DROP_NON_DISPATCHABLE
+        if (str(row["status"]) == "suspended"
+                and str(row["suspend_kind"] or "")
+                in self._NON_DISPATCHABLE_SUSPEND_KINDS):
+            return self._DROP_NON_DISPATCHABLE
+        return None
+
     def _run_dispatchable(self, conn, run_id: str | None) -> bool:
         """队列项对应的 run 是否仍可投递。无 run_id 的角色级消息始终可投递。"""
-        if not run_id:
-            return True
-        row = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
-        from . import runs as runs_service
-        return bool(row and runs_service.is_dispatchable_status(row["status"]))
+        return self._run_drop_reason(conn, run_id) is None
 
     def _queue_drop(self, conn, r: _Role, item: _Queued, reason: str) -> None:
         self._log(
@@ -315,6 +337,8 @@ class DeliveryQueueMixin:
         r.payload_chars = 0
         r.cic_pending = True
         r.handoff_pending = ""
+        r.handoff_selected_ids = []
+        r.handoff_seen_intervals = []
 
     def _delivery_failed(self, conn, r: _Role, item: _Queued, error: Exception) -> None:
         from . import runs as runs_service
@@ -374,8 +398,9 @@ class DeliveryQueueMixin:
             item = r.queue.pop(0)
             # 一次唤醒的上下文去重缓存：投影与上下文包共享，末尾统一提交命中。
             item.wake_memo = WakeMemo()
-            if not self._run_dispatchable(conn, item.run_id):
-                self._queue_drop(conn, r, item, "run is terminal or not dispatchable")
+            drop_reason = self._run_drop_reason(conn, item.run_id)
+            if drop_reason:
+                self._queue_drop(conn, r, item, drop_reason)
                 continue
             target_key = context_key(item.task_id, item.slice_key,
                                      stage=item.stage, slice_id=item.slice_id)
@@ -395,8 +420,10 @@ class DeliveryQueueMixin:
                 continue
             if delivered:
                 return
-            # run 在投递前变成不可投递（并发失败/取消）：继续下一条。
-            self._queue_drop(conn, r, item, "run became non-dispatchable")
+            # run 在投递前变成不可投递（并发失败/取消/等待人工）：继续下一条。
+            self._queue_drop(
+                conn, r, item,
+                item.drop_reason or self._DROP_NON_DISPATCHABLE)
         self._mark_idle_locked(conn, r)
 
     def _project_before_delivery(self, conn, r: _Role, item: _Queued) -> None:
@@ -503,6 +530,8 @@ class DeliveryQueueMixin:
         r.context_tokens = int(row["context_tokens"] or 0) if row else 0
         r.payload_chars = 0
         r.handoff_pending = ""
+        r.handoff_selected_ids = []
+        r.handoff_seen_intervals = []
         resume = bool(row and row["session_id"])
         rotate_reason = None
         if resume:
@@ -535,10 +564,19 @@ class DeliveryQueueMixin:
             r.context_tokens = 0
         if resume:
             target_task_id = context_parts(target_key)[0]
+            from .context_engine import _parse_handoff_intervals
+            loaded = (row["handoff_seen_intervals"]
+                      if row is not None
+                      and "handoff_seen_intervals" in row.keys()
+                      else "[]")
+            r.handoff_seen_intervals = _parse_handoff_intervals(loaded)
             # 交接按 cycle 过滤：上下文 identity 是 step_id，但时间线/inbox 属于 cycle。
-            r.handoff_pending = self._slot_handoff(
+            handoff = self._slot_handoff(
                 conn, r.role, target_task_id, item.slice_key, r.slot_seen_activity,
-                slice_id=item.slice_id)
+                slice_id=item.slice_id,
+                seen_intervals=r.handoff_seen_intervals)
+            r.handoff_pending = handoff.text
+            r.handoff_selected_ids = list(handoff.selected_ids)
         self._log(
             r.role,
             f"[anvil] context switch → {target_key} "
@@ -616,16 +654,22 @@ class DeliveryQueueMixin:
     def _send_locked(self, conn, r: _Role, item: _Queued) -> bool:
         # 状态门禁：队列项可能在排队期间被 scheduler/治理置为终态或 HITL 态。
         from . import runs as runs_service
+        item.drop_reason = None
+        status_before = None
         if item.run_id:
-            row = conn.execute(
+            status_row = conn.execute(
                 "SELECT status FROM runs WHERE id=?", (item.run_id,)).fetchone()
-            if row is None or not runs_service.is_dispatchable_status(row["status"]):
-                return False
+            status_before = status_row["status"] if status_row else None
+        drop_reason = self._run_drop_reason(conn, item.run_id)
+        if drop_reason:
+            item.drop_reason = drop_reason
+            return False
         # 步骤已推进/重绑：丢弃旧 step 唤醒，避免角色收到“提交 S1”后才去查状态。
         if self._step_wake_is_stale(conn, item):
             self._audit_session(
                 conn, r.role, item.task_id, "delivery.stale_step_wake",
                 {"run_id": item.run_id})
+            item.drop_reason = self._DROP_STALE_STEP_WAKE
             return False
         self._project_before_delivery(conn, r, item)
         memo = getattr(item, "wake_memo", None)
@@ -738,7 +782,8 @@ class DeliveryQueueMixin:
                         conn, run_id=item.run_id, task_id=item.task_id,
                         role_slug=r.role, slice_id=item.slice_id,
                         stage=item.stage or None, warm=True,
-                        wake_note=rendered_note)
+                        wake_note=rendered_note,
+                        handoff=(r.handoff_pending or None))
                     context_packet.record(conn, warm)
                     conn.commit()
                     packet_text = warm.render()
@@ -767,7 +812,8 @@ class DeliveryQueueMixin:
                         conn, run_id=item.run_id, role=r.role,
                         task_id=item.task_id, stage=stage, warm=True,
                         slice_key=item.slice_key, slice_id=item.slice_id,
-                        wake_note=rendered_note, memo=memo)
+                        wake_note=rendered_note, memo=memo,
+                        handoff=(r.handoff_pending or None))
                     context_assembler.record_packet(conn, packet)
                     conn.commit()
                     packet_text = packet.render()
@@ -782,7 +828,6 @@ class DeliveryQueueMixin:
                       + self._context_hint(r, item.task_id, item.slice_key,
                                            slice_id=item.slice_id)
                       + task_prefix)
-        r.handoff_pending = ""
         # 入队时的 text 只是快照；真正写 stdin 前重算一遍，纳入排队期间新增的
         # wake_note / 未读 / continuation 头。渲染失败退回快照（快照已含入队时的
         # wake_note，投递后即消费）；排队期间追加的新 note 仍保留给下一次投递。
@@ -828,6 +873,7 @@ class DeliveryQueueMixin:
                     again = conn.execute(
                         "SELECT status FROM runs WHERE id=?", (item.run_id,)).fetchone()
                     if again is None or again["status"] != "running":
+                        item.drop_reason = self._DROP_NON_DISPATCHABLE
                         return False
             runs_service.mark_delivery_started(
                 conn, item.run_id, started_at=now_iso())
@@ -849,10 +895,6 @@ class DeliveryQueueMixin:
         r.current_step_id = row["step_id"] if row else None
         r.last_step_id = r.current_step_id
         # 投递成功后才推进「已看到」游标；失败时保留旧游标，下次恢复能补上未送达事件。
-        seen = max(
-            int(r.slot_seen_activity or 0),
-            self._slot_seen_activity(conn, r.role, item.task_id, item.slice_key,
-                                     slice_id=item.slice_id))
         self._slot_persist(r, status="busy", conn=conn)
         self._append_run_log(r, f"\n===== USER（上下文/提示词） @ {now_iso()} =====\n{text}\n")
         self._db_upsert(conn, r, status="busy")
@@ -860,8 +902,26 @@ class DeliveryQueueMixin:
             if r.proc and r.proc.stdin:
                 r.proc.stdin.write(frame_user_message(text).encode("utf-8"))
                 r.proc.stdin.flush()
-                r.slot_seen_activity = seen
-                self._slot_persist(r, status="busy", conn=conn)
+                # 只在目标接受后推进游标并清 handoff_pending；水位只覆盖本次
+                # 实际表示的事件，更早 pending 保留给下一次恢复（同一事务落库）。
+                from .context_engine import _dump_handoff_intervals
+                cursor, intervals = self._handoff_cursor_after_delivery(
+                    conn, r, item.task_id, item.slice_key,
+                    slice_id=item.slice_id,
+                    selected_ids=r.handoff_selected_ids,
+                    intervals=r.handoff_seen_intervals)
+                r.slot_seen_activity = cursor
+                r.handoff_seen_intervals = intervals
+                r.handoff_pending = ""
+                r.handoff_selected_ids = []
+                self._slot_upsert_conn(conn, r, status="busy")
+                if r.context_key:
+                    conn.execute(
+                        "UPDATE role_task_sessions SET handoff_seen_intervals=? "
+                        "WHERE role_slug=? AND task_key=?",
+                        (_dump_handoff_intervals(intervals),
+                         r.role, r.context_key))
+                conn.commit()
                 if item.run_id:
                     # wake_note 是“投递即消费”的一次性 continuation。按写前读到的
                     # 原文 CAS，不清掉渲染后追加的新 note。渲染失败退回入队快照时，
@@ -878,6 +938,18 @@ class DeliveryQueueMixin:
                     if consume:
                         runs_service.consume_wake_note(conn, item.run_id, expected)
                         conn.commit()
+                    row_run = conn.execute(
+                        "SELECT native_session_id FROM runs WHERE id=?",
+                        (item.run_id,)).fetchone()
+                    if (row_run is not None
+                            and not row_run["native_session_id"]
+                            and status_before != "running"):
+                        # Deferred (queued) spawn acceptance: promote/mark
+                        # spawned only now that the message was actually
+                        # written to the role process.
+                        runs_service.mark_spawned(
+                            conn, item.run_id, f"rs:{r.role}",
+                            timeout_seconds=getattr(spec, "timeout_seconds", None))
             else:
                 raise _DeliveryError("role process is not writable")
         except (BrokenPipeError, OSError, _DeliveryError) as exc:

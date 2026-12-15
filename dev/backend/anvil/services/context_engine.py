@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 import time
 import traceback
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -20,6 +21,64 @@ from .daemon_common import (
     clear_slice_sessions, context_key, context_parts, logger, slice_key_of,
     stage_of, task_id_of,
 )
+
+
+@dataclass(frozen=True)
+class SlotHandoff:
+    """恢复会话时的一次有界 handoff 结果。"""
+
+    text: str = ""
+    selected_ids: tuple[int, ...] = ()
+    omitted: int = 0
+
+
+def _parse_handoff_intervals(raw) -> list[list[int]]:
+    """Parse persisted ``handoff_seen_intervals`` into sorted merged ranges."""
+    data = raw
+    if isinstance(raw, str):
+        try:
+            data = jloads(raw, [])
+        except Exception:  # noqa: BLE001 —— 坏数据按无区间处理
+            data = []
+    if not isinstance(data, (list, tuple)):
+        return []
+    ranges: list[list[int]] = []
+    for item in data:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        try:
+            start, end = int(item[0]), int(item[1])
+        except (TypeError, ValueError):
+            continue
+        if end < start:
+            start, end = end, start
+        ranges.append([start, end])
+    return _merge_handoff_intervals(ranges, [])
+
+
+def _merge_handoff_intervals(intervals, ids) -> list[list[int]]:
+    ranges = [list(r) for r in (intervals or [])]
+    for raw_id in ids or []:
+        try:
+            value = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        ranges.append([value, value])
+    if not ranges:
+        return []
+    ranges.sort()
+    merged: list[list[int]] = [ranges[0]]
+    for start, end in ranges[1:]:
+        last = merged[-1]
+        if start <= last[1] + 1:
+            last[1] = max(last[1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
+def _dump_handoff_intervals(intervals) -> str:
+    return jdumps([[int(a), int(b)] for a, b in (intervals or [])])
 
 
 class ContextEngineMixin:
@@ -482,27 +541,91 @@ class ContextEngineMixin:
             task_id=task_id, role_slug=role, cycle_key=cycle_key or None,
             slice_id=slice_id))
 
-    def _slot_handoff(self, conn, role: str, task_id: str | None,
-                      slice_key: str | None, since_id: int, *,
-                      slice_id: str | None = None) -> str:
-        """恢复会话时注入「离开期间的新进展」，避免角色用过时状态继续工作。"""
-        if not task_id:
-            return ""
+    def _handoff_scope(self, role: str, task_id: str,
+                       slice_key: str | None, *,
+                       slice_id: str | None = None) -> tuple[str, list]:
         if slice_id:
             clause, params = self._visibility_scope(
                 role, task_id, slice_key, slice_id)
-        else:
-            clause, params = self._activity_scope(task_id, slice_key)
+            return clause, list(params)
+        clause, params = self._activity_scope(task_id, slice_key)
+        return clause, list(params)
+
+    @staticmethod
+    def _handoff_exclusion(intervals) -> tuple[str, list]:
+        clauses: list[str] = []
+        params: list = []
+        for start, end in intervals or []:
+            clauses.append("NOT (id BETWEEN ? AND ?)")
+            params.extend([int(start), int(end)])
+        if not clauses:
+            return "", []
+        return " AND " + " AND ".join(clauses), params
+
+    def _handoff_pending_total(self, conn, role: str, task_id: str | None,
+                               slice_key: str | None, since_id: int, *,
+                               slice_id: str | None = None,
+                               intervals=None) -> int:
+        """Count visible renderable events > since_id not already represented."""
+        if not task_id:
+            return 0
+        clause, params = self._handoff_scope(
+            role, task_id, slice_key, slice_id=slice_id)
+        excl_sql, excl_params = self._handoff_exclusion(intervals)
+        row = conn.execute(
+            f"""SELECT COUNT(*) AS n FROM activities
+                 WHERE {clause} AND id>?
+                   AND (role_slug IS NULL OR role_slug<>?)
+                   AND kind IN ('comment','mention','step','review','submit')
+                   {excl_sql}""",
+            (*params, int(since_id or 0), role, *excl_params),
+        ).fetchone()
+        return int(row["n"] or 0) if row else 0
+
+    def _slot_handoff(self, conn, role: str, task_id: str | None,
+                      slice_key: str | None, since_id: int, *,
+                      slice_id: str | None = None,
+                      seen_intervals=None) -> SlotHandoff:
+        """恢复会话时注入「离开期间的新进展」，按最新事件有界选取。
+
+        - 条目/字符双预算（config）；最新事件优先，渲染时按时间正序；
+        - 未渲染的更早事件以「另有 N 条」摘要呈现，并保持 pending，下一次
+          恢复继续交付（已交付区间记录在槽的 handoff_seen_intervals）；
+        - watermark 只在所有未表示事件都已交付时才推进。
+        """
+        if not task_id:
+            return SlotHandoff()
+        intervals = _parse_handoff_intervals(seen_intervals)
+        clause, params = self._handoff_scope(
+            role, task_id, slice_key, slice_id=slice_id)
+        excl_sql, excl_params = self._handoff_exclusion(intervals)
+        since = int(since_id or 0)
+        count_row = conn.execute(
+            f"""SELECT COUNT(*) AS n FROM activities
+                 WHERE {clause} AND id>?
+                   AND (role_slug IS NULL OR role_slug<>?)
+                   AND kind IN ('comment','mention','step','review','submit')
+                   {excl_sql}""",
+            (*params, since, role, *excl_params),
+        ).fetchone()
+        total = int(count_row["n"] or 0) if count_row else 0
+        if not total:
+            return SlotHandoff()
+        max_items = max(1, int(getattr(
+            config, "CONTEXT_HANDOFF_MAX_ITEMS", 10) or 10))
+        max_chars = max(1, int(getattr(
+            config, "CONTEXT_HANDOFF_MAX_CHARS", 2000) or 2000))
         rows = conn.execute(
             f"""SELECT id, role_slug, kind, payload_json, created_at
                  FROM activities
-                WHERE {clause} AND id>? AND (role_slug IS NULL OR role_slug<>?)
-                ORDER BY id LIMIT 40""",
-            (*params, int(since_id or 0), role),
+                WHERE {clause} AND id>?
+                  AND (role_slug IS NULL OR role_slug<>?)
+                  AND kind IN ('comment','mention','step','review','submit')
+                  {excl_sql}
+                ORDER BY id DESC LIMIT ?""",
+            (*params, since, role, *excl_params, max_items),
         ).fetchall()
-        if not rows:
-            return ""
-        lines: list[str] = []
+        rendered: list[tuple[int, str]] = []
         for row in rows:
             p = jloads(row["payload_json"], {})
             kind = row["kind"]
@@ -519,11 +642,103 @@ class ContextEngineMixin:
                 text = "提交：" + str(p.get("summary", ""))
             else:
                 continue
-            lines.append(f"- [{row['role_slug'] or 'system'}] {text[:400]}")
-        if not lines:
-            return ""
-        return ("## 你离开任务期间的新进展\n" + "\n".join(lines[-25:])
-                + f"\n（完整内容用 `anvil inbox check --task {task_id}` 拉取）\n\n")
+            rendered.append((int(row["id"]),
+                             f"- [{row['role_slug'] or 'system'}] {text[:400]}"))
+        if not rendered:
+            return SlotHandoff()
+
+        heading = "## 你离开任务期间的新进展\n"
+
+        def _footer(omitted: int) -> str:
+            if omitted > 0:
+                return (f"（另有 {omitted} 条更早进展未展示，下次恢复继续；"
+                        f"完整内容用 `anvil inbox check --task {task_id}` 拉取）\n\n")
+            return f"（完整内容用 `anvil inbox check --task {task_id}` 拉取）\n\n"
+
+        # 预留最坏情况下（omitted==total）的固定开销，保证完整文本不超预算。
+        available = max_chars - len(heading) - len(_footer(total))
+        selected: list[tuple[int, str]] = []
+        used = 0
+        for activity_id, line in rendered:
+            remaining = available - used
+            if remaining <= 1:
+                break
+            cost = len(line) + 1
+            truncated = False
+            if cost > remaining:
+                limit = remaining - 1
+                if limit < 8:
+                    break
+                line = line[:max(1, limit - 1)] + "…"
+                cost = len(line) + 1
+                truncated = True
+            selected.append((activity_id, line))
+            used += cost
+            if truncated:
+                break
+        if not selected:
+            return SlotHandoff()
+        omitted = max(0, total - len(selected))
+        lines = [line for _, line in reversed(selected)]
+        text = heading + "\n".join(lines) + "\n" + _footer(omitted)
+        return SlotHandoff(
+            text=text,
+            selected_ids=tuple(aid for aid, _ in selected),
+            omitted=omitted)
+
+    def _handoff_cursor_after_delivery(self, conn, r: _Role,
+                                       task_id: str | None,
+                                       slice_key: str | None, *,
+                                       slice_id: str | None = None,
+                                       selected_ids=None,
+                                       intervals=None,
+                                       ) -> tuple[int, list[list[int]]]:
+        """Advance the slot watermark only over events actually represented.
+
+        Handed-off but not-yet-contiguous ids are recorded as seen intervals;
+        the watermark advances to the visible maximum only when no pending
+        unrepresented events remain for this slot.
+        """
+        watermark = int(r.slot_seen_activity or 0)
+        seen = _parse_handoff_intervals(intervals or r.handoff_seen_intervals)
+        ids = [int(i) for i in (selected_ids or [])]
+        if ids:
+            seen = _merge_handoff_intervals(seen, ids)
+        elif seen and task_id:
+            # 同一上下文里的新投递：消耗新出现的事件，但不吞掉更早 pending。
+            max_seen = max(end for _, end in seen)
+            floor = max(watermark, max_seen)
+            clause, params = self._handoff_scope(
+                r.role, task_id, slice_key, slice_id=slice_id)
+            excl_sql, excl_params = self._handoff_exclusion(seen)
+            rows = conn.execute(
+                f"""SELECT id FROM activities
+                     WHERE {clause} AND id>?
+                       AND (role_slug IS NULL OR role_slug<>?)
+                       AND kind IN ('comment','mention','step','review','submit')
+                       {excl_sql}
+                     ORDER BY id""",
+                (*params, floor, r.role, *excl_params),
+            ).fetchall()
+            if rows:
+                seen = _merge_handoff_intervals(
+                    seen, [int(row["id"]) for row in rows])
+        if not seen:
+            seen_cursor = (
+                self._slot_seen_activity(conn, r.role, task_id, slice_key,
+                                         slice_id=slice_id)
+                if task_id else watermark)
+            return max(watermark, seen_cursor), []
+        pending = self._handoff_pending_total(
+            conn, r.role, task_id, slice_key, watermark,
+            slice_id=slice_id, intervals=seen)
+        if pending == 0:
+            seen_cursor = (
+                self._slot_seen_activity(conn, r.role, task_id, slice_key,
+                                         slice_id=slice_id)
+                if task_id else watermark)
+            return max(watermark, seen_cursor), []
+        return watermark, seen
 
     def _slot_clear_memory(self, r: _Role) -> None:
         r.context_key = None
@@ -538,6 +753,8 @@ class ContextEngineMixin:
         r.slot_seen_activity = 0
         r.payload_chars = 0
         r.handoff_pending = ""
+        r.handoff_selected_ids = []
+        r.handoff_seen_intervals = []
 
     @staticmethod
     def _model_family(model_id: str | None) -> str:

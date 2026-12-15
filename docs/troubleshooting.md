@@ -659,6 +659,32 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 - 非配额、非唤醒预算的终止性停滞会产生一条非阻塞 `step_failure` HumanTodo，
   处理方式同样是恢复并重试或人工介入。
 
+### Q30. 切片失败后一直等 runtime 名额 / 无步骤 run 挤占并发 / 等待态不释放（v1.87.3）
+
+- 症状类似 f8bf126f 诊断：大量 `suspended/idle` 的 mention/reply（无 step）run
+  占满 runtime 并发、步骤 `dispatch.deferred` 反复出现、历史 `rework_escalated`
+  步骤缺收件箱升级卡、resume 后等待态异常释放。
+- v1.87.3 起：
+  - 无步骤 run 创建统一走准入（并发/角色/runtime guard + 配额熔断；
+    provider 限流熔断即使 `ANVIL_DISPATCH_CIRCUIT_BREAKER=0` 也会阻止 workflow /
+    mention / reply 派发，transient 策略仍保持 shadow 兼容）；
+  - queued run 只有真正投递后才标记 `running`；active task 上的
+    `suspended/idle` 无步骤 run 超过 `ANVIL_SUSPENDED_IDLE_RUN_TTL_SECONDS`
+    （默认 24h）会被终态化为 `abandoned`，不碰 `waiting_human`/step/clarify；
+  - 目标 run 处于 `submitted/reviewing` 的 mention 投递只延后
+    （`ANVIL_MENTION_DELIVERY_DEFER_SECONDS`，默认 300s），不消耗重试预算，也不
+    生成 L3 不可达卡；
+  - `waiting_for_human` 锚定最新的未结算 parked `@human` mention，不随
+    `run.started_at`/resume 移动；非 human mention 不会绕过等待态 resume；
+  - mention_delivery 的 L3 运维卡按 `(task, role)` 聚合，成功投递/撤回后自动 resolve；
+  - 历史 `failure_reason=rework_escalated` 且缺 `l1_gate` 待办的失败步骤可用
+    `python dev/scripts/backfill_rework_escalations.py --db <anvil.db> --dry-run|--apply`
+    幂等回填（不写 shadow）。
+- 升级/重启后先确认新构建生效（`failure_log_tail_ref`、`runtime_quota_incidents`、
+  `dispatch.enforced` 出现），再清理历史无步骤 run、回填 rework 待办并重试耗尽步骤。
+  handoff 预算可用 `ANVIL_CONTEXT_HANDOFF_MAX_ITEMS`（10）与
+  `ANVIL_CONTEXT_HANDOFF_MAX_CHARS`（2000）调整。
+
 ---
 
 ## v1.70 升级后的行为变化与开关

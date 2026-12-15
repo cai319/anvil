@@ -185,7 +185,8 @@ from anvil import api_models
 # Re-captured for v1.87.1 context-fit remediation: additive GET /tokens
 # breakdown/top_runs/metrics query fields, plus version-pinned info.version.
 # Re-captured for v1.87.2 version bump: info.version only.
-OPENAPI_SHA256 = "535fec9ba52a1828278d60e0650c4f24a4865afafb58a060b2a2f15e0edecefd"
+# Re-captured for v1.87.3 version bump: info.version only.
+OPENAPI_SHA256 = "9c7c8ed3a165b763ee2d55c103d6a408ae40f783f5d459e781c03f958f08b8a6"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

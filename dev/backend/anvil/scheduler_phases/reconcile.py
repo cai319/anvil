@@ -28,9 +28,10 @@ class ReconcilePhases:
             return
         if report["attempted"]:
             logger.info(
-                "mention delivery attempted=%s woken=%s retried=%s undeliverable=%s",
+                "mention delivery attempted=%s woken=%s retried=%s "
+                "deferred=%s undeliverable=%s",
                 report["attempted"], report["woken"], report["retried"],
-                report["undeliverable"])
+                report.get("deferred", 0), report["undeliverable"])
 
     def _cleanup_workspaces(self, conn: sqlite3.Connection) -> None:
         """每天清理一次过期 task workspace；跳过 active/busy 槽。"""

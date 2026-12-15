@@ -152,12 +152,21 @@ class RecoveryPhases:
                 mirror_activity=True, activity_kind="run", activity_role=role)
             conn.commit()
 
+    def _reap_idle_suspended_runs(self, conn, *, now: str | None = None) -> int:
+        """Bounded TTL cleanup for idle step-less suspended runs on active tasks."""
+        return runs_service.reap_idle_suspended_runs(conn, now=now)
+
     def _pump_created(self, conn) -> None:
         for r in conn.execute("SELECT id FROM runs WHERE status='created'").fetchall():
             self._pump(r["id"], "wake")
 
     def _repair_terminal_task_runs(self, conn) -> None:
-        """任务已 done/closed 但仍有活跃 run → 收尾，避免 suspended 永久残留。"""
+        """任务已 done/closed 但仍有活跃 run → 收尾，避免 suspended 永久残留。
+
+        Also applies the bounded TTL to idle step-less suspended runs on active
+        tasks (reaped as abandoned, never physically deleted).
+        """
+        self._reap_idle_suspended_runs(conn)
         rows = conn.execute(
             "SELECT r.id, r.role_slug, t.status AS task_status "
             "FROM runs r JOIN tasks t ON t.id=r.task_id "

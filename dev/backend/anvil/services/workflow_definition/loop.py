@@ -8,7 +8,8 @@ from ...util import (
 from ...workflow_limits import UNLIMITED_REWORK
 from ._shared import (
     _as_list, _consumer_from_step, _effective_hint, _entry_list,
-    _is_v2_definition, _phase_hints, _validated_verifier,
+    _is_v2_definition, _normalize_loop_body_metadata, _phase_hints,
+    _validated_verifier, _validate_loop_body_tree,
 )
 from ._shared import (
     CYCLE_REQUIREMENTS_HEADER, LEGACY_EQUAL_ROLE_MARKER, LOOP_HINT_PHASES,
@@ -290,6 +291,11 @@ def _loop_body_specs(conn: sqlite3.Connection, loop: dict,
                 "(letters/digits/_/-, max 64 chars)")
         if bid in raw:
             raise ConflictError(f"loop {loop_id}: duplicate body step id {bid!r}")
+        _normalize_loop_body_metadata(
+            spec, where=f"loop {loop_id}: body step {bid}")
+        if isinstance(spec.get("loop"), dict):
+            _validate_loop_body_tree(
+                spec, where=f"loop {loop_id}: body step {bid}")
         if "loop" in spec and not isinstance(spec.get("loop"), dict):
             raise ConflictError(
                 f"loop {loop_id}: body step {bid}: loop must be an object")
@@ -490,6 +496,8 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                 instructions = _inject_cycle_requirements(
                     str(spec.get("instructions") or spec.get("description") or ""),
                     requirements)
+                meta = _normalize_loop_body_metadata(
+                    spec, where=f"loop {loop_id}: body step {bid}")
                 expanded.append({
                     "id": coord(ckey, bid),
                     "title": " · ".join(title_parts),
@@ -507,6 +515,16 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                     "on_reject": on_reject,
                     "max_rework": spec.get("max_rework", UNLIMITED_REWORK),
                     "evidence_required": spec.get("evidence_required"),
+                    # 决策/证据元数据必须随 body step 复制到每个 cycle slice；
+                    # 省略会静默回落为默认值并丢失显式 human/joint 审核语义。
+                    "decision_authority": meta["decision_authority"],
+                    "risk_level": meta["risk_level"],
+                    "reversible": meta["reversible"],
+                    "escalate": meta["escalate"],
+                    "decision_question": meta["decision_question"],
+                    "decision_options": meta["decision_options"],
+                    "scope_paths": meta["scope_paths"],
+                    "subagent_hint": meta["subagent_hint"],
                     # 设计/契约 body step 的 artifact spec 对该 loop 的每个 cycle
                     # slice 生效；不复制会在展开时被静默丢弃（#33）。
                     "artifact": spec.get("artifact"),
@@ -763,6 +781,12 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
             expanded.append(step)
     out = dict(definition)
     out[steps_key] = expanded
+    # 展开后再次校验：保证展开行本身的 decision/gate 元数据仍合法（与
+    # _plan_steps / 运行时落库同一口径），防止任何展开路径绕过校验。
+    for row in expanded:
+        if isinstance(row, dict) and row.get("slice_kind") == "loop_body":
+            _normalize_loop_body_metadata(
+                row, where=f"loop body step {row.get('id') or '?'}")
     _enforce_expanded_slice_budget(
         definition, expanded, where=f"definition.{steps_key}")
     return out

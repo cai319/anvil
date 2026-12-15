@@ -318,6 +318,11 @@ STARVATION_ALERT_SECONDS = float(
 
 # 运行态对账：超过该时长的 running/suspended run 或 running workflow 视为陈旧。
 RECONCILE_STALE_HOURS = float(_env("ANVIL_RECONCILE_STALE_HOURS", "24"))
+# 活跃任务上无步骤的 suspended/idle reply/mention run 的有界 TTL：超时终态化为
+# abandoned（不物理删除，排除 waiting_human/clarify/step run）。
+SUSPENDED_IDLE_RUN_TTL_SECONDS = float(
+    _env("ANVIL_SUSPENDED_IDLE_RUN_TTL_SECONDS", str(24 * 3600)))
+SUSPENDED_IDLE_TTL_SECONDS = SUSPENDED_IDLE_RUN_TTL_SECONDS
 # v1.70 P2-1 / #164：对账 phase 稳态只读，漂移修复只能由 human 显式触发。
 # 置 1 临时恢复旧版 tick 内自动修复（保留一个 release）。
 SCHEDULER_RECONCILE_AUTO_REPAIR = (
@@ -389,6 +394,10 @@ MENTION_DELIVERY_BACKOFF = tuple(
     _env("ANVIL_MENTION_DELIVERY_BACKOFF", "30,120,600").split(",")
     if part.strip()) or (30, 120, 600)
 MENTION_DELIVERY_BATCH = int(_env("ANVIL_MENTION_DELIVERY_BATCH", "50"))
+# 目标 run 处于 submitted/reviewing 等临时不可投递态时的延后重投间隔（秒）；
+# 延后不计入失败重试预算，也不生成 L3 不可达运维卡。
+MENTION_DELIVERY_DEFER_SECONDS = int(
+    _env("ANVIL_MENTION_DELIVERY_DEFER_SECONDS", "300"))
 # H7: 平台状态自愈。默认关闭；开启后 scheduler tick 自动修复安全类缺陷
 # （孤儿 run / 非 running 步骤的过期 lease / step-run 脱钩 / 过期 token），
 # 风险类只生成 l3_ops 运维待办，不自动推进等待人工的状态。
@@ -756,6 +765,11 @@ LOOP_CARRY_SUMMARY_MAX_TOKENS = int(
 # v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。
 # 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。
 CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
+# 恢复会话 handoff 预算：按最新事件反向选取，条目与总字符双上限。
+CONTEXT_HANDOFF_MAX_ITEMS = max(
+    1, int(_env("ANVIL_CONTEXT_HANDOFF_MAX_ITEMS", "10")))
+CONTEXT_HANDOFF_MAX_CHARS = max(
+    120, int(_env("ANVIL_CONTEXT_HANDOFF_MAX_CHARS", "2000")))
 # v1.8x #291：显式验收步骤（accepts_task）。默认关闭：批准终止 decision 步骤
 # 仍按旧路径收口到任务级最终评审。
 ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"

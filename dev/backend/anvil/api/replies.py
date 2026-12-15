@@ -87,7 +87,9 @@ def _reply(conn, request: Request, auth: Auth, tid: str, body: MentionReplyIn,
     orch = getattr(request.app.state, "orchestrator", None)
     if orch is not None:
         try:
-            orch.pump(request.app.state.db_path, run["id"], "wake", {})
+            event = ("resume" if str(run.get("status")) == "suspended"
+                     else "wake")
+            orch.pump(request.app.state.db_path, run["id"], event, {})
         except Exception:  # noqa: BLE001 —— 投递失败不回滚已记录的回复
             pass
 

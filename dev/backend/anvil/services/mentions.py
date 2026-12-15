@@ -527,6 +527,11 @@ def mark(conn: sqlite3.Connection, delivery_id: str, state: str, *,
         "resolved_by=COALESCE(?, resolved_by), "
         "last_error=COALESCE(?, last_error) WHERE id=?",
         (state, stamp, resolved_at, resolved_by, note, str(delivery_id)))
+    if state in (WOKEN, READ, ANSWERED, SUPPRESSED):
+        resolve_delivery_ops(
+            conn, task_id=row["task_id"], role_slug=str(row["role_slug"]),
+            delivery_id=str(row["id"]), by=by or "system",
+            note=note or f"delivery {state}")
     return dict(_delivery(conn, delivery_id))
 
 
@@ -558,25 +563,101 @@ def responded_recipients(conn: sqlite3.Connection,
 
 
 def suppress_for_activity(conn: sqlite3.Connection, activity_id: int, *,
-                          note: str | None = None) -> int:
+                          note: str | None = None, by: str | None = None) -> int:
     """Suppress every still-unresponded delivery of a withdrawn message.
 
     Read/answered deliveries are settled responses and are left untouched; a
     retry-exhausted ``undeliverable`` delivery is still unresponded, so a
-    withdrawal suppresses it too.
+    withdrawal suppresses it too.  Each recipient target's L3 ops card is
+    resolved with the cancellation (idempotent).
     """
     stamp = now_iso()
+    targets = conn.execute(
+        "SELECT DISTINCT task_id, role_slug FROM mention_deliveries "
+        "WHERE activity_id=?", (int(activity_id),)).fetchall()
     cur = conn.execute(
         "UPDATE mention_deliveries SET state=?, updated_at=?, resolved_at=?, "
         "resolved_by=?, last_error=COALESCE(?, last_error) "
         "WHERE activity_id=? AND state IN "
         "('pending','notified','woken','undeliverable')",
         (SUPPRESSED, stamp, stamp, "suppress", note, int(activity_id)))
+    for target in targets:
+        resolve_delivery_ops(
+            conn, task_id=target["task_id"], role_slug=str(target["role_slug"]),
+            by=by or "system", note=note or "mention withdrawn")
     return cur.rowcount
 
 
+def ops_target_id(task_id: str | None, role_slug: str) -> str:
+    """Stable HumanTodo object id aggregating L3 delivery cards per target."""
+    return f"{task_id or '-'}:{role_slug}"
+
+
+def _delivery_todo_matches_target(todo_row, task_id: str | None,
+                                  role_slug: str) -> bool:
+    context = jloads(todo_row["context"], {}) or {}
+    return (
+        str(context.get("task_id") or "-") == str(task_id or "-")
+        and str(context.get("role_slug") or "") == str(role_slug))
+
+
+def _resolve_open_delivery_ops(conn: sqlite3.Connection, *, task_id: str | None,
+                               role_slug: str, delivery_id: str | None = None,
+                               by: str = "system", note: str | None = None,
+                               exclude_object_ids: tuple[str, ...] = ()) -> int:
+    from . import human_todos
+
+    try:
+        rows = conn.execute(
+            "SELECT id, object_id, context FROM human_todos "
+            "WHERE object_type='mention_delivery' AND action='repair' "
+            "AND state='open'").fetchall()
+    except sqlite3.OperationalError:  # pragma: no cover - pre-H3 schema
+        return 0
+    target_key = ops_target_id(task_id, role_slug)
+    excluded = {str(item) for item in exclude_object_ids}
+    changed = 0
+    for row in rows:
+        object_id = str(row["object_id"])
+        if object_id in excluded:
+            continue
+        matches = (
+            object_id == target_key
+            or _delivery_todo_matches_target(row, task_id, role_slug)
+            or (delivery_id is not None and object_id == str(delivery_id)))
+        if not matches:
+            continue
+        human_todos.resolve(conn, str(row["id"]), by=by, note=note)
+        changed += 1
+    return changed
+
+
+def resolve_delivery_ops(conn: sqlite3.Connection, *, task_id: str | None,
+                         role_slug: str, delivery_id: str | None = None,
+                         by: str = "system", note: str | None = None) -> int:
+    """Resolve the aggregated L3 card (and legacy per-delivery cards) for one target."""
+    return _resolve_open_delivery_ops(
+        conn, task_id=task_id, role_slug=role_slug, delivery_id=delivery_id,
+        by=by, note=note)
+
+
+def resolve_activity_delivery_ops(conn: sqlite3.Connection, activity_id: int, *,
+                                  by: str = "system",
+                                  note: str | None = None) -> int:
+    """Resolve L3 cards for every recipient target of one mention activity."""
+    rows = conn.execute(
+        "SELECT DISTINCT task_id, role_slug FROM mention_deliveries "
+        "WHERE activity_id=?", (int(activity_id),)).fetchall()
+    changed = 0
+    for row in rows:
+        changed += resolve_delivery_ops(
+            conn, task_id=row["task_id"], role_slug=str(row["role_slug"]),
+            by=by, note=note)
+    return changed
+
+
 def undeliverable_ops(conn: sqlite3.Connection, delivery_id: str):
-    """Float a retry-exhausted delivery as one L3 ops HumanTodo (idempotent)."""
+    """Float retry-exhausted deliveries as one L3 card per target (idempotent)."""
     from . import human_todos
 
     row = conn.execute(
@@ -585,12 +666,32 @@ def undeliverable_ops(conn: sqlite3.Connection, delivery_id: str):
         (str(delivery_id),)).fetchone()
     if row is None:
         return None
+    target_key = ops_target_id(row["task_id"], row["role_slug"])
+    # Older rows created one card per delivery_id; fold them into the target card.
+    _resolve_open_delivery_ops(
+        conn, task_id=row["task_id"], role_slug=str(row["role_slug"]),
+        delivery_id=str(row["id"]), by="system",
+        note="aggregated into target delivery ops card",
+        exclude_object_ids=(target_key,))
+    failed_rows = conn.execute(
+        "SELECT id, activity_id FROM mention_deliveries WHERE task_id IS ? "
+        "AND role_slug=? AND state=? ORDER BY updated_at, id",
+        (row["task_id"], row["role_slug"], UNDELIVERABLE)).fetchall()
+    delivery_ids = [str(item["id"]) for item in failed_rows] or [str(row["id"])]
+    activity_ids: list[int] = []
+    for item in failed_rows:
+        activity_id = int(item["activity_id"])
+        if activity_id not in activity_ids:
+            activity_ids.append(activity_id)
     payload = jloads(row["payload_json"], {})
     message = str(payload.get("message") or "")
     title = f"提及投递失败：@{row['role_slug']}（任务 {row['task_id'] or '-'}）"
     context = {
         "delivery_id": str(row["id"]),
         "activity_id": int(row["activity_id"]),
+        "delivery_ids": delivery_ids,
+        "activity_ids": activity_ids,
+        "failed_count": len(failed_rows) or 1,
         "task_id": row["task_id"],
         "role_slug": row["role_slug"],
         "sender": row["sender"],
@@ -598,15 +699,21 @@ def undeliverable_ops(conn: sqlite3.Connection, delivery_id: str):
         "attempts": int(row["attempts"] or 0),
         "last_error": row["last_error"],
     }
+    existing = human_todos.get(conn, ("mention_delivery", target_key, "repair"))
+    reopen = (existing is not None
+              and existing.state is human_todos.HumanTodoState.RESOLVED)
     todo = human_todos.upsert(
-        conn, "mention_delivery", str(row["id"]), "repair", "l3_ops",
+        conn, "mention_delivery", target_key, "repair", "l3_ops",
         source="mention_delivery", blocking=False,
         title=title,
         context=context,
         expected_action="检查收件角色运行状态，必要时重试或人工转达",
-        evidence_refs=[{"type": "mention_delivery", "id": str(row["id"])}],
+        evidence_refs=[
+            {"type": "mention_delivery", "id": item}
+            for item in delivery_ids],
         provenance="mention_delivery",
-        task_id=row["task_id"])
+        task_id=row["task_id"],
+        reopen=reopen)
     conn.execute(
         "UPDATE mention_deliveries SET wake_ref=COALESCE(wake_ref, ?) WHERE id=?",
         (todo.id, str(row["id"])))
@@ -663,6 +770,24 @@ def _fail_delivery(conn: sqlite3.Connection, row: sqlite3.Row, error: str,
     return NOTIFIED
 
 
+DEFERRED_OUTCOME = "deferred"
+
+
+def _defer_delivery(conn: sqlite3.Connection, row: sqlite3.Row,
+                    reason: str, now: str) -> str:
+    """Keep a temporarily undeliverable delivery pending without spending retry."""
+    from .. import config
+
+    delay = max(1, int(getattr(
+        config, "MENTION_DELIVERY_DEFER_SECONDS", 300) or 300))
+    next_at = _add_seconds(now, delay)
+    conn.execute(
+        "UPDATE mention_deliveries SET last_error=?, next_attempt_at=?, "
+        "updated_at=? WHERE id=?",
+        (f"deferred: {reason}", next_at, now, str(row["id"])))
+    return DEFERRED_OUTCOME
+
+
 def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
                       orchestrator, db_path, now: str) -> str:
     from . import mention_wake
@@ -685,21 +810,32 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
     message = str(payload.get("message") or "")
     sender = activity["role_slug"] or HUMAN
     wf = workflow_service.get_for_task(conn, activity["task_id"])
+    outcome: dict = {}
     try:
         woke = mention_wake.wake_mentioned_role(
             conn, orchestrator, db_path, task, target, message, sender, wf,
             source_slice_key=activity["cycle_key"],
             source_run_id=activity["run_id"],
             source_step_id=activity["step_id"],
-            request_id=str(row["id"]) if int(row["reply_required"] or 0) else None)
+            request_id=str(row["id"]) if int(row["reply_required"] or 0) else None,
+            outcome=outcome)
     except Exception as exc:  # noqa: BLE001 - one delivery must not stop the batch
         return _fail_delivery(conn, row, f"{type(exc).__name__}: {exc}", now)
     if not woke:
-        return _fail_delivery(conn, row, "wake produced no run", now)
+        reason = str(outcome.get("reason") or "").strip()
+        if str(outcome.get("status") or "") == "deferred":
+            # 目标处于临时不可投递态（如 submitted/reviewing）：保持待投递并
+            # 稍后重试，不消耗失败重试预算、不生成不可达 L3 卡。
+            return _defer_delivery(conn, row, reason or "target busy", now)
+        detail = (f"wake blocked: {reason}" if reason else "wake produced no run")
+        return _fail_delivery(conn, row, detail, now)
     conn.execute(
         "UPDATE mention_deliveries SET state=?, attempts=?, last_error=NULL, "
         "updated_at=? WHERE id=?",
         (WOKEN, int(row["attempts"] or 0) + 1, now, str(row["id"])))
+    resolve_delivery_ops(
+        conn, task_id=row["task_id"], role_slug=target,
+        delivery_id=str(row["id"]), by="system", note="delivery succeeded")
     return WOKEN
 
 
@@ -723,7 +859,7 @@ def process_due(conn: sqlite3.Connection, *, orchestrator=None, db_path=None,
         "ORDER BY COALESCE(next_attempt_at, ''), id LIMIT ?",
         (stamp, batch)).fetchall()
     report = {"attempted": len(rows), "woken": 0, "retried": 0,
-              "undeliverable": 0}
+              "undeliverable": 0, "deferred": 0}
     for row in rows:
         outcome = _attempt_delivery(
             conn, row, orchestrator=orchestrator, db_path=db_path, now=stamp)
@@ -731,6 +867,8 @@ def process_due(conn: sqlite3.Connection, *, orchestrator=None, db_path=None,
             report["woken"] += 1
         elif outcome == UNDELIVERABLE:
             report["undeliverable"] += 1
+        elif outcome == DEFERRED_OUTCOME:
+            report["deferred"] += 1
         else:
             report["retried"] += 1
     return report

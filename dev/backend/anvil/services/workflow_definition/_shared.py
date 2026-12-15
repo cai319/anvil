@@ -31,6 +31,168 @@ def _hint_flag(value, where: str) -> int:
     raise ConflictError(f"{where}.subagent_hint must be a JSON boolean (true|false)")
 
 
+# ---- loop body 审核/证据元数据 -------------------------------------------
+#
+# loop 展开会重建 body 步骤；展开前必须先把 decision/evidence 元数据规范化并
+# 校验，否则非法值会被静默丢弃/落到默认值。规则与 normalize._plan_steps /
+# template_v2 的 decision 元数据校验保持一致。
+
+_LOOP_BODY_AUTHORITIES = ("", "ai", "human", "joint")
+_LOOP_BODY_RISK_LEVELS = ("normal", "high", "critical")
+_DECISION_OPTION_VALUES = ("approve", "reject", "escalate")
+
+
+def _loop_body_text_list(value, *, where: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ConflictError(f"{where} must be a list of strings")
+    out: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise ConflictError(
+                f"{where}[{index}] must be a non-empty string")
+        out.append(item.strip())
+    return out
+
+
+def _normalize_loop_body_metadata(spec: dict, *, where: str) -> dict:
+    """校验并归一化 loop body 步骤上的 decision/evidence 元数据。
+
+    返回可复制到展开行（以及运行时 workflow_steps 行）的稳定字段。非法值直接
+    ``ConflictError``，不静默降级；loop body 不允许 ``gate:true``（人工门禁
+    放在静态步骤，最终 task review 承担 human 审核）。
+    """
+    if not isinstance(spec, dict):
+        raise ConflictError(f"{where} must be an object")
+    is_loop_node = isinstance(spec.get("loop"), dict)
+    kind = str(spec.get("kind") or "task").strip()
+    if not is_loop_node and kind not in ("task", "decision"):
+        raise ConflictError(f"{where}: kind must be task or decision")
+
+    gate = spec.get("gate")
+    if gate is not None and not isinstance(gate, bool):
+        raise ConflictError(f"{where}.gate must be a boolean")
+    if gate is True:
+        raise ConflictError(
+            f"{where}: loop body steps cannot set gate=true; human gates belong "
+            "on static steps (the final task review covers human acceptance)")
+
+    authority_raw = spec.get("decision_authority")
+    if authority_raw is None:
+        authority = ""
+    elif not isinstance(authority_raw, str):
+        raise ConflictError(f"{where}.decision_authority must be a string")
+    else:
+        authority = authority_raw.strip().lower()
+    if authority not in _LOOP_BODY_AUTHORITIES:
+        raise ConflictError(
+            f"{where}: invalid decision_authority {authority_raw!r}; expected "
+            "ai|human|joint")
+    if kind == "decision" and not is_loop_node and not authority:
+        authority = "ai"
+
+    risk_raw = spec.get("risk_level")
+    if risk_raw is None:
+        risk = "normal"
+    elif not isinstance(risk_raw, str):
+        raise ConflictError(
+            f"{where}.risk_level must be normal|high|critical")
+    else:
+        risk = risk_raw.strip().lower()
+    if risk not in _LOOP_BODY_RISK_LEVELS:
+        raise ConflictError(
+            f"{where}: invalid risk_level {risk_raw!r}; expected "
+            "normal|high|critical")
+
+    reversible = spec.get("reversible", True)
+    if not isinstance(reversible, bool):
+        raise ConflictError(f"{where}.reversible must be a boolean")
+
+    escalate = _loop_body_text_list(
+        spec.get("escalate"), where=f"{where}.escalate")
+
+    options_raw = spec.get("decision_options")
+    options: list[dict] = []
+    if options_raw is not None:
+        if not isinstance(options_raw, list):
+            raise ConflictError(f"{where}.decision_options must be a list")
+        for index, option in enumerate(options_raw):
+            if not isinstance(option, dict):
+                raise ConflictError(
+                    f"{where}.decision_options[{index}] must be an object")
+            if str(option.get("decision") or "") not in _DECISION_OPTION_VALUES:
+                raise ConflictError(
+                    f"{where}.decision_options[{index}].decision must be "
+                    "approve|reject|escalate")
+            options.append(dict(option))
+
+    question_raw = spec.get("decision_question")
+    if question_raw is None:
+        question = None
+    elif not isinstance(question_raw, str):
+        raise ConflictError(f"{where}.decision_question must be a string")
+    else:
+        question = question_raw.strip() or None
+
+    scope_paths = _loop_body_text_list(
+        spec.get("scope_paths"), where=f"{where}.scope_paths")
+
+    hint = _hint_flag(spec.get("subagent_hint"), where)
+
+    if kind == "decision" and not is_loop_node:
+        if not reversible and authority == "ai":
+            raise ConflictError(
+                f"{where}: irreversible decisions cannot use ai authority")
+        if risk == "critical" and authority == "ai":
+            raise ConflictError(
+                f"{where}: critical-risk decisions cannot use ai authority")
+
+    return {
+        "decision_authority": authority,
+        "risk_level": risk,
+        "reversible": reversible,
+        "escalate": escalate,
+        "decision_question": question,
+        "decision_options": options,
+        "scope_paths": scope_paths,
+        "subagent_hint": hint,
+    }
+
+
+def _validate_loop_body_tree(step: dict, *, where: str) -> None:
+    """递归校验一个 step 的 loop.body（含嵌套 loop）元数据。"""
+    if not isinstance(step, dict):
+        return
+    loop = step.get("loop")
+    if not isinstance(loop, dict):
+        return
+    body = loop.get("body")
+    if not isinstance(body, list):
+        return
+    for index, spec in enumerate(body):
+        if not isinstance(spec, dict):
+            continue
+        spec_where = f"{where}.loop.body[{index}]"
+        _normalize_loop_body_metadata(spec, where=spec_where)
+        _validate_loop_body_tree(spec, where=spec_where)
+
+
+def validate_loop_body_metadata_tree(definition: dict, *,
+                                     where: str = "definition") -> None:
+    """展开前校验定义中所有 loop body 的 decision/evidence 元数据。"""
+    if not isinstance(definition, dict):
+        return
+    steps = definition.get("steps")
+    if not isinstance(steps, list):
+        steps = definition.get("children")
+    if not isinstance(steps, list):
+        return
+    for index, step in enumerate(steps):
+        if isinstance(step, dict):
+            _validate_loop_body_tree(step, where=f"{where}.steps[{index}]")
+
+
 def _validated_verifier(conn: sqlite3.Connection, verifier: object,
                         executor: str | None, *, where: str) -> str | None:
     """Verifier/reviewer must be a real, enabled, non-reserved Role.

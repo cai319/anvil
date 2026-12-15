@@ -541,11 +541,14 @@ def _warm_state_block(conn: sqlite3.Connection, task: dict | None,
 def _build_warm_sections(conn: sqlite3.Connection, *, role: str,
                          task: dict | None, task_id: str | None,
                          slice_key: str | None, wake_note: str | None,
+                         handoff: str | None = None,
                          slice_id: str | None = None,
                          recitation_text: str = "",
                          planning_feedback_text: str = "") -> list[dict]:
-    """warm 包只含增量区块：wake note、新未读、简报/workflow 状态、进度便签。"""
+    """warm 包只含增量区块：handoff、wake note、新未读、状态、进度便签。"""
     sections: list[dict] = []
+    if handoff and str(handoff).strip():
+        sections.append(_section("handoff", "timeline", str(handoff).strip()))
     if wake_note and str(wake_note).strip():
         sections.append(_section(
             "wake_note", "stage", "## 回到原切片上下文\n" + str(wake_note).strip()))
@@ -576,6 +579,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
                       slice_key: str | None = None,
                       slice_id: str | None = None,
                       wake_note: str | None = None,
+                      handoff: str | None = None,
                       budget_chars: int | None = None,
                       memo=None,
                       dedupe_projection: bool = False) -> WakePacket:
@@ -661,7 +665,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         # warm 唤醒：只投递增量，不重复完整上下文包。
         sections = _build_warm_sections(
             conn, role=role, task=task, task_id=task_id,
-            slice_key=slice_key, wake_note=wake_note, slice_id=slice_id,
+            slice_key=slice_key, wake_note=wake_note, handoff=handoff,
+            slice_id=slice_id,
             recitation_text=recitation_text,
             planning_feedback_text=planning_feedback_text)
         text = "\n\n".join(

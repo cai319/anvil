@@ -479,3 +479,123 @@ def test_legacy_top_level_loop_still_expands(conn):
         "slices": [{"id": "auth", "title": "认证模块"}]})
     assert "P1.auth.execute" in _step_ids(wf)
     assert "P1.auth.decide" in _step_ids(wf)
+
+
+# ---- Phase 3: runtime consumer loop preserves loop-body metadata ------------
+
+def _consumer_wf(body: list[dict]) -> dict:
+    return {
+        "schema_version": 2,
+        "steps": [
+            {"id": "P1", "title": "盘点与切片", "role": "lead",
+             "kind": "plan_slices"},
+            {"id": "deliver", "title": "交付循环", "depends_on": ["P1"],
+             "loop": {
+                 "kind": "delivery",
+                 "roles": {"implement": "developer", "verify": "tester",
+                           "decide": "pm"},
+                 "cycles": {"from_step": "P1"},
+                 "body": body,
+             }},
+            {"id": "F1", "title": "最终报告", "role": "lead",
+             "depends_on": ["deliver"]},
+        ],
+    }
+
+
+def _metadata_consumer_body() -> list[dict]:
+    return [
+        {"id": "implement", "role": "developer",
+         "scope_paths": ["src/"], "subagent_hint": True},
+        {"id": "verify", "role": "tester", "depends_on": ["implement"]},
+        {"id": "decide", "role": "pm", "kind": "decision",
+         "depends_on": ["verify"], "on_reject": ["implement"],
+         "decision_authority": "human", "risk_level": "high",
+         "reversible": False, "escalate": ["security_signoff"],
+         "decision_question": "是否放行？",
+         "decision_options": [
+             {"id": "approve", "label": "通过", "decision": "approve"},
+         ],
+         "scope_paths": ["src/auth.py"], "subagent_hint": True,
+         "evidence_required": True},
+    ]
+
+
+def test_consumer_expansion_preserves_loop_body_decision_metadata(conn):
+    wf = wf_service.create_workflow(conn, "T1", _consumer_wf(
+        _metadata_consumer_body()))
+    assert _advance(conn, wf) == ["P1"]
+    wf = wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", PRODUCED)
+
+    by_id = {s["step_id"]: s for s in wf["steps"]}
+    for cycle in ("auth", "pay"):
+        implement = by_id[f"deliver.{cycle}.implement"]
+        assert implement["scope_paths"] == ["src/"]
+        assert implement["subagent_hint"] == 1
+        decide = by_id[f"deliver.{cycle}.decide"]
+        assert decide["decision_authority"] == "human"
+        assert decide["risk_level"] == "high"
+        assert decide["reversible"] is False
+        assert decide["escalate"] == ["security_signoff"]
+        assert decide["decision_question"] == "是否放行？"
+        assert decide["decision_options"] == [
+            {"id": "approve", "label": "通过", "decision": "approve"},
+        ]
+        assert decide["scope_paths"] == ["src/auth.py"]
+        assert decide["subagent_hint"] == 1
+        assert decide["evidence_required"] is True
+
+
+def test_consumer_expansion_applies_omitted_metadata_defaults(conn):
+    body = [
+        {"id": "implement", "role": "developer"},
+        {"id": "decide", "role": "pm", "kind": "decision",
+         "depends_on": ["implement"], "on_reject": ["implement"]},
+    ]
+    wf = wf_service.create_workflow(conn, "T1", _consumer_wf(body))
+    assert _advance(conn, wf) == ["P1"]
+    wf = wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", PRODUCED)
+    by_id = {s["step_id"]: s for s in wf["steps"]}
+    implement = by_id["deliver.auth.implement"]
+    assert implement["decision_authority"] == ""
+    assert implement["risk_level"] == "normal"
+    assert implement["reversible"] is True
+    assert implement["escalate"] == []
+    assert implement["decision_question"] is None
+    assert implement["decision_options"] == []
+    assert implement["scope_paths"] == []
+    assert implement["subagent_hint"] == 0
+    decide = by_id["deliver.auth.decide"]
+    assert decide["decision_authority"] == "ai"
+    assert reviews.authority_of(decide) == "ai"
+    assert decide["risk_level"] == "normal"
+    assert decide["reversible"] is True
+    assert decide["escalate"] == []
+    assert decide["decision_question"] is None
+    assert decide["decision_options"] == []
+    assert decide["scope_paths"] == []
+    assert decide["subagent_hint"] == 0
+
+
+@pytest.mark.parametrize("bad_field, bad_value", [
+    ("decision_authority", "robot"),
+    ("risk_level", "extreme"),
+    ("reversible", "yes"),
+    ("escalate", "not-a-list"),
+    ("escalate", [1]),
+    ("decision_options", [{"decision": "maybe"}]),
+    ("scope_paths", [1]),
+])
+def test_consumer_loop_invalid_body_metadata_rejected_at_creation(
+        conn, bad_field, bad_value):
+    body = _metadata_consumer_body()
+    body[2][bad_field] = bad_value
+    with pytest.raises(ConflictError):
+        wf_service.create_workflow(conn, "T1", _consumer_wf(body))
+
+
+def test_consumer_loop_body_gate_rejected_at_creation(conn):
+    body = _metadata_consumer_body()
+    body[1]["gate"] = True
+    with pytest.raises(ConflictError, match="gate"):
+        wf_service.create_workflow(conn, "T1", _consumer_wf(body))

@@ -1097,7 +1097,8 @@ def spawn_node(state: dict, config) -> dict:
                     priority=_delivery_priority(conn, run),
                     model_pool=model_pool, context_window_floor=window_floor,
                     runtime_id=runtime_id, workspace_path=ws_path,
-                    sandbox_policy=sandbox_policy_dict)
+                    sandbox_policy=sandbox_policy_dict,
+                    timeout_seconds=timeout)
             except Exception:  # noqa: BLE001 —— 无法拉起/投递即失败
                 logger.exception("persistent spawn failed for run %s", run_id)
                 runs_service.set_status(
@@ -1108,6 +1109,14 @@ def spawn_node(state: dict, config) -> dict:
             if delivery.get("error"):
                 logger.warning("persistent delivery failed for run %s: %s",
                                run_id, delivery.get("error"))
+                return {}
+            if delivery.get("queued"):
+                # The role worker is busy: the message stays in its delivery
+                # queue. Do NOT mark the run spawned or promote it to running
+                # yet — keep the pre-running state so mention coalescing can
+                # still find/merge this queued run across tasks. The delivery
+                # queue promotes it when the message is actually accepted.
+                logger.debug("persistent delivery queued for run %s", run_id)
                 return {}
             runs_service.mark_spawned(conn, run_id, f"rs:{run['role_slug']}",
                                       timeout_seconds=timeout)
