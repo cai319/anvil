@@ -4,7 +4,7 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.8x（当前 v1.87.4，离线 v4→v5 转换）
+## 升级到 v1.8x（当前 v1.87.5，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
 > 后端启动与 `anvil upgrade --migrate` 都会失败关闭。v5 库不能被 1.7x 打开。
@@ -23,17 +23,41 @@
    指向新的 v5 数据目录/库，再启动后端。
 5. 自检：
    ```bash
-   anvil --version                 # 预期 anvil 1.87.4
+   anvil --version                 # 预期 anvil 1.87.5
    anvil upgrade --check           # current_version=5, conversion: up-to-date
    curl -s -H "X-Anvil-Session: <token>" http://127.0.0.1:7317/api/v1/system/meta
    anvil upgrade --doctor
    ```
 6. 回退边界：切换前源 v4 未改动，可直接回退；切换后 v5 接收的新事实不会回写 v4，
    切回会丢失这些新增事实。不要让两个版本指向同一个在线库。详见
-   `docs/migration-v1.8x.md`、`docs/v1.87.4-release.md`、`docs/v1.87.3-release.md`、
+   `docs/migration-v1.8x.md`、`docs/v1.87.5-release.md`、`docs/v1.87.4-release.md`、`docs/v1.87.3-release.md`、
    `docs/v1.87.2-release.md`、`docs/v1.87.1-release.md`、`docs/v1.87.0-release.md`、
    `docs/v1.86.0-release.md`、`docs/v1.81.0-release.md` 与
    `docs/v1.80.0-release.md`。
+
+## 升级到 v1.87.5（历史数据场景性能加固）
+
+`SCHEMA_VERSION=5` 不变；新增 additive 幂等迁移（`run_deliveries`、
+`lesson_consolidation_shadow`、`background_jobs` 表及任务列表/保留/run 索引；
+新库启用 `auto_vacuum=INCREMENTAL`），旧 v5 库直接打开，无需离线转换或回填：
+
+1. 停止后端并备份 `data/`，更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
+2. 默认启用有界 SQLite 连接池（8 连接、2 MiB 页缓存、关闭 mmap）与历史保留
+   （每小时 `maintenance.history_retention`、启动一次幂等孤儿清理）。回滚/调参见
+   `docs/v1.87.5-release.md` 开关表（如 `ANVIL_DB_POOL=0`、
+   `ANVIL_SQLITE_CACHE_SIZE=-20000`、`ANVIL_SQLITE_MMAP_SIZE=268435456`、
+   `ANVIL_HISTORY_RETENTION=0`）。
+3. 行为要点（详见 `docs/v1.87.5-release.md`）：
+   - 持久化 run 投递队列：排队 run 只在真正投递时渲染 prompt/物化快照，状态无变化不写库；
+   - 读模型分页/瘦身：`GET /tasks/page`、时间线 `limit/cursor/after_id`、`GET /runs`
+     紧凑摘要（详情用 `GET /runs/{id}`）、workflow summary 端点；
+   - 长操作 `?async=true` / `Prefer: respond-async` 返回 202 job handle；`DELETE /tasks/{id}`
+     默认 204 并在后台清理（`?async=true` 返回 202）；
+   - 调度慢 phase 按 cadence/dirty 运行、shadow 经验整合去重、HumanTodo 同步 dirty/低频；
+   - 角色进程可按空闲/轮次/RSS 回收并保留上下文槽；`GET /system/metrics` 仅人类可读。
+4. 自检：`anvil --version`（预期 1.87.5）、`dev/scripts/verify-acceptance.sh`、
+   `dev/scripts/check-contracts.sh`、
+   `ANVIL_PERF=1 dev/scripts/test.sh -q -m perf tests/test_historical_fixture.py`。
 
 ## 升级到 v1.87.4（架构深化第三轮）
 
@@ -75,8 +99,8 @@ OpenAPI 仅新增 WaitFacts additive 等待字段（workflow steps/slices/workfl
 
 ## 升级到 v1.87.2（上下文成本治理 / 自动修复 / 架构深化）
 
-v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移（v1.87.3/v1.87.4 也保持
-`SCHEMA_VERSION=5`，v1.87.3 仅新增可幂等补上的 additive 列）：
+v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移（v1.87.3/v1.87.4/v1.87.5 也保持
+`SCHEMA_VERSION=5`，v1.87.3 仅新增可幂等补上的 additive 列，v1.87.5 新增 additive 表/索引）：
 
 1. 停止后端与所有 Agent 子进程，备份 `data/`。
 2. 更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。

@@ -390,3 +390,46 @@ def test_replaced_database_file_is_not_served_from_a_stale_pooled_connection(
         assert "old_table" not in tables
     finally:
         fresh.close()
+
+
+def test_full_close_pool_resets_cumulative_stats_for_isolated_bounds(
+        tmp_path, monkeypatch):
+    """A full close_pool() must leave a clean process pool for later tests.
+
+    Cumulative diagnostics (peak_active, acquired_total, ...) used to persist
+    across tests in one process, so a bounded-pool test running after unrelated
+    earlier activity observed a stale peak above its configured limit.
+    """
+    path = str(tmp_path / "prior.db")
+    db.connect(path).close()
+    prior = [db.open_conn(path) for _ in range(3)]
+    for conn in prior:
+        conn.close()
+    before = db.pool_stats()
+    assert before["peak_active"] >= 3
+    assert before["acquired_total"] >= 3
+    assert before["idle"] == 3
+
+    db.close_pool()  # full close: drop idle handles and reset cumulative stats
+    after = db.pool_stats()
+    assert after["open"] == 0
+    assert after["active"] == 0
+    assert after["idle"] == 0
+    assert after["peak_active"] == 0
+    assert after["acquired_total"] == 0
+    assert after["wait_count"] == 0
+
+    monkeypatch.setenv("ANVIL_DB_POOL_SIZE", "2")
+    bounded = str(tmp_path / "bounded.db")
+    db.connect(bounded).close()
+    held = [db.open_conn(bounded), db.open_conn(bounded)]
+    try:
+        stats = db.pool_stats()
+        assert stats["limit"] == 2
+        assert stats["active"] == 2
+        assert stats["peak_active"] == 2
+        assert stats["acquired_total"] == 2
+    finally:
+        for conn in held:
+            conn.close()
+    assert db.pool_stats()["peak_active"] == 2

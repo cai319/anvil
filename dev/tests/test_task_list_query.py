@@ -109,6 +109,30 @@ def test_legacy_task_list_sql_count_is_constant_as_tasks_grow(tmp_path):
         conn.close()
 
 
+def test_legacy_task_list_same_timestamp_preserves_insertion_order(tmp_path):
+    """Equal created_at rows keep insertion order after the #449 list indexes.
+
+    The legacy GET /tasks list has no cursor tie-breaker; pre-#449 SQLite
+    returned equal-timestamp rows in rowid (insertion) order. The additive
+    list indexes must not reorder them by id (decompose lands a whole
+    pipeline under one timestamp, and callers take the first root task).
+    """
+    conn = connect(str(tmp_path / "legacy-order.db"))
+    try:
+        for tid in ("T-FIRST", "T-SECOND", "T-THIRD"):
+            _seed_task(conn, tid, workspace_id="W-1", created=0)
+        conn.commit()
+
+        filtered = tasks_service.list_all(conn, workspace_id="W-1")
+        assert [row["id"] for row in filtered] == [
+            "T-FIRST", "T-SECOND", "T-THIRD"]
+        unfiltered = tasks_service.list_all(conn)
+        assert [row["id"] for row in unfiltered] == [
+            "T-FIRST", "T-SECOND", "T-THIRD"]
+    finally:
+        conn.close()
+
+
 def test_list_page_projects_compact_fields_and_keeps_card_state(tmp_path):
     conn = connect(str(tmp_path / "compact.db"))
     try:

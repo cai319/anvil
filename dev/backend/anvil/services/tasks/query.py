@@ -342,7 +342,9 @@ def list_all(conn: sqlite3.Connection, status: str | None = None, assignee: str 
         clauses.append("tags_json LIKE ?"); params.append(f'%"{tag}"%')
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
-    q += " ORDER BY created_at DESC"
+    # Keep legacy GET /tasks tie order stable on equal timestamps (rowid /
+    # insertion order) even when SQLite picks the additive #449 list indexes.
+    q += " ORDER BY created_at DESC, rowid ASC"
     tasks = [_row(r) for r in conn.execute(q, params)]
     attach_list_relations(conn, tasks)
     attach_planning_active(conn, tasks)

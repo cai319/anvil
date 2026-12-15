@@ -29,8 +29,8 @@ def test_supervisor_kills_resource_breach(tmp_path):
 
         # 刚启动的 Python 进程 RSS 可能还是 0；等它真正分配内存再采样。
         from anvil.sandbox import monitor as _monitor
-        deadline = time.time() + 5
-        while time.time() < deadline:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
             sample = _monitor.sample_tree(proc.pid)
             if sample and sample["rss_mib"] > 1:
                 break
@@ -46,8 +46,8 @@ def test_supervisor_kills_resource_breach(tmp_path):
             (run["id"],)).fetchone()
         assert rr["status"] == "failed"
         assert (rr["failure_class"] or "").startswith("sandbox_")
-        deadline = time.time() + 5
-        while proc.poll() is None and time.time() < deadline:
+        deadline = time.monotonic() + 5
+        while proc.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert proc.poll() is not None
     finally:
