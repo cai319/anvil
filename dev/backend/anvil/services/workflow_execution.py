@@ -1285,7 +1285,23 @@ def retry_step(conn: sqlite3.Connection, wid: str, step_id: str) -> dict:
     task_id = wf["task_id"] if wf else None
     with workflow_lifecycle_lock(
             conn, task_id, required=True, wait_seconds=2.0):
-        return _retry_step_locked(conn, wid, step_id)
+        result = _retry_step_locked(conn, wid, step_id)
+    # A human retry is a manual override: clear the (task, role) transient
+    # circuit for the retried step so the requeued step can actually dispatch
+    # instead of staying blocked behind old consecutive failures.
+    try:
+        step = next((s for s in (get_workflow(conn, wid) or {}).get("steps") or []
+                     if s["step_id"] == step_id), None)
+        role = (step or {}).get("role_slug")
+        if task_id and role:
+            from . import dispatch_policy
+            dispatch_policy.clear(
+                conn, task_id=str(task_id), role=str(role),
+                scope=dispatch_policy.SCOPE_TASK_ROLE, actor="human",
+                reason="step_retry", now=now_iso())
+    except Exception:  # noqa: BLE001 — retry must not fail because audit did
+        pass
+    return result
 
 
 def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict:
@@ -1298,10 +1314,13 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
         step = next((s for s in wf.get("steps") or [] if s["step_id"] == step_id), None)
         if step is None:
             raise LookupError(step_id)
-        if step["status"] not in ("failed", "rejected"):
+        pending_scheduled = (
+            step["status"] == "pending" and bool(step.get("next_retry_at")))
+        if step["status"] not in ("failed", "rejected") and not pending_scheduled:
             raise ConflictError(
                 f"step {step_id} is {step['status']}; "
-                "only failed/rejected steps can be retried")
+                "only failed/rejected (or scheduled-backoff pending) steps "
+                "can be retried")
         if step and step.get("kind") == "plan_slices":
             expanded = conn.execute(
                 "SELECT 1 FROM workflow_steps WHERE workflow_id=? AND source_step_id=? "
@@ -1337,7 +1356,7 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
                     (wid, tid))
                 leases.release(conn, target.get("lease_id"), commit=False)
         workflow_state.reset_step(
-            conn, wid, step_id, from_statuses=("failed", "rejected"),
+            conn, wid, step_id, from_statuses=("failed", "rejected", "pending"),
             fields={"run_id": None, "started_at": None, "ended_at": None,
                     "summary": None, "recovery_count": 0, "next_retry_at": None,
                     "nudge_count": 0, "last_nudge_at": None,
@@ -1348,9 +1367,12 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
             # H9 continue path: a human retry ends the escalation and gives the
             # decision point a fresh consecutive-reject window.
             workflow_state.reset_rework_count(conn, wid, step_id)
-            from . import rework_closure
+            from . import rework_closure, step_failure
             rework_closure.resolve_step_escalation(
                 conn, wid, step_id, by="human", note="step_retried", now=now)
+            step_failure.resolve(
+                conn, workflow_id=wid, step_id=step_id, by="human",
+                note="step_retried", now=now)
         if step:
             leases.release(conn, step.get("lease_id"), commit=False)
             # 人工重试计入「人工返工」指标；与 reject / reopen 同源可审计。
@@ -1690,17 +1712,18 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         return
     _step_activity(conn, wf["task_id"], step["role_slug"], step, "failed", reason,
                    extra={"failure_reason": fc, "attempt": recovery})
-    # P3: a terminal, non-provider, non-wake-budget ``step_stalled`` failure
-    # would otherwise be invisible (no automatic nudge/recovery, no card). One
-    # non-blocking inbox card carries the workflow/step ids so the human can
-    # resume the runtime and retry this exact step.
-    if fc == "step_stalled":
+    # P3: a terminal ``step_stalled`` or provider-limit failure would otherwise
+    # be invisible to the per-step inbox card (provider cards are runtime-wide
+    # and may lack the workflow/step ids needed by "resume and retry"). One
+    # non-blocking inbox card carries the workflow/step ids and failure class so
+    # the human can resume the runtime and retry this exact step.
+    if fc == "step_stalled" or fc in PROVIDER_LIMIT_FAILURE_CLASSES:
         try:
             from . import runtime_quota, step_failure
             step_failure.escalate(
                 conn, workflow_id=wid, step_id=step_id,
                 task_id=wf["task_id"], role_slug=step.get("role_slug"),
-                reason=reason,
+                reason=reason, failure_class=fc,
                 runtime_id=runtime_quota.runtime_of_role(
                     conn, step.get("role_slug")),
                 now=now)
@@ -1728,14 +1751,23 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             pass
     # 非阻塞通知：写 comment 而不是 @human。human 回来后在任务时间线能看到；
     # 但系统不等待人工确认才能继续（依赖此步骤的其它步骤仍按依赖规则等待）。
+    if fc in PROVIDER_LIMIT_FAILURE_CLASSES:
+        failure_body = (
+            f"工作流步骤「{step['title']}」（{step['role_slug']}）因配额/限流"
+            f"（{fc}）暂停，未自动重试；配额恢复后请在收件箱点击"
+            "「恢复运行时并重试」或重试该步骤。")
+    else:
+        failure_body = (
+            f"工作流步骤「{step['title']}」（{step['role_slug']}）"
+            f"自动恢复 {recovery - 1} 次后仍失败：{reason}（{fc}）。"
+            "已保留现场，可在任务详情重试该步骤。")
     ledger.emit_activity(
         conn, task_id=wf["task_id"],
         role_slug="workflow",
         kind="comment",
-        payload=jdumps({"body": f"工作流步骤「{step['title']}」（{step['role_slug']}）"
-                          f"自动恢复 {recovery - 1} 次后仍失败：{reason}。"
-                          "已保留现场，可在任务详情重试该步骤。",
+        payload=jdumps({"body": failure_body,
                  "event": "step_failed", "workflow_id": wid, "step_id": step_id,
+                 "failure_class": fc,
                  "auto_recovered": recovery - 1}),
         now=now)
     # 最终失败：关闭该 step 的 open 委派，避免自动恢复/后续评审被永久阻塞。

@@ -25,11 +25,12 @@ def _actor(auth: Auth) -> str:
 
 
 def _retry_failed_step(conn, retry) -> dict:
-    """Retry the failed workflow step after a manual runtime resume (P3).
+    """Retry a failed workflow step after a manual runtime resume (P3).
 
-    ``retry`` is ``{"workflow_id": ..., "step_id": ...}``. Only a step that is
-    already ``failed`` is retried; any other state is left untouched so the
-    endpoint stays a no-op (and never resurrects a running/approved step).
+    ``retry`` is ``{"workflow_id": ..., "step_id": ...}``. A ``failed`` /
+    ``rejected`` step, or a ``pending`` step waiting on automatic retry
+    backoff (``next_retry_at``), is requeued; any other state stays a no-op so
+    the endpoint never resurrects a running/approved step.
     """
     retry = retry if isinstance(retry, dict) else {}
     workflow_id = str(retry.get("workflow_id") or "").strip()
@@ -45,7 +46,9 @@ def _retry_failed_step(conn, retry) -> dict:
                  if s["step_id"] == step_id), None)
     if step is None:
         raise HTTPException(status_code=404, detail="step not found")
-    if step.get("status") != "failed":
+    pending_scheduled = (
+        step.get("status") == "pending" and bool(step.get("next_retry_at")))
+    if step.get("status") not in ("failed", "rejected") and not pending_scheduled:
         return {"requested": True, "retried": False,
                 "workflow_id": workflow_id, "step_id": step_id,
                 "reason": f"step is {step.get('status')}"}
@@ -155,7 +158,7 @@ def resume_runtime_circuit(runtime_id: str, body: dict | None = None,
     retry = body.get("retry") if isinstance(body, dict) else None
     try:
         result = services.runtime_quota.resume_runtime(
-            conn, runtime_id, actor=_actor(auth), reason=reason)
+            conn, runtime_id, actor=_actor(auth), reason=reason, retry=retry)
     except LookupError:
         raise HTTPException(status_code=404, detail="runtime not found")
     # P3: optional resume-and-retry. Backward compatible: without ``retry``

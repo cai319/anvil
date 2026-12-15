@@ -117,8 +117,15 @@ def test_watchdog_quota_stall_opens_runtime_incident_with_single_card(env):
     assert row["failure_reason"] == "quota_exhausted"
     # Provider limit is non-retryable: no automatic wake/requeue.
     assert orch.pumped == []
-    assert conn.execute(
-        "SELECT 1 FROM human_todos WHERE source='step_failure'").fetchone() is None
+    step_card = conn.execute(
+        "SELECT * FROM human_todos WHERE source='step_failure'").fetchone()
+    assert step_card is not None
+    step_ctx = json.loads(step_card["context"])
+    assert step_ctx["workflow_id"] == wid
+    assert step_ctx["step_id"] == "S1"
+    assert step_ctx["failure_class"] == "quota_exhausted"
+    assert "quota_exhausted" in step_ctx["reason"]
+    assert step_card["blocking"] == 0
 
     incident = runtime_quota.get_incident(conn, RUNTIME)
     assert incident is not None

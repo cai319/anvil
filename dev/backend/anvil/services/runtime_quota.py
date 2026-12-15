@@ -271,6 +271,43 @@ def _create_escalation(conn: sqlite3.Connection, *, runtime_id: str,
         return None
 
 
+def _enrich_escalation_target(conn: sqlite3.Connection, todo_id: str,
+                              *, workflow_id: str | None,
+                              step_id: str | None, now: str | None) -> None:
+    """Teach an existing incident card the latest failing step coordinates."""
+    if not todo_id or not (workflow_id or step_id):
+        return
+    from . import human_todos  # lazy: avoids an import cycle
+
+    try:
+        todo = human_todos.get(conn, todo_id)
+    except (LookupError, sqlite3.Error):
+        return
+    if todo is None or todo.state is not human_todos.HumanTodoState.OPEN:
+        return
+    context = dict(todo.context) if isinstance(todo.context, dict) else {}
+    incident = dict(context.get("runtime_quota_incident") or {})
+    changed = False
+    for key, value in (("workflow_id", workflow_id), ("step_id", step_id)):
+        value = str(value or "").strip()
+        if value and not incident.get(key):
+            incident[key] = value
+            changed = True
+    if not changed:
+        return
+    context["runtime_quota_incident"] = incident
+    try:
+        human_todos.upsert(
+            conn, todo.object_type, todo.object_id, todo.action, todo.kind,
+            source=todo.source, blocking=todo.blocking, title=todo.title,
+            context=context, expected_action=todo.expected_action,
+            evidence_refs=list(todo.evidence_refs),
+            provenance=todo.provenance, task_id=todo.task_id,
+            due_at=todo.due_at, now=now)
+    except (LookupError, sqlite3.Error, ValueError):
+        pass
+
+
 def observe_provider_failure(
         conn: sqlite3.Connection, *, task_id: str | None, role: str | None,
         run_id: str | None, failure_class: str | None,
@@ -330,6 +367,11 @@ def observe_provider_failure(
         if result:
             escalation_todo_id = result.get("todo_id")
             escalation_object_id = result.get("object_id")
+    elif escalation_todo_id is not None and same_incident:
+        _enrich_escalation_target(
+            conn, str(escalation_todo_id),
+            workflow_id=workflow_id, step_id=step_id,
+            now=_iso(stamp) or now_iso())
 
     _write_incident(
         conn, runtime_id=runtime_id, state=INCIDENT_OPEN,
@@ -362,13 +404,16 @@ def observe_run_success(conn: sqlite3.Connection, role: str | None, *,
 
 def resume_runtime(conn: sqlite3.Connection, runtime_id: str, *,
                    actor: str | None = None, reason: str | None = None,
-                   now: datetime | None = None) -> dict:
-    """Manual resume: clear only this runtime's circuit and its escalation.
+                   now: datetime | None = None,
+                   retry: dict | None = None) -> dict:
+    """Manual resume: clear this runtime's circuit and its escalation.
 
-    Task/role circuits and other runtimes are untouched. The reset marker is
-    persisted through :func:`dispatch_policy.clear` (audited as
-    ``dispatch.circuit_cleared``); the incident row is closed and its open
-    HumanTodo resolved.
+    When ``retry`` names a workflow/step, also clear the target step's
+    ``(task, role)`` transient circuit so a resume-and-retry click can actually
+    dispatch the requeued step. Other task/role circuits and other runtimes are
+    untouched. The reset marker is persisted through
+    :func:`dispatch_policy.clear` (audited as ``dispatch.circuit_cleared``); the
+    incident row is closed and its open HumanTodo resolved.
     """
     from . import dispatch_policy  # lazy: avoids an import cycle
 
@@ -381,6 +426,25 @@ def resume_runtime(conn: sqlite3.Connection, runtime_id: str, *,
     result = dispatch_policy.clear(
         conn, runtime_id=runtime_id, scope=dispatch_policy.SCOPE_RUNTIME,
         actor=actor, reason=reason or "manual runtime resume", now=stamp)
+    clear_reason = reason or "manual runtime resume retry"
+    if isinstance(retry, dict):
+        workflow_id = str(retry.get("workflow_id") or "").strip()
+        step_id = str(retry.get("step_id") or "").strip()
+        if workflow_id and step_id:
+            try:
+                row = conn.execute(
+                    "SELECT w.task_id, s.role_slug FROM workflows w "
+                    "JOIN workflow_steps s ON s.workflow_id=w.id "
+                    "WHERE w.id=? AND s.step_id=?",
+                    (workflow_id, step_id)).fetchone()
+            except sqlite3.Error:
+                row = None
+            if row is not None and row["task_id"] and row["role_slug"]:
+                dispatch_policy.clear(
+                    conn, task_id=str(row["task_id"]),
+                    role=str(row["role_slug"]),
+                    scope=dispatch_policy.SCOPE_TASK_ROLE,
+                    actor=actor, reason=clear_reason, now=stamp)
 
     incident = get_incident(conn, runtime_id)
     resolved_todo_id = None

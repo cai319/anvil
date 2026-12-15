@@ -30,16 +30,24 @@ def _object_id(workflow_id: str, step_id: str) -> str:
 def escalate(conn: sqlite3.Connection, *, workflow_id: str, step_id: str,
              task_id: str | None, role_slug: str | None,
              reason: str = "", runtime_id: str | None = None,
+             failure_class: str | None = None,
              now: str | None = None) -> None:
-    """Raise/refresh the single HumanTodo for a terminal stalled step."""
+    """Raise/refresh the single HumanTodo for a terminal failed step."""
     stamp = now or now_iso()
     object_id = _object_id(workflow_id, step_id)
+    resolved_class = str(failure_class or FAILURE_CLASS)
+    raw_reason = str(reason or "").strip()
+    if raw_reason:
+        reason_text = (raw_reason if resolved_class in raw_reason
+                       else f"{resolved_class}: {raw_reason}")
+    else:
+        reason_text = resolved_class
     human_todos.upsert(
         conn,
         object_type="workflow_step", object_id=object_id,
         action=TODO_ACTION, kind="l2_request", source=TODO_SOURCE,
         blocking=False,
-        title=f"步骤 {step_id} 失败：{reason or '停滞'}",
+        title=f"步骤 {step_id} 失败：{reason_text[:180]}",
         task_id=task_id,
         context={
             "object_id": object_id,
@@ -48,9 +56,9 @@ def escalate(conn: sqlite3.Connection, *, workflow_id: str, step_id: str,
             "role_slug": role_slug,
             "task_id": task_id,
             "runtime_id": runtime_id,
-            "failure_class": FAILURE_CLASS,
-            "reason": reason,
-            "detail": reason,
+            "failure_class": resolved_class,
+            "reason": reason_text,
+            "detail": reason_text,
         },
         expected_action=(
             "检查该步骤为何无法推进；修复后恢复运行时并重试该步骤，"
