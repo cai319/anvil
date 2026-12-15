@@ -275,18 +275,47 @@ def _bind_reply_slot(conn: sqlite3.Connection, *, run_id: str,
     )
 
 
+def _admission_blocked_reason(reason: str) -> str:
+    return str(reason or "reply run blocked by governance")
+
+
+def _admit_reply_run(conn: sqlite3.Connection, *, target_role: str,
+                     task_id: str, workflow_id: str | None, message: str):
+    """Admission + transactional create/reuse for the Task-level reply slot."""
+    from . import governance
+    from . import tasks as tasks_service
+
+    task = tasks_service.get(conn, task_id)
+    if task is None:
+        raise ReplyBlocked(f"task {task_id} not found")
+    admission = governance.admit_step_less_run(
+        conn, task=task, role=target_role,
+        stage=context_window_policy.REPLY_STAGE,
+        surface="reply.create",
+        create=lambda: runs_service.create_run(
+            conn, target_role, task_id, prompt=message or None,
+            workflow_id=workflow_id, step_id=None, slice_key=None,
+            stage=context_window_policy.REPLY_STAGE, origin="mention",
+            commit=False),
+        commit=False)
+    if not admission.allowed:
+        raise ReplyBlocked(_admission_blocked_reason(admission.reason))
+    return admission
+
+
 def _create_run(conn: sqlite3.Connection, *, target_role: str, task_id: str,
                 workflow_id: str | None, message: str) -> dict:
-    """Create the reply run in the Task-level reply slot.
+    """Create (or reuse) the reply run in the Task-level reply slot.
 
     The run deliberately carries ``cycle_key=None``: a reply is addressed by
     ``(task_id, stage='reply')``, so a Cycle key must never become the runtime
     context identity or race the Slice work slot (ADR-0006/0011/0015).
+    Admission enforces one non-terminal reply run per (task, role, reply) and
+    consults governance, runtime environment and dispatch-policy gates.
     """
-    return runs_service.create_run(
-        conn, target_role, task_id, prompt=message or None,
-        workflow_id=workflow_id, step_id=None, slice_key=None,
-        stage=context_window_policy.REPLY_STAGE, origin="mention", commit=False)
+    return _admit_reply_run(
+        conn, target_role=target_role, task_id=task_id,
+        workflow_id=workflow_id, message=message).run
 
 
 def preflight_reply(conn: sqlite3.Connection, *, task_id: str,
@@ -379,30 +408,56 @@ def create_reply_run(conn: sqlite3.Connection, *,
             "target history is unavailable; temporary reply requires "
             "explicit contract permission")
 
-    run = _create_run(
+    admission = _admit_reply_run(
         conn, target_role=target_role, task_id=task_id,
         workflow_id=target.get("workflow_id"), message=message)
-    if handled_address is not None:
-        handled = _canonical_address(handled_address, task_id=task_id)
-    elif temporary:
-        # Ephemeral reply: its own address, never the target work address.
-        handled = {"task_id": task_id, "stage": context_window_policy.REPLY_STAGE,
-                   "reply_run_id": run["id"]}
+    run = admission.run
+    reused = bool(admission.reused)
+    if reused:
+        # One non-terminal reply run per (task, role, reply): merge the new
+        # message into the existing run instead of creating a duplicate.
+        if message:
+            runs_service.append_wake_note(conn, run["id"], message)
+        queued = bool(
+            queued or str(run.get("status") or "") in
+            ("created", "projecting", "running"))
+        if handled_address is not None:
+            handled = _canonical_address(handled_address, task_id=task_id)
+        elif str(run.get("run_kind") or "") == "reply":
+            try:
+                handled = (json.loads(run.get("handled_in_context_address") or "{}")
+                           if run.get("handled_in_context_address") else target)
+            except (TypeError, ValueError):
+                handled = target
+        elif temporary:
+            handled = {"task_id": task_id,
+                       "stage": context_window_policy.REPLY_STAGE,
+                       "reply_run_id": run["id"]}
+        else:
+            handled = target
     else:
-        handled = target
-    runs_service.mark_reply_run(
-        conn, run["id"],
-        source_context_address=jdumps(source),
-        target_context_address=jdumps(target),
-        target_role_slug=target_role,
-        handled_in_context_address=jdumps(handled),
-        reply_scope=reply_scope, reply_to=reply_to,
-        message=message or None,
-        candidate_version_id=candidate_version_id, commit=False)
-    if not queued:
-        _bind_reply_slot(
-            conn, run_id=run["id"], target_role=target_role, task_id=task_id,
-            source_slot=source_slot)
+        if handled_address is not None:
+            handled = _canonical_address(handled_address, task_id=task_id)
+        elif temporary:
+            # Ephemeral reply: its own address, never the target work address.
+            handled = {"task_id": task_id,
+                       "stage": context_window_policy.REPLY_STAGE,
+                       "reply_run_id": run["id"]}
+        else:
+            handled = target
+        runs_service.mark_reply_run(
+            conn, run["id"],
+            source_context_address=jdumps(source),
+            target_context_address=jdumps(target),
+            target_role_slug=target_role,
+            handled_in_context_address=jdumps(handled),
+            reply_scope=reply_scope, reply_to=reply_to,
+            message=message or None,
+            candidate_version_id=candidate_version_id, commit=False)
+        if not queued:
+            _bind_reply_slot(
+                conn, run_id=run["id"], target_role=target_role, task_id=task_id,
+                source_slot=source_slot)
     # #375: one audit per resolved reply slot. The Slot is Task-level; the
     # Cycle coordinate (if any) is only a recorded address, never the identity.
     ledger.emit_audit(
@@ -422,6 +477,7 @@ def create_reply_run(conn: sqlite3.Connection, *,
     return {
         "run": runs_service.get_run(conn, run["id"]),
         "queued": queued,
+        "reused": reused,
         "temporary": temporary,
         "source_context_address": source,
         "target_context_address": target,

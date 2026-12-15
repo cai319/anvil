@@ -412,7 +412,8 @@ def _is_participant(conn: sqlite3.Connection, task_id: str, role: str) -> bool:
 def _child(conn: sqlite3.Connection, task_id: str) -> dict | None:
     row = conn.execute(
         "SELECT id, title, type, status, parent_id, parent_step_id, "
-        "parent_workflow_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        "parent_workflow_id, assignee, planner FROM tasks WHERE id=?",
+        (task_id,)).fetchone()
     return dict(row) if row is not None else None
 
 
@@ -436,28 +437,49 @@ def _parent_step_role(conn: sqlite3.Connection, child: dict) -> str | None:
 
 
 def alert_recipients(conn: sqlite3.Connection, child: dict) -> list[str]:
-    """PM（planner 或参与任务的 pm）+ 父 step 角色；去重且只保留启用角色。"""
-    parent_id = child.get("parent_id")
+    """Visible alert recipients.
+
+    Delegations keep the existing policy (PM/planner + parent step role, with
+    parent assignee fallback). Other tasks use their own planner + assignee /
+    assignees, so governance blockages are visible outside delegation too.
+    """
     roles: list[str] = []
+    is_delegation = (
+        str(child.get("type") or "") == "delegation"
+        and bool(child.get("parent_id")) and bool(child.get("parent_step_id")))
+    if is_delegation:
+        parent_id = child.get("parent_id")
+        parent = conn.execute(
+            "SELECT assignee, planner FROM tasks WHERE id=?", (parent_id,)).fetchone()
+        planner = parent["planner"] if parent is not None else None
+        if _role_enabled(conn, planner):
+            roles.append(str(planner))
+        elif _role_enabled(conn, "pm") and parent_id and _is_participant(conn, parent_id, "pm"):
+            roles.append("pm")
 
-    parent = conn.execute(
-        "SELECT assignee, planner FROM tasks WHERE id=?", (parent_id,)).fetchone()
-    planner = parent["planner"] if parent is not None else None
-    if _role_enabled(conn, planner):
-        roles.append(str(planner))
-    elif _role_enabled(conn, "pm") and parent_id and _is_participant(conn, parent_id, "pm"):
-        roles.append("pm")
+        step_role = _parent_step_role(conn, child)
+        if _role_enabled(conn, step_role):
+            roles.append(str(step_role))
 
-    step_role = _parent_step_role(conn, child)
-    if _role_enabled(conn, step_role):
-        roles.append(str(step_role))
-
-    if not roles and parent is not None and _role_enabled(conn, parent["assignee"]):
-        roles.append(str(parent["assignee"]))
+        if not roles and parent is not None and _role_enabled(conn, parent["assignee"]):
+            roles.append(str(parent["assignee"]))
+    else:
+        task_id = child.get("id")
+        if _role_enabled(conn, child.get("planner")):
+            roles.append(str(child["planner"]))
+        if _role_enabled(conn, child.get("assignee")):
+            roles.append(str(child["assignee"]))
+        if task_id:
+            rows = conn.execute(
+                "SELECT role_slug FROM task_assignees WHERE task_id=? "
+                "ORDER BY role_slug", (task_id,)).fetchall()
+            for row in rows:
+                if _role_enabled(conn, row["role_slug"]):
+                    roles.append(str(row["role_slug"]))
 
     out: list[str] = []
     for role in roles:
-        if role not in out:
+        if role and role not in out:
             out.append(role)
     return out
 
@@ -484,15 +506,18 @@ def render_claim_denial(facts: dict | None) -> str:
 
 
 def _emit_mention(conn: sqlite3.Connection, child: dict, target: str,
-                  message: str) -> None:
-    """在父任务时间线写一条 system mention，进入目标角色的拉取式 inbox。"""
+                  message: str, *, is_delegation: bool = True) -> None:
+    """在父任务（委派）或任务自身（普通任务）时间线写 system mention。"""
+    task_id = (child.get("parent_id") if is_delegation
+               else child.get("id"))
     ledger.emit(
-        conn, "message.mention", task_id=child.get("parent_id"),
-        workflow_id=child.get("parent_workflow_id"),
-        step_id=child.get("parent_step_id"),
+        conn, "message.mention", task_id=task_id,
+        workflow_id=(child.get("parent_workflow_id") if is_delegation else None),
+        step_id=(child.get("parent_step_id") if is_delegation else None),
         actor_type="system", actor="system",
         payload={"target": target, "message": message,
-                 "event": "delegation_starved"},
+                 "event": ("delegation_starved" if is_delegation
+                           else "governance_blocked")},
         mirror_activity=True, activity_kind="mention",
         activity_role="system")
 
@@ -517,9 +542,11 @@ def maybe_alert(conn: sqlite3.Connection, task_id: str,
         return False
 
     child = _child(conn, task_id)
-    if (child is None or str(child.get("type") or "") != "delegation"
-            or not child.get("parent_id") or not child.get("parent_step_id")):
+    if child is None:
         return False
+    is_delegation = (
+        str(child.get("type") or "") == "delegation"
+        and bool(child.get("parent_id")) and bool(child.get("parent_step_id")))
     recipients = alert_recipients(conn, child)
     if not recipients:
         return False
@@ -535,14 +562,21 @@ def maybe_alert(conn: sqlite3.Connection, task_id: str,
     suffix = ""
     if failure_class:
         suffix = f"；最近一次运行失败：{failure_class}"
-    message = (
-        f"[委派被治理阻塞] 子任务 {task_id}《{child.get('title') or ''}》"
-        f"已阻塞约 {int(elapsed)} 秒，父步骤 {step} 正在等待。"
-        f"原因：{denial_text}{suffix}。请检查并发/预算/冻结闸门，必要时调整任务优先级。")
+    if is_delegation:
+        message = (
+            f"[委派被治理阻塞] 子任务 {task_id}《{child.get('title') or ''}》"
+            f"已阻塞约 {int(elapsed)} 秒，父步骤 {step} 正在等待。"
+            f"原因：{denial_text}{suffix}。请检查并发/预算/冻结闸门，必要时调整任务优先级。")
+    else:
+        message = (
+            f"[任务被治理阻塞] 任务 {task_id}《{child.get('title') or ''}》"
+            f"已阻塞约 {int(elapsed)} 秒，尚未派发。"
+            f"原因：{denial_text}{suffix}。请检查并发/预算/冻结闸门，必要时调整任务优先级。")
     for role in recipients:
-        _emit_mention(conn, child, role, message)
+        _emit_mention(conn, child, role, message, is_delegation=is_delegation)
     ledger.emit_audit(
-        conn, role_slug=None, task_id=task_id, action="delegation.starved",
+        conn, role_slug=None, task_id=task_id,
+        action=("delegation.starved" if is_delegation else "task.starved"),
         payload=jdumps({
             "reason": reason,
             "reason_hash": current_hash,

@@ -792,17 +792,21 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
     message = str(payload.get("message") or "")
     sender = activity["role_slug"] or HUMAN
     wf = workflow_service.get_for_task(conn, activity["task_id"])
+    outcome: dict = {}
     try:
         woke = mention_wake.wake_mentioned_role(
             conn, orchestrator, db_path, task, target, message, sender, wf,
             source_slice_key=activity["cycle_key"],
             source_run_id=activity["run_id"],
             source_step_id=activity["step_id"],
-            request_id=str(row["id"]) if int(row["reply_required"] or 0) else None)
+            request_id=str(row["id"]) if int(row["reply_required"] or 0) else None,
+            outcome=outcome)
     except Exception as exc:  # noqa: BLE001 - one delivery must not stop the batch
         return _fail_delivery(conn, row, f"{type(exc).__name__}: {exc}", now)
     if not woke:
-        return _fail_delivery(conn, row, "wake produced no run", now)
+        reason = str(outcome.get("reason") or "").strip()
+        detail = (f"wake blocked: {reason}" if reason else "wake produced no run")
+        return _fail_delivery(conn, row, detail, now)
     conn.execute(
         "UPDATE mention_deliveries SET state=?, attempts=?, last_error=NULL, "
         "updated_at=? WHERE id=?",

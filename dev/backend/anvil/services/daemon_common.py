@@ -388,6 +388,7 @@ class _SpawnSpec:
     context_window_floor: int | None = None
     runtime_id: str | None = None
     workspace_path: str | None = None
+    timeout_seconds: float | None = None
     # v1.60 沙箱策略快照；digest 变化时在同一上下文槽内重建进程。
     sandbox_policy: dict = field(default_factory=dict)
     sandbox_policy_digest: str | None = None
@@ -411,6 +412,8 @@ class _Queued:
     wake_note: str | None = None
     # 本次唤醒的上下文去重缓存（投递队列按次创建；投影与上下文包共享）。
     wake_memo: object | None = None
+    # 投递被丢弃时的结构化原因（stale_step_wake / run_became_non_dispatchable）。
+    drop_reason: str | None = None
 
 
 def clear_slice_sessions(conn, role: str, task_id: str,

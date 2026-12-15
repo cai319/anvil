@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -715,32 +715,125 @@ def evaluate(conn: sqlite3.Connection | None = None, task: Any = None,
     return decision
 
 
-def _audit(conn: sqlite3.Connection, decision: DispatchDecision) -> None:
-    """Write the shadow/decision audit row; auditing must never break dispatch."""
+def _audit_payload(decision: DispatchDecision, *,
+                   surface: str | None = None) -> dict:
+    """Stable decision facts shared by evaluate/guard (no observed_at)."""
+    payload = {
+        "outcome": decision.outcome,
+        "reason": decision.reason,
+        "scope": decision.scope,
+        "task_id": decision.task_id,
+        "role": decision.role,
+        "runtime_id": decision.runtime_id,
+        "backoff_until": decision.backoff_until,
+        "shadow": decision.shadow,
+        "enforced": decision.enforced,
+        "override_applied": decision.override_applied,
+        "evidence": decision.evidence,
+    }
+    if surface is not None:
+        payload["surface"] = surface
+    return payload
+
+
+def _audit_once(conn: sqlite3.Connection, *, action: str,
+                role_slug: str | None, task_id: str | None,
+                payload: dict, now: str | None = None) -> None:
+    """Write an audit row unless the latest identical row already exists.
+
+    Dispatch decisions are re-evaluated every scheduler tick; without dedupe a
+    persistently blocked task would append the same skip/deferred reason every
+    few seconds. Auditing must never break dispatch.
+    """
     try:
         from . import ledger
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        row = conn.execute(
+            "SELECT payload_json FROM audit WHERE action=? AND task_id IS ? "
+            "AND role_slug IS ? ORDER BY id DESC LIMIT 1",
+            (action, task_id, role_slug)).fetchone()
+        if row is not None:
+            try:
+                previous = json.dumps(
+                    jloads(row["payload_json"], {}),
+                    ensure_ascii=False, sort_keys=True)
+            except Exception:  # noqa: BLE001
+                previous = None
+            if previous == canonical:
+                return
         ledger.emit_audit(
-            conn,
-            role_slug=decision.role,
-            task_id=decision.task_id,
-            action="dispatch.decision",
-            payload=json.dumps({
-                "outcome": decision.outcome,
-                "reason": decision.reason,
-                "scope": decision.scope,
-                "task_id": decision.task_id,
-                "role": decision.role,
-                "runtime_id": decision.runtime_id,
-                "backoff_until": decision.backoff_until,
-                "shadow": decision.shadow,
-                "enforced": decision.enforced,
-                "override_applied": decision.override_applied,
-                "evidence": decision.evidence,
-            }, ensure_ascii=False),
-            now=decision.observed_at or now_iso(),
-        )
-    except Exception:  # noqa: BLE001 —— shadow audit must not affect dispatch
+            conn, role_slug=role_slug, task_id=task_id,
+            action=action, payload=canonical, now=now or now_iso())
+    except Exception:  # noqa: BLE001 —— audit must not affect dispatch
         pass
+
+
+def _audit(conn: sqlite3.Connection, decision: DispatchDecision) -> None:
+    """Write the shadow/decision audit row; auditing must never break dispatch."""
+    _audit_once(
+        conn, action="dispatch.decision",
+        role_slug=decision.role, task_id=decision.task_id,
+        payload=_audit_payload(decision),
+        now=decision.observed_at or now_iso())
+
+
+def should_block(decision: DispatchDecision) -> bool:
+    """Whether a non-allow decision must actually stop dispatch.
+
+    Provider-limit runtime circuits (quota exhausted / rate limited) always
+    constrain dispatch once observed; transient per-(task, role) backoff and
+    circuit decisions keep the existing ``DISPATCH_CIRCUIT_BREAKER`` shadow
+    flag so operators can enable them independently.
+    """
+    if decision.allows_dispatch():
+        return False
+    if decision.scope == SCOPE_RUNTIME:
+        return decision.outcome in (
+            OUTCOME_PAUSED_BY_QUOTA, OUTCOME_CIRCUIT_OPEN)
+    return bool(getattr(config, "DISPATCH_CIRCUIT_BREAKER", False))
+
+
+def enforce(decision: DispatchDecision) -> DispatchDecision:
+    """Mark an already-blocked decision as enforced (stable structured facts)."""
+    if not should_block(decision):
+        return decision
+    if decision.enforced and not decision.shadow:
+        return decision
+    return replace(decision, enforced=True, shadow=False)
+
+
+def guard(conn: sqlite3.Connection, task: Any = None,
+          role: str | None = None, *, now: Any = None,
+          surface: str | None = None, audit: bool = True,
+          audit_allow: bool = False, runtime_id: str | None = None,
+          **kwargs: Any) -> DispatchDecision:
+    """Shared dispatch gate for workflow/mention/reply/claim surfaces.
+
+    Evaluates the single decision seam and enforces provider runtime circuits
+    unconditionally while keeping transient task/role decisions in shadow mode
+    until ``DISPATCH_CIRCUIT_BREAKER`` is enabled. Emits deduped structured
+    audit rows (``dispatch.decision`` / ``dispatch.enforced``).
+    """
+    decision = evaluate(
+        conn, task, role, now=now, runtime_id=runtime_id,
+        audit=False, **kwargs)
+    blocked = should_block(decision)
+    if blocked:
+        decision = enforce(decision)
+    if audit and conn is not None and (audit_allow
+                                       or not decision.allows_dispatch()):
+        stamp = decision.observed_at or now_iso()
+        _audit_once(
+            conn, action="dispatch.decision",
+            role_slug=decision.role, task_id=decision.task_id,
+            payload=_audit_payload(decision), now=stamp)
+        if blocked:
+            _audit_once(
+                conn, action="dispatch.enforced",
+                role_slug=decision.role, task_id=decision.task_id,
+                payload=_audit_payload(decision, surface=surface),
+                now=stamp)
+    return decision
 
 
 def load_runtime_history(conn: sqlite3.Connection, runtime_id: str, *,
@@ -847,9 +940,12 @@ __all__ = [
     "SCOPE_RUNTIME",
     "SCOPE_TASK_ROLE",
     "clear",
+    "enforce",
     "evaluate",
+    "guard",
     "load_circuit_resets",
     "load_runtime_history",
     "load_runtime_incidents",
     "runtime_circuits",
+    "should_block",
 ]

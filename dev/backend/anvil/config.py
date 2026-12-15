@@ -318,6 +318,11 @@ STARVATION_ALERT_SECONDS = float(
 
 # 运行态对账：超过该时长的 running/suspended run 或 running workflow 视为陈旧。
 RECONCILE_STALE_HOURS = float(_env("ANVIL_RECONCILE_STALE_HOURS", "24"))
+# 活跃任务上无步骤的 suspended/idle reply/mention run 的有界 TTL：超时终态化为
+# abandoned（不物理删除，排除 waiting_human/clarify/step run）。
+SUSPENDED_IDLE_RUN_TTL_SECONDS = float(
+    _env("ANVIL_SUSPENDED_IDLE_RUN_TTL_SECONDS", str(24 * 3600)))
+SUSPENDED_IDLE_TTL_SECONDS = SUSPENDED_IDLE_RUN_TTL_SECONDS
 # v1.70 P2-1 / #164：对账 phase 稳态只读，漂移修复只能由 human 显式触发。
 # 置 1 临时恢复旧版 tick 内自动修复（保留一个 release）。
 SCHEDULER_RECONCILE_AUTO_REPAIR = (

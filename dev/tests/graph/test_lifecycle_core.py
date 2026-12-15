@@ -372,3 +372,40 @@ def test_clean_shutdown_suspends_instead_of_failing(tmp_path, monkeypatch):
     assert r["suspend_kind"] == "system_restart"
     assert r["failure_class"] is None
     assert r["ended_at"] is None
+
+
+def test_spawn_queued_delivery_keeps_run_pre_running(tmp_path, monkeypatch):
+    """Queued delivery must not mark_spawned/set running before acceptance."""
+    from anvil.graph import nodes
+    from anvil.services import daemon as daemon_service
+
+    env = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(nodes, "_persistent_session",
+                        lambda conn, effective: {"ok": True})
+
+    class _Mgr:
+        def __init__(self):
+            self.deliveries = []
+
+        def ensure_and_deliver(self, conn, role, **kw):
+            self.deliveries.append((role, kw["run_id"]))
+            return {"error": None, "queued": True}
+
+        def clear_run(self, role, run_id):
+            return True
+
+    mgr = _Mgr()
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: mgr)
+    conn = open_conn(env["db_path"])
+    run = runs_service.create_run(conn, "dev", task_id=None)
+    old_started = run["started_at"]
+    conn.close()
+
+    env["orch"].pump(env["db_path"], run["id"], "wake", {})
+
+    r = _get(env, run["id"])
+    assert mgr.deliveries == [("dev", run["id"])]
+    assert r["status"] in ("created", "projecting")
+    assert r["status"] != "running"
+    assert not r["native_session_id"]
+    assert r["started_at"] == old_started

@@ -160,13 +160,14 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
     else:
         request_hash = f"{request_hash}:force:{new_id()}"
 
-    # 新建 dispatch 会立即为该角色创建 run，必须与 claim 走同一套治理闸门
-    # （冻结 / 每日 token 预算 / 角色、运行时、系统并发）。
+    # 新建 dispatch 会立即为该角色创建 run，必须与 claim 走同一套准入闸门
+    # （冻结 / 每日 token 预算 / 并发 / 运行环境 / dispatch policy 熔断）。
     from . import governance  # 惰性导入，避免 dispatch↔governance 的初始化环
-    try:
-        governance.check_claim_allowed(conn, source, target_role)
-    except ConflictError as exc:
-        raise DispatchError(f"dispatch blocked by governance: {exc}") from exc
+    admission = governance.admission_gate(
+        conn, source, target_role, surface="mention.dispatch")
+    if not admission.allowed:
+        raise DispatchError(
+            f"dispatch blocked by governance: {admission.reason}")
 
     # 运行时环境门禁必须在创建任何 task/dispatch/run 之前完成：金丝雀缓存写入
     # 会 commit，若放在部分写入之后失败，rollback 无法收回已提交的孤儿 task。
