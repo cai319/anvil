@@ -4,7 +4,7 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.8x（当前 v1.87.3，离线 v4→v5 转换）
+## 升级到 v1.8x（当前 v1.87.4，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
 > 后端启动与 `anvil upgrade --migrate` 都会失败关闭。v5 库不能被 1.7x 打开。
@@ -23,17 +23,36 @@
    指向新的 v5 数据目录/库，再启动后端。
 5. 自检：
    ```bash
-   anvil --version                 # 预期 anvil 1.87.3
+   anvil --version                 # 预期 anvil 1.87.4
    anvil upgrade --check           # current_version=5, conversion: up-to-date
    curl -s -H "X-Anvil-Session: <token>" http://127.0.0.1:7317/api/v1/system/meta
    anvil upgrade --doctor
    ```
 6. 回退边界：切换前源 v4 未改动，可直接回退；切换后 v5 接收的新事实不会回写 v4，
    切回会丢失这些新增事实。不要让两个版本指向同一个在线库。详见
-   `docs/migration-v1.8x.md`、`docs/v1.87.3-release.md`、
+   `docs/migration-v1.8x.md`、`docs/v1.87.4-release.md`、`docs/v1.87.3-release.md`、
    `docs/v1.87.2-release.md`、`docs/v1.87.1-release.md`、`docs/v1.87.0-release.md`、
    `docs/v1.86.0-release.md`、`docs/v1.81.0-release.md` 与
    `docs/v1.80.0-release.md`。
+
+## 升级到 v1.87.4（架构深化第三轮）
+
+`SCHEMA_VERSION=5` 不变，无 DDL/迁移；本轮为内部模块深化，行为兼容，
+OpenAPI 仅新增 WaitFacts additive 等待字段（workflow steps/slices/workflow/slices）
+与 `info.version` 同步：
+
+1. 停止后端并备份 `data/`，更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
+2. 无需运行额外回填脚本；既有 `backfill_rework_escalations.py` / `autoheal.py`
+   运维入口保持不变且继续可用。
+3. 行为要点（详见 `docs/v1.87.4-release.md`）：
+   - StepRecovery：所有步骤重新可运行路径统一状态守卫、字段清理、租约释放与副作用；
+   - AdmitAndWake：无步骤 run 的准入/复用/blocked/deferred/pump 统一（replies、reminders、mention_wake、scheduler wake、governance）；
+   - WaitFacts：步骤/切片/工作流等待字段来自同一 `human_wait` 读模型，锚点稳定不随 `run.started_at` 漂移；
+   - DefinitionContract：decision/step 元数据校验、默认值、归一化与 DB 投影单一 owner；
+   - WorkflowViewModel：前端图谱/列表/摘要/执行面板共用唯一 slices-first 视图模型，删除平行旧模型；
+   - ContextDelivery：冷/热三条上下文 builder 路径统一 facade，handoff 精确一次、单条 manifest 与 ack/cursor 语义。
+4. 自检：`anvil --version`（预期 1.87.4）、`dev/scripts/verify-acceptance.sh`、
+   `dev/scripts/check-contracts.sh`。
 
 ## 升级到 v1.87.3（恢复链路与 HITL 噪音修复）
 
@@ -56,8 +75,8 @@
 
 ## 升级到 v1.87.2（上下文成本治理 / 自动修复 / 架构深化）
 
-v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移（v1.87.3 也保持
-`SCHEMA_VERSION=5`，仅新增可幂等补上的 additive 列）：
+v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移（v1.87.3/v1.87.4 也保持
+`SCHEMA_VERSION=5`，v1.87.3 仅新增可幂等补上的 additive 列）：
 
 1. 停止后端与所有 Agent 子进程，备份 `data/`。
 2. 更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
