@@ -20,6 +20,47 @@ export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps" | "status">
   steps: WorkflowStep[];
 };
 
+/** #448: compact workflow polling row (no heavy definition/detail fields). */
+export type WorkflowSummaryStep = Required<Schemas["WorkflowStepSummaryOut"]>;
+
+/** #448: compact workflow polling payload from /tasks/{tid}/workflow/summary. */
+export type WorkflowSummary = Required<
+  Omit<Schemas["WorkflowSummaryOut"], "steps" | "status">
+> & {
+  status: WorkflowStatus;
+  steps: WorkflowSummaryStep[];
+};
+
+/**
+ * Shared header/status projection accepted by task-detail panels.
+ *
+ * Full detail (`Workflow`) and the compact polled `WorkflowSummary` both
+ * satisfy it, so tab badges, chat actions and role state never require the
+ * heavy definition payload just to read status/progress/waiting facts.
+ */
+export interface WorkflowHeaderInput {
+  id: string;
+  task_id: string;
+  status: string;
+  steps: ReadonlyArray<{
+    step_id?: string;
+    title?: string | null;
+    role_slug?: string | null;
+    status?: string | null;
+    cycle_key?: string | null;
+    run_id?: string | null;
+    recovery_count?: number | null;
+    next_retry_at?: string | null;
+    failure_reason?: string | null;
+  }>;
+  done_count?: number | null;
+  total_count?: number | null;
+  aggregate_status?: string | null;
+  waiting_for_human?: boolean | null;
+  waiting_reason?: string | null;
+  waiting_since?: string | null;
+}
+
 /** slices 只读模型（GET /workflows/{wid}/slices）：loops/cycles/slices 三段。 */
 type WorkflowSlice = Required<Schemas["WorkflowSliceOut"]>;
 type WorkflowCycle = Required<Schemas["WorkflowCycleOut"]>;
@@ -515,6 +556,13 @@ export interface StepPacketResponse {
 export const workflowsApi = {
   getTaskWorkflow: (taskId: string): Promise<Workflow> =>
     authFetch(`${BASE}/tasks/${taskId}/workflow`).then((r) => json<Workflow>(r)),
+  /** #448: compact summary polled by the task-detail workflow tab. */
+  getTaskWorkflowSummary: (taskId: string): Promise<WorkflowSummary> =>
+    authFetch(`${BASE}/tasks/${taskId}/workflow/summary`)
+      .then((r) => json<WorkflowSummary>(r)),
+  getWorkflowSummary: (wid: string): Promise<WorkflowSummary> =>
+    authFetch(`${BASE}/workflows/${wid}/summary`)
+      .then((r) => json<WorkflowSummary>(r)),
   getWorkflow: (wid: string): Promise<Workflow> =>
     authFetch(`${BASE}/workflows/${wid}`).then((r) => json<Workflow>(r)),
   getWorkflowSlices: (wid: string): Promise<WorkflowSlices> =>

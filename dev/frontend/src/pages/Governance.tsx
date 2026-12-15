@@ -105,6 +105,8 @@ export function Governance() {
   const [hitl, setHitl] = useState<HitlMetrics | null>(null);
   const [reconcile, setReconcile] = useState<
     Awaited<ReturnType<typeof api.getReconcile>> | null>(null);
+  const [metrics, setMetrics] = useState<
+    Awaited<ReturnType<typeof api.getSystemMetrics>> | null>(null);
   const [repairing, setRepairing] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [limits, setLimits] = useState({
@@ -118,9 +120,10 @@ export function Governance() {
 
   const refresh = async () => {
     try {
-      const [f, b, a, t, s, r, h] = await Promise.all([
+      const [f, b, a, t, s, r, h, m] = await Promise.all([
         queries.freeze(), api.getBudget(), api.listAudit(), queries.tokens(),
         api.getSandboxStatus(), api.getReconcile(), api.getHitlMetrics(),
+        api.getSystemMetrics(),
       ]);
       setFrozen(f.frozen);
       setAudit(a as AuditRow[]);
@@ -128,6 +131,7 @@ export function Governance() {
       setSandbox(s);
       setReconcile(r);
       setHitl(h as unknown as HitlMetrics);
+      setMetrics(m);
       const bb = b as BudgetInfo;
       setLimits({
         max_parallel_system: bb.max_parallel_system ?? 6,
@@ -269,6 +273,29 @@ export function Governance() {
                 </tbody>
               </table>
             </div>
+          </>
+        ) : (
+          <p className="muted">加载中…</p>
+        )}
+      </section>
+
+      <section className="governance-limits">
+        <h2>系统指标</h2>
+        {metrics ? (
+          <>
+            <p className="muted">
+              RSS {metrics.rss_mib.toFixed(1)} MiB ·
+              连接池 活跃 {metrics.pool.active}/{metrics.pool.limit}
+              （打开 {metrics.pool.open}，空闲 {metrics.pool.idle}，等待 {metrics.pool.waiters}）·
+              请求并发 {metrics.requests.active}（峰值 {metrics.requests.peak}，累计 {metrics.requests.total}）·
+              页缓存 {metrics.pool.cache_size} KiB · mmap {metrics.pool.mmap_size_bytes} B
+            </p>
+            {metrics.pool.wait_count > 0 && (
+              <p className="muted">
+                连接池累计等待 {metrics.pool.wait_count} 次
+                （{metrics.pool.wait_ms.toFixed(1)} ms）
+              </p>
+            )}
           </>
         ) : (
           <p className="muted">加载中…</p>

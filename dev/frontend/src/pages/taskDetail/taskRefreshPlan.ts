@@ -19,9 +19,12 @@ export interface TaskRefreshPlan {
   task: boolean;
   /** 会话时间线、runs、澄清、决策与草稿。 */
   chat: boolean;
-  /** 工作流本体（聊天页按钮也要读 status）。 */
+  /** 工作流紧凑摘要（状态/步骤摘要/进度/等待事实；聊天页按钮也读 status）。 */
   workflow: boolean;
-  /** 工作流执行历史与路径/步骤租约（仅工作流页签）。 */
+  /**
+   * 工作流完整详情、执行历史与路径/步骤租约的按需资格（仅工作流页签）。
+   * 是否真正请求由 taskWorkflowRefresh 的摘要指纹门控决定；轮询只拉摘要。
+   */
   workflowDetails: boolean;
   deliverables: boolean;
   /** 父级拉取问题板 summary（问题板页签由 TaskFindingBoard 自己拉，避免重复）。 */

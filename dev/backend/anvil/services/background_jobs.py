@@ -755,7 +755,9 @@ def _handle_dispatch_prepare(ctx: JobContext, payload: dict) -> dict:
     if orchestrator is None:
         return {"pumped": False, "run_id": run_id, "event": event,
                 "reason": "no_orchestrator"}
-    orchestrator.pump(db_path, run_id, event, payload.get("body") or {})
+    body = dict(payload.get("body") or {})
+    body.setdefault("_dispatch_prepare", True)
+    orchestrator.pump(db_path, run_id, event, body)
     return {"pumped": True, "run_id": run_id, "event": event}
 
 

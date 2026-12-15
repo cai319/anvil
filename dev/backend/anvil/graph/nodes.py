@@ -16,6 +16,7 @@ import shutil
 import logging
 import sqlite3
 import subprocess
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -334,18 +335,69 @@ def _timeline_in_scope(entry: dict, slice_key: str | None,
     return value is None
 
 
+# Prompt-render transcript reads are bounded to the newest N events.  The
+# full task timeline read model resolves every mention's lifecycle (multiple
+# SQL per mention), which made wake rendering scale with task history.
+_TRANSCRIPT_QUERY_LIMIT = 100
+
+
+def _bounded_transcript_rows(conn: sqlite3.Connection, task_id: str, *,
+                             limit: int,
+                             slice_key: str | None = None,
+                             task_wide: bool = False) -> list[dict]:
+    """Newest ``limit`` conversation rows from audit + activities, one query.
+
+    Mirrors the timeline's scope filters (audit always task-wide; activities
+    filtered by cycle_key) and ordering ``(created_at, key)`` without loading
+    full history or running mention lifecycle resolution.
+    """
+    audit_sql = (
+        "SELECT 'audit' AS src, id, role_slug, action AS kind, "
+        "payload_json, created_at FROM audit "
+        "WHERE task_id=? AND action!='dispatch.decision' "
+        "AND action NOT LIKE 'human_todo.%'")
+    audit_params: list = [task_id]
+    activity_sql = (
+        "SELECT 'activity' AS src, id, role_slug, kind, payload_json, "
+        "created_at FROM activities WHERE task_id=?")
+    activity_params: list = [task_id]
+    if not task_wide:
+        scoped = str(slice_key or "").strip() or None
+        if scoped is not None:
+            activity_sql += " AND (cycle_key IS NULL OR cycle_key=?)"
+            activity_params.append(scoped)
+        else:
+            activity_sql += " AND cycle_key IS NULL"
+    sql = (
+        "SELECT * FROM (" + audit_sql + " UNION ALL " + activity_sql + ") "
+        "ORDER BY created_at DESC, (src || '-' || id) DESC LIMIT ?")
+    rows = conn.execute(
+        sql, (*audit_params, *activity_params, max(1, int(limit)))
+    ).fetchall()
+    out: list[dict] = []
+    for row in reversed(rows):
+        payload = jloads(row["payload_json"], {})
+        out.append({
+            "src": row["src"],
+            "id": row["id"],
+            "role": row["role_slug"],
+            "kind": row["kind"],
+            "payload": payload if isinstance(payload, dict) else {},
+        })
+    return out
+
+
 def _conversation_transcript(conn: sqlite3.Connection, task_id: str | None,
                              max_chars: int = 4000,
                              slice_key: str | None = None,
                              task_wide: bool = False) -> str:
-    """把任务会话时间线（评论 + @提及 + 认领/提交/评审）拼成对话记录，作为续跑上下文。"""
+    """把最近任务会话（评论 + @提及 + 认领/提交/评审）拼成对话记录，作为续跑上下文。"""
     if not task_id:
         return ""
-    tl = tasks_service.timeline(conn, task_id)
     lines: list[str] = []
-    for e in tl:
-        if not _timeline_in_scope(e, slice_key, task_wide):
-            continue
+    for e in _bounded_transcript_rows(
+            conn, task_id, limit=_TRANSCRIPT_QUERY_LIMIT,
+            slice_key=slice_key, task_wide=task_wide):
         role = e["role"] or "system"
         p = e["payload"] or {}
         if e["kind"] == "comment":
@@ -376,10 +428,10 @@ def _recent_transcript(conn: sqlite3.Connection, task_id: str | None, limit: int
     """最近 N 条任务会话（评论/@提及/提交/评审），用于步骤/回复上下文注入。"""
     if not task_id:
         return ""
-    tl = [e for e in tasks_service.timeline(conn, task_id)
-          if _timeline_in_scope(e, slice_key, task_wide)]
     lines: list[str] = []
-    for e in tl[-limit:]:
+    for e in _bounded_transcript_rows(
+            conn, task_id, limit=limit,
+            slice_key=slice_key, task_wide=task_wide):
         role = e["role"] or "system"
         p = e["payload"] or {}
         if e["kind"] == "comment":
@@ -832,7 +884,8 @@ def _event_recovery_reason(state: dict | None) -> str | None:
 
 def _project_run(conn: sqlite3.Connection, run: dict, *,
                  mark_status: bool = True, memo=None,
-                 recovery_reason: str | None = None) -> None:
+                 recovery_reason: str | None = None,
+                 projectable_statuses: tuple[str, ...] | None = None) -> None:
     """执行一次投影（CLAUDE.md/AGENTS.md + skills/MCP）；幂等。
 
     ``memo``（``WakeMemo``）与同一次唤醒的上下文包共享知识与原则计算。
@@ -939,9 +992,13 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
     if mark_status:
         # CAS：投影只允许从 created/projecting/suspended 进入 projecting；
         # 若并发已把 run 推到 running 或终态，不覆盖（终态不可复活）。
+        # #453: background dispatch preparation additionally excludes a run
+        # that was externally suspended after the request returned.
         runs_service.set_status(
             conn, run_id, "projecting",
-            from_statuses=run_status.PROJECTABLE_RUN_STATUSES,
+            from_statuses=(projectable_statuses
+                           if projectable_statuses is not None
+                           else run_status.PROJECTABLE_RUN_STATUSES),
             recovery_reason=recovery_reason)
 
 
@@ -985,17 +1042,30 @@ def project_node(state: dict, config) -> dict:
         # 终态不可复活：已取消/完成/失败的 run 不再投影，更不会被 spawn 拉起。
         if runs_service.is_terminal_status(run.get("status")):
             return {}
+        from ..services import run_delivery
+        # #444: an already-queued run must not be re-projected/re-written by a
+        # repeated wake/mention pump; delivery resolves it when the role is free.
+        if run_delivery.is_queued(conn, run_id):
+            return {}
         effective = _effective(conn, run)
+        dispatch_prepare = bool(
+            isinstance(state, dict)
+            and (state.get("payload") or {}).get("_dispatch_prepare"))
+        projectable = (("created", "projecting") if dispatch_prepare
+                       else run_status.PROJECTABLE_RUN_STATUSES)
+        if dispatch_prepare and run.get("status") not in projectable:
+            return {}
         # 持久会话：投影推迟到 daemon 实际投递前，避免排队任务覆盖正在执行任务的
         # 共享 CLAUDE.md/.claude。one-shot 仍在此投影。
         recovery_reason = _event_recovery_reason(state)
         if app_config.DEFERRED_PROJECTION and _persistent_session(conn, effective):
             runs_service.set_status(
                 conn, run_id, "projecting",
-                from_statuses=run_status.PROJECTABLE_RUN_STATUSES,
+                from_statuses=projectable,
                 recovery_reason=recovery_reason)
             return {}
-        _project_run(conn, run, recovery_reason=recovery_reason)
+        _project_run(conn, run, recovery_reason=recovery_reason,
+                     projectable_statuses=projectable)
         return {}
     finally:
         conn.close()
@@ -1054,6 +1124,99 @@ def _delivery_priority(conn: sqlite3.Connection, run: dict) -> int:
     return PRIORITY_DEFAULT
 
 
+@dataclass(frozen=True)
+class RunDeliveryPlan:
+    """Everything needed to spawn/send one persistent run, resolved at delivery."""
+
+    executable: str
+    args_new: list[str]
+    args_resume: list[str]
+    ctx: dict
+    cwd: str
+    env: dict
+    timeout_seconds: float
+    model_pool: list[str]
+    context_window_floor: int | None
+    runtime_id: str | None
+    workspace_path: str | None
+    sandbox_policy: dict
+    prompt: str
+    wake_note: str | None = None
+    task_id: str | None = None
+    slice_key: str | None = None
+    slice_id: str | None = None
+    stage: str | None = None
+
+
+def _dispatch_policy_and_guard(conn: sqlite3.Connection, run: dict, role: dict,
+                               task: dict | None, effective: dict
+                               ) -> tuple[dict, bool, str]:
+    """Resolve sandbox policy and enforce the dispatch canary gate."""
+    from ..sandbox import policy as sandbox_policy
+    resolved = sandbox_policy.resolve_for_run(effective, task)
+    policy_dict = sandbox_policy.as_dict(resolved)
+    ready, message = sandbox_service.runtime_dispatch_guard(
+        conn, role_slug=run["role_slug"], task=task, policy=resolved)
+    if not ready:
+        runs_service.set_status(
+            conn, run["id"], "failed", ended_at=now_iso(),
+            failure_class="runtime_env_error", failure_message=message,
+            from_statuses=("created", "projecting", "suspended"))
+        ledger.emit_activity(
+            conn, task_id=run.get("task_id"), role_slug="system",
+            run_id=run["id"], kind="comment",
+            payload=jdumps({"body": f"运行时环境不可用，已拒绝启动：{message}"}),
+            now=now_iso())
+        conn.commit()
+    return policy_dict, bool(ready), message
+
+
+def resolve_delivery_plan(conn: sqlite3.Connection, run_id: str
+                          ) -> RunDeliveryPlan | None:
+    """Build the delivery-time plan for a queued persistent run.
+
+    Called only when a role actually delivers (idle or turn end): materializes
+    the pinned snapshot home, projects the workspace, reloads runtime YAML and
+    renders the prompt against the latest wake_note/unread messages. Returns
+    ``None`` when the run is no longer deliverable (terminal/non-dispatchable,
+    snapshot fail-closed or runtime guard rejection).
+    """
+    run = _run(conn, run_id)
+    if not run:
+        return None
+    if runs_service.is_terminal_status(run.get("status")):
+        return None
+    if not runs_service.is_dispatchable_status(run.get("status")):
+        return None
+    role = roles_service.get(conn, run["role_slug"]) or {}
+    task = _task(conn, run.get("task_id"))
+    effective = _effective(conn, run)
+    try:
+        run_home = _run_home_for_execution(conn, run)
+    except _RunSnapshotFailure:
+        return None
+    policy_dict, ready, _message = _dispatch_policy_and_guard(
+        conn, run, role, task, effective)
+    if not ready:
+        return None
+    workspace_path = _run_workspace_path(
+        conn, run, role, effective, run_home=run_home)
+    (exe, args_new, args_resume, cwd, env, timeout, pctx, model_pool,
+     window_floor, runtime_id, ws_path) = _render_persistent(
+        conn, run, task, effective, role, workspace_path, run_home)
+    prompt = _prompt_for_run(conn, run, task)
+    slice_id = str(run.get("step_id") or "").strip() or None
+    return RunDeliveryPlan(
+        executable=exe, args_new=list(args_new), args_resume=list(args_resume),
+        ctx=dict(pctx), cwd=str(cwd), env=dict(env),
+        timeout_seconds=float(timeout), model_pool=list(model_pool),
+        context_window_floor=window_floor, runtime_id=runtime_id,
+        workspace_path=ws_path, sandbox_policy=dict(policy_dict),
+        prompt=prompt, wake_note=run.get("wake_note"),
+        task_id=run.get("task_id"), slice_key=run.get("cycle_key"),
+        slice_id=slice_id, stage=run.get("stage"))
+
+
 def spawn_node(state: dict, config) -> dict:
     run_id, conn = _ctx(config)
     try:
@@ -1065,82 +1228,70 @@ def spawn_node(state: dict, config) -> dict:
         role = roles_service.get(conn, run["role_slug"]) or {}
         task = _task(conn, run.get("task_id"))
         effective = _effective(conn, run)
-        try:
-            run_home = _run_home_for_execution(conn, run)
-        except _RunSnapshotFailure:
-            return {}
-        from ..sandbox import policy as sandbox_policy
-        sandbox_policy_dict = sandbox_policy.as_dict(
-            sandbox_policy.resolve_for_run(effective, task))
-        # 派发前最后一道门：runtime+policy+OS+backend 的金丝雀不可用时，
-        # 不拉起进程，直接失败并留下可操作原因（而不是静默 suspend）。
-        ready, message = sandbox_service.runtime_dispatch_guard(
-            conn, role_slug=run["role_slug"], task=task,
-            policy=sandbox_policy.resolve_for_run(effective, task))
-        if not ready:
-            runs_service.set_status(
-                conn, run_id, "failed", ended_at=now_iso(),
-                failure_class="runtime_env_error", failure_message=message,
-                from_statuses=("created", "projecting"))
-            ledger.emit_activity(
-                conn, task_id=run.get("task_id"), role_slug="system",
-                run_id=run_id, kind="comment",
-                payload=jdumps({"body": f"运行时环境不可用，已拒绝启动：{message}"}),
-                now=now_iso())
-            conn.commit()
-            return {}
-        workspace_path = _run_workspace_path(
-            conn, run, role, effective, run_home=run_home)
-        # 常驻会话模式：唤醒 = 向角色进程 stdin 投递消息（进程存活则复用，不新建）
+        # 常驻会话模式：唤醒 = 入队/投递消息给角色进程（进程存活则复用）。
         persistent = _persistent_session(conn, effective)
         if persistent:
             from ..services import daemon as daemon_service
+            from ..services import run_delivery
+            mgr = daemon_service.get_manager()
+            # #444: the persistent path only enqueues lightweight metadata now.
+            # Prompt rendering / snapshot materialization / spec resolution are
+            # deferred to actual delivery by the role daemon.
+            if mgr is not None and hasattr(mgr, "enqueue_run_delivery"):
+                try:
+                    delivery = mgr.enqueue_run_delivery(
+                        conn, run_id,
+                        priority=_delivery_priority(conn, run))
+                except Exception:  # noqa: BLE001 —— 无法入队/拉起即失败
+                    logger.exception("persistent delivery enqueue failed for run %s", run_id)
+                    runs_service.set_status(
+                        conn, run_id, "failed", ended_at=now_iso(),
+                        failure_class="spawn_error",
+                        from_statuses=("created", "projecting"))
+                    run_delivery.drop_for_run(conn, run_id, "spawn_error")
+                    return {}
+                if delivery and delivery.get("error"):
+                    logger.warning("persistent delivery failed for run %s: %s",
+                                   run_id, delivery.get("error"))
+                return {}
+            # Legacy/fake manager seam: preserve the existing injection
+            # contract without building the heavy plan before the role accepts.
+            priority = _delivery_priority(conn, run)
+            run_delivery.enqueue(conn, run_id, priority=priority, commit=True)
             try:
-                (exe, args_new, args_resume, cwd, env, timeout, pctx, model_pool,
-                 window_floor, runtime_id, ws_path) = _render_persistent(
-                    conn, run, task, effective, role, workspace_path, run_home)
-                prompt = _prompt_for_run(conn, run, task)
-                delivery = daemon_service.get_manager().ensure_and_deliver(
-                    conn, run["role_slug"], executable=exe, args_new=args_new,
-                    args_resume=args_resume, ctx=pctx, cwd=cwd, env=env, prompt=prompt,
-                    run_id=run_id, task_id=run.get("task_id"),
+                delivery = mgr.ensure_and_deliver(
+                    conn, run["role_slug"], executable="", args_new=[],
+                    args_resume=[], ctx={}, cwd=str(run.get("worktree_path") or ""),
+                    env={}, prompt="", run_id=run_id,
+                    task_id=run.get("task_id"),
                     slice_key=run.get("cycle_key"),
                     slice_id=str(run.get("step_id") or "").strip() or None,
-                    stage=run.get("stage"),
-                    priority=_delivery_priority(conn, run),
-                    model_pool=model_pool, context_window_floor=window_floor,
-                    runtime_id=runtime_id, workspace_path=ws_path,
-                    sandbox_policy=sandbox_policy_dict,
-                    timeout_seconds=timeout)
+                    stage=run.get("stage"), priority=priority,
+                    sandbox_policy={}, timeout_seconds=run.get("timeout_seconds"))
             except Exception:  # noqa: BLE001 —— 无法拉起/投递即失败
                 logger.exception("persistent spawn failed for run %s", run_id)
                 runs_service.set_status(
                     conn, run_id, "failed", ended_at=now_iso(),
                     failure_class="spawn_error",
                     from_statuses=("created", "projecting"))
+                run_delivery.drop_for_run(conn, run_id, "spawn_error")
                 return {}
             if delivery.get("error"):
                 logger.warning("persistent delivery failed for run %s: %s",
                                run_id, delivery.get("error"))
+                run_delivery.drop_for_run(conn, run_id, "delivery_error")
                 return {}
             if delivery.get("queued"):
-                # The role worker is busy: the message stays in its delivery
-                # queue. Do NOT mark the run spawned or promote it to running
-                # yet — keep the pre-running state so mention coalescing can
-                # still find/merge this queued run across tasks. The delivery
-                # queue promotes it when the message is actually accepted.
                 logger.debug("persistent delivery queued for run %s", run_id)
                 return {}
+            timeout = float(run.get("timeout_seconds") or 3600)
             runs_service.mark_spawned(conn, run_id, f"rs:{run['role_slug']}",
                                       timeout_seconds=timeout)
+            run_delivery.mark_delivered(conn, run_id)
             if not runs_service.set_status(
                     conn, run_id, "running",
                     from_statuses=("created", "projecting"),
                     recovery_reason=_event_recovery_reason(state)):
-                # CAS 失败有两种来源，必须区分：
-                # 1) daemon 投递链路（_send_locked）在写 stdin 前已把 created/projecting
-                #    提升为 running —— 正常路径，刚投递的进程必须保留；
-                # 2) 并发终止/取消已把 run 置为终态 —— 清理刚投递的会话，不能复活终态 run。
                 current = conn.execute(
                     "SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
                 if current is None or runs_service.is_terminal_status(current["status"]):
@@ -1150,6 +1301,16 @@ def spawn_node(state: dict, config) -> dict:
                         pass
                     runs_service.set_native_session(conn, run_id, None)
             return {}
+        try:
+            run_home = _run_home_for_execution(conn, run)
+        except _RunSnapshotFailure:
+            return {}
+        sandbox_policy_dict, ready, _message = _dispatch_policy_and_guard(
+            conn, run, role, task, effective)
+        if not ready:
+            return {}
+        workspace_path = _run_workspace_path(
+            conn, run, role, effective, run_home=run_home)
         try:
             executable, args, cwd, env, timeout = _render_invocation(
                 conn, run, task, effective, role, workspace_path, run_home)

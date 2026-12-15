@@ -14,6 +14,7 @@ from ..services import clarification
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
 from ..services import ledger
+from ..services import run_delivery
 from ..services import runs as runs_service
 from ..services import slice_decisions
 from ..services.daemon_common import clear_session, context_key
@@ -90,6 +91,8 @@ class RestartRecoveryPhases:
             task_id = run.get("task_id")
             if not task_id:
                 continue
+            if run_delivery.is_queued(conn, run_id):
+                continue
             # waiting_human 绝不能自动恢复（新/旧两种分类都检查）。
             if not runs_service.suspended_auto_recoverable(conn, run):
                 continue
@@ -165,6 +168,12 @@ class RestartRecoveryPhases:
             run = dict(raw)
             run_id = run["id"]
             role = run["role_slug"]
+            # #444 / ADR-0007: a run already in the persistent delivery queue
+            # was only waiting for its role; restart recovery must not treat it
+            # as an agent failure or consume recovery budget. The delivery
+            # queue reconciles/delivers it in the same tick when the role is free.
+            if run_delivery.is_queued(conn, run_id):
+                continue
             attempts = int(run.get("recovery_count") or 0) + 1
             # 步骤 run 必须仍与 running step 绑定；孤立的旧 run 交给 reap 路径处理。
             if run.get("step_id"):

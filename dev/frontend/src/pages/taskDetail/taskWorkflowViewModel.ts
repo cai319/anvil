@@ -1,5 +1,5 @@
 import type { Workflow } from "../../api/client";
-import type { WorkflowSlices } from "../../api/workflows";
+import type { WorkflowSlices, WorkflowSummary } from "../../api/workflows";
 import { isRecord } from "../../valueUtils";
 import {
   buildWorkflowViewModel,
@@ -23,7 +23,7 @@ function scopedPayload(payload: unknown, workflowId: string): unknown {
  * 回退到 workflow.steps。执行读模型同样按 workflow_id 收窄。
  */
 export function buildTaskDetailWorkflowViewModel(
-  displayWorkflow: Workflow | null,
+  displayWorkflow: Workflow | WorkflowSummary | null,
   workflowSlices: WorkflowSlices | null,
   execution?: WorkflowExecutionInput | null,
 ): WorkflowViewModel | null {

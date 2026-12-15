@@ -2,15 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, isOnboardingRole,
   type BoardDraft, type ClarificationState, type Delegation, type FindingSummary,
-  type Role, type Run, type Task, type TaskChild, type TaskDecision, type TaskDeliverables,
+  type Role, type RunSummary, type Task, type TaskChild, type TaskDecision, type TaskDeliverables,
   type TaskDispatch, type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow,
-  type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
-  type WorkflowSlices, type WorkflowStep,
+  type WorkflowGraphResponse, type WorkflowHeaderInput, type WorkflowHistoryItem,
+  type WorkflowMetrics, type WorkflowSlices, type WorkflowStep, type WorkflowSummary,
 } from "../../api/client";
 import type {
   ExecutionCyclesResponse,
   ExecutionSlicesResponse,
 } from "../../api/workflows";
+import {
+  shouldLoadWorkflowDetail, workflowSummaryFingerprint,
+} from "./taskWorkflowRefresh";
 import { queries } from "../../queries";
 import {
   isNotFound,
@@ -33,6 +36,11 @@ import {
   DEFAULT_TL_KIND, readInitialTaskRoute,
   type TaskTab, type TimelineFilter,
 } from "./taskDetailHelpers";
+import {
+  EMPTY_TIMELINE_PAGE_STATE, TIMELINE_PAGE_SIZE,
+  applyEarlierTimelinePage, applyLatestTimelinePage,
+  type TimelinePageState,
+} from "./taskTimelinePage";
 import { buildDecisionsById, buildRelatedTaskIds } from "./taskDetailSelectors";
 import type {
   TaskDetailHeaderModel,
@@ -53,6 +61,22 @@ export function useTaskDetailData(id: string) {
   const [task, setTask] = useState<Task | null>(null);
   const [clarification, setClarification] = useState<ClarificationState | null>(null);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
+  const [timelinePaging, setTimelinePaging] = useState<{
+    nextCursor: string | null; hasMore: boolean; loadingEarlier: boolean;
+  }>({ nextCursor: null, hasMore: false, loadingEarlier: false });
+  const timelineStateRef = useRef<TimelinePageState>(EMPTY_TIMELINE_PAGE_STATE);
+  const timelineIdRef = useRef(id);
+  timelineIdRef.current = id;
+  const timelineLoadingRef = useRef(false);
+  const applyTimelineState = useCallback((next: TimelinePageState) => {
+    timelineStateRef.current = next;
+    setTimeline(next.events);
+    setTimelinePaging({
+      nextCursor: next.nextCursor,
+      hasMore: next.hasMore,
+      loadingEarlier: false,
+    });
+  }, []);
   const [roles, setRoles] = useState<Role[]>([]);
   const [assignee, setAssignee] = useState("");
   const [comment, setComment] = useState("");
@@ -77,7 +101,6 @@ export function useTaskDetailData(id: string) {
   const [runtimeFocus, setRuntimeFocus] = useState<{ role: string; sliceKey: string | null } | null>(null);
   const [findingSummary, setFindingSummary] = useState<FindingSummary | null>(null);
   const [tlKind, setTlKind] = useState<TimelineFilter>(DEFAULT_TL_KIND);
-  const [tlLimit, setTlLimit] = useState(40);
   const threadRef = useRef<HTMLElement>(null);
   // ?highlight=activity-<id> 从收件箱深链进入：不要先滚到底，否则会把
   // 目标 @human 消息顶走，导致定位不准确。
@@ -113,6 +136,7 @@ export function useTaskDetailData(id: string) {
     setHighlightKey(null);
   }, []);
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
+  const [workflowSummary, setWorkflowSummary] = useState<WorkflowSummary | null>(null);
   const [workflowHistory, setWorkflowHistory] = useState<WorkflowHistoryItem[]>([]);
   const [viewingWorkflow, setViewingWorkflow] = useState<Workflow | null>(null);
   const [workflowLoaded, setWorkflowLoaded] = useState(false);
@@ -127,7 +151,12 @@ export function useTaskDetailData(id: string) {
   const [graphDiff, setGraphDiff] = useState<WorkflowGraphResponse | null>(null);
   const [taskLeases, setTaskLeases] = useState<TaskLeases | null>(null);
   const workflowReqRef = useRef(0);
+  const workflowDetailReqRef = useRef(0);
   const workflowDetailsReqRef = useRef(0);
+  const workflowSummaryRef = useRef<WorkflowSummary | null>(null);
+  const workflowDetailFpRef = useRef<string | null>(null);
+  const viewingWorkflowRef = useRef<Workflow | null>(null);
+  const workflowOnDemandRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
   const [reserveInput, setReserveInput] = useState("");
   const [reviewStep, setReviewStep] = useState<WorkflowStep | null>(null);
   const [delegations, setDelegations] = useState<Delegation[]>([]);
@@ -140,7 +169,7 @@ export function useTaskDetailData(id: string) {
   const [deliverablesError, setDeliverablesError] = useState<string | null>(null);
   const [plannerActive, setPlannerActive] = useState(false);
   const [planningActive, setPlanningActive] = useState(false);
-  const [runs, setRuns] = useState<Run[]>([]);
+  const [runs, setRuns] = useState<RunSummary[]>([]);
   const [wfView, setWfView] = useState<"graph" | "list" | "exec">("graph");
   const [roleStates, setRoleStates] = useState<Record<string, TaskRoleState>>({});
   const [decisions, setDecisions] = useState<TaskDecision[]>([]);
@@ -163,9 +192,17 @@ export function useTaskDetailData(id: string) {
   const bootstrapPendingRef = useRef(true);
   const firstMountIdRef = useRef<string | null>(null);
 
-  const displayWorkflow = viewingWorkflow ?? workflow;
+  workflowSummaryRef.current = workflowSummary;
+  viewingWorkflowRef.current = viewingWorkflow;
+  const currentWorkflow = workflow
+    && (!workflowSummary || workflow.id === workflowSummary.id)
+    ? workflow : null;
+  const displayWorkflow = viewingWorkflow ?? currentWorkflow;
   const isViewingHistory = Boolean(viewingWorkflow);
   const displayWorkflowId = displayWorkflow?.id ?? "";
+  const workflowHeader: WorkflowHeaderInput | null = workflowSummary ?? workflow;
+  const workflowSummaryVersion = workflowSummaryFingerprint(workflowSummary);
+  const currentWorkflowVersion = isViewingHistory ? "" : workflowSummaryVersion;
   // 唯一工作流视图模型（#436/#437）：slices 优先，内部 legacy fallback；
   // 执行看板读模型只作为同一 ViewModel 的 execution 段并入。
   const workflowViewModel = useMemo(
@@ -198,7 +235,7 @@ export function useTaskDetailData(id: string) {
     }
   }, [displayWorkflowId]);
 
-  // 执行看板只在看板视图激活时加载；切走/换工作流时清空，避免陈旧数据。
+  // 执行看板只在看板视图激活时加载；切走/换工作流或摘要变化时刷新。
   useEffect(() => {
     executionReqRef.current += 1;
     setExecutionCycles(null);
@@ -207,22 +244,32 @@ export function useTaskDetailData(id: string) {
     setExecutionLoading(false);
     if (!displayWorkflowId || tab !== "workflow" || wfView !== "exec") return;
     void refreshExecution();
-  }, [displayWorkflowId, tab, wfView, refreshExecution]);
+  }, [displayWorkflowId, currentWorkflowVersion, tab, wfView, refreshExecution]);
 
-  // 工作流本体与“历史 + 租约”拆开：会话页只要 status，工作流页才需要后者。
-  const refreshWorkflowCore = useCallback(() => {
+  // #448：轮询只拉紧凑摘要；完整定义、历史/租约与切片按需加载。
+  const refreshWorkflowSummary = useCallback(() => {
     const req = ++workflowReqRef.current;
-    return api.getTaskWorkflow(id)
-      .then((wf) => {
+    return api.getTaskWorkflowSummary(id)
+      .then((summary) => {
         if (req !== workflowReqRef.current) return;
-        setWorkflow(wf);
+        const previous = workflowSummaryRef.current;
+        workflowSummaryRef.current = summary;
+        setWorkflowSummary(summary);
         setWorkflowLoaded(true);
         setWorkflowError(null);
+        if (!previous || previous.id !== summary.id) {
+          // 新执行替换旧执行：旧的完整详情已不对应当前 workflow。
+          workflowDetailFpRef.current = null;
+          setWorkflow((prev) => (prev && prev.id !== summary.id ? null : prev));
+        }
       })
       .catch((e) => {
         if (req !== workflowReqRef.current) return;
         setWorkflowLoaded(true);
         if (isNotFound(e)) {
+          workflowSummaryRef.current = null;
+          workflowDetailFpRef.current = null;
+          setWorkflowSummary(null);
           setWorkflow(null);
           setWorkflowError(null);
         } else {
@@ -231,7 +278,30 @@ export function useTaskDetailData(id: string) {
       });
   }, [id]);
 
-  const refreshWorkflowDetails = useCallback(() => {
+  const refreshWorkflowDetail = useCallback(() => {
+    const req = ++workflowDetailReqRef.current;
+    const fp = workflowSummaryFingerprint(workflowSummaryRef.current);
+    return api.getTaskWorkflow(id)
+      .then((wf) => {
+        if (req !== workflowDetailReqRef.current) return;
+        const summary = workflowSummaryRef.current;
+        if (summary && summary.id !== wf.id) return;
+        setWorkflow(wf);
+        workflowDetailFpRef.current = fp || null;
+        setWorkflowError(null);
+      })
+      .catch((e) => {
+        if (req !== workflowDetailReqRef.current) return;
+        if (isNotFound(e)) {
+          workflowDetailFpRef.current = null;
+          setWorkflow(null);
+        } else {
+          setWorkflowError(String(e));
+        }
+      });
+  }, [id]);
+
+  const refreshWorkflowHistory = useCallback(() => {
     const req = ++workflowDetailsReqRef.current;
     return Promise.all([
       api.listTaskWorkflows(id).then((items) => {
@@ -247,10 +317,36 @@ export function useTaskDetailData(id: string) {
     ]);
   }, [id]);
 
-  // 供用户动作/评审抽屉复用：一次把本体与明细都刷新。
+  const refreshWorkflowOnDemand = useCallback((force = false): Promise<void> => {
+    const summary = workflowSummaryRef.current;
+    if (!shouldLoadWorkflowDetail({
+      summary,
+      loadedFingerprint: workflowDetailFpRef.current,
+      tab: tabRef.current,
+      isViewingHistory: Boolean(viewingWorkflowRef.current),
+      force,
+    })) return Promise.resolve();
+    const fp = workflowSummaryFingerprint(summary);
+    const key = `${force ? "force:" : ""}${fp}`;
+    const inFlight = workflowOnDemandRef.current;
+    if (inFlight && inFlight.key === key) return inFlight.promise;
+    const promise = Promise.all([
+      refreshWorkflowDetail(),
+      refreshWorkflowHistory(),
+    ]).then(() => undefined).finally(() => {
+      if (workflowOnDemandRef.current?.promise === promise) {
+        workflowOnDemandRef.current = null;
+      }
+    });
+    workflowOnDemandRef.current = { key, promise };
+    return promise;
+  }, [refreshWorkflowDetail, refreshWorkflowHistory]);
+
+  // 供用户动作/评审抽屉复用：先刷新摘要，再在需要时强制加载完整详情。
   const refreshWorkflow = useCallback(
-    () => Promise.all([refreshWorkflowCore(), refreshWorkflowDetails()]),
-    [refreshWorkflowCore, refreshWorkflowDetails],
+    (): Promise<void> => refreshWorkflowSummary()
+      .then(() => refreshWorkflowOnDemand(true)),
+    [refreshWorkflowSummary, refreshWorkflowOnDemand],
   );
 
   useEffect(() => {
@@ -273,7 +369,16 @@ export function useTaskDetailData(id: string) {
       .then((s) => alive && setWorkflowSlices(s))
       .catch(() => alive && setWorkflowSlices(null));
     return () => { alive = false; };
-  }, [displayWorkflow?.id, displayWorkflow?.updated_at, tab, isViewingHistory]);
+  }, [displayWorkflow?.id, displayWorkflow?.updated_at, tab, isViewingHistory,
+      currentWorkflowVersion]);
+
+  // 进入工作流页签、摘要变化或从历史执行返回当前执行时，按需补拉完整详情。
+  useEffect(() => {
+    if (gone || tab !== "workflow" || viewingWorkflow) return;
+    if (!workflowSummaryRef.current) return;
+    void refreshWorkflowOnDemand();
+  }, [tab, viewingWorkflow, workflowSummaryVersion, gone,
+      refreshWorkflowOnDemand]);
 
   /** 统一子任务投影；旧后端无 /children 时回退到两个旧端点。 */
   const refreshChildren = useCallback(() => {
@@ -329,7 +434,7 @@ export function useTaskDetailData(id: string) {
   );
 
   /** 由 runs 派生“规划中/规划已暂停”状态；与任务本体分开，便于按页签取数。 */
-  const applyRuns = useCallback((t: Task, nextRuns: Run[]) => {
+  const applyRuns = useCallback((t: Task, nextRuns: RunSummary[]) => {
     setRuns(nextRuns);
     const active = new Set<RunStatus>([
       "created", "projecting", "running", "submitted", "reviewing", "suspended",
@@ -348,19 +453,43 @@ export function useTaskDetailData(id: string) {
         || onboarding.has(r.role_slug))));
   }, []);
 
-  /** 会话页数据：时间线、runs、澄清、决策与草稿。 */
+  /** 会话页数据：最近一页时间线、runs 摘要、澄清、决策与草稿。 */
   const refreshChat = useCallback((t: Task) => Promise.all([
-    api.getTaskTimeline(id),
+    api.getTaskTimeline(id, { limit: TIMELINE_PAGE_SIZE }),
     api.listTaskRuns(id),
     api.getClarification(id).catch(() => null),
     api.listTaskDecisions(id).catch(() => []),
     refreshDrafts(),
-  ]).then(([tl, nextRuns, clarificationState, decisionsState]) => {
-    setTimeline(tl);
+  ]).then(([tlPage, nextRuns, clarificationState, decisionsState]) => {
+    if (timelineIdRef.current !== id) return;
+    applyTimelineState(
+      applyLatestTimelinePage(timelineStateRef.current, tlPage));
     applyRuns(t, nextRuns);
     setClarification(clarificationState);
     setDecisions(decisionsState);
-  }), [id, applyRuns, refreshDrafts]);
+  }), [id, applyRuns, refreshDrafts, applyTimelineState]);
+
+  /** 向更早加载一页时间线（按游标；不重拉完整历史）。 */
+  const loadEarlierTimeline = useCallback(async () => {
+    const targetId = id;
+    const current = timelineStateRef.current;
+    if (!current.hasMore || !current.nextCursor || timelineLoadingRef.current) return;
+    timelineLoadingRef.current = true;
+    setTimelinePaging((prev) => ({ ...prev, loadingEarlier: true }));
+    try {
+      const earlier = await api.getTaskTimeline(targetId, {
+        limit: TIMELINE_PAGE_SIZE, cursor: current.nextCursor,
+      });
+      if (timelineIdRef.current !== targetId) return;
+      applyTimelineState(
+        applyEarlierTimelinePage(timelineStateRef.current, earlier));
+    } finally {
+      timelineLoadingRef.current = false;
+      if (timelineIdRef.current === targetId) {
+        setTimelinePaging((prev) => ({ ...prev, loadingEarlier: false }));
+      }
+    }
+  }, [id, applyTimelineState]);
 
   /** 问题板 summary：未启用时清空，避免残留旧徽标。 */
   const refreshFindingSummary = useCallback((t: Task) => {
@@ -384,8 +513,14 @@ export function useTaskDetailData(id: string) {
       setGone(false);
       const jobs: Promise<unknown>[] = [];
       if (plan.chat) jobs.push(refreshChat(t));
-      if (plan.workflow) jobs.push(refreshWorkflowCore());
-      if (plan.workflowDetails) jobs.push(refreshWorkflowDetails());
+      if (plan.workflow) {
+        // 轮询先拿紧凑摘要；完整详情只在工作流页签且摘要变化/首次查看时按需拉取。
+        jobs.push(refreshWorkflowSummary().then(() => (
+          plan.workflowDetails ? refreshWorkflowOnDemand() : undefined
+        )));
+      } else if (plan.workflowDetails) {
+        jobs.push(refreshWorkflowOnDemand());
+      }
       if (plan.deliverables) jobs.push(refreshDeliverables());
       if (plan.children) jobs.push(refreshChildren());
       if (plan.roleStates) jobs.push(refreshRoleStates());
@@ -398,8 +533,8 @@ export function useTaskDetailData(id: string) {
       else setError(String(e));
       return null;
     }),
-  [id, refreshChat, refreshWorkflowCore, refreshWorkflowDetails, refreshDeliverables,
-    refreshChildren, refreshRoleStates, refreshFindingSummary]);
+  [id, refreshChat, refreshWorkflowSummary, refreshWorkflowOnDemand,
+    refreshDeliverables, refreshChildren, refreshRoleStates, refreshFindingSummary]);
 
   /** 用户动作后的刷新：任务本体 + 当前页签数据。 */
   const refresh = useCallback(
@@ -463,7 +598,13 @@ export function useTaskDetailData(id: string) {
     if (gone) return; // 任务已删除：不再刷新、不再订阅事件
     // 切换任务时丢弃上一个任务的 workflow 状态和未完成的旧请求。
     workflowReqRef.current += 1;
+    workflowDetailReqRef.current += 1;
     workflowDetailsReqRef.current += 1;
+    workflowSummaryRef.current = null;
+    workflowDetailFpRef.current = null;
+    viewingWorkflowRef.current = null;
+    workflowOnDemandRef.current = null;
+    setWorkflowSummary(null);
     setWorkflow(null);
     setViewingWorkflow(null);
     setWorkflowHistory([]);
@@ -474,6 +615,8 @@ export function useTaskDetailData(id: string) {
     setDeliverablesError(null);
     setDescOpen(false);  // 切换任务时收起描述
     setDescOverflow(false);
+    timelineLoadingRef.current = false;
+    applyTimelineState(EMPTY_TIMELINE_PAGE_STATE);
     // 新任务的下一次刷新要做一次 bootstrap（补齐页签徽标）。
     bootstrapPendingRef.current = true;
     if (firstMountIdRef.current === null) {
@@ -485,7 +628,7 @@ export function useTaskDetailData(id: string) {
     firstMountIdRef.current = id;
     // 同一组件切换任务时 useLiveRefresh 不会重跑 initial，这里主动触发一次。
     if (isPageVisible()) void doRefresh();
-  }, [id, gone]);
+  }, [id, gone, applyTimelineState]);
 
   useLiveRefresh(doRefresh, {
     enabled: !gone,
@@ -495,6 +638,16 @@ export function useTaskDetailData(id: string) {
     tickMinGapMs: cadence.tickMinGapMs,
     pollMs: cadence.pollMs,
   });
+
+  // Deep link (?highlight=...) may target an event older than the latest page:
+  // load earlier pages on demand until it is present (or history is exhausted).
+  useEffect(() => {
+    if (!highlightKey) return;
+    if (timeline.some((ev) => ev.key === highlightKey)) return;
+    const current = timelineStateRef.current;
+    if (!current.hasMore || !current.nextCursor) return;
+    void loadEarlierTimeline();
+  }, [highlightKey, timeline, loadEarlierTimeline]);
 
   // 打开任务、切回「会话」或切换筛选时，默认显示最后一条消息。
   useEffect(() => {
@@ -698,7 +851,7 @@ export function useTaskDetailData(id: string) {
           task: t,
           role: slug,
           runtime: rt,
-          workflow,
+          workflow: workflowHeader,
           relatedTaskIds,
           sliceKey: wfSlice,
           runStatus: latestRun?.status ?? null,
@@ -727,15 +880,15 @@ export function useTaskDetailData(id: string) {
       slug, rt, claim: (t.role_claims ?? []).find((c) => c.role_slug === slug),
       state, queued: state.queued, detail, title: `${display}：${state.title}`,
     };
-  }, [task, roleRuntimes, runs, dispatches, roleStates, workflow,
+  }, [task, roleRuntimes, runs, dispatches, roleStates, workflowHeader,
     relatedTaskIds, roles]);
 
   // 面板边界模型：依赖刻意收窄到各面板真正读取的字段，
   // 输入框草稿等局部状态变化不会让头部/侧栏重新渲染。
   const headerModel = useMemo<TaskDetailHeaderModel>(() => ({
-    id, task, busy, act, timeline, workflow, findingSummary, children,
-    deliverables, panel, tab, selectTab, setError, setBusy,
-  }), [id, task, busy, act, timeline, workflow, findingSummary, children,
+    id, task, busy, act, timeline, workflow: workflowHeader, findingSummary,
+    children, deliverables, panel, tab, selectTab, setError, setBusy,
+  }), [id, task, busy, act, timeline, workflowHeader, findingSummary, children,
     deliverables, panel, tab, selectTab]);
 
   const sideModel = useMemo<TaskDetailSideModel>(() => ({
@@ -750,6 +903,9 @@ export function useTaskDetailData(id: string) {
     task, setTask,
     clarification, setClarification,
     timeline, setTimeline,
+    timelineHasMore: timelinePaging.hasMore,
+    timelineLoadingEarlier: timelinePaging.loadingEarlier,
+    loadEarlierTimeline,
     roles, setRoles,
     assignee, setAssignee,
     comment, setComment,
@@ -769,14 +925,16 @@ export function useTaskDetailData(id: string) {
     runtimeFocus, setRuntimeFocus,
     findingSummary, setFindingSummary,
     tlKind, setTlKind,
-    tlLimit, setTlLimit,
     threadRef,
     highlightKey,
     finishHighlight,
     pinnedRef,
     initialScrollRef,
     autoScrollingRef,
-    workflow, setWorkflow,
+    workflow: currentWorkflow,
+    workflowSummary,
+    workflowHeader,
+    setWorkflow,
     workflowHistory, setWorkflowHistory,
     viewingWorkflow, setViewingWorkflow,
     workflowLoaded, setWorkflowLoaded,

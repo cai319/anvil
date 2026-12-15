@@ -667,6 +667,246 @@
     },
     {
       "id": "10",
+      "title": "task chat read model (#447)",
+      "summary": "Cursor-paginated task timeline with batch Human Mention Lifecycle/delivery/thread resolution (ADR-0015 parity), compact run-list summaries with full run detail retained, and frontend latest-page loading with cursor 'load earlier'.",
+      "criteria": [
+        "任务时间线默认返回最近一页，游标前后翻页不重复/不遗漏，顺序/字段/线程关系与全量读模型一致",
+        "分页下 Human Mention Lifecycle 状态、reason、responded、human_activity 与投递状态和单条解析一致",
+        "时间线页 SQL 查询数不随历史或 mention 数线性增长",
+        "run 列表（含 ?task_id=）返回紧凑摘要且不含 prompt/profile_snapshot 等重字段；run 详情保留完整字段",
+        "前端任务会话页按游标加载更早历史，刷新计划/终态行为保持不变"
+      ],
+      "checks": [
+        {
+          "label": "Paginated timeline, batch mention lifecycle and compact run summaries (#447)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_task_timeline_pagination.py::test_timeline_default_page_is_latest_and_cursor_walks_without_gaps",
+            "tests/api/test_task_timeline_pagination.py::test_timeline_cursor_rejects_garbage_and_missing_task_is_404",
+            "tests/api/test_task_timeline_pagination.py::test_paginated_timeline_preserves_lifecycle_delivery_and_threads",
+            "tests/test_task_chat_read_model.py::test_timeline_page_sql_count_is_constant_as_history_and_mentions_grow",
+            "tests/test_task_chat_read_model.py::test_timeline_thread_resolution_matches_full_timeline_across_pages",
+            "tests/test_task_chat_read_model.py::test_run_list_summary_omits_prompt_and_profile_snapshot",
+            "tests/test_mention_lifecycle.py::test_batch_lifecycle_matches_single_for_every_state",
+            "tests/test_mention_lifecycle.py::test_batch_lifecycle_matches_single_with_scope",
+            "tests/api/test_run_summary_contract.py::test_run_lists_return_compact_summaries_without_heavy_fields",
+            "tests/api/test_run_summary_contract.py::test_run_detail_retains_full_fields"
+          ]
+        },
+        {
+          "label": "Task chat frontend pagination + run summary contract (#447)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/pages/taskDetail/taskTimelinePage.test.ts",
+            "src/api/tasks.test.ts",
+            "src/api/schemaTypes.test.ts",
+            "src/pages/taskDetail/taskRefreshPlan.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Existing timeline/run regression tests were migrated to the paginated envelope and run detail endpoint without weakening their assertions; area 5 still runs the complete frontend tsc + vitest suite."
+      ]
+    },
+    {
+      "id": "11",
+      "title": "SQLite connection pool & memory bounds (#446)",
+      "summary": "Process-owned bounded SQLite connection pool/leases reuse request connections, bound concurrent readers to the configured pool size, default to a small page cache and disabled mmap (env rollback), preserve close/rollback/FK/busy_timeout/slow-SQL/init semantics and expose human-only RSS/pool/request performance metrics.",
+      "criteria": [
+        "请求连接来自进程级有界连接池并在 close() 时归还复用；连接数与并发读受配置上限约束，等待可观测",
+        "默认 per-connection cache_size ≤ 4 MiB 且 mmap 关闭；可用 ANVIL_SQLITE_CACHE_SIZE / ANVIL_SQLITE_MMAP_SIZE 回滚旧值",
+        "关闭连接回滚未提交事务；已提交写、外键、busy_timeout、慢 SQL tracer、内存库隔离与 schema/初始化规则保持",
+        "GET /api/v1/system/metrics 仅人类可读，暴露 RSS、连接池 active/open/limit/waiters 与请求并发读数，OpenAPI/前端类型同步",
+        "历史并发读内存基准通过连接池并发租约探针验证上限与 RSS 预算，并收紧预算至 ≤256 MiB"
+      ],
+      "checks": [
+        {
+          "label": "Connection pool lifecycle, bounds, PRAGMA defaults/rollback and isolation",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_db_connection_pool.py",
+            "tests/test_sqlite_pragmas.py",
+            "tests/test_slow_sql.py",
+            "tests/api/test_request_auth_dedupe.py"
+          ]
+        },
+        {
+          "label": "Human-only system performance metrics API + sequential request connection reuse",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_system_metrics_api.py"
+          ]
+        },
+        {
+          "label": "Historical concurrent-read memory gate shape (bounded pool/RSS budget)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_historical_fixture.py"
+          ]
+        }
+      ],
+      "notes": [
+        "Opt-in measured gate: ANVIL_PERF=1 dev/scripts/test.sh -q -m perf tests/test_historical_fixture.py; concurrent memory probe now runs 12 workers through the 8-connection pool and records peak_active/max_open/waiters/wait_count plus RSS delta.",
+        "Rollback switches: ANVIL_DB_POOL=0 (direct connections), ANVIL_DB_POOL_SIZE / ANVIL_DB_POOL_TIMEOUT_SECONDS, ANVIL_SQLITE_CACHE_SIZE=-20000, ANVIL_SQLITE_MMAP_SIZE=268435456."
+      ]
+    },
+    {
+      "id": "12",
+      "title": "run delivery queue deep module (#444)",
+      "summary": "Persisted run delivery queue with delivery-time prompt/projection/snapshot rendering; scheduler skips already-queued runs, idle/turn-end delivers exactly once, restart recovery preserves queued messages without duplicate delivery, and recent prompt transcript reads are bounded.",
+      "criteria": [
+        "排队 run 只入队一次并持久化；角色持续忙碌时多个 scheduler tick 零额外图 pump、零 prompt 构建、零 run 状态写",
+        "角色空闲/turn 结束按优先级/等待老化/合并规则恰好投递一次，投递后 run 进入 running 并记录会话",
+        "队列跨进程重启恢复不丢消息、不重复投递；崩溃遗留的 delivering 回到 queued；最新 wake_note 被投递时渲染包含",
+        "排队等待不计入 ADR-0007 重启恢复预算；计划内挂起/重启语义不回归",
+        "prompt 最近会话读取使用有界 SQL（不随历史长度增长、不调用完整 timeline/mention lifecycle）",
+        "历史夹具 queued run 不再被每 tick 重投（queued_run_repumps_per_tick 基线收紧至 0.5）"
+      ],
+      "checks": [
+        {
+          "label": "Persistent run delivery queue state, coalescing, migration",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_run_delivery_queue.py::test_enqueue_creates_persistent_metadata_and_coalesces_same_run",
+            "tests/test_run_delivery_queue.py::test_delivery_attempts_and_terminal_release_allow_redelivery",
+            "tests/test_run_delivery_queue.py::test_queued_rows_are_scoped_and_sorted_by_priority_then_enqueued_at",
+            "tests/test_run_delivery_queue.py::test_queue_table_is_additive_idempotent_migration"
+          ]
+        },
+        {
+          "label": "Scheduler/daemon delivery-time rendering, exactly-once and restart recovery",
+          "kind": "pytest",
+          "targets": [
+            "tests/graph/test_run_delivery_flow.py::test_busy_ticks_do_not_repump_or_render_until_turn_end",
+            "tests/graph/test_run_delivery_flow.py::test_restart_restores_persisted_queue_without_duplicate_delivery",
+            "tests/graph/test_run_delivery_flow.py::test_restart_resets_abandoned_delivering_claim",
+            "tests/graph/test_run_delivery_flow.py::test_latest_wake_note_and_coalesced_wake_preserved_while_queued",
+            "tests/graph/test_run_delivery_flow.py::test_delivery_order_uses_priority_and_wait_aging",
+            "tests/graph/test_run_delivery_flow.py::test_cancel_task_drops_persisted_queue_rows",
+            "tests/graph/test_run_delivery_flow.py::test_reset_session_drops_persisted_queue_for_target_task",
+            "tests/graph/test_run_delivery_flow.py::test_queued_system_restart_run_does_not_consume_recovery_budget",
+            "tests/graph/test_run_delivery_flow.py::test_future_next_delivery_at_waits_until_due"
+          ]
+        },
+        {
+          "label": "Bounded recent transcript query for prompt rendering",
+          "kind": "pytest",
+          "targets": [
+            "tests/graph/test_bounded_transcript.py::test_reply_and_task_prompts_use_bounded_query_not_timeline",
+            "tests/graph/test_bounded_transcript.py::test_recent_transcript_sql_is_constant_regardless_of_history_length"
+          ]
+        },
+        {
+          "label": "Deterministic queued-run no-repump regression on historical fixture",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_run_delivery_perf.py::test_historical_fixture_queued_runs_are_not_repumped_on_ticks"
+          ]
+        }
+      ],
+      "notes": [
+        "queued_run_repumps_per_tick measured 0.0 on the fixed historical fixture after #444; budget tightened from 8 to 0.5 in scripts/benchmarks/historical_perf.py and results/historical-baseline.json regenerated.",
+        "Historical regression map (#443) entries are unchanged."
+      ]
+    },
+    {
+      "id": "13",
+      "title": "lobby task list pagination, compact projection & history window (#449)",
+      "summary": "Cursor-paginated compact task list with active/history/archive scopes and status/workspace filters; batched dependencies/assignees/claims/planning/status summaries; Lobby loads only the visible active window with view switching and load-more, and requests role states/summaries only for visible task IDs; legacy GET /tasks and CLI stay compatible.",
+      "criteria": [
+        "任务列表分页/筛选/紧凑投影接口返回分页信息（items/next_cursor/has_more/total），默认仅活跃窗口，历史与归档可按 scope/status 查看",
+        "列表（分页与旧列表）与状态摘要查询数保持常数级，不随任务总数或历史任务量线性增长，分页索引存在且被使用",
+        "紧凑投影省略重字段但保留任务卡所需状态：等待人工、planning_active、依赖/指派/认领与工作区",
+        "大厅默认请求活跃窗口并支持历史/归档视图与加载更多；角色状态与摘要只请求可见任务 ID",
+        "旧 GET /tasks 与 CLI task list 保持兼容，OpenAPI 与前端类型检查通过"
+      ],
+      "checks": [
+        {
+          "label": "Paginated compact task list, filters, projection and bounded SQL (#449)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_task_list_page.py::test_task_list_page_defaults_to_active_window_and_walks_cursor",
+            "tests/api/test_task_list_page.py::test_task_list_page_filters_scope_status_archive_and_workspace",
+            "tests/api/test_task_list_page.py::test_task_list_page_preserves_waiting_human_and_planning_state",
+            "tests/api/test_task_list_page.py::test_task_list_page_filters_for_agent_participants",
+            "tests/api/test_task_list_page.py::test_compact_projection_matches_legacy_task_card_fields",
+            "tests/test_task_list_query.py::test_task_list_page_sql_count_is_constant_as_history_grows",
+            "tests/test_task_list_query.py::test_legacy_task_list_sql_count_is_constant_as_tasks_grow",
+            "tests/test_task_list_query.py::test_list_page_projects_compact_fields_and_keeps_card_state",
+            "tests/test_task_list_query.py::test_list_page_scope_and_status_filter_semantics",
+            "tests/test_task_list_query.py::test_status_summary_sql_count_is_constant_as_task_count_grows",
+            "tests/test_task_list_query.py::test_task_list_page_indexes_are_present_and_used",
+            "tests/cli/test_cli_task_list_compat.py::test_task_list_default_still_requests_legacy_tasks_endpoint",
+            "tests/cli/test_cli_task_list_compat.py::test_task_list_filters_stay_on_legacy_endpoint"
+          ]
+        },
+        {
+          "label": "Lobby window loading and visible-ID-scoped summary requests (#449)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/pages/lobby/lobbyWindow.test.ts",
+            "src/pages/lobby/lobbyBoard.test.ts",
+            "src/api/tasks.test.ts",
+            "src/api/schemaTypes.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Acceptance area 5 still runs the full frontend tsc + vitest suite and the contract checks run OpenAPI digest/import lint/task router contract.",
+        "Legacy GET /tasks and CLI task list are intentionally retained for compatibility; new lobby read path uses GET /tasks/page with compact TaskListItemOut projection."
+      ]
+    },
+    {
+      "id": "14",
+      "title": "task workflow read model: summary polling & on-demand detail (#448)",
+      "summary": "Task-detail workflow polling fetches a compact summary (status, step summaries, progress, WaitFacts) from /tasks/{tid}/workflow/summary (and /workflows/{wid}/summary); full definition, expanded steps, execution history and slices/execution read models stay on their existing on-demand endpoints. WorkflowViewModel remains the slices-first single owner with legacy step fallback, loop/slice/cycle display and history matching preserved; the frontend polls only the summary and loads full detail/history/leases once per summary fingerprint while viewing the workflow tab.",
+      "criteria": [
+        "工作流摘要接口只返回状态、步骤摘要、进度与等待事实；不含完整定义/重步骤明细，响应载荷显著小于完整详情",
+        "完整定义、执行历史、切片/执行读模型仍按需从原有详情接口加载；工作流页轮询只拉紧凑摘要，完整详情仅在查看工作流页签且摘要变化/首次查看时加载",
+        "步骤与 workflow 级 waiting_for_human/waiting_reason/waiting_since 在摘要、完整详情与 slices 读模型间一致，等待清除/锚点稳定语义不回归",
+        "WorkflowViewModel 单一 owner、loop/slice/cycle 展示、历史工作流查看与不匹配回退语义不回归；摘要直接作为 legacy fallback 输入也保持展示",
+        "新增后端契约与前端刷新/视图回归用例纳入验收基线，既有工作流/等待事实/切片回归测试保持通过"
+      ],
+      "checks": [
+        {
+          "label": "Workflow summary contract, WaitFacts parity and loop coordinates (#448)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_excludes_heavy_definition_and_keeps_progress",
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_wait_facts_match_detail_and_slices",
+            "tests/api/test_workflow_summary_contract.py::test_workflow_summary_preserves_loop_slice_coordinates",
+            "tests/api/test_wait_facts_api.py::test_workflow_steps_and_slices_expose_wait_facts",
+            "tests/api/test_workflow_slices_api.py::test_flat_workflow_exposes_one_slice_per_step",
+            "tests/api/test_workflow_loop_mode.py::test_loop_step_expands_to_header_and_slices",
+            "tests/api/test_workflow_api.py::test_workflow_history_marks_waiting_human"
+          ]
+        },
+        {
+          "label": "Workflow summary polling + on-demand detail frontend gates (#448)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/pages/taskDetail/taskWorkflowRefresh.test.ts",
+            "src/api/workflows.test.ts",
+            "src/api/schemaTypes.test.ts",
+            "src/pages/taskDetail/taskWorkflowViewModel.test.ts",
+            "src/pages/taskDetail/taskRefreshPlan.test.ts",
+            "src/workflowViewModel.test.ts",
+            "src/workflowViews.test.ts",
+            "src/roleStatus.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Polling plan keeps its existing chat/workflow/bootstrap flags; taskWorkflowRefresh.shouldLoadWorkflowDetail gates actual detail/history/lease requests so chat/bootstrap polls never transfer the full definition and workflow-tab polls skip unchanged summaries.",
+        "Summary step rows include workflow/slice/loop coordinates and WaitFacts for role/tab/status consumers; heavy definition, instructions, acceptance, evidence, deliverables, specs and snapshot maps stay on GET /tasks/{tid}/workflow and GET /workflows/{wid}.",
+        "Existing areas 1-13 and all prior workflow/slices/wait-facts checks are unchanged; area 5 still runs the complete frontend tsc + vitest suite."
+      ]
+    },
+    {
+      "id": "15",
       "title": "background jobs & async task-delete cleanup (#453)",
       "summary": "Unified persisted background job module (submit/idempotency/timeout/retry/result-error, bounded worker pool independent from the HTTP request threadpool, no long DB transaction/connection) plus async modes for issue-tracker test, role/report generation, sandbox self-check, dispatch preparation and task-delete workspace/worktree/log cleanup. Task delete commits DB transition immediately and returns; cleanup failures are visible/retryable and HistoryRetention orphan cleanup reclaims deleted workspaces and orphan worktrees as fallback.",
       "criteria": [

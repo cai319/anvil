@@ -12,6 +12,13 @@ from tests.conftest import (
 pytestmark = pytest.mark.usefixtures("client")
 
 
+async def _run_details(client, headers) -> list[dict]:
+    """List runs as summaries, then read full detail for prompt assertions."""
+    rows = (await client.get(f"{API}/runs", headers=headers)).json()
+    return [(await client.get(f"{API}/runs/{row['id']}", headers=headers)).json()
+            for row in rows]
+
+
 def _agent_session(app, role: str, token: str) -> dict:
     conn = sqlite3.connect(app.state.db_path)
     try:
@@ -104,7 +111,7 @@ async def test_done_task_fires_cindy_harvest_once(client, app):
 
     assert (await client.post(f"{API}/control/tick",
                               headers=human_headers())).status_code == 200
-    runs = (await client.get(f"{API}/runs", headers=human_headers())).json()
+    runs = await _run_details(client, human_headers())
     harvest = [r for r in runs if r["role_slug"] == "cindy"
                and "【知识收割】" in (r.get("prompt") or "")]
     assert len(harvest) == 1
@@ -113,7 +120,7 @@ async def test_done_task_fires_cindy_harvest_once(client, app):
     # 已触发后不重复建 run
     assert (await client.post(f"{API}/control/tick",
                               headers=human_headers())).status_code == 200
-    runs = (await client.get(f"{API}/runs", headers=human_headers())).json()
+    runs = await _run_details(client, human_headers())
     assert len([r for r in runs if r["role_slug"] == "cindy"
                 and "【知识收割】" in (r.get("prompt") or "")]) == 1
 
@@ -146,7 +153,7 @@ async def test_disabled_cindy_keeps_reminder_pending_until_reenabled(client, app
         conn.close()
     assert (await client.post(f"{API}/control/tick",
                               headers=human_headers())).status_code == 200
-    runs = (await client.get(f"{API}/runs", headers=human_headers())).json()
+    runs = await _run_details(client, human_headers())
     assert any(r["role_slug"] == "cindy"
                and "T-HARVEST-PAUSED" in (r.get("prompt") or "")
                for r in runs)

@@ -1178,6 +1178,38 @@ CREATE INDEX IF NOT EXISTS idx_mention_deliveries_task
     ON mention_deliveries(task_id, state);
 """
 
+# #444: persisted run delivery queue. Each active run has at most one
+# ``queued``/``delivering`` row; delivered/dropped rows stay as an audit-ish
+# history so the same run can be woken again later. Additive only; created by
+# ``_migrate_run_deliveries_v1`` (no SCHEMA_VERSION bump).
+RUN_DELIVERIES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS run_deliveries (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id            TEXT NOT NULL,
+    role_slug         TEXT NOT NULL,
+    task_id           TEXT,
+    slice_key         TEXT,
+    slice_id          TEXT,
+    stage             TEXT,
+    priority          INTEGER NOT NULL DEFAULT 100,
+    status            TEXT NOT NULL DEFAULT 'queued',
+    -- queued | delivering | delivered | dropped
+    enqueued_at       TEXT NOT NULL,
+    attempts          INTEGER NOT NULL DEFAULT 0,
+    next_delivery_at  TEXT,
+    claimed_at        TEXT,
+    delivered_at      TEXT,
+    dropped_reason    TEXT,
+    updated_at        TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_run_deliveries_active
+    ON run_deliveries(run_id) WHERE status IN ('queued', 'delivering');
+CREATE INDEX IF NOT EXISTS idx_run_deliveries_role_status
+    ON run_deliveries(role_slug, status, priority, enqueued_at);
+CREATE INDEX IF NOT EXISTS idx_run_deliveries_task
+    ON run_deliveries(task_id, status);
+"""
+
 # 任务交付件显式登记：自动聚合仍由 evidence 读模型即时计算，这里只存人工/
 # 角色登记的条目。既有库通过 _migrate_task_deliverables_v1 幂等创建。
 TASK_DELIVERABLES_SCHEMA = """

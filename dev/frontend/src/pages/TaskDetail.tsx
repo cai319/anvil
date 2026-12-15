@@ -74,7 +74,7 @@ export function TaskDetail({ id }: { id: string }) {
       )}
       {tab === "runtime" && (
         <div className="task-runtime-tab">
-          <RoleSessions task={task} roles={model.roles} workflow={model.workflow} dispatches={model.dispatches} relatedTaskIds={model.relatedTaskIds} roleStates={model.roleStates} focus={model.runtimeFocus} />
+          <RoleSessions task={task} roles={model.roles} workflow={model.workflowHeader} dispatches={model.dispatches} relatedTaskIds={model.relatedTaskIds} roleStates={model.roleStates} focus={model.runtimeFocus} />
           <CheckJobsPanel taskId={task.id} />
         </div>
       )}

@@ -31,7 +31,7 @@ async def test_timeline_merges_actions_and_comments(client):
 
     r = await client.get(f"{API}/tasks/T-TL/timeline", headers=auth_headers())
     assert r.status_code == 200
-    tl = r.json()
+    tl = r.json()["items"]
     kinds = [e["kind"] for e in tl]
     assert kinds == ["claim", "comment", "submit", "review"]  # 按时间排序
     # comment 带 body、review 带 approve
@@ -57,7 +57,7 @@ async def test_mention_endpoint_targets_role(client):
         headers=auth_headers("human"),
     )
     assert r.status_code == 200
-    tl = (await client.get(f"{API}/tasks/T-TL/timeline", headers=auth_headers())).json()
+    tl = (await client.get(f"{API}/tasks/T-TL/timeline", headers=auth_headers())).json()["items"]
     mention = next(e for e in tl if e["kind"] == "mention")
     assert mention["payload"]["target"] == "developer"
     assert mention["payload"]["message"] == "注意 limit/offset 边界"
@@ -87,7 +87,7 @@ async def test_comment_criteria_is_hidden_and_visible_block_rejected(client):
         headers=auth_headers("qa-role"))
     assert ok.status_code == 200, ok.text
     tl = (await client.get(
-        f"{API}/tasks/T-TL/timeline", headers=auth_headers())).json()
+        f"{API}/tasks/T-TL/timeline", headers=auth_headers())).json()["items"]
     comment = next(e for e in tl if e["kind"] == "comment")
     assert comment["payload"]["body"] == "准则已记录"
     assert "anvil-slice-criteria" not in str(comment["payload"])
@@ -182,7 +182,7 @@ async def test_timeline_mention_payload_exposes_lifecycle_state(client):
     assert resp.status_code == 200, resp.text
     mentions = {
         e["payload"]["message"]: e["payload"]
-        for e in resp.json()
+        for e in resp.json()["items"]
         if e["kind"] == "mention"
         and (e.get("payload") or {}).get("target") == "human"
     }
@@ -223,7 +223,7 @@ async def test_timeline_decision_mention_has_no_lifecycle_state(client, app):
     assert resp.status_code == 200, resp.text
     mentions = {
         e["payload"]["message"]: e["payload"]
-        for e in resp.json()
+        for e in resp.json()["items"]
         if e["kind"] == "mention"
         and (e.get("payload") or {}).get("target") == "human"
     }

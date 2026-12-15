@@ -26,13 +26,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import config, run_status
+from . import config, perf_metrics, run_status
 from . import shutdown as shutdown_service
 from .api import (
     human_todos, jobs,
     actions, agent_inbox, board, check_jobs, context_fit, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, planning_feedback, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
-from .db import connect, open_conn
+from .db import close_pool, connect, open_conn
 from .deps import close_request_conn, token_is_valid
 from .services import background_jobs as background_jobs_service
 from .services import daemon as daemon_service
@@ -228,6 +228,7 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request, call_next):
+        perf_metrics.request_started()
         try:
             path = request.url.path
             if path.startswith("/api/v1"):
@@ -249,8 +250,11 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
                         return JSONResponse({"detail": "invalid X-Anvil-Session"}, status_code=401)
             return await call_next(request)
         finally:
-            # 请求级连接由鉴权首次打开、get_db 复用，响应结束后统一关闭。
-            close_request_conn(request)
+            # 请求级连接由鉴权首次打开、get_db 复用，响应结束后归还连接池。
+            try:
+                close_request_conn(request)
+            finally:
+                perf_metrics.request_finished()
 
 
 class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -428,6 +432,12 @@ def create_app(
             return graph_nodes.prompt_for_run_by_path(path, run_id)
         role_daemon.on_render = _on_render
 
+        def _on_resolve_delivery(conn, run_id: str):
+            """#444: 真正投递前才解析 spawn 计划/物化快照/渲染 prompt。"""
+            from .graph import nodes as graph_nodes
+            return graph_nodes.resolve_delivery_plan(conn, run_id)
+        role_daemon.on_resolve_delivery = _on_resolve_delivery
+
     # 调度器与后台 worker 同样可注入；未注入时按生产默认构造。
     # 默认调度器直接持有当前 daemon（不再依赖它去查全局 manager）。
     if scheduler is _UNSET:
@@ -495,6 +505,8 @@ def create_app(
             runs_service.suspend_active(_conn)
         finally:
             _conn.close()
+        # #446: 进程持有的空闲池连接随应用关闭释放（其余路径的空闲连接由池上限淘汰）。
+        close_pool(path)
 
     app = FastAPI(title="Anvil", version=VERSION, lifespan=lifespan)
     app.state.db_path = path

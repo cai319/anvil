@@ -10,6 +10,7 @@ from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
     TaskLeasesOut, TaskWeightOut, WeightAuthoritiesOut, WorkflowGraphOut,
     WorkflowHistoryOut, WorkflowMetricsOut, WorkflowOut, WorkflowSlicesOut,
+    WorkflowSummaryOut,
 )
 from ..sandbox.errors import QuotaExceeded
 from ..services.tasks import ConflictError
@@ -61,6 +62,27 @@ def get_task_workflow(tid: str, conn=Depends(get_db),
     if wf is None:
         raise HTTPException(status_code=404, detail="task has no workflow")
     return _attach_pending_revision(conn, wf)
+
+
+@router.get("/tasks/{tid}/workflow/summary", response_model=WorkflowSummaryOut)
+def get_task_workflow_summary(tid: str, conn=Depends(get_db),
+                              auth: Auth = Depends(get_auth)):
+    """Compact workflow polling payload (#448): no definition or heavy detail."""
+    access.assert_task_read(conn, auth, tid)
+    summary = services.workflow.get_summary_for_task(conn, tid)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="task has no workflow")
+    return _attach_pending_revision(conn, summary)
+
+
+@router.get("/workflows/{wid}/summary", response_model=WorkflowSummaryOut)
+def get_workflow_summary(wid: str, conn=Depends(get_db),
+                         auth: Auth = Depends(get_auth)):
+    summary = services.workflow.get_summary(conn, wid)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    access.assert_task_read(conn, auth, str(summary["task_id"]))
+    return _attach_pending_revision(conn, summary)
 
 
 @router.get("/tasks/{tid}/workflows", response_model=list[WorkflowHistoryOut])

@@ -376,10 +376,25 @@ def is_dispatchable_status(status: str | None) -> bool:
     return str(status or "") in run_status.DISPATCHABLE_RUN_STATUSES
 
 
+# Compact run-list projection (#447): status/display fields only.  Heavy or
+# internal columns (prompt, profile_snapshot, paths/session ids, wake notes,
+# context-return orchestration) stay on the single-run detail endpoint.
+RUN_SUMMARY_COLUMNS = (
+    "id", "role_slug", "task_id", "status", "started_at", "ended_at",
+    "step_id", "workflow_id", "cycle_key", "origin", "dispatch_id",
+    "timeout_seconds", "role_snapshot_version", "role_snapshot_digest",
+    "role_snapshot_status", "failure_class", "failure_message",
+    "failure_log_tail_ref", "suspend_kind", "recovery_count",
+    "next_retry_at", "recovered_by", "recovery_of_run_id",
+    "recovery_exhausted",
+)
+
+
 def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
               task_id: str | None = None,
               statuses: list[str] | tuple[str, ...] | None = None) -> list[dict]:
-    q = "SELECT * FROM runs"
+    """List runs as compact summaries (no prompt/snapshot/internal fields)."""
+    q = "SELECT " + ", ".join(RUN_SUMMARY_COLUMNS) + " FROM runs"
     clauses, params = [], []
     if role_slug:
         clauses.append("role_slug=?"); params.append(role_slug)
@@ -653,6 +668,9 @@ def idle_suspended_run_candidates(
         "AND COALESCE(r.stage,'') <> 'clarify' "
         "AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
         "AND COALESCE(r.started_at, r.ended_at) IS NOT NULL "
+        # #444: queued runs wait for delivery, not idle abandonment.
+        "AND NOT EXISTS (SELECT 1 FROM run_deliveries d WHERE d.run_id=r.id "
+        "AND d.status IN ('queued','delivering')) "
         "AND " + clause + " "
         "ORDER BY COALESCE(r.started_at, r.ended_at) LIMIT ?",
         tuple(params)).fetchall()
