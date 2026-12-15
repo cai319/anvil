@@ -105,6 +105,9 @@ SSE_TICK_FALLBACK_SECONDS = float(_env("ANVIL_SSE_TICK_FALLBACK", "30"))
 # v1.70 M0 可观测性：单个调度 phase 超过该毫秒数时写 warning；0 关闭告警。
 SCHEDULER_PHASE_WARN_MS = float(
     _env("ANVIL_SCHEDULER_PHASE_WARN_MS", "500"))
+# #451: 总 tick 超过该毫秒数时写 warning；0 关闭告警（总耗时仍记录在 last_tick_ms）。
+SCHEDULER_TICK_WARN_MS = float(
+    _env("ANVIL_SCHEDULER_TICK_WARN_MS", "0"))
 # 低频治理/对账 phase 的节奏（秒）；monitor 与 created-run pump 不受限，仍每 tick 运行。
 SCHEDULER_SLOW_PHASE_INTERVAL = float(
     _env("ANVIL_SCHEDULER_SLOW_PHASE_INTERVAL", "15.0"))
