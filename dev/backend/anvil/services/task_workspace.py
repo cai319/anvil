@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import config
-from ..util import new_id, now_iso
+from ..util import new_id, now_iso, parse_utc
 from . import knowledge
 
 
@@ -235,7 +235,8 @@ def _parse_dt(value: str | None) -> datetime | None:
 
 def cleanup_stale(conn: sqlite3.Connection, *,
                   retention_days: int | None = None,
-                  dry_run: bool = False) -> dict:
+                  dry_run: bool = False,
+                  now: datetime | str | None = None) -> dict:
     """清理过期且无活跃上下文槽的 workspace 目录。
 
     - 只处理 archived/deleted；active 永不清理；
@@ -244,7 +245,10 @@ def cleanup_stale(conn: sqlite3.Connection, *,
     """
     days = int(retention_days if retention_days is not None
                else config.TASK_WORKSPACE_RETENTION_DAYS)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=max(0, days))
+    now_dt = parse_utc(now) if now is not None else None
+    if now_dt is None:
+        now_dt = datetime.now(timezone.utc)
+    cutoff = now_dt - timedelta(days=max(0, days))
     rows = conn.execute(
         "SELECT w.* FROM task_workspaces w "
         "WHERE w.status IN ('archived','deleted')"
@@ -278,6 +282,14 @@ def cleanup_stale(conn: sqlite3.Connection, *,
         path = Path(str(row["path"] or ""))
         if not path:
             skipped.append(task_id)
+            continue
+        if not path.exists():
+            # Idempotent: already removed on an earlier pass; keep the audit
+            # row in ``deleted`` state without counting another removal.
+            if str(row["status"] or "") != "deleted":
+                conn.execute(
+                    "UPDATE task_workspaces SET status='deleted', updated_at=? "
+                    "WHERE task_id=?", (now_iso(), task_id))
             continue
         removed.append(task_id)
         if dry_run:

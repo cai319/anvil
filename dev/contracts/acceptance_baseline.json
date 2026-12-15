@@ -623,6 +623,47 @@
         "Slow maintenance keys added to SLOW_PHASES: reconcile.human_todo_sync, reconcile.self_heal, reconcile.hitl_sla, reconcile.cleanup_run_homes; consolidation pool stays on its hourly PHASE_INTERVALS cadence.",
         "Relevant write paths mark reconcile.human_todo_sync dirty via settings generation; cadence remains the backstop for every swept source."
       ]
+    },
+    {
+      "id": "9",
+      "title": "history retention & orphan cleanup (#452)",
+      "summary": "Idempotent HistoryRetention.prune(now) cleans expired events/audit/leases/lesson_retrieval_events (including task_id-NULL global rows), terminal-run LangGraph checkpoints/writes (retention + task delete), and expired/orphan workspaces, run homes, role logs, sandbox remnants and backups; ADR-0020 consolidation audit/rollback data, active task facts, immutable Published Snapshots and busy/active slots are exempt; SQLite incremental auto-vacuum/optimize plus query-plan-verified indexes; fixed historical fixture shrinks on DB/graph/temp storage with reads intact.",
+      "criteria": [
+        "保留模块按配置清理各表过期数据与孤儿文件，重复运行幂等；全局事件与历史残留可被清理",
+        "ADR-0020 经验整合决定审计/回滚数据、活跃任务事实与发布快照不被误删；checkpoint 清理覆盖终态 run 与任务删除路径",
+        "固定历史夹具下清理后数据库/检查点库/临时目录占用可验证下降，任务/会话/工作流读取不回归",
+        "清理/豁免/索引相关确定性测试通过；既有 DELETE 清理、快照、审计相关回归测试保持通过并补新增用例纳入验收基线"
+      ],
+      "checks": [
+        {
+          "label": "History retention core, exemptions, checkpoints, orphan cleanup, indexes and size gates",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_history_retention.py"
+          ]
+        },
+        {
+          "label": "Preserved delete/workspace/snapshot/schema/scheduler/sandbox cleanup regressions",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_task_delete_cleanup.py::test_delete_task_snapshots_knowledge_before_cleanup",
+            "tests/test_task_delete_cleanup.py::test_force_delete_clears_child_delegation_scope_and_runtime_rows",
+            "tests/test_task_workspace.py::test_archive_and_cleanup_skip_busy_slot",
+            "tests/test_role_snapshot_gc.py::test_gc_removes_only_unreferenced_snapshot_and_keeps_references",
+            "tests/test_run_snapshot_pin.py::test_terminal_run_homes_are_bounded_by_retention_cleanup",
+            "tests/test_db_query_indexes.py::test_existing_database_gains_indexes_on_restart_without_version_bump",
+            "tests/test_schema_version.py::test_new_database_records_current_schema_version",
+            "tests/graph/test_scheduler.py::test_phase_domains_preserve_order_and_budget",
+            "tests/test_sandbox_jobs_service.py::test_cleanup_orphans_removes_expired_job_dir",
+            "tests/test_sandbox_jobs_service.py::test_cleanup_orphans_normalizes_legacy_cancelled_job"
+          ]
+        }
+      ],
+      "notes": [
+        "History retention is scheduled as maintenance.history_retention (HISTORY_RETENTION_INTERVAL_SECONDS) and runs one idempotent orphan pass at startup in create_app.",
+        "Retention policy knobs: HISTORY_EVENT_RETENTION_DAYS, HISTORY_AUDIT_RETENTION_DAYS, HISTORY_LEASE_RETENTION_DAYS, LESSON_RETRIEVAL_EVENT_RETENTION_DAYS, RUN_CHECKPOINT_RETENTION_DAYS, TASK_WORKSPACE_RETENTION_DAYS, ROLE_RUN_HOME_RETENTION_HOURS, ROLE_LOG_RETENTION_DAYS, SANDBOX_*_RETENTION_DAYS, BACKUP_KEEP_DAYS; space maintenance via HISTORY_RETENTION_VACUUM/ANALYZE.",
+        "Additive index migration _migrate_retention_indexes_v1 keeps SCHEMA_VERSION=5 (ADR-0009); existing area 7 and earlier areas are unchanged."
+      ]
     }
   ]
 }

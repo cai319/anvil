@@ -308,6 +308,29 @@ BACKUP_KEEP_DAYS = int(_env("ANVIL_BACKUP_KEEP_DAYS", "7"))
 # 该间隔只决定跨日边界多久内被发现，不阻塞调度。
 BACKUP_CHECK_SECONDS = float(_env("ANVIL_BACKUP_CHECK_SECONDS", "3600"))
 
+# 历史保留与孤儿清理（#452）：可配置保留期 + 调度维护 phase。
+# 清理事件/审计/租约/检索事件/终态 checkpoints/工作区/run home/角色日志/沙箱/备份。
+HISTORY_RETENTION_ENABLED = _env("ANVIL_HISTORY_RETENTION", "1") != "0"
+HISTORY_RETENTION_INTERVAL_SECONDS = float(
+    _env("ANVIL_HISTORY_RETENTION_INTERVAL_SECONDS", "3600"))
+HISTORY_EVENT_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_EVENT_RETENTION_DAYS", "90"))
+HISTORY_AUDIT_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_AUDIT_RETENTION_DAYS", "180"))
+HISTORY_LEASE_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_LEASE_RETENTION_DAYS", "30"))
+# 终态 run 的 LangGraph checkpoints/writes 保留天数。
+RUN_CHECKPOINT_RETENTION_DAYS = int(
+    _env("ANVIL_RUN_CHECKPOINT_RETENTION_DAYS", "30"))
+# 角色日志（run-*.log / role-session.log）保留天数。
+ROLE_LOG_RETENTION_DAYS = int(
+    _env("ANVIL_ROLE_LOG_RETENTION_DAYS", "30"))
+# 清理后执行 SQLite 空间整理（VACUUM / incremental_vacuum）与 PRAGMA optimize。
+HISTORY_RETENTION_VACUUM_ENABLED = _env(
+    "ANVIL_HISTORY_RETENTION_VACUUM", "1") != "0"
+HISTORY_RETENTION_ANALYZE_ENABLED = _env(
+    "ANVIL_HISTORY_RETENTION_ANALYZE", "1") != "0"
+
 # 投递队列老化：排队超过 N 秒的消息逐步提升优先级，避免持续到来的
 # return/delegation 把普通步骤长期压住（0 关闭老化）。
 DELIVERY_QUEUE_AGING_SECONDS = float(

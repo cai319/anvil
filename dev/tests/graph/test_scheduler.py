@@ -863,6 +863,7 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
         "reconcile_knowledge_completion",
         "backfill_knowledge_harvest",
         "consolidate_lessons",
+        "history_retention",
         "rsi_dispatch_reflections",
         "rsi_reap_runs",
         "rsi_soak_check",

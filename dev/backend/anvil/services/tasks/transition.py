@@ -1135,6 +1135,16 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     if children and not force:
         raise ConflictError(f"task {tid} has child tasks; delete them first or use force")
 
+    # 任务删除路径：立即回收该任务所有 run 的 LangGraph 检查点/写入线程；
+    # 发布快照位于独立 role_space 存储，不受此清理影响（ADR-0021）。
+    run_ids = [str(r["id"]) for r in runs]
+    if run_ids:
+        try:
+            from .. import history_retention
+            history_retention.delete_task_run_checkpoints(conn, run_ids)
+        except Exception:  # noqa: BLE001 —— 检查点清理失败不阻断任务删除
+            logger.exception("task delete checkpoint cleanup failed task=%s", tid)
+
     # 派遣子任务随父任务级联删除，不作为阻塞子任务；先清理它们，避免孤儿顶层任务。
     dispatch_children = [r["id"] for r in conn.execute(
         "SELECT id FROM tasks WHERE parent_id=? "
