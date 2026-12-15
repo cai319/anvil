@@ -363,6 +363,37 @@ def test_supersede_pending_packets_persists_reason(tmp_path):
     ).fetchone()[0] == 1
 
 
+def test_supersede_step_packets_closes_only_pending_packets_for_step(tmp_path):
+    conn = connect(str(tmp_path / "supersede_step.db"))
+    _task(conn)
+    now = now_iso()
+    for packet_id, step_id, revision, status in (
+        ("P1", "S1", 1, "pending_human"),
+        ("P2", "S1", 2, "pending_ai"),
+        ("P3", "S1", 3, "decided"),
+        ("P4", "S2", 1, "pending_human"),
+    ):
+        conn.execute(
+            "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
+            "step_id, kind, revision, status, authority, question, created_at) "
+            "VALUES (?, 'T1', 'W1', 1, ?, 'decision', ?, ?, 'human', 'q?', ?)",
+            (packet_id, step_id, revision, status, now))
+    conn.commit()
+
+    assert reviews.supersede_step_packets(conn, "W1", "S1") == 2
+    statuses = {
+        row["id"]: row["status"]
+        for row in conn.execute("SELECT id, status FROM gate_packets")
+    }
+    assert statuses == {
+        "P1": "superseded",
+        "P2": "superseded",
+        "P3": "decided",
+        "P4": "pending_human",
+    }
+    assert reviews.supersede_step_packets(conn, "W1", "S1") == 0
+
+
 def test_stale_current_step_evidence_blocks_ai_until_escalated_with_fresh(tmp_path):
     """本步骤证据过期时 AI 不能直接通过；升级时附新鲜同 (kind, ref) 证据可刷新包。"""
     conn = connect(str(tmp_path / "s.db"))

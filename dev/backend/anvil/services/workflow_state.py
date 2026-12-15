@@ -196,28 +196,6 @@ def transition_steps(
     return cur.rowcount
 
 
-def reset_step(
-    conn: sqlite3.Connection,
-    workflow_id: str,
-    step_id: str,
-    *,
-    fields: Mapping[str, object] | None = None,
-    expressions: Sequence[tuple[str, Sequence[object]]] | None = None,
-    from_statuses: Iterable[str] | None = None,
-    status_exclude: Iterable[str] | None = None,
-    allow_any_status: bool = False,
-    allow_terminal_source: bool = False,
-    now: str | None = None,
-) -> bool:
-    """Reset a step to ``pending`` (scheduler retry / rework / revision)."""
-    return transition_step(
-        conn, workflow_id, step_id, "pending", fields=fields,
-        expressions=expressions,
-        from_statuses=from_statuses, status_exclude=status_exclude,
-        allow_any_status=allow_any_status,
-        allow_terminal_source=allow_terminal_source, now=now)
-
-
 def update_step_fields(
     conn: sqlite3.Connection,
     workflow_id: str,
@@ -489,7 +467,7 @@ def reopen_workflow(conn: sqlite3.Connection, workflow_id: str, *,
 
 __all__ = [
     "TERMINAL_STEP_STATUSES", "TERMINAL_WORKFLOW_STATUSES",
-    "transition_step", "transition_steps", "reset_step",
+    "transition_step", "transition_steps",
     "update_step_fields", "update_steps_where",
     "record_step_nudge", "bind_step_run", "record_step_packet",
     "record_step_artifact_verification", "record_slice_lock", "clear_slice_lock",

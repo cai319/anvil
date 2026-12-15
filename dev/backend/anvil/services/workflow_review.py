@@ -9,7 +9,7 @@ from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
 from ..workflow_limits import UNLIMITED_REWORK
 from . import (
     decision_packet, dossier, interrupt_policy, leases, ledger, rework_closure,
-    reviews, slice_decisions, workflow_state,
+    reviews, slice_decisions, step_recovery, workflow_state,
 )
 from .mention_intent import MentionContext, payload_with_intent
 from .task_closeout import (
@@ -368,7 +368,6 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             target = by_id.get(tid) or {}
             slice_decisions.cancel_for_slice(
                 conn, wid, tid, reason="slice_rework")
-            leases.release(conn, target.get("lease_id"), commit=False)
             target_role = target.get("role_slug") or ""
             if target_role:
                 ledger.emit_activity(
@@ -396,16 +395,11 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                            "rework_escalated", note,
                            extra={"rework_count": count})
         else:
-            workflow_state.reset_step(
-                conn, wid, step_id, from_statuses=("running", "submitted"),
-                fields={"run_id": None, "started_at": None, "ended_at": None,
-                        "summary": None, "feedback": note,
-                        "rework_count": count, "lease_id": None,
-                        "fence_token": 0, "failure_note": None}, now=now)
+            step_recovery.requeue_step(
+                conn, wid, step_id, cause=step_recovery.REWORK_DECISION,
+                feedback=note, rework_count=count, now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "rework", note, extra={"rework_count": count})
-        slice_decisions.cancel_for_slice(
-            conn, wid, step_id, reason="slice_rework")
         reviews.record_decision(
             conn, wf, step, actor_type="human" if role == "human" else "role",
             actor=role or step["role_slug"], decision="reject", feedback=note,
@@ -556,24 +550,9 @@ def _reset_rework_steps(conn: sqlite3.Connection, wf: dict, by_id: dict,
             continue
         if status == "pending":
             continue
-        workflow_state.reset_step(
-            conn, wf["id"], sid,
-            from_statuses=("submitted", "approved", "failed", "rejected"),
-            allow_terminal_source=True,
-            fields={"run_id": None, "started_at": None, "ended_at": None,
-                    "summary": None, "failure_reason": None, "recovery_count": 0,
-                    "next_retry_at": None, "nudge_count": 0, "last_nudge_at": None,
-                    "lease_id": None, "fence_token": 0, "failure_note": None},
-            expressions=(("feedback=COALESCE(?, feedback)", (feedback,)),),
-            now=now)
-        conn.execute(
-            "UPDATE gate_packets SET status='superseded' "
-            "WHERE workflow_id=? AND step_id=? "
-            "AND status IN ('pending_human','pending_ai')",
-            (wf["id"], sid))
-        if target_step.get("kind") == "plan_slices":
-            # 计划被驳回：清空 plan_json 与 packet 指针，角色可重新提交。
-            workflow_state.clear_step_plan(conn, wf["id"], sid)
+        step_recovery.requeue_step(
+            conn, wf["id"], sid, cause=step_recovery.REWORK_RESET,
+            feedback=feedback, now=now)
     return reset_ids
 
 

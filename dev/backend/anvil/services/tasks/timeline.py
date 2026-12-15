@@ -673,6 +673,14 @@ def has_mention_after(conn: sqlite3.Connection, task_id: str, entry: dict,
         "SELECT 1 FROM activities WHERE " + " AND ".join(clauses) +
         " LIMIT 1", tuple(params)).fetchone() is not None
 
+def _waiting_human_base_clauses() -> list[str]:
+    return [
+        "task_id=?", "kind='mention'",
+        f"{mention_intent.parked_sql()} != 0",
+        "json_extract(payload_json, '$.target')='human'",
+    ]
+
+
 def _waiting_human_candidates(conn: sqlite3.Connection, task_id: str,
                               role: str, slice_key: str | None,
                               step_id: str | None) -> list[sqlite3.Row]:
@@ -683,11 +691,8 @@ def _waiting_human_candidates(conn: sqlite3.Connection, task_id: str,
     Only human-target mentions qualify so a newer role-to-role mention from the
     same role cannot clear a blocking human wait.
     """
-    clauses = [
-        "task_id=?", "kind='mention'", "role_slug=?",
-        f"{mention_intent.parked_sql()} != 0",
-        "json_extract(payload_json, '$.target')='human'",
-    ]
+    clauses = _waiting_human_base_clauses()
+    clauses.insert(2, "role_slug=?")
     params: list = [task_id, role]
     scope, scope_params = _mention_scope_sql(slice_key, step_id)
     clauses.extend(scope)
@@ -699,6 +704,58 @@ def _waiting_human_candidates(conn: sqlite3.Connection, task_id: str,
         " ORDER BY created_at DESC, id DESC",
         tuple(params),
     ).fetchall()
+
+
+def waiting_human_mention_coords(conn: sqlite3.Connection,
+                                 task_id: str | None) -> list[dict]:
+    """Distinct ``(role_slug, step_id, cycle_key)`` of parked @human mentions.
+
+    Used by batched read models to skip per-step mention lookups for idle
+    steps without duplicating the parked/target predicate.
+    """
+    if not task_id:
+        return []
+    clauses = _waiting_human_base_clauses()
+    return [dict(row) for row in conn.execute(
+        "SELECT DISTINCT role_slug, step_id, cycle_key FROM activities "
+        "WHERE " + " AND ".join(clauses), (task_id,)).fetchall()]
+
+
+def pending_human_mention(conn: sqlite3.Connection, task_id: str | None,
+                          role: str, slice_key: str | None = None, *,
+                          step_id: str | None = None) -> dict | None:
+    """Resolve the newest unresolved parked @human mention for one scope.
+
+    Returns ``{id, created_at, step_id, cycle_key}`` for the live anchor, or
+    ``None`` when settled/absent.  Delegates the lifecycle predicate to
+    :mod:`anvil.services.mention_lifecycle`; the anchor is the mention row,
+    never the mutable ``run.started_at``.
+    """
+    if not task_id:
+        return None
+    for row in _waiting_human_candidates(
+            conn, task_id, role, slice_key, step_id):
+        entry = _timeline_row("activity", row)
+        payload = entry.get("payload") or {}
+        # 新 slice 级决策路径优先：决策提及不参与旧启发式，也不回退到更早的等待。
+        if payload.get("decision_id"):
+            return None
+        lc = mention_lifecycle.resolve_mention_lifecycle(
+            conn, int(row["id"]), slice_key=slice_key, step_id=step_id)
+        settled = (
+            lc.responded
+            or lc.human_activity
+            or lc.state is mention_lifecycle.MentionState.SUPERSEDED
+            or lc.reason == mention_lifecycle.WITHDRAWN)
+        if not settled:
+            return {
+                "id": int(row["id"]),
+                "role_slug": row["role_slug"],
+                "created_at": row["created_at"],
+                "step_id": row["step_id"],
+                "cycle_key": row["cycle_key"],
+            }
+    return None
 
 
 def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
@@ -728,26 +785,9 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
     其它 ``suppressed`` 事件清除（step 恢复 / 简报确认 / 角色绑定）不释放 run，
     保持旧看门狗行为。
     """
-    if not task_id:
-        return False
     del since  # compatibility parameter; the anchor is the mention, not started_at
-    for row in _waiting_human_candidates(
-            conn, task_id, role, slice_key, step_id):
-        entry = _timeline_row("activity", row)
-        payload = entry.get("payload") or {}
-        # 新 slice 级决策路径优先：决策提及不参与旧启发式，也不回退到更早的等待。
-        if payload.get("decision_id"):
-            return False
-        lc = mention_lifecycle.resolve_mention_lifecycle(
-            conn, int(row["id"]), slice_key=slice_key, step_id=step_id)
-        settled = (
-            lc.responded
-            or lc.human_activity
-            or lc.state is mention_lifecycle.MentionState.SUPERSEDED
-            or lc.reason == mention_lifecycle.WITHDRAWN)
-        if not settled:
-            return True
-    return False
+    return pending_human_mention(
+        conn, task_id, role, slice_key, step_id=step_id) is not None
 
 def timeline_events(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """timeline 的别名；避免调用方为了一个判断反复拼 audit/activities。"""

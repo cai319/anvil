@@ -285,6 +285,9 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         conn, task_id,
         {str(row["slice_id"]): str(row["role_slug"] or "") for row in rows},
     )
+    from . import human_wait
+    wait_facts = human_wait.step_wait_facts(conn, wid)
+    workflow_wait = human_wait.workflow_wait_fact(conn, wid, task_id=task_id)
 
     slices: list[dict] = []
     grouped: dict[tuple, list[dict]] = {}
@@ -346,6 +349,9 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "cycle_spec": cycle_spec,
             # T16：slice 首轮结构化 comment 里细化后的 entry/acceptance；缺失只提醒。
             "criteria": criteria_by_step.get(slice_id),
+            **((wait_facts.get(slice_id)
+                or wait_facts.get(str(row["step_id"] or ""))
+                or human_wait.NOT_WAITING_FACT).as_fields()),
         }
         slices.append(item)
         if group_key not in grouped:
@@ -452,4 +458,5 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             row["status"] for row in rows
             if str(row["slice_kind"] or "") != "loop_header"
         ]),
+        **workflow_wait.as_fields(),
     }

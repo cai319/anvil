@@ -10,14 +10,16 @@ import re
 
 from ..util import ConflictError
 from ..workflow_limits import UNLIMITED_REWORK
+from . import definition_contract
+from .definition_contract import (
+    DECISION_AUTHORITIES, DECISION_META_FIELDS, DECISION_OPTION_DECISIONS,
+    RISK_LEVELS,
+)
 
 MEEPLE_RE = re.compile(r"^meeple_[a-z0-9_]+$")
 STEP_KINDS = {"flat", "loop", "split_plan", "decision"}
 LOGICAL_STEP_KINDS = {"task", "decision"}
 LOOP_KINDS = {"delivery", "verification", "integration", "refactor"}
-DECISION_AUTHORITIES = {"", "ai", "human", "joint"}
-RISK_LEVELS = {"normal", "high", "critical"}
-DECISION_OPTION_DECISIONS = {"approve", "reject", "escalate"}
 # verifier_meeple is the step verifier (compiled to workflow_steps.reviewer /
 # verifier_role). reviewer_meeple is the task-level board reviewer (compiled to
 # task_reviewers / board_reviewer_roles). They are deliberately distinct.
@@ -108,11 +110,6 @@ def _validate_review_refs(node: dict, issues: list, *, node_id: str,
             f"{node_kind} {node_id} 的 {field} 不能与执行人相同 ({executor})",
             node_id=node_id if node_kind == "步骤" else None))
     gate = node.get("gate")
-    if gate is not None and not isinstance(gate, bool):
-        issues.append(_issue(
-            "error", "invalid_gate",
-            f"{node_kind} {node_id} 的 gate 必须是布尔值",
-            node_id=node_id if node_kind == "步骤" else None))
     verifier = refs[VERIFIER_FIELD]
     if gate is True and not verifier:
         issues.append(_issue(
@@ -122,113 +119,29 @@ def _validate_review_refs(node: dict, issues: list, *, node_id: str,
     return verifier
 
 
-def _validate_decision_meta(node: dict, issues: list, *, node_id: str,
-                            is_decision: bool,
-                            node_kind: str = "步骤") -> None:
-    """Validate decision metadata shared by template steps and logical steps."""
-    label = f"{node_kind} {node_id}"
+def _decision_meta_issues(node: dict, issues: list, *, node_id: str,
+                          is_decision: bool,
+                          node_kind: str = "步骤",
+                          in_loop_body: bool = False,
+                          loop_owner_id: str | None = None) -> None:
+    """Thin adapter: DefinitionContract issues -> template_v2 issue dicts."""
     detail = node_id if node_kind == "步骤" else None
-    authority = node.get("decision_authority")
-    if authority is None:
-        authority = ""
-    if not isinstance(authority, str) or authority.strip().lower() not in DECISION_AUTHORITIES:
+    result = definition_contract.check_metadata(
+        node,
+        kind="decision" if is_decision else "task",
+        in_loop_body=in_loop_body,
+        label=f"{node_kind} {node_id}",
+        path=f"{node_kind} {node_id}",
+        node_id=detail,
+    )
+    for item in result.issues:
+        issue_node_id = item.get("node_id")
+        if (node_kind != "步骤"
+                and item["code"] in ("loop_body_gate", "accepts_task_loop_body")):
+            issue_node_id = loop_owner_id
         issues.append(_issue(
-            "error", "invalid_decision_authority",
-            f"{label} 的 decision_authority 必须是 ai|human|joint 或留空",
-            node_id=detail))
-        authority = ""
-    else:
-        authority = authority.strip().lower()
-
-    risk = node.get("risk_level")
-    if risk is None:
-        risk = "normal"
-    if not isinstance(risk, str) or risk.strip().lower() not in RISK_LEVELS:
-        issues.append(_issue(
-            "error", "invalid_risk_level",
-            f"{label} 的 risk_level 必须是 normal|high|critical",
-            node_id=detail))
-        risk = "normal"
-    else:
-        risk = risk.strip().lower()
-
-    reversible = node.get("reversible", True)
-    if not isinstance(reversible, bool):
-        issues.append(_issue(
-            "error", "invalid_reversible",
-            f"{label} 的 reversible 必须是布尔值", node_id=detail))
-        reversible = True
-
-    evidence = node.get("evidence_required", False)
-    if not isinstance(evidence, bool):
-        issues.append(_issue(
-            "error", "invalid_evidence_required",
-            f"{label} 的 evidence_required 必须是布尔值", node_id=detail))
-
-    escalate = node.get("escalate")
-    if escalate is not None and not isinstance(escalate, list):
-        issues.append(_issue(
-            "error", "invalid_escalate",
-            f"{label} 的 escalate 必须是数组", node_id=detail))
-
-    options = node.get("decision_options")
-    if options is not None:
-        if not isinstance(options, list):
-            issues.append(_issue(
-                "error", "invalid_decision_options",
-                f"{label} 的 decision_options 必须是数组", node_id=detail))
-        else:
-            for option in options:
-                if not isinstance(option, dict):
-                    issues.append(_issue(
-                        "error", "invalid_decision_option",
-                        f"{label} 的 decision option 必须是对象",
-                        node_id=detail))
-                elif str(option.get("decision") or "") not in DECISION_OPTION_DECISIONS:
-                    issues.append(_issue(
-                        "error", "invalid_decision_option",
-                        f"{label} 的 decision option 必须是 approve|reject|escalate",
-                        node_id=detail))
-
-    accepts_task = node.get("accepts_task")
-    if accepts_task is not None and not isinstance(accepts_task, bool):
-        issues.append(_issue(
-            "error", "accepts_task_boolean",
-            f"{label} 的 accepts_task 必须是布尔值", node_id=detail))
-        accepts_task = False
-    if accepts_task:
-        if not is_decision:
-            issues.append(_issue(
-                "error", "accepts_task_requires_decision",
-                f"{label} 只有 decision 步骤才能声明 accepts_task",
-                node_id=detail))
-        if authority not in ("human", "joint"):
-            issues.append(_issue(
-                "error", "accepts_task_authority",
-                f"{label} 的 accepts_task 需要 human 或 joint authority",
-                node_id=detail))
-
-    gate = node.get("gate") is True
-    if gate and authority == "ai":
-        issues.append(_issue(
-            "error", "ai_gate",
-            f"{label} 是审核门，不能使用 ai authority", node_id=detail))
-    if is_decision:
-        if gate:
-            issues.append(_issue(
-                "error", "decision_gate_conflict",
-                f"{label} 是 decision 步骤，不能同时是人工审核门",
-                node_id=detail))
-        if not reversible and authority == "ai":
-            issues.append(_issue(
-                "error", "ai_irreversible_decision",
-                f"{label} 的 decision 不可逆，不能使用 ai authority",
-                node_id=detail))
-        if risk == "critical" and authority == "ai":
-            issues.append(_issue(
-                "error", "ai_critical_decision",
-                f"{label} 的 decision 风险为 critical，不能使用 ai authority",
-                node_id=detail))
+            item["severity"], item["code"], item["message"],
+            node_id=issue_node_id))
 
 
 def _validate_decision_edges(node: dict, issues: list, *, node_id: str,
@@ -372,8 +285,8 @@ def validate_template_v2(definition: dict) -> list[dict]:
                                      node_id=sid, slot_key=slot))
             _validate_review_refs(raw, issues, node_id=sid, slots=slots,
                                   executor=slot)
-            _validate_decision_meta(raw, issues, node_id=sid,
-                                    is_decision=kind == "decision")
+            _decision_meta_issues(raw, issues, node_id=sid,
+                                  is_decision=kind == "decision")
             _text_list(raw.get("entry"), field="entry", issues=issues, node_id=sid)
             _text_list(raw.get("acceptance"), field="acceptance", issues=issues,
                        node_id=sid)
@@ -482,21 +395,11 @@ def validate_template_v2(definition: dict) -> list[dict]:
                 _validate_review_refs(
                     logical, issues, node_id=f"{sid}.{lid}", slots=slots,
                     executor=slot, node_kind="Logical Step")
-                if logical.get("accepts_task"):
-                    issues.append(_issue(
-                        "error", "accepts_task_loop_body",
-                        f"Logical Step {sid}.{lid} 位于 loop body，不能声明 accepts_task",
-                        node_id=sid))
-                if logical.get("gate") is True:
-                    issues.append(_issue(
-                        "error", "loop_body_gate",
-                        f"Logical Step {sid}.{lid} 位于 loop body，不能设置 gate=true；"
-                        "人工审核由最终 task review 承担",
-                        node_id=sid))
-                _validate_decision_meta(
+                _decision_meta_issues(
                     logical, issues, node_id=f"{sid}.{lid}",
                     is_decision=logical_kind == "decision",
-                    node_kind="Logical Step")
+                    node_kind="Logical Step", in_loop_body=True,
+                    loop_owner_id=sid)
                 _text_list(logical.get("entry"), field="entry", issues=issues,
                            node_id=f"{sid}.{lid}")
                 _text_list(logical.get("acceptance"), field="acceptance",
@@ -527,15 +430,16 @@ def validate_template_v2(definition: dict) -> list[dict]:
     return issues
 
 
-DECISION_META_FIELDS = (
-    "decision_authority", "risk_level", "reversible", "decision_question",
-    "decision_options", "escalate", "evidence_required",
-)
-
-
 def _decision_meta_out(node: dict) -> dict:
     return {field: node[field] for field in DECISION_META_FIELDS
             if field in node and node[field] is not None}
+
+
+def _compiled_decision_meta(node: dict, *, kind: str,
+                            in_loop_body: bool = False) -> dict:
+    return definition_contract.normalize_metadata(
+        node, kind="decision" if kind == "decision" else "task",
+        in_loop_body=in_loop_body)
 
 
 def _iter_meeple_refs(definition: dict):
@@ -643,7 +547,7 @@ def compile_template_v2(definition: dict,
                 # GLOSSARY's canonical workflow-layer name is `verifier_role`.
                 # Keep the existing stored field name for compatibility.
                 base["reviewer"] = verifier
-            base.update(_decision_meta_out(raw))
+            base.update(_compiled_decision_meta(raw, kind=kind))
             steps.append(base)
             continue
         loop = raw["loop"]
@@ -672,7 +576,8 @@ def compile_template_v2(definition: dict,
             if logical_kind == "decision":
                 item["on_reject"] = list(logical.get("on_reject") or [])
                 item["max_rework"] = int(logical.get("max_rework", UNLIMITED_REWORK))
-            item.update(_decision_meta_out(logical))
+            item.update(_compiled_decision_meta(
+                logical, kind=logical_kind, in_loop_body=True))
             body.append(item)
         base["loop"] = {
             "loop_key": str(loop.get("loop_key") or sid),
@@ -846,7 +751,7 @@ def _convert_legacy_loop_body(
             node["subagent_hint"] = bool(spec.get("subagent_hint"))
         if apply_review is not None:
             apply_review(node, spec, where)
-        _copy_decision_meta(node, spec)
+        _copy_decision_meta(node, spec, kind=logical_kind)
         if logical_kind == "decision":
             if spec.get("on_reject"):
                 node["on_reject"] = _conv_list(
@@ -989,7 +894,7 @@ def migrate_legacy_template(definition: dict, *,
         if reviewer:
             node["verifier_meeple"] = slot_for(
                 reviewer, where=f"步骤 {sid} 的 reviewer")
-        _copy_decision_meta(node, raw)
+        _copy_decision_meta(node, raw, kind=kind)
         if kind == "decision":
             _ensure_decision_edges(
                 node, raw, prior_id=prior_id, warnings=warn,
@@ -1148,10 +1053,11 @@ def _conv_review_role(spec) -> str:
     return ""
 
 
-def _copy_decision_meta(node: dict, raw: dict) -> None:
+def _copy_decision_meta(node: dict, raw: dict, *, kind: str = "task") -> None:
+    values = _compiled_decision_meta(raw, kind=kind)
     for field in DECISION_META_FIELDS:
         if field in raw and raw[field] is not None:
-            node[field] = raw[field]
+            node[field] = values[field]
 
 
 def _apply_review(node: dict, raw: dict, mapper: _MeepleMapper, *,
@@ -1233,7 +1139,7 @@ def _convert_logical(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
     if "subagent_hint" in raw:
         node["subagent_hint"] = bool(raw.get("subagent_hint"))
     _apply_review(node, raw, mapper, where=where)
-    _copy_decision_meta(node, raw)
+    _copy_decision_meta(node, raw, kind=kind)
     if kind == "decision":
         _ensure_decision_edges(
             node, raw, prior_id=prior_id, warnings=warnings, where=where)
@@ -1351,7 +1257,7 @@ def _convert_step(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
     if "subagent_hint" in raw:
         node["subagent_hint"] = bool(raw.get("subagent_hint"))
     _apply_review(node, raw, mapper, where=f"步骤 {sid}")
-    _copy_decision_meta(node, raw)
+    _copy_decision_meta(node, raw, kind=kind)
     if kind == "decision" and raw.get("accepts_task") is True:
         # ADR-0010: acceptance lives in the definition/template JSON.
         node["accepts_task"] = True
