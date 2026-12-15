@@ -193,11 +193,10 @@ class RestartRecoveryPhases:
                     and str(run.get("origin") or "") in ("mention", "wake")
                     and int(run.get("idle_suspend_count") or 0) >= max_idle
                     and not str(run.get("wake_note") or "").strip()):
-                conn.execute(
-                    "UPDATE runs SET suspend_kind=? WHERE id=? "
-                    "AND status='suspended' AND suspend_kind=?",
-                    (runs_service.SUSPEND_IDLE, run_id,
-                     runs_service.SUSPEND_SYSTEM_RESTART))
+                runs_service.set_status(
+                    conn, run_id, "suspended",
+                    suspend_kind=runs_service.SUSPEND_IDLE,
+                    from_statuses=("suspended",), commit=False)
                 conn.commit()
                 continue
             # v1.81 #282: never resume a pinned planner run whose brief moved on.
