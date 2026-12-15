@@ -5,6 +5,8 @@ PATCH path (``update``). Status transitions are owned by ``transition.py``.
 """
 from __future__ import annotations
 
+import base64
+import json
 import sqlite3
 from pathlib import Path
 
@@ -12,9 +14,9 @@ from ... import run_status
 from ...util import ConflictError, jdumps, jloads, now_iso
 from .. import delegation_lineage, knowledge, knowledge_binding, repo_catalog
 from .. import task_workspace
-from ._common import (TERMINAL_TASK_STATUSES, _collect_changed_paths, _denied,
-                      _git_lines, _ignore_patterns, _in_scope,
-                      _validate_task_repo)
+from ._common import (NON_TERMINAL_TASK_STATUSES, TERMINAL_TASK_STATUSES,
+                      _collect_changed_paths, _denied, _git_lines,
+                      _ignore_patterns, _in_scope, _validate_task_repo)
 
 def _role_claims(conn: sqlite3.Connection, tid: str) -> list[dict]:
     rows = conn.execute(
@@ -85,6 +87,90 @@ def _attach_dispatch_status(conn: sqlite3.Connection, tasks: list[dict]) -> None
         latest.setdefault(row["target_task_id"], row["status"])
     for task in tasks:
         task["dispatch_status"] = latest.get(task["id"], "none")
+
+def _chunks(values: list[str], size: int = 400):
+    for start in range(0, len(values), size):
+        yield values[start:start + size]
+
+
+def _group_rows(conn: sqlite3.Connection, sql_prefix: str, ids: list[str], *,
+                order_by: str) -> dict[str, list[sqlite3.Row]]:
+    rows: dict[str, list[sqlite3.Row]] = {tid: [] for tid in ids}
+    for chunk in _chunks(ids):
+        marks = ",".join("?" for _ in chunk)
+        for row in conn.execute(
+                f"{sql_prefix} WHERE task_id IN ({marks}) ORDER BY {order_by}",
+                chunk).fetchall():
+            rows.setdefault(str(row["task_id"]), []).append(row)
+    return rows
+
+
+def attach_list_relations(conn: sqlite3.Connection, tasks: list[dict]) -> list[dict]:
+    """Attach deps / assignees / roster / claims for many tasks in batches.
+
+    The legacy per-task ``_with_deps`` issued four statements per task; the
+    lobby read model must stay O(1) in SQL as the task count grows.
+    """
+    if not tasks:
+        return tasks
+    ids = [str(t["id"]) for t in tasks]
+    deps = _group_rows(
+        conn, "SELECT task_id, depends_on FROM task_deps", ids,
+        order_by="task_id, depends_on")
+    assignees = _group_rows(
+        conn, "SELECT task_id, role_slug FROM task_assignees", ids,
+        order_by="task_id, joined_at, role_slug")
+    claims = _group_rows(
+        conn,
+        "SELECT task_id, role_slug, status, summary, run_id, claimed_at, "
+        "lease_expires_at, submitted_at, release_requested_at "
+        "FROM task_role_claims",
+        ids, order_by="task_id, role_slug")
+    for task in tasks:
+        tid = str(task["id"])
+        task["depends_on"] = [str(r["depends_on"]) for r in deps.get(tid, [])]
+        task_assignees = [str(r["role_slug"]) for r in assignees.get(tid, [])]
+        task["assignees"] = task_assignees
+        # Roster is canonical: task_assignees, or a legacy single assignee.
+        task["roster"] = task_assignees or (
+            [str(task["assignee"])] if task.get("assignee") else [])
+        task["role_claims"] = [
+            {key: row[key] for key in (
+                "role_slug", "status", "summary", "run_id", "claimed_at",
+                "lease_expires_at", "submitted_at", "release_requested_at")}
+            for row in claims.get(tid, [])
+        ]
+    return tasks
+
+
+def attach_planning_active(conn: sqlite3.Connection, tasks: list[dict]) -> list[dict]:
+    """Batch ``planning_active`` flags (active planner run or pending draft)."""
+    if not tasks:
+        return tasks
+    ids = [str(t["id"]) for t in tasks]
+    planning: set[str] = set()
+    from .. import roles as roles_service
+    for chunk in _chunks(ids):
+        marks = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""SELECT DISTINCT r.task_id FROM runs r
+                JOIN tasks t ON t.id = r.task_id
+                WHERE r.task_id IN ({marks})
+                  AND r.status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})
+                  AND (r.role_slug = t.planner OR r.role_slug = ?)""",
+            (*chunk, roles_service.ONBOARDING_SLUG),
+        ).fetchall()
+        planning.update(str(r["task_id"]) for r in rows)
+        rows = conn.execute(
+            f"""SELECT DISTINCT source_task FROM board_drafts
+                WHERE source_task IN ({marks}) AND status='pending'""",
+            chunk,
+        ).fetchall()
+        planning.update(str(r["source_task"]) for r in rows)
+    for task in tasks:
+        task["planning_active"] = str(task["id"]) in planning
+    return tasks
+
 
 def get(conn: sqlite3.Connection, tid: str) -> dict | None:
     r = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
@@ -257,13 +343,193 @@ def list_all(conn: sqlite3.Connection, status: str | None = None, assignee: str 
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
     q += " ORDER BY created_at DESC"
-    tasks = [_with_deps(conn, _row(r)) for r in conn.execute(q, params)]
+    tasks = [_row(r) for r in conn.execute(q, params)]
+    attach_list_relations(conn, tasks)
+    attach_planning_active(conn, tasks)
     _attach_dispatch_status(conn, tasks)
     _attach_workspaces(conn, tasks)
     # Batched so the lobby list path stays O(1) in queries (see human_wait).
     from .. import human_wait
     human_wait.attach_awaiting_human(conn, tasks)
     return knowledge_binding.attach_bindings(conn, tasks)
+
+
+# Compact task-list projection (#449): enough for lobby cards and status
+# summaries while dropping description/intent brief/acceptance/knowledge data.
+_TASK_LIST_COLUMNS = (
+    "id", "title", "type", "status", "priority", "tags_json", "repo",
+    "workspace_id", "assignee", "planner", "workflow_weight",
+    "workflow_weight_source", "workflow_weight_reason", "clarification_status",
+    "claimed_at", "lease_expires_at", "parent_id", "parent_step_id",
+    "source_task_id", "source_cycle_key", "source_step_id",
+    "source_workflow_id", "dispatch_status", "due_at", "issue_board_enabled",
+    "created_at", "updated_at", "archived_at",
+)
+_TASK_LIST_SCOPES = ("active", "history", "all", "archived")
+
+
+def _encode_task_cursor(created_at: str, tid: str) -> str:
+    raw = json.dumps(
+        {"created_at": created_at, "id": tid},
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_task_cursor(cursor: str) -> tuple[str, str]:
+    if not isinstance(cursor, str) or not cursor:
+        raise ValueError("invalid task list cursor")
+    padded = cursor + "=" * (-len(cursor) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(
+            padded.encode("ascii")).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - malformed client input
+        raise ValueError("invalid task list cursor") from exc
+    if not isinstance(data, dict):
+        raise ValueError("invalid task list cursor")
+    created_at = data.get("created_at")
+    tid = data.get("id")
+    if not isinstance(created_at, str) or not created_at             or not isinstance(tid, str) or not tid:
+        raise ValueError("invalid task list cursor")
+    return created_at, tid
+
+
+def _parse_status_filter(status: str | None) -> list[str]:
+    if status is None:
+        return []
+    values = [part.strip() for part in str(status).split(",") if part.strip()]
+    from ...status_vocab import TASK_STATUSES
+    allowed = set(TASK_STATUSES)
+    invalid = [value for value in values if value not in allowed]
+    if invalid:
+        raise ValueError(f"invalid task status: {', '.join(invalid)}")
+    return list(dict.fromkeys(values))
+
+
+def _resolve_task_scope(scope: str | None, statuses: list[str], *,
+                        include_archived: bool, archived_only: bool) -> str:
+    if scope is not None:
+        resolved = str(scope)
+        if resolved not in _TASK_LIST_SCOPES:
+            raise ValueError(f"invalid task list scope: {scope}")
+        return resolved
+    if archived_only:
+        return "all"
+    if include_archived:
+        return "all"
+    if statuses and any(s in TERMINAL_TASK_STATUSES for s in statuses):
+        return "all"
+    return "active"
+
+
+def _compact_row(row) -> dict:
+    d = dict(row)
+    d["tags"] = jloads(d.pop("tags_json", "[]"), [])
+    if "issue_board_enabled" in d:
+        d["issue_board_enabled"] = bool(d["issue_board_enabled"])
+    d["requested_weight"] = d.get("workflow_weight")
+    d["requested_weight_source"] = d.get("workflow_weight_source")
+    d["requested_weight_reason"] = d.get("workflow_weight_reason")
+    return d
+
+
+def list_page(conn: sqlite3.Connection, *, status: str | None = None,
+              assignee: str | None = None, workspace_id: str | None = None,
+              type: str | None = None, tag: str | None = None,
+              parent_id: str | None = None, scope: str | None = None,
+              include_archived: bool = False, archived_only: bool = False,
+              limit: int = 50, cursor: str | None = None,
+              extra_clause: str | None = None,
+              extra_params: tuple | list = ()) -> dict:
+    """Cursor-paginated compact task list (#449).
+
+    Defaults to the active lobby window (unarchived ``todo/in_progress/
+    in_review``); ``scope=history`` returns unarchived done/closed tasks and
+    ``scope=archived`` the archived view. Ordering is ``created_at DESC,
+    id DESC`` so the opaque cursor never repeats or skips a row.
+    """
+    try:
+        size = max(1, min(int(limit or 50), 200))
+    except (TypeError, ValueError):
+        size = 50
+    statuses = _parse_status_filter(status)
+    resolved_scope = _resolve_task_scope(
+        scope, statuses, include_archived=include_archived,
+        archived_only=archived_only)
+    cursor_pair = _decode_task_cursor(cursor) if cursor is not None else None
+
+    clauses: list[str] = []
+    params: list = []
+    if archived_only or resolved_scope == "archived":
+        clauses.append("t.archived_at IS NOT NULL")
+    elif not include_archived:
+        clauses.append("t.archived_at IS NULL")
+    if resolved_scope == "active":
+        marks = ",".join("?" for _ in NON_TERMINAL_TASK_STATUSES)
+        clauses.append(f"t.status IN ({marks})")
+        params.extend(NON_TERMINAL_TASK_STATUSES)
+    elif resolved_scope == "history":
+        marks = ",".join("?" for _ in TERMINAL_TASK_STATUSES)
+        clauses.append(f"t.status IN ({marks})")
+        params.extend(TERMINAL_TASK_STATUSES)
+    if statuses:
+        marks = ",".join("?" for _ in statuses)
+        clauses.append(f"t.status IN ({marks})")
+        params.extend(statuses)
+    if assignee:
+        clauses.append("t.assignee=?"); params.append(assignee)
+    if workspace_id:
+        clauses.append("t.workspace_id=?"); params.append(workspace_id)
+    if type:
+        clauses.append("t.type=?"); params.append(type)
+    if parent_id:
+        clauses.append("t.parent_id=?"); params.append(parent_id)
+    if tag:
+        clauses.append("t.tags_json LIKE ?"); params.append(f'%"{tag}"%')
+    if extra_clause:
+        clauses.append(f"({extra_clause})")
+        params.extend(extra_params)
+
+    base_where = " AND ".join(clauses) if clauses else "1=1"
+    total = int(conn.execute(
+        f"SELECT COUNT(*) AS n FROM tasks t WHERE {base_where}",
+        params).fetchone()["n"])
+
+    page_clauses = list(clauses)
+    page_params = list(params)
+    if cursor_pair is not None:
+        cursor_created, cursor_id = cursor_pair
+        page_clauses.append(
+            "(t.created_at < ? OR (t.created_at = ? AND t.id < ?))")
+        page_params.extend([cursor_created, cursor_created, cursor_id])
+    page_where = " AND ".join(page_clauses) if page_clauses else "1=1"
+    selected = ", ".join(
+        f"t.{column}" if column != "id" else "t.id"
+        for column in _TASK_LIST_COLUMNS)
+    rows = conn.execute(
+        f"SELECT {selected} FROM tasks t WHERE {page_where} "
+        "ORDER BY t.created_at DESC, t.id DESC LIMIT ?",
+        (*page_params, size + 1)).fetchall()
+    has_more = len(rows) > size
+    page_rows = rows[:size]
+    tasks = [_compact_row(row) for row in page_rows]
+    attach_list_relations(conn, tasks)
+    attach_planning_active(conn, tasks)
+    _attach_dispatch_status(conn, tasks)
+    _attach_workspaces(conn, tasks)
+    from .. import human_wait
+    human_wait.attach_awaiting_human(conn, tasks)
+    next_cursor = None
+    if has_more and page_rows:
+        oldest = page_rows[-1]
+        next_cursor = _encode_task_cursor(
+            str(oldest["created_at"]), str(oldest["id"]))
+    return {
+        "items": tasks,
+        "next_cursor": next_cursor,
+        "has_more": has_more,
+        "total": total,
+    }
 
 def update(conn: sqlite3.Connection, tid: str, **fields) -> dict | None:
     task = get(conn, tid)

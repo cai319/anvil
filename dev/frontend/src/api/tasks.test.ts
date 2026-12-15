@@ -278,3 +278,55 @@ describe("run list summary request shape", () => {
     expect(url).toBe("/api/v1/runs?task_id=T%2F1");
   });
 });
+
+describe("task list page request shape (#449)", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse({
+      items: [], next_cursor: null, has_more: false, total: 0,
+    }));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("requests the active compact window by default", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.listTasksPage({ scope: "active", limit: 50 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks/page?scope=active&limit=50");
+  });
+
+  it("sends history/archive scope, cursor and workspace filters", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.listTasksPage({
+      scope: "history",
+      workspace_id: "W-1",
+      limit: 25,
+      cursor: "abc_123",
+    });
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe(
+      "/api/v1/tasks/page?scope=history&workspace_id=W-1&limit=25&cursor=abc_123",
+    );
+  });
+
+  it("keeps legacy listTasks on /tasks for old callers", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.listTasks({ workspace_id: "W-1" });
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks?workspace_id=W-1");
+  });
+});

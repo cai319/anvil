@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import type {
   Role,
   RoleRuntimeStatus,
-  Task,
+  TaskListItem,
   TaskRoleState,
   TaskRoleStatusSummary,
 } from "../../api/client";
@@ -44,11 +44,11 @@ export interface LobbyCardContext {
 type CardActionId = "start" | "submit" | "approve" | "reject";
 
 interface TaskCardProps {
-  task: Task;
+  task: TaskListItem;
   context: LobbyCardContext;
   busy: boolean;
   draggable: boolean;
-  onAction: (task: Task, action: CardActionId) => void;
+  onAction: (task: TaskListItem, action: CardActionId) => void;
   onDragStart: () => void;
   onDragEnd: () => void;
 }
@@ -65,7 +65,7 @@ function TaskRoleAvatar({
   slug,
   context,
 }: {
-  task: Task;
+  task: TaskListItem;
   slug: string;
   context: LobbyCardContext;
 }) {
@@ -147,9 +147,9 @@ function renderSignal(signal: CardSignal): ReactNode {
 
 function renderAction(
   action: CardAction,
-  task: Task,
+  task: TaskListItem,
   busy: boolean,
-  onAction: (task: Task, action: CardActionId) => void,
+  onAction: (task: TaskListItem, action: CardActionId) => void,
 ): ReactNode {
   switch (action.kind) {
     case "review":

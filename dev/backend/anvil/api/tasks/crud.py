@@ -6,11 +6,12 @@ import shlex
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from ... import run_status, services
+from ... import services
 from ...deps import Auth, get_auth, get_db, require_human
 from ..access import enforce_task_permission
 from ...schemas import (
-    TaskIn, TaskOut, TaskRoleStatesBatchOut, TaskRoleStatesOut,
+    TaskIn, TaskListPageOut, TaskOut,
+    TaskRoleStatesBatchOut, TaskRoleStatesOut,
 )
 from ...services import artifact_sync, delegation_lineage, ledger
 from ...services.tasks import ConflictError
@@ -412,30 +413,43 @@ def list_tasks(status: str | None = Query(default=None), assignee: str | None = 
         else:
             tasks = [t for t in tasks
                      if access.can_task_read(conn, auth, t["id"])]
-    if tasks:
-        # One batch for the lobby: a task is "planning" while the planner has a
-        # non-terminal run or a pending draft. The start button is meaningless
-        # then and clicking it used to surface a 409.
-        ids = [t["id"] for t in tasks]
-        placeholders = ",".join("?" for _ in ids)
-        rows = conn.execute(
-            f"""SELECT DISTINCT r.task_id FROM runs r
-                JOIN tasks t ON t.id = r.task_id
-                WHERE r.task_id IN ({placeholders})
-                  AND r.status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})
-                  AND (r.role_slug = t.planner OR r.role_slug = ?)""",
-            (*ids, services.roles.ONBOARDING_SLUG),
-        ).fetchall()
-        planning = {str(r["task_id"]) for r in rows}
-        rows = conn.execute(
-            f"""SELECT DISTINCT source_task FROM board_drafts
-                WHERE source_task IN ({placeholders}) AND status='pending'""",
-            ids,
-        ).fetchall()
-        planning.update(str(r["source_task"]) for r in rows)
-        for t in tasks:
-            t["planning_active"] = str(t["id"]) in planning
+    # planning_active is attached in one batch by services.tasks.list_all.
     return tasks
+
+
+@router.get("/page", response_model=TaskListPageOut)
+def list_tasks_page(
+        scope: str | None = Query(default=None,
+                                  description="active (default) | history | all | archived"),
+        status: str | None = Query(default=None,
+                                   description="status filter; comma-separated allowed"),
+        assignee: str | None = Query(default=None),
+        workspace_id: str | None = Query(default=None),
+        type: str | None = Query(default=None),
+        tag: str | None = Query(default=None),
+        parent_id: str | None = Query(default=None),
+        include_archived: bool = Query(default=False),
+        archived_only: bool = Query(default=False),
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = Query(default=None),
+        conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """任务列表紧凑投影 + 游标分页 (#449)。
+
+    默认只返回活跃窗口（未归档的 todo/in_progress/in_review），历史
+    done/closed 用 ``scope=history`` 或 ``status=`` 查看，归档用
+    ``scope=archived``。旧的 ``GET /tasks`` 保留给 CLI/旧调用方兼容。
+    """
+    extra_clause, extra_params = access.task_read_filter(conn, auth)
+    try:
+        return services.tasks.list_page(
+            conn, status=status, assignee=assignee,
+            workspace_id=workspace_id, type=type, tag=tag,
+            parent_id=parent_id, scope=scope,
+            include_archived=include_archived,
+            archived_only=archived_only, limit=limit, cursor=cursor,
+            extra_clause=extra_clause, extra_params=extra_params)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @router.get("/status-summary")
@@ -451,82 +465,7 @@ def task_status_summary(task_ids: str = Query(default=""), conn=Depends(get_db),
         ids = [tid for tid in ids if access.can_task_read(conn, auth, tid)]
     if not ids:
         return []
-    # 大厅一次性取所有任务的状态：原来逐任务调用 workflow.get_for_task()
-    # 再逐任务查 runs，任务多时是 O(N) 次查询。这里收敛为 3 条批量查询。
-    placeholders = ",".join("?" for _ in ids)
-    workflow_rows = conn.execute(
-        f"""SELECT id, task_id, status FROM (
-                SELECT id, task_id, status,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY task_id
-                           ORDER BY created_at DESC, rowid DESC) AS rn
-                FROM workflows
-                WHERE task_id IN ({placeholders})
-            ) WHERE rn=1""", ids,
-    ).fetchall()
-    workflow_by_task = {row["task_id"]: row for row in workflow_rows}
-    workflow_ids = [row["id"] for row in workflow_rows]
-    steps_by_workflow: dict[str, list[dict]] = {wid: [] for wid in workflow_ids}
-    if workflow_ids:
-        wf_placeholders = ",".join("?" for _ in workflow_ids)
-        for row in conn.execute(
-                f"SELECT workflow_id, step_id, role_slug, status, "
-                f"cycle_key, slice_kind, "
-                f"recovery_count, next_retry_at FROM workflow_steps "
-                f"WHERE workflow_id IN ({wf_placeholders}) ORDER BY rowid",
-                workflow_ids,
-        ).fetchall():
-            steps_by_workflow[row["workflow_id"]].append({
-                key: row[key] for key in (
-                    "step_id", "role_slug", "status", "cycle_key",
-                    "slice_kind", "recovery_count", "next_retry_at")
-            })
-    run_rows = conn.execute(
-        f"""SELECT task_id, role_slug, status, started_at FROM (
-                SELECT task_id, role_slug, status, started_at,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY task_id, role_slug
-                           ORDER BY COALESCE(started_at,'') DESC, rowid DESC) AS rn
-                FROM runs
-                WHERE task_id IN ({placeholders}) AND role_slug IS NOT NULL
-            ) WHERE rn=1""", ids,
-    ).fetchall()
-    statuses_by_task: dict[str, dict[str, dict]] = {tid: {} for tid in ids}
-    for row in run_rows:
-        statuses_by_task[row["task_id"]][row["role_slug"]] = {
-            "status": row["status"],
-            "started_at": row["started_at"],
-        }
-    out = []
-    from ...services import slice_state
-    progress_by_workflow = slice_state.summaries(conn, workflow_ids)
-    for tid in ids:
-        wf = workflow_by_task.get(tid)
-        wf_summary = None
-        if wf is not None:
-            steps = steps_by_workflow.get(wf["id"], [])
-            step_statuses = [
-                step["status"] for step in steps
-                if str(step.get("slice_kind") or "") != "loop_header"
-            ]
-            progress = progress_by_workflow.get(wf["id"]) or {
-                "done_count": 0, "total_count": 0,
-                "aggregate_status": "pending",
-            }
-            if progress["total_count"] == 0 and step_statuses:
-                progress = slice_state.progress(step_statuses)
-            wf_summary = {
-                "id": wf["id"],
-                "status": wf["status"],
-                "steps": steps,
-                **progress,
-            }
-        out.append({
-            "task_id": tid,
-            "workflow": wf_summary,
-            "run_statuses": statuses_by_task.get(tid, {}),
-        })
-    return out
+    return services.tasks.status_summaries(conn, ids)
 
 
 @router.get("/role-states", response_model=TaskRoleStatesBatchOut)
