@@ -211,6 +211,11 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     if accepts_ids:
         for step in d["steps"]:
             step["accepts_task"] = str(step.get("step_id")) in accepts_ids
+    # WaitFacts (#433): human_wait owns the step and workflow wait read model.
+    from . import human_wait
+    human_wait.attach_wait_facts(conn, wid, d["steps"])
+    d.update(human_wait.workflow_wait_fact(
+        conn, wid, task_id=str(d.get("task_id") or "")).as_fields())
     from . import slice_state
     d.update(slice_state.progress_for(conn, wid, [
         step.get("status") for step in d["steps"]

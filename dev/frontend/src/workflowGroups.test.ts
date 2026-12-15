@@ -1,15 +1,19 @@
+// @ts-nocheck -- source scan needs node:fs; frontend tsconfig has no @types/node.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import * as workflowGroups from "./workflowGroups";
 import {
   WAITING_HUMAN_META,
+  WAITING_WAKE_META,
+  displayStepMeta,
   groupSliceLoops,
   isDynamicStep,
   isLoopHeader,
   loopKeyOf,
-  pendingHumanMentions,
   stepWaitingHuman,
   slicePhases,
   summarizeLoops,
-  type HumanWaitEvent,
 } from "./workflowGroups";
 import { step } from "./testUtils";
 
@@ -103,33 +107,44 @@ describe("loop-mode rows", () => {
     expect(groups.map((g) => g.key)).toEqual(["P1::a"]);
   });
 
-  it("distinguishes waiting-human runs from idle wake", () => {
-    const running = step({ step_id: "R1", status: "running" });
-    expect(stepWaitingHuman(running, new Set(["R1"]))).toBe(true);
-    expect(stepWaitingHuman(running, new Set())).toBe(false);
-    expect(stepWaitingHuman(step({ step_id: "R1" }), new Set(["R1"]))).toBe(false);
+  it("reads waiting-human state from the read model field", () => {
+    const waiting = step({
+      step_id: "R1", status: "running", waiting_for_human: true,
+      waiting_reason: "legacy_mention", waiting_since: "2026-01-01T00:00:00Z",
+    });
+    expect(stepWaitingHuman(waiting)).toBe(true);
+    expect(stepWaitingHuman(step({ step_id: "R1", status: "running" }))).toBe(false);
+    expect(stepWaitingHuman(null)).toBe(false);
+    // Submitted gate/decision steps can wait on a human too; the read model
+    // decides, not the local step status.
+    expect(stepWaitingHuman(step({
+      step_id: "S1", status: "submitted", waiting_for_human: true,
+    }))).toBe(true);
     expect(WAITING_HUMAN_META.label).toBe("等待人工");
   });
 
-  it("keeps a pending @human until that role is answered", () => {
-    const events: HumanWaitEvent[] = [
-      { kind: "mention", role: "developer", ts: "2026-01-01T01:00:00Z",
-        payload: { target: "human", message: "A/B/C?" } },
-      { kind: "mention", role: "picky-pm", ts: "2026-01-01T01:01:00Z",
-        payload: { target: "human", message: "restart?" } },
-      { kind: "mention", role: "human", ts: "2026-01-01T01:02:00Z",
-        payload: { target: "picky-pm", message: "done" } },
-      { kind: "mention", role: "picky-pm", ts: "2026-01-01T01:03:00Z",
-        payload: { target: "developer", message: "review done" } },
-    ];
-    const pending = pendingHumanMentions(events);
-    expect(pending.get("developer")).toBe("2026-01-01T01:00:00Z");
-    expect(pending.has("picky-pm")).toBe(false);
-    // 人类评论清掉全部；角色之间的 mention 不清。
-    expect(pendingHumanMentions([
-      ...events,
-      { kind: "comment", role: "human", ts: "2026-01-01T01:04:00Z" },
-    ]).size).toBe(0);
+  it("gives waiting-human display precedence over wake and status", () => {
+    const waiting = step({
+      step_id: "R1", status: "running", waiting_for_human: true,
+    });
+    expect(displayStepMeta(waiting, new Set(["R1"]))).toBe(WAITING_HUMAN_META);
+    expect(displayStepMeta(
+      step({ step_id: "R2", status: "running" }), new Set(["R2"]),
+    )).toBe(WAITING_WAKE_META);
+  });
+
+  it("removes the legacy timeline wait heuristic from the workflow UI", () => {
+    expect("pendingHumanMentions" in workflowGroups).toBe(false);
+    const panel = readFileSync(
+      fileURLToPath(new URL("./pages/taskDetail/TaskWorkflowPanel.tsx",
+        import.meta.url)), "utf8");
+    const groups = readFileSync(
+      fileURLToPath(new URL("./workflowGroups.ts", import.meta.url)), "utf8");
+    expect(panel).not.toContain("pendingHumanMentions");
+    expect(panel).not.toContain("askedAt");
+    expect(panel).toContain("displayStepMeta");
+    expect(groups).not.toContain("pendingHumanMentions");
+    expect(groups).not.toContain("HumanWaitEvent");
   });
 
   it("detects loop headers for exclusion from counts and lists", () => {

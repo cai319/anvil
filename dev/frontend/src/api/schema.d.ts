@@ -16536,6 +16536,15 @@ export interface components {
                 [key: string]: unknown;
             } | null;
             pending_revision?: components["schemas"]["PendingRevisionOut"] | null;
+            /**
+             * Waiting For Human
+             * @default false
+             */
+            waiting_for_human: boolean;
+            /** Waiting Reason */
+            waiting_reason?: string | null;
+            /** Waiting Since */
+            waiting_since?: string | null;
         };
         /**
          * WorkflowSliceOut
@@ -16587,6 +16596,15 @@ export interface components {
                 [key: string]: unknown;
             } | null;
             criteria?: components["schemas"]["SliceCriteriaOut"] | null;
+            /**
+             * Waiting For Human
+             * @default false
+             */
+            waiting_for_human: boolean;
+            /** Waiting Reason */
+            waiting_reason?: string | null;
+            /** Waiting Since */
+            waiting_since?: string | null;
         };
         /** WorkflowSlicesOut */
         WorkflowSlicesOut: {
@@ -16615,6 +16633,15 @@ export interface components {
              * @default pending
              */
             aggregate_status: string;
+            /**
+             * Waiting For Human
+             * @default false
+             */
+            waiting_for_human: boolean;
+            /** Waiting Reason */
+            waiting_reason?: string | null;
+            /** Waiting Since */
+            waiting_since?: string | null;
         };
         /** WorkflowStepOut */
         WorkflowStepOut: {
@@ -16785,6 +16812,15 @@ export interface components {
             lease_expires_at?: string | null;
             /** Lease Fence */
             lease_fence?: number | null;
+            /**
+             * Waiting For Human
+             * @default false
+             */
+            waiting_for_human: boolean;
+            /** Waiting Reason */
+            waiting_reason?: string | null;
+            /** Waiting Since */
+            waiting_since?: string | null;
         };
         /**
          * WorkflowStepStatus

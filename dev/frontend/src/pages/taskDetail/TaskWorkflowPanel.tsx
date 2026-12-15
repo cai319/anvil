@@ -5,7 +5,7 @@ import { WorkflowGraph } from "../WorkflowGraph";
 import { formatDateTime } from "../../time";
 import {
   STATUS_META, WAITING_HUMAN_META, displayStepMeta, isDynamicStep,
-  pendingHumanMentions, stepWaitingHuman, stepWaitingWake, summarizeLoops,
+  stepWaitingHuman, stepWaitingWake, summarizeLoops,
   type LoopSummary,
 } from "../../workflowGroups";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../../sliceModel";
@@ -24,7 +24,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     id, busy, act, workflow, setWorkflow, displayWorkflow,
     isViewingHistory, workflowHistory, viewingWorkflow, setViewingWorkflow,
     workflowLoaded, workflowError, workflowMetrics, graphDiff, taskLeases,
-    workflowView, loopConcurrency, timeline,
+    workflowView, loopConcurrency,
     reserveInput, setReserveInput,
     wfView, setWfView, roles, children, runs, setReviewStep,
     setRuntimeFocus, selectTab, refreshWorkflow,
@@ -40,21 +40,6 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         && runs.some((r) => r.id === s.run_id && r.status === "suspended"))
       .map((s) => s.step_id),
   );
-  // run 已 idle 但该角色仍有未回复的 @human 时，也算等待人工。
-  const pendingHumans = pendingHumanMentions(timeline ?? []);
-  const waitingHumanStepIds = new Set(
-    displayedSteps
-      .filter((s) => {
-        if (s.status !== "running") return false;
-        if (s.run_id && runs.some((r) => r.id === s.run_id
-          && r.status === "suspended" && r.suspend_kind === "waiting_human")) {
-          return true;
-        }
-        const askedAt = s.role_slug ? pendingHumans.get(s.role_slug) : undefined;
-        return Boolean(askedAt && askedAt >= (s.started_at ?? ""));
-      })
-      .map((s) => s.step_id),
-  );
 
   const isReviewable = (st: WorkflowStep) =>
     !isViewingHistory && (
@@ -63,9 +48,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         && (st.status === "submitted" || st.status === "running")));
 
   const renderStepRow = (st: WorkflowStep) => {
-    const meta = stepWaitingHuman(st, waitingHumanStepIds)
-      ? WAITING_HUMAN_META
-      : displayStepMeta(st, suspendedStepIds);
+    const meta = displayStepMeta(st, suspendedStepIds);
     const tone = meta.tone;
     const label = meta.label;
     const stepChildren = children.filter((c) => c.parent_step_id === st.step_id);
@@ -171,9 +154,11 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
   };
 
   const renderLoopList = (loop: LoopSummary) => {
-    const meta = stepWaitingWake(loop.currentStep, suspendedStepIds)
-      ? { label: "等待唤醒", tone: "gray" as const }
-      : { label: STATUS_META[loop.status].label, tone: STATUS_META[loop.status].tone };
+    const meta = stepWaitingHuman(loop.currentStep)
+      ? WAITING_HUMAN_META
+      : stepWaitingWake(loop.currentStep, suspendedStepIds)
+        ? { label: "等待唤醒", tone: "gray" as const }
+        : { label: STATUS_META[loop.status].label, tone: STATUS_META[loop.status].tone };
     return (
       <details key={`loop-${loop.sourceStepId}`} className="wf-loop-list"
         style={loop.depth ? { marginLeft: loop.depth * 16 } : undefined}>
@@ -205,7 +190,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
             <details key={g.key} className="wf-slice-item">
               <summary className="wf-slice-item-summary">
                 <i className="wf-slice-dot" style={{
-                  background: stepWaitingHuman(g.active, waitingHumanStepIds)
+                  background: stepWaitingHuman(g.active)
                     ? WAITING_HUMAN_META.color
                     : stepWaitingWake(g.active, suspendedStepIds)
                       ? "var(--status-gray)" : STATUS_META[g.status].color,

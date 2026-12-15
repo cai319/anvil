@@ -27,6 +27,17 @@ cannot drift: each detector accepts a list of ids, which makes the scalar call
 a one-element batch. Detectors run in precedence order and only for ids not yet
 matched, which keeps the SQL grouped (no N+1) while preserving the "legacy
 mention is a fallback" cost model.
+
+WaitFacts (#424 / #433)
+------------------------
+``WaitFact`` is the per-step / per-run read model consumed by workflow/slices
+APIs and the workflow UI.  ``waiting_reason`` is a stable enum equal to the
+matching ``SIGNALS`` id: ``acceptance``, ``decision_packet``, ``gate``,
+``suspended``, ``slice_decision``, ``legacy_mention``, ``findings``,
+``rework_escalation``.  ``waiting_since`` is always a stable anchor
+(packet/decision/mention/board ``created_at``, gate ``submitted_at``, step
+``ended_at/updated_at``) and never the mutable ``run.started_at``.  A generic
+suspended wait without underlying evidence leaves ``waiting_since`` null.
 """
 from __future__ import annotations
 
@@ -74,6 +85,29 @@ class HumanWait:
 
 
 NOT_WAITING = HumanWait()
+
+
+@dataclass(frozen=True)
+class WaitFact:
+    """Per-step / per-run wait fact (the three additive read-model fields).
+
+    ``waiting_reason`` is one of ``ALL_SIGNALS`` when ``waiting_for_human`` is
+    true; ``waiting_since`` is the stable evidence anchor or ``None``.
+    """
+
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
+
+    def as_fields(self) -> dict:
+        return {
+            "waiting_for_human": self.waiting_for_human,
+            "waiting_reason": self.waiting_reason,
+            "waiting_since": self.waiting_since,
+        }
+
+
+NOT_WAITING_FACT = WaitFact()
 
 
 def _as_dict(value) -> dict | None:
@@ -185,7 +219,7 @@ def submitted_gate_steps(conn: sqlite3.Connection, *,
     """S2: ``gate=1`` step submitted and waiting for human review."""
     sql = (
         "SELECT s.workflow_id, s.step_id, s.title, s.role_slug, s.summary, "
-        "s.kind, s.updated_at, w.task_id, t.title AS task_title "
+        "s.kind, s.submitted_at, s.updated_at, w.task_id, t.title AS task_title "
         "FROM workflow_steps s "
         "JOIN workflows w ON w.id=s.workflow_id "
         "LEFT JOIN tasks t ON t.id=w.task_id "
@@ -458,6 +492,9 @@ SIGNALS: tuple[SignalDef, ...] = (
 
 ALL_SIGNALS = frozenset(s.id for s in SIGNALS)
 
+#: Stable ``waiting_reason`` vocabulary = the signal catalogue ids.
+WAIT_REASONS: frozenset[str] = ALL_SIGNALS
+
 # Reconcile must not terminate a workflow that is waiting on a human (#288).
 # Derived from the table so a new workflow-level signal cannot be forgotten.
 RECONCILE_SIGNALS = frozenset(s.id for s in SIGNALS if s.reconcile)
@@ -637,3 +674,319 @@ def attach_awaiting_human(
         wait = waits.get(str(task.get("id"))) or NOT_WAITING
         task.update(wait.as_fields())
     return tasks
+
+
+# ---------------------------------------------------------------------------
+# WaitFacts: per-step / per-run read model (#424 / #433)
+# ---------------------------------------------------------------------------
+
+_PRECEDENCE = {sig.id: sig.precedence for sig in SIGNALS}
+
+
+@dataclass(frozen=True)
+class _WaitEvidence:
+    signal: str
+    step_id: str | None
+    since: str | None
+
+
+def _workflow_row(conn: sqlite3.Connection, workflow_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT id, task_id, status FROM workflows WHERE id=?",
+        (str(workflow_id),)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _task_active_by_id(conn: sqlite3.Connection, task_id: str | None) -> bool:
+    if not task_id:
+        return False
+    row = conn.execute(
+        "SELECT status, archived_at FROM tasks WHERE id=?",
+        (str(task_id),)).fetchone()
+    return row is not None and _task_active(dict(row))
+
+
+def _known_step_ids(conn: sqlite3.Connection, workflow_id: str) -> set[str]:
+    """All executable slice/step ids known for a workflow (no loop headers)."""
+    ids: set[str] = set()
+    for row in conn.execute(
+            "SELECT step_id, slice_kind FROM workflow_steps WHERE workflow_id=?",
+            (workflow_id,)).fetchall():
+        if str(row["slice_kind"] or "") != "loop_header":
+            ids.add(str(row["step_id"]))
+    try:
+        for row in conn.execute(
+                "SELECT slice_id FROM workflow_slices WHERE workflow_id=?",
+                (workflow_id,)).fetchall():
+            ids.add(str(row["slice_id"]))
+    except sqlite3.OperationalError:  # pragma: no cover - pre-v1.8x schema
+        pass
+    for row in conn.execute(
+            "SELECT DISTINCT step_id FROM runs WHERE workflow_id=? "
+            "AND step_id IS NOT NULL AND step_id<>''",
+            (workflow_id,)).fetchall():
+        ids.add(str(row["step_id"]))
+    for row in conn.execute(
+            "SELECT DISTINCT slice_id FROM decision_requests WHERE workflow_id=?",
+            (workflow_id,)).fetchall():
+        if row["slice_id"]:
+            ids.add(str(row["slice_id"]))
+    for row in conn.execute(
+            "SELECT DISTINCT step_id FROM gate_packets WHERE workflow_id=?",
+            (workflow_id,)).fetchall():
+        if row["step_id"]:
+            ids.add(str(row["step_id"]))
+    return ids
+
+
+def _collect_wait_evidence(conn: sqlite3.Connection, workflow_id: str,
+                           task_id: str | None
+                           ) -> tuple[list[_WaitEvidence], set[str]]:
+    """Gather per-step wait evidence once, reusing the signal probes.
+
+    Each probe is the same one the workflow/task predicate and inbox consume:
+    ``pending_decision_packets`` / ``submitted_gate_steps`` (which delegate to
+    ``slice_decisions`` and ``mention_lifecycle`` through the shared helpers),
+    ``BoardFacts`` for task-level findings, and the stable mention anchor.
+    """
+    from . import slice_decisions, tasks as tasks_service
+
+    evidence: list[_WaitEvidence] = []
+    step_ids: set[str] = set()
+    decision_anchor: dict[str, str] = {}
+    mention_anchor: dict[str, str] = {}
+
+    # S5: pending slice-level decision requests.
+    for decision in slice_decisions.pending_facts_for_workflow(
+            conn, workflow_id):
+        sid = str(decision.get("slice_id") or "") or None
+        since = decision.get("created_at")
+        if sid:
+            step_ids.add(sid)
+            if since:
+                decision_anchor.setdefault(sid, since)
+        evidence.append(_WaitEvidence(SIGNAL_SLICE_DECISION, sid, since))
+
+    # S1/S3/S8: pending human decision/acceptance packets.
+    for packet in pending_decision_packets(conn, workflow_id=workflow_id):
+        sid = str(packet.get("step_id") or "") or None
+        if not sid:
+            continue
+        step_ids.add(sid)
+        signal = (SIGNAL_ACCEPTANCE if packet.get("accepts_task")
+                  else SIGNAL_DECISION_PACKET)
+        evidence.append(_WaitEvidence(signal, sid, packet.get("created_at")))
+
+    # S2: submitted gate steps.
+    for step in submitted_gate_steps(conn, workflow_id=workflow_id):
+        sid = str(step.get("step_id") or "") or None
+        if not sid:
+            continue
+        step_ids.add(sid)
+        evidence.append(_WaitEvidence(
+            SIGNAL_GATE, sid,
+            step.get("submitted_at") or step.get("updated_at")))
+
+    # S6: legacy parked @human mention anchored on the mention identity.
+    runs = conn.execute(
+        "SELECT r.role_slug, r.task_id, r.step_id, r.cycle_key "
+        "FROM runs r JOIN workflows w ON w.id=r.workflow_id "
+        "WHERE r.status IN ('running','submitted') AND r.workflow_id=?",
+        (workflow_id,)).fetchall()
+    coords = tasks_service.waiting_human_mention_coords(conn, task_id)
+    roles_with_mentions = {
+        str(coord.get("role_slug")) for coord in coords
+        if coord.get("role_slug")}
+    seen_scopes: set[tuple] = set()
+    for run in runs:
+        role = str(run["role_slug"] or "")
+        if not role or role not in roles_with_mentions:
+            continue
+        scope = (role, run["step_id"], run["cycle_key"])
+        if scope in seen_scopes:
+            continue
+        seen_scopes.add(scope)
+        mention = tasks_service.pending_human_mention(
+            conn, task_id, role, run["cycle_key"],
+            step_id=run["step_id"])
+        if mention is None:
+            continue
+        sid = str(run["step_id"] or mention.get("step_id") or "") or None
+        since = mention.get("created_at")
+        evidence.append(_WaitEvidence(SIGNAL_LEGACY_MENTION, sid, since))
+        if sid:
+            step_ids.add(sid)
+            if since:
+                mention_anchor.setdefault(sid, since)
+
+    # S9: failed step escalated after exhausting reworks.
+    for row in conn.execute(
+            "SELECT s.step_id, COALESCE(s.ended_at, s.updated_at) AS since "
+            "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
+            "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
+            "AND w.status='running' AND s.workflow_id=?",
+            (workflow_id,)).fetchall():
+        sid = str(row["step_id"] or "") or None
+        if not sid:
+            continue
+        step_ids.add(sid)
+        evidence.append(_WaitEvidence(
+            SIGNAL_REWORK_ESCALATION, sid, row["since"]))
+
+    # S4: suspended run parked on a human wait.  A generic suspension has no
+    # stable timestamp of its own; reuse the underlying decision/mention anchor
+    # when present, never the mutable run.started_at.
+    for row in conn.execute(
+            "SELECT id, step_id, cycle_key, role_slug FROM runs "
+            "WHERE workflow_id=? AND status='suspended' "
+            "AND suspend_kind='waiting_human'",
+            (workflow_id,)).fetchall():
+        sid = str(row["step_id"] or "") or None
+        since = decision_anchor.get(sid) if sid else None
+        if since is None and sid:
+            since = mention_anchor.get(sid)
+        if since is None and row["role_slug"] and task_id:
+            mention = tasks_service.pending_human_mention(
+                conn, task_id, str(row["role_slug"]), row["cycle_key"],
+                step_id=row["step_id"])
+            if mention is not None:
+                since = mention.get("created_at")
+                if sid and since:
+                    mention_anchor.setdefault(sid, since)
+        if sid:
+            step_ids.add(sid)
+        evidence.append(_WaitEvidence(SIGNAL_SUSPENDED, sid, since))
+
+    return evidence, step_ids
+
+
+def _fact_from_evidence(items: list[_WaitEvidence]) -> WaitFact:
+    if not items:
+        return NOT_WAITING_FACT
+    winner = min(
+        items, key=lambda item: _PRECEDENCE.get(item.signal, 1_000_000))
+    anchors = [
+        item.since for item in items
+        if item.signal == winner.signal and item.since]
+    return WaitFact(
+        waiting_for_human=True,
+        waiting_reason=winner.signal,
+        waiting_since=min(anchors) if anchors else None,
+    )
+
+
+def _signal_since(evidence: list[_WaitEvidence], signal: str) -> str | None:
+    anchors = [
+        item.since for item in evidence
+        if item.signal == signal and item.since]
+    return min(anchors) if anchors else None
+
+
+def step_wait_facts(conn: sqlite3.Connection,
+                    workflow_id: str) -> dict[str, WaitFact]:
+    """``step_id/slice_id -> WaitFact`` for every known step of a workflow.
+
+    Steps without waiting evidence map to ``NOT_WAITING_FACT`` (so callers can
+    index directly).  Inactive tasks/archived tasks report no waits.
+    """
+    wf = _workflow_row(conn, workflow_id)
+    if wf is None:
+        return {}
+    task_id = str(wf["task_id"]) if wf.get("task_id") else None
+    known = _known_step_ids(conn, str(workflow_id))
+    if not _task_active_by_id(conn, task_id):
+        return {sid: NOT_WAITING_FACT for sid in known}
+    evidence, evidence_steps = _collect_wait_evidence(
+        conn, str(workflow_id), task_id)
+    known = known | evidence_steps
+    grouped: dict[str, list[_WaitEvidence]] = {}
+    for item in evidence:
+        if item.step_id:
+            grouped.setdefault(item.step_id, []).append(item)
+    out = {sid: NOT_WAITING_FACT for sid in known}
+    for sid, items in grouped.items():
+        out[sid] = _fact_from_evidence(items)
+    return out
+
+
+def workflow_wait_fact(conn: sqlite3.Connection, workflow_id: str, *,
+                       task_id: str | None = None) -> WaitFact:
+    """Workflow-level WaitFact (workflow signals first, then BoardFacts S7)."""
+    wf = _workflow_row(conn, workflow_id)
+    if wf is None:
+        return NOT_WAITING_FACT
+    tid = str(task_id or wf.get("task_id") or "")
+    if not _task_active_by_id(conn, tid):
+        return NOT_WAITING_FACT
+
+    matched = evaluate_workflow_signals(
+        conn, [str(workflow_id)]).get(str(workflow_id))
+    if matched is not None:
+        evidence, _ = _collect_wait_evidence(conn, str(workflow_id), tid)
+        return WaitFact(
+            waiting_for_human=True,
+            waiting_reason=matched.id,
+            waiting_since=_signal_since(evidence, matched.id),
+        )
+
+    from . import board_facts
+    boards = board_facts.waiting_boards(conn, task_ids=[tid]) if tid else []
+    if boards:
+        return WaitFact(
+            waiting_for_human=True,
+            waiting_reason=SIGNAL_FINDINGS,
+            waiting_since=boards[0].completed_at,
+        )
+    return NOT_WAITING_FACT
+
+
+def run_wait_fact(conn: sqlite3.Connection,
+                  run: dict | sqlite3.Row | None) -> WaitFact:
+    """Per-run wait fact shared by mention wake/scheduling callers.
+
+    Pending slice decisions take priority; otherwise the legacy mention anchor
+    decides.  Never derives from ``run.started_at``.
+    """
+    run = _as_dict(run)
+    if not run:
+        return NOT_WAITING_FACT
+    try:
+        from . import slice_decisions
+        pending = slice_decisions.pending_for_run(conn, run)
+    except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
+        pending = None
+    if pending is not None:
+        return WaitFact(
+            waiting_for_human=True,
+            waiting_reason=SIGNAL_SLICE_DECISION,
+            waiting_since=pending.get("created_at"),
+        )
+    task_id = run.get("task_id")
+    role = run.get("role_slug")
+    if not task_id or not role:
+        return NOT_WAITING_FACT
+    try:
+        from . import tasks as tasks_service
+        mention = tasks_service.pending_human_mention(
+            conn, str(task_id), str(role), run.get("cycle_key"),
+            step_id=run.get("step_id"))
+    except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
+        return NOT_WAITING_FACT
+    if mention is None:
+        return NOT_WAITING_FACT
+    return WaitFact(
+        waiting_for_human=True,
+        waiting_reason=SIGNAL_LEGACY_MENTION,
+        waiting_since=mention.get("created_at"),
+    )
+
+
+def attach_wait_facts(conn: sqlite3.Connection, workflow_id: str,
+                      items: list[dict]) -> list[dict]:
+    """Attach the three additive WaitFact fields to steps/slices in place."""
+    facts = step_wait_facts(conn, workflow_id)
+    for item in items:
+        key = item.get("step_id") or item.get("slice_id")
+        fact = facts.get(str(key)) if key is not None else None
+        item.update((fact or NOT_WAITING_FACT).as_fields())
+    return items
