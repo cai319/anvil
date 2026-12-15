@@ -44,7 +44,7 @@ _MODULES = frozenset({
     "reviews", "role_eval", "role_evaluation", "role_evaluation_aggregation",
     "role_evaluation_planner", "role_evaluation_scope",
     "role_export", "role_space", "role_state",
-    "roles", "rsi", "rsi_operators", "run_caps", "runs", "runtime",
+    "roles", "rsi", "rsi_operators", "run_caps", "run_delivery", "runs", "runtime",
     "runtime_errors", "runtime_process", "runtime_proposals", "runtime_quota",
     "runtime_signals", "sandbox", "sandbox_worker", "slice_criteria",
     "slice_decisions", "slice_spec", "slice_verdicts", "slices", "starvation",

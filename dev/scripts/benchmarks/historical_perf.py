@@ -118,7 +118,7 @@ BUDGETS = {
     "read_api_p95_ms": 5_000.0,
     "timeline_sql_count": 20_000,
     "scheduler_tick_p95_ms": 5_000.0,
-    "queued_run_repumps_per_tick": QUEUED_RUNS,
+    "queued_run_repumps_per_tick": 0.5,
     "connection_rss_delta_mib": 256.0,
 }
 
@@ -135,8 +135,9 @@ BUDGET_RATIONALE = {
     "scheduler_tick_p95_ms": (
         "generous scheduler tick p95 ceiling on the historical fixture"),
     "queued_run_repumps_per_tick": (
-        "baseline: every aged projecting run is re-pumped each tick; the run "
-        "delivery queue ticket should drive this to zero and tighten the budget"),
+        "#444 tightened from the 8/tick pre-optimization baseline: persisted "
+        "queued runs are reconciled by their role queue and must not be "
+        "re-pumped; <1 leaves no room for any queued re-pump"),
     "connection_rss_delta_mib": (
         "#446: bounded connection pool + small per-connection cache and mmap "
         "disabled keep concurrent read RSS growth far below the old "
@@ -238,6 +239,7 @@ def build_historical_fixture(
     heavy_workflow_ids: list[str] = []
     queued_task_ids: list[str] = []
     queued_run_ids: list[str] = []
+    run_delivery_rows: list[tuple] = []
     try:
         conn.execute(
             "INSERT INTO runtimes (id, display_name, executable_path, "
@@ -422,6 +424,12 @@ def build_historical_fixture(
                 run_id, task_roles[task_id], task_id, "projecting",
                 QUEUED_PROMPT, _ts(0), None, None, None, 3600, None, "wake",
             ))
+            # #444: queued runs carry persisted delivery rows; the scheduler
+            # must not re-pump them while they wait for their role.
+            run_delivery_rows.append((
+                run_id, task_roles[task_id], task_id, None, None, None,
+                100, "queued", _ts(0), 0, _ts(0), _ts(0),
+            ))
 
         # Normal historical task activities: comment + human notice + run.
         for task_id in ordered_tasks:
@@ -485,6 +493,12 @@ def build_historical_fixture(
             "failure_class, origin) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             run_rows)
+        conn.executemany(
+            "INSERT INTO run_deliveries (run_id, role_slug, task_id, "
+            "slice_key, slice_id, stage, priority, status, enqueued_at, "
+            "attempts, next_delivery_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            run_delivery_rows)
         conn.executemany(
             "INSERT INTO audit (role_slug, task_id, action, payload_json, "
             "created_at) VALUES (?,?,?,?,?)",
