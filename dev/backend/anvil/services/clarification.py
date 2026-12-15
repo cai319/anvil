@@ -1538,6 +1538,7 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
         ).fetchall():
             runs_service.set_status(
                 conn, row["id"], "abandoned", ended_at=now_iso(),
+                failure_class="superseded",
                 from_statuses=run_status.ACTIVE_RUN_STATUSES)
     else:
         existing = conn.execute(

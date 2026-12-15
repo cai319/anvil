@@ -275,6 +275,22 @@ def _migrate_human_todos_source_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_run_autoheal_v1(conn: sqlite3.Connection) -> None:
+    """A5/P6: additive counter for consecutive idle suspensions of a run.
+
+    Lets the idle-run reaper abandon a step-less run that keeps being
+    suspended idle without new messages. Additive and idempotent;
+    ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.run_autoheal_v1"):
+        return
+    _add_column(
+        conn, "runs",
+        "idle_suspend_count INTEGER NOT NULL DEFAULT 0")
+    _set_setting(conn, "schema.run_autoheal_v1", "1")
+    conn.commit()
+
+
 def _migrate_context_handoff_v1(conn: sqlite3.Connection) -> None:
     """Recovery Phase 4: additive seen-interval state for bounded handoff.
 

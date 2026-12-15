@@ -568,6 +568,7 @@ export function Inbox() {
         const retryWid = incident?.workflow_id || it.meta?.workflow_id || "";
         const retrySid = incident?.step_id || it.meta?.step_id || "";
         const canRetry = Boolean(runtimeId && retryWid && retrySid);
+        const todoId = it.meta?.todo_id || "";
         return (
           <>
             {canRetry && (
@@ -582,6 +583,10 @@ export function Inbox() {
                 onClick={() => act(it.id, () => api.resumeRuntimeCircuit(runtimeId, {
                   reason: "inbox_resume",
                 }))}>恢复运行时</button>
+            )}
+            {todoId && (
+              <button className="small" disabled={disabled}
+                onClick={() => act(it.id, () => api.dismissHumanTodo(todoId))}>关闭卡片</button>
             )}
             {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
           </>

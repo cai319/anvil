@@ -323,6 +323,10 @@ RECONCILE_STALE_HOURS = float(_env("ANVIL_RECONCILE_STALE_HOURS", "24"))
 SUSPENDED_IDLE_RUN_TTL_SECONDS = float(
     _env("ANVIL_SUSPENDED_IDLE_RUN_TTL_SECONDS", str(24 * 3600)))
 SUSPENDED_IDLE_TTL_SECONDS = SUSPENDED_IDLE_RUN_TTL_SECONDS
+# P6: step-less run repeatedly suspended idle without new messages is
+# abandoned after this many consecutive idle suspensions (0 disables).
+SUSPENDED_IDLE_MAX_SUSPENDS = int(
+    _env("ANVIL_SUSPENDED_IDLE_MAX_SUSPENDS", "3"))
 # v1.70 P2-1 / #164：对账 phase 稳态只读，漂移修复只能由 human 显式触发。
 # 置 1 临时恢复旧版 tick 内自动修复（保留一个 release）。
 SCHEDULER_RECONCILE_AUTO_REPAIR = (
@@ -469,6 +473,18 @@ DISPATCH_TRANSIENT_CIRCUIT_THRESHOLD = int(
 # 配额/限流后的 runtime 冷却窗：窗内同 runtime 的任务都暂停派遣。
 DISPATCH_QUOTA_COOLDOWN_SECONDS = float(
     _env("ANVIL_DISPATCH_QUOTA_COOLDOWN_SECONDS", "1800"))
+# A6: provider quota/rate-limit step failures schedule an automatic retry
+# instead of staying failed forever. The delay defaults to the quota cool-down
+# (0 => use DISPATCH_QUOTA_COOLDOWN_SECONDS). Set ANVIL_PROVIDER_STEP_AUTO_RETRY=0
+# to restore the previous terminal-failure behaviour.
+PROVIDER_STEP_AUTO_RETRY_ENABLED = (
+    _env("ANVIL_PROVIDER_STEP_AUTO_RETRY", "1") != "0")
+PROVIDER_STEP_AUTO_RETRY_SECONDS = float(
+    _env("ANVIL_PROVIDER_STEP_AUTO_RETRY_SECONDS", "0"))
+# A3/A5 automatic repair pass: stale provider escalation cards and bounded
+# step-less run cleanup. Daily cap covers all auto-heal actions combined.
+AUTO_HEAL_ENABLED = _env("ANVIL_AUTO_HEAL", "1") != "0"
+AUTO_HEAL_DAILY_LIMIT = int(_env("ANVIL_AUTO_HEAL_DAILY_LIMIT", "200"))
 # 父 step 等待委派负责人干活时，看门狗最多静默多久（秒）；超时后恢复 nudge，
 # 由父 step 明确上报/等待人工处理，避免无限期静默。
 DELEGATION_WAIT_SECONDS = float(

@@ -615,6 +615,15 @@ def _derive_lessons(conn: sqlite3.Connection) -> list[TodoDraft]:
     out: list[TodoDraft] = []
     for row in lesson_rows:
         lesson = memory_service.lesson_view(row, conn)
+        # ``evaluate_quality`` stamps ``checked_at`` with the current time on
+        # every projection. The HITL card snapshot must be stable across sync
+        # ticks, otherwise the same open card emits human_todo.updated forever
+        # (and buries real audits). Keep the deterministic quality fields only.
+        quality = lesson.get("quality")
+        if isinstance(quality, dict):
+            lesson["quality"] = {
+                key: value for key, value in quality.items()
+                if key != "checked_at"}
         out.append(_draft(
             object_type="lesson", object_id=lesson["id"], action="approve",
             kind="l1_gate", title=lesson["title"] or "待审批共享经验",

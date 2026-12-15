@@ -71,6 +71,38 @@ def resolve_human_todo(todo_id: str, body: dict | None = None,
     return resolved.as_dict()
 
 
+@router.post("/human-todos/{todo_id}/dismiss")
+def dismiss_human_todo(todo_id: str, body: dict | None = None,
+                       conn=Depends(get_db),
+                       auth: Auth = Depends(require_human)):
+    """Dismiss an open blocker-escalation todo (L2/L3 ``blocker:escalate``).
+
+    Other L1/L2/L4 todos still require their own business action.
+    """
+    from ..services import blocker_escalation
+
+    todo = human_todos.get(conn, todo_id)
+    if todo is None:
+        raise HTTPException(status_code=404, detail="human todo not found")
+    if (todo.source != blocker_escalation.PROVENANCE
+            or todo.object_type != blocker_escalation.OBJECT_TYPE
+            or todo.action != blocker_escalation.ACTION):
+        raise HTTPException(
+            status_code=409,
+            detail="only blocker escalation todos can be dismissed")
+    note = str((body or {}).get("note") or "") or "human_dismissed"
+    try:
+        blocker_escalation.resolve_escalation_todo(
+            conn, todo.id, by=auth.role or "human", note=note)
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=404, detail="human todo not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    conn.commit()
+    return human_todos.get(conn, todo.id).as_dict()
+
+
 @router.post("/human-todos/{todo_id}/ack")
 def ack_human_todo(todo_id: str, conn=Depends(get_db),
                    auth: Auth = Depends(require_human)):

@@ -161,7 +161,7 @@
     {
       "id": "4",
       "title": "quota failure",
-      "summary": "Provider-limit classification on exit 0/None and watchdog stalls, runtime circuit/incident, non-retryable provider classes, one escalation card per incident, non-quota step_failure non-blocking todo, resume+retry resets only the failed step; resume-and-retry clears the target task/role circuit (including pending backoff), provider failures create a retryable step card with workflow/step ids and failure_class, and existing quota incident cards learn workflow/step metadata.",
+      "summary": "Provider-limit classification on exit 0/None and watchdog stalls, runtime circuit/incident, one escalation card per incident, non-quota step_failure non-blocking todo, resume+retry resets only the failed step; resume-and-retry clears the target task/role circuit (including pending backoff), provider failures create a retryable step card with workflow/step ids and failure_class, quota steps auto-retry after the cooldown without consuming recovery_count, stale provider cards are reaped and provider-failed steps auto-requeued when dispatch allows, idle step-less runs are bounded, abandoned failed-run recovery, recovery_reason audit markers, and stable lesson HITL card context.",
       "criteria": [
         "退出码 0/None 与看门狗停滞路径的分类",
         "运行时熔断打开（runtime-scoped incident/circuit）",
@@ -238,6 +238,34 @@
             "tests/test_quota_resume_recovery.py::test_step_stalled_card_reason_includes_failure_class",
             "tests/test_quota_resume_recovery.py::test_existing_quota_incident_card_learns_workflow_step_metadata",
             "tests/test_quota_resume_recovery.py::test_direct_human_retry_also_clears_task_role_circuit"
+          ]
+        },
+        {
+          "label": "Stale provider escalation cards resolved/superseded (f8bf126f stale-card follow-up)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_runtime_quota_circuit.py::test_resume_resolves_stale_provider_cards_from_older_incidents",
+            "tests/test_runtime_quota_circuit.py::test_new_incident_supersedes_older_open_provider_card",
+            "tests/test_runtime_quota_circuit.py::test_new_incident_after_success_creates_a_new_card"
+          ]
+        },
+        {
+          "label": "Auto-heal & recovery convergence (P1-P9 follow-up)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_autoheal.py::test_provider_failure_schedules_auto_retry_without_budget_and_dispatches",
+            "tests/test_autoheal.py::test_pending_retry_blocked_by_task_circuit_waits_with_explicit_reason",
+            "tests/test_autoheal.py::test_runtime_resume_clears_provider_step_backoff_and_task_circuit",
+            "tests/test_autoheal.py::test_autoheal_resolves_stale_provider_cards_dry_run_and_cap",
+            "tests/test_autoheal.py::test_autoheal_requeues_provider_failed_step_once_runtime_allows",
+            "tests/test_autoheal.py::test_idle_step_less_run_abandoned_after_suspend_cap_and_new_message_resets",
+            "tests/test_autoheal.py::test_set_status_increments_idle_suspend_count",
+            "tests/test_autoheal.py::test_recover_failed_runs_includes_abandoned_and_skips_tagged",
+            "tests/test_autoheal.py::test_set_status_records_recovery_reason",
+            "tests/test_autoheal.py::test_restart_recovery_passes_recovery_reason_to_pump",
+            "tests/test_autoheal.py::test_restart_recovery_skips_step_less_mention_without_message",
+            "tests/test_autoheal.py::test_lesson_sync_is_stable_across_ticks",
+            "tests/api/test_human_todos_api.py::test_dismiss_only_blocker_escalation_todos"
           ]
         }
       ]

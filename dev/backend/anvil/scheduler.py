@@ -26,6 +26,7 @@ from .api.events import publish
 from .db import open_conn
 from .scheduler_phases import RecoveryHelpersMixin
 from .scheduler_phases.advance import AdvancePhases
+from .scheduler_phases.autoheal import AutohealPhases
 from .scheduler_phases.dispatch import DispatchPhases
 from .scheduler_phases.evolution import EvolutionPhases
 from .scheduler_phases.finalize import FinalizePhases
@@ -80,6 +81,7 @@ class Scheduler(
     FinalizePhases,
     DispatchPhases,
     RecoveryPhases,
+    AutohealPhases,
     MonitorPhases,
     ReapPhases,
     ReconcilePhases,
@@ -254,6 +256,7 @@ class Scheduler(
             ("recovery", (
                 ("recover_failed_runs", lambda: self._recover_failed_runs(conn)),
                 ("pump_created", lambda: self._pump_created(conn)),
+                ("autoheal", lambda: self._autoheal(conn)),
                 ("repair_terminal_task_runs",
                  lambda: self._repair_terminal_task_runs(conn)),
             )),

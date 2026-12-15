@@ -650,8 +650,12 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 ### Q29. 429/TPD 配额失败后步骤停住，收件箱有哪些提示
 
 - v1.87.1 起，若进程退出码为 `0`/`None` 或看门狗判定停滞，日志命中
-  `429/TPD/quota` 仍会分类为 `quota_exhausted` / `rate_limited`（provider 失败类
-  不可自动重试），并打开运行时配额熔断；每个 incident 只保留一张升级卡。
+  `429/TPD/quota` 仍会分类为 `quota_exhausted` / `rate_limited`，并打开运行时
+  配额熔断；每个 incident 只保留一张升级卡。运行级自动恢复仍不会重试 provider
+  失败，但步骤级现在会在配额冷却后自动重排重试（不消耗 `recovery_count`）：
+  运行时/任务熔断未清时保持 `pending` 并写 `dispatch.deferred`（任务熔断原因为
+  `task_circuit_open`），熔断关闭后由 advance 自动派发；失败时仍会创建带
+  `workflow_id`/`step_id`/`failure_class` 的非阻塞步骤卡，派发成功后自动 resolve。
 - 配额恢复后：在收件箱配额卡点击「恢复运行时并重试」，或调用
   `POST /api/v1/control/runtime-circuits/{runtime_id}/resume` 附带
   `retry: {"workflow_id": "...", "step_id": "..."}`；`retry_step` 只重置失败步骤，
@@ -664,6 +668,18 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   incident 卡会在后续带 step 的失败中补齐坐标。
 - 非配额、非唤醒预算的终止性停滞会产生一条非阻塞 `step_failure` HumanTodo，
   处理方式同样是恢复并重试或人工介入。
+- 同版补充：旧 incident 遗留的 `阻塞升级：…` 配额卡现在会随「恢复运行时」
+  一起解析（该 runtime 下所有 open 的 provider-limit 卡，跨任务生效）；新
+  incident 打开时旧卡会标为 `superseded` 并指向新卡，成功 run 恢复时也会
+  自动 resolve 旧卡，不再出现“点恢复清不掉旧卡、只能改库”的情况。
+- 同版自动修复：调度器 recovery 域新增每 tick 的 `autoheal` phase（受
+  `ANVIL_AUTO_HEAL` 与 `ANVIL_AUTO_HEAL_DAILY_LIMIT` 约束，默认 200/天）：
+  自动关闭过期/被取代的 provider-limit 卡；当运行时与任务/角色熔断都允许派发
+  时自动重排旧 `failed` provider 步骤；并回收达到连续空闲挂起上限
+  （`ANVIL_SUSPENDED_IDLE_MAX_SUSPENDS`，默认 3）或无新消息的无步骤 run。
+  `python dev/scripts/autoheal.py --db <anvil.db> --dry-run|--apply` 可先预览
+  将关闭的卡、将重排的步骤与将回收的 run。`POST /api/v1/human-todos/{id}/dismiss`
+  提供 L2 blocker 卡的人工关闭出口（仅 `blocker:escalate` 形状）。
 
 ### Q30. 切片失败后一直等 runtime 名额 / 无步骤 run 挤占并发 / 等待态不释放（v1.87.3）
 

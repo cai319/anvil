@@ -46,8 +46,12 @@ def _retry_failed_step(conn, retry) -> dict:
                  if s["step_id"] == step_id), None)
     if step is None:
         raise HTTPException(status_code=404, detail="step not found")
+    from ..services.failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
     pending_scheduled = (
-        step.get("status") == "pending" and bool(step.get("next_retry_at")))
+        step.get("status") == "pending"
+        and (bool(step.get("next_retry_at"))
+             or str(step.get("failure_reason") or "")
+             in PROVIDER_LIMIT_FAILURE_CLASSES))
     if step.get("status") not in ("failed", "rejected") and not pending_scheduled:
         return {"requested": True, "retried": False,
                 "workflow_id": workflow_id, "step_id": step_id,

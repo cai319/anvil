@@ -235,14 +235,17 @@ def test_new_incident_after_success_creates_a_new_card(env):
                                       + timedelta(seconds=1)).isoformat(),
                             from_statuses=("running",))
     assert runtime_quota.get_incident(conn, RT_A)["state"] == "closed"
+    # A successful run means the provider recovered: the old escalation card
+    # is resolved instead of lingering as a stale inbox item.
+    assert human_todos.get(conn, first.id).state is \
+        human_todos.HumanTodoState.RESOLVED
 
     _fail_run(conn, role="qa-alpha", task_id=task["id"],
               failure_class="quota_exhausted")
     todos = _open_blocker_todos(conn)
-    # The first card is still open (not human-resolved) but the new incident
-    # opens its own card: the incident key, not the task, scopes the card.
-    assert len(todos) == 2
-    assert any(t.id == first.id for t in todos)
+    # The new incident opens its own card; only the current card remains open.
+    assert len(todos) == 1
+    assert todos[0].id != first.id
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +292,82 @@ def test_manual_resume_clears_only_that_runtime(env, monkeypatch):
     assert audit is not None
     assert f'"scope_key": "{RT_A}"' in audit["payload_json"]
     assert '"cleared_by": "human"' in audit["payload_json"]
+
+
+def test_resume_resolves_stale_provider_cards_from_older_incidents(env):
+    """f8bf126f production: old incident cards outlive the current incident."""
+    conn = env
+    task_a = tasks_service.create(conn, title="alpha old", assignee="qa-alpha")
+    task_b = tasks_service.create(conn, title="beta", assignee="qa-beta")
+    _fail_run(conn, role="qa-alpha", task_id=task_a["id"],
+              failure_class="quota_exhausted")
+    _fail_run(conn, role="qa-beta", task_id=task_b["id"],
+              failure_class="rate_limited")
+
+    from anvil.services import blocker_escalation
+    stale = []
+    for index, task in enumerate((task_a, task_a), start=1):
+        result = blocker_escalation.escalate(
+            conn, task["id"], sender="system",
+            reason=f"runtime {RT_A} paused: provider quota_exhausted",
+            level="l2", failure_class="quota_exhausted",
+            run_id=f"old-{index}", require_evidence=False,
+            fingerprint=f"provider_limit:{RT_A}:old-{index}",
+            extra_context={"runtime_quota_incident": {
+                "runtime_id": RT_A,
+                "failure_class": "quota_exhausted",
+                "run_id": f"old-{index}",
+                "task_id": task["id"],
+            }})
+        stale.append(result["todo_id"])
+    assert len(_open_blocker_todos(conn)) == 4  # 2 current + 2 stale
+
+    result = runtime_quota.resume_runtime(
+        conn, RT_A, actor="human", reason="provider recovered")
+    assert result["resumed"] is True
+
+    open_todos = _open_blocker_todos(conn)
+    assert [t.id for t in open_todos] == [
+        t.id for t in open_todos
+        if t.context.get("runtime_quota_incident", {}).get("runtime_id") != RT_A]
+    for todo_id in stale:
+        todo = human_todos.get(conn, todo_id)
+        assert todo.state is human_todos.HumanTodoState.RESOLVED
+        assert todo.resolved_by == "human"
+    # Other runtimes' cards are untouched.
+    beta_card = next(t for t in open_todos
+                     if t.context["runtime_quota_incident"]["runtime_id"] == RT_B)
+    assert beta_card.state is human_todos.HumanTodoState.OPEN
+
+
+def test_new_incident_supersedes_older_open_provider_card(env, monkeypatch):
+    conn = env
+    monkeypatch.setattr(config, "DISPATCH_QUOTA_COOLDOWN_SECONDS", 60.0)
+    task_a = tasks_service.create(conn, title="alpha one", assignee="qa-alpha")
+    task_b = tasks_service.create(conn, title="alpha two", assignee="qa-alpha")
+    base = datetime.now(timezone.utc)
+    runtime_quota.observe_provider_failure(
+        conn, task_id=task_a["id"], role="qa-alpha", run_id="r1",
+        failure_class="quota_exhausted",
+        failure_log_tail_ref=_log_ref("r1"), now=base)
+    first = _open_blocker_todos(conn)[0]
+    assert runtime_quota.get_incident(conn, RT_A)["escalation_todo_id"] == first.id
+
+    runtime_quota.observe_provider_failure(
+        conn, task_id=task_b["id"], role="qa-alpha", run_id="r2",
+        failure_class="quota_exhausted",
+        failure_log_tail_ref=_log_ref("r2"),
+        now=base + timedelta(seconds=120))
+
+    todos = _open_blocker_todos(conn)
+    assert len(todos) == 1
+    current = todos[0]
+    assert current.id != first.id
+    old = human_todos.get(conn, first.id)
+    assert old.state is human_todos.HumanTodoState.SUPERSEDED
+    assert old.superseded_by == f"blocker::{current.object_id}::escalate"
+    incident = runtime_quota.get_incident(conn, RT_A)
+    assert incident["escalation_todo_id"] == current.id
 
 
 def test_manual_resume_does_not_clear_task_role_resets(env):

@@ -367,6 +367,7 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
         ).fetchall():
             runs_service.set_status(
                 conn, row["id"], "abandoned", ended_at=now_iso(),
+                failure_class="superseded",
                 from_statuses=run_status.ACTIVE_RUN_STATUSES)
     else:
         existing = runs_service.find_active_run(conn, task_id, planner, slice_key=None)
@@ -376,6 +377,7 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
             if str(existing.get("origin") or "") == "clarify":
                 runs_service.set_status(
                     conn, existing["id"], "abandoned", ended_at=now_iso(),
+                    failure_class="superseded",
                     from_statuses=run_status.ACTIVE_RUN_STATUSES)
             else:
                 return existing

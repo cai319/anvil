@@ -186,7 +186,7 @@ from anvil import api_models
 # breakdown/top_runs/metrics query fields, plus version-pinned info.version.
 # Re-captured for v1.87.2 version bump: info.version only.
 # Re-captured for v1.87.3 version bump: info.version only.
-OPENAPI_SHA256 = "9c7c8ed3a165b763ee2d55c103d6a408ae40f783f5d459e781c03f958f08b8a6"
+OPENAPI_SHA256 = "571c8b62a1d22e0eee3d7c259631639e9f9dff01781beaaa7ec5d6981d810578"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -302,7 +302,8 @@ def test_response_registry_is_unchanged():
     # Recaptured for #343: operator status/stop/resume and workflow
     # pause/terminate plus role rollback (+8).
     # Recaptured for #348: GET /tasks/{tid}/clarification/ledger (+1).
-    assert len(api_models.RESPONSE_MODELS) == 327
+    # Recaptured for v1.87.3: POST /human-todos/{todo_id}/dismiss (+1).
+    assert len(api_models.RESPONSE_MODELS) == 328
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

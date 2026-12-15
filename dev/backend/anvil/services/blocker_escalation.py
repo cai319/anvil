@@ -643,10 +643,94 @@ def get_open(conn: sqlite3.Connection, task_id: str) -> list:
         task_id=str(task_id))
 
 
+def runtime_quota_cards(conn: sqlite3.Connection) -> list:
+    """All open provider-limit escalation cards (across runtimes)."""
+    cards = []
+    for todo in human_todos.list_open(conn):
+        if (todo.source != PROVENANCE or todo.object_type != OBJECT_TYPE
+                or todo.action != ACTION):
+            continue
+        context = _existing_context(todo)
+        incident = context.get("runtime_quota_incident")
+        if (isinstance(incident, dict)
+                and str(incident.get("runtime_id") or "").strip()):
+            cards.append(todo)
+    return cards
+
+
+def _runtime_quota_cards(conn: sqlite3.Connection, runtime_id: str) -> list:
+    """Open provider-limit escalation cards belonging to a runtime incident."""
+    runtime_key = str(runtime_id or "").strip()
+    if not runtime_key:
+        return []
+    cards = []
+    for todo in runtime_quota_cards(conn):
+        context = _existing_context(todo)
+        incident = context.get("runtime_quota_incident")
+        if (isinstance(incident, dict)
+                and str(incident.get("runtime_id") or "") == runtime_key):
+            cards.append(todo)
+    return cards
+
+
+def resolve_escalation_todo(conn: sqlite3.Connection, todo_id: str, *,
+                            by: str = "system", note: str | None = None,
+                            now: str | None = None) -> bool:
+    """Close one blocker escalation through the catalogue seam (by row id)."""
+    todo = human_todos.get(conn, str(todo_id))
+    if todo is None:
+        raise LookupError(todo_id)
+    if (todo.source != PROVENANCE or todo.object_type != OBJECT_TYPE
+            or todo.action != ACTION):
+        raise ValueError(
+            f"human todo {todo_id} is not a blocker escalation shape")
+    return human_todo_sources.close(
+        conn, "blocker_escalation", object_id=todo.object_id,
+        action=ACTION, by=by, note=note or "blocker_resolved", now=now)
+
+
+def resolve_runtime_quota_cards(
+        conn: sqlite3.Connection, runtime_id: str, *,
+        by: str = "system", note: str = "runtime_circuit_resumed",
+        now: str | None = None) -> list[str]:
+    """Resolve every open provider-limit card for a runtime.
+
+    Runtime quota is runtime-scoped, not task-scoped: resuming the runtime (or
+    a successful recovery run) clears all cards left by older incidents of
+    that runtime, including cards whose incident row has since been replaced.
+    """
+    resolved: list[str] = []
+    for todo in _runtime_quota_cards(conn, runtime_id):
+        if human_todo_sources.close(
+                conn, "blocker_escalation", object_id=todo.object_id,
+                action=ACTION, by=by, note=note, now=now):
+            resolved.append(todo.id)
+    return resolved
+
+
+def supersede_runtime_quota_cards(
+        conn: sqlite3.Connection, runtime_id: str, *,
+        successor_key: list | tuple, now: str | None = None) -> list[str]:
+    """Point older open provider-limit cards at the new incident's card."""
+    successor = tuple(str(part) for part in successor_key)
+    superseded: list[str] = []
+    for todo in _runtime_quota_cards(conn, runtime_id):
+        if todo.key == successor:
+            continue
+        human_todos.supersede(
+            conn, todo.id, by_key=successor_key, now=now)
+        superseded.append(todo.id)
+    return superseded
+
+
 __all__ = [
     "ACTION", "BlockerEscalationError", "L2", "L3", "OBJECT_TYPE",
     "PLATFORM_FAILURE_CLASSES", "PROVIDER_LIMIT_FAILURE_CLASSES",
     "escalate", "escalate_from_record", "escalation_key",
     "escalation_object_id", "get_open", "normalize_fingerprint",
+    "resolve_escalation_todo",
     "resolve_for_task",
+    "resolve_runtime_quota_cards",
+    "runtime_quota_cards",
+    "supersede_runtime_quota_cards",
 ]

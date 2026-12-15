@@ -1786,6 +1786,9 @@
           },
           "recovery_count": {
             "type": "integer"
+          },
+          "recovery_reason": {
+            "type": "string"
           }
         },
         "required": [],
@@ -1830,6 +1833,9 @@
           },
           "recovery_count": {
             "type": "integer"
+          },
+          "recovery_reason": {
+            "type": "string"
           }
         },
         "required": [
@@ -1882,6 +1888,9 @@
           },
           "recovery_count": {
             "type": "integer"
+          },
+          "recovery_reason": {
+            "type": "string"
           }
         },
         "required": [],
@@ -1932,6 +1941,9 @@
           },
           "recovery_count": {
             "type": "integer"
+          },
+          "recovery_reason": {
+            "type": "string"
           }
         },
         "required": [],
@@ -1982,6 +1994,9 @@
           },
           "recovery_count": {
             "type": "integer"
+          },
+          "recovery_reason": {
+            "type": "string"
           }
         },
         "required": [],
@@ -2032,6 +2047,9 @@
           },
           "recovery_count": {
             "type": "integer"
+          },
+          "recovery_reason": {
+            "type": "string"
           }
         },
         "required": [],
@@ -2082,6 +2100,9 @@
           },
           "recovery_count": {
             "type": "integer"
+          },
+          "recovery_reason": {
+            "type": "string"
           }
         },
         "required": [],

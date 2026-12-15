@@ -136,6 +136,7 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
                 # 终态不可逆：已完成/失败的 submitted gate run 不能再改 abandoned。
                 runs_service.set_status(
                     conn, st["run_id"], "abandoned", ended_at=now,
+                    failure_class="workflow_terminated",
                     from_statuses=("created", "projecting", "running",
                                    "suspended", "submitted", "reviewing"))
             except Exception:  # noqa: BLE001

@@ -212,6 +212,7 @@ _RUN_PAYLOAD = {
     "failure_class": "string",
     "attempt_id": "string",
     "recovery_count": "integer",
+    "recovery_reason": "string",
 }
 _DECISION_PAYLOAD = {
     "decision": "string",

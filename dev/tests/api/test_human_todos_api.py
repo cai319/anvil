@@ -139,6 +139,28 @@ async def test_resolve_only_l3_and_ack_only_l4(client, app):
     assert acked.json()["state"] == "resolved"
 
 
+async def test_dismiss_only_blocker_escalation_todos(client, app):
+    blocker = await _seed_todo(
+        app, object_type="blocker", object_id="T-HT::-:provider_limit:old",
+        action="escalate", kind="l2_request", title="阻塞升级：配额",
+        source="blocker_escalation", task_id="T-HT",
+        context={"runtime_quota_incident": {"runtime_id": "rt-1"}})
+    gate = await _seed_todo(
+        app, object_type="task", object_id="T-HT", action="review",
+        kind="l1_gate")
+
+    rejected = await client.post(
+        f"{TODOS}/{gate}/dismiss", json={}, headers=human_headers())
+    assert rejected.status_code == 409
+
+    dismissed = await client.post(
+        f"{TODOS}/{blocker}/dismiss", json={"note": "stale card"},
+        headers=human_headers())
+    assert dismissed.status_code == 200, dismissed.text
+    assert dismissed.json()["state"] == "resolved"
+    assert dismissed.json()["resolved_by"] == "human"
+
+
 async def test_endpoints_are_human_only(client, app):
     todo = await _seed_todo(
         app, object_type="run", object_id="R-2", action="repair", kind="l3_ops")
@@ -147,6 +169,7 @@ async def test_endpoints_are_human_only(client, app):
             ("get", TODOS),
             ("get", f"{TODOS}/{todo}"),
             ("post", f"{TODOS}/{todo}/resolve"),
+            ("post", f"{TODOS}/{todo}/dismiss"),
             ("post", f"{TODOS}/{todo}/ack")):
         response = await getattr(client, method)(
             path, headers=auth_headers("pm"),

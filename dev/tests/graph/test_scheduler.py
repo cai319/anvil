@@ -873,6 +873,7 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
         "resolve_context_returns",
         "recover_failed_runs",
         "pump_created",
+        "autoheal",
         "repair_terminal_task_runs",
         "monitor",
         "clear_terminal_role_runs",
