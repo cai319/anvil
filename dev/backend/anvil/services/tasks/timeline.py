@@ -222,19 +222,34 @@ def _mention_delivery_read_model(
 # HumanTodo lifecycle audits are inbox mechanics (sync refreshes can be
 # frequent); the business decision/mention is already represented by its own
 # audit/activity row, so keep the conversation free of them.
+# Internal ordering key: fixed-width numeric id so Windows' coarse clock
+# (multiple rows sharing one created_at) never orders id 10000 before id 9999.
+# The public event key remains ``activity-<id>`` / ``audit-<id>`` for UI
+# anchors and deep links.
+_TIMELINE_ID_WIDTH = 12
 _TIMELINE_UNION_SQL = (
     "SELECT 'audit' AS src, id, role_slug, task_id, NULL AS run_id, "
     "action AS kind, payload_json, created_at, NULL AS event_id, "
     "NULL AS workflow_id, NULL AS step_id, NULL AS cycle_key, "
-    "NULL AS execution_no, 'audit-' || id AS sort_key "
+    "NULL AS execution_no, "
+    "printf('audit-%012d', id) AS sort_key "
     "FROM audit WHERE task_id=? AND action!='dispatch.decision' "
     "AND action NOT LIKE 'human_todo.%' "
     "UNION ALL "
     "SELECT 'activity' AS src, id, role_slug, task_id, run_id, kind, "
     "payload_json, created_at, event_id, workflow_id, step_id, cycle_key, "
-    "execution_no, 'activity-' || id AS sort_key "
+    "execution_no, printf('activity-%012d', id) AS sort_key "
     "FROM activities WHERE task_id=?"
 )
+
+
+def _normalize_timeline_key(key: str) -> str:
+    if not isinstance(key, str) or not key.startswith(("activity-", "audit-")):
+        raise ValueError("invalid timeline key")
+    src, raw_id = key.split("-", 1)
+    if not raw_id.isdigit():
+        raise ValueError("invalid timeline key")
+    return f"{src}-{int(raw_id):0{_TIMELINE_ID_WIDTH}d}"
 
 
 def _encode_timeline_cursor(ts: str, key: str) -> str:
@@ -257,11 +272,12 @@ def _decode_timeline_cursor(cursor: str) -> tuple[str, str]:
         raise ValueError("invalid timeline cursor")
     ts = data.get("ts")
     key = data.get("key")
-    if (not isinstance(ts, str) or not isinstance(key, str)
-            or not key.startswith(("activity-", "audit-"))
-            or not key.split("-", 1)[1].isdigit()):
+    if not isinstance(ts, str) or not isinstance(key, str):
         raise ValueError("invalid timeline cursor")
-    return ts, key
+    try:
+        return ts, _normalize_timeline_key(key)
+    except ValueError as exc:
+        raise ValueError("invalid timeline cursor") from exc
 
 
 def _timeline_entries(conn: sqlite3.Connection, tid: str,
@@ -316,33 +332,34 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
 
 
 def _resolve_after_cursor(conn: sqlite3.Connection, tid: str,
-                          after_id: str) -> tuple[str, str]:
-    """Resolve an incremental anchor into ``(created_at, sort_key)``.
+                          after_id: str) -> tuple[str, str, bool]:
+    """Resolve an incremental anchor into ``(created_at, sort_key, cursor)``.
 
     ``after_id`` may be the opaque continuation cursor returned by a previous
     incremental page or the raw timeline row key (``activity-<id>`` /
     ``audit-<id>``).  Unknown keys are rejected so a typo cannot silently
-    re-fetch the full history.
+    re-fetch the full history.  ``cursor`` tells whether the strict
+    continuation predicate or the raw-anchor same-timestamp predicate applies.
     """
     if not isinstance(after_id, str) or not after_id:
         raise ValueError("invalid timeline after_id")
     try:
-        return _decode_timeline_cursor(after_id)
+        ts, key = _decode_timeline_cursor(after_id)
+        return ts, key, True
     except ValueError:
         pass
-    key = after_id
-    if not key.startswith(("activity-", "audit-")):
-        raise ValueError("invalid timeline after_id")
-    src, raw_id = key.split("-", 1)
-    if not raw_id.isdigit():
-        raise ValueError("invalid timeline after_id")
+    try:
+        key = _normalize_timeline_key(after_id)
+    except ValueError as exc:
+        raise ValueError("invalid timeline after_id") from exc
+    src, raw_id = after_id.split("-", 1)
     table = "activities" if src == "activity" else "audit"
     row = conn.execute(
         f"SELECT created_at FROM {table} WHERE id=? AND task_id=?",
         (int(raw_id), tid)).fetchone()
     if row is None:
         raise ValueError("unknown timeline after_id")
-    return str(row["created_at"]), key
+    return str(row["created_at"]), key, False
 
 
 def timeline_page(conn: sqlite3.Connection, tid: str, *,
@@ -364,10 +381,22 @@ def timeline_page(conn: sqlite3.Connection, tid: str, *,
         raise ValueError("cursor and after_id cannot be combined")
     size = max(1, min(int(limit or 50), 200))
     if after_id is not None:
-        after_ts, after_key = _resolve_after_cursor(conn, tid, after_id)
+        after_ts, after_key, from_cursor = _resolve_after_cursor(
+            conn, tid, after_id)
+        if from_cursor:
+            where_sql = (
+                "(created_at > ? OR (created_at = ? AND sort_key > ?))")
+        else:
+            # Raw UI anchor: include every sibling sharing the anchor's
+            # timestamp except the anchor itself. Windows' ~15.6ms clock can
+            # put a newly appended row (even of the other source type or with
+            # a shorter lexical id) before the old anchor; the client merges
+            # duplicates by key, so nothing is missed.
+            where_sql = (
+                "(created_at > ? OR (created_at = ? AND sort_key <> ?))")
         rows = conn.execute(
             f"SELECT * FROM ({_TIMELINE_UNION_SQL}) "
-            "WHERE (created_at > ? OR (created_at = ? AND sort_key > ?)) "
+            f"WHERE {where_sql} "
             "ORDER BY created_at ASC, sort_key ASC LIMIT ?",
             (tid, tid, after_ts, after_ts, after_key, size + 1)).fetchall()
         has_more = len(rows) > size

@@ -242,3 +242,62 @@ async def test_timeline_after_id_rejects_garbage_and_missing_task(client):
     assert bad.status_code == 422, bad.text
     missing = await _get_incremental(client, "T-INC-MISSING", "activity-1")
     assert missing.status_code == 404, missing.text
+
+async def test_timeline_after_id_handles_coarse_clock_digit_boundary_and_source_tie(
+        client, app):
+    """Windows' 15.6ms clock produces many equal-timestamp rows.
+
+    Internal sort keys must order numeric ids (not ``activity-1000000`` before
+    ``activity-999999``), and a raw UI anchor must still see a newly appended
+    sibling of the other source type that sorts before the old anchor.
+    """
+    await _create_task(client, "T-INC-WIN")
+    same_ts = _ts(5)
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO activities (id, task_id, role_slug, kind, "
+            "payload_json, created_at) VALUES "
+            "(999999, 'T-INC-WIN', 'pm', 'comment', ?, ?)",
+            (json.dumps({"body": "before-digit"}), same_ts))
+        conn.execute(
+            "INSERT INTO activities (id, task_id, role_slug, kind, "
+            "payload_json, created_at) VALUES "
+            "(1000000, 'T-INC-WIN', 'pm', 'comment', ?, ?)",
+            (json.dumps({"body": "after-digit"}), same_ts))
+        cur = conn.execute(
+            "INSERT INTO audit (role_slug, task_id, action, payload_json, "
+            "created_at) VALUES ('pm', 'T-INC-WIN', 'task.event', '{}', ?)",
+            (same_ts,))
+        audit_id = int(cur.lastrowid)
+        conn.commit()
+        full = tasks_service.timeline(conn, "T-INC-WIN")
+    finally:
+        conn.close()
+    same_rows = [e for e in full if e["ts"] == same_ts]
+    assert [e["key"] for e in same_rows] == [
+        "activity-999999", "activity-1000000", f"audit-{audit_id}"]
+    # Raw anchor at the numeric boundary sees the larger id, not only the
+    # lexicographically greater audit row.
+    resp = await _get_incremental(client, "T-INC-WIN", "activity-999999")
+    assert resp.status_code == 200, resp.text
+    keys = {e["key"] for e in resp.json()["items"]}
+    assert "activity-1000000" in keys
+    assert f"audit-{audit_id}" in keys
+
+    # Now append a new activity after an audit anchor within the same stale
+    # coarse-clock timestamp: it sorts before the anchor but must be returned.
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO activities (id, task_id, role_slug, kind, "
+            "payload_json, created_at) VALUES "
+            "(1000001, 'T-INC-WIN', 'dev', 'comment', ?, ?)",
+            (json.dumps({"body": "same-tick-after-audit"}), same_ts))
+        conn.commit()
+    finally:
+        conn.close()
+    resp = await _get_incremental(client, "T-INC-WIN", f"audit-{audit_id}")
+    assert resp.status_code == 200, resp.text
+    assert "activity-1000001" in {
+        e["key"] for e in resp.json()["items"]}

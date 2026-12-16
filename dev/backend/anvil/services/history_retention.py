@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -684,8 +683,8 @@ class HistoryRetention:
         except OSError:
             return None
 
-    def _busy_workspace_refs(self) -> tuple[set[Path], set[str]]:
-        paths: set[Path] = set()
+    def _busy_workspace_refs(self) -> tuple[set[str], set[str]]:
+        paths: set[str] = set()
         task_keys: set[str] = set()
         try:
             rows = self.conn.execute(
@@ -698,15 +697,14 @@ class HistoryRetention:
             for key in ("workspace_path", "cwd"):
                 resolved = self._safe_resolve(row[key])
                 if resolved is not None:
-                    paths.add(resolved)
+                    paths.add(task_paths.norm_path_key(resolved))
         return paths, task_keys
 
     def _remove_directory(self, path: Path) -> bool:
         try:
             if path.is_symlink() or not path.is_dir():
                 return False
-            shutil.rmtree(path)
-            return True
+            return task_paths.remove_tree_strict(path)
         except OSError:
             return False
 
@@ -732,7 +730,7 @@ class HistoryRetention:
             root_resolved = root.resolve()
         except OSError:
             return []
-        referenced: set[Path] = set()
+        referenced: set[str] = set()
         try:
             for row in self.conn.execute(
                     "SELECT path, status FROM task_workspaces WHERE path IS NOT NULL "
@@ -744,13 +742,13 @@ class HistoryRetention:
                     continue
                 resolved = self._safe_resolve(row["path"])
                 if resolved is not None:
-                    referenced.add(resolved)
+                    referenced.add(task_paths.norm_path_key(resolved))
             for row in self.conn.execute(
                     "SELECT worktree_path FROM runs WHERE worktree_path IS NOT NULL "
                     "AND worktree_path <> ''"):
                 resolved = self._safe_resolve(row["worktree_path"])
                 if resolved is not None:
-                    referenced.add(resolved)
+                    referenced.add(task_paths.norm_path_key(resolved))
         except sqlite3.Error:
             pass
         slot_paths, slot_task_keys = self._busy_workspace_refs()
@@ -768,7 +766,8 @@ class HistoryRetention:
                 resolved_child.relative_to(root_resolved)
             except (OSError, ValueError):
                 continue
-            if resolved_child in referenced or resolved_child in slot_paths:
+            child_key = task_paths.norm_path_key(resolved_child)
+            if child_key in referenced or child_key in slot_paths:
                 continue
             task_id = child.name
             meta_path = child / ".anvil" / "workspace.json"
@@ -928,8 +927,8 @@ class HistoryRetention:
                     terminal_logs.append(candidate)
         for path in terminal_logs:
             try:
-                path.unlink()
-                removed.append(path.name)
+                if task_paths.unlink_file_strict(path):
+                    removed.append(path.name)
             except OSError:
                 pass
         # Busy role processes / context slots keep any non-run logs.
@@ -965,8 +964,8 @@ class HistoryRetention:
                 if run_id is not None:
                     if run_id not in run_ids:
                         try:
-                            path.unlink()
-                            orphans.append(name)
+                            if task_paths.unlink_file_strict(path):
+                                orphans.append(name)
                         except OSError:
                             pass
                     continue
@@ -979,8 +978,8 @@ class HistoryRetention:
                 try:
                     if path.stat().st_mtime >= cutoff_ts:
                         continue
-                    path.unlink()
-                    removed.append(name)
+                    if task_paths.unlink_file_strict(path):
+                        removed.append(name)
                 except OSError:
                     pass
         return removed, orphans
@@ -1084,15 +1083,16 @@ class HistoryRetention:
                 dirs.append(parent_backups)
         cutoff_ts = now_dt.timestamp() - max(0, policy.backups_days) * 86400
         removed: list[str] = []
-        seen_dirs: set[Path] = set()
+        seen_dirs: set[str] = set()
         for backups in dirs:
             try:
                 resolved_dir = backups.resolve()
             except OSError:
                 continue
-            if resolved_dir in seen_dirs or not backups.is_dir():
+            dir_key = task_paths.norm_path_key(resolved_dir)
+            if dir_key in seen_dirs or not backups.is_dir():
                 continue
-            seen_dirs.add(resolved_dir)
+            seen_dirs.add(dir_key)
             try:
                 entries = list(backups.iterdir())
             except OSError:
@@ -1103,8 +1103,8 @@ class HistoryRetention:
                 try:
                     if entry.stat().st_mtime >= cutoff_ts:
                         continue
-                    entry.unlink()
-                    removed.append(entry.name)
+                    if task_paths.unlink_file_strict(entry):
+                        removed.append(entry.name)
                 except OSError:
                     pass
         return removed
@@ -1130,16 +1130,21 @@ class HistoryRetention:
         job_cutoff = (
             now_dt - timedelta(days=policy.background_jobs_days)).isoformat()
 
+        # Commit after each table so a large historical table cannot hold the
+        # main DB write lock across the whole retention pass (Windows slow-disk
+        # runs otherwise starve pooled request connections).
         result["events"] = self._prune_events(events_cutoff, policy)
+        self._commit_quietly()
         result["audit"] = self._prune_audit(audit_cutoff, policy)
+        self._commit_quietly()
         result["leases"] = self._prune_leases(lease_cutoff, policy)
+        self._commit_quietly()
         result["lesson_retrieval_events"] = self._prune_lesson_retrieval(
             retrieval_cutoff)
+        self._commit_quietly()
         result["run_deliveries"] = self._prune_run_deliveries(delivery_cutoff)
+        self._commit_quietly()
         result["background_jobs"] = self._prune_background_jobs(job_cutoff)
-        # Release the main DB write transaction before graph/file cleanup so
-        # HTTP/worker connections waiting on the pool are not blocked behind
-        # filesystem walks or checkpoint maintenance.
         self._commit_quietly()
 
         cp_counts, graph_space = self._prune_checkpoints(now_dt, policy)

@@ -13,14 +13,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import config
 from ..util import new_id, now_iso, parse_utc
-from . import knowledge
+from . import knowledge, task_paths
 
 
 GLOBAL_TASK_KEY = "__global__"
@@ -296,7 +295,7 @@ def cleanup_stale(conn: sqlite3.Connection, *,
             continue
         try:
             if path.exists() and path.is_dir():
-                shutil.rmtree(path)
+                task_paths.remove_tree_strict(path)
         except OSError:
             # 删除失败保留行，下一轮再试。
             removed.pop()

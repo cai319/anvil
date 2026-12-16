@@ -65,6 +65,25 @@ describe("task event exact matching (#450)", () => {
     )).toBe(false);
   });
 
+  it("normalizes ISO timezone/format variants and backend monotonic suffixes", () => {
+    const target = { taskId: "T-1", version: "2026-01-01T00:00:10Z" };
+    // Same instant with +00:00 offset is equal, not newer.
+    expect(matchesTaskEvent(
+      taskEvent({ task_id: "T-1", version: "2026-01-01T00:00:10+00:00" }),
+      target,
+    )).toBe(false);
+    // Backend suffix makes a same-millisecond event strictly newer even when
+    // the timestamp serialization differs (Windows coarse clock).
+    expect(matchesTaskEvent(
+      taskEvent({ task_id: "T-1", version: "2026-01-01T00:00:10+00:00#000000000001" }),
+      target,
+    )).toBe(true);
+    expect(matchesTaskEvent(
+      taskEvent({ task_id: "T-1", version: "2026-01-01T00:00:09.999Z#000000000009" }),
+      target,
+    )).toBe(false);
+  });
+
   it("supports numeric task versions and legacy version-less events", () => {
     expect(matchesTaskEvent(
       taskEvent({ task_id: "T-1", version: 5 }), { taskId: "T-1", version: 4 },

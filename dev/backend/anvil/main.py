@@ -274,6 +274,34 @@ class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
 _UNSET = object()
 
 
+def _warn_frontend_build_version() -> None:
+    """Warn when the built frontend dist does not match the backend version.
+
+    v1.87.5 changed API response shapes (timeline page envelope, compact runs).
+    Windows source installs must rebuild the frontend; a missing/stale
+    ``dist/version.json`` would otherwise leave mismatched UI assets silently.
+    """
+    dist = Path(config.FRONTEND_DIST)
+    if not dist.is_dir():
+        return
+    marker = dist / "version.json"
+    try:
+        import json
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        built = str(data.get("version") or "") if isinstance(data, dict) else ""
+    except (OSError, ValueError):
+        built = ""
+    if not built:
+        logger.warning(
+            "frontend build version marker missing (%s); rebuild the frontend "
+            "from dev/frontend (version %s) to avoid API shape mismatch",
+            marker, VERSION)
+    elif built != str(VERSION):
+        logger.warning(
+            "frontend build version %s differs from backend %s; rebuild the "
+            "frontend from dev/frontend", built, VERSION)
+
+
 def create_app(
     cfg: dict | None = None,
     *,
@@ -384,6 +412,8 @@ def create_app(
             "ANVIL_TEST_AUTH is test-only and must not be enabled in the production server")
     if cfg.get("file_logging") is True:
         setup_logging()
+    if cfg.get("scheduler_enabled") or cfg.get("file_logging") is True:
+        _warn_frontend_build_version()
 
     # 常驻角色运行时（owner 2026-10-19）：生产入口（scheduler_enabled）默认启用；
     # 测试/纯 API 模式默认关闭（保持 one-shot 假进程可测），可用 ANVIL_PERSISTENT_RUNTIME 覆盖。

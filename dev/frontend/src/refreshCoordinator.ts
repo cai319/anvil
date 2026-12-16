@@ -389,10 +389,46 @@ export function taskEventVersion(
   return null;
 }
 
+interface ParsedVersion {
+  /** Numeric form when both sides are plain numbers (including numeric strings). */
+  numeric?: number;
+  /** Epoch ms for ISO timestamps (timezone/format normalized). */
+  time?: number;
+  /** Monotonic suffix emitted by the backend (~ `timestamp#000...1`). */
+  seq: number;
+}
+
+function parseVersion(value: string | number): ParsedVersion {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? { numeric: value, seq: 0 } : { seq: 0 };
+  }
+  if (/^-?\d+(\.\d+)?$/.test(value)) {
+    return { numeric: Number(value), seq: 0 };
+  }
+  let base = value;
+  let seq = 0;
+  const suffix = /^(.*)#(\d+)$/.exec(value);
+  if (suffix) {
+    base = suffix[1];
+    seq = Number(suffix[2]);
+  }
+  const parsed = Date.parse(base);
+  if (Number.isFinite(parsed)) {
+    return { time: parsed, seq };
+  }
+  return { seq: 0 };
+}
+
 function compareVersions(a: string | number, b: string | number): number {
-  const na = typeof a === "number" ? a : (/^-?\d+(\.\d+)?$/.test(a) ? Number(a) : NaN);
-  const nb = typeof b === "number" ? b : (/^-?\d+(\.\d+)?$/.test(b) ? Number(b) : NaN);
-  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  if (pa.numeric !== undefined && pb.numeric !== undefined) {
+    return pa.numeric - pb.numeric;
+  }
+  if (pa.time !== undefined && pb.time !== undefined) {
+    if (pa.time !== pb.time) return pa.time - pb.time;
+    return pa.seq - pb.seq;
+  }
   const sa = String(a);
   const sb = String(b);
   return sa < sb ? -1 : sa > sb ? 1 : 0;

@@ -29,7 +29,7 @@ class RuntimeProcessMixin:
     def _process_snapshot(self):
         """Return a cached process table snapshot for role RSS sampling."""
         interval = float(getattr(self, "rss_sample_interval_seconds", 0.0) or 0.0)
-        now = time.time()
+        now = time.monotonic()
         lock = getattr(self, "_rss_lock", None)
         if lock is None:
             return None
@@ -74,7 +74,7 @@ class RuntimeProcessMixin:
             r.rss_sampled_at = 0.0
             return 0
         pid = getattr(proc, "pid", None)
-        now = time.time()
+        now = time.monotonic()
         interval = float(getattr(self, "rss_sample_interval_seconds", 0.0) or 0.0)
         if (not force and r.rss_pid == pid and r.rss_sampled_at
                 and interval > 0 and now - r.rss_sampled_at < interval):
@@ -104,7 +104,7 @@ class RuntimeProcessMixin:
         interval = float(getattr(self, "rss_sample_interval_seconds", 0.0) or 0.0)
         if (r.rss_pid == pid and r.rss_sampled_at
                 and interval > 0
-                and time.time() - r.rss_sampled_at < interval):
+                and time.monotonic() - r.rss_sampled_at < interval):
             return int(r.rss_bytes or 0)
         return self._role_rss_bytes(r, force=True)
 

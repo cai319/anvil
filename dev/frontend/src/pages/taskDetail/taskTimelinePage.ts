@@ -24,10 +24,23 @@ export const EMPTY_TIMELINE_PAGE_STATE: TimelinePageState = {
   loadedEarlier: false,
 };
 
-/** Same ordering as the backend: chronological, then timeline key. */
+function timelineKeyOrder(key: string): [string, number] | null {
+  const match = /^(activity|audit)-(\d+)$/.exec(key);
+  if (!match) return null;
+  return [match[1], Number(match[2])];
+}
+
+/** Same ordering as the backend: chronological, then source + numeric id. */
 export function compareTimelineEvents(a: TimelineEvent, b: TimelineEvent): number {
   if (a.ts !== b.ts) return a.ts < b.ts ? -1 : 1;
   if (a.key === b.key) return 0;
+  const pa = timelineKeyOrder(a.key);
+  const pb = timelineKeyOrder(b.key);
+  if (pa && pb) {
+    if (pa[0] !== pb[0]) return pa[0] < pb[0] ? -1 : 1;
+    if (pa[1] !== pb[1]) return pa[1] - pb[1];
+    return 0;
+  }
   return a.key < b.key ? -1 : 1;
 }
 

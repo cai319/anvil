@@ -110,13 +110,13 @@ describe("task timeline pagination state", () => {
     });
   });
 
-  it("sorts ties by timeline key like the backend", () => {
+  it("sorts ties by source then numeric id like the backend", () => {
     const merged = mergeTimelineEvents(
       [ev("audit-2", "same"), ev("activity-10", "same")],
       [ev("activity-2", "same")],
     );
     expect(merged.map((e) => e.key)).toEqual([
-      "activity-10", "activity-2", "audit-2",
+      "activity-2", "activity-10", "audit-2",
     ]);
   });
 });

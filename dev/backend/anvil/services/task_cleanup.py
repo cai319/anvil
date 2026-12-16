@@ -9,7 +9,6 @@ idempotent fallback.
 from __future__ import annotations
 
 import logging
-import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any, Callable
@@ -26,15 +25,26 @@ def _add_unique(items: list[str], value: object) -> None:
         items.append(text)
 
 
+def _allowed_roots() -> tuple[str, ...]:
+    names = (
+        "DATA_DIR", "TASK_WORKSPACES_DIR", "AGENTS_DIR", "REPOS_DIR",
+        "SANDBOX_JOBS_DIR", "SANDBOX_INSTANCES_DIR", "CHANNELS_DIR",
+        "KNOWLEDGE_REPOS_DIR", "ROLE_EVAL_DIR",
+    )
+    roots: list[str] = []
+    for name in names:
+        value = getattr(config, name, None)
+        if value:
+            roots.append(str(value))
+    return tuple(roots)
+
+
 def _safe_path_ok(path: str) -> bool:
     text = str(path or "").strip()
     if not text or text in ("/", "\\"):
         return False
-    try:
-        resolved = Path(text).resolve()
-    except OSError:
-        return False
-    return resolved != Path(resolved.anchor)
+    from . import task_paths
+    return task_paths.path_within_roots(text, _allowed_roots())
 
 
 def capture_delete_plan(
@@ -135,14 +145,13 @@ def capture_delete_plan(
 
 def remove_path(path: str | Path) -> bool:
     """Remove one file/directory strictly (raising on failure, idempotent)."""
+    from . import task_paths
     target = Path(path)
     if not target.exists() and not target.is_symlink():
         return False
     if target.is_symlink() or target.is_file():
-        target.unlink()
-    else:
-        shutil.rmtree(target)
-    return True
+        return task_paths.unlink_file_strict(target)
+    return task_paths.remove_tree_strict(target)
 
 
 def execute_delete_cleanup_plan(

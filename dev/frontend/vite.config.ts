@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -9,9 +9,25 @@ const version = readFileSync(
   "utf8",
 ).trim();
 
+function emitVersionManifest() {
+  return {
+    name: "anvil-version-manifest",
+    apply: "build" as const,
+    closeBundle() {
+      // Backend startup warns when dist/version.json is missing or stale,
+      // catching Windows source upgrades that forgot to rebuild the frontend.
+      writeFileSync(
+        fileURLToPath(new URL("./dist/version.json", import.meta.url)),
+        JSON.stringify({ version }),
+        "utf8",
+      );
+    },
+  };
+}
+
 // Proxy API + SSE to the backend during dev（design §10：127.0.0.1:7317）。
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), emitVersionManifest()],
   define: {
     __ANVIL_VERSION__: JSON.stringify(version),
   },
