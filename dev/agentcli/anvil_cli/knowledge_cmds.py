@@ -114,7 +114,11 @@ def knowledge_cmd(
                 "knowledge fill 需要 --id <note-id>",
                 "例如 `anvil knowledge fill K-1 --title \"...\" --tldr \"...\" "
                 "--content-file body.md --field use_when=\"...\"`。")
-        payload: dict = {"title": title, "tldr": tldr, "fields": {}}
+        payload: dict = {"fields": {}}
+        if title is not None:
+            payload["title"] = title
+        if tldr is not None:
+            payload["tldr"] = tldr
         for raw in field or []:
             if "=" not in raw:
                 _usage_error(
@@ -378,7 +382,11 @@ def lesson_cmd(
             _usage_error(
                 "lesson fill 需要 lesson id",
                 "例如 `anvil lesson fill <id> --title \"...\" --field use_when=\"...\"`。")
-        payload = {"title": title, "tldr": tldr, "fields": fields}
+        payload: dict = {"fields": fields}
+        if title is not None:
+            payload["title"] = title
+        if tldr is not None:
+            payload["tldr"] = tldr
         if content_file:
             try:
                 payload["content"] = _read_text_file(content_file)

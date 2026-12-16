@@ -390,20 +390,24 @@ def _update_role_note(conn, role_slug: str, note_id: str, body: dict,
     fields = body.get("fields")
     merged_fields = current_fields if fields is None else {
         **current_fields, **(fields or {})}
-    content = body.get("content", row["content"])
+
+    def merged(key: str, current):
+        value = body.get(key)
+        return current if value is None else value
+
     services.memory.write_note(
-        conn, role_slug, row["path"], str(content or ""),
+        conn, role_slug, row["path"], str(merged("content", row["content"]) or ""),
         kind=row["kind"], scope="role",
         task_id=row["task_id"], source_task=row["source_task"],
-        tags=body.get("tags", jloads(row["tags_json"], [])),
+        tags=merged("tags", jloads(row["tags_json"], [])),
         repo=row["repo"], module=row["module"],
         slice_key=(row["cycle_key"] if "cycle_key" in row.keys() else None),
         confidence=row["confidence"] or 0.5, mode="replace", source=source,
         practice_task_id=row["practice_task_id"],
         practice_run_id=row["practice_run_id"], outcome=row["outcome"],
         status=row["status"],
-        title=body.get("title", row["title"]),
-        tldr=body.get("tldr", row["tldr"]),
+        title=merged("title", row["title"]),
+        tldr=merged("tldr", row["tldr"]),
         fields=merged_fields,
     )
     return services.knowledge.get_knowledge(conn, role_slug, note_id)
@@ -543,11 +547,12 @@ def fill_role_knowledge(note_id: str, body: dict, role: str | None = None,
             **jloads(row["fields_json"], {}),
             **(body.get("fields") or {}),
         }
+        title = row["title"] if body.get("title") is None else body.get("title")
+        tldr = row["tldr"] if body.get("tldr") is None else body.get("tldr")
+        content = row["content"] if body.get("content") is None else body.get("content")
         errors = services.knowledge_card.submission_errors(
             row["kind"] or "note",
-            str(body.get("title", row["title"]) or ""),
-            str(body.get("tldr", row["tldr"]) or ""),
-            str(body.get("content", row["content"]) or ""),
+            str(title or ""), str(tldr or ""), str(content or ""),
             fields, strict_kind=False)
         if errors:
             raise HTTPException(

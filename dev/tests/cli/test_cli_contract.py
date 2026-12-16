@@ -227,6 +227,17 @@ def test_content_file_accepts_windows_encodings(mock_backend, tmp_path, encoding
 
 
 @pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_knowledge_fill_omits_unset_title_tldr(mock_backend):
+    """未传 --title/--tldr 时不能发送 null，否则后端会把已有值判成缺失。"""
+    r = _run(["knowledge", "fill", "--id", "n1", "--field", "use_when=x"],
+             mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    body = _Handler.bodies[-1]
+    assert "title" not in body and "tldr" not in body
+    assert body["fields"] == {"use_when": "x"}
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
 def test_artifact_sync_cli_sends_template_payload(mock_backend):
     """artifact-sync 由父 step 角色直接创建：payload 带模板与血缘字段。"""
     r = _run(["task", "artifact-sync", "T-0001", "--parent-step", "S3",

@@ -586,6 +586,41 @@ async def test_role_knowledge_partial_fill_is_rejected_without_completing(
     assert state is not None and state["state"] != "completed"
 
 
+async def test_role_knowledge_fill_keeps_existing_title_and_tldr_on_null(
+        client, app):
+    """Explicit null title/tldr in fill must fall back to the stored values.
+
+    The CLI used to send ``"title": null, "tldr": null`` when those options
+    were omitted, so a complete field-only fill was rejected with 422.
+    """
+    await client.post(f"{API}/runtimes", json=runtime_payload())
+    await client.post(f"{API}/roles", json=role_payload())
+    created = await client.post(
+        f"{API}/me/notes",
+        json={"path": "modules/null-fill.md", "content": "旧正文",
+              "kind": "module_knowledge", "scope": "role",
+              "title": "旧标题", "tldr": "旧摘要",
+              "fields": {"use_when": "认证模块"}},
+        headers=auth_headers())
+    assert created.status_code == 200, created.text
+    note = created.json()
+
+    filled = await client.post(
+        f"{API}/me/knowledge/{note['id']}/fill",
+        params={"role": "qa-role"},
+        json={"title": None, "tldr": None,
+              "fields": {"expected_effect": "减少重复排查",
+                         "evidence": "任务 T-1 的实践记录"}},
+        headers=auth_headers("qa-role"))
+    assert filled.status_code == 200, filled.text
+    body = filled.json()
+    assert body["title"] == "旧标题"
+    assert body["tldr"] == "旧摘要"
+    assert body["fields"]["use_when"] == "认证模块"
+    assert body["fields"]["expected_effect"] == "减少重复排查"
+    assert body["ready"] is True
+
+
 async def test_knowledge_completion_job_is_deduplicated_and_reconciled(
         client, app):
     """同一目标只有一个 active job；目标删除后对账为 failed。"""
