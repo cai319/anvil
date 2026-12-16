@@ -801,6 +801,71 @@ describe("legacy/migrated loop metadata hardening", () => {
     expect(view.standalone).toHaveLength(0);
   });
 
+  it("groups legacy plan_slices plain slices by raw source_step_id", () => {
+    const rawSteps = [
+      step({ step_id: "P1", slice_kind: "plain", kind: "plan_slices" }),
+      step({ step_id: "F1" }),
+      step({
+        step_id: "P1.auth.execute", source_step_id: "P1",
+        cycle_key: "auth", slice_kind: "plain", status: "approved",
+      }),
+      step({
+        step_id: "P1.auth.verify", source_step_id: "P1",
+        cycle_key: "auth", slice_kind: "plain", status: "running",
+      }),
+      step({
+        step_id: "P1.pay.execute", source_step_id: "P1",
+        cycle_key: "pay", slice_kind: "plain", status: "pending",
+      }),
+    ];
+    const view = buildWorkflowViewModel({
+      workflow_id: "W-DYN",
+      task_id: "T-DYN",
+      loops: [],
+      cycles: [
+        { cycle_key: "auth", status: "running" },
+        { cycle_key: "pay", status: "pending" },
+      ],
+      slices: [
+        {
+          step_id: "P1", slice_id: "P1", cycle_key: "P1",
+          logical_step_id: "P1", slice_kind: "plain", status: "approved",
+        },
+        {
+          step_id: "F1", slice_id: "F1", cycle_key: "F1",
+          logical_step_id: "F1", slice_kind: "plain", status: "pending",
+        },
+        {
+          step_id: "P1.auth.execute", slice_id: "P1.auth.execute",
+          cycle_key: "auth", logical_step_id: "P1.auth.execute",
+          slice_kind: "plain", status: "approved",
+        },
+        {
+          step_id: "P1.auth.verify", slice_id: "P1.auth.verify",
+          cycle_key: "auth", logical_step_id: "P1.auth.verify",
+          slice_kind: "plain", status: "running",
+        },
+        {
+          step_id: "P1.pay.execute", slice_id: "P1.pay.execute",
+          cycle_key: "pay", logical_step_id: "P1.pay.execute",
+          slice_kind: "plain", status: "pending",
+        },
+      ],
+    }, { id: "W-DYN", task_id: "T-DYN", steps: rawSteps });
+    expect(view.source).toBe("slices");
+    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["P1"]);
+    expect(view.loops[0].cycles.map((cycle) => cycle.cycle_key))
+      .toEqual(["auth", "pay"]);
+    expect(view.loops[0].cycles[0].slices.map((slice) => slice.step_id))
+      .toEqual(["P1.auth.execute", "P1.auth.verify"]);
+    expect(view.loops[0].slices.every((slice) => slice.slice_kind === "loop_body"))
+      .toBe(true);
+    expect(view.standalone.map((slice) => slice.step_id)).toEqual(["P1", "F1"]);
+    expect(view.list_entries.map((entry) => (
+      entry.kind === "step" ? `step:${entry.slice.step_id}` : `loop:${entry.loop.loop_id}`
+    ))).toEqual(["step:P1", "loop:P1", "step:F1"]);
+  });
+
   it("never flattens orphan loop_body slices into standalone serial steps", () => {
     const view = buildWorkflowViewModel({
       workflow_id: "W-ORPHAN",

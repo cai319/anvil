@@ -2032,11 +2032,14 @@ class SystemDbPoolOut(BaseModel):
     limit: int = 0
     open: int = 0
     active: int = 0
+    in_use: int = 0
     idle: int = 0
     waiters: int = 0
     wait_count: int = 0
     wait_ms: float = 0.0
     wait_timeout_seconds: float = 0.0
+    oldest_lease_ms: float = 0.0
+    longest_hold_ms: float = 0.0
     peak_active: int = 0
     acquired_total: int = 0
     evicted_total: int = 0

@@ -22,6 +22,7 @@ import platform
 import re
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -58,6 +59,30 @@ class CanaryAdapter(Protocol):
         ...
 
 
+# Process-local CLI version probe cache: run_canary probes the executable
+# before every cache lookup; on slow process-spawn platforms that turned each
+# dispatch-guard check in a scheduler tick into seconds of subprocess IO.
+# Keyed by executable identity + probe args/parse with a short TTL so a CLI
+# upgrade (file mtime/size change or TTL expiry) is still picked up.
+_VERSION_PROBE_TTL_SECONDS = 60.0
+_VERSION_PROBE_CACHE: dict[tuple, tuple[float, str | None]] = {}
+_VERSION_PROBE_LOCK = threading.Lock()
+
+
+def clear_version_probe_cache() -> None:
+    with _VERSION_PROBE_LOCK:
+        _VERSION_PROBE_CACHE.clear()
+
+
+def _probe_cache_key(executable: str, args: list, parse: str) -> tuple:
+    try:
+        st = os.stat(executable)
+        file_sig: tuple | None = (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        file_sig = None
+    return (executable, tuple(str(a) for a in args), parse, file_sig)
+
+
 def _probe_cli_version(executable: str, definition: dict) -> str | None:
     """按运行时定义的 ``version_probe`` 探测版本；失败不影响金丝雀本身。
 
@@ -70,6 +95,12 @@ def _probe_cli_version(executable: str, definition: dict) -> str | None:
     vp = vp if isinstance(vp, dict) else {}
     args = vp.get("args") or ["--version"]
     parse = vp.get("parse") or _DEFAULT_VERSION_PARSE
+    cache_key = _probe_cache_key(executable, list(args), str(parse))
+    now = time.monotonic()
+    with _VERSION_PROBE_LOCK:
+        cached = _VERSION_PROBE_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < _VERSION_PROBE_TTL_SECONDS:
+            return cached[1]
     try:
         out = subprocess.run(
             [executable, *args], capture_output=True, text=True,
@@ -78,15 +109,19 @@ def _probe_cli_version(executable: str, definition: dict) -> str | None:
     except Exception:  # noqa: BLE001
         return None
     text = (out.stdout or "") + (out.stderr or "")
+    version = None
     if parse.startswith("regex:"):
         m = re.search(parse[len("regex:"):], text)
         if m:
-            return m.group(1)
-    # 探针正则未命中（或自定义格式）时提取完整版本，而不是截断到 x.y.z。
-    normalized = normalize_version(text)
-    if normalized:
-        return normalized
-    return text.strip().splitlines()[0][:80] if text.strip() else None
+            version = m.group(1)
+    if version is None:
+        # 探针正则未命中（或自定义格式）时提取完整版本，而不是截断到 x.y.z。
+        version = normalize_version(text)
+        if not version:
+            version = text.strip().splitlines()[0][:80] if text.strip() else None
+    with _VERSION_PROBE_LOCK:
+        _VERSION_PROBE_CACHE[cache_key] = (now, version)
+    return version
 
 
 class ClaudeCodeCanaryAdapter:

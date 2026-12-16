@@ -503,3 +503,21 @@ def test_probe_cli_version_fallback_extracts_full_version(monkeypatch):
     definition = {"version_probe": {"args": ["--version"], "parse": r"regex:^NOPE$"}}
     assert canary._probe_cli_version(
         "/bin/codex", definition) == "0.174.0-alpha.17"
+
+
+def test_probe_cli_version_caches_repeated_probes(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="codex-cli 9.8.7\n", stderr="")
+
+    monkeypatch.setattr(canary.subprocess, "run", fake_run)
+    canary.clear_version_probe_cache()
+    definition = {"version_probe": {"args": ["--version"]}}
+    assert canary._probe_cli_version("/bin/codex", definition) == "9.8.7"
+    assert canary._probe_cli_version("/bin/codex", definition) == "9.8.7"
+    assert len(calls) == 1
+    canary.clear_version_probe_cache()
+    assert canary._probe_cli_version("/bin/codex", definition) == "9.8.7"
+    assert len(calls) == 2

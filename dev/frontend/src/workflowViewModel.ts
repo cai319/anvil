@@ -154,6 +154,7 @@ function toSliceFromSlicesInput(
   const rawKind = text(raw.slice_kind);
   let loopId = textOrNull(
     raw.loop_item_id ?? raw.loop_id
+    ?? rawStep?.source_step_id
     ?? rawStep?.loop_item_id ?? null,
   );
   if (!loopId && (rawKind === "loop_body" || rawKind === "loop_slice")) {
@@ -571,7 +572,16 @@ function viewModelFromSlices(
     .filter((cycle) => Boolean(cycle) && typeof cycle === "object")
     .map((cycle) => {
       const cycleKey = text(cycle.cycle_key);
-      const loopId = textOrNull(cycle.loop_item_id ?? cycle.loop_id);
+      let loopId = textOrNull(cycle.loop_item_id ?? cycle.loop_id);
+      if (!loopId) {
+        // Legacy runtime plan_slices cycles carry no loop coordinate; recover
+        // it from the slices grouped under this cycle_key when unambiguous.
+        const owners = Array.from(new Set(
+          slices.filter((slice) => slice.cycle_key === cycleKey && slice.loop_id)
+            .map((slice) => slice.loop_id as string),
+        ));
+        if (owners.length === 1) loopId = owners[0];
+      }
       const cycleSlices = slicesByCycle.get(cycleIdentity(loopId, cycleKey)) ?? [];
       return toCycleFromSlicesInput(cycle, cycleSlices);
     });

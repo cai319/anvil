@@ -164,8 +164,8 @@ def _clarify_if_needed(conn, request: Request, tid: str, planner: str,
         replace_active=True, reason=reason)
     jobs_api.set_job_header(response, getattr(orchestrator, "last_job", None))
     state = services.clarification.get_state(conn, tid)
-    events.publish(
-        "task", {"id": tid, "kind": "clarify", "round": state["round"]})
+    events.publish_task(
+        conn, {"id": tid, "kind": "clarify", "round": state["round"]})
     return {"mode": "clarifying", "planner": planner,
             "clarification": state, "run": run}
 

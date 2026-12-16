@@ -764,8 +764,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                             replace_active=True,
                         )
                         woken.add(recipient)
-                        events.publish(
-                            "task",
+                        events.publish_task(
+                            conn,
                             {"id": tid, "kind": "plan", "planner": recipient})
                     except Exception:  # noqa: BLE001 —— 规划失败不阻断 mention
                         pass
@@ -800,8 +800,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             services.mentions.mark(conn, delivery_id, "woken", by="api")
         conn.commit()
     for recipient in recipients:
-        events.publish(
-            "task", {"id": tid, "kind": "mention", "target": recipient})
+        events.publish_task(
+            conn, {"id": tid, "kind": "mention", "target": recipient})
     return result
 
 

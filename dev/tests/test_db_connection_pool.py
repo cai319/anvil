@@ -433,3 +433,48 @@ def test_full_close_pool_resets_cumulative_stats_for_isolated_bounds(
         for conn in held:
             conn.close()
     assert db.pool_stats()["peak_active"] == 2
+
+
+def test_pool_reports_lease_age_and_holder_diagnostics_on_timeout(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("ANVIL_DB_POOL_SIZE", "1")
+    monkeypatch.setenv("ANVIL_DB_POOL_TIMEOUT_SECONDS", "0.05")
+    path = str(tmp_path / "holders.db")
+    db.connect(path).close()
+
+    held = db.open_conn(path)
+    try:
+        time.sleep(0.01)
+        live = db.pool_stats()
+        assert live["in_use"] == 1
+        assert live["active"] == 1
+        assert live["oldest_lease_ms"] > 0
+        with pytest.raises(PoolTimeoutError) as excinfo:
+            db.open_conn(path)
+        message = str(excinfo.value)
+        assert "holders:" in message
+        assert "held" in message
+    finally:
+        held.close()
+    after = db.pool_stats()
+    assert after["in_use"] == 0
+    assert after["oldest_lease_ms"] == 0
+    assert after["longest_hold_ms"] > 0
+
+
+@pytest.mark.asyncio
+async def test_pool_timeout_returns_503_with_retry_after(
+        client, app, monkeypatch):
+    from tests.conftest import API, human_headers
+
+    monkeypatch.setenv("ANVIL_DB_POOL_SIZE", "1")
+    monkeypatch.setenv("ANVIL_DB_POOL_TIMEOUT_SECONDS", "0.05")
+    db.close_pool()
+    held = db.open_conn(app.state.db_path)
+    try:
+        response = await client.get(f"{API}/me", headers=human_headers())
+        assert response.status_code == 503, response.text
+        assert response.headers.get("retry-after") == "1"
+        assert "timed out" in response.json()["detail"]
+    finally:
+        held.close()

@@ -81,3 +81,20 @@ async def test_task_event_version_is_strictly_newer_on_coarse_clock(
         if topic == "task" and payload.get("kind") == "comment")
     assert task_event["version"] == f"{fixed}#000000000001"
     assert task_event["version"] > created["updated_at"]
+
+
+async def test_mention_publishes_canonical_task_event(client, monkeypatch):
+    r = await client.post(
+        f"{API}/tasks", json=task_payload(id_="T-MENTION"), headers=auth_headers())
+    assert r.status_code == 201, r.text
+    published = _published(monkeypatch)
+    mention = await client.post(
+        f"{API}/tasks/T-MENTION/mention", headers=human_headers(),
+        json={"target": "human", "message": "please check"})
+    assert mention.status_code == 200, mention.text
+    task_event = next(
+        payload for topic, payload in published
+        if topic == "task" and payload.get("kind") == "mention")
+    assert task_event["id"] == "T-MENTION"
+    assert task_event["task_id"] == "T-MENTION"
+    assert task_event["version"] >= mention.json()["updated_at"]

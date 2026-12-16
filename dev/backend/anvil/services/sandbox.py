@@ -52,6 +52,11 @@ def reset_for_tests(backend: Any = None) -> None:
     """测试注入 FakeBackend；生产不使用。"""
     global _backend
     _backend = backend
+    try:
+        from ..sandbox import canary as sandbox_canary
+        sandbox_canary.clear_version_probe_cache()
+    except Exception:  # noqa: BLE001 —— 测试清理不阻断
+        pass
 
 
 def new_instance_id() -> str:

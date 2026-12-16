@@ -15027,6 +15027,11 @@ export interface components {
              */
             active: number;
             /**
+             * In Use
+             * @default 0
+             */
+            in_use: number;
+            /**
              * Idle
              * @default 0
              */
@@ -15051,6 +15056,16 @@ export interface components {
              * @default 0
              */
             wait_timeout_seconds: number;
+            /**
+             * Oldest Lease Ms
+             * @default 0
+             */
+            oldest_lease_ms: number;
+            /**
+             * Longest Hold Ms
+             * @default 0
+             */
+            longest_hold_ms: number;
             /**
              * Peak Active
              * @default 0

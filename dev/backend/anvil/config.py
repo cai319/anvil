@@ -131,7 +131,7 @@ DB_POOL_ENABLED = _env("ANVIL_DB_POOL", "1") != "0"
 # stays bounded (~2 MiB), so 16 connections stay well inside the RSS budget.
 _DEFAULT_DB_POOL_SIZE = "16" if sys.platform.startswith("win") else "8"
 DB_POOL_SIZE = int(_env("ANVIL_DB_POOL_SIZE", _DEFAULT_DB_POOL_SIZE))
-DB_POOL_TIMEOUT_SECONDS = float(_env("ANVIL_DB_POOL_TIMEOUT_SECONDS", "10"))
+DB_POOL_TIMEOUT_SECONDS = float(_env("ANVIL_DB_POOL_TIMEOUT_SECONDS", "2"))
 
 # 运行超时（秒）：monitor 对超过此时长仍 running 的 run 终止并标 failed（防 agent 卡死）。
 RUN_TIMEOUT_SECONDS = float(_env("ANVIL_RUN_TIMEOUT", "600"))

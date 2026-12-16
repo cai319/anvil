@@ -23,10 +23,15 @@ Design notes:
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
+import sys
 import threading
 import time
+import traceback
 from typing import Callable
+
+logger = logging.getLogger("anvil.db.pool")
 
 
 class PoolTimeoutError(TimeoutError):
@@ -40,6 +45,9 @@ class PooledConnection(sqlite3.Connection):
     _path: str = ""
     _state: str = "init"  # init | leased | releasing | idle | closing | closed
     _file_identity: tuple[int, int] | None = None
+    _leased_at: float | None = None
+    _lease_thread_id: int | None = None
+    _lease_thread_name: str = ""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -47,6 +55,9 @@ class PooledConnection(sqlite3.Connection):
         self._path = ""
         self._state = "init"
         self._file_identity = None
+        self._leased_at = None
+        self._lease_thread_id = None
+        self._lease_thread_name = ""
 
     def _require_usable(self) -> None:
         if self._state not in ("init", "leased"):
@@ -141,6 +152,7 @@ class ConnectionPool:
         self._evicted_total = 0
         self._evicted_for_capacity = 0
         self._closed_idle_total = 0
+        self._longest_hold_ms = 0.0
 
     def _limits(self) -> tuple[int, float]:
         limit, timeout = self._settings()
@@ -172,8 +184,7 @@ class ConnectionPool:
                         self._evicted_total += 1
                         stale.append(candidate)
                         continue
-                    candidate._state = "leased"
-                    candidate._pool = self
+                    self._mark_leased_locked(candidate)
                     self._active += 1
                     self._peak_active = max(self._peak_active, self._active)
                     self._acquired_total += 1
@@ -205,9 +216,19 @@ class ConnectionPool:
                             if remaining <= 0:
                                 if waited:
                                     self._wait_ms += (now - started) * 1000.0
-                                raise PoolTimeoutError(
+                                holders = self._holder_diagnostics_locked()
+                                summary = "; ".join(
+                                    f"{h['thread']} held {h['held_ms']:.0f}ms "
+                                    f"at {h['site']}"
+                                    for h in holders[:3]) or "none"
+                                message = (
                                     f"timed out after {timeout:.3f}s waiting for "
-                                    f"a DB connection (pool size {limit})")
+                                    f"a DB connection (pool size {limit}); "
+                                    f"holders: {summary}")
+                                logger.warning(
+                                    "db pool acquire timeout %s holders=%s",
+                                    message, holders)
+                                raise PoolTimeoutError(message)
                             if not waited:
                                 waited = True
                                 self._wait_count += 1
@@ -259,6 +280,7 @@ class ConnectionPool:
                 conn._path = path
                 conn._state = "leased"
                 self._all[id(conn)] = conn
+                self._mark_leased_locked(conn)
                 self._active += 1
                 self._peak_active = max(self._peak_active, self._active)
                 self._acquired_total += 1
@@ -268,11 +290,50 @@ class ConnectionPool:
                     self._wait_ms += (time.monotonic() - started) * 1000.0
             return conn
 
+    def _mark_leased_locked(self, conn: PooledConnection) -> None:
+        conn._state = "leased"
+        conn._pool = self
+        conn._leased_at = time.monotonic()
+        conn._lease_thread_id = threading.get_ident()
+        conn._lease_thread_name = threading.current_thread().name
+
+    def _holder_diagnostics_locked(self) -> list[dict]:
+        """Snapshot active lease holders (age + current stack) for timeout logs."""
+        now = time.monotonic()
+        names = {t.ident: t.name for t in threading.enumerate()}
+        frames = sys._current_frames()
+        out: list[dict] = []
+        for conn in self._all.values():
+            if conn._state != "leased":
+                continue
+            leased_at = conn._leased_at or now
+            tid = conn._lease_thread_id
+            frame = frames.get(tid) if tid is not None else None
+            stack = [
+                f"{item.filename}:{item.lineno} in {item.name}"
+                for item in (traceback.extract_stack(frame)[-5:] if frame else [])
+            ]
+            out.append({
+                "thread": conn._lease_thread_name
+                or names.get(tid, str(tid or "unknown")),
+                "thread_id": tid,
+                "path": conn._path,
+                "held_ms": round((now - leased_at) * 1000.0, 1),
+                "site": stack[-1] if stack else "unknown",
+                "stack": stack,
+            })
+        out.sort(key=lambda item: item["held_ms"], reverse=True)
+        return out
+
     def release(self, conn: PooledConnection) -> None:
         with self._cond:
             if conn._state != "leased":
                 return
             conn._state = "releasing"
+            held_ms = (
+                (time.monotonic() - conn._leased_at) * 1000.0
+                if conn._leased_at is not None else 0.0)
+            self._longest_hold_ms = max(self._longest_hold_ms, held_ms)
 
         broken = False
         try:
@@ -296,6 +357,9 @@ class ConnectionPool:
             else:
                 conn._state = "idle"
                 conn._pool = self
+                conn._leased_at = None
+                conn._lease_thread_id = None
+                conn._lease_thread_name = ""
                 self._idle.setdefault(conn._path, []).append(conn)
             self._cond.notify_all()
         if hard_close:
@@ -339,21 +403,32 @@ class ConnectionPool:
             self._evicted_total = 0
             self._evicted_for_capacity = 0
             self._closed_idle_total = 0
+            self._longest_hold_ms = 0.0
 
     def stats(self) -> dict:
         limit, timeout = self._limits()
         with self._cond:
             open_count = len(self._all) + self._opening
             idle = sum(len(entries) for entries in self._idle.values())
+            now = time.monotonic()
+            oldest_lease_ms = max(
+                ((now - conn._leased_at) * 1000.0
+                 for conn in self._all.values()
+                 if conn._state == "leased" and conn._leased_at is not None),
+                default=0.0,
+            )
             return {
                 "limit": limit,
                 "open": open_count,
                 "active": self._active,
+                "in_use": self._active,
                 "idle": idle,
                 "waiters": self._waiters,
                 "wait_count": self._wait_count,
                 "wait_ms": round(self._wait_ms, 3),
                 "wait_timeout_seconds": timeout,
+                "oldest_lease_ms": round(oldest_lease_ms, 3),
+                "longest_hold_ms": round(self._longest_hold_ms, 3),
                 "peak_active": self._peak_active,
                 "acquired_total": self._acquired_total,
                 "evicted_total": self._evicted_total,

@@ -376,7 +376,9 @@ class Scheduler(
         self._state_dirty = False
         cadence_now = self._monotonic()
         # 每日备份已移出调度线程（见 _backup_loop），tick 不再同步执行备份 I/O。
-        conn = open_conn(self.db_path)
+        # 调度 tick 可能跨多个慢 phase 长时间持连接；使用独立连接，避免占用
+        # 请求路径的共享连接池槽位（#446）。
+        conn = open_conn(self.db_path, pooled=False)
         changes_before = conn.total_changes
         changed = False
         phases_run = 0

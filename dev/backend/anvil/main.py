@@ -20,10 +20,11 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import config, perf_metrics, run_status
@@ -32,7 +33,7 @@ from .api import (
     human_todos, jobs,
     actions, agent_inbox, board, check_jobs, context_fit, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, planning_feedback, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
-from .db import close_pool, connect, open_conn
+from .db import PoolTimeoutError, close_pool, connect, open_conn
 from .deps import close_request_conn, token_is_valid
 from .services import background_jobs as background_jobs_service
 from .services import daemon as daemon_service
@@ -246,13 +247,25 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
                         token = request.query_params.get("token")
                     if not token:
                         return JSONResponse({"detail": "missing X-Anvil-Session"}, status_code=401)
-                    if not token_is_valid(request, token):
+                    # Token validation queries the session table; run it in the
+                    # request threadpool so a DB-pool wait never blocks the event
+                    # loop (and every other coroutine on it).
+                    try:
+                        valid = await run_in_threadpool(
+                            token_is_valid, request, token)
+                    except PoolTimeoutError as exc:
+                        return JSONResponse(
+                            {"detail": str(exc) or "database busy; retry shortly"},
+                            status_code=503,
+                            headers={"Retry-After": "1"},
+                        )
+                    if not valid:
                         return JSONResponse({"detail": "invalid X-Anvil-Session"}, status_code=401)
             return await call_next(request)
         finally:
             # 请求级连接由鉴权首次打开、get_db 复用，响应结束后归还连接池。
             try:
-                close_request_conn(request)
+                await run_in_threadpool(close_request_conn, request)
             finally:
                 perf_metrics.request_finished()
 
@@ -558,6 +571,17 @@ def create_app(
     if bg_manager is not None and hasattr(bg_manager, "set_runtime_provider"):
         bg_manager.set_runtime_provider(lambda: app.state)
     app.state.background_jobs = bg_manager
+
+    @app.exception_handler(PoolTimeoutError)
+    async def _db_pool_timeout_handler(
+            request: Request, exc: PoolTimeoutError) -> JSONResponse:
+        # The pool now waits only briefly by default; surface saturation as a
+        # retryable 503 instead of a multi-second hang that ends in a 500.
+        return JSONResponse(
+            {"detail": str(exc) or "database busy; retry shortly"},
+            status_code=503,
+            headers={"Retry-After": "1"},
+        )
 
     app.add_middleware(_LocalTokenMiddleware)
     app.add_middleware(_SecurityHeadersMiddleware)

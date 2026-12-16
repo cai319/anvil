@@ -486,21 +486,31 @@ export function useTaskDetailData(id: string) {
       });
       return { page: latest, incremental: false };
     };
+    // 每个资源独立落地：大时间线/慢请求不会阻塞简报、runs、决策各自先渲染。
+    const expectedId = timelineIdRef.current;
     return Promise.all([
-      loadTimeline(),
-      queries.taskRuns(id, { signal }),
-      api.getClarification(id).catch(() => null),
-      api.listTaskDecisions(id).catch(() => []),
+      loadTimeline().then((timelineResult) => {
+        if (timelineIdRef.current !== expectedId) return;
+        applyTimelineState(timelineResult.incremental
+          ? applyTimelineDeltaPage(timelineStateRef.current, timelineResult.page)
+          : applyLatestTimelinePage(timelineStateRef.current, timelineResult.page));
+      }),
+      queries.taskRuns(id, { signal }).then((nextRuns) => {
+        if (timelineIdRef.current !== expectedId) return;
+        applyRuns(t, nextRuns);
+      }),
+      api.getClarification(id).then((clarificationState) => {
+        if (timelineIdRef.current === expectedId) setClarification(clarificationState);
+      }).catch(() => {
+        if (timelineIdRef.current === expectedId) setClarification(null);
+      }),
+      api.listTaskDecisions(id).then((decisionsState) => {
+        if (timelineIdRef.current === expectedId) setDecisions(decisionsState);
+      }).catch(() => {
+        if (timelineIdRef.current === expectedId) setDecisions([]);
+      }),
       refreshDrafts(),
-    ]).then(([timelineResult, nextRuns, clarificationState, decisionsState]) => {
-      if (timelineIdRef.current !== id) return;
-      applyTimelineState(timelineResult.incremental
-        ? applyTimelineDeltaPage(timelineStateRef.current, timelineResult.page)
-        : applyLatestTimelinePage(timelineStateRef.current, timelineResult.page));
-      applyRuns(t, nextRuns);
-      setClarification(clarificationState);
-      setDecisions(decisionsState);
-    });
+    ]).then(() => undefined);
   }, [id, applyRuns, refreshDrafts, applyTimelineState]);
 
   /** 向更早加载一页时间线（按游标；不重拉完整历史）。 */

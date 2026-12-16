@@ -26,7 +26,7 @@ from .queries import count_legacy_failed_workflows
 _DEFAULT_CACHE_SIZE = -2000  # 2 MiB page cache per connection
 _DEFAULT_MMAP_SIZE = 0       # disabled by default (byte budget)
 _DEFAULT_POOL_SIZE = 8
-_DEFAULT_POOL_TIMEOUT_SECONDS = 10.0
+_DEFAULT_POOL_TIMEOUT_SECONDS = 2.0
 
 
 def schema_version(conn: sqlite3.Connection) -> int | None:
@@ -426,14 +426,18 @@ def connect(path: str) -> sqlite3.Connection:
         raise
 
 
-def open_conn(path: str) -> sqlite3.Connection:
+def open_conn(path: str, *, pooled: bool = True) -> sqlite3.Connection:
     """Lease a request connection from the process-owned bounded pool (#446).
 
     For file databases this reuses warm connections returned by ``close()``;
     ``close()`` rolls back any unfinished transaction and returns the lease.
     In-memory/temp databases stay unpooled so each connection keeps its own
     isolated database, and ``ANVIL_DB_POOL=0`` rolls back to direct opens.
+
+    ``pooled=False`` is reserved for long-lived background loops (scheduler):
+    they get a dedicated bounded connection so a slow phase cannot occupy a
+    slot needed by HTTP request bursts.
     """
-    if _is_ephemeral_db(path) or not _pool_enabled():
+    if not pooled or _is_ephemeral_db(path) or not _pool_enabled():
         return _raw_connect(path)
     return _POOL.acquire(path)

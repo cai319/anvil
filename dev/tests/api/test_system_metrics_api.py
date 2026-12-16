@@ -22,8 +22,9 @@ async def test_system_metrics_exposes_rss_pool_and_request_readings(client):
     assert body["rss_mib"] > 0
 
     pool = body["pool"]
-    for key in ("enabled", "limit", "open", "active", "idle", "waiters",
-                "wait_count", "wait_ms", "peak_active", "cache_size",
+    for key in ("enabled", "limit", "open", "active", "in_use", "idle",
+                "waiters", "wait_count", "wait_ms", "oldest_lease_ms",
+                "longest_hold_ms", "peak_active", "cache_size",
                 "mmap_size_bytes"):
         assert key in pool, key
     assert pool["limit"] >= 1

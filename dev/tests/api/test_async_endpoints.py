@@ -119,3 +119,57 @@ async def test_import_role_does_not_block_read_endpoint(client, monkeypatch):
     await _assert_read_completes_while_import_blocked(
         client, monkeypatch, role_export, "import_role", make_request,
         "/rsi/suite/status", 200)
+
+
+@pytest.mark.asyncio
+async def test_auth_pool_wait_does_not_block_event_loop(tmp_path, monkeypatch):
+    """Token validation DB work runs in the threadpool, not the event loop."""
+    import httpx
+    from anvil import config, main as main_mod
+    from anvil import db as db_mod
+
+    monkeypatch.setenv("ANVIL_TEST_AUTH", "0")
+    monkeypatch.setattr(config, "AUTH_TOKEN", "human-token-for-tests-123456")
+    app = main_mod.create_app({
+        "db_url": f"sqlite+aiosqlite:///{tmp_path}/auth-loop.db",
+        "test_auth": False,
+    })
+    started = threading.Event()
+    release = threading.Event()
+    real_valid = main_mod.token_is_valid
+
+    def slow_token_is_valid(request, token):
+        started.set()
+        release.wait(timeout=2.0)
+        return real_valid(request, token)
+
+    monkeypatch.setattr(main_mod, "token_is_valid", slow_token_is_valid)
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            ticks = 0
+            running = True
+
+            async def ticker():
+                nonlocal ticks
+                while running:
+                    ticks += 1
+                    await asyncio.sleep(0.01)
+
+            tick_task = asyncio.create_task(ticker())
+            timer = threading.Timer(0.25, release.set)
+            timer.start()
+            try:
+                response = await asyncio.wait_for(
+                    c.get(f"{API}/me", headers={"X-Anvil-Session": "human-token-for-tests-123456",
+                                                "X-Anvil-Role": "human"}),
+                    timeout=5.0)
+            finally:
+                timer.cancel()
+                running = False
+                await tick_task
+            assert started.is_set()
+            assert response.status_code == 200, response.text
+            assert ticks >= 5, "event loop was blocked while token validation waited"
+    finally:
+        db_mod.close_pool()

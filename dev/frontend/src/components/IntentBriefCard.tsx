@@ -443,6 +443,13 @@ export function IntentBriefCard({
                 onClick={() => { setExpanded(true); setEditing((v) => !v); }}>
                 {editing ? "完成编辑" : "编辑"}
               </button>
+              {needsAck && !ackOpen && (
+                <button className="small ibc-control" disabled={busy}
+                  title="确认已接受简报中的开放问题（等价于展开并勾选底部复选框）"
+                  onClick={() => setAckOpen(true)}>
+                  接受开放问题
+                </button>
+              )}
               <button className="small ibc-control" disabled={busy}
                 title="只读查看工作区里的 brief.json；导入后仍需结构化确认"
                 onClick={previewWorkspaceBrief}>
