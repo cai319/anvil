@@ -70,6 +70,7 @@ _ACTIVE_TASK_STATUSES = ("todo", "in_progress", "in_review")
 _TERMINAL_TASK_STATUSES = ("done", "closed")
 _GRAPH_TABLES = ("checkpoints", "writes", "checkpoint_blobs")
 _DELETE_CHUNK = 500
+_INCREMENTAL_VACUUM_PAGES = 4096
 _GRAPH_DB_PATHS: dict[str, str] = {}
 
 
@@ -312,13 +313,22 @@ def _maintain_sqlite(
             auto = 0
         try:
             if auto == 2:
-                # Consume the result rows so the pragma actually runs.
-                conn.execute("PRAGMA incremental_vacuum(1000000)").fetchall()
+                # Consume the result rows so the pragma actually runs. Bound
+                # each pass so a large backlog cannot hold the write lock for
+                # tens of seconds while requests are waiting on the pool.
+                conn.execute(
+                    f"PRAGMA incremental_vacuum({_INCREMENTAL_VACUUM_PAGES})"
+                ).fetchall()
+                stats["vacuumed"] = True
+                stats["auto_vacuum"] = 2
             else:
-                conn.execute("PRAGMA auto_vacuum=INCREMENTAL").fetchall()
-                conn.execute("VACUUM")
-            stats["vacuumed"] = True
-            stats["auto_vacuum"] = 2
+                # Switching auto_vacuum requires a full VACUUM that rewrites the
+                # whole file under an exclusive lock. On large Windows DBs that
+                # blocked every request (8-connection pool) for 30s+; keep
+                # runtime maintenance online-safe and leave offline compaction
+                # to the upgrade tooling.
+                stats["vacuumed"] = False
+                stats["vacuum_skipped"] = "offline_compaction_required"
         except sqlite3.OperationalError as exc:
             stats["vacuum_error"] = str(exc)
     if analyze:
@@ -339,7 +349,10 @@ def _maintain_sqlite(
         mode_row = conn.execute("PRAGMA journal_mode").fetchone()
         mode = str(mode_row[0] if mode_row is not None else "").lower()
         if mode == "wal":
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            # PASSIVE never blocks behind readers and can release the main
+            # lock immediately; TRUNCATE could stall for busy_timeout while
+            # request connections are holding pooled leases.
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
             stats["wal_checkpointed"] = True
     except sqlite3.OperationalError:
         pass
@@ -390,11 +403,15 @@ def _delete_graph_threads(
                 removed = int(cur.rowcount or 0)
                 counts[table] = counts.get(table, 0) + removed
                 deleted_total += removed
+            # Short transactions let live run checkpoints interleave instead
+            # of blocking behind one huge graph transaction.
+            graph_conn.commit()
         graph_conn.commit()
         if deleted_total:
             space = _maintain_sqlite(
                 graph_conn, deleted=deleted_total, vacuum=vacuum,
-                analyze=analyze, analyze_tables=tables)
+                analyze=analyze,
+                analyze_tables=[t for t in tables if counts.get(t, 0) > 0])
     except sqlite3.Error:
         logger.debug("graph checkpoint cleanup failed", exc_info=True)
         try:
@@ -463,6 +480,12 @@ class HistoryRetention:
 
     def _effective_policy(self) -> RetentionPolicy:
         return self.policy or RetentionPolicy.from_config()
+
+    def _commit_quietly(self) -> None:
+        try:
+            self.conn.commit()
+        except sqlite3.Error:
+            pass
 
     # -- database retention -------------------------------------------------
 
@@ -1114,6 +1137,10 @@ class HistoryRetention:
             retrieval_cutoff)
         result["run_deliveries"] = self._prune_run_deliveries(delivery_cutoff)
         result["background_jobs"] = self._prune_background_jobs(job_cutoff)
+        # Release the main DB write transaction before graph/file cleanup so
+        # HTTP/worker connections waiting on the pool are not blocked behind
+        # filesystem walks or checkpoint maintenance.
+        self._commit_quietly()
 
         cp_counts, graph_space = self._prune_checkpoints(now_dt, policy)
         for table in _GRAPH_TABLES:
@@ -1122,11 +1149,14 @@ class HistoryRetention:
 
         expired_workspaces = self._cleanup_expired_workspaces(now_dt, policy)
         orphan_workspaces = self._cleanup_orphan_workspaces(now_dt, policy)
+        self._commit_quietly()
         orphan_worktrees = self._cleanup_orphan_worktrees(now_dt, policy)
         expired_homes = self._cleanup_expired_run_homes(now_dt, policy)
         orphan_homes = self._cleanup_orphan_run_homes()
+        self._commit_quietly()
         logs_removed, orphan_logs = self._cleanup_role_logs(now_dt, policy)
         sandbox = self._cleanup_sandbox(now_dt, policy)
+        self._commit_quietly()
         backups = self._cleanup_backups(now_dt, policy)
 
         result["task_workspaces"] = len(expired_workspaces) + len(orphan_workspaces)
@@ -1170,9 +1200,12 @@ class HistoryRetention:
             self.conn, deleted=deleted_rows,
             vacuum=policy.vacuum_enabled,
             analyze=policy.analyze_enabled,
-            analyze_tables=("events", "audit", "leases",
-                            "lesson_retrieval_events", "run_deliveries",
-                            "background_jobs"))
+            analyze_tables=tuple(
+                table for table in (
+                    "events", "audit", "leases",
+                    "lesson_retrieval_events", "run_deliveries",
+                    "background_jobs")
+                if int(result.get(table) or 0) > 0))
         return result
 
     def cleanup_orphans(self, now: object = None) -> dict:

@@ -32,6 +32,15 @@ _KEEPALIVE_SECONDS = 15
 _LEGACY_TICK_SECONDS = 5.0
 _DEFAULT_QUEUE_MAXSIZE = 256
 
+# Task SSE revisions (#450). Wall-clock ISO strings can repeat on platforms with
+# a coarse system clock (Windows ~15.6 ms), so a mutation and its publish can
+# carry the same timestamp as tasks.updated_at. The frontend only refreshes on
+# a strictly newer revision; append a process-monotonic suffix to keep every
+# published event strictly newer than the task row it describes.
+_task_version_lock = threading.Lock()
+_task_version_seq = 0
+_task_version_base = ""
+
 
 def _event_driven() -> bool:
     """v1.70 rollback flag: event-driven SSE (default) vs legacy 5s tick."""
@@ -181,10 +190,31 @@ def publish_task(conn, payload: dict | None = None, *, tid: str | None = None,
         body.setdefault("id", task_id)
         body.setdefault("task_id", task_id)
     if version is None:
-        version = now_iso()
+        version = _next_task_version(conn, task_id)
     if version is not None:
         body.setdefault("version", version)
     publish("task", body)
+
+
+def _next_task_version(conn, task_id: str | None) -> str:
+    """Return a revision strictly newer than the task row and prior events."""
+    global _task_version_seq, _task_version_base
+    stamp = now_iso()
+    task_updated = ""
+    if conn is not None and task_id:
+        try:
+            row = conn.execute(
+                "SELECT updated_at FROM tasks WHERE id=?", (str(task_id),),
+            ).fetchone()
+            if row is not None and row[0]:
+                task_updated = str(row[0])
+        except Exception:  # noqa: BLE001 —— best effort; stamp still works
+            task_updated = ""
+    with _task_version_lock:
+        base = max(stamp, task_updated, _task_version_base)
+        _task_version_seq += 1
+        _task_version_base = base
+        return f"{base}#{_task_version_seq:012d}"
 
 
 def stats() -> dict:

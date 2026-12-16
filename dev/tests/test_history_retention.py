@@ -1200,3 +1200,75 @@ def test_prune_respects_vacuum_and_analyze_rollback_flags(tmp_path, monkeypatch)
         assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_prune_skips_blocking_full_vacuum_for_legacy_auto_vacuum(
+        tmp_path, monkeypatch):
+    """A legacy auto_vacuum=0 DB must not trigger an online full VACUUM.
+
+    Windows logs showed a first-retention pass taking 37s (full VACUUM +
+    WAL truncate) while the 8-connection pool timed out for 10s. Runtime
+    maintenance stays online-safe; offline compaction is a separate step.
+    """
+    from anvil.services import history_retention
+
+    monkeypatch.setattr(config, "HISTORY_EVENT_RETENTION_DAYS", 30)
+    monkeypatch.setattr(config, "HISTORY_RETENTION_VACUUM_ENABLED", True)
+    monkeypatch.setattr(config, "HISTORY_RETENTION_ANALYZE_ENABLED", False)
+    conn = _conn(tmp_path)
+    try:
+        conn.execute("PRAGMA auto_vacuum=0").fetchall()
+        conn.execute("VACUUM").fetchall()
+        assert int(conn.execute("PRAGMA auto_vacuum").fetchone()[0]) == 0
+        _seed_task(conn, "T-DONE", "done")
+        _event(conn, ts=OLD, task_id="T-DONE")
+        conn.commit()
+        result = history_retention.prune(conn, now=NOW)
+        space = result["space"]["database"]
+        assert result["events"] == 1
+        assert space["vacuumed"] is False
+        assert space["vacuum_skipped"] == "offline_compaction_required"
+        assert int(conn.execute("PRAGMA auto_vacuum").fetchone()[0]) == 0
+    finally:
+        conn.close()
+
+
+def test_prune_commits_main_db_before_graph_cleanup_so_writers_proceed(
+        tmp_path, monkeypatch):
+    """The main DB write lock is released before slow graph/filesystem work."""
+    from anvil.services import history_retention
+
+    monkeypatch.setattr(config, "HISTORY_EVENT_RETENTION_DAYS", 30)
+    monkeypatch.setattr(config, "HISTORY_RETENTION_VACUUM_ENABLED", False)
+    monkeypatch.setattr(config, "HISTORY_RETENTION_ANALYZE_ENABLED", False)
+    path = tmp_path / "history.db"
+    sqlite3.connect(str(tmp_path / "history-graph.db")).close()
+    conn = _conn(tmp_path)
+    other_wrote = {"ok": False, "err": None}
+
+    def slow_graph_delete(*_args, **_kwargs):
+        other = sqlite3.connect(str(path), timeout=0.2)
+        try:
+            other.execute("PRAGMA busy_timeout=200")
+            other.execute(
+                "UPDATE settings SET updated_at=updated_at "
+                "WHERE key='schema.version'")
+            other.commit()
+            other_wrote["ok"] = True
+        except Exception as exc:
+            other_wrote["err"] = repr(exc)
+        finally:
+            other.close()
+        return {"checkpoints": 0, "writes": 0, "checkpoint_blobs": 0}, {}
+
+    monkeypatch.setattr(
+        history_retention, "_delete_graph_threads", slow_graph_delete)
+    try:
+        _seed_task(conn, "T-DONE", "done")
+        _event(conn, ts=OLD, task_id="T-DONE")
+        conn.commit()
+        result = history_retention.prune(conn, now=NOW)
+        assert result["events"] == 1
+        assert other_wrote["ok"] is True, other_wrote
+    finally:
+        conn.close()

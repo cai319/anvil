@@ -157,6 +157,28 @@ def _loop_nodes(conn: sqlite3.Connection, workflow_id: str) -> dict[str, str]:
     }
 
 
+def _loop_header_fallbacks(conn: sqlite3.Connection,
+                           workflow_id: str) -> dict[str, str]:
+    """Public loop header step_id -> loop_id fallback when node coordinates are
+    missing (e.g. a database upgraded from a build that did not persist
+    ``workflow_nodes.loop_step`` rows). Keeps loop slices nested instead of
+    degrading them into flat standalone rows."""
+    try:
+        rows = conn.execute(
+            "SELECT step_id, loop_id FROM workflow_steps "
+            "WHERE workflow_id=? AND slice_kind='loop_header' "
+            "AND step_id IS NOT NULL ORDER BY rowid",
+            (workflow_id,)).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    out: dict[str, str] = {}
+    for row in rows:
+        step_id = str(row["step_id"] or "")
+        if step_id:
+            out[step_id] = str(row["loop_id"] or step_id)
+    return out
+
+
 def _loop_hierarchy(loop_ids: list[str]) -> tuple[dict[str, str | None], dict[str, int]]:
     """根据 loop id 的点路径推导父子关系与深度（定义/迁移坐标都保留路径）。"""
     parents: dict[str, str | None] = {}
@@ -257,6 +279,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     def_order = _definition_order(definition)
     loop_nodes = _loop_nodes(conn, wid)
     loop_by_hash = {value: key for key, value in loop_nodes.items()}
+    loop_header_fallbacks: dict[str, str] | None = None
     loop_ids = list(loop_nodes)
     parents, depths = _loop_hierarchy(loop_ids)
 
@@ -299,6 +322,15 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         crow = cycle_rows.get(cid) if cid else None
         loop_hash = str(row["loop_item_id"]) if row["loop_item_id"] else None
         loop_id = loop_by_hash.get(loop_hash) if loop_hash else None
+        if not loop_id:
+            # Fallback for DBs without persisted loop_step node coordinates.
+            if loop_header_fallbacks is None:
+                loop_header_fallbacks = _loop_header_fallbacks(conn, wid)
+            header_key = str(row["step_id"] or "")
+            loop_id = loop_header_fallbacks.get(header_key)
+            if not loop_id:
+                prefix = slice_id.split(".", 1)[0]
+                loop_id = loop_header_fallbacks.get(prefix)
         cycle_key = str(row["cycle_key"] or "")
         if crow is not None:
             cycle_key = str(crow.get("cycle_key") or cycle_key)

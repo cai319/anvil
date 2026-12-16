@@ -149,6 +149,27 @@ def test_converted_v5_read_model_never_needs_workflow_steps(converted):
     assert cycles["C2"]["blocked_by"] == ["C1"]
 
 
+def test_missing_loop_node_coordinates_fall_back_to_loop_headers(converted):
+    """Upgraded DBs without workflow_nodes loop_step rows must still nest loop
+    slices instead of rendering them flat and standalone."""
+    conn = db.connect(str(converted))
+    try:
+        conn.execute(
+            "DELETE FROM workflow_nodes WHERE workflow_id='W1' "
+            "AND node_kind='loop_step'")
+        conn.commit()
+        body = slices_service.read_model(conn, "W1")
+    finally:
+        conn.close()
+    by_step = {s["step_id"]: s for s in body["slices"]}
+    impl = by_step["L1.C1.impl"]
+    assert impl["loop_item_id"] == "L1"
+    assert impl["slice_kind"] == "loop_body"
+    loops = {loop["loop_item_id"]: loop for loop in body["loops"]}
+    assert set(loops) == {"L1"}
+    assert loops["L1"]["slice_count"] == 4
+
+
 def test_converted_v5_status_follows_canonical_slice_rows(converted):
     conn = db.connect(str(converted))
     try:

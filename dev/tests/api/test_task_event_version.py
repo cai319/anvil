@@ -54,3 +54,30 @@ async def test_task_mutations_publish_task_id_and_version(
         if topic == "task" and payload.get("status") == cancel_task["status"])
     assert status_event["task_id"] == "T-VER"
     assert status_event["version"] >= cancel_task["updated_at"]
+
+
+async def test_task_event_version_is_strictly_newer_on_coarse_clock(
+        client, monkeypatch):
+    """Windows' ~15.6 ms clock can return the same stamp for the task row and
+    the event publish; the event revision must still be strictly newer so the
+    frontend's strict ``>`` gate accepts it instead of waiting for the next tick.
+    """
+    r = await client.post(
+        f"{API}/tasks", json=task_payload(id_="T-COARSE"), headers=auth_headers())
+    assert r.status_code == 201, r.text
+    created = r.json()
+    fixed = created["updated_at"]
+
+    monkeypatch.setattr(events, "now_iso", lambda: fixed)
+    monkeypatch.setattr(events, "_task_version_base", "")
+    monkeypatch.setattr(events, "_task_version_seq", 0)
+    published = _published(monkeypatch)
+    comment = await client.post(
+        f"{API}/tasks/T-COARSE/comment", headers=human_headers(),
+        json={"body": "same coarse clock tick"})
+    assert comment.status_code == 200, comment.text
+    task_event = next(
+        payload for topic, payload in published
+        if topic == "task" and payload.get("kind") == "comment")
+    assert task_event["version"] == f"{fixed}#000000000001"
+    assert task_event["version"] > created["updated_at"]

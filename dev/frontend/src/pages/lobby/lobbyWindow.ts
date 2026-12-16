@@ -13,13 +13,17 @@ import { TASK_STATUSES, type TaskStatus } from "../../generated/statusVocabulary
 import { headWindow } from "../../listWindow";
 import type { LobbyTaskLike } from "./lobbyBoard";
 
-export type LobbyView = "active" | "history" | "archived";
+export type LobbyView = "all" | "active" | "history" | "archived";
 
-export const LOBBY_VIEWS: readonly LobbyView[] = ["active", "history", "archived"];
+export const LOBBY_VIEWS: readonly LobbyView[] = ["all", "active", "history", "archived"];
 export const LOBBY_PAGE_SIZE = 50;
 export const LOBBY_MAX_PAGE_SIZE = 200;
 
 export const LOBBY_VIEW_META: Record<LobbyView, { label: string; hint: string }> = {
+  all: {
+    label: "全部",
+    hint: "默认展示未归档的活跃与已完成/已终止任务，按需分页加载；已归档任务在「归档」中查看。",
+  },
   active: {
     label: "活跃",
     hint: "仅加载当前活跃任务窗口；完成/终止的历史任务在「历史」中查看。",

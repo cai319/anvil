@@ -114,8 +114,8 @@ async function moveTask(task: TaskListItem, target: TaskStatus): Promise<unknown
 export function Lobby() {
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
   const tasksRef = useRef<TaskListItem[]>([]);
-  const [view, setView] = useState<LobbyView>("active");
-  const viewRef = useRef<LobbyView>("active");
+  const [view, setView] = useState<LobbyView>("all");
+  const viewRef = useRef<LobbyView>("all");
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [total, setTotal] = useState(0);

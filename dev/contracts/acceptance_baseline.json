@@ -813,12 +813,12 @@
     {
       "id": "13",
       "title": "lobby task list pagination, compact projection & history window (#449)",
-      "summary": "Cursor-paginated compact task list with active/history/archive scopes and status/workspace filters; batched dependencies/assignees/claims/planning/status summaries; Lobby loads only the visible active window with view switching and load-more, and requests role states/summaries only for visible task IDs; legacy GET /tasks and CLI stay compatible.",
+      "summary": "Cursor-paginated compact task list with active/history/archive scopes and status/workspace filters; batched dependencies/assignees/claims/planning/status summaries; Lobby loads only the visible window (defaulting to all unarchived tasks so historical completed tasks stay visible) with view switching and load-more, and requests role states/summaries only for visible task IDs; legacy GET /tasks and CLI stay compatible.",
       "criteria": [
         "任务列表分页/筛选/紧凑投影接口返回分页信息（items/next_cursor/has_more/total），默认仅活跃窗口，历史与归档可按 scope/status 查看",
         "列表（分页与旧列表）与状态摘要查询数保持常数级，不随任务总数或历史任务量线性增长，分页索引存在且被使用",
         "紧凑投影省略重字段但保留任务卡所需状态：等待人工、planning_active、依赖/指派/认领与工作区",
-        "大厅默认请求活跃窗口并支持历史/归档视图与加载更多；角色状态与摘要只请求可见任务 ID",
+        "大厅默认请求全部未归档任务窗口（含活跃与已完成/已终止历史）并支持活跃/历史/归档视图与加载更多；角色状态与摘要只请求可见任务 ID",
         "旧 GET /tasks 与 CLI task list 保持兼容，OpenAPI 与前端类型检查通过"
       ],
       "checks": [

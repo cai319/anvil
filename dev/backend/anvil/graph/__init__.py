@@ -55,6 +55,12 @@ def get_checkpointer(path: str) -> SqliteSaver:
     不适合长驻 app）。
     """
     conn = sqlite3.connect(path, check_same_thread=False)
+    try:
+        # New graph files use incremental auto-vacuum so online retention can
+        # reclaim deleted checkpoints without a full-file VACUUM lock.
+        conn.execute("PRAGMA auto_vacuum=INCREMENTAL").fetchall()
+    except sqlite3.Error:
+        pass
     saver = SqliteSaver(conn)
     saver.setup()
     return saver

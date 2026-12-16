@@ -3,6 +3,7 @@ import type { TaskListItem } from "../../api/tasks";
 import { TASK_STATUSES } from "../../generated/statusVocabulary";
 import {
   LOBBY_PAGE_SIZE,
+  LOBBY_VIEWS,
   clampLobbyLimit,
   lobbyPageParams,
   mergeTaskPage,
@@ -26,7 +27,12 @@ function task(over: Partial<TaskListItem> = {}): TaskListItem {
 }
 
 describe("lobbyPageParams", () => {
-  it("requests the active window by default and maps history/archive views", () => {
+  it("requests the all window by default and maps every view to its scope", () => {
+    expect(LOBBY_VIEWS[0]).toBe("all");
+    expect(lobbyPageParams("all")).toEqual({
+      scope: "all",
+      limit: LOBBY_PAGE_SIZE,
+    });
     expect(lobbyPageParams("active")).toEqual({
       scope: "active",
       limit: LOBBY_PAGE_SIZE,
