@@ -56,6 +56,23 @@ def test_npm_global_finds_unix_bin_layout(tmp_path, monkeypatch):
     assert runtime_service._npm_global("@anthropic-ai/claude-code") == str(bindir / "claude")
 
 
+def test_codex_definition_includes_macos_desktop_bundled_cli():
+    """macOS ChatGPT/Codex 桌面应用内嵌的 codex CLI 不在 PATH，也要能发现。"""
+    import yaml
+    from anvil import config
+
+    definition = yaml.safe_load(
+        (config.PACKAGE_RUNTIMES_DIR / "codex-cli.yaml").read_text(encoding="utf-8"))
+    candidates = [
+        candidate
+        for strategy in definition["discovery"]["strategies"]
+        if strategy.get("type") == "fixed_path"
+        for candidate in strategy.get("candidates", [])
+    ]
+    assert "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex" in candidates
+    assert "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex" in candidates
+
+
 def test_discovery_log_lists_attempted_strategies():
     """找不到可执行文件时，日志要说明尝试过哪些策略，便于 UI 诊断。"""
     definition = {
