@@ -40,6 +40,12 @@ def _invalidate_repo_catalog() -> None:
         pass
 
 
+def _mark_human_todo_sync_dirty(conn: sqlite3.Connection) -> None:
+    """Lesson changes feed swept HumanTodo sources; mark the sync phase dirty."""
+    from .. import scheduler_dirty  # lazy: keeps import graph flat
+    scheduler_dirty.mark_human_todo_sync(conn)
+
+
 def invalidate_repo_catalog() -> None:
     """Public seam for the non-fatal repo-catalog cache invalidation."""
     _invalidate_repo_catalog()
@@ -1122,7 +1128,10 @@ def _transition_lesson(
     if where_reason is not None:
         sql += " AND lifecycle_reason=?"
         params.append(where_reason)
-    return conn.execute(sql, params).rowcount > 0
+    changed = conn.execute(sql, params).rowcount > 0
+    if changed:
+        _mark_human_todo_sync_dirty(conn)
+    return changed
 
 
 def transition_lesson(conn: sqlite3.Connection, lid: str, **kwargs) -> bool:
@@ -1215,6 +1224,7 @@ def set_lesson_consolidation_state(conn: sqlite3.Connection, lid: str,
     conn.execute(
         "UPDATE lessons SET consolidation_state=? WHERE id=?",
         (None if state is None else str(state), str(lid)))
+    _mark_human_todo_sync_dirty(conn)
 
 
 def _insert_lesson_row(
@@ -1237,6 +1247,7 @@ def _insert_lesson_row(
     # carries the key so the unique index rejects a concurrent exact duplicate.
     set_lesson_identity(
         conn, lid, repo=repo, content=text, fields=normalized_fields)
+    _mark_human_todo_sync_dirty(conn)
 
 
 def _restore_lesson_submission(
@@ -1591,6 +1602,7 @@ def update_lesson(conn: sqlite3.Connection, lid: str, *, content: str | None = N
             conn.rollback()
             raise ConflictError(
                 "an identical lesson already exists in this repo") from exc
+        _mark_human_todo_sync_dirty(conn)
         conn.commit()
         _invalidate_repo_catalog()
         _auto_restore_completed_lesson(conn, lid)
@@ -1816,6 +1828,7 @@ def reject_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
     from . import human_todo_sources
     human_todo_sources.close(conn, "lesson", object_id=lid, action="approve",
                              by="human", note="lesson_rejected")
+    _mark_human_todo_sync_dirty(conn)
     conn.commit()
     _invalidate_repo_catalog()
     return get_lesson(conn, lid)

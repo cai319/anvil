@@ -14,6 +14,13 @@ from tests.conftest import (
 pytestmark = pytest.mark.usefixtures("client")
 
 
+async def _run_details(client, headers) -> list[dict]:
+    """List runs as summaries, then read full detail for prompt assertions."""
+    rows = (await client.get(f"{API}/runs", headers=headers)).json()
+    return [(await client.get(f"{API}/runs/{row['id']}", headers=headers)).json()
+            for row in rows]
+
+
 async def _seed(client, roles=("qa-role", "dev")):
     await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
     for slug in roles:
@@ -95,7 +102,7 @@ async def test_when_reminder_does_not_fire_for_cancelled_task(client):
     assert r.status_code == 201, r.text
 
     assert (await client.post(f"{API}/control/tick", headers=human_headers())).status_code == 200
-    runs = (await client.get(f"{API}/runs", headers=auth_headers())).json()
+    runs = await _run_details(client, auth_headers())
     assert not any(run["prompt"] == "取消任务不应触发" for run in runs)
 
 
@@ -109,7 +116,7 @@ async def test_when_reminder_fires_for_done_task(client):
     assert r.status_code == 201, r.text
 
     assert (await client.post(f"{API}/control/tick", headers=human_headers())).status_code == 200
-    runs = (await client.get(f"{API}/runs", headers=auth_headers())).json()
+    runs = await _run_details(client, auth_headers())
     assert any(run["prompt"] == "完成提醒" for run in runs)
 
 

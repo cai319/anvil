@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { api, type Channel, type Role, type RoleRuntimeStatus, type Run, type Task, type TaskRoleState, type TaskRoleStatusSummary } from "../api/client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, type Channel, type Role, type RoleRuntimeStatus, type RunSummary, type TaskListItem, type TaskRoleState, type TaskRoleStatusSummary } from "../api/client";
 import { queries } from "../queries";
-import { useLiveRefresh } from "../useLiveRefresh";
+import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
 import { navigate } from "../router";
 import { formatClock, parseTime, useNow } from "../time";
 import { usePanelLayout } from "../usePanelLayout";
@@ -31,6 +31,16 @@ import {
   DEFAULT_LIST_STEP,
   growWindowLimit,
 } from "../listWindow";
+import {
+  LOBBY_PAGE_SIZE,
+  LOBBY_VIEWS,
+  LOBBY_VIEW_META,
+  lobbyPageParams,
+  mergeTaskPage,
+  refreshLobbyLimit,
+  visibleLobbyTaskIds,
+  type LobbyView,
+} from "./lobby/lobbyWindow";
 
 const COLLAPSED_COLUMNS_KEY = "anvil.lobby.collapsedColumns";
 
@@ -83,7 +93,7 @@ function describe(a: Record<string, unknown>): Activity {
   };
 }
 
-async function moveTask(task: Task, target: TaskStatus): Promise<unknown> {
+async function moveTask(task: TaskListItem, target: TaskStatus): Promise<unknown> {
   const s = task.status;
   if (s === target) return task;
   if (s === "todo" && target === "in_progress") {
@@ -102,11 +112,19 @@ async function moveTask(task: Task, target: TaskStatus): Promise<unknown> {
 }
 
 export function Lobby() {
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasks, setTasks] = useState<TaskListItem[]>([]);
+  const tasksRef = useRef<TaskListItem[]>([]);
+  const [view, setView] = useState<LobbyView>("active");
+  const viewRef = useRef<LobbyView>("active");
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [total, setTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [detailEpoch, setDetailEpoch] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
-  const [runs, setRuns] = useState<Run[]>([]);
+  const [runs, setRuns] = useState<RunSummary[]>([]);
   const [roleRuntimes, setRoleRuntimes] = useState<RoleRuntimeStatus[]>([]);
   const [taskSummaries, setTaskSummaries] = useState<Map<string, TaskRoleStatusSummary>>(
     () => new Map(),
@@ -124,6 +142,8 @@ export function Lobby() {
   const [dragAutoExpand, setDragAutoExpand] = useState<TaskStatus | null>(null);
   const panel = usePanelLayout({ storageKey: "lobby" });
   const now = useNow(30_000); // 运行时长按系统当前时间刷新
+  viewRef.current = view;
+  tasksRef.current = tasks;
 
   useEffect(() => {
     try {
@@ -142,8 +162,8 @@ export function Lobby() {
   // 一个角色同一时刻只保留一个实时会话：优先当前上下文任务，其次最近创建的 run。
   // 已完成任务遗留的 suspended run 仍会留在数据库，但不再重复占据实时面板。
   const visibleRuns = useMemo(() => {
-    const startedAt = (run: Run) => new Date(run.started_at ?? 0).getTime();
-    const byRole = new Map<string, Run>();
+    const startedAt = (run: RunSummary) => new Date(run.started_at ?? 0).getTime();
+    const byRole = new Map<string, RunSummary>();
     for (const run of runs) {
       const current = byRole.get(run.role_slug);
       if (!current) {
@@ -231,15 +251,23 @@ export function Lobby() {
 
   const refresh = async () => {
     try {
-      // 先只拉任务卡必需的数据，任务一返回就渲染；角色运行时和逐任务状态
-      // 放到第二批异步补齐，避免它们拖慢首屏。
-      const [t, r, n, cs] = await Promise.all([
-        queries.tasks(),
+      const currentView = viewRef.current;
+      const [page, r, n, cs, rt] = await Promise.all([
+        queries.tasksPage(lobbyPageParams(currentView, {
+          limit: refreshLobbyLimit(tasksRef.current.length),
+        })),
         queries.roles({ includeDeleted: true }),
-        api.listActiveRuns(),
+        queries.activeRuns(),
         queries.channels().catch(() => [] as Channel[]),
+        queries.roleRuntimes().catch(() => [] as RoleRuntimeStatus[]),
       ]);
-      setTasks(t);
+      // A view switch during the request wins; stale data must not overwrite it.
+      if (viewRef.current !== currentView) return;
+      tasksRef.current = page.items;
+      setTasks(page.items);
+      setNextCursor(page.next_cursor);
+      setHasMore(page.has_more);
+      setTotal(page.total);
       setRoles(r);
       // 任务列表成功返回后才允许展示空态；同时清掉上一次的瞬时错误。
       setLoaded(true);
@@ -247,29 +275,106 @@ export function Lobby() {
       const activeSlugs = new Set(r.filter((role) => !role.deleted).map((role) => role.slug));
       setRuns(n.filter((run) => activeSlugs.has(run.role_slug)));
       setChannels(cs);
-      const ids = t.map((task) => task.id);
-      // 两个批量接口服务端上限都是 200；超过时分片并行取，避免 >200 条时
-      // role-states 返回 422 被静默吞掉、后面任务卡永远没有角色状态。
-      const chunks: string[][] = [];
-      for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200));
-      const [summaryGroups, roleStateGroups, rt] = await Promise.all([
-        Promise.all(chunks.map((chunk) =>
-          api.getTaskStatusSummaries(chunk).catch(() => []))),
-        Promise.all(chunks.map((chunk) =>
-          api.getTaskRoleStatesBatch(chunk)
-            .catch(() => ({ tasks: {} as Record<string, TaskRoleState[]> })))),
-        api.listRoleRuntimes().catch(() => [] as RoleRuntimeStatus[]),
-      ]);
-      const summaries = summaryGroups.flat();
-      const roleStateTasks: Record<string, TaskRoleState[]> = {};
-      for (const group of roleStateGroups) Object.assign(roleStateTasks, group.tasks);
       setRoleRuntimes(rt);
-      setTaskSummaries(new Map(summaries.map((s) => [s.task_id, s])));
-      setTaskRoleStates(new Map(Object.entries(roleStateTasks).map(
-        ([tid, rows]) => [tid, Object.fromEntries(rows.map((row) => [row.role_slug, row]))],
-      )));
+      setDetailEpoch((epoch) => epoch + 1);
     } catch (e) {
       setError(String(e));
+    }
+  };
+
+  // 角色状态与状态摘要只请求当前渲染在列窗口内的任务 ID；历史/窗口外任务不拉。
+  const visibleTaskIds = useMemo(
+    () => visibleLobbyTaskIds(tasks, cardLimit),
+    [tasks, cardLimit],
+  );
+  const visibleTaskIdsKey = visibleTaskIds.join(",");
+  useEffect(() => {
+    if (!loaded) return undefined;
+    if (visibleTaskIds.length === 0) {
+      setTaskSummaries(new Map());
+      setTaskRoleStates(new Map());
+      return undefined;
+    }
+    let cancelled = false;
+    const ids = visibleTaskIds;
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200));
+    Promise.all([
+      Promise.all(chunks.map((chunk) =>
+        api.getTaskStatusSummaries(chunk).catch(() => []))),
+      Promise.all(chunks.map((chunk) =>
+        api.getTaskRoleStatesBatch(chunk)
+          .catch(() => ({ tasks: {} as Record<string, TaskRoleState[]> })))),
+    ]).then(([summariesGrouped, statesGrouped]) => {
+      if (cancelled) return;
+      const allowed = new Set(ids);
+      const summaries = summariesGrouped.flat();
+      const roleStateTasks: Record<string, TaskRoleState[]> = {};
+      for (const group of statesGrouped) Object.assign(roleStateTasks, group.tasks);
+      setTaskSummaries(new Map(
+        summaries
+          .filter((summary) => allowed.has(summary.task_id))
+          .map((summary) => [summary.task_id, summary]),
+      ));
+      setTaskRoleStates(new Map(
+        Object.entries(roleStateTasks)
+          .filter(([tid]) => allowed.has(tid))
+          .map(([tid, rows]) => [
+            tid, Object.fromEntries(rows.map((row) => [row.role_slug, row])),
+          ]),
+      ));
+    });
+    return () => {
+      cancelled = true;
+    };
+    // visibleTaskIdsKey captures the id-set change; detailEpoch forces SSE refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, visibleTaskIdsKey, detailEpoch]);
+
+  const selectView = (next: LobbyView) => {
+    if (next === view) return;
+    viewRef.current = next;
+    tasksRef.current = [];
+    setView(next);
+    setTasks([]);
+    setLoaded(false);
+    setNextCursor(null);
+    setHasMore(false);
+    setTotal(0);
+    setCardLimit(DEFAULT_LIST_LIMIT);
+    setError(null);
+    if (next !== "active") {
+      // History/archive views open the terminal columns so tasks are visible.
+      setCollapsedColumns((prev) => {
+        const opened = new Set(prev);
+        opened.delete("done");
+        opened.delete("closed");
+        return opened;
+      });
+    }
+    void refresh();
+  };
+
+  const loadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const page = await queries.tasksPage(lobbyPageParams(viewRef.current, {
+        limit: LOBBY_PAGE_SIZE,
+        cursor: nextCursor,
+      }));
+      const merged = mergeTaskPage(tasksRef.current, page);
+      tasksRef.current = merged;
+      setTasks(merged);
+      setNextCursor(page.next_cursor);
+      setHasMore(page.has_more);
+      setTotal(page.total);
+      setDetailEpoch((epoch) => epoch + 1);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoadingMore(false);
     }
   };
 
@@ -279,11 +384,15 @@ export function Lobby() {
       .catch(() => {});
 
   useEffect(() => {
+    // Hidden tabs do not fetch; the coordinator's visibility restore pulls once
+    // when the page becomes visible again (#450).
+    if (!isPageVisible()) return;
     refresh();
     refreshActivity();
   }, []);
 
   useLiveRefresh(refresh, {
+    scope: "page:lobby",
     topics: ["task", "tick", "run"],
     minGapMs: 2_000,
     tickMinGapMs: 15_000,
@@ -332,8 +441,8 @@ export function Lobby() {
   // workflow 步骤不是 task，这里只展示高层任务。
   const boardTasksByStatus = useMemo(() => {
     const grouped = Object.fromEntries(
-      TASK_STATUSES.map((status) => [status, [] as Task[]]),
-    ) as Record<TaskStatus, Task[]>;
+      TASK_STATUSES.map((status) => [status, [] as TaskListItem[]]),
+    ) as Record<TaskStatus, TaskListItem[]>;
     for (const task of tasks) {
       if (task.parent_id) continue;
       // 派生「待人工确认」卡片进入「待评审」列；tasks.status 不变。
@@ -365,7 +474,7 @@ export function Lobby() {
   };
 
   const onCardAction = (
-    task: Task,
+    task: TaskListItem,
     action: "start" | "submit" | "approve" | "reject",
   ) => {
     if (action === "start") {
@@ -379,7 +488,7 @@ export function Lobby() {
     act(task.id, () => api.reviewTask(task.id, action === "approve"));
   };
 
-  const renderCard = (task: Task) => (
+  const renderCard = (task: TaskListItem) => (
     <TaskCard
       key={task.id}
       task={task}
@@ -431,9 +540,20 @@ export function Lobby() {
           </>
         }
       />
-      <p className="muted lobby-hint">
-        全部未归档任务；选择参与成员后创建，多角色任务先由 Cindy 规划。
-      </p>
+      <div className="lobby-views" role="group" aria-label="任务视图">
+        {LOBBY_VIEWS.map((option) => (
+          <button
+            key={option}
+            type="button"
+            className={`small${view === option ? " primary" : ""}`}
+            aria-pressed={view === option}
+            onClick={() => selectView(option)}
+          >
+            {LOBBY_VIEW_META[option].label}
+          </button>
+        ))}
+      </div>
+      <p className="muted lobby-hint">{LOBBY_VIEW_META[view].hint}</p>
 
       {error && <p className="error">{error}</p>}
 
@@ -469,6 +589,20 @@ export function Lobby() {
               />
             ))}
           </div>
+          {hasMore && (
+            <div className="lobby-load-more">
+              <button
+                type="button"
+                className="small"
+                disabled={loadingMore}
+                onClick={loadMore}
+              >
+                {loadingMore
+                  ? "加载中…"
+                  : `加载更多（已加载 ${tasks.length} / ${total}）`}
+              </button>
+            </div>
+          )}
         </section>
 
         <div

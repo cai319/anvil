@@ -383,3 +383,41 @@ def test_task_write_guard_scanner_is_not_vacuous(tmp_path):
         "SQL = \"UPDATE tasks SET planner=? WHERE id=?\"\n", encoding="utf-8")
     assert _direct_task_write_offenders(tmp_path) == [
         "services/clarification.py:1"]
+
+
+def test_v187_performance_state_families_and_retention_exceptions_are_registered():
+    """#444/#451/#452/#453 families declare writers; retention is explicit."""
+    for table in ("run_deliveries", "background_jobs",
+                  "lesson_consolidation_shadow"):
+        assert table in state_writers.REQUIRED_STATE_TABLES, table
+        entry = state_writers.STATE_TABLE_WRITERS[table]
+        assert entry.get("writer"), table
+        assert entry.get("guard"), table
+        assert entry.get("tests"), table
+        assert _resolve(str(entry["writer"])) is not None, table
+    for table in ("events", "audit", "leases", "run_deliveries",
+                  "background_jobs"):
+        assert ("anvil.services.history_retention"
+                in state_writers.DIRECT_WRITE_EXCEPTIONS.get(table, ())), table
+    assert ("anvil.scheduler_dirty"
+            in state_writers.DIRECT_WRITE_EXCEPTIONS.get("settings", ()))
+    assert state_writers.STATE_TABLE_WRITERS["events"]["writer"] == (
+        "anvil.services.ledger")
+
+
+def test_status_table_guard_scanner_catches_second_writer_for_new_family(
+        tmp_path):
+    (tmp_path / "services").mkdir()
+    (tmp_path / "db").mkdir()
+    (tmp_path / "services" / "background_jobs.py").write_text(
+        "SQL = \"UPDATE background_jobs SET status='succeeded' WHERE id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "services" / "other.py").write_text(
+        "SQL = \"UPDATE background_jobs SET status='failed' WHERE id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "db" / "migrations.py").write_text(
+        "SQL = \"UPDATE background_jobs SET status='queued'\"\n",
+        encoding="utf-8")
+    assert _state_stmt_offenders(tmp_path) == [
+        "services/other.py:1: UPDATE background_jobs writes ('status',) "
+        "(canonical module ('anvil.services.background_jobs',))"]

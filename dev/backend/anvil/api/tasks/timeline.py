@@ -1,22 +1,31 @@
 """Task timeline, activities, diff, config snapshot and bid views."""
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Query
 
 from ... import services
 from ...deps import Auth, get_auth, get_db
-from ...schemas import TimelineEventOut
+from ...schemas import TimelinePageOut
 from .. import access
 from ._core import router
 
 
-@router.get("/{tid}/timeline", response_model=list[TimelineEventOut])
-def task_timeline(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """任务会话时间线：多角色交互流（认领/提交/评审/评论/运行生命周期）。"""
+@router.get("/{tid}/timeline", response_model=TimelinePageOut)
+def task_timeline(tid: str, limit: int = Query(50, ge=1, le=200),
+                  cursor: str | None = None,
+                  after_id: str | None = Query(
+                      default=None,
+                      description="incremental anchor: row key or continuation cursor (#450)"),
+                  conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """任务会话时间线（游标分页/增量）：默认最近一页，可向更早加载或按 after_id 取增量。"""
     if services.tasks.get(conn, tid) is None:
         raise HTTPException(status_code=404, detail="task not found")
     access.assert_task_read(conn, auth, tid)
-    return services.tasks.timeline(conn, tid)
+    try:
+        return services.tasks.timeline_page(
+            conn, tid, limit=limit, cursor=cursor, after_id=after_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @router.get("/{tid}/activities")

@@ -1,4 +1,5 @@
 import { BASE, authFetch, json, req } from "./http";
+import { jobsApi } from "./jobs";
 import type { Schemas } from "./http";
 
 /** 工具治理读模型由 OpenAPI 响应模型生成（ticket #172）。 */
@@ -71,6 +72,6 @@ export const toolingApi = {
     }).then((r) => json<IssueTrackerSettings>(r)),
   testIssueTracker: (serverUrl?: string): Promise<IssueTrackerTestResult> =>
     req("POST", "/tooling/issue-tracker/test",
-      serverUrl !== undefined ? { server_url: serverUrl } : {})
-      .then((r) => json<IssueTrackerTestResult>(r)),
+      serverUrl !== undefined ? { server_url: serverUrl, async: true } : { async: true })
+      .then((r) => jobsApi.resolveAsyncResponse<IssueTrackerTestResult>(r)),
 };

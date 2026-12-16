@@ -19,6 +19,7 @@ from .ddl import (
     MENTION_DELIVERIES_SCHEMA,
     ROLE_EVALUATIONS_SCHEMA,
     RSI_OBSERVATIONS_SCHEMA,
+    RUN_DELIVERIES_SCHEMA,
     TASK_DELIVERABLES_SCHEMA,
 )
 from .fts import (
@@ -304,6 +305,20 @@ def _migrate_context_handoff_v1(conn: sqlite3.Connection) -> None:
         conn, "role_task_sessions",
         "handoff_seen_intervals TEXT NOT NULL DEFAULT '[]'")
     _set_setting(conn, "schema.context_handoff_v1", "1")
+    conn.commit()
+
+
+def _migrate_run_deliveries_v1(conn: sqlite3.Connection) -> None:
+    """#444: additive ``run_deliveries`` persistent queue table and indexes.
+
+    Idempotent (``CREATE ... IF NOT EXISTS`` behind a settings marker), additive
+    only, and deliberately does **not** bump ``SCHEMA_VERSION``: existing v5
+    databases keep opening without an offline conversion.
+    """
+    if _setting(conn, "schema.run_deliveries_v1"):
+        return
+    conn.executescript(RUN_DELIVERIES_SCHEMA)
+    _set_setting(conn, "schema.run_deliveries_v1", "1")
     conn.commit()
 
 
@@ -2407,6 +2422,92 @@ def _migrate_lobby_indexes_v1(conn: sqlite3.Connection) -> None:
         "ON runs(task_id, role_slug, started_at DESC)")
 
 
+def _migrate_background_jobs_v1(conn: sqlite3.Connection) -> None:
+    """#453: additive background job ledger (idempotent; SCHEMA_VERSION stays 5).
+
+    Stores the unified background job records so job status/idempotency/retry
+    survive process restarts; handlers never hold a connection across work.
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS background_jobs (
+            id               TEXT PRIMARY KEY,
+            kind             TEXT NOT NULL,
+            status           TEXT NOT NULL,
+            idempotency_key  TEXT,
+            payload_json     TEXT NOT NULL DEFAULT '{}',
+            result_json      TEXT,
+            error            TEXT,
+            attempts         INTEGER NOT NULL DEFAULT 0,
+            max_attempts     INTEGER NOT NULL DEFAULT 1,
+            timeout_seconds  REAL,
+            owner_role       TEXT,
+            owner_task_id    TEXT,
+            created_at       TEXT NOT NULL,
+            started_at       TEXT,
+            finished_at      TEXT,
+            updated_at       TEXT NOT NULL
+        )""")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_background_jobs_idempotency "
+        "ON background_jobs(kind, idempotency_key) "
+        "WHERE idempotency_key IS NOT NULL")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_background_jobs_status "
+        "ON background_jobs(status, created_at)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_background_jobs_owner "
+        "ON background_jobs(owner_role, created_at DESC)")
+
+
+def _migrate_task_list_indexes_v1(conn: sqlite3.Connection) -> None:
+    """#449: cursor-paginated task list window indexes (idempotent).
+
+    Additive only (no schema-version bump, ADR-0009); same-v5 restarts re-run
+    the ``IF NOT EXISTS`` statements so a dropped index is restored. Covers
+    the lobby's ``archived_at``/status/workspace filters plus the deterministic
+    ``created_at DESC, id DESC`` cursor order.
+    """
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS idx_tasks_list_created "
+        "ON tasks(archived_at, created_at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_list_status "
+        "ON tasks(archived_at, status, created_at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_list_workspace "
+        "ON tasks(workspace_id, archived_at, created_at DESC, id DESC)",
+    ):
+        try:
+            conn.execute(stmt)
+        except sqlite3.OperationalError:
+            pass
+
+
+def _migrate_retention_indexes_v1(conn: sqlite3.Connection) -> None:
+    """#452: history retention cutoff / rollback lookup indexes (idempotent).
+
+    Additive only (no schema-version bump, ADR-0009); same-version restarts
+    re-run the ``IF NOT EXISTS`` statements so a manually dropped index is
+    restored. Covers:
+
+    - ``events(ts)`` and ``audit(created_at)`` retention cutoffs (including
+      global rows where ``task_id IS NULL``);
+    - ``audit(action, created_at)`` ADR-0020 consolidation decision lookups;
+    - ``runs(status, ended_at)`` terminal-run checkpoint retention;
+    - ``runs(status, started_at)`` status/start-time run list reads.
+    """
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_created_at "
+        "ON audit(created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_action_created "
+        "ON audit(action, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_runs_status_ended "
+        "ON runs(status, ended_at)",
+        "CREATE INDEX IF NOT EXISTS idx_runs_status_started "
+        "ON runs(status, started_at)",
+    ):
+        conn.execute(stmt)
+
+
 def _migrate_clarification_v1(conn: sqlite3.Connection) -> None:
     """v1.51 Cindy 规划前澄清：任务简报、澄清状态与版本历史（幂等）。
 
@@ -3284,4 +3385,23 @@ def _migrate_lesson_tokens_v1(conn: sqlite3.Connection) -> None:
                 [(row["id"], token) for token in tokens])
     logger.info("lesson token index: %d lesson(s) tokenized", len(rows))
     _set_setting(conn, "schema.lesson_tokens_v1", "1")
+    conn.commit()
+
+
+def _migrate_lesson_consolidation_shadow_v1(conn: sqlite3.Connection) -> None:
+    """#451: compact shadow-decision fingerprint state for pool dedupe.
+
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. One row per lesson
+    stores the last shadow decision fingerprint so repeated hourly passes skip
+    unchanged audits/events. This is not an audit table: the append-only
+    ``audit``/``events`` ledger stays authoritative (ADR-0020).
+    """
+    if _setting(conn, "schema.lesson_consolidation_shadow_v1"):
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lesson_consolidation_shadow ("
+        "lesson_id TEXT PRIMARY KEY, "
+        "fingerprint TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL)")
+    _set_setting(conn, "schema.lesson_consolidation_shadow_v1", "1")
     conn.commit()

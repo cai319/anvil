@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import {
   api,
-  type ContextManifest, type Role, type RoleRuntimeStatus, type Run, type SubagentRecord,
-  type Task, type TaskDispatch, type TaskRoleState, type TimelineEvent, type Workflow,
+  type ContextManifest, type Role, type RoleRuntimeStatus, type RunSummary, type SubagentRecord,
+  type Task, type TaskDispatch, type TaskRoleState, type TimelineEvent,
 } from "../api/client";
+import type { WorkflowHeaderInput } from "../api/workflows";
 import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
+import { matchesTaskEvent } from "../refreshCoordinator";
+import { queries } from "../queries";
 import { roleStatusFromServer, taskRoleState } from "../roleStatus";
-import { refreshCadence } from "./taskDetail/taskRefreshPlan";
+import { isTerminalTaskStatus, refreshCadence } from "./taskDetail/taskRefreshPlan";
 import { formatClock, formatShort } from "../time";
 import { stripInternalMarkers } from "../internalMarkers";
 import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../runLog";
@@ -39,13 +42,13 @@ export function RoleSessions({
 }: {
   task: Task;
   roles: Role[];
-  workflow?: Workflow | null;
+  workflow?: WorkflowHeaderInput | null;
   dispatches?: TaskDispatch[];
   relatedTaskIds?: string[];
   roleStates?: Record<string, TaskRoleState>;
   focus?: { role: string; sliceKey: string | null } | null;
 }) {
-  const [runs, setRuns] = useState<Run[]>([]);
+  const [runs, setRuns] = useState<RunSummary[]>([]);
   const [runsLoaded, setRunsLoaded] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   // 没有本任务 run 时仍允许展开运行时上下文（角色可能正在别的 task/slice 工作）。
@@ -69,9 +72,10 @@ export function RoleSessions({
 
   const lastLogAtRef = useRef(0);
   const cadence = refreshCadence(task.status);
-  // 一次批量拉取全部角色运行时；不再为每个 slug 单独发 getRoleRuntime。
+  const terminal = isTerminalTaskStatus(task.status);
+  // 一次批量拉取全部角色运行时；通过共享查询缓存与任务详情/大厅去重 (#450)。
   const loadRuntimes = () => {
-    api.listRoleRuntimes()
+    queries.roleRuntimes()
       .then((rows) => {
         const next: Record<string, RoleRuntimeStatus> = {};
         for (const rt of rows) next[rt.role_slug] = rt;
@@ -85,7 +89,7 @@ export function RoleSessions({
         .then((rows) => setSubagentHistory((prev) => ({ ...prev, [expanded]: rows })))
         .catch(() => {});
     }
-    api.listTaskRuns(task.id)
+    queries.taskRuns(task.id)
       .then((r) => {
         setRuns(r);
         setRunsLoaded(true);
@@ -109,16 +113,27 @@ export function RoleSessions({
   }, [task.id, task.status, slugKey, expanded]);
 
   useLiveRefresh(load, {
-    topics: ["task", "tick"],
+    scope: `task:${task.id}`,
+    resetKey: task.id,
+    match: (ev) => {
+      if (ev.topic === "task") {
+        return matchesTaskEvent(
+          { topic: ev.topic, payload: ev.payload as Record<string, unknown> },
+          { taskId: task.id, version: task.updated_at ?? null },
+        );
+      }
+      if (ev.topic === "tick") return !terminal;
+      return false;
+    },
     tickMinGapMs: cadence.tickMinGapMs,
     pollMs: cadence.pollMs,
     initial: false,
     onEvent: (ev) => {
-      if (ev.topic === "tick") refreshLog();
+      if (ev.topic === "tick" && !terminal) refreshLog();
     },
   });
 
-  const latestByRole = new Map<string, Run>();
+  const latestByRole = new Map<string, RunSummary>();
   for (const r of runs) {
     const cur = latestByRole.get(r.role_slug);
     if (!cur || (r.started_at ?? "") > (cur.started_at ?? "")) latestByRole.set(r.role_slug, r);
@@ -127,12 +142,12 @@ export function RoleSessions({
   // 工作流任务优先展示该角色最后一个「步骤 run」，避免被后来的回复 run 干扰
   const stepRunByRole = new Map<string, string>();
   for (const st of workflow?.steps ?? []) {
-    if (st.run_id) stepRunByRole.set(st.role_slug, st.run_id);
+    if (st.run_id && st.role_slug) stepRunByRole.set(st.role_slug, st.run_id);
   }
   const roleName = (slug: string) => roles.find((r) => r.slug === slug)?.display_name ?? slug;
   const roleFor = (slug: string) => roles.find((r) => r.slug === slug);
 
-  const loadRunContext = (run: Run) => {
+  const loadRunContext = (run: RunSummary) => {
     setSubTab("log");
     if (!(run.id in logs)) {
       api.getRunLog(run.id)
@@ -151,7 +166,7 @@ export function RoleSessions({
     }
   };
 
-  const open = (run: Run | undefined, slug: string) => {
+  const open = (run: RunSummary | undefined, slug: string) => {
     if (!run) {
       setExpanded(null);
       setExpandedCtx((cur) => (cur === slug ? null : slug));

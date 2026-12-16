@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 
 from .. import config
-from ..status_vocab import STEP_DONE_STATUSES as STEP_DONE
+from ..status_vocab import STEP_DONE_STATUSES as STEP_DONE, WORKFLOW_STATUSES
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
 from . import leases, ledger, workflow_state
@@ -231,6 +231,124 @@ def get_for_task(conn: sqlite3.Connection, task_id: str) -> dict | None:
         (task_id,),
     ).fetchone()
     return get_workflow(conn, r["id"]) if r else None
+
+
+# ---------------------------------------------------------------------------
+# Compact workflow summary (#448)
+# ---------------------------------------------------------------------------
+# Task-detail polling only needs status, step summaries, progress and
+# WaitFacts.  The full definition_json, expanded step payloads and execution
+# read models stay on the existing detail endpoints and are loaded on demand.
+
+_SUMMARY_WORKFLOW_COLUMNS = (
+    "id, task_id, status, created_by, created_at, approved_at, updated_at, "
+    "termination_reason, terminated_at, previous_workflow_id, execution_no, "
+    "weight, weight_source, weight_reason, definition_hash, finished_at, "
+    "template_id, template_version"
+)
+
+_SUMMARY_STEP_COLUMNS = (
+    "step_id, title, role_slug, status, kind, gate, cycle_key, loop_id, "
+    "body_step_id, parent_slice_id, source_step_id, slice_kind, slice_index, "
+    "depends_on_json, on_reject_json, recovery_count, next_retry_at, "
+    "failure_reason, decision_authority, risk_level, reviewer, subagent_hint, "
+    "run_id, updated_at"
+)
+
+_SUMMARY_DECISION_AUTHORITIES = (None, "", "ai", "human", "joint")
+
+
+def _summary_steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
+    """Compact per-step projections + WaitFacts; never touches heavy JSON columns."""
+    rows = conn.execute(
+        f"SELECT {_SUMMARY_STEP_COLUMNS} FROM workflow_steps "
+        "WHERE workflow_id=? ORDER BY rowid", (wid,)).fetchall()
+    out: list[dict] = []
+    for row in rows:
+        d = dict(row)
+        authority = d.get("decision_authority")
+        if authority not in _SUMMARY_DECISION_AUTHORITIES:
+            authority = ""
+        slice_index = d.get("slice_index")
+        out.append({
+            "workflow_id": wid,
+            "step_id": d["step_id"],
+            "title": d["title"],
+            "role_slug": d.get("role_slug"),
+            "status": d.get("status") or "pending",
+            "kind": d.get("kind") or "task",
+            "gate": bool(d.get("gate")),
+            "slice_kind": d.get("slice_kind") or "plain",
+            "cycle_key": d.get("cycle_key"),
+            "loop_item_id": d.get("loop_id"),
+            "logical_step_id": d.get("body_step_id"),
+            "parent_slice_id": d.get("parent_slice_id"),
+            "source_step_id": d.get("source_step_id"),
+            "slice_index": int(slice_index) if slice_index is not None else None,
+            "depends_on": jloads(d.get("depends_on_json") or "[]", []),
+            "on_reject": jloads(d.get("on_reject_json") or "[]", []),
+            "run_id": d.get("run_id"),
+            "recovery_count": int(d.get("recovery_count") or 0),
+            "next_retry_at": d.get("next_retry_at"),
+            "failure_reason": d.get("failure_reason"),
+            "decision_authority": authority,
+            "risk_level": d.get("risk_level"),
+            "verifier_role": d.get("reviewer"),
+            "reviewer": d.get("reviewer"),
+            "subagent_hint": bool(d.get("subagent_hint")),
+            "updated_at": d.get("updated_at") or "",
+        })
+    from . import human_wait
+    human_wait.attach_wait_facts(conn, wid, out)
+    return out
+
+
+def get_summary(conn: sqlite3.Connection, wid: str) -> dict | None:
+    """Workflow summary for polling: no definition, no heavy step fields."""
+    row = conn.execute(
+        f"SELECT {_SUMMARY_WORKFLOW_COLUMNS} FROM workflows WHERE id=?",
+        (wid,)).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    status = d.get("status")
+    if status not in WORKFLOW_STATUSES:
+        status = "terminated"
+    d["status"] = status
+    d["weight"] = normalize_weight(d.get("weight"))
+    try:
+        d["execution_no"] = int(d.get("execution_no") or 1)
+    except (TypeError, ValueError):
+        d["execution_no"] = 1
+    if d.get("template_version") is not None:
+        try:
+            d["template_version"] = int(d["template_version"])
+        except (TypeError, ValueError):
+            d["template_version"] = None
+    for key in ("created_at", "updated_at"):
+        if d.get(key) is None:
+            d[key] = ""
+        elif not isinstance(d[key], str):
+            d[key] = str(d[key])
+    steps = _summary_steps(conn, wid)
+    d["steps"] = steps
+    from . import human_wait, slice_state
+    d.update(human_wait.workflow_wait_fact(
+        conn, wid, task_id=str(d.get("task_id") or "")).as_fields())
+    d.update(slice_state.progress_for(conn, wid, [
+        step.get("status") for step in steps
+        if str(step.get("slice_kind") or "") != "loop_header"
+    ]))
+    return d
+
+
+def get_summary_for_task(conn: sqlite3.Connection,
+                         task_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT id FROM workflows WHERE task_id=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (task_id,)).fetchone()
+    return get_summary(conn, row["id"]) if row else None
 
 
 def list_for_task(conn: sqlite3.Connection, task_id: str) -> list[dict]:

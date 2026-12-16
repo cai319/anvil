@@ -781,6 +781,27 @@ def test_sync_resolves_l2_mention_when_human_replies(conn, monkeypatch):
     assert ht.get(conn, todo.id).state is HumanTodoState.RESOLVED
 
 
+def test_mention_todo_context_keeps_flags_out_while_inbox_resolves_them(
+        conn, monkeypatch):
+    """v1.81: mention flags are derived, never hand-written into todo context."""
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-MFLAG")
+    _shadow_mention(conn, "T-MFLAG", "dev", "please decide", reply_required=True)
+    conn.commit()
+
+    ht.sync(conn)
+    activity_id = conn.execute("SELECT id FROM activities").fetchone()["id"]
+    todo = ht.get(conn, ("mention", str(activity_id), "reply"))
+    assert todo.context["activity_id"] == str(activity_id)
+    for flag in ("reply_required", "notification"):
+        assert flag not in todo.context
+
+    body = collect_inbox(conn)
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["activity_id"] == str(activity_id)
+    assert item["meta"]["reply_required"] is True
+
+
 def test_repeated_mentions_leave_only_one_open_l2_todo(conn, monkeypatch):
     _sync_enabled(monkeypatch)
     _shadow_task(conn, "T-REPEAT")

@@ -26,14 +26,15 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import config, run_status
+from . import config, perf_metrics, run_status
 from . import shutdown as shutdown_service
 from .api import (
-    human_todos,
+    human_todos, jobs,
     actions, agent_inbox, board, check_jobs, context_fit, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, planning_feedback, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
-from .db import connect, open_conn
+from .db import close_pool, connect, open_conn
 from .deps import close_request_conn, token_is_valid
+from .services import background_jobs as background_jobs_service
 from .services import daemon as daemon_service
 from .services import eval_runner as eval_runner_service
 from .services import features as features_service
@@ -227,6 +228,7 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request, call_next):
+        perf_metrics.request_started()
         try:
             path = request.url.path
             if path.startswith("/api/v1"):
@@ -248,8 +250,11 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
                         return JSONResponse({"detail": "invalid X-Anvil-Session"}, status_code=401)
             return await call_next(request)
         finally:
-            # 请求级连接由鉴权首次打开、get_db 复用，响应结束后统一关闭。
-            close_request_conn(request)
+            # 请求级连接由鉴权首次打开、get_db 复用，响应结束后归还连接池。
+            try:
+                close_request_conn(request)
+            finally:
+                perf_metrics.request_finished()
 
 
 class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -279,6 +284,7 @@ def create_app(
     daemon=_UNSET,
     eval_worker=_UNSET,
     sandbox_job_worker=_UNSET,
+    background_jobs=_UNSET,
 ) -> FastAPI:
     """构建应用；所有运行时组件可注入，未注入时按生产默认接线构造。
 
@@ -287,6 +293,7 @@ def create_app(
     """
     cfg = cfg or {}
     path = _db_path(cfg.get("db_url"))
+    graph_db_path = _graph_db_path(path)
     if path != ":memory:":
         data_dir = Path(path).parent
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -323,6 +330,18 @@ def create_app(
     clarification_service.backfill_ledger_once(_init)
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)
+    # #452: 启动时一次幂等孤儿清理（checkpoint 线程、workspace/run home/日志/
+    # 沙箱目录）；保留期清理由调度维护 phase 执行。
+    try:
+        from .services import history_retention as history_retention_service
+        history_retention_service.register_graph_db_path(path, graph_db_path)
+        # An in-memory main DB cannot prove which checkpoint threads are
+        # orphaned, so never let startup cleanup touch a shared graph file.
+        startup_graph_path = None if path == ":memory:" else graph_db_path
+        history_retention_service.startup_cleanup(
+            _init, graph_db_path=startup_graph_path)
+    except Exception:  # noqa: BLE001 —— 孤儿清理失败不阻断启动
+        logger.exception("startup orphan cleanup failed")
     # HumanTodo is the inbox source of truth: materialize after orphan cleanup,
     # before serving reads. A failure must not prevent startup; the scheduler retries.
     try:
@@ -351,7 +370,6 @@ def create_app(
 
     # 编排控制面：同步 LangGraph + SqliteSaver（长驻 app 生命周期）。
     # 可注入编译好的图/检查点/编排器；未注入时按生产默认构造。
-    graph_db_path = _graph_db_path(path)
     if checkpointer is _UNSET:
         checkpointer = get_checkpointer(graph_db_path)
     if graph is _UNSET:
@@ -414,11 +432,18 @@ def create_app(
             return graph_nodes.prompt_for_run_by_path(path, run_id)
         role_daemon.on_render = _on_render
 
+        def _on_resolve_delivery(conn, run_id: str):
+            """#444: 真正投递前才解析 spawn 计划/物化快照/渲染 prompt。"""
+            from .graph import nodes as graph_nodes
+            return graph_nodes.resolve_delivery_plan(conn, run_id)
+        role_daemon.on_resolve_delivery = _on_resolve_delivery
+
     # 调度器与后台 worker 同样可注入；未注入时按生产默认构造。
     # 默认调度器直接持有当前 daemon（不再依赖它去查全局 manager）。
     if scheduler is _UNSET:
         scheduler = (
-            Scheduler(path, orchestrator, daemon=role_daemon)
+            Scheduler(path, orchestrator, daemon=role_daemon,
+                      graph_db_path=graph_db_path)
             if cfg_scheduler_enabled else None
         )
     if eval_worker is _UNSET:
@@ -465,6 +490,9 @@ def create_app(
             eval_worker.stop()
         if sandbox_job_worker:
             sandbox_job_worker.stop()
+        bg_manager = getattr(app.state, "background_jobs", None)
+        if bg_manager is not None and hasattr(bg_manager, "shutdown"):
+            bg_manager.shutdown(wait=False)
         if scheduler:
             sandbox_service.stop_supervisor()
             scheduler.stop()
@@ -477,6 +505,8 @@ def create_app(
             runs_service.suspend_active(_conn)
         finally:
             _conn.close()
+        # #446: 进程持有的空闲池连接随应用关闭释放（其余路径的空闲连接由池上限淘汰）。
+        close_pool(path)
 
     app = FastAPI(title="Anvil", version=VERSION, lifespan=lifespan)
     app.state.db_path = path
@@ -491,6 +521,13 @@ def create_app(
     app.state.daemon = role_daemon
     app.state.eval_worker = eval_worker
     app.state.sandbox_job_worker = sandbox_job_worker
+    if background_jobs is _UNSET:
+        bg_manager = background_jobs_service.BackgroundJobManager(path)
+    else:
+        bg_manager = background_jobs
+    if bg_manager is not None and hasattr(bg_manager, "set_runtime_provider"):
+        bg_manager.set_runtime_provider(lambda: app.state)
+    app.state.background_jobs = bg_manager
 
     app.add_middleware(_LocalTokenMiddleware)
     app.add_middleware(_SecurityHeadersMiddleware)
@@ -500,6 +537,7 @@ def create_app(
     # 访问日志必须在鉴权外层，才能记录 401/403 等用户操作结果。
     app.add_middleware(AccessLogMiddleware)
 
+    app.include_router(jobs.router, prefix="/api/v1", tags=["jobs"])
     app.include_router(runtimes.router, prefix="/api/v1/runtimes", tags=["runtimes"])
     app.include_router(roles.router, prefix="/api/v1", tags=["roles"])
     app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["tasks"])

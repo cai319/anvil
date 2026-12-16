@@ -3,9 +3,10 @@
 
 Runs the curated acceptance suites from
 ``dev/contracts/acceptance_baseline.json`` and prints a coverage checklist
-(areas ①-⑤) with per-check results and a summary. The suites never start a
-real CLI or touch external network; API tests use the in-process ASGI client,
-process-exit tests use a fake process manager, and CLI tests mock ``_call``.
+(areas ①-⑳) plus the historical bug -> regression mapping (#443) with
+per-check results and a summary. The suites never start a real CLI or touch
+external network; API tests use the in-process ASGI client, process-exit tests
+use a fake process manager, and CLI tests mock ``_call``.
 
 Works from the main checkout and linked git worktrees:
 - backend tests go through ``dev/scripts/test.sh`` (resolves venv/PYTHONPATH);
@@ -178,6 +179,9 @@ def _run_check(check: dict, tmp_dir: Path) -> dict:
 def _circle(number: str) -> str:
     return {
         "1": "①", "2": "②", "3": "③", "4": "④", "5": "⑤", "6": "⑥",
+        "7": "⑦", "8": "⑧", "9": "⑨", "10": "⑩", "11": "⑪", "12": "⑫",
+        "13": "⑬", "14": "⑭", "15": "⑮", "16": "⑯", "17": "⑰",
+        "18": "⑱", "19": "⑲", "20": "⑳", "21": "㉑",
     }.get(str(number), str(number))
 
 
@@ -209,6 +213,64 @@ def _indent_block(text: str, prefix: str) -> str:
     return "\n".join(prefix + line for line in text.splitlines())
 
 
+def _load_historical_map(manifest: dict) -> tuple[Path | None, dict | None]:
+    ref = manifest.get("historical_regression_map")
+    if not ref:
+        return None, None
+    path = Path(ref)
+    if not path.is_absolute():
+        path = DEV / path
+    if not path.is_file():
+        return path, None
+    try:
+        return path, json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return path, None
+
+
+def _print_historical_map(manifest: dict) -> None:
+    path, mapping = _load_historical_map(manifest)
+    if path is None:
+        return
+    print("Historical regression map (#443)")
+    try:
+        shown = path.relative_to(ROOT)
+    except ValueError:
+        shown = path
+    print(f"Manifest: {shown}")
+    if mapping is None:
+        print(f"  (missing or unreadable: {path})")
+        print()
+        return
+    entries = mapping.get("entries", [])
+    areas = sorted({str(entry.get("area") or "") for entry in entries})
+    gap_filled = sum(
+        1 for entry in entries if entry.get("status") == "gap-filled")
+    print(
+        f"Entries: {len(entries)} | Spec areas: {len(areas)} | "
+        f"Gap-filled: {gap_filled}")
+    for entry in entries:
+        label = entry.get("id") or "?"
+        area = entry.get("area") or "-"
+        acceptance_area = _circle(entry.get("acceptance_area") or "-")
+        checks = entry.get("verification") or []
+        tags = []
+        if entry.get("status"):
+            tags.append(str(entry["status"]))
+        suffix = f" [{', '.join(tags)}]" if tags else ""
+        print(
+            f"    - [{area}] {label}: "
+            f"{entry.get('historical_fix', '')} -> "
+            f"acceptance {acceptance_area} / {len(checks)} target(s){suffix}")
+    perf = manifest.get("performance_baseline")
+    if perf:
+        print("Performance baseline prerequisites (#443)")
+        print(f"    fixture: {perf.get('fixture_script')}")
+        print(f"    results: {perf.get('results')}")
+        print(f"    opt-in gate: {perf.get('opt_in_gate')}")
+    print()
+
+
 def print_checklist(manifest: dict) -> None:
     print(f"Acceptance baseline (#{manifest.get('ticket', 411)})")
     print(f"Manifest: {MANIFEST.relative_to(ROOT)}")
@@ -231,6 +293,7 @@ def print_checklist(manifest: dict) -> None:
         for note in area.get("notes", []):
             print(f"    note: {note}")
         print()
+    _print_historical_map(manifest)
 
 
 def main(argv: list[str] | None = None) -> int:

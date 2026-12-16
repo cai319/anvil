@@ -68,11 +68,11 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
   const {
     id, clarification, timeline, roles, assignee, setAssignee, comment, setComment,
     mention, setMention, mentionIndex, setMentionIndex, inputRef, blurTimerRef,
-    drafts, setDrafts, dispatchNote, setDispatchNote, tlKind, setTlKind, tlLimit,
-    setTlLimit, workflow, plannerActive, planningActive, refresh, refreshWorkflow, act,
+    drafts, setDrafts, dispatchNote, setDispatchNote, tlKind, setTlKind,
+    workflowHeader: workflow, plannerActive, planningActive, refresh, refreshWorkflow, act,
     busy, decisionsById, answerDecision, panel, scrollToBottom, scrollToTop,
     onThreadScroll, threadRef, pinnedRef, highlightKey, finishHighlight,
-    autoScrollingRef,
+    autoScrollingRef, timelineHasMore, timelineLoadingEarlier, loadEarlierTimeline,
   } = model;
 
   const assignableRoles = roles.filter((r) => !r.deleted && !isOnboardingRole(r));
@@ -281,19 +281,11 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     if (tlKind === "step") return ev.kind === "step" || ev.kind === "delegation";
     return ev.kind === tlKind;
   });
-  const visibleTimeline = filteredTimeline.slice(-tlLimit);
   // Inbox「去回复」带 ?highlight=activity-<id>：先把目标消息纳入窗口，再滚动高亮。
+  // 逐页加载更早历史由 hook 的游标分页负责，不再一次性扩充本地窗口。
   useEffect(() => {
     if (highlightKey) setTlKind("all");
   }, [highlightKey, setTlKind]);
-  useEffect(() => {
-    if (!highlightKey) return;
-    const index = filteredTimeline.findIndex((ev) => ev.key === highlightKey);
-    if (index < 0) return;
-    // 只扩到“目标 + 少量后文”为止，避免为了定位一条旧消息一次性渲染全部历史。
-    const required = filteredTimeline.length - index + 5;
-    if (required > tlLimit) setTlLimit(required);
-  }, [highlightKey, timeline, filteredTimeline.length, tlLimit, setTlLimit]);
   useEffect(() => {
     if (!highlightKey) return;
     let cancelled = false;
@@ -639,9 +631,11 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 </div>
               </div>
             </div>
-            {filteredTimeline.length > tlLimit && (
-              <button className="small load-earlier" onClick={() => setTlLimit((n) => n + 40)}>
-                显示更早的 {filteredTimeline.length - tlLimit} 条
+            {timelineHasMore && (
+              <button className="small load-earlier"
+                disabled={timelineLoadingEarlier}
+                onClick={() => { void loadEarlierTimeline(); }}>
+                {timelineLoadingEarlier ? "加载中…" : "加载更早消息"}
               </button>
             )}
             {filteredTimeline.length === 0 && (
@@ -658,7 +652,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 )}
               </div>
             )}
-            {visibleTimeline.map((ev) => {
+            {filteredTimeline.map((ev) => {
               const d = describe(ev, displayNameFor);
               const clarifyParsed = d.mention ? parseClarifyQuestions(d.text) : null;
               const decisionCard = d.decisionId

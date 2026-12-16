@@ -189,3 +189,204 @@ describe("delegation closeout request shape", () => {
     expect(JSON.parse(String(init.body))).toEqual({});
   });
 });
+
+describe("task timeline pagination request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse({
+      items: [], next_cursor: null, has_more: false,
+    }));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("requests the latest page with limit and no cursor by default", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.getTaskTimeline("T-1", { limit: 50 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks/T-1/timeline?limit=50");
+  });
+
+  it("passes the opaque cursor to load an older page", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.getTaskTimeline("T-1", { limit: 50, cursor: "abc_123" });
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks/T-1/timeline?limit=50&cursor=abc_123");
+  });
+
+  it("requests an incremental delta with after_id", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.getTaskTimeline("T-1", { limit: 50, after_id: "activity-9" });
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks/T-1/timeline?limit=50&after_id=activity-9");
+  });
+
+  it("forwards an abort signal so stale timeline reads can be cancelled", async () => {
+    const { tasksApi } = await import("./tasks");
+    const controller = new AbortController();
+    const pending = tasksApi.getTaskTimeline(
+      "T-1", { limit: 50, signal: controller.signal },
+    );
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.signal).toBeTruthy();
+    controller.abort();
+    expect((init.signal as AbortSignal).aborted).toBe(true);
+    await pending;
+  });
+
+  it("walks cursor pages in chronological order for full-history consumers", async () => {
+    const item = (key: string, ts: string) => ({
+      key, ts, kind: "comment", role: "dev", task_id: "T-1", run_id: null,
+      seq: null, workflow_id: null, step_id: null, cycle_key: null,
+      execution_no: null, thread_id: null, reply_to: null, payload: {},
+    });
+    fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("cursor=c1")) {
+        return okResponse({
+          items: [item("activity-1", "t1"), item("activity-2", "t2")],
+          next_cursor: null, has_more: false,
+        });
+      }
+      return okResponse({
+        items: [item("activity-3", "t3"), item("activity-4", "t4")],
+        next_cursor: "c1", has_more: true,
+      });
+    });
+    vi.stubGlobal("window", { fetch: fetchMock });
+    const { tasksApi } = await import("./tasks");
+
+    const events = await tasksApi.getAllTaskTimeline("T-1", 2);
+
+    expect(events.map((e) => e.key)).toEqual([
+      "activity-1", "activity-2", "activity-3", "activity-4",
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("run list summary request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse([]));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps task run list on /runs?task_id= (compact summaries)", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.listTaskRuns("T/1");
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/runs?task_id=T%2F1");
+  });
+});
+
+describe("task list page request shape (#449)", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse({
+      items: [], next_cursor: null, has_more: false, total: 0,
+    }));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("requests the active compact window by default", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.listTasksPage({ scope: "active", limit: 50 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks/page?scope=active&limit=50");
+  });
+
+  it("sends history/archive scope, cursor and workspace filters", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.listTasksPage({
+      scope: "history",
+      workspace_id: "W-1",
+      limit: 25,
+      cursor: "abc_123",
+    });
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe(
+      "/api/v1/tasks/page?scope=history&workspace_id=W-1&limit=25&cursor=abc_123",
+    );
+  });
+
+  it("keeps legacy listTasks on /tasks for old callers", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.listTasks({ workspace_id: "W-1" });
+
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toBe("/api/v1/tasks?workspace_id=W-1");
+  });
+});
+
+
+describe("task delete async cleanup handle", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 202,
+      statusText: "Accepted",
+      json: async () => ({
+        id: "job_cleanup", job_id: "job_cleanup", task_id: "T-1",
+        deleted: true, kind: "task.delete_cleanup", status: "queued",
+        status_url: "/api/v1/jobs/job_cleanup",
+      }),
+      text: async () => "{}",
+    }) as unknown as Response);
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("requests async delete and returns the cleanup job handle", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    const job = await tasksApi.deleteTask("T-1", true);
+
+    expect(job.id).toBe("job_cleanup");
+    expect(job.kind).toBe("task.delete_cleanup");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1?async=true&force=true");
+    expect(init.method).toBe("DELETE");
+  });
+});

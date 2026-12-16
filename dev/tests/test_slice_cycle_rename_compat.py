@@ -637,8 +637,8 @@ async def test_api_responses_expose_only_cycle_key(client, app):
     timeline = await client.get(
         f"/api/v1/tasks/{task['id']}/timeline", headers=human_headers())
     assert timeline.status_code == 200, timeline.text
-    assert timeline.json()[0]["cycle_key"] == "cycle-api"
-    assert "slice_key" not in timeline.json()[0]
+    assert timeline.json()["items"][0]["cycle_key"] == "cycle-api"
+    assert "slice_key" not in timeline.json()["items"][0]
 
     manifest = await client.get(
         f"/api/v1/runs/{run['id']}/context-manifest", headers=human_headers())

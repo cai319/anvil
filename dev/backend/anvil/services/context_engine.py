@@ -14,7 +14,7 @@ from ..db.v18x_context import (
     resolve_workflow_id, shadow_context_slot, slot_expiry, slot_scope,
 )
 from ..util import jdumps, jloads, now_iso
-from . import context_budget, ledger
+from . import context_budget, ledger, run_delivery
 from . import wake_context
 from .daemon_common import (
     _ALL_SLOTS, _MODEL_VARIANT_SUFFIX, _Role, clear_session,
@@ -82,6 +82,11 @@ def _dump_handoff_intervals(intervals) -> str:
 
 
 class ContextEngineMixin:
+    # #454 defaults so tests/lightweight mixin users without DaemonManager
+    # attributes still get a complete, safe status payload.
+    max_consecutive_turns = 0
+    rss_budget_mib = 0
+
     def status(self, role: str) -> dict:
         r = self._roles.get(role)
         if r is None:
@@ -112,8 +117,21 @@ class ContextEngineMixin:
                 "switching": False,
                 "runtime_env_error": None,
                 "active_subagents": [],
+                "rss_bytes": 0,
+                "rss_mib": 0.0,
+                "rss_peak_bytes": 0,
+                "rss_budget_mib": int(self.rss_budget_mib or 0),
+                "consecutive_turns": 0,
+                "total_turns": 0,
+                "max_consecutive_turns": int(self.max_consecutive_turns or 0),
+                "recycle_count": 0,
+                "last_recycle_reason": None,
+                "last_recycle_at": None,
+                "last_recycle_turns": None,
+                "last_recycle_rss_bytes": None,
             }
         alive = r.proc is not None and r.proc.poll() is None
+        rss_bytes = self._cached_role_rss_bytes(r) if alive else 0
         tokens = int(r.context_tokens or 0)
         resolved = self._resolved_budget(r)
         active_window = resolved.active_window
@@ -166,6 +184,18 @@ class ContextEngineMixin:
                 dict(info) for info in r.active_subagents.values()
                 if info.get("status") == "running"
             ],
+            "rss_bytes": rss_bytes,
+            "rss_mib": round(rss_bytes / (1024 * 1024), 3),
+            "rss_peak_bytes": int(r.rss_peak_bytes or rss_bytes),
+            "rss_budget_mib": int(self.rss_budget_mib or 0),
+            "consecutive_turns": int(r.consecutive_turns or 0),
+            "total_turns": int(r.total_turns or 0),
+            "max_consecutive_turns": int(self.max_consecutive_turns or 0),
+            "recycle_count": int(r.recycle_count or 0),
+            "last_recycle_reason": r.last_recycle_reason,
+            "last_recycle_at": r.last_recycle_at,
+            "last_recycle_turns": r.last_recycle_turns,
+            "last_recycle_rss_bytes": r.last_recycle_rss_bytes,
             "context_tokens": tokens,
             "model_id": r.model_id,
             "served_model_id": r.served_model_id,
@@ -209,21 +239,36 @@ class ContextEngineMixin:
             with r.lock:
                 # task 级 reset 只移除目标 context 的排队消息；角色级 reset 才清全部。
                 if clear_all:
+                    removed_queue = list(r.queue)
                     r.queue.clear()
-                elif all_slices:
-                    r.queue = [q for q in r.queue if q.task_id != task_id]
-                elif stage is not None:
-                    # 按 (task, slice_id, stage) 维度清队列，不依赖 opaque key 形态。
-                    r.queue = [
-                        q for q in r.queue
-                        if not (q.task_id == task_id and q.stage == stage
-                                and (slice_id is None
-                                     or q.slice_id == slice_id))]
                 else:
+                    scope = dict(
+                        task_id=task_id, slice_key=slice_key,
+                        slice_id=slice_id, stage=stage, all_slices=all_slices,
+                        key=key)
+                    removed_queue = [
+                        q for q in r.queue
+                        if run_delivery.queue_scope_matches(q, **scope)]
                     r.queue = [
                         q for q in r.queue
-                        if context_key(q.task_id, q.slice_key,
-                                       slice_id=q.slice_id, stage=q.stage) != key]
+                        if not run_delivery.queue_scope_matches(q, **scope)]
+                if removed_queue or clear_all or all_slices:
+                    conn_q = open_conn(self.db_path)
+                    try:
+                        for q in removed_queue:
+                            if q.persistent and q.run_id:
+                                run_delivery.mark_dropped(
+                                    conn_q, q.run_id, "session_reset",
+                                    commit=False)
+                        if clear_all:
+                            run_delivery.drop_for_role(
+                                conn_q, role, "session_reset", commit=False)
+                        elif all_slices and task_id is not None:
+                            run_delivery.drop_for_task(
+                                conn_q, task_id, "session_reset", commit=False)
+                        conn_q.commit()
+                    finally:
+                        conn_q.close()
                 if clear_all:
                     active = True
                 elif all_slices:
@@ -263,6 +308,20 @@ class ContextEngineMixin:
                         conn.close()
         conn = open_conn(self.db_path)
         try:
+            if clear_all:
+                run_delivery.drop_for_role(conn, role, "session_reset")
+            elif all_slices and task_id is not None:
+                run_delivery.drop_for_task(conn, task_id, "session_reset")
+            else:
+                scope = dict(
+                    task_id=task_id, slice_key=slice_key,
+                    slice_id=slice_id, stage=stage, all_slices=all_slices,
+                    key=key)
+                run_delivery.drop_matching(
+                    conn,
+                    match=lambda row: run_delivery.queue_scope_matches(
+                        row, **scope),
+                    reason="session_reset", role_slug=role)
             clear_session(
                 conn, role, "session reset",
                 task_key_value=_ALL_SLOTS if clear_all else key,
@@ -279,9 +338,23 @@ class ContextEngineMixin:
         r = self._roles.get(role)
         if r is not None:
             with r.lock:
+                removed_queue = [
+                    q for q in r.queue
+                    if (q.task_id == task_id and q.slice_key)]
                 r.queue = [
                     q for q in r.queue
                     if not (q.task_id == task_id and q.slice_key)]
+                if removed_queue:
+                    conn_q = open_conn(self.db_path)
+                    try:
+                        for q in removed_queue:
+                            if q.persistent and q.run_id:
+                                run_delivery.mark_dropped(
+                                    conn_q, q.run_id, "slice_reset",
+                                    commit=False)
+                        conn_q.commit()
+                    finally:
+                        conn_q.close()
                 active = (
                     task_id_of(r.context_key) == task_id
                     and slice_key_of(r.context_key) is not None)
@@ -304,6 +377,11 @@ class ContextEngineMixin:
                         conn.close()
         conn = open_conn(self.db_path)
         try:
+            run_delivery.drop_matching(
+                conn,
+                match=lambda row: (row.get("task_id") == task_id
+                                   and row.get("slice_key")),
+                reason="slice_reset", role_slug=role)
             clear_slice_sessions(conn, role, task_id, note)
         finally:
             conn.close()
@@ -1103,6 +1181,8 @@ class ContextEngineMixin:
             with r.lock:
                 if proc is not None and r.proc is not proc:
                     return
+                r.consecutive_turns = int(r.consecutive_turns or 0) + 1
+                r.total_turns = int(r.total_turns or 0) + 1
                 # turn 边界先把当前任务槽固化（session/水位/最后活跃时间）。
                 self._slot_persist(r, status="idle", conn=conn)
                 # 轮次边界是唯一安全的“换会话”时机：上下文已过高水位时释放进程，
@@ -1168,6 +1248,13 @@ class ContextEngineMixin:
                         from . import runs as runs_service
                         runs_service.reset_context_rotation_count(conn, run_id)
                         conn.commit()
+                    # #454 planned recycle at a safe turn boundary (fresh or
+                    # queued next wake resumes from the persisted slot/session).
+                    recycle_reason = self._recycle_reason_for(
+                        r, sample_rss=True)
+                    if recycle_reason:
+                        self._recycle_process_locked(
+                            r, recycle_reason, conn=conn)
                     self._flush_next_locked(conn, r)
                 self._release_reminder_process(conn, r, run_id, reminder_row)
         finally:

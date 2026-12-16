@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from .. import config, run_status
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
+from ..services import run_delivery
 from ..services import runs as runs_service
 from ..services import tasks as tasks_service
 from ..util import now_iso, seconds_since
@@ -220,7 +221,15 @@ class ReapPhases:
         rows = conn.execute(
             "SELECT id, native_session_id, started_at FROM runs WHERE status='projecting'"
         ).fetchall()
+        queued = run_delivery.active_run_ids(conn)
         for row in rows:
+            # #444/#457: an already-persisted queued run (queued/delivering)
+            # belongs to the delivery queue. It must not be promoted to running
+            # or marked delivered before the role actually delivers it, even if
+            # an older native_session_id is still present; the queue row and
+            # its eventually-idle delivery own the transition.
+            if row["id"] in queued:
+                continue
             if elapsed_seconds(row["started_at"]) < config.RUN_PHASE_STALL_SECONDS:
                 continue
             if row["native_session_id"]:

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type RoleRuntimeStatus, type Task } from "./api/client";
+import { type RoleRuntimeStatus, type Task } from "./api/client";
 import { isPageVisible, useLiveRefresh } from "./useLiveRefresh";
+import { matchesTaskEvent } from "./refreshCoordinator";
+import { queries } from "./queries";
 
 interface UseRoleRuntimesOptions {
   /** 只有当前页签真正用到角色运行时（会话侧栏）时才拉取，避免页签外空转。 */
@@ -27,6 +29,8 @@ export function useRoleRuntimes(task: Task | null, options: UseRoleRuntimesOptio
   const slugs = useMemo(() => (slugKey ? slugKey.split(",") : []), [slugKey]);
 
   const alive = useRef(true);
+  const taskIdRef = useRef<string | null>(task?.id ?? null);
+  taskIdRef.current = task?.id ?? null;
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -36,11 +40,12 @@ export function useRoleRuntimes(task: Task | null, options: UseRoleRuntimesOptio
 
   const load = () => {
     if (!task || !enabled || slugs.length === 0) return;
-    // 一次批量拉取全部角色运行时，再按本任务参与角色过滤；
-    // 原先每个 slug 一个 getRoleRuntime 请求，N 个角色就会放大 N 次。
-    api.listRoleRuntimes()
+    const targetId = task.id;
+    // 通过共享查询缓存读取 /roles/runtime：任务详情、运行时页与大厅
+    // 在同一 tick 内共享同一请求/结果，不再各拉一次 (#450)。
+    queries.roleRuntimes()
       .then((rows) => {
-        if (!alive.current) return;
+        if (!alive.current || taskIdRef.current !== targetId) return;
         const wanted = new Set(slugs);
         const next: Record<string, RoleRuntimeStatus> = {};
         for (const rt of rows) {
@@ -58,7 +63,18 @@ export function useRoleRuntimes(task: Task | null, options: UseRoleRuntimesOptio
   useLiveRefresh(load, {
     enabled: Boolean(task) && enabled,
     initial: false,
-    topics: ["task", "tick"],
+    scope: task ? `task:${task.id}` : undefined,
+    resetKey: task?.id,
+    match: (ev) => {
+      if (ev.topic === "task") {
+        return matchesTaskEvent(
+          { topic: ev.topic, payload: ev.payload as Record<string, unknown> },
+          { taskId: task?.id ?? "", version: task?.updated_at ?? null },
+        );
+      }
+      if (ev.topic === "tick") return !terminal;
+      return false;
+    },
     tickMinGapMs: terminal ? 60_000 : 10_000,
     pollMs: terminal ? null : 30_000,
   });

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { RoleSessions } from "./RoleSessions";
@@ -12,15 +13,21 @@ import { TaskEvaluationCard } from "./taskDetail/TaskEvaluationCard";
 import { TaskWorkflowPanel } from "./taskDetail/TaskWorkflowPanel";
 import { useTaskDetailData } from "./taskDetail/useTaskDetailData";
 import { isTerminalTaskStatus } from "./taskDetail/taskRefreshPlan";
+import { BackgroundJobBanner } from "../components/BackgroundJobBanner";
+import type { BackgroundJob } from "../api/jobs";
 
 export function TaskDetail({ id }: { id: string }) {
   const model = useTaskDetailData(id);
   const { gone, error, revisionNotice, task, tab } = model;
+  const [cleanupJob, setCleanupJob] = useState<BackgroundJob | null>(null);
 
   if (gone)
     return (
       <div className="session">
         <p className="error">任务不存在或已被删除。</p>
+        {cleanupJob && (
+          <BackgroundJobBanner initialJob={cleanupJob} label="后台清理" />
+        )}
         <p><a href="/"><Icon name="chevron-left" /> 返回任务大厅</a></p>
       </div>
     );
@@ -41,7 +48,10 @@ export function TaskDetail({ id }: { id: string }) {
       {error && (
         <ErrorNotice message={error} onRetry={() => { model.setError(null); void model.refresh(); }} />
       )}
-      <TaskDetailHeader model={model.headerModel} />
+      <TaskDetailHeader model={model.headerModel} onCleanupJob={setCleanupJob} />
+      {cleanupJob && (
+        <BackgroundJobBanner initialJob={cleanupJob} label="后台清理" />
+      )}
       {revisionNotice && <p className="error task-inline-error">{revisionNotice}</p>}
 
       {isTerminalTaskStatus(task.status) && (
@@ -52,6 +62,7 @@ export function TaskDetail({ id }: { id: string }) {
       {tab === "findings" && task.issue_board_enabled && (
         <TaskFindingBoard
           taskId={id}
+          taskVersion={task.updated_at ?? null}
           onChanged={() => { void model.refresh(); }}
           initialFindingId={model.initialRoute.finding}
           onSummary={model.setFindingSummary}
@@ -74,7 +85,7 @@ export function TaskDetail({ id }: { id: string }) {
       )}
       {tab === "runtime" && (
         <div className="task-runtime-tab">
-          <RoleSessions task={task} roles={model.roles} workflow={model.workflow} dispatches={model.dispatches} relatedTaskIds={model.relatedTaskIds} roleStates={model.roleStates} focus={model.runtimeFocus} />
+          <RoleSessions task={task} roles={model.roles} workflow={model.workflowHeader} dispatches={model.dispatches} relatedTaskIds={model.relatedTaskIds} roleStates={model.roleStates} focus={model.runtimeFocus} />
           <CheckJobsPanel taskId={task.id} />
         </div>
       )}

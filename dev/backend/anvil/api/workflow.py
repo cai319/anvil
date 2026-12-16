@@ -10,6 +10,7 @@ from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
     TaskLeasesOut, TaskWeightOut, WeightAuthoritiesOut, WorkflowGraphOut,
     WorkflowHistoryOut, WorkflowMetricsOut, WorkflowOut, WorkflowSlicesOut,
+    WorkflowSummaryOut,
 )
 from ..sandbox.errors import QuotaExceeded
 from ..services.tasks import ConflictError
@@ -61,6 +62,27 @@ def get_task_workflow(tid: str, conn=Depends(get_db),
     if wf is None:
         raise HTTPException(status_code=404, detail="task has no workflow")
     return _attach_pending_revision(conn, wf)
+
+
+@router.get("/tasks/{tid}/workflow/summary", response_model=WorkflowSummaryOut)
+def get_task_workflow_summary(tid: str, conn=Depends(get_db),
+                              auth: Auth = Depends(get_auth)):
+    """Compact workflow polling payload (#448): no definition or heavy detail."""
+    access.assert_task_read(conn, auth, tid)
+    summary = services.workflow.get_summary_for_task(conn, tid)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="task has no workflow")
+    return _attach_pending_revision(conn, summary)
+
+
+@router.get("/workflows/{wid}/summary", response_model=WorkflowSummaryOut)
+def get_workflow_summary(wid: str, conn=Depends(get_db),
+                         auth: Auth = Depends(get_auth)):
+    summary = services.workflow.get_summary(conn, wid)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    access.assert_task_read(conn, auth, str(summary["task_id"]))
+    return _attach_pending_revision(conn, summary)
 
 
 @router.get("/tasks/{tid}/workflows", response_model=list[WorkflowHistoryOut])
@@ -313,7 +335,7 @@ def restart_workflow(tid: str, body: dict, conn=Depends(get_db),
             restart_note=body.get("note"))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "kind": "workflow_restarted"})
+    events.publish_task(conn, {"id": tid, "kind": "workflow_restarted"})
     return new_wf
 
 
@@ -396,7 +418,7 @@ def create_workflow_revision(wid: str, body: dict, conn=Depends(get_db),
             "message": str(exc), "impact": exc.impact})
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": wf["task_id"], "kind": "workflow_revision",
+    events.publish_task(conn, {"id": wf["task_id"], "kind": "workflow_revision",
                             "workflow_id": wid, "draft_id": draft.get("id")})
     return draft
 
@@ -468,7 +490,7 @@ def submit_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
     except review_service.EvidenceError as exc:
         raise HTTPException(status_code=422, detail=f"evidence_invalid: {exc}")
-    events.publish("task", {"id": wf["task_id"], "kind": "step_submitted", "slice_id": sid, "workflow_id": wid})
+    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_submitted", "slice_id": sid, "workflow_id": wid})
     return strip_deprecated_cycle_fields(wf)
 
 
@@ -492,7 +514,7 @@ def decide_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
     except services.evidence.EvidenceResolutionError as exc:
         raise HTTPException(status_code=422, detail=exc.as_dict())
-    events.publish("task", {"id": wf["task_id"], "kind": "step_decision", "slice_id": sid, "workflow_id": wid})
+    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_decision", "slice_id": sid, "workflow_id": wid})
     return strip_deprecated_cycle_fields(wf)
 
 
@@ -515,7 +537,7 @@ def escalate_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
     except services.evidence.EvidenceResolutionError as exc:
         raise HTTPException(status_code=422, detail=exc.as_dict())
-    events.publish("task", {"id": wf["task_id"], "kind": "step_escalated", "slice_id": sid, "workflow_id": wid})
+    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_escalated", "slice_id": sid, "workflow_id": wid})
     return strip_deprecated_cycle_fields(wf)
 
 
@@ -540,7 +562,7 @@ def replan_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=403, detail=str(exc))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": wf["task_id"], "kind": "step_replanned",
+    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_replanned",
                             "slice_id": sid, "workflow_id": wid})
     return strip_deprecated_cycle_fields(wf)
 
@@ -559,7 +581,7 @@ def plan_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=403, detail=str(exc))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": wf["task_id"], "kind": "step_planned", "slice_id": sid, "workflow_id": wid})
+    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_planned", "slice_id": sid, "workflow_id": wid})
     return strip_deprecated_cycle_fields(wf)
 
 
@@ -577,7 +599,7 @@ def review_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=404, detail=str(exc))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": wf["task_id"], "kind": "step_review", "slice_id": sid, "workflow_id": wid})
+    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_review", "slice_id": sid, "workflow_id": wid})
     return strip_deprecated_cycle_fields(wf)
 
 
@@ -591,7 +613,7 @@ def retry_step(wid: str, sid: str, conn=Depends(get_db),
         raise HTTPException(status_code=404, detail=str(exc))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": wf["task_id"], "kind": "step_retry", "slice_id": sid, "workflow_id": wid})
+    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_retry", "slice_id": sid, "workflow_id": wid})
     return strip_deprecated_cycle_fields(wf)
 
 

@@ -23,6 +23,8 @@ as link suggestions and never auto-supersede.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 from dataclasses import dataclass, field
 
@@ -57,6 +59,9 @@ class ConsolidationDecision:
     merged_fields: dict = field(default_factory=dict)
     supersede_ids: tuple[str, ...] = ()
     mode: str = "shadow"
+    # Snapshot of the comparison-pool candidates (content/status identity)
+    # used for shadow dedupe; internal, not emitted in decision payloads.
+    comparison_pool: tuple[dict, ...] = ()
 
 
 def _resolve_mode(value: str | None = None) -> str:
@@ -244,11 +249,42 @@ def _sort_matches(scored: list[tuple[float, dict]]) -> list[tuple[float, dict]]:
     return scored
 
 
+def _comparison_pool_snapshot(pool) -> tuple[dict, ...]:
+    """Deterministic content/status snapshot of the comparison pool.
+
+    The planned decision alone does not identify which pool versions were
+    compared: a matched neighbor can change content or status while the
+    action/ids stay the same. Including this snapshot in the shadow decision
+    fingerprint forces a re-audit whenever the pool input changes.
+    """
+    entries: list[dict] = []
+    for lesson in pool or ():
+        entries.append({
+            "lesson_id": _lesson_id(lesson),
+            "repo": _repo(lesson),
+            "fingerprint": _fingerprint(lesson),
+            "content": str((lesson or {}).get("content") or ""),
+            "title": str((lesson or {}).get("title") or ""),
+            "tldr": str((lesson or {}).get("tldr") or ""),
+            "tags": list((lesson or {}).get("tags") or []),
+            "fields": _canonical_fields(lesson),
+            "status": str((lesson or {}).get("status") or ""),
+            "lifecycle": str((lesson or {}).get("lifecycle") or "active"),
+            "approved_at": str((lesson or {}).get("approved_at") or ""),
+            "created_at": str((lesson or {}).get("created_at") or ""),
+        })
+    entries.sort(key=lambda item: (
+        str(item.get("lesson_id") or ""), str(item.get("repo") or ""),
+        str(item.get("fingerprint") or "")))
+    return tuple(entries)
+
+
 def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecision:
     repo = _repo(candidate)
     cand_id = _lesson_id(candidate)
     auto = float(config.LESSON_CONSOLIDATION_AUTO_MERGE_SCORE)
     ambiguous = float(config.LESSON_CONSOLIDATION_AMBIGUOUS_SCORE)
+    pool_snapshot = _comparison_pool_snapshot(pool)
 
     scored: list[tuple[float, dict]] = []
     for lesson in pool:
@@ -275,6 +311,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
             merged_fields={},
             supersede_ids=(),
             mode=mode,
+            comparison_pool=pool_snapshot,
         )
 
     if same and same[0][0] >= ambiguous:
@@ -305,6 +342,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
                     merged_fields=_merged_fields(candidate, best),
                     supersede_ids=(_lesson_id(best),) if _lesson_id(best) else (),
                     mode=mode,
+                    comparison_pool=pool_snapshot,
                 )
             best_id = _lesson_id(best)
             return ConsolidationDecision(
@@ -317,6 +355,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
                 merged_fields=_merged_fields(best, candidate),
                 supersede_ids=(),
                 mode=mode,
+                comparison_pool=pool_snapshot,
             )
         ids = _sorted_ids(
             [item for item in same if item[0] >= ambiguous])
@@ -330,6 +369,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
             merged_fields={},
             supersede_ids=(),
             mode=mode,
+            comparison_pool=pool_snapshot,
         )
 
     if cross and cross[0][0] >= ambiguous:
@@ -345,6 +385,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
             merged_fields={},
             supersede_ids=(),
             mode=mode,
+            comparison_pool=pool_snapshot,
         )
 
     best_score = scored[0][0] if scored else 0.0
@@ -357,6 +398,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
         merged_fields={},
         supersede_ids=(),
         mode=mode,
+        comparison_pool=pool_snapshot,
     )
 
 
@@ -522,14 +564,83 @@ def _emit(conn: sqlite3.Connection, decision: ConsolidationDecision | None,
         now=now_iso())
 
 
+def _decision_fingerprint(decision: ConsolidationDecision,
+                          candidate: dict) -> str:
+    """Deterministic hash of the candidate view plus its planned decision.
+
+    Any change to the candidate's content/title/tldr/tags/fields/status or to
+    the planned decision (action, score, matched ids, merge proposal) changes
+    the hash, so an unchanged repeated shadow pass can safely skip its audit.
+    """
+    payload = {
+        "lesson_id": _lesson_id(candidate),
+        "repo": _repo(candidate),
+        "comparison_pool": [dict(entry) for entry in decision.comparison_pool],
+        "candidate": {
+            "fingerprint": _fingerprint(candidate),
+            "content": str((candidate or {}).get("content") or ""),
+            "title": str((candidate or {}).get("title") or ""),
+            "tldr": str((candidate or {}).get("tldr") or ""),
+            "tags": list((candidate or {}).get("tags") or []),
+            "fields": _canonical_fields(candidate),
+            "status": str((candidate or {}).get("status") or ""),
+            "lifecycle": str((candidate or {}).get("lifecycle") or "active"),
+            "approved_at": str((candidate or {}).get("approved_at") or ""),
+            "created_at": str((candidate or {}).get("created_at") or ""),
+        },
+        "decision": {
+            "action": decision.action,
+            "score": round(float(decision.score), 6),
+            "reason": decision.reason,
+            "candidate_ids": list(decision.candidate_ids),
+            "supersede_ids": list(decision.supersede_ids),
+            "merged_fields": decision.merged_fields,
+        },
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _load_shadow_fingerprint(conn: sqlite3.Connection,
+                             lesson_id: str) -> str | None:
+    row = conn.execute(
+        "SELECT fingerprint FROM lesson_consolidation_shadow "
+        "WHERE lesson_id=?", (lesson_id,)).fetchone()
+    return str(row["fingerprint"]) if row is not None else None
+
+
+def _save_shadow_fingerprint(conn: sqlite3.Connection, lesson_id: str,
+                             fingerprint: str) -> None:
+    conn.execute(
+        "INSERT INTO lesson_consolidation_shadow "
+        "(lesson_id, fingerprint, updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(lesson_id) DO UPDATE SET "
+        "fingerprint=excluded.fingerprint, updated_at=excluded.updated_at",
+        (lesson_id, fingerprint, now_iso()))
+
+
 def _record_shadow(conn: sqlite3.Connection, decision: ConsolidationDecision,
-            candidate: dict, *, commit: bool) -> None:
-    """Append one audit row in shadow mode; never touches ``lessons``."""
+            candidate: dict, *, commit: bool) -> bool:
+    """Append one audit row in shadow mode; never touches ``lessons``.
+
+    Repeated passes skip an unchanged candidate whose decision fingerprint
+    matches the previous audited shadow decision. Returns ``True`` when an
+    audit row was emitted, ``False`` when it was deduped or not shadow mode.
+    """
     if decision.mode != "shadow":
-        return
+        return False
+    lesson_id = _lesson_id(candidate)
+    fingerprint = _decision_fingerprint(decision, candidate)
+    if lesson_id and _load_shadow_fingerprint(conn, lesson_id) == fingerprint:
+        return False
     _emit(conn, decision, candidate)
+    if lesson_id:
+        _save_shadow_fingerprint(conn, lesson_id, fingerprint)
     if commit:
         conn.commit()
+    return True
 
 
 def record_decision(conn: sqlite3.Connection, decision: ConsolidationDecision,
@@ -1486,11 +1597,13 @@ def plan_pool(conn: sqlite3.Connection, scope: str | None = None, *,
     if not lessons:
         return []
     decisions: list[ConsolidationDecision] = []
+    shadow_wrote = False
     for lesson in lessons:
         decision = _decide(lesson, _find_candidates(conn, lesson), resolved)
-        _record_shadow(conn, decision, lesson, commit=False)
+        shadow_wrote = _record_shadow(
+            conn, decision, lesson, commit=False) or shadow_wrote
         decisions.append(decision)
-    if decisions and resolved == "shadow":
+    if decisions and resolved == "shadow" and shadow_wrote:
         conn.commit()
     return decisions
 
@@ -1627,6 +1740,7 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
         "scanned": 0,
         "applied": 0,
         "audited": 0,
+        "skipped": 0,
         "errors": 0,
         "actions": {},
         "repos": [],
@@ -1657,8 +1771,10 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
             summary["actions"].get(decision.action, 0) + 1)
 
         if resolved == "shadow":
-            _record_shadow(conn, decision, candidate, commit=False)
-            summary["audited"] += 1
+            if _record_shadow(conn, decision, candidate, commit=False):
+                summary["audited"] += 1
+            else:
+                summary["skipped"] += 1
             continue
 
         if decision.action in _APPLY_HANDLERS:
@@ -1719,11 +1835,19 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
                             commit=True)
             summary["audited"] += 1
 
-    if summary["scanned"] or summary["errors"]:
-        conn.commit()  # shadow audits / a trailing fail-open row
-    if scope is None:
-        _save_cursor(conn, next_cursor)
-        conn.commit()
+    if resolved == "shadow":
+        # Shadow passes batch every candidate audit + fingerprint row and the
+        # rotation cursor into one commit (no per-candidate write lock).
+        if scope is None:
+            _save_cursor(conn, next_cursor)
+        if summary["scanned"] or summary["errors"] or scope is None:
+            conn.commit()
+    else:
+        if summary["scanned"] or summary["errors"]:
+            conn.commit()  # a trailing fail-open row
+        if scope is None:
+            _save_cursor(conn, next_cursor)
+            conn.commit()
     if affected:
         _rebuild_repos(conn, affected)
     summary["repos"] = sorted(affected)

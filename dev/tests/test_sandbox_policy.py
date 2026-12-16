@@ -65,3 +65,26 @@ def test_sandbox_home_is_excluded_from_changed_paths():
     assert _is_anvil_managed("./.anvil/home/x")
     assert not _is_anvil_managed(".anvil/workspace.json")
     assert _is_anvil_managed(".claude/settings.json")
+
+
+def test_projected_mcp_json_is_managed_and_not_a_changed_path():
+    """v1.83.4: runtime-projected .mcp.json must not count as an agent change."""
+    from anvil.db import connect
+    from anvil.services.tasks import _collect_changed_paths
+
+    assert _is_anvil_managed(".mcp.json")
+    assert _is_anvil_managed("./.mcp.json")
+    assert not _is_anvil_managed("src/.mcp.json")
+
+    conn = connect(":memory:")
+    try:
+        changed = _collect_changed_paths(
+            conn,
+            {"id": "T-MCP", "repo": None, "base_branch": None},
+            "dev",
+            [".mcp.json", "./.mcp.json", ".claude/settings.json",
+             "CLAUDE.md", "src/app.py"],
+        )
+    finally:
+        conn.close()
+    assert changed == ["src/app.py"]

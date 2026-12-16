@@ -81,6 +81,21 @@ describe("queryKeys", () => {
     expect(queryKeys.tasks({ workspace_id: "ws_1" }))
       .not.toBe(queryKeys.tasks({ workspace_id: "ws_2" }));
   });
+
+  it("builds shared keys for role runtime, task detail and paginated lists (#450)", () => {
+    expect(queryKeys.roleRuntimes()).toBe("roles:runtime");
+    expect(queryKeys.taskTimeline("T1")).toBe("task:T1:timeline");
+    expect(queryKeys.taskTimeline("T1", { after_id: "activity-5" }))
+      .toBe("task:T1:timeline:after=activity-5");
+    expect(queryKeys.taskRuns("T1")).toBe("task:T1:runs");
+    expect(queryKeys.taskWorkflowSummary("T1")).toBe("task:T1:workflow-summary");
+    expect(queryKeys.taskRoleStates("T1")).toBe("task:T1:role-states");
+    expect(queryKeys.activeRuns()).toBe("runs:active");
+    expect(queryKeys.taskPage({ scope: "active", limit: 50 }))
+      .toBe("tasks:page:scope=active:limit=50");
+    expect(queryKeys.taskPage({ scope: "history", limit: 50, cursor: "c1" }))
+      .toBe("tasks:page:scope=history:limit=50:cursor=c1");
+  });
 });
 
 describe("matchesQueryKey", () => {
@@ -129,6 +144,19 @@ describe("mutationInvalidations", () => {
     expect(mutationInvalidations("POST", "/inbox/ack")).toEqual(["inbox"]);
   });
 
+  it("invalidates shared role runtime and task-detail caches on task writes (#450)", () => {
+    expect(mutationInvalidations("POST", "/tasks/t1/comment")).toEqual(
+      expect.arrayContaining(["tasks", "inbox", "task", "roles:runtime", "runs"]),
+    );
+    expect(mutationInvalidations("POST", "/runs/r1/restart")).toEqual(
+      expect.arrayContaining(["runs", "task", "roles:runtime"]),
+    );
+    // Role writes keep invalidating the shared /roles/runtime query via the roles prefix.
+    expect(mutationInvalidations("PUT", "/roles/dev/runtime")).toEqual(
+      expect.arrayContaining(["roles"]),
+    );
+  });
+
   it("invalidates inbox after board/draft/lesson actions", () => {
     expect(mutationInvalidations("POST", "/board/drafts/approve")).toEqual(
       expect.arrayContaining(["inbox", "tasks"]),
@@ -152,12 +180,31 @@ describe("mutationInvalidations", () => {
       expect.arrayContaining(["tasks"]),
     );
   });
+
+  it("never reads a mutation cascade twice", () => {
+    for (const path of [
+      "/tasks/t1/comment", "/runs/r1/restart", "/board/drafts/approve",
+      "/workflows/w1/steps/S1/review",
+    ]) {
+      const keys = mutationInvalidations("POST", path);
+      expect(new Set(keys).size).toBe(keys.length);
+    }
+  });
 });
 
 describe("eventInvalidations", () => {
   it("maps SSE topics to the keys they can change", () => {
     expect(eventInvalidations("task")).toEqual(expect.arrayContaining(["tasks", "inbox"]));
+    expect(eventInvalidations("task")).toEqual(
+      expect.arrayContaining(["task", "roles:runtime", "runs"]),
+    );
     expect(eventInvalidations("proposal")).toEqual(["inbox"]);
+  });
+
+  it("keeps task-detail keys separate from the global task-list prefix", () => {
+    expect(matchesQueryKey("tasks", "task:T1:timeline")).toBe(false);
+    expect(matchesQueryKey("task", "task:T1:timeline")).toBe(true);
+    expect(matchesQueryKey("roles", "roles:runtime")).toBe(true);
   });
 
   it("does not invalidate on the high-frequency tick event", () => {

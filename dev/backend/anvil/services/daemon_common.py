@@ -396,11 +396,17 @@ class _SpawnSpec:
 
 @dataclass
 class _Queued:
-    """一条待投递消息；task_id + slice_key + stage 决定文本属于哪个上下文槽。"""
-    text: str
-    run_id: str | None
-    task_id: str | None
-    spec: _SpawnSpec
+    """一条待投递消息；task_id + slice_key + stage 决定文本属于哪个上下文槽。
+
+    Persistent queued runs keep only lightweight metadata here (``lazy=True``,
+    empty ``text`` and ``spec=None``); prompt rendering, pinned snapshot
+    materialization and spawn-spec resolution happen when the role actually
+    delivers the item.
+    """
+    text: str = ""
+    run_id: str | None = None
+    task_id: str | None = None
+    spec: _SpawnSpec | None = None
     slice_key: str | None = None        # cycle key（inbox/时间线/决策作用域）
     slice_id: str | None = None         # per-slice 上下文 identity（step_id）
     stage: str | None = None
@@ -414,6 +420,13 @@ class _Queued:
     wake_memo: object | None = None
     # 投递被丢弃时的结构化原因（stale_step_wake / run_became_non_dispatchable）。
     drop_reason: str | None = None
+    # #444: persisted queue row / delivery-time resolution markers.
+    persistent: bool = False
+    lazy: bool = False
+    resolved: bool = False
+    rendered_wake_note: str | None = None
+    # 当前持久化投递尝试序号（claim_delivering 返回值），用于失败重试记录。
+    delivery_attempt: int = 0
 
 
 def clear_slice_sessions(conn, role: str, task_id: str,
@@ -471,6 +484,10 @@ class _Role:
     busy_since: float | None = None
     last_active: float = 0.0
     queue: list[_Queued] = field(default_factory=list)
+    # #445: persisted run rows beyond DELIVERY_QUEUE_MAX_DEPTH stay queued in
+    # run_deliveries (authoritative); this marks an active backpressure episode.
+    queue_overflow: bool = False
+    queue_backpressure_logged: bool = False
     current_run_id: str | None = None
     current_task_id: str | None = None
     current_step_id: str | None = None
@@ -523,6 +540,19 @@ class _Role:
     current_log_path: str | None = None
     # 当前 run 中运行时原生 subagent（Task/Agent）的观测状态；不是 Anvil 任务。
     active_subagents: dict[str, dict] = field(default_factory=dict)
+    # #454 进程内存观测与计划内回收计数（仅 manager 存活期间保留；审计落库）。
+    rss_bytes: int = 0
+    rss_mib: float = 0.0
+    rss_peak_bytes: int = 0
+    rss_pid: int | None = None
+    rss_sampled_at: float = 0.0
+    consecutive_turns: int = 0
+    total_turns: int = 0
+    recycle_count: int = 0
+    last_recycle_reason: str | None = None
+    last_recycle_at: str | None = None
+    last_recycle_turns: int | None = None
+    last_recycle_rss_bytes: int | None = None
     log_lock: threading.Lock = field(default_factory=threading.Lock)
     lock: threading.Lock = field(default_factory=threading.Lock)
     reader: threading.Thread | None = None

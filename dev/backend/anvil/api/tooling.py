@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..util import ConflictError
 
-from ..api_models import ContractRouter
+from ..api_models import BackgroundJobOut, ContractRouter
+from ..services import background_jobs
+from . import jobs as jobs_api
 
 router = ContractRouter()
 
@@ -257,10 +259,34 @@ def save_issue_tracker(body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("/tooling/issue-tracker/test")
-def test_issue_tracker(body: dict | None = None, conn=Depends(get_db),
+@router.post(
+    "/tooling/issue-tracker/test",
+    responses={202: {"model": BackgroundJobOut}},
+)
+def test_issue_tracker(request: Request, body: dict | None = None,
+                       conn=Depends(get_db),
                        auth: Auth = Depends(require_human)):
-    url = (body or {}).get("server_url")
+    """连通性测试；``?async=true`` / ``Prefer: respond-async`` 返回 job handle。"""
+    payload = body or {}
+    url = payload.get("server_url")
+    actor = auth.role or "human"
+    if jobs_api.wants_async(request, payload):
+        timeout = jobs_api.request_timeout_seconds(
+            request, payload,
+            default=config.ISSUE_TRACKER_TEST_TIMEOUT_SECONDS)
+        job = jobs_api.submit_job(
+            request,
+            kind=background_jobs.KIND_ISSUE_TRACKER_TEST,
+            payload={
+                "server_url": str(url).strip() if url is not None else None,
+                "actor": actor,
+                "timeout": timeout,
+            },
+            auth=auth,
+            timeout_seconds=timeout,
+            idempotency_key=jobs_api.request_idempotency_key(request, payload),
+        )
+        return jobs_api.accepted_response(job)
     return services.issue_tracker.test_connection(
         conn, str(url).strip() if url is not None else None,
-        actor=auth.role or "human")
+        actor=actor)

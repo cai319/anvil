@@ -105,6 +105,9 @@ SSE_TICK_FALLBACK_SECONDS = float(_env("ANVIL_SSE_TICK_FALLBACK", "30"))
 # v1.70 M0 可观测性：单个调度 phase 超过该毫秒数时写 warning；0 关闭告警。
 SCHEDULER_PHASE_WARN_MS = float(
     _env("ANVIL_SCHEDULER_PHASE_WARN_MS", "500"))
+# #451: 总 tick 超过该毫秒数时写 warning；0 关闭告警（总耗时仍记录在 last_tick_ms）。
+SCHEDULER_TICK_WARN_MS = float(
+    _env("ANVIL_SCHEDULER_TICK_WARN_MS", "0"))
 # 低频治理/对账 phase 的节奏（秒）；monitor 与 created-run pump 不受限，仍每 tick 运行。
 SCHEDULER_SLOW_PHASE_INTERVAL = float(
     _env("ANVIL_SCHEDULER_SLOW_PHASE_INTERVAL", "15.0"))
@@ -114,10 +117,17 @@ SLOW_SQL_MS = float(_env("ANVIL_SLOW_SQL_MS", "0"))
 # v1.70 P1-1 连接级 PRAGMA（#151）。WAL + NORMAL 在崩溃时可能丢最后一个事务，
 # 但不损坏数据库；需要更强持久性时设 ANVIL_SQLITE_SYNC=FULL 换回每次 commit fsync。
 SQLITE_SYNC = _env("ANVIL_SQLITE_SYNC", "NORMAL").upper()
-# 负数表示 KiB（-20000 ≈ 20 MiB 页缓存）；见 SQLite PRAGMA cache_size。
-SQLITE_CACHE_SIZE = int(_env("ANVIL_SQLITE_CACHE_SIZE", "-20000"))
+# #446 内存边界：请求连接走进程级有界连接池（默认 8 条），每条连接的小页缓存
+# 与 mmap 默认收紧，避免并发请求把 RSS 放大到 GB 级。负数表示 KiB
+# （-2000 ≈ 2 MiB 页缓存）；回滚旧行为可设 ANVIL_SQLITE_CACHE_SIZE=-20000
+# 与 ANVIL_SQLITE_MMAP_SIZE=268435456。
+SQLITE_CACHE_SIZE = int(_env("ANVIL_SQLITE_CACHE_SIZE", "-2000"))
 # 内存映射上限（字节）；0 关闭。只在文件库上设置。
-SQLITE_MMAP_SIZE = int(_env("ANVIL_SQLITE_MMAP_SIZE", str(256 * 1024 * 1024)))
+SQLITE_MMAP_SIZE = int(_env("ANVIL_SQLITE_MMAP_SIZE", "0"))
+# #446 进程级连接池上限与等待超时；ANVIL_DB_POOL=0 可回滚为逐连接直开。
+DB_POOL_ENABLED = _env("ANVIL_DB_POOL", "1") != "0"
+DB_POOL_SIZE = int(_env("ANVIL_DB_POOL_SIZE", "8"))
+DB_POOL_TIMEOUT_SECONDS = float(_env("ANVIL_DB_POOL_TIMEOUT_SECONDS", "10"))
 
 # 运行超时（秒）：monitor 对超过此时长仍 running 的 run 终止并标 failed（防 agent 卡死）。
 RUN_TIMEOUT_SECONDS = float(_env("ANVIL_RUN_TIMEOUT", "600"))
@@ -305,12 +315,73 @@ BACKUP_KEEP_DAYS = int(_env("ANVIL_BACKUP_KEEP_DAYS", "7"))
 # 该间隔只决定跨日边界多久内被发现，不阻塞调度。
 BACKUP_CHECK_SECONDS = float(_env("ANVIL_BACKUP_CHECK_SECONDS", "3600"))
 
+# 历史保留与孤儿清理（#452）：可配置保留期 + 调度维护 phase。
+# 清理事件/审计/租约/检索事件/终态 checkpoints/工作区/run home/角色日志/沙箱/备份。
+# #453: unified background jobs (bounded worker pool independent from the
+# HTTP request threadpool). Long / external operations submit here.
+BACKGROUND_JOB_WORKERS = max(1, int(_env("ANVIL_BACKGROUND_JOB_WORKERS", "2")))
+BACKGROUND_JOB_MAX_PENDING = max(1, int(_env("ANVIL_BACKGROUND_JOB_MAX_PENDING", "64")))
+BACKGROUND_JOB_TIMEOUT_SECONDS = float(
+    _env("ANVIL_BACKGROUND_JOB_TIMEOUT_SECONDS", "120"))
+BACKGROUND_JOB_RETRY_DELAY_SECONDS = max(
+    0.0, float(_env("ANVIL_BACKGROUND_JOB_RETRY_DELAY_SECONDS", "0")))
+TASK_DELETE_CLEANUP_MAX_ATTEMPTS = max(
+    1, int(_env("ANVIL_TASK_DELETE_CLEANUP_MAX_ATTEMPTS", "3")))
+
+HISTORY_RETENTION_ENABLED = _env("ANVIL_HISTORY_RETENTION", "1") != "0"
+HISTORY_RETENTION_INTERVAL_SECONDS = float(
+    _env("ANVIL_HISTORY_RETENTION_INTERVAL_SECONDS", "3600"))
+HISTORY_EVENT_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_EVENT_RETENTION_DAYS", "90"))
+HISTORY_AUDIT_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_AUDIT_RETENTION_DAYS", "180"))
+HISTORY_LEASE_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_LEASE_RETENTION_DAYS", "30"))
+# 终态 run 的 LangGraph checkpoints/writes 保留天数。
+RUN_CHECKPOINT_RETENTION_DAYS = int(
+    _env("ANVIL_RUN_CHECKPOINT_RETENTION_DAYS", "30"))
+# 角色日志（run-*.log / role-session.log）保留天数。
+ROLE_LOG_RETENTION_DAYS = int(
+    _env("ANVIL_ROLE_LOG_RETENTION_DAYS", "30"))
+# 清理后执行 SQLite 空间整理（VACUUM / incremental_vacuum）与 PRAGMA optimize。
+HISTORY_RETENTION_VACUUM_ENABLED = _env(
+    "ANVIL_HISTORY_RETENTION_VACUUM", "1") != "0"
+HISTORY_RETENTION_ANALYZE_ENABLED = _env(
+    "ANVIL_HISTORY_RETENTION_ANALYZE", "1") != "0"
+# Terminal persisted run_deliveries rows and background_jobs rows follow
+# configurable retention too (#457 review fix for #452).
+HISTORY_DELIVERY_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_DELIVERY_RETENTION_DAYS", "30"))
+HISTORY_BACKGROUND_JOB_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_BACKGROUND_JOB_RETENTION_DAYS", "30"))
+
 # 投递队列老化：排队超过 N 秒的消息逐步提升优先级，避免持续到来的
 # return/delegation 把普通步骤长期压住（0 关闭老化）。
 DELIVERY_QUEUE_AGING_SECONDS = float(
     _env("ANVIL_DELIVERY_QUEUE_AGING_SECONDS", "120"))
 DELIVERY_QUEUE_AGING_STEP = int(
     _env("ANVIL_DELIVERY_QUEUE_AGING_STEP", "10"))
+# 每角色内存队列上限（#445 背压）：超出的 run 仍保留在持久化 run_deliveries
+# 排队状态中，只把内存里的轻量引用限制在此深度内，并产生可观测背压信号。
+DELIVERY_QUEUE_MAX_DEPTH = max(1, int(
+    _env("ANVIL_DELIVERY_QUEUE_MAX_DEPTH", "100")))
+# #444/#457: persisted delivery failures retry with exponential backoff until
+# the attempt budget is exhausted; queued rows record next_delivery_at/reason.
+DELIVERY_RETRY_MAX_ATTEMPTS = max(1, int(
+    _env("ANVIL_DELIVERY_RETRY_MAX_ATTEMPTS", "3")))
+DELIVERY_RETRY_BACKOFF_SECONDS = max(0.0, float(
+    _env("ANVIL_DELIVERY_RETRY_BACKOFF_SECONDS", "30")))
+DELIVERY_RETRY_MAX_BACKOFF_SECONDS = max(
+    DELIVERY_RETRY_BACKOFF_SECONDS,
+    float(_env("ANVIL_DELIVERY_RETRY_MAX_BACKOFF_SECONDS", "600")))
+
+# #454 角色常驻进程内存治理：按最大连续轮次或单角色进程树 RSS 预算计划内回收。
+# 0 关闭对应触发条件；空闲回收沿用 ROLE_IDLE_RELEASE_MINUTES。
+ROLE_MAX_CONSECUTIVE_TURNS = int(
+    _env("ANVIL_ROLE_MAX_CONSECUTIVE_TURNS", "100"))
+ROLE_RSS_BUDGET_MIB = int(_env("ANVIL_ROLE_RSS_BUDGET_MIB", "1536"))
+ROLE_RSS_SAMPLE_INTERVAL_SECONDS = float(
+    _env("ANVIL_ROLE_RSS_SAMPLE_INTERVAL_SECONDS", "5"))
 
 # 委派被治理闸门阻塞超过该阈值后，升级为可见 inbox/mention 告警。
 STARVATION_ALERT_SECONDS = float(

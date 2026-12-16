@@ -14,7 +14,9 @@ from typing import get_args
 
 from anvil import schemas, status_vocab
 from anvil import run_status
-from anvil.status_vocab_gen import FRONTEND_PATH, render_frontend_ts
+from anvil.status_vocab_gen import (
+    AGENTCLI_PATH, FRONTEND_PATH, render_agentcli_py, render_frontend_ts,
+)
 
 EXPECTED_TASK_STATUSES = ("todo", "in_progress", "in_review", "done", "closed")
 
@@ -74,6 +76,22 @@ EXPECTED_SANDBOX_JOB_STATUSES = (
     "failed",
     "canceled",
     "rejected",
+)
+
+# background_jobs.status (#453 unified background jobs).
+EXPECTED_BACKGROUND_JOB_STATUSES = (
+    "queued",
+    "running",
+    "succeeded",
+    "failed",
+    "timed_out",
+    "canceled",
+)
+EXPECTED_TERMINAL_BACKGROUND_JOB_STATUSES = (
+    "succeeded",
+    "failed",
+    "timed_out",
+    "canceled",
 )
 
 # task_dispatches.status 派生视图（none 为无派遣默认值；cancelled 为历史拼写）。
@@ -158,6 +176,10 @@ def test_backend_vocabulary_pins_the_contract():
     assert status_vocab.ROLE_RUNTIME_STATUSES == EXPECTED_ROLE_RUNTIME_STATUSES
     assert status_vocab.TASK_ROLE_STATES == EXPECTED_TASK_ROLE_STATES
     assert status_vocab.SANDBOX_JOB_STATUSES == EXPECTED_SANDBOX_JOB_STATUSES
+    assert (status_vocab.BACKGROUND_JOB_STATUSES
+            == EXPECTED_BACKGROUND_JOB_STATUSES)
+    assert (status_vocab.TERMINAL_BACKGROUND_JOB_STATUSES
+            == EXPECTED_TERMINAL_BACKGROUND_JOB_STATUSES)
     assert status_vocab.DISPATCH_STATUSES == EXPECTED_DISPATCH_STATUSES
     assert status_vocab.FINDING_STATUSES == EXPECTED_FINDING_STATUSES
     assert status_vocab.MENTION_STATES == EXPECTED_MENTION_STATES
@@ -254,6 +276,8 @@ def test_generated_frontend_vocabulary_is_checked_in_and_current():
         + EXPECTED_ROLE_RUNTIME_STATUSES
         + EXPECTED_TASK_ROLE_STATES
         + EXPECTED_SANDBOX_JOB_STATUSES
+        + EXPECTED_BACKGROUND_JOB_STATUSES
+        + EXPECTED_TERMINAL_BACKGROUND_JOB_STATUSES
         + EXPECTED_DISPATCH_STATUSES
         + EXPECTED_FINDING_STATUSES
         + EXPECTED_MENTION_STATES
@@ -268,3 +292,23 @@ def test_generated_frontend_inbox_kind_metadata_is_checked_in_and_current():
         assert f'"label": "{label}"' in generated, kind
         assert f'"bucket": "{bucket}"' in generated, kind
         assert generated.count(f'"{kind}": {{') == 1, kind
+
+
+def test_generated_agentcli_vocabulary_is_checked_in_and_current():
+    generated = AGENTCLI_PATH.read_text(encoding="utf-8")
+    assert generated == render_agentcli_py(), (
+        "agentcli status vocabulary is stale; run "
+        "`cd dev && .venv/bin/python scripts/gen_status_vocab.py`")
+    from anvil_cli import job_cmds
+
+    assert tuple(job_cmds.TERMINAL_BACKGROUND_JOB_STATUSES) == (
+        EXPECTED_TERMINAL_BACKGROUND_JOB_STATUSES)
+    assert "后台作业" in job_cmds.job_app.info.help
+    assert "后台任务" not in job_cmds.job_app.info.help
+
+
+def test_background_job_service_terminal_statuses_use_single_source():
+    from anvil.services import background_jobs
+
+    assert (tuple(background_jobs.TERMINAL_STATUSES)
+            == EXPECTED_TERMINAL_BACKGROUND_JOB_STATUSES)

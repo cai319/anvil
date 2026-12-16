@@ -201,3 +201,226 @@ def test_force_delete_clears_clarification_ledger(tmp_path, monkeypatch):
         "SELECT 1 FROM clarification_answers WHERE source_activity_id=?",
         (activity_id,)).fetchone() is None
     conn.close()
+
+
+def test_delete_removes_workspace_worktree_and_logs_inline_without_manager(
+        tmp_path, monkeypatch):
+    """Direct service callers keep synchronous cleanup; stronger assertions."""
+    from pathlib import Path
+
+    from anvil.services import task_workspace
+
+    data = tmp_path / "data"
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
+    conn = connect(str(tmp_path / "delete-artifacts.db"))
+    try:
+        task = tasks_service.create(conn, title="清理文件")
+        tid = task["id"]
+        ws = task_workspace.ensure(conn, tid)
+        workspace = Path(ws["path"])
+        (workspace / "work").mkdir(parents=True, exist_ok=True)
+        (workspace / "work" / "a.txt").write_text("a", encoding="utf-8")
+        run_id = "R-ART"
+        worktree = data / "worktrees" / run_id
+        worktree.mkdir(parents=True)
+        (worktree / "x").write_text("x", encoding="utf-8")
+        log_path = data / "agents" / "dev" / "logs" / f"run-{run_id}.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("log\n", encoding="utf-8")
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "worktree_path, log_path) VALUES (?,?,?, 'completed', ?,?,?)",
+            (run_id, "dev", tid, now, str(worktree), str(log_path)))
+        conn.commit()
+
+        assert tasks_service.delete(conn, tid, force=True, role="human") is True
+        assert not workspace.exists()
+        assert not worktree.exists()
+        assert not log_path.exists()
+        assert tasks_service.get(conn, tid) is None
+    finally:
+        conn.close()
+
+
+def test_orphan_cleanup_reclaims_deleted_workspace_and_orphan_worktree(
+        tmp_path, monkeypatch):
+    """#453 fallback: HistoryRetention matches deleted workspaces/worktrees."""
+    from pathlib import Path
+
+    from anvil.services import history_retention, task_workspace
+
+    data = tmp_path / "data"
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
+    conn = connect(str(tmp_path / "delete-fallback.db"))
+    try:
+        task = tasks_service.create(conn, title="待清理")
+        tid = task["id"]
+        ws = task_workspace.ensure(conn, tid)
+        workspace = Path(ws["path"])
+        (workspace / "work").mkdir(parents=True, exist_ok=True)
+        (workspace / "work" / "a.txt").write_text("a", encoding="utf-8")
+        task_workspace.mark_deleted(conn, tid)
+        conn.execute("DELETE FROM tasks WHERE id=?", (tid,))
+        orphan_wt = data / "worktrees" / "R-GONE"
+        orphan_wt.mkdir(parents=True)
+        (orphan_wt / "x").write_text("x", encoding="utf-8")
+        conn.commit()
+
+        result = history_retention.cleanup_orphans(conn)
+        assert tid in result["removed"]["task_workspaces"]
+        assert "R-GONE" in result["removed"]["worktrees"]
+        assert result["worktrees"] == 1
+        assert not workspace.exists()
+        assert not orphan_wt.exists()
+        second = history_retention.cleanup_orphans(conn)
+        assert second["task_workspaces"] == 0
+        assert second["worktrees"] == 0
+    finally:
+        conn.close()
+
+
+def test_background_delete_cleanup_owns_persistence_and_file_removal(
+        tmp_path, monkeypatch):
+    """Service seam owns async DB state transition + filesystem cleanup plan."""
+    from pathlib import Path
+
+    from anvil.services import (
+        background_jobs, role_space, task_paths, task_workspace,
+    )
+
+    data = tmp_path / "data"
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
+    db_path = str(tmp_path / "delete-bg-service.db")
+    conn = connect(db_path)
+    manager = None
+    try:
+        task = tasks_service.create(conn, title="异步清理服务")
+        tid = task["id"]
+        ws = task_workspace.ensure(conn, tid)
+        workspace = Path(ws["path"])
+        (workspace / "work").mkdir(parents=True, exist_ok=True)
+        (workspace / "work" / "a.txt").write_text("a", encoding="utf-8")
+        run_id = "R-BG-DEL"
+        worktree = task_paths.run_worktree_path(run_id)
+        worktree.mkdir(parents=True)
+        (worktree / "checkout.txt").write_text("wt", encoding="utf-8")
+        log_path = task_paths.run_log_path("dev", run_id)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("log\n", encoding="utf-8")
+        home = task_paths.run_home_path("dev", run_id)
+        home.mkdir(parents=True)
+        (home / "instruction.md").write_text("home", encoding="utf-8")
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "worktree_path, log_path) VALUES (?,?,?, 'completed', ?,?,?)",
+            (run_id, "dev", tid, now, str(worktree), str(log_path)))
+        conn.commit()
+
+        manager = background_jobs.BackgroundJobManager(
+            db_path, max_workers=1)
+        sink: dict = {}
+        assert tasks_service.delete(
+            conn, tid, force=True, role="human",
+            manager=manager, cleanup_sink=sink) is True
+
+        # Persistence details owned by the service seam.
+        assert conn.execute(
+            "SELECT 1 FROM tasks WHERE id=?", (tid,)).fetchone() is None
+        row = conn.execute(
+            "SELECT status FROM task_workspaces WHERE task_id=?", (tid,)
+        ).fetchone()
+        assert row is not None and row["status"] == "deleted"
+        job_id = sink.get("job_id")
+        assert job_id
+        assert sink["job"]["kind"] == background_jobs.KIND_TASK_DELETE_CLEANUP
+
+        done = manager.wait(job_id, timeout=5)
+        assert done["status"] == "succeeded", done
+        assert done["result"]["task_id"] == tid
+        assert not workspace.exists()
+        assert not worktree.exists()
+        assert not log_path.exists()
+        assert not home.exists()
+        # Orphan/immutable snapshot storage remains usable (ADR-0021).
+        assert role_space.run_home_path("dev", run_id) == home
+    finally:
+        if manager is not None:
+            manager.shutdown()
+        conn.close()
+
+
+def test_background_cleanup_failure_is_visible_and_retryable_at_service_seam(
+        tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from anvil.services import (
+        background_jobs, task_cleanup, task_paths, task_workspace,
+    )
+
+    data = tmp_path / "data"
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
+    db_path = str(tmp_path / "delete-bg-retry.db")
+    conn = connect(db_path)
+    manager = None
+    try:
+        task = tasks_service.create(conn, title="异步清理失败重试")
+        tid = task["id"]
+        ws = task_workspace.ensure(conn, tid)
+        workspace = Path(ws["path"])
+        (workspace / "work").mkdir(parents=True, exist_ok=True)
+        (workspace / "work" / "a.txt").write_text("a", encoding="utf-8")
+        run_id = "R-BG-FAIL"
+        worktree = task_paths.run_worktree_path(run_id)
+        worktree.mkdir(parents=True)
+        (worktree / "checkout.txt").write_text("wt", encoding="utf-8")
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "worktree_path) VALUES (?,?,?, 'completed', ?,?)",
+            (run_id, "dev", tid, now_iso(), str(worktree)))
+        conn.commit()
+
+        original = task_cleanup.remove_path
+        fail = {"on": True}
+
+        def flaky_remove(path):
+            if fail["on"]:
+                raise OSError("simulated filesystem failure")
+            return original(path)
+
+        monkeypatch.setattr(task_cleanup, "remove_path", flaky_remove)
+        manager = background_jobs.BackgroundJobManager(
+            db_path, max_workers=1)
+        sink: dict = {}
+        assert tasks_service.delete(
+            conn, tid, force=True, role="human",
+            manager=manager, cleanup_sink=sink) is True
+        failed = manager.wait(sink["job_id"], timeout=5)
+        assert failed["status"] == "failed"
+        assert "simulated filesystem failure" in (failed["error"] or "")
+        assert failed["retryable"] is True
+        assert workspace.exists() and worktree.exists()
+
+        fail["on"] = False
+        retried = manager.retry(sink["job_id"])
+        assert retried["status"] in ("queued", "running", "succeeded")
+        done = manager.wait(sink["job_id"], timeout=5)
+        assert done["status"] == "succeeded", done
+        assert not workspace.exists()
+        assert not worktree.exists()
+    finally:
+        if manager is not None:
+            manager.shutdown()
+        conn.close()

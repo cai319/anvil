@@ -10,9 +10,16 @@ import { TaskHeader } from "../../components/TaskHeader";
 import { confirmDialog } from "../../components/dialogs";
 import { TASK_TAB_LABELS, visibleTaskTabs } from "../../taskTab";
 import { taskTabBadges } from "./taskDetailSelectors";
+import type { BackgroundJob } from "../../api/jobs";
 import type { TaskDetailHeaderModel } from "./taskDetailModels";
 
-function TaskDetailHeaderImpl({ model }: { model: TaskDetailHeaderModel }) {
+function TaskDetailHeaderImpl({
+  model,
+  onCleanupJob,
+}: {
+  model: TaskDetailHeaderModel;
+  onCleanupJob?: (job: BackgroundJob) => void;
+}) {
   const task = model.task;
   if (!task) return null;
   // Same derived state as the lobby card/header (#287).
@@ -83,8 +90,13 @@ function TaskDetailHeaderImpl({ model }: { model: TaskDetailHeaderModel }) {
             if (!ok) return;
             setBusy(true);
             try {
-              await api.deleteTask(id, true);
-              window.location.href = "/";
+              const job = await api.deleteTask(id, true);
+              if (job?.id && onCleanupJob) {
+                onCleanupJob(job);
+                setBusy(false);
+              } else {
+                window.location.href = "/";
+              }
             } catch (e) {
               setError(String(e));
               setBusy(false);

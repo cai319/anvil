@@ -23,6 +23,7 @@ from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
 from . import context_window_policy
 from . import ledger
 from . import roles as roles_service
+from . import task_paths
 from . import tasks as tasks_service
 from .execution_snapshot import ExecutionSnapshotRef
 
@@ -376,10 +377,25 @@ def is_dispatchable_status(status: str | None) -> bool:
     return str(status or "") in run_status.DISPATCHABLE_RUN_STATUSES
 
 
+# Compact run-list projection (#447): status/display fields only.  Heavy or
+# internal columns (prompt, profile_snapshot, paths/session ids, wake notes,
+# context-return orchestration) stay on the single-run detail endpoint.
+RUN_SUMMARY_COLUMNS = (
+    "id", "role_slug", "task_id", "status", "started_at", "ended_at",
+    "step_id", "workflow_id", "cycle_key", "origin", "dispatch_id",
+    "timeout_seconds", "role_snapshot_version", "role_snapshot_digest",
+    "role_snapshot_status", "failure_class", "failure_message",
+    "failure_log_tail_ref", "suspend_kind", "recovery_count",
+    "next_retry_at", "recovered_by", "recovery_of_run_id",
+    "recovery_exhausted",
+)
+
+
 def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
               task_id: str | None = None,
               statuses: list[str] | tuple[str, ...] | None = None) -> list[dict]:
-    q = "SELECT * FROM runs"
+    """List runs as compact summaries (no prompt/snapshot/internal fields)."""
+    q = "SELECT " + ", ".join(RUN_SUMMARY_COLUMNS) + " FROM runs"
     clauses, params = [], []
     if role_slug:
         clauses.append("role_slug=?"); params.append(role_slug)
@@ -496,8 +512,9 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     ``allow_terminal_source=True``（人工 restart 路径），否则抛 ConflictError 且不写。
     """
     prev = conn.execute(
-        "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key "
-        "FROM runs WHERE id=?",
+        "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key, "
+        "ended_at, failure_class, failure_message, failure_log_tail_ref, "
+        "suspend_kind, idle_suspend_count FROM runs WHERE id=?",
         (run_id,),
     ).fetchone()
     if prev is None:
@@ -505,21 +522,52 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     terminal_source = (
         str(prev["status"]) in run_status.TERMINAL_RUN_STATUSES
         and str(prev["status"]) != str(status))
+    strict = bool(getattr(config, "STRICT_STATE_CAS", True))
+    allowed_statuses = (
+        tuple(str(s) for s in from_statuses)
+        if from_statuses and strict else None)
     if terminal_source and not allow_terminal_source:
         # A status-scoped CAS that excludes the terminal source already rejects
         # the move by matching zero rows; only an unbounded (or explicitly
         # terminal-allowing) transition would revive a terminal run.
-        strict = bool(getattr(config, "STRICT_STATE_CAS", True))
         allowed = tuple(str(s) for s in (from_statuses or ()))
         if not strict or from_statuses is None or str(prev["status"]) in allowed:
             raise ConflictError(
                 f"run {run_id} is {prev['status']}; terminal runs cannot be revived")
+    # #445: a repeated reconcile/delivery with the same status and key fields
+    # must not execute UPDATE/commit or emit an empty status event.  CAS is
+    # still honored: a guarded transition whose current status is outside
+    # from_statuses already matches zero rows, so reject it without writing.
+    if (allowed_statuses is not None
+            and str(prev["status"]) not in allowed_statuses):
+        return False
+    same_status = str(prev["status"]) == str(status)
+    same_fields = same_status and prev["ended_at"] == ended_at
+    if same_fields and failure_class is not None:
+        same_fields = prev["failure_class"] == failure_class
+    if same_fields and failure_message is not None:
+        same_fields = prev["failure_message"] == failure_message
+    if same_fields and failure_log_tail_ref is not None:
+        stored_ref = prev["failure_log_tail_ref"]
+        desired_ref = jdumps(failure_log_tail_ref)
+        same_fields = (
+            stored_ref == desired_ref
+            or jloads(stored_ref, None) == failure_log_tail_ref)
+    if same_fields:
+        if status == "suspended":
+            if suspend_kind is not None:
+                same_fields = prev["suspend_kind"] == suspend_kind
+        elif clear_suspend_kind:
+            same_fields = prev["suspend_kind"] is None
+    if same_fields and (
+            allowed_statuses is None
+            or str(prev["status"]) in allowed_statuses):
+        return True
     where = "id=?"
     params: list = [run_id]
-    if from_statuses and bool(getattr(config, "STRICT_STATE_CAS", True)):
-        allowed = tuple(str(s) for s in from_statuses)
-        where += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
-        params.extend(allowed)
+    if allowed_statuses is not None:
+        where += " AND status IN (" + ",".join("?" * len(allowed_statuses)) + ")"
+        params.extend(allowed_statuses)
     sets = ["status=?", "ended_at=?"]
     values: list = [status, ended_at]
     if failure_class is not None:
@@ -653,6 +701,9 @@ def idle_suspended_run_candidates(
         "AND COALESCE(r.stage,'') <> 'clarify' "
         "AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
         "AND COALESCE(r.started_at, r.ended_at) IS NOT NULL "
+        # #444: queued runs wait for delivery, not idle abandonment.
+        "AND NOT EXISTS (SELECT 1 FROM run_deliveries d WHERE d.run_id=r.id "
+        "AND d.status IN ('queued','delivering')) "
         "AND " + clause + " "
         "ORDER BY COALESCE(r.started_at, r.ended_at) LIMIT ?",
         tuple(params)).fetchall()
@@ -1324,11 +1375,11 @@ def set_sandbox_instance(conn: sqlite3.Connection, run_id: str,
 
 
 def _worktree_path(run_id: str) -> Path:
-    return config.DATA_DIR / "worktrees" / run_id
+    return task_paths.run_worktree_path(run_id)
 
 
 def _log_path(role_slug: str, run_id: str) -> Path:
-    return config.AGENTS_DIR / role_slug / "logs" / f"run-{run_id}.log"
+    return task_paths.run_log_path(role_slug, run_id)
 
 
 def run_timeline(conn: sqlite3.Connection, run_id: str) -> list[dict]:

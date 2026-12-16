@@ -67,8 +67,8 @@ def test_persistent_spawn_uses_seatbelt_and_workspace_home(tmp_path, monkeypatch
         iid = role.sandbox_instance_id
         assert iid
 
-        deadline = time.time() + 5
-        while time.time() < deadline and not probe.exists():
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not probe.exists():
             time.sleep(0.05)
         assert probe.exists()
         assert probe.read_text(encoding="utf-8") == str(ws / ".anvil" / "home")

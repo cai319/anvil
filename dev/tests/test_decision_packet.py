@@ -325,7 +325,7 @@ def test_attach_evidence_persists_merged_entries_and_digest(tmp_path):
 
     # The merged packet no longer looks stale after the refresh.
     packet = {"evidence": entries, "upstream": [{"step_id": "S1"}]}
-    assert dp.packet_has_stale_evidence(packet) is False
+    assert dp.packet_has_stale_evidence(packet, now=moment) is False
 
 
 def test_attach_evidence_is_noop_for_missing_packet_or_empty_entries(tmp_path):

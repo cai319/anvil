@@ -148,14 +148,22 @@ def _inject_utility_args(args: list[str], templates: list[str],
 
 def generate(conn: sqlite3.Connection, prompt: str, *, runtime_id: str | None = None,
              timeout: float | None = None, effort: str | None = None,
-             model: str | None = None, max_budget_usd: float | None = None) -> str:
+             model: str | None = None, max_budget_usd: float | None = None,
+             close_conn: bool = False) -> str:
     """用 CLI 运行时执行一次一次性 prompt，返回其 stdout。
 
     ``effort`` / ``model`` / ``max_budget_usd`` 显式覆盖 config 默认值；
     ``model`` 为空时不传 ``--model``，``max_budget_usd <= 0`` 时不传
     ``--max-budget-usd``。
     """
-    rt, definition = _resolve_runtime(conn, runtime_id)
+    try:
+        rt, definition = _resolve_runtime(conn, runtime_id)
+    finally:
+        if close_conn and conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
     # Windows: 已注册的 .cmd/.bat 也尽量升级为原生 .exe，避免 cmd.exe 破坏中文参数。
     executable = runtime_service.effective_executable(rt["executable_path"]) or rt["executable_path"]
     invocation = definition.get("invocation") or {}

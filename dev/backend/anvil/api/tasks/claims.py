@@ -62,7 +62,7 @@ def claim_task(tid: str, body: ClaimIn, conn=Depends(get_db), auth: Auth = Depen
         if callable(structured):
             raise HTTPException(status_code=409, detail=structured())
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result
 
 
@@ -75,7 +75,7 @@ def unclaim_task(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth))
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result
 
 
@@ -120,7 +120,7 @@ def submit_task(tid: str, body: SubmitIn, request: Request, conn=Depends(get_db)
     # 团队任务由角色级 submit 直接推进任务状态，不走单 run 的 LangGraph 评审 interrupt。
     if not team:
         _pump_after_submit(request, conn, tid)
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result
 
 
@@ -144,7 +144,7 @@ def review_task(tid: str, body: ReviewIn, request: Request, conn=Depends(get_db)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     _resume_after_review(request, conn, tid, body.approve)
-    events.publish("task", {"id": tid, "status": result["status"]})
+    events.publish_task(conn, {"id": tid, "status": result["status"]})
     return result
 
 

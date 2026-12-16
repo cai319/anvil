@@ -16,11 +16,11 @@ import asyncio
 import json
 import threading
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from .. import config
-from ..deps import Auth, get_auth, get_event_auth
+from .. import config, perf_metrics
+from ..deps import Auth, close_request_conn, get_auth, get_event_auth
 from ..event_catalog import EVENT_SCHEMA_VERSION
 from ..util import now_iso
 
@@ -165,6 +165,28 @@ def publish(topic: str, payload: dict | None = None) -> None:
             unsubscribe(sub)
 
 
+def publish_task(conn, payload: dict | None = None, *, tid: str | None = None,
+                 version: str | int | None = None) -> None:
+    """Broadcast a task event with canonical ``task_id`` and a revision stamp (#450).
+
+    Existing payloads only carried ``id``; the frontend refresh coordinator
+    needs an exact task id and a per-event revision so stale/duplicate events
+    can be filtered.  The default revision is the event publish timestamp
+    (monotonic relative to task state reads); callers may pass an explicit
+    version.  Payload keys stay backwards compatible.
+    """
+    body = dict(payload or {})
+    task_id = tid or body.get("task_id") or body.get("id")
+    if task_id:
+        body.setdefault("id", task_id)
+        body.setdefault("task_id", task_id)
+    if version is None:
+        version = now_iso()
+    if version is not None:
+        body.setdefault("version", version)
+    publish("task", body)
+
+
 def stats() -> dict:
     """订阅与背压可观测性：订阅数、当前队列深度、容量、丢弃/合并累计。"""
     with _guard:
@@ -187,6 +209,10 @@ def stats() -> dict:
     }
 
 
+# #455: /system/metrics embeds the same live SSE counters.
+perf_metrics.register_sse_stats_provider(stats)
+
+
 @router.get("/events/stats")
 def events_stats(auth: Auth = Depends(get_auth)):
     """SSE 背压指标；与事件流一致仅对人类 UI 可见。"""
@@ -196,10 +222,13 @@ def events_stats(auth: Auth = Depends(get_auth)):
 
 
 @router.get("/events")
-async def events(auth: Auth = Depends(get_event_auth)):
+async def events(request: Request, auth: Auth = Depends(get_event_auth)):
     # 事件流包含全任务/角色活动；只给人类 UI，Agent 通过自己的 run 日志/收件箱取数。
     if auth.role != "human":
         raise HTTPException(status_code=403, detail="events stream is human-only")
+    # 鉴权可能已为本请求租用连接池连接；SSE 长连接不再查库，立即归还，避免
+    # 打开多个事件流标签页时长期占满受控连接池（#446）。
+    close_request_conn(request)
     sub = subscribe()
 
     event_driven = _event_driven()

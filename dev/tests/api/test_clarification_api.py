@@ -13,6 +13,13 @@ from tests.conftest import (  # noqa: E402
 )
 
 
+async def _run_details(client, headers) -> list[dict]:
+    """List runs as summaries, then read full detail for prompt assertions."""
+    rows = (await client.get(f"{API}/runs", headers=headers)).json()
+    return [(await client.get(f"{API}/runs/{row['id']}", headers=headers)).json()
+            for row in rows]
+
+
 @pytest.fixture
 async def seeded(client):
     await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
@@ -141,7 +148,7 @@ async def test_mention_continues_clarification(client, seeded):
     # human 主动补充/追问不消耗澄清轮次。
     assert state["round"] == 0
 
-    runs = (await client.get(f"{API}/runs", headers=human_headers())).json()
+    runs = await _run_details(client, human_headers())
     clarify_runs = [x for x in runs if x.get("task_id") == tid
                     and x.get("origin") == "clarify"]
     assert len(clarify_runs) >= 2
@@ -442,7 +449,7 @@ async def test_clarify_flag_only_during_clarification_and_questions_remain_actio
         json={"target": "human", "message": question})
     assert r.status_code == 200, r.text
     timeline = (await client.get(
-        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()
+        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()["items"]
     clarify_rows = [e for e in timeline
                     if e.get("kind") == "mention"
                     and e.get("payload", {}).get("clarify") is True]
@@ -461,7 +468,7 @@ async def test_clarify_flag_only_during_clarification_and_questions_remain_actio
         json={"target": "human", "message": question})
     assert r.status_code == 200, r.text
     timeline = (await client.get(
-        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()
+        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()["items"]
     after = [e for e in timeline
              if e.get("kind") == "mention"
              and (e.get("payload") or {}).get("message") == question][-1]
@@ -480,7 +487,7 @@ async def test_clarification_progress_mention_is_a_notification(client, seeded):
     assert r.status_code == 200, r.text
 
     timeline = (await client.get(
-        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()
+        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()["items"]
     row = next(e for e in timeline
                if e["kind"] == "mention"
                and e["payload"].get("message") == "补充说明：进度正常，不提问")
@@ -507,7 +514,7 @@ async def test_timeline_resolves_legacy_human_mention_flags(client, app, seeded)
         conn.close()
 
     timeline = (await client.get(
-        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()
+        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()["items"]
     row = next(e for e in timeline if e["kind"] == "mention")
     assert row["payload"]["reply_required"] is False
     assert row["payload"]["park_run"] is True
@@ -531,7 +538,7 @@ async def test_human_reply_to_cindy_restarts_planning_with_constraint(
               "message": "B1 选 A：报告写明无法判断即可，继续规划"})
     assert reply.status_code == 200, reply.text
 
-    runs = (await client.get(f"{API}/runs", headers=human_headers())).json()
+    runs = await _run_details(client, human_headers())
     planner_runs = [r for r in runs if r.get("task_id") == tid
                     and "[anvil:plan]" in (r.get("prompt") or "")]
     assert planner_runs

@@ -13,9 +13,9 @@ from ..api_models import ContractRouter
 router = ContractRouter()
 
 
-def _publish_card(card: dict) -> None:
+def _publish_card(conn, card: dict) -> None:
     """动作卡是收件箱待办：变更后广播刷新信号。"""
-    events.publish("task", {
+    events.publish_task(conn, {
         "id": card.get("task_id"),
         "kind": "action_card",
         "status": card.get("status"),
@@ -40,7 +40,7 @@ def create_action(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_aut
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    _publish_card(card)
+    _publish_card(conn, card)
     return card
 
 
@@ -64,7 +64,7 @@ def approve_action(cid: str, conn=Depends(get_db), auth: Auth = Depends(require_
         raise HTTPException(status_code=404, detail="action not found")
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    _publish_card(card)
+    _publish_card(conn, card)
     return card
 
 
@@ -76,5 +76,5 @@ def reject_action(cid: str, conn=Depends(get_db), auth: Auth = Depends(require_h
         raise HTTPException(status_code=404, detail="action not found")
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    _publish_card(card)
+    _publish_card(conn, card)
     return card

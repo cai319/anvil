@@ -863,6 +863,7 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
         "reconcile_knowledge_completion",
         "backfill_knowledge_harvest",
         "consolidate_lessons",
+        "history_retention",
         "rsi_dispatch_reflections",
         "rsi_reap_runs",
         "rsi_soak_check",
@@ -1147,17 +1148,29 @@ def test_consolidation_pool_phase_runs_on_its_own_hourly_cadence(
     _seed_pending_lesson(env)
 
     sched = Scheduler(env["db_path"], env["orch"])
+    key = "maintenance.consolidate_lessons"
     now = 10000.0
     sched._monotonic = lambda: now
 
     sched.tick_once()  # first sighting runs immediately
+    assert key in sched.last_phase_timings_ms
     first = _consolidation_audits(env)
     assert first >= 1
 
     now += 10.0
     sched.tick_once()  # gated: well before the hourly interval
+    assert key not in sched.last_phase_timings_ms
     assert _consolidation_audits(env) == first
 
     now += 3600.0
-    sched.tick_once()  # cadence elapsed
+    sched.tick_once()  # cadence elapsed: phase runs, unchanged card is deduped
+    assert key in sched.last_phase_timings_ms
+    assert _consolidation_audits(env) == first
+
+    conn = open_conn(env["db_path"])
+    conn.execute("UPDATE lessons SET title='改过的标题' WHERE id='L-POOL'")
+    conn.commit()
+    conn.close()
+    now += 3600.0
+    sched.tick_once()  # changed candidate is audited again
     assert _consolidation_audits(env) > first

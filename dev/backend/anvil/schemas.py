@@ -324,6 +324,40 @@ class RunOut(BaseModel):
     context_return_armed_at: str | None = None
 
 
+class RunSummaryOut(BaseModel):
+    """Compact run-list projection (#447).
+
+    List endpoints (including ``/runs?task_id=``) return this status/display
+    subset; ``GET /runs/{rid}`` keeps the full :class:`RunOut` with ``prompt``,
+    snapshots and runtime paths.
+    """
+
+    id: str
+    role_slug: str
+    task_id: str | None = None
+    status: RunStatus
+    started_at: str | None = None
+    ended_at: str | None = None
+    step_id: str | None = None
+    workflow_id: str | None = None
+    cycle_key: str | None = None
+    origin: str | None = None
+    dispatch_id: str | None = None
+    timeout_seconds: int | None = None
+    role_snapshot_version: int | None = None
+    role_snapshot_digest: str | None = None
+    role_snapshot_status: str | None = None
+    failure_class: str | None = None
+    failure_message: str | None = None
+    failure_log_tail_ref: dict[str, Any] | None = None
+    suspend_kind: str | None = None
+    recovery_count: int = 0
+    next_retry_at: str | None = None
+    recovered_by: str | None = None
+    recovery_of_run_id: str | None = None
+    recovery_exhausted: int = 0
+
+
 class VerificationCellOut(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -598,6 +632,76 @@ class WorkflowOut(BaseModel):
     dispatch: dict[str, Any] | None = None
     pending_revision: PendingRevisionOut | None = None
     # WaitFacts (#433): workflow-level human wait fact.
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
+
+
+class WorkflowStepSummaryOut(BaseModel):
+    """Compact step row for workflow polling (#448); excludes heavy definition fields."""
+
+    workflow_id: str
+    step_id: str
+    title: str
+    role_slug: str | None = None
+    status: WorkflowStepStatus
+    kind: str = "task"
+    gate: bool = False
+    slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
+    cycle_key: str | None = None
+    loop_item_id: str | None = None
+    logical_step_id: str | None = None
+    parent_slice_id: str | None = None
+    source_step_id: str | None = None
+    slice_index: int | None = None
+    depends_on: list[str] = Field(default_factory=list)
+    on_reject: list[str] = Field(default_factory=list)
+    run_id: str | None = None
+    subagent_hint: bool = False
+    verifier_role: str | None = None
+    reviewer: str | None = None
+    recovery_count: int = 0
+    next_retry_at: str | None = None
+    failure_reason: str | None = None
+    decision_authority: Literal["ai", "human", "joint", ""] | None = None
+    risk_level: str | None = None
+    updated_at: str = ""
+    # WaitFacts (#433): per-step human wait fact owned by human_wait.
+    waiting_for_human: bool = False
+    waiting_reason: str | None = None
+    waiting_since: str | None = None
+
+
+class WorkflowSummaryOut(BaseModel):
+    """Workflow polling summary (#448): status, step summaries, progress, WaitFacts.
+
+    Full definition, history, slices and execution read models stay on their
+    dedicated on-demand endpoints.
+    """
+
+    id: str
+    task_id: str
+    status: Literal[*WORKFLOW_STATUSES]
+    created_by: str | None = None
+    created_at: str
+    approved_at: str | None = None
+    updated_at: str
+    termination_reason: str | None = None
+    terminated_at: str | None = None
+    previous_workflow_id: str | None = None
+    execution_no: int = 1
+    weight: Literal["light", "standard", "strict"] | None = None
+    weight_source: str | None = None
+    weight_reason: str | None = None
+    definition_hash: str | None = None
+    finished_at: str | None = None
+    template_id: str | None = None
+    template_version: int | None = None
+    steps: list[WorkflowStepSummaryOut] = Field(default_factory=list)
+    done_count: int = 0
+    total_count: int = 0
+    aggregate_status: str = "pending"
+    pending_revision: PendingRevisionOut | None = None
     waiting_for_human: bool = False
     waiting_reason: str | None = None
     waiting_since: str | None = None
@@ -889,6 +993,64 @@ class TaskOut(BaseModel):
     created_at: str
     updated_at: str
     archived_at: str | None = None
+
+
+class TaskListItemOut(BaseModel):
+    """Compact task projection for paginated lobby/window lists (#449).
+
+    Omits heavy detail fields (description, intent brief, scope/acceptance,
+    knowledge repos, plan seed) while keeping everything task cards need for
+    status, waiting-human, roster/claims and workflow summaries.
+    """
+
+    id: str
+    title: str
+    type: str | None = None
+    status: TaskStatus
+    awaiting_human: bool = False
+    awaiting_human_reason: str | None = None
+    priority: Any = None
+    tags: list[str] = Field(default_factory=list)
+    repo: str | None = None
+    workspace_id: str | None = None
+    workspace: WorkspaceRefOut | None = None
+    assignee: str | None = None
+    assignees: list[str] = Field(default_factory=list)
+    roster: list[str] = Field(default_factory=list)
+    planner: str | None = None
+    workflow_weight: str | None = None
+    workflow_weight_source: str | None = None
+    workflow_weight_reason: str | None = None
+    requested_weight: str | None = None
+    requested_weight_source: str | None = None
+    requested_weight_reason: str | None = None
+    clarification_status: str = "none"
+    planning_active: bool = False
+    role_claims: list[TaskRoleClaimOut] = Field(default_factory=list)
+    lease_expires_at: str | None = None
+    claimed_at: str | None = None
+    parent_id: str | None = None
+    parent_step_id: str | None = None
+    source_task_id: str | None = None
+    source_cycle_key: str | None = None
+    source_step_id: str | None = None
+    source_workflow_id: str | None = None
+    dispatch_status: str | None = None
+    due_at: str | None = None
+    depends_on: list[str] = Field(default_factory=list)
+    issue_board_enabled: bool = False
+    created_at: str
+    updated_at: str
+    archived_at: str | None = None
+
+
+class TaskListPageOut(BaseModel):
+    """Cursor-paginated compact task list (#449)."""
+
+    items: list[TaskListItemOut] = Field(default_factory=list)
+    next_cursor: str | None = None
+    has_more: bool = False
+    total: int = 0
 
 
 FindingStatusLiteral = Literal[*FINDING_STATUSES]
@@ -1218,6 +1380,19 @@ class TimelineEventOut(BaseModel):
     payload: dict[str, Any]
 
 
+class TimelinePageOut(BaseModel):
+    """Cursor-paginated task timeline (#447).
+
+    ``items`` is chronological (oldest -> newest within the page). The default
+    page is the latest slice; ``next_cursor`` walks towards older history when
+    ``has_more`` is true.
+    """
+
+    items: list[TimelineEventOut]
+    next_cursor: str | None = None
+    has_more: bool = False
+
+
 class DecisionRequestOut(BaseModel):
     """Slice 级人工决策请求；questions 为空表示通用回复卡。"""
 
@@ -1359,6 +1534,20 @@ class RoleRuntimeStatusOut(BaseModel):
     queue_contexts: list[RoleQueueContextOut] = Field(default_factory=list)
     queue_global_count: int = 0
     active_subagents: list[RoleActiveSubagentOut] = Field(default_factory=list)
+    # #454 process memory governance/observability (human-only; redacted for
+    # agent tokens to null while context/queue/subagent self-reads stay).
+    rss_bytes: int | None = None
+    rss_mib: float | None = None
+    rss_peak_bytes: int | None = None
+    rss_budget_mib: int | None = None
+    consecutive_turns: int | None = None
+    total_turns: int | None = None
+    max_consecutive_turns: int | None = None
+    recycle_count: int | None = None
+    last_recycle_reason: str | None = None
+    last_recycle_at: str | None = None
+    last_recycle_turns: int | None = None
+    last_recycle_rss_bytes: int | None = None
     context_tokens: int = 0
     model_id: str | None = None
     served_model_id: str | None = None
@@ -1834,6 +2023,138 @@ class SystemMetaOut(BaseModel):
     build_version: str
     conversion_required: bool = False
     conversion_status: str = "up-to-date"
+
+
+class SystemDbPoolOut(BaseModel):
+    """Process-wide SQLite connection pool / PRAGMA readings (#446)."""
+
+    enabled: bool = True
+    limit: int = 0
+    open: int = 0
+    active: int = 0
+    idle: int = 0
+    waiters: int = 0
+    wait_count: int = 0
+    wait_ms: float = 0.0
+    wait_timeout_seconds: float = 0.0
+    peak_active: int = 0
+    acquired_total: int = 0
+    evicted_total: int = 0
+    cache_size: int = 0
+    mmap_size_bytes: int = 0
+    synchronous: str = "NORMAL"
+
+
+class SystemRequestConcurrencyOut(BaseModel):
+    active: int = 0
+    peak: int = 0
+    total: int = 0
+
+
+class SystemDeliveryQueueRoleOut(BaseModel):
+    """One role's bounded delivery-queue / backpressure readings (#445)."""
+
+    in_memory: int = 0
+    persisted: int | None = None
+    max_depth: int = 0
+    saturated: bool = False
+
+
+class SystemDeliveryQueueTotalsOut(BaseModel):
+    """Aggregated queue depth across roles (#455)."""
+
+    in_memory: int = 0
+    persisted: int = 0
+    saturated_roles: int = 0
+
+
+class SystemDeliveryQueueOut(BaseModel):
+    max_depth: int = 0
+    roles: dict[str, SystemDeliveryQueueRoleOut] = Field(default_factory=dict)
+    totals: SystemDeliveryQueueTotalsOut = Field(
+        default_factory=SystemDeliveryQueueTotalsOut)
+    backpressure_total: int = 0
+    last_backpressure: dict[str, Any] | None = None
+    retries_total: int = 0
+    retries_by_role: dict[str, int] = Field(default_factory=dict)
+    attempts_total: int = 0
+    last_retry: dict[str, Any] | None = None
+
+
+class SystemSchedulerOut(BaseModel):
+    """Last scheduler tick timing/run-skip readings (#455)."""
+
+    enabled: bool = False
+    running: bool = False
+    interval_seconds: float = 0.0
+    ticks_total: int = 0
+    last_tick_at: str | None = None
+    last_tick_ms: float = 0.0
+    total_ms: float = 0.0
+    phase_timings_ms: dict[str, float] = Field(default_factory=dict)
+    last_phase_timings_ms: dict[str, float] = Field(default_factory=dict)
+    phases_run: int = 0
+    phases_skipped: int = 0
+    slow_phases: list[str] = Field(default_factory=list)
+    skipped_phases: list[str] = Field(default_factory=list)
+    dirty_phases: list[str] = Field(default_factory=list)
+    changed: bool = False
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class SystemSseOut(BaseModel):
+    """SSE subscriber/queue/backpressure counters (#455)."""
+
+    mode: str = "event"
+    subscribers: int = 0
+    queue_depth: int = 0
+    capacity: int = 0
+    dropped: int = 0
+    coalesced: int = 0
+    published: int = 0
+
+
+class SystemDbFileOut(BaseModel):
+    """On-disk SQLite database/checkpoint file and WAL sizes (#455)."""
+
+    path: str | None = None
+    exists: bool = False
+    size_bytes: int = 0
+    wal_bytes: int = 0
+    shm_bytes: int = 0
+    total_bytes: int = 0
+    size_mib: float = 0.0
+    wal_mib: float = 0.0
+
+
+class SystemMetricsOut(BaseModel):
+    """Human-visible system performance metrics (#446, extended #455).
+
+    Process/database readings for humans only: RSS, SQLite pool/requests,
+    scheduler last-tick timings/counts, SSE subscriber/backpressure counters,
+    role delivery queue depth/backpressure/retries, and main/graph DB sizes.
+    """
+
+    captured_at: str
+    rss_bytes: int
+    rss_mib: float
+    pool: SystemDbPoolOut
+    requests: SystemRequestConcurrencyOut
+    scheduler: SystemSchedulerOut = Field(default_factory=SystemSchedulerOut)
+    sse: SystemSseOut = Field(default_factory=SystemSseOut)
+    delivery_queue: SystemDeliveryQueueOut = Field(
+        default_factory=SystemDeliveryQueueOut)
+    database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)
+    graph_database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)
+    pool_limit: int
+    connections_open: int
+    connections_active: int
+    connections_idle: int
+    connections_waiting: int
+    db_size_bytes: int = 0
+    db_wal_bytes: int = 0
+    graph_db_size_bytes: int = 0
+    graph_db_wal_bytes: int = 0
 
 
 class ReconcileRepairOut(BaseModel):

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from .. import config, run_status
 from ..services import ledger
+from ..services import run_delivery
 from ..services import runs as runs_service
 from ..services import sandbox as sandbox_service
 from ..services import tasks as tasks_service
@@ -162,11 +163,32 @@ class RecoveryPhases:
         rows = conn.execute(
             "SELECT id, recovery_of_run_id FROM runs WHERE status='created'"
         ).fetchall()
+        queued = run_delivery.active_run_ids(conn)
         for r in rows:
+            # #444: already-enqueued runs are reconciled by the delivery queue,
+            # never re-pumped through project→spawn every tick.
+            if r["id"] in queued:
+                continue
             payload = (
                 {"recovery_reason": "auto_recovery"}
                 if str(r["recovery_of_run_id"] or "").strip() else None)
             self._pump(r["id"], "wake", payload)
+        self._reconcile_run_deliveries(conn)
+
+    def _reconcile_run_deliveries(self, conn) -> None:
+        """Deliver persisted queued runs directly when their role is free.
+
+        This only reconciles unqueued/queued-due delivery state; it never
+        re-pumps a queued run's wake graph. A busy role keeps its queue until
+        the turn-end flush in the daemon.
+        """
+        mgr = self._get_daemon()
+        if mgr is None or not hasattr(mgr, "reconcile_persisted_deliveries"):
+            return
+        try:
+            mgr.reconcile_persisted_deliveries(conn)
+        except Exception:  # noqa: BLE001 —— queue reconciliation cannot kill tick
+            logger.exception("persisted delivery reconciliation failed")
 
     def _repair_terminal_task_runs(self, conn) -> None:
         """任务已 done/closed 但仍有活跃 run → 收尾，避免 suspended 永久残留。

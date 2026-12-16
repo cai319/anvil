@@ -395,6 +395,10 @@ def test_dead_role_status_uses_the_conservative_default():
     assert st["cic_threshold_tokens"] == 160_000
     assert st["hint_tokens"] == 100_000
     assert st["hard_limit_tokens"] == 148_000
+    # #454 memory-governance fields must default safely on bare mixins.
+    assert st["rss_budget_mib"] == 0
+    assert st["max_consecutive_turns"] == 0
+    assert st["recycle_count"] == 0
 
 
 def test_dead_role_status_preserves_explicit_config(monkeypatch):

@@ -140,7 +140,14 @@ def test_wrap_around_scan_does_not_duplicate_candidates(conn):
     result = lesson_consolidation.consolidate_pool(conn, limit=10)  # wraps
 
     assert result["scanned"] == 2
-    assert len(_audit(conn)) == before + 2
+    # L-A was already audited on the previous pass and is unchanged; L-B is new.
+    assert result["audited"] == 1
+    assert result["skipped"] == 1
+    audits = _audit(conn)
+    assert len(audits) == before + 1
+    lesson_ids = [row["lesson_id"] for row in audits]
+    assert lesson_ids.count("L-A") == 1
+    assert lesson_ids.count("L-B") == 1
 
 
 # -- shadow ----------------------------------------------------------------

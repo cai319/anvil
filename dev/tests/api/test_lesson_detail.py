@@ -74,6 +74,47 @@ async def test_lesson_structured_card_and_detail(client):
     assert missing.status_code == 404
 
 
+async def test_lesson_public_projection_hides_storage_identity(client):
+    """v1.84: fingerprint/dedup_key are storage identity, not public lesson data."""
+    from anvil.db import open_conn
+    from anvil.services import memory as memory_service
+
+    payload = {
+        "title": "身份列不泄露到公开经验视图",
+        "tldr": "fingerprint 与 dedup_key 仅用于存储去重。",
+        "content": "## 观察\n公开视图不包含内部身份列。\n\n## 证据\n回归测试固定输入。",
+        "fields": {**COMPLETE_LESSON_FIELDS},
+        "tags": ["identity"],
+        "repo": "shared",
+        "source_task": "T-ID",
+    }
+    created = await client.post(
+        f"{API}/lessons/pending", json=payload, headers=auth_headers("pm"))
+    assert created.status_code == 201, created.text
+    lesson = created.json()
+    lid = lesson["id"]
+
+    conn = open_conn(client.app.state.db_path)
+    try:
+        raw = conn.execute(
+            "SELECT * FROM lessons WHERE id=?", (lid,)).fetchone()
+        assert raw["fingerprint"] and raw["dedup_key"]
+        view = memory_service.lesson_view(raw)
+    finally:
+        conn.close()
+
+    detail = await client.get(f"{API}/lessons/{lid}", headers=auth_headers("pm"))
+    assert detail.status_code == 200, detail.text
+    listed = await client.get(f"{API}/lessons/pending", headers=auth_headers("pm"))
+    assert listed.status_code == 200
+    row = next(item for item in listed.json() if item["id"] == lid)
+    for hidden in ("fingerprint", "dedup_key", "consolidation_state"):
+        assert hidden not in view
+        assert hidden not in lesson
+        assert hidden not in detail.json()
+        assert hidden not in row
+
+
 async def test_lesson_submission_requires_complete_knowledge(client):
     """知识提交前的必须条款：缺任一完整知识字段即格式不合法。"""
     created = await client.post(

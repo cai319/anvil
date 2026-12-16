@@ -1,8 +1,9 @@
 import { BASE, authFetch, json, req } from "./http";
 import type { Schemas } from "./http";
 import type { Workflow, WorkflowWeight } from "./workflows";
-import type { Run, TimelineEvent } from "./runs";
+import type { Run, RunSummary, TimelineEvent, TimelinePage } from "./runs";
 import type { RunStatus } from "../generated/statusVocabulary";
+import type { BackgroundJob } from "./jobs";
 import type {
   ClarificationLedgerDeltas,
   ClarificationLedgerSummary,
@@ -19,6 +20,29 @@ export interface TaskRoleStatusSummary {
 }
 
 export type Task = Required<Schemas["TaskOut"]>;
+
+/** Compact task projection returned by the paginated lobby list (#449). */
+export type TaskListItem = Required<Schemas["TaskListItemOut"]>;
+
+export type TaskListPage = Required<Omit<Schemas["TaskListPageOut"], "items">> & {
+  items: TaskListItem[];
+};
+
+export type TaskListScope = "active" | "history" | "all" | "archived";
+
+export interface TaskListPageParams {
+  scope?: TaskListScope;
+  status?: string;
+  workspace_id?: string;
+  parent_id?: string;
+  assignee?: string;
+  type?: string;
+  tag?: string;
+  include_archived?: boolean;
+  archived_only?: boolean;
+  limit?: number;
+  cursor?: string | null;
+}
 
 /** Slice 级人工决策（GET /tasks/{id}/decisions）。 */
 export interface TaskDecision {
@@ -300,9 +324,28 @@ export const tasksApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return authFetch(`${BASE}/tasks${suffix}`).then((r) => json<Task[]>(r));
   },
+  /** Cursor-paginated compact task window (#449); legacy listTasks stays compatible. */
+  listTasksPage: (params?: TaskListPageParams): Promise<TaskListPage> => {
+    const qs = new URLSearchParams();
+    if (params?.scope) qs.set("scope", params.scope);
+    if (params?.status) qs.set("status", params.status);
+    if (params?.workspace_id) qs.set("workspace_id", params.workspace_id);
+    if (params?.parent_id) qs.set("parent_id", params.parent_id);
+    if (params?.assignee) qs.set("assignee", params.assignee);
+    if (params?.type) qs.set("type", params.type);
+    if (params?.tag) qs.set("tag", params.tag);
+    if (params?.limit != null) qs.set("limit", String(params.limit));
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    if (params?.include_archived) qs.set("include_archived", "true");
+    if (params?.archived_only) qs.set("archived_only", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return authFetch(`${BASE}/tasks/page${suffix}`).then((r) => json<TaskListPage>(r));
+  },
   getTask: (id: string): Promise<Task> => authFetch(`${BASE}/tasks/${id}`).then((r) => json<Task>(r)),
-  getTaskRoleStates: (id: string): Promise<{ task_id: string; roles: TaskRoleState[] }> =>
-    authFetch(`${BASE}/tasks/${id}/role-states`)
+  getTaskRoleStates: (
+    id: string, opts?: { signal?: AbortSignal },
+  ): Promise<{ task_id: string; roles: TaskRoleState[] }> =>
+    authFetch(`${BASE}/tasks/${id}/role-states`, { signal: opts?.signal })
       .then((r) => json<{ task_id: string; roles: TaskRoleState[] }>(r)),
   /** 只读系统执行评分（REE-READ-1）；closed 任务也可读。 */
   getTaskEvaluations: (id: string): Promise<TaskEvaluations> =>
@@ -350,8 +393,9 @@ export const tasksApi = {
   acceptCoveredDelegation: (id: string, reason?: string): Promise<Task> =>
     req("POST", `/tasks/${id}/delegation/accept-covered`, { reason })
       .then((r) => json<Task>(r)),
-  listTaskRuns: (taskId: string): Promise<Run[]> =>
-    authFetch(`${BASE}/runs?task_id=${encodeURIComponent(taskId)}`).then((r) => json<Run[]>(r)),
+  listTaskRuns: (taskId: string, opts?: { signal?: AbortSignal }): Promise<RunSummary[]> =>
+    authFetch(`${BASE}/runs?task_id=${encodeURIComponent(taskId)}`, { signal: opts?.signal })
+      .then((r) => json<RunSummary[]>(r)),
   getTaskStatusSummaries: (taskIds: string[]): Promise<TaskRoleStatusSummary[]> =>
     authFetch(`${BASE}/tasks/status-summary?task_ids=${encodeURIComponent(taskIds.join(","))}`)
       .then((r) => json<TaskRoleStatusSummary[]>(r)),
@@ -453,8 +497,37 @@ export const tasksApi = {
       .then((r) => json<Task>(r)),
   reviewTask: (id: string, approve: boolean): Promise<Task> =>
     req("POST", `/tasks/${id}/review`, { approve }).then((r) => json<Task>(r)),
-  getTaskTimeline: (id: string): Promise<TimelineEvent[]> =>
-    authFetch(`${BASE}/tasks/${id}/timeline`).then((r) => json<TimelineEvent[]>(r)),
+  getTaskTimeline: (
+    id: string,
+    opts?: {
+      limit?: number;
+      cursor?: string | null;
+      after_id?: string | null;
+      signal?: AbortSignal;
+    },
+  ): Promise<TimelinePage> => {
+    const qs = new URLSearchParams();
+    if (opts?.limit != null) qs.set("limit", String(opts.limit));
+    if (opts?.cursor) qs.set("cursor", opts.cursor);
+    if (opts?.after_id) qs.set("after_id", opts.after_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return authFetch(`${BASE}/tasks/${id}/timeline${suffix}`, { signal: opts?.signal })
+      .then((r) => json<TimelinePage>(r));
+  },
+  /** Replay/export pages that need the complete timeline must walk cursors. */
+  getAllTaskTimeline: async (id: string, pageSize = 200): Promise<TimelineEvent[]> => {
+    const pages: TimelineEvent[][] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 1000; i += 1) {
+      const page = await tasksApi.getTaskTimeline(id, { limit: pageSize, cursor });
+      pages.push(page.items);
+      if (!page.has_more || !page.next_cursor) break;
+      cursor = page.next_cursor;
+    }
+    const out: TimelineEvent[] = [];
+    for (const page of pages.reverse()) out.push(...page);
+    return out;
+  },
   commentTask: (id: string, body: string, role?: string): Promise<Task> =>
     req("POST", `/tasks/${id}/comment`, { body }, role).then((r) => json<Task>(r)),
   /**
@@ -530,8 +603,11 @@ export const tasksApi = {
     const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
     return req("POST", `/tasks/archive-completed${qs}`, {}).then((r) => json<Task[]>(r));
   },
-  deleteTask: (id: string, force = false): Promise<void> =>
-    req("DELETE", `/tasks/${id}${force ? "?force=true" : ""}`).then((r) => {
-      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-    }),
+  /** Delete the task synchronously in DB, returning the cleanup job handle. */
+  deleteTask: (id: string, force = false): Promise<BackgroundJob> => {
+    const params = new URLSearchParams({ async: "true" });
+    if (force) params.set("force", "true");
+    return req("DELETE", `/tasks/${id}?${params.toString()}`)
+      .then((r) => json<BackgroundJob>(r));
+  },
 };

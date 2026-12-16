@@ -4,6 +4,64 @@
  */
 
 export interface paths {
+    "/api/v1/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Jobs */
+        get: operations["list_jobs_api_v1_jobs_get"];
+        put?: never;
+        /**
+         * Submit Job Route
+         * @description Submit one of the public long-operation kinds and return a job handle.
+         *
+         *     ``task.delete_cleanup`` is internal-only (captured from a task delete) and
+         *     cannot be submitted directly with arbitrary paths.
+         */
+        post: operations["submit_job_route_api_v1_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Job */
+        get: operations["get_job_api_v1_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Job */
+        post: operations["retry_job_api_v1_jobs__job_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runtimes": {
         parameters: {
             query?: never;
@@ -368,9 +426,11 @@ export interface paths {
         };
         /**
          * Role Runtime
-         * @description 角色当前运行时：进程忙闲、正在处理的任务、队列、所有任务上下文槽。
+         * @description 角色当前运行时：进程忙闲、内存指标、正在处理的任务、队列、上下文槽。
          *
          *     任务详情用它回答「这个角色现在是不是在忙别的任务、本任务排了几条」。
+         *     RSS/轮次/回收遥测属于进程级人类可见面；Agent 读取自身运行时只保留
+         *     既有上下文 token、队列深度与活跃子代理字段，其余内存遥测脱敏为 null。
          */
         get: operations["role_runtime_api_v1_roles__slug__runtime_get"];
         /**
@@ -638,7 +698,7 @@ export interface paths {
         put?: never;
         /**
          * Generate Role
-         * @description 用角色自己的运行时（未配置时用默认运行时）生成工作模式/技能描述/职责/系统提示。
+         * @description 用角色自己的运行时生成画像；``?async=true`` 返回 job handle。
          */
         post: operations["generate_role_api_v1_roles__slug__generate_post"];
         delete?: never;
@@ -744,6 +804,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tasks Page
+         * @description 任务列表紧凑投影 + 游标分页 (#449)。
+         *
+         *     默认只返回活跃窗口（未归档的 todo/in_progress/in_review），历史
+         *     done/closed 用 ``scope=history`` 或 ``status=`` 查看，归档用
+         *     ``scope=archived``。旧的 ``GET /tasks`` 保留给 CLI/旧调用方兼容。
+         */
+        get: operations["list_tasks_page_api_v1_tasks_page_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/status-summary": {
         parameters: {
             query?: never;
@@ -821,6 +905,9 @@ export interface paths {
         /**
          * Delete Task
          * @description 物理删除任务（含 runs/评论/依赖）。有活跃 run 或子任务时需 force=true。
+         *
+         *     数据库状态迁移同步完成并立即返回；大 workspace/worktree/日志清理在后台
+         *     job 中异步执行（可在响应头 ``X-Anvil-Job-Id`` 或 ``GET /jobs`` 查询/重试）。
          */
         delete: operations["delete_task_api_v1_tasks__tid__delete"];
         options?: never;
@@ -1065,7 +1152,7 @@ export interface paths {
         };
         /**
          * Task Timeline
-         * @description 任务会话时间线：多角色交互流（认领/提交/评审/评论/运行生命周期）。
+         * @description 任务会话时间线（游标分页/增量）：默认最近一页，可向更早加载或按 after_id 取增量。
          */
         get: operations["task_timeline_api_v1_tasks__tid__timeline_get"];
         put?: never;
@@ -2662,6 +2749,43 @@ export interface paths {
         };
         /** Get Task Workflow */
         get: operations["get_task_workflow_api_v1_tasks__tid__workflow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/workflow/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Task Workflow Summary
+         * @description Compact workflow polling payload (#448): no definition or heavy detail.
+         */
+        get: operations["get_task_workflow_summary_api_v1_tasks__tid__workflow_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workflow Summary */
+        get: operations["get_workflow_summary_api_v1_workflows__wid__summary_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5473,6 +5597,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Metrics
+         * @description Human-visible process/database performance readings (#446/#455).
+         *
+         *     Exposes RSS, SQLite connection pool state (limit/open/active/idle/waiters),
+         *     request concurrency, scheduler last-tick timings/counts, SSE subscriber and
+         *     backpressure counters, role delivery queue depth/retries, and main/graph
+         *     database + WAL sizes. Agent tokens are rejected (403): these process-level
+         *     readings are not task-scoped. The handler reads the in-process snapshot and
+         *     file metadata only; it never opens a database connection.
+         */
+        get: operations["get_metrics_api_v1_system_metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/reconcile": {
         parameters: {
             query?: never;
@@ -6036,7 +6187,9 @@ export interface paths {
         put?: never;
         /**
          * Sandbox Self Check
-         * @description 真实金丝雀；``{"force": true}`` 忽略缓存重跑（修复环境后使用）。
+         * @description 真实金丝雀；``{"force": true}`` 忽略缓存重跑。
+         *
+         *     ``?async=true`` / ``Prefer: respond-async`` 快速返回 job handle。
          */
         post: operations["sandbox_self_check_api_v1_sandbox_self_check_post"];
         delete?: never;
@@ -7712,7 +7865,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test Issue Tracker */
+        /**
+         * Test Issue Tracker
+         * @description 连通性测试；``?async=true`` / ``Prefer: respond-async`` 返回 job handle。
+         */
         post: operations["test_issue_tracker_api_v1_tooling_issue_tracker_test_post"];
         delete?: never;
         options?: never;
@@ -7899,6 +8055,59 @@ export interface components {
             } | null;
             /** Created At */
             created_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BackgroundJobOut */
+        BackgroundJobOut: {
+            /** Id */
+            id: string;
+            /** Job Id */
+            job_id?: string | null;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /** Idempotency Key */
+            idempotency_key?: string | null;
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            } | null;
+            /** Result */
+            result?: unknown | null;
+            /** Error */
+            error?: string | null;
+            /**
+             * Attempts
+             * @default 0
+             */
+            attempts: number;
+            /**
+             * Max Attempts
+             * @default 1
+             */
+            max_attempts: number;
+            /** Timeout Seconds */
+            timeout_seconds?: number | null;
+            /** Owner Role */
+            owner_role?: string | null;
+            /** Owner Task Id */
+            owner_task_id?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Started At */
+            started_at?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Retryable */
+            retryable?: boolean | null;
+            /** Reused */
+            reused?: boolean | null;
+            /** Status Url */
+            status_url?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -13077,6 +13286,30 @@ export interface components {
             queue_global_count: number;
             /** Active Subagents */
             active_subagents?: components["schemas"]["RoleActiveSubagentOut"][];
+            /** Rss Bytes */
+            rss_bytes?: number | null;
+            /** Rss Mib */
+            rss_mib?: number | null;
+            /** Rss Peak Bytes */
+            rss_peak_bytes?: number | null;
+            /** Rss Budget Mib */
+            rss_budget_mib?: number | null;
+            /** Consecutive Turns */
+            consecutive_turns?: number | null;
+            /** Total Turns */
+            total_turns?: number | null;
+            /** Max Consecutive Turns */
+            max_consecutive_turns?: number | null;
+            /** Recycle Count */
+            recycle_count?: number | null;
+            /** Last Recycle Reason */
+            last_recycle_reason?: string | null;
+            /** Last Recycle At */
+            last_recycle_at?: string | null;
+            /** Last Recycle Turns */
+            last_recycle_turns?: number | null;
+            /** Last Recycle Rss Bytes */
+            last_recycle_rss_bytes?: number | null;
             /**
              * Context Tokens
              * @default 0
@@ -13760,6 +13993,71 @@ export interface components {
          * @enum {string}
          */
         RunStatus: "created" | "projecting" | "running" | "submitted" | "reviewing" | "suspended" | "completed" | "failed" | "abandoned";
+        /**
+         * RunSummaryOut
+         * @description Compact run-list projection (#447).
+         *
+         *     List endpoints (including ``/runs?task_id=``) return this status/display
+         *     subset; ``GET /runs/{rid}`` keeps the full :class:`RunOut` with ``prompt``,
+         *     snapshots and runtime paths.
+         */
+        RunSummaryOut: {
+            /** Id */
+            id: string;
+            /** Role Slug */
+            role_slug: string;
+            /** Task Id */
+            task_id?: string | null;
+            status: components["schemas"]["RunStatus"];
+            /** Started At */
+            started_at?: string | null;
+            /** Ended At */
+            ended_at?: string | null;
+            /** Step Id */
+            step_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** Dispatch Id */
+            dispatch_id?: string | null;
+            /** Timeout Seconds */
+            timeout_seconds?: number | null;
+            /** Role Snapshot Version */
+            role_snapshot_version?: number | null;
+            /** Role Snapshot Digest */
+            role_snapshot_digest?: string | null;
+            /** Role Snapshot Status */
+            role_snapshot_status?: string | null;
+            /** Failure Class */
+            failure_class?: string | null;
+            /** Failure Message */
+            failure_message?: string | null;
+            /** Failure Log Tail Ref */
+            failure_log_tail_ref?: {
+                [key: string]: unknown;
+            } | null;
+            /** Suspend Kind */
+            suspend_kind?: string | null;
+            /**
+             * Recovery Count
+             * @default 0
+             */
+            recovery_count: number;
+            /** Next Retry At */
+            next_retry_at?: string | null;
+            /** Recovered By */
+            recovered_by?: string | null;
+            /** Recovery Of Run Id */
+            recovery_of_run_id?: string | null;
+            /**
+             * Recovery Exhausted
+             * @default 0
+             */
+            recovery_exhausted: number;
+        };
         /** RunTimelineEventOut */
         RunTimelineEventOut: {
             /** Key */
@@ -14661,6 +14959,214 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * SystemDbFileOut
+         * @description On-disk SQLite database/checkpoint file and WAL sizes (#455).
+         */
+        SystemDbFileOut: {
+            /** Path */
+            path?: string | null;
+            /**
+             * Exists
+             * @default false
+             */
+            exists: boolean;
+            /**
+             * Size Bytes
+             * @default 0
+             */
+            size_bytes: number;
+            /**
+             * Wal Bytes
+             * @default 0
+             */
+            wal_bytes: number;
+            /**
+             * Shm Bytes
+             * @default 0
+             */
+            shm_bytes: number;
+            /**
+             * Total Bytes
+             * @default 0
+             */
+            total_bytes: number;
+            /**
+             * Size Mib
+             * @default 0
+             */
+            size_mib: number;
+            /**
+             * Wal Mib
+             * @default 0
+             */
+            wal_mib: number;
+        };
+        /**
+         * SystemDbPoolOut
+         * @description Process-wide SQLite connection pool / PRAGMA readings (#446).
+         */
+        SystemDbPoolOut: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Limit
+             * @default 0
+             */
+            limit: number;
+            /**
+             * Open
+             * @default 0
+             */
+            open: number;
+            /**
+             * Active
+             * @default 0
+             */
+            active: number;
+            /**
+             * Idle
+             * @default 0
+             */
+            idle: number;
+            /**
+             * Waiters
+             * @default 0
+             */
+            waiters: number;
+            /**
+             * Wait Count
+             * @default 0
+             */
+            wait_count: number;
+            /**
+             * Wait Ms
+             * @default 0
+             */
+            wait_ms: number;
+            /**
+             * Wait Timeout Seconds
+             * @default 0
+             */
+            wait_timeout_seconds: number;
+            /**
+             * Peak Active
+             * @default 0
+             */
+            peak_active: number;
+            /**
+             * Acquired Total
+             * @default 0
+             */
+            acquired_total: number;
+            /**
+             * Evicted Total
+             * @default 0
+             */
+            evicted_total: number;
+            /**
+             * Cache Size
+             * @default 0
+             */
+            cache_size: number;
+            /**
+             * Mmap Size Bytes
+             * @default 0
+             */
+            mmap_size_bytes: number;
+            /**
+             * Synchronous
+             * @default NORMAL
+             */
+            synchronous: string;
+        };
+        /** SystemDeliveryQueueOut */
+        SystemDeliveryQueueOut: {
+            /**
+             * Max Depth
+             * @default 0
+             */
+            max_depth: number;
+            /** Roles */
+            roles?: {
+                [key: string]: components["schemas"]["SystemDeliveryQueueRoleOut"];
+            };
+            totals?: components["schemas"]["SystemDeliveryQueueTotalsOut"];
+            /**
+             * Backpressure Total
+             * @default 0
+             */
+            backpressure_total: number;
+            /** Last Backpressure */
+            last_backpressure?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Retries Total
+             * @default 0
+             */
+            retries_total: number;
+            /** Retries By Role */
+            retries_by_role?: {
+                [key: string]: number;
+            };
+            /**
+             * Attempts Total
+             * @default 0
+             */
+            attempts_total: number;
+            /** Last Retry */
+            last_retry?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * SystemDeliveryQueueRoleOut
+         * @description One role's bounded delivery-queue / backpressure readings (#445).
+         */
+        SystemDeliveryQueueRoleOut: {
+            /**
+             * In Memory
+             * @default 0
+             */
+            in_memory: number;
+            /** Persisted */
+            persisted?: number | null;
+            /**
+             * Max Depth
+             * @default 0
+             */
+            max_depth: number;
+            /**
+             * Saturated
+             * @default false
+             */
+            saturated: boolean;
+        };
+        /**
+         * SystemDeliveryQueueTotalsOut
+         * @description Aggregated queue depth across roles (#455).
+         */
+        SystemDeliveryQueueTotalsOut: {
+            /**
+             * In Memory
+             * @default 0
+             */
+            in_memory: number;
+            /**
+             * Persisted
+             * @default 0
+             */
+            persisted: number;
+            /**
+             * Saturated Roles
+             * @default 0
+             */
+            saturated_roles: number;
+        };
+        /**
          * SystemMetaOut
          * @description v1.8x #227: compatibility probe for schema/definition/API/event versions.
          */
@@ -14689,6 +15195,189 @@ export interface components {
              * @default up-to-date
              */
             conversion_status: string;
+        };
+        /**
+         * SystemMetricsOut
+         * @description Human-visible system performance metrics (#446, extended #455).
+         *
+         *     Process/database readings for humans only: RSS, SQLite pool/requests,
+         *     scheduler last-tick timings/counts, SSE subscriber/backpressure counters,
+         *     role delivery queue depth/backpressure/retries, and main/graph DB sizes.
+         */
+        SystemMetricsOut: {
+            /** Captured At */
+            captured_at: string;
+            /** Rss Bytes */
+            rss_bytes: number;
+            /** Rss Mib */
+            rss_mib: number;
+            pool: components["schemas"]["SystemDbPoolOut"];
+            requests: components["schemas"]["SystemRequestConcurrencyOut"];
+            scheduler?: components["schemas"]["SystemSchedulerOut"];
+            sse?: components["schemas"]["SystemSseOut"];
+            delivery_queue?: components["schemas"]["SystemDeliveryQueueOut"];
+            database?: components["schemas"]["SystemDbFileOut"];
+            graph_database?: components["schemas"]["SystemDbFileOut"];
+            /** Pool Limit */
+            pool_limit: number;
+            /** Connections Open */
+            connections_open: number;
+            /** Connections Active */
+            connections_active: number;
+            /** Connections Idle */
+            connections_idle: number;
+            /** Connections Waiting */
+            connections_waiting: number;
+            /**
+             * Db Size Bytes
+             * @default 0
+             */
+            db_size_bytes: number;
+            /**
+             * Db Wal Bytes
+             * @default 0
+             */
+            db_wal_bytes: number;
+            /**
+             * Graph Db Size Bytes
+             * @default 0
+             */
+            graph_db_size_bytes: number;
+            /**
+             * Graph Db Wal Bytes
+             * @default 0
+             */
+            graph_db_wal_bytes: number;
+        };
+        /** SystemRequestConcurrencyOut */
+        SystemRequestConcurrencyOut: {
+            /**
+             * Active
+             * @default 0
+             */
+            active: number;
+            /**
+             * Peak
+             * @default 0
+             */
+            peak: number;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        };
+        /**
+         * SystemSchedulerOut
+         * @description Last scheduler tick timing/run-skip readings (#455).
+         */
+        SystemSchedulerOut: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Running
+             * @default false
+             */
+            running: boolean;
+            /**
+             * Interval Seconds
+             * @default 0
+             */
+            interval_seconds: number;
+            /**
+             * Ticks Total
+             * @default 0
+             */
+            ticks_total: number;
+            /** Last Tick At */
+            last_tick_at?: string | null;
+            /**
+             * Last Tick Ms
+             * @default 0
+             */
+            last_tick_ms: number;
+            /**
+             * Total Ms
+             * @default 0
+             */
+            total_ms: number;
+            /** Phase Timings Ms */
+            phase_timings_ms?: {
+                [key: string]: number;
+            };
+            /** Last Phase Timings Ms */
+            last_phase_timings_ms?: {
+                [key: string]: number;
+            };
+            /**
+             * Phases Run
+             * @default 0
+             */
+            phases_run: number;
+            /**
+             * Phases Skipped
+             * @default 0
+             */
+            phases_skipped: number;
+            /** Slow Phases */
+            slow_phases?: string[];
+            /** Skipped Phases */
+            skipped_phases?: string[];
+            /** Dirty Phases */
+            dirty_phases?: string[];
+            /**
+             * Changed
+             * @default false
+             */
+            changed: boolean;
+            /** Metrics */
+            metrics?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * SystemSseOut
+         * @description SSE subscriber/queue/backpressure counters (#455).
+         */
+        SystemSseOut: {
+            /**
+             * Mode
+             * @default event
+             */
+            mode: string;
+            /**
+             * Subscribers
+             * @default 0
+             */
+            subscribers: number;
+            /**
+             * Queue Depth
+             * @default 0
+             */
+            queue_depth: number;
+            /**
+             * Capacity
+             * @default 0
+             */
+            capacity: number;
+            /**
+             * Dropped
+             * @default 0
+             */
+            dropped: number;
+            /**
+             * Coalesced
+             * @default 0
+             */
+            coalesced: number;
+            /**
+             * Published
+             * @default 0
+             */
+            published: number;
         };
         /** TaskChildOut */
         TaskChildOut: {
@@ -15182,6 +15871,124 @@ export interface components {
             /** Steps */
             steps?: components["schemas"]["TaskLeaseStepOut"][];
         };
+        /**
+         * TaskListItemOut
+         * @description Compact task projection for paginated lobby/window lists (#449).
+         *
+         *     Omits heavy detail fields (description, intent brief, scope/acceptance,
+         *     knowledge repos, plan seed) while keeping everything task cards need for
+         *     status, waiting-human, roster/claims and workflow summaries.
+         */
+        TaskListItemOut: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Type */
+            type?: string | null;
+            status: components["schemas"]["TaskStatus"];
+            /**
+             * Awaiting Human
+             * @default false
+             */
+            awaiting_human: boolean;
+            /** Awaiting Human Reason */
+            awaiting_human_reason?: string | null;
+            /** Priority */
+            priority?: unknown;
+            /** Tags */
+            tags?: string[];
+            /** Repo */
+            repo?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
+            workspace?: components["schemas"]["WorkspaceRefOut"] | null;
+            /** Assignee */
+            assignee?: string | null;
+            /** Assignees */
+            assignees?: string[];
+            /** Roster */
+            roster?: string[];
+            /** Planner */
+            planner?: string | null;
+            /** Workflow Weight */
+            workflow_weight?: string | null;
+            /** Workflow Weight Source */
+            workflow_weight_source?: string | null;
+            /** Workflow Weight Reason */
+            workflow_weight_reason?: string | null;
+            /** Requested Weight */
+            requested_weight?: string | null;
+            /** Requested Weight Source */
+            requested_weight_source?: string | null;
+            /** Requested Weight Reason */
+            requested_weight_reason?: string | null;
+            /**
+             * Clarification Status
+             * @default none
+             */
+            clarification_status: string;
+            /**
+             * Planning Active
+             * @default false
+             */
+            planning_active: boolean;
+            /** Role Claims */
+            role_claims?: components["schemas"]["TaskRoleClaimOut"][];
+            /** Lease Expires At */
+            lease_expires_at?: string | null;
+            /** Claimed At */
+            claimed_at?: string | null;
+            /** Parent Id */
+            parent_id?: string | null;
+            /** Parent Step Id */
+            parent_step_id?: string | null;
+            /** Source Task Id */
+            source_task_id?: string | null;
+            /** Source Cycle Key */
+            source_cycle_key?: string | null;
+            /** Source Step Id */
+            source_step_id?: string | null;
+            /** Source Workflow Id */
+            source_workflow_id?: string | null;
+            /** Dispatch Status */
+            dispatch_status?: string | null;
+            /** Due At */
+            due_at?: string | null;
+            /** Depends On */
+            depends_on?: string[];
+            /**
+             * Issue Board Enabled
+             * @default false
+             */
+            issue_board_enabled: boolean;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Archived At */
+            archived_at?: string | null;
+        };
+        /**
+         * TaskListPageOut
+         * @description Cursor-paginated compact task list (#449).
+         */
+        TaskListPageOut: {
+            /** Items */
+            items?: components["schemas"]["TaskListItemOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        };
         /** TaskOut */
         TaskOut: {
             /** Id */
@@ -15651,6 +16458,25 @@ export interface components {
             payload: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * TimelinePageOut
+         * @description Cursor-paginated task timeline (#447).
+         *
+         *     ``items`` is chronological (oldest -> newest within the page). The default
+         *     page is the latest slice; ``next_cursor`` walks towards older history when
+         *     ``has_more`` is true.
+         */
+        TimelinePageOut: {
+            /** Items */
+            items: components["schemas"]["TimelineEventOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
         };
         /** TokenResetOut */
         TokenResetOut: {
@@ -16830,6 +17656,169 @@ export interface components {
          * @enum {string}
          */
         WorkflowStepStatus: "pending" | "running" | "submitted" | "approved" | "rejected" | "failed" | "skipped";
+        /**
+         * WorkflowStepSummaryOut
+         * @description Compact step row for workflow polling (#448); excludes heavy definition fields.
+         */
+        WorkflowStepSummaryOut: {
+            /** Workflow Id */
+            workflow_id: string;
+            /** Step Id */
+            step_id: string;
+            /** Title */
+            title: string;
+            /** Role Slug */
+            role_slug?: string | null;
+            status: components["schemas"]["WorkflowStepStatus"];
+            /**
+             * Kind
+             * @default task
+             */
+            kind: string;
+            /**
+             * Gate
+             * @default false
+             */
+            gate: boolean;
+            /**
+             * Slice Kind
+             * @default plain
+             * @enum {string}
+             */
+            slice_kind: "plain" | "loop_body" | "loop_header";
+            /** Cycle Key */
+            cycle_key?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Logical Step Id */
+            logical_step_id?: string | null;
+            /** Parent Slice Id */
+            parent_slice_id?: string | null;
+            /** Source Step Id */
+            source_step_id?: string | null;
+            /** Slice Index */
+            slice_index?: number | null;
+            /** Depends On */
+            depends_on?: string[];
+            /** On Reject */
+            on_reject?: string[];
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * Subagent Hint
+             * @default false
+             */
+            subagent_hint: boolean;
+            /** Verifier Role */
+            verifier_role?: string | null;
+            /** Reviewer */
+            reviewer?: string | null;
+            /**
+             * Recovery Count
+             * @default 0
+             */
+            recovery_count: number;
+            /** Next Retry At */
+            next_retry_at?: string | null;
+            /** Failure Reason */
+            failure_reason?: string | null;
+            /** Decision Authority */
+            decision_authority?: ("ai" | "human" | "joint" | "") | null;
+            /** Risk Level */
+            risk_level?: string | null;
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
+            /**
+             * Waiting For Human
+             * @default false
+             */
+            waiting_for_human: boolean;
+            /** Waiting Reason */
+            waiting_reason?: string | null;
+            /** Waiting Since */
+            waiting_since?: string | null;
+        };
+        /**
+         * WorkflowSummaryOut
+         * @description Workflow polling summary (#448): status, step summaries, progress, WaitFacts.
+         *
+         *     Full definition, history, slices and execution read models stay on their
+         *     dedicated on-demand endpoints.
+         */
+        WorkflowSummaryOut: {
+            /** Id */
+            id: string;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "done" | "terminated";
+            /** Created By */
+            created_by?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Approved At */
+            approved_at?: string | null;
+            /** Updated At */
+            updated_at: string;
+            /** Termination Reason */
+            termination_reason?: string | null;
+            /** Terminated At */
+            terminated_at?: string | null;
+            /** Previous Workflow Id */
+            previous_workflow_id?: string | null;
+            /**
+             * Execution No
+             * @default 1
+             */
+            execution_no: number;
+            /** Weight */
+            weight?: ("light" | "standard" | "strict") | null;
+            /** Weight Source */
+            weight_source?: string | null;
+            /** Weight Reason */
+            weight_reason?: string | null;
+            /** Definition Hash */
+            definition_hash?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Template Id */
+            template_id?: string | null;
+            /** Template Version */
+            template_version?: number | null;
+            /** Steps */
+            steps?: components["schemas"]["WorkflowStepSummaryOut"][];
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count: number;
+            /**
+             * Total Count
+             * @default 0
+             */
+            total_count: number;
+            /**
+             * Aggregate Status
+             * @default pending
+             */
+            aggregate_status: string;
+            pending_revision?: components["schemas"]["PendingRevisionOut"] | null;
+            /**
+             * Waiting For Human
+             * @default false
+             */
+            waiting_for_human: boolean;
+            /** Waiting Reason */
+            waiting_reason?: string | null;
+            /** Waiting Since */
+            waiting_since?: string | null;
+        };
         /** WorkflowTemplateOut */
         WorkflowTemplateOut: {
             /** Id */
@@ -17121,6 +18110,149 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_jobs_api_v1_jobs_get: {
+        parameters: {
+            query?: {
+                kind?: string | null;
+                status?: string | null;
+                task_id?: string | null;
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_job_route_api_v1_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_job_api_v1_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_job_api_v1_jobs__job_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_runtimes_api_v1_runtimes_get: {
         parameters: {
             query?: never;
@@ -18666,6 +19798,15 @@ export interface operations {
                     "application/json": components["schemas"]["RoleGenerateOut"];
                 };
             };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18890,6 +20031,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlannerRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tasks_page_api_v1_tasks_page_get: {
+        parameters: {
+            query?: {
+                /** @description active (default) | history | all | archived */
+                scope?: string | null;
+                /** @description status filter; comma-separated allowed */
+                status?: string | null;
+                assignee?: string | null;
+                workspace_id?: string | null;
+                type?: string | null;
+                tag?: string | null;
+                parent_id?: string | null;
+                include_archived?: boolean;
+                archived_only?: boolean;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListPageOut"];
                 };
             };
             /** @description Validation Error */
@@ -19665,7 +20852,12 @@ export interface operations {
     };
     task_timeline_api_v1_tasks__tid__timeline_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+                /** @description incremental anchor: row key or continuation cursor (#450) */
+                after_id?: string | null;
+            };
             header?: {
                 "X-Anvil-Session"?: string | null;
                 "X-Anvil-Role"?: string | null;
@@ -19683,7 +20875,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TimelineEventOut"][];
+                    "application/json": components["schemas"]["TimelinePageOut"];
                 };
             };
             /** @description Validation Error */
@@ -22968,6 +24160,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_task_workflow_summary_api_v1_tasks__tid__workflow_summary_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowSummaryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_workflow_summary_api_v1_workflows__wid__summary_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowSummaryOut"];
                 };
             };
             /** @description Validation Error */
@@ -29282,6 +30542,38 @@ export interface operations {
             };
         };
     };
+    get_metrics_api_v1_system_metrics_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemMetricsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_reconcile_api_v1_system_reconcile_get: {
         parameters: {
             query?: never;
@@ -29839,7 +31131,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RunOut"][];
+                    "application/json": components["schemas"]["RunSummaryOut"][];
                 };
             };
             /** @description Validation Error */
@@ -30397,6 +31689,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SandboxSelfCheckOut"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
                 };
             };
             /** @description Validation Error */
@@ -34439,6 +35740,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IssueTrackerTestOut"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundJobOut"];
                 };
             };
             /** @description Validation Error */
