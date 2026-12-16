@@ -2,7 +2,9 @@ import { useEffect, useRef } from "react";
 import { subscribeEvents, type AnvilEvent } from "./api/client";
 import {
   RefreshCoordinator,
+  shouldResetSharedScope,
   type RefreshContext,
+  type SubscriptionHandle,
 } from "./refreshCoordinator";
 
 /**
@@ -98,6 +100,7 @@ export function useLiveRefresh(
   const optsRef = useRef(options);
   optsRef.current = options;
   const hubRef = useRef<CoordinatorHub | null>(null);
+  const subRef = useRef<SubscriptionHandle | null>(null);
   const lastResetKeyRef = useRef(options.resetKey);
 
   const {
@@ -137,11 +140,11 @@ export function useLiveRefresh(
     const hub = hubRef.current;
     if (!hub) return undefined;
     const coordinator = hub.coordinator;
-    if (lastResetKeyRef.current !== resetKey) {
-      lastResetKeyRef.current = resetKey;
+    if (shouldResetSharedScope(lastResetKeyRef.current, resetKey)) {
       coordinator.reset();
     }
-    const unsub = coordinator.subscribe({
+    lastResetKeyRef.current = resetKey;
+    const handle = coordinator.subscribe({
       refresh: (ctx) => refreshRef.current(ctx),
       match: (ev) => {
         const opts = optsRef.current;
@@ -158,8 +161,21 @@ export function useLiveRefresh(
       initial,
       enabled: true,
     });
+    subRef.current = handle;
     return () => {
-      unsub();
+      if (subRef.current === handle) subRef.current = null;
+      handle();
     };
-  }, [enabled, initial, poll, tickGap, minGap, topicsKey, resetKey]);
+  }, [enabled, initial, topicsKey, resetKey]);
+
+  // 轮询/节流参数变化（例如任务加载为终态后关闭轮询）就地更新订阅，
+  // 不重建订阅：否则会短暂退订到 0 并触发 dispose，中止同一轮首屏刷新。
+  useEffect(() => {
+    if (!enabled) return;
+    subRef.current?.update({
+      pollMs: poll,
+      tickMinGapMs: tickGap,
+      minGapMs: minGap,
+    });
+  }, [enabled, poll, tickGap, minGap]);
 }

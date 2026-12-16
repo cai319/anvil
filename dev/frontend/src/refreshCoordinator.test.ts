@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   RefreshCoordinator,
   matchesTaskEvent,
+  shouldResetSharedScope,
   taskEventTaskId,
   taskEventVersion,
   type CoordinatorEvent,
@@ -336,5 +337,108 @@ describe("RefreshCoordinator stale request abort/discard", () => {
     await flush();
     unsub();
     expect(signal!.aborted).toBe(true);
+  });
+});
+
+
+describe("shared scope reset decisions (#450 regression)", () => {
+  it("does not reset when a late-enabled sibling joins with its first resetKey", () => {
+    // useRoleRuntimes starts with task=null (resetKey undefined) and joins the
+    // task:<id> scope only after the task loads; that join must not abort the
+    // task detail's in-flight initial refresh.
+    expect(shouldResetSharedScope(undefined, "T-1")).toBe(false);
+  });
+
+  it("resets only on a real switch between two defined keys", () => {
+    expect(shouldResetSharedScope("T-1", "T-1")).toBe(false);
+    expect(shouldResetSharedScope("T-1", "T-2")).toBe(true);
+    expect(shouldResetSharedScope("T-1", undefined)).toBe(false);
+    expect(shouldResetSharedScope(undefined, undefined)).toBe(false);
+  });
+
+  it("keeps the initial refresh alive when a sibling joins the same scope", async () => {
+    // Mirrors the hook sequence: subscriber A starts an initial cycle, then
+    // subscriber B (initial: false, guard says no reset) subscribes.
+    const coordinator = new RefreshCoordinator();
+    let signal: AbortSignal | null = null;
+    const first = vi.fn(({ signal: s }: { signal: AbortSignal }) => {
+      signal = s;
+      return Promise.resolve();
+    });
+    coordinator.subscribe({ refresh: first, pollMs: null });
+    await flush();
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(signal!.aborted).toBe(false);
+
+    let secondSignal: AbortSignal | null = null;
+    const second = vi.fn(({ signal: s }: { signal: AbortSignal }) => {
+      secondSignal = s;
+      return Promise.resolve();
+    });
+    const previousResetKey: string | undefined = undefined;
+    const nextResetKey = "T-1";
+    if (shouldResetSharedScope(previousResetKey, nextResetKey)) {
+      coordinator.reset();
+    }
+    coordinator.subscribe({ refresh: second, initial: false, pollMs: null });
+    await flush();
+    expect(second).not.toHaveBeenCalled();
+    expect(secondSignal).toBeNull();
+    expect(signal!.aborted).toBe(false);
+    coordinator.dispose();
+  });
+});
+
+
+describe("subscriber timing updates and dispose state", () => {
+  it("clears running state on dispose so a re-subscribed coordinator can refresh", async () => {
+    const coordinator = new RefreshCoordinator();
+    const first = vi.fn(() => new Promise<void>(() => {}));
+    const unsub = coordinator.subscribe({ refresh: first, pollMs: null });
+    await flush();
+    expect(first).toHaveBeenCalledTimes(1);
+
+    unsub();  // last subscriber leaves while the initial cycle is still active
+    const second = vi.fn(() => Promise.resolve());
+    const unsub2 = coordinator.subscribe({ refresh: second, pollMs: null });
+    await flush();
+    expect(second).toHaveBeenCalledTimes(1);
+    unsub2();
+  });
+
+  it("updates timing in place without aborting the active cycle", async () => {
+    const coordinator = new RefreshCoordinator();
+    const signals: AbortSignal[] = [];
+    let resolveFirst: (() => void) | undefined;
+    const refresh = vi.fn(({ signal }: { signal: AbortSignal }) => {
+      signals.push(signal);
+      return new Promise<void>((resolve) => { resolveFirst = resolve; });
+    });
+    const handle = coordinator.subscribe({
+      refresh, pollMs: 1_000, tickMinGapMs: 10_000,
+    });
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    handle.update({ pollMs: null, tickMinGapMs: 60_000 });
+    expect(signals[0].aborted).toBe(false);
+    expect(coordinator.subscriberCount).toBe(1);
+
+    resolveFirst?.();
+    await flush();
+    // The former 1s poll must not fire after pollMs was disabled.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    // A tick event must respect the updated 60s tick gap from the last run.
+    coordinator.notifyEvent({ topic: "tick" });
+    await vi.advanceTimersByTimeAsync(58_000);
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    handle();
   });
 });

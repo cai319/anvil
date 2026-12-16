@@ -49,6 +49,22 @@ export interface RefreshSubscriberOptions {
   enabled?: boolean;
 }
 
+export interface SubscriberTiming {
+  pollMs?: number | null;
+  tickMinGapMs?: number;
+  minGapMs?: number;
+}
+
+/**
+ * Unsubscribe handle returned by `subscribe`. `update` lets a subscriber change
+ * polling/tick timing in place; resubscribing just to apply timing changes
+ * would transiently drop the last subscriber, abort the active cycle and
+ * briefly kill polling for terminal tasks.
+ */
+export type SubscriptionHandle = (() => void) & {
+  update: (timing: SubscriberTiming) => void;
+};
+
 export interface CoordinatorOptions {
   /** Current browser visibility; defaults to always visible for pure tests. */
   isVisible?: () => boolean;
@@ -107,7 +123,7 @@ export class RefreshCoordinator {
     return this.subscribers.size;
   }
 
-  subscribe(options: RefreshSubscriberOptions): () => void {
+  subscribe(options: RefreshSubscriberOptions): SubscriptionHandle {
     if (this.disposed) {
       // A disposed coordinator is only reused through a fresh instance; keep
       // the adapter simple by allowing a clean no-op subscription.
@@ -140,9 +156,30 @@ export class RefreshCoordinator {
     }
     this.syncPollTimer(state);
 
-    return () => {
+    const unsubscribe = (() => {
       this.removeSubscriber(state.id);
+    }) as SubscriptionHandle;
+    unsubscribe.update = (timing) => {
+      const current = this.subscribers.get(state.id);
+      if (this.disposed || !current) return;
+      if (timing.pollMs !== undefined) current.pollMs = timing.pollMs;
+      if (timing.tickMinGapMs !== undefined) current.tickMinGapMs = timing.tickMinGapMs;
+      if (timing.minGapMs !== undefined) current.minGapMs = timing.minGapMs;
+      if (timing.pollMs !== undefined) {
+        this.clearPollTimer(current);
+        this.syncPollTimer(current);
+      }
+      if (
+        current.due !== null && current.reason === "tick"
+        && (timing.tickMinGapMs !== undefined || timing.minGapMs !== undefined)
+      ) {
+        const now = this.nowFn();
+        const gap = Math.max(current.minGapMs, current.tickMinGapMs);
+        current.due = Math.max(now, current.lastRun + gap);
+        this.armTimer();
+      }
     };
+    return unsubscribe;
   }
 
   dispose(): void {
@@ -150,6 +187,7 @@ export class RefreshCoordinator {
     this.disposed = true;
     this.generation += 1;
     this.abortActive();
+    this.running = false;
     this.clearScheduled();
     for (const state of this.subscribers.values()) {
       this.clearPollTimer(state);
@@ -369,6 +407,25 @@ export class RefreshCoordinator {
     }
     this.armTimer();
   }
+}
+
+/**
+ * Whether a subscriber's `resetKey` transition should reset the shared
+ * coordinator for its scope.
+ *
+ * Joining a scope for the first time (e.g. a hook that only enables once its
+ * task finishes loading and goes from no key to `task.id`) is not a switch:
+ * resetting here aborts the initial refresh already started by sibling
+ * subscribers in the same scope, delaying first paint until the next tick.
+ * Only a real defined-to-different-defined key switch aborts in-flight work.
+ */
+export function shouldResetSharedScope(
+  previousResetKey: string | number | undefined,
+  nextResetKey: string | number | undefined,
+): boolean {
+  return previousResetKey !== undefined
+    && nextResetKey !== undefined
+    && previousResetKey !== nextResetKey;
 }
 
 /** Canonical task id from a task SSE payload; prefers `task_id` over legacy `id`. */
