@@ -126,7 +126,11 @@ SQLITE_CACHE_SIZE = int(_env("ANVIL_SQLITE_CACHE_SIZE", "-2000"))
 SQLITE_MMAP_SIZE = int(_env("ANVIL_SQLITE_MMAP_SIZE", "0"))
 # #446 进程级连接池上限与等待超时；ANVIL_DB_POOL=0 可回滚为逐连接直开。
 DB_POOL_ENABLED = _env("ANVIL_DB_POOL", "1") != "0"
-DB_POOL_SIZE = int(_env("ANVIL_DB_POOL_SIZE", "8"))
+# Windows keeps more headroom: role delivery/workers/request bursts overlap
+# while process spawn and antivirus file IO are slower; per-connection cache
+# stays bounded (~2 MiB), so 16 connections stay well inside the RSS budget.
+_DEFAULT_DB_POOL_SIZE = "16" if sys.platform.startswith("win") else "8"
+DB_POOL_SIZE = int(_env("ANVIL_DB_POOL_SIZE", _DEFAULT_DB_POOL_SIZE))
 DB_POOL_TIMEOUT_SECONDS = float(_env("ANVIL_DB_POOL_TIMEOUT_SECONDS", "10"))
 
 # 运行超时（秒）：monitor 对超过此时长仍 running 的 run 终止并标 failed（防 agent 卡死）。

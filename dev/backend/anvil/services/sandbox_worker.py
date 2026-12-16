@@ -71,21 +71,36 @@ class SandboxJobWorker:
             if job is None:
                 return False
             self.current_job_id = job["id"]
+            # A strict sandbox job can take minutes; do not hold a pooled DB
+            # connection while the external runner executes (Windows slow
+            # sandbox/process startup otherwise starves the 8-connection pool).
+            if own:
+                conn.close()
+                conn = None
+            execution = None
+            failure: Exception | None = None
             try:
                 spec = job.get("spec") or {}
                 execute = (execute_check_job if job.get("kind") == "check"
                            else execute_job)
                 execution = execute(spec, job["id"], self.runner)
-                sandbox_service.record_execution(conn, job["id"], execution)
             except Exception as exc:  # noqa: BLE001 —— 失败必须落库，不能卡 running
                 logger.exception("sandbox job %s failed", job["id"])
-                sandbox_service.fail_job(
-                    conn, job["id"], f"sandbox_error: {exc}")
+                failure = exc
+            try:
+                if own:
+                    conn = open_conn(self.db_path)
+                if failure is not None:
+                    sandbox_service.fail_job(
+                        conn, job["id"], f"sandbox_error: {failure}")
+                else:
+                    sandbox_service.record_execution(
+                        conn, job["id"], execution)
             finally:
                 self.current_job_id = None
             return True
         finally:
-            if own:
+            if own and conn is not None:
                 conn.close()
 
     def _loop(self) -> None:

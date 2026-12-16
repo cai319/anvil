@@ -106,10 +106,12 @@ function sliceKindOf(
   slice: { slice_kind?: string | null; loop_id?: string | null },
 ): WorkflowSliceKind {
   const kind = text(slice.slice_kind);
-  if (kind === "plain" || kind === "loop_body" || kind === "loop_header") {
-    return kind;
-  }
-  return text(slice.loop_id) ? "loop_body" : "plain";
+  if (kind === "loop_header") return "loop_header";
+  // A loop coordinate is authoritative even on legacy rows that persisted a
+  // stale/plain slice_kind; never flatten loop members into standalone steps.
+  if (kind === "loop_body" || text(slice.loop_id)) return "loop_body";
+  if (kind === "plain") return "plain";
+  return "plain";
 }
 
 function countDone(items: ReadonlyArray<{ status?: unknown }>): number {
@@ -547,19 +549,42 @@ function viewModelFromSlices(
       return toCycleFromSlicesInput(cycle, cycleSlices);
     });
 
-  const loops = (Array.isArray(input.loops) ? input.loops : [])
-    .filter((loop) => Boolean(loop) && typeof loop === "object")
-    .map((loop) => {
-      const loopId = text(loop.loop_item_id ?? loop.loop_id);
-      const loopCycleKeys = textList(loop.cycles);
-      const loopCycles = cycles.filter((cycle) => (
-        cycle.loop_id
-          ? cycle.loop_id === loopId
-          : loopCycleKeys.includes(cycle.cycle_key)
-      ));
-      const loopSlices = slices.filter((slice) => slice.loop_id === loopId);
-      return toLoopFromSlicesInput(loop, loopSlices, loopCycles);
-    });
+  const declaredLoops = (Array.isArray(input.loops) ? input.loops : [])
+    .filter((loop) => Boolean(loop) && typeof loop === "object");
+  const loops = declaredLoops.map((loop) => {
+    const loopId = text(loop.loop_item_id ?? loop.loop_id);
+    const loopCycleKeys = textList(loop.cycles);
+    const loopCycles = cycles.filter((cycle) => (
+      cycle.loop_id
+        ? cycle.loop_id === loopId
+        : loopCycleKeys.includes(cycle.cycle_key)
+    ));
+    const loopSlices = slices.filter((slice) => slice.loop_id === loopId);
+    return toLoopFromSlicesInput(loop, loopSlices, loopCycles);
+  });
+  // Legacy/migrated payloads can carry loop coordinates on slices without a
+  // matching loops[] entry. Synthesize the loop so its slices stay nested in
+  // both the graph and list views instead of disappearing/flattening.
+  const declaredLoopIds = new Set(loops.map((loop) => loop.loop_id));
+  const derivedLoopIds: string[] = [];
+  for (const slice of slices) {
+    if (slice.loop_id && !declaredLoopIds.has(slice.loop_id)
+        && !derivedLoopIds.includes(slice.loop_id)) {
+      derivedLoopIds.push(slice.loop_id);
+    }
+  }
+  for (const loopId of derivedLoopIds) {
+    const loopSlices = slices.filter((slice) => slice.loop_id === loopId);
+    const loopCycleKeys = Array.from(new Set(loopSlices.map((s) => s.cycle_key)));
+    const loopCycles = cycles.filter((cycle) => (
+      cycle.loop_id === loopId || loopCycleKeys.includes(cycle.cycle_key)
+    ));
+    loops.push(toLoopFromSlicesInput(
+      { loop_item_id: loopId } as WorkflowSlicesLoopInput,
+      loopSlices,
+      loopCycles,
+    ));
+  }
 
   const executableSlices = slices.filter(
     (slice) => slice.slice_kind !== "loop_header",
@@ -588,7 +613,10 @@ function viewModelFromSlices(
 }
 
 function isDynamicStep(step: WorkflowStepInput): boolean {
-  return Boolean(step.source_step_id) || step.slice_kind === "loop_body";
+  if (step.slice_kind === "loop_header") return false;
+  return Boolean(step.source_step_id)
+    || step.slice_kind === "loop_body"
+    || Boolean(textOrNull(step.loop_item_id ?? step.loop_id));
 }
 
 function loopKeyOf(step: WorkflowStepInput): string {

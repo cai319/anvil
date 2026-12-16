@@ -744,3 +744,57 @@ describe("render-facing derivation from the single WorkflowViewModel", () => {
     ))).toEqual(["loop:deliver", "step:plain"]);
   });
 });
+
+describe("legacy/migrated loop metadata hardening", () => {
+  it("keeps loop members nested when legacy steps carry loop_id but plain slice_kind", () => {
+    const workflow = {
+      id: "W-LEGACY-LOOP",
+      task_id: "T-1",
+      steps: [
+        step({ step_id: "L1", slice_kind: "loop_header", loop_id: "L1" }),
+        step({
+          step_id: "L1.c1.impl",
+          slice_kind: "plain",
+          loop_id: "L1",
+          cycle_key: "c1",
+          body_step_id: "impl",
+          title: "循环 · c1 · 实现",
+        }),
+        step({ step_id: "S2", title: "收尾" }),
+      ],
+    };
+    const view = buildWorkflowViewModel(null, workflow);
+    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["L1"]);
+    expect(view.loops[0].slices.map((slice) => slice.step_id)).toEqual(["L1.c1.impl"]);
+    expect(view.standalone.map((slice) => slice.step_id)).toEqual(["S2"]);
+    expect(view.loops[0].slices[0].slice_kind).toBe("loop_body");
+  });
+
+  it("synthesizes a loop from slice coordinates when loops[] is missing", () => {
+    const view = buildWorkflowViewModel({
+      workflow_id: "W-MISSING-LOOP",
+      task_id: "T-2",
+      loops: [],
+      cycles: [{
+        cycle_key: "c1",
+        loop_item_id: "L2",
+        status: "running",
+      }],
+      slices: [
+        {
+          step_id: "L2.c1.impl",
+          slice_id: "L2.c1.impl",
+          cycle_key: "c1",
+          loop_item_id: "L2",
+          logical_step_id: "impl",
+          slice_kind: "plain",
+          status: "running",
+        },
+      ],
+    }, { id: "W-MISSING-LOOP", task_id: "T-2", steps: [] });
+    expect(view.source).toBe("slices");
+    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["L2"]);
+    expect(view.loops[0].slices.map((slice) => slice.step_id)).toEqual(["L2.c1.impl"]);
+    expect(view.standalone).toHaveLength(0);
+  });
+});

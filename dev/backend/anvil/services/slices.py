@@ -9,9 +9,11 @@
   暴露层级，外层 loop 的状态与计数覆盖嵌套子树。
 
 v1.8x #242：本模块只从 canonical v5 表（``workflow_slices`` / ``workflow_nodes``
-/ ``cycles``）读取执行身份与状态，**不再读取 ``workflow_steps``**。结构信息
-（loop body、kind、并发、refactor 阶段）来自 ``workflows.definition_json``，
-因为定义本身不执行；执行事实全部来自上面的 v5 表。
+/ ``cycles``）读取执行身份与状态。结构信息（loop body、kind、并发、refactor
+阶段）来自 ``workflows.definition_json``，因为定义本身不执行；执行事实全部来自
+上面的 v5 表。仅当旧库缺少 ``workflow_nodes.loop_step`` 坐标时，才用
+``workflow_steps`` 的 loop header 作为兼容回退来恢复 loop 归属（不读 prose/执行
+状态字段）。
 
 本模块只读；不改变调度或执行行为。``pending_decision_*`` 来自 slice 级人工
 决策请求，按 slice 聚合展示。
@@ -19,6 +21,7 @@ v1.8x #242：本模块只从 canonical v5 表（``workflow_slices`` / ``workflow
 from __future__ import annotations
 
 import sqlite3
+from typing import Iterable
 
 from ..util import jloads
 from . import slice_criteria
@@ -157,12 +160,17 @@ def _loop_nodes(conn: sqlite3.Connection, workflow_id: str) -> dict[str, str]:
     }
 
 
-def _loop_header_fallbacks(conn: sqlite3.Connection,
-                           workflow_id: str) -> dict[str, str]:
+def _loop_header_fallbacks(conn: sqlite3.Connection, workflow_id: str,
+                           definition_loop_ids: Iterable[str] = ()
+                           ) -> dict[str, str]:
     """Public loop header step_id -> loop_id fallback when node coordinates are
     missing (e.g. a database upgraded from a build that did not persist
     ``workflow_nodes.loop_step`` rows). Keeps loop slices nested instead of
     degrading them into flat standalone rows."""
+    out: dict[str, str] = {
+        str(loop_id): str(loop_id)
+        for loop_id in definition_loop_ids if loop_id
+    }
     try:
         rows = conn.execute(
             "SELECT step_id, loop_id FROM workflow_steps "
@@ -170,8 +178,7 @@ def _loop_header_fallbacks(conn: sqlite3.Connection,
             "AND step_id IS NOT NULL ORDER BY rowid",
             (workflow_id,)).fetchall()
     except sqlite3.OperationalError:
-        return {}
-    out: dict[str, str] = {}
+        return out
     for row in rows:
         step_id = str(row["step_id"] or "")
         if step_id:
@@ -325,7 +332,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         if not loop_id:
             # Fallback for DBs without persisted loop_step node coordinates.
             if loop_header_fallbacks is None:
-                loop_header_fallbacks = _loop_header_fallbacks(conn, wid)
+                loop_header_fallbacks = _loop_header_fallbacks(
+                    conn, wid, tuple(loop_specs.keys()))
             header_key = str(row["step_id"] or "")
             loop_id = loop_header_fallbacks.get(header_key)
             if not loop_id:
