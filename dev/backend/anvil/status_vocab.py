@@ -256,6 +256,12 @@ SANDBOX_JOB_STATUSES: tuple[str, ...] = tuple(
     status.value for status in SandboxJobStatus)
 BACKGROUND_JOB_STATUSES: tuple[str, ...] = tuple(
     status.value for status in BackgroundJobStatus)
+TERMINAL_BACKGROUND_JOB_STATUSES: tuple[str, ...] = (
+    BackgroundJobStatus.succeeded.value,
+    BackgroundJobStatus.failed.value,
+    BackgroundJobStatus.timed_out.value,
+    BackgroundJobStatus.canceled.value,
+)
 DISPATCH_STATUSES: tuple[str, ...] = tuple(
     status.value for status in DispatchStatus)
 FINDING_STATUSES: tuple[str, ...] = tuple(

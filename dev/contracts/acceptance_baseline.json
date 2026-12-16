@@ -1267,6 +1267,76 @@
         "Final gate fixes: (1) a full close_pool() resets cumulative connection-pool diagnostics (peak_active/acquired_total/wait/eviction counters) while keeping live leases/current readings; (2) legacy GET /tasks orders equal created_at rows by rowid ASC so the additive #449 list indexes keep insertion/root order; (3) ContextEngineMixin exposes safe rss_budget_mib/max_consecutive_turns defaults for bare mixin status; (4) the legacy channel-knowledge migration test drops additive #449 indexes before dropping archived_at and asserts they are recreated. Regression coverage is in the referenced tests plus area 11/13/20.",
         "Existing areas 1-19 and historical_regression_map (#443) are unchanged; this area only appends the final gate checks."
       ]
+    },
+    {
+      "id": "21",
+      "title": "review fixes: queue retry, retention/rollback, UI job status & ownership (#457)",
+      "summary": "Final two-axis review fixes after #442: persisted delivery failures retry with exponential backoff and retry metrics; terminal run_deliveries/background_jobs are retention-pruned; rollback flags (db pool/history retention/vacuum/analyze) are registered and tested; new state families and retention exceptions are in the state-writer manifest; stalled reaper never promotes queued runs; run-home reuse detects extra unversioned files; lesson shadow fingerprint includes comparison-pool content/status; mention scope/order predicates and cleanup path discovery are shared; background-job status vocabulary is single-sourced and the UI shows task-delete cleanup progress; task-delete persistence assertions live at the service seam; perf gates use restored default skip semantics.",
+      "criteria": [
+        "Persisted delivery failure schedules a backoff retry with reason/attempt and retry metrics, and a due retry delivers/reconciles exactly once; exhausted retries fail visibly.",
+        "History retention prunes only terminal run_deliveries/background_jobs rows by configurable retention and leaves active/queued rows untouched; HISTORY_RETENTION_ENABLED=0 disables prune/cleanup; vacuum/analyze and db-pool rollback flags behave.",
+        "State-writer map/manifest registers run_deliveries, background_jobs, lesson_consolidation_shadow and the documented history-retention/settings exceptions.",
+        "Stalled reaper never promotes or marks-delivered a queued run with an existing native_session_id; queued suspended run stays queued behind a busy role then delivers once.",
+        "ADR-0021 run-home reuse detects extra unmanifested versioned files and rebuilds/prunes to manifest content; ADR-0015/0007 regressions stay green.",
+        "Lesson shadow fingerprint re-audits on comparison-pool content/status change; permission matrix covers system metrics/jobs/task page/workflow summary scoping; frontend shows background job progress and removes unrequested scope-creep panels.",
+        "Default pytest selection no longer deselects perf tests (perf gates stay opt-in via ANVIL_PERF=1 -m perf), and release notes/test counts are updated."
+      ],
+      "checks": [
+        {
+          "label": "Queue retry/backoff, stalled-reaper safety, retention bounds and rollback flags (#457)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_run_delivery_retry.py",
+            "tests/test_run_delivery_queue.py::test_queue_scope_matcher_is_shared_between_items_and_persisted_rows",
+            "tests/test_history_retention.py::test_prune_cleans_terminal_run_deliveries_and_background_jobs",
+            "tests/test_history_retention.py::test_history_retention_enabled_flag_disables_prune_and_orphan_cleanup",
+            "tests/test_history_retention.py::test_prune_respects_vacuum_and_analyze_rollback_flags",
+            "tests/test_rollback_flags.py::test_rollback_flags_are_registered_in_the_feature_catalog",
+            "tests/test_rollback_flags.py::test_history_retention_disabled_flag_prevents_scheduled_prune",
+            "tests/test_rollback_flags.py::test_db_pool_rollback_flag_disables_pool",
+            "tests/test_state_writer_map.py::test_v187_performance_state_families_and_retention_exceptions_are_registered",
+            "tests/test_state_writer_map.py::test_status_table_guard_scanner_catches_second_writer_for_new_family"
+          ]
+        },
+        {
+          "label": "Snapshot integrity, lesson fingerprint, shared scope helpers, cleanup ownership & status vocabulary (#457)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_run_home_materialization.py::test_reuse_rebuilds_when_extra_unmanifested_versioned_file_is_injected",
+            "tests/test_lesson_consolidation_shadow_dedupe.py::test_comparison_pool_content_or_status_change_reaudits_unchanged_candidate",
+            "tests/test_timeline_scope_helpers.py",
+            "tests/test_task_delete_cleanup.py::test_background_delete_cleanup_owns_persistence_and_file_removal",
+            "tests/test_task_delete_cleanup.py::test_background_cleanup_failure_is_visible_and_retryable_at_service_seam",
+            "tests/test_status_vocab.py::test_generated_agentcli_vocabulary_is_checked_in_and_current",
+            "tests/test_status_vocab.py::test_background_job_service_terminal_statuses_use_single_source",
+            "tests/cli/test_jobs_cli.py"
+          ]
+        },
+        {
+          "label": "Permission contract rows for system metrics/jobs/task page/workflow summary (#457)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_permission_matrix.py::test_matrix_rows_are_well_formed",
+            "tests/api/test_permission_matrix.py::test_v187_review_permission_cases_are_present",
+            "tests/api/test_permission_matrix.py::test_v187_review_permission_cases"
+          ]
+        },
+        {
+          "label": "Background job UI progress, scope-creep removal, query invalidation dedupe (#457)",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/backgroundJobView.test.ts",
+            "src/api/jobs.test.ts",
+            "src/api/tasks.test.ts",
+            "src/queryCache.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Review fixes for spec #442 are documented in docs/v1.87.5-release.md and dev/architecture-guardrails.md (local exception/recovery plan). Existing areas 1-20 and historical_regression_map (#443) are unchanged.",
+        "Default pytest suite restored to honest skip semantics (dev/pytest.ini has no addopts deselect); perf gates remain opt-in with ANVIL_PERF=1 -m perf."
+      ]
     }
   ]
 }

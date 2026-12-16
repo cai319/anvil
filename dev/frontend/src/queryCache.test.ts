@@ -180,6 +180,16 @@ describe("mutationInvalidations", () => {
       expect.arrayContaining(["tasks"]),
     );
   });
+
+  it("never reads a mutation cascade twice", () => {
+    for (const path of [
+      "/tasks/t1/comment", "/runs/r1/restart", "/board/drafts/approve",
+      "/workflows/w1/steps/S1/review",
+    ]) {
+      const keys = mutationInvalidations("POST", path);
+      expect(new Set(keys).size).toBe(keys.length);
+    }
+  });
 });
 
 describe("eventInvalidations", () => {

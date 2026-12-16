@@ -43,16 +43,19 @@ class MaintenancePhases:
         changed = any(
             int(result.get(key) or 0) > 0 for key in (
                 "events", "audit", "leases", "lesson_retrieval_events",
+                "run_deliveries", "background_jobs",
                 "checkpoints", "writes", "task_workspaces", "run_homes",
                 "role_logs", "sandbox_jobs", "sandbox_instances", "backups"))
         if changed:
             logger.info(
                 "history retention events=%s audit=%s leases=%s "
-                "lesson_retrieval_events=%s checkpoints=%s writes=%s "
+                "lesson_retrieval_events=%s run_deliveries=%s "
+                "background_jobs=%s checkpoints=%s writes=%s "
                 "workspaces=%s run_homes=%s role_logs=%s sandbox=%s/%s "
                 "backups=%s",
                 result.get("events"), result.get("audit"),
                 result.get("leases"), result.get("lesson_retrieval_events"),
+                result.get("run_deliveries"), result.get("background_jobs"),
                 result.get("checkpoints"), result.get("writes"),
                 result.get("task_workspaces"), result.get("run_homes"),
                 result.get("role_logs"), result.get("sandbox_jobs"),

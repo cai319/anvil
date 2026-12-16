@@ -425,6 +425,8 @@ class _Queued:
     lazy: bool = False
     resolved: bool = False
     rendered_wake_note: str | None = None
+    # 当前持久化投递尝试序号（claim_delivering 返回值），用于失败重试记录。
+    delivery_attempt: int = 0
 
 
 def clear_slice_sessions(conn, role: str, task_id: str,

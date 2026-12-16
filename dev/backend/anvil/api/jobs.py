@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..services import background_jobs
-from ..api_models import BackgroundJobOut, ContractRouter
+from ..api_models import ContractRouter
 
 router = ContractRouter()
 

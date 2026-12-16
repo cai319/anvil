@@ -1,36 +1,35 @@
 import { BASE, authFetch, json, req } from "./http";
 import type { Schemas } from "./http";
+import { TERMINAL_BACKGROUND_JOB_STATUSES } from "../generated/statusVocabulary";
 
 export type BackgroundJob = Schemas["BackgroundJobOut"];
 
-export const TERMINAL_JOB_STATUSES = [
-  "succeeded",
-  "failed",
-  "timed_out",
-  "canceled",
-] as const;
-
 export function isTerminalJobStatus(status: string | undefined | null): boolean {
-  return (TERMINAL_JOB_STATUSES as readonly string[]).includes(String(status || ""));
+  return (TERMINAL_BACKGROUND_JOB_STATUSES as readonly string[]).includes(String(status || ""));
 }
 
 export function jobFailureMessage(job: BackgroundJob): string {
   const error = job.error ? String(job.error) : "";
-  return error || `后台任务 ${job.id} 状态：${job.status}`;
+  return error || `后台作业 ${job.id} 状态：${job.status}`;
 }
 
 export async function waitForBackgroundJob(
   jobId: string,
-  options: { intervalMs?: number; timeoutMs?: number } = {},
+  options: {
+    intervalMs?: number;
+    timeoutMs?: number;
+    onUpdate?: (job: BackgroundJob) => void;
+  } = {},
 ): Promise<BackgroundJob> {
   const interval = Math.max(10, options.intervalMs ?? 250);
   const timeoutMs = options.timeoutMs ?? 120_000;
   const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : Number.POSITIVE_INFINITY;
   for (;;) {
     const job = await jobsApi.getJob(jobId);
+    options.onUpdate?.(job);
     if (isTerminalJobStatus(job.status)) return job;
     if (Date.now() >= deadline) {
-      throw new Error(`后台任务 ${jobId} 超时未完成（${job.status}）`);
+      throw new Error(`后台作业 ${jobId} 超时未完成（${job.status}）`);
     }
     await new Promise((resolve) => setTimeout(resolve, interval));
   }

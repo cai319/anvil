@@ -44,7 +44,7 @@ def capture_delete_plan(
     runs: list[sqlite3.Row] | list[dict] | None = None,
 ) -> dict:
     """Collect everything the background cleanup job needs before rows vanish."""
-    from . import history_retention, task_workspace
+    from . import history_retention, task_paths, task_workspace
 
     tid = str(tid)
     if runs is None:
@@ -100,19 +100,16 @@ def capture_delete_plan(
         if run.get("worktree_path"):
             _add_unique(plan["worktree_paths"], run["worktree_path"])
         if run_id:
-            candidate_wt = Path(config.DATA_DIR) / "worktrees" / run_id
+            candidate_wt = task_paths.run_worktree_path(run_id)
             if candidate_wt.exists():
                 _add_unique(plan["worktree_paths"], str(candidate_wt))
         if run.get("log_path"):
             _add_unique(plan["log_paths"], run["log_path"])
         if role_slug and run_id:
-            candidate_log = (
-                Path(config.AGENTS_DIR) / role_slug / "logs" / f"run-{run_id}.log")
+            candidate_log = task_paths.run_log_path(role_slug, run_id)
             if candidate_log.exists():
                 _add_unique(plan["log_paths"], str(candidate_log))
-            home = (
-                Path(config.AGENTS_DIR) / role_slug / ".anvil" / "run-homes"
-                / run_id)
+            home = task_paths.run_home_path(role_slug, run_id)
             if home.exists():
                 _add_unique(plan["run_home_paths"], str(home))
 

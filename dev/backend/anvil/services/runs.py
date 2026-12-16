@@ -23,6 +23,7 @@ from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
 from . import context_window_policy
 from . import ledger
 from . import roles as roles_service
+from . import task_paths
 from . import tasks as tasks_service
 from .execution_snapshot import ExecutionSnapshotRef
 
@@ -1374,11 +1375,11 @@ def set_sandbox_instance(conn: sqlite3.Connection, run_id: str,
 
 
 def _worktree_path(run_id: str) -> Path:
-    return config.DATA_DIR / "worktrees" / run_id
+    return task_paths.run_worktree_path(run_id)
 
 
 def _log_path(role_slug: str, run_id: str) -> Path:
-    return config.AGENTS_DIR / role_slug / "logs" / f"run-{run_id}.log"
+    return task_paths.run_log_path(role_slug, run_id)
 
 
 def run_timeline(conn: sqlite3.Connection, run_id: str) -> list[dict]:

@@ -71,7 +71,12 @@ from ..util import jloads
 # Internal SQL fragments shared with the timeline.  They live in their own
 # module so ``timeline`` can import this module (for ``waiting_for_human``)
 # without an import cycle.
-from .tasks.timeline_sql import _activity_after_sql, _mention_scope_sql
+from .tasks.timeline_sql import (
+    _activity_after_sql,
+    _mention_scope_sql,
+    activity_after_key,
+    activity_scope_matches,
+)
 
 
 # --- answered ---------------------------------------------------------------
@@ -450,33 +455,17 @@ def resolve_mention_lifecycle(
 
 def _after_anchor(anchor_ts: str, anchor_key: str, activity: dict) -> bool:
     """Same ordering as ``_activity_after_sql``: ``(created_at, activity-<id>)``."""
-    ts = activity.get("created_at")
-    if ts is None:
-        return False
-    if ts > anchor_ts:
-        return True
-    if ts < anchor_ts:
-        return False
-    return f"activity-{activity['id']}" > anchor_key
+    return activity_after_key(
+        anchor_ts, anchor_key, activity.get("created_at"),
+        f"activity-{activity['id']}")
 
 
 def _scope_matches(activity: dict, *, slice_key: str | None,
                    step_id: str | None) -> bool:
     """Python mirror of ``timeline_sql._mention_scope_sql`` for activity rows."""
-    if step_id:
-        if activity.get("step_id") is not None and activity["step_id"] != step_id:
-            return False
-        if slice_key:
-            return not (
-                activity.get("step_id") is None
-                and activity.get("cycle_key") is not None
-                and activity["cycle_key"] != slice_key)
-        return True
-    if slice_key:
-        return not (
-            activity.get("cycle_key") is not None
-            and activity["cycle_key"] != slice_key)
-    return activity.get("cycle_key") is None
+    return activity_scope_matches(
+        activity.get("cycle_key"), activity.get("step_id"),
+        slice_key=slice_key, step_id_filter=step_id)
 
 
 def _sql_cast_text(value) -> str | None:

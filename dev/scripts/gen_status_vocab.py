@@ -18,10 +18,13 @@ if str(BACKEND_DIR) not in sys.path:
 
 
 def main(argv: list[str]) -> int:
-    from anvil.status_vocab_gen import write_frontend_ts
+    from anvil.status_vocab_gen import write_agentcli_py, write_frontend_ts
 
     target = write_frontend_ts(Path(argv[1]) if len(argv) > 1 else None)
     print(f"wrote {target}")
+    if len(argv) <= 1:
+        cli_target = write_agentcli_py()
+        print(f"wrote {cli_target}")
     return 0
 
 

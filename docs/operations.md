@@ -43,7 +43,8 @@
 
 1. 停止后端并备份 `data/`，更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
 2. 默认启用有界 SQLite 连接池（8 连接、2 MiB 页缓存、关闭 mmap）与历史保留
-   （每小时 `maintenance.history_retention`、启动一次幂等孤儿清理）。回滚/调参见
+   （每小时 `maintenance.history_retention`、启动一次幂等孤儿清理；#457 起见终态
+   `run_deliveries`/`background_jobs` 亦按保留期清理，队列投递失败默认指数退避重试）。回滚/调参见
    `docs/v1.87.5-release.md` 开关表（如 `ANVIL_DB_POOL=0`、
    `ANVIL_SQLITE_CACHE_SIZE=-20000`、`ANVIL_SQLITE_MMAP_SIZE=268435456`、
    `ANVIL_HISTORY_RETENTION=0`）。

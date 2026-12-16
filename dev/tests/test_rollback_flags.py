@@ -205,7 +205,76 @@ def test_rollback_flags_are_registered_in_the_feature_catalog(tmp_path):
         flags = {flag["key"]: flag for flag in features.list_flags(conn)}
     finally:
         conn.close()
-    for key in ("restart_recovery_recurring", "strict_state_cas", "sse_event_driven"):
+    for key in ("restart_recovery_recurring", "strict_state_cas",
+                "sse_event_driven", "db_pool", "history_retention",
+                "history_retention_vacuum", "history_retention_analyze"):
         assert key in flags, key
         assert flags[key]["category"] == "rollback"
         assert flags[key]["value"] is True
+
+
+def test_history_retention_disabled_flag_prevents_scheduled_prune(tmp_path,
+                                                                  monkeypatch,
+                                                                  caplog):
+    """ANVIL_HISTORY_RETENTION=0: scheduled prune is a no-op (rollback)."""
+    from anvil.services import history_retention
+    from anvil.scheduler import Scheduler
+
+    monkeypatch.setattr(config, "HISTORY_RETENTION_ENABLED", False)
+    monkeypatch.setattr(config, "HISTORY_EVENT_RETENTION_DAYS", 30)
+    db_path = str(tmp_path / "retention-flag.db")
+    conn = connect(db_path)
+    try:
+        old = _iso_ago(400 * 24 * 3600)
+        conn.execute(
+            "INSERT INTO events (ts, event_type) VALUES (?, 'test.old')",
+            (old,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Direct prune and scheduled phase both honor the rollback switch.
+    conn = open_conn(db_path)
+    try:
+        result = history_retention.prune(conn)
+        assert result["events"] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM events WHERE event_type='test.old'"
+        ).fetchone()[0] == 1
+    finally:
+        conn.close()
+    conn = open_conn(db_path)
+    try:
+        Scheduler(db_path, orchestrator=None)._history_retention(conn)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM events WHERE event_type='test.old'"
+        ).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_db_pool_rollback_flag_disables_pool(tmp_path, monkeypatch):
+    """Runtime feature flag db_pool=off matches ANVIL_DB_POOL=0."""
+    import sqlite3
+
+    from anvil import db
+
+    monkeypatch.delenv("ANVIL_DB_POOL", raising=False)
+    monkeypatch.setattr(config, "DB_POOL_ENABLED", False)
+    db.close_pool()
+    try:
+        path = str(tmp_path / "unpooled-flag.db")
+        db.connect(path).close()
+        conn = db.open_conn(path)
+        conn.close()
+        try:
+            conn.execute("SELECT 1")
+            raised = False
+        except sqlite3.ProgrammingError:
+            raised = True
+        assert raised
+        stats = db.pool_stats()
+        assert stats["enabled"] is False
+        assert stats["open"] == 0
+    finally:
+        db.close_pool()

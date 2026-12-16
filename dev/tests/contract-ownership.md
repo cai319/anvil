@@ -34,6 +34,10 @@
 | cycle_key 兼容 | `test_slice_cycle_rename_compat.py`、`test_migrations_*` | `api/test_cycle_key_prefer_api.py`、`api/test_legacy_cycle_input_rejected.py` | API 保留"只暴露 cycle_key / legacy 输入 422"；回填与双写停写只在 service |
 | 对账 | `test_reconcile.py` | `api/test_reconcile_api.py` | API 保留只读报告与 repair 权限；漂移检测算法只在 service |
 | 任务删除清理 | `test_task_delete_cleanup.py` | `api/test_issue_board_api.py::test_board_cleanup_and_assign_guard` | 问题板/评审人级联删除目前只在 API 集成流覆盖，保留为跨层 smoke |
+| 后台作业 / 异步任务删除（#453/#457） | `test_background_jobs.py`、`test_task_delete_cleanup.py`（DB 状态迁移、清理计划、文件删除、重试） | `api/test_background_jobs_api.py`、`api/test_task_delete_background.py`（HTTP 202/204、`X-Anvil-Job-Id`、job 状态/重试、404 不可见） | API 只保留一条跨层 smoke（清理阻塞期间 workspace 仍存在）；`tasks`/`task_workspaces` 持久化与文件删除断言只在 service |
+| 投递队列重试 / 快照物化（#444/#445/#457） | `test_run_delivery_queue.py`、`test_run_delivery_retry.py`、`test_run_home_materialization.py` | — | 队列重试/退避/指标、stalled reaper 不提前提升排队 run、run home 额外文件检测都在 service/graph seam |
+| 历史保留 / 调度清理（#452/#457） | `test_history_retention.py`、`test_rollback_flags.py`、`test_scheduler_maintenance.py` | — | 持久化清理范围、ADR-0020 豁免、回滚开关都在 service/phase seam |
+| 经验整合 shadow 去重（#451/#457） | `test_lesson_consolidation_shadow_dedupe.py`、`test_lesson_consolidation_apply.py` | — | 指纹含候选 + 比较池内容/状态；ADR-0020 append-only/回滚由 service 拥有 |
 
 ## #194 退役记录（非拥有层）
 
@@ -78,7 +82,7 @@ python -m scripts.benchmarks.coverage_snapshot --targets tests \
 
 权限契约的唯一新增入口是 `api/test_permission_matrix.py`：一张
 `role × task/step state × endpoint/action -> expected status` 的参数化表
-（139 行 + 1 个表结构自检）。
+（当前 161 行 + 1 个表结构自检；#457 新增 system metrics / jobs / task page / workflow summary 分组）。
 每一行是一个独立 `case_id`，端点调用与鉴权 fixture 与原测试一致：
 
 - `role` ∈ `human | agent | system`；`agent` 使用真实 `sessions` 行
@@ -142,6 +146,10 @@ python -m scripts.benchmarks.coverage_snapshot --targets tests \
 | `test_delegation_observability.py::test_metrics_expose_delegation_observability` | `delegation.wrong_parent_step_role`（同一父步骤角色规则） |
 | `test_knowledge_harvest_reminders.py::test_cindy_can_propose_task_knowledge_only` | `knowledge.forced_status_agent` |
 | `test_m4_completion.py::test_run_session_token_binds_role_and_task` | `m4_completion.claim_bound_other` |
+| `test_system_metrics_api.py::test_system_metrics_is_human_only` | `system_metrics.{agent,system,human}` |
+| `test_background_jobs_api.py` 权限段 + `test_task_delete_background.py` 重试 owner | `jobs.submit_agent`、`jobs.submit_human_idempotent`、`jobs.get_{owner_agent,other_agent,system,human}`、`jobs.retry_{owner_agent,other_agent,human}`、`jobs.list_{owner_agent,human}` |
+| `test_task_list_page.py::test_task_list_page_filters_for_agent_participants` | `task_page.{participant_agent,non_participant_agent,human}` |
+| `test_workflow_summary_contract.py` + `test_permission_matrix.py::test_v187_review_permission_cases_are_present` | `workflow_summary.{task_participant_agent,task_non_participant_agent,workflow_participant_agent,workflow_non_participant_agent,human}` |
 
 ### 保留在域测试、不并入矩阵的 403 / 409
 

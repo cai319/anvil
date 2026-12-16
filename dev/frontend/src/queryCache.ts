@@ -150,43 +150,33 @@ export function mutationInvalidations(method: string, path: string): QueryKey[] 
   if (verb === "GET" || verb === "HEAD" || verb === "OPTIONS") return [];
   const pathname = path.split("?")[0];
   const keys = new Set<QueryKey>();
+  const add = (...items: QueryKey[]) => {
+    for (const item of items) keys.add(item);
+  };
+  // Task detail/timeline/runs caches plus the live role runtime.
+  const taskDetailKeys: QueryKey[] = ["task", "runs", "roles:runtime"];
 
   if (pathname === "/tasks" || pathname.startsWith("/tasks/")) {
-    keys.add("tasks");
-    // Task review/gate/clarification changes move inbox entries.
-    keys.add("inbox");
-    // Task detail/timeline/runs caches and live role runtime.
-    keys.add("task");
-    keys.add("runs");
-    keys.add("roles:runtime");
+    // Task review/gate/clarification changes also move inbox entries.
+    add("tasks", "inbox", ...taskDetailKeys);
   }
   if (pathname === "/runs" || pathname.startsWith("/runs/")) {
-    keys.add("runs");
-    keys.add("task");
-    keys.add("roles:runtime");
+    add(...taskDetailKeys);
   }
   if (pathname === "/roles" || pathname.startsWith("/roles/")) {
-    keys.add("roles");
-    keys.add("inbox");
+    add("roles", "inbox");
   }
   if (pathname === "/workspaces" || pathname.startsWith("/workspaces/")) {
-    keys.add("channels");
+    add("channels");
     // Task <-> channel assignment is exposed through the task list.
-    keys.add("tasks");
+    add("tasks");
   }
   if (pathname.startsWith("/board/")) {
-    keys.add("tasks");
-    keys.add("inbox");
-    // Approving role suggestions can create/bind roles.
-    keys.add("roles");
-    keys.add("task");
-    keys.add("runs");
-    keys.add("roles:runtime");
+    // Approving role suggestions can create/bind roles/tasks.
+    add("tasks", "inbox", "roles", ...taskDetailKeys);
   }
   if (pathname.startsWith("/workflows/")) {
-    keys.add("task");
-    keys.add("runs");
-    keys.add("roles:runtime");
+    add(...taskDetailKeys);
   }
   if (
     pathname.startsWith("/action-cards")

@@ -81,33 +81,23 @@ async def test_delete_transitions_state_before_async_cleanup_finishes(
     assert elapsed < 1.5
     job_id = deleted.headers.get("X-Anvil-Job-Id")
     assert job_id
-    # DB visibility/no-resurrect semantics hold immediately.
+    # HTTP visibility/no-resurrect semantics hold immediately.
     assert (await client.get(f"{API}/tasks/{tid}", headers=human_headers())).status_code == 404
     assert (await client.get(
         f"{API}/tasks/{tid}/timeline", headers=human_headers())).status_code == 404
-    conn = open_conn(app.state.db_path)
-    try:
-        row = conn.execute(
-            "SELECT status FROM task_workspaces WHERE task_id=?", (tid,)
-        ).fetchone()
-        assert row is not None and row["status"] == "deleted"
-        assert conn.execute(
-            "SELECT 1 FROM tasks WHERE id=?", (tid,)).fetchone() is None
-    finally:
-        conn.close()
     assert entered.wait(3)
-    # Cleanup is still in progress / queued; files still exist until gate.
+    # Cleanup is still in progress yet the response already returned.
     job = (await client.get(f"{API}/jobs/{job_id}", headers=human_headers())).json()
     assert job["kind"] == "task.delete_cleanup"
     assert job["status"] == "running"
+    # One cross-layer smoke observation; persistence/file details are owned by
+    # tests/test_task_delete_cleanup.py.
     assert paths["workspace"].exists()
 
     gate.set()
     done = await _wait_job(client, job_id)
     assert done["status"] == "succeeded", done
-    assert not paths["workspace"].exists()
-    assert not paths["worktree"].exists()
-    assert not paths["log_path"].exists()
+    assert done["result"]["task_id"] == tid
     # No resurrection after cleanup.
     assert (await client.get(f"{API}/tasks/{tid}", headers=human_headers())).status_code == 404
 
@@ -136,6 +126,8 @@ async def test_delete_cleanup_failure_is_visible_and_retryable(
     assert failed["status"] == "failed"
     assert "simulated filesystem failure" in (failed["error"] or "")
     assert failed["retryable"] is True
+    # One cross-layer smoke observation while the cleanup job is failed;
+    # service test owns full filesystem/persistence assertions.
     assert paths["workspace"].exists()
 
     fail["on"] = False
@@ -145,9 +137,7 @@ async def test_delete_cleanup_failure_is_visible_and_retryable(
     assert retried.json()["status"] in ("queued", "running", "succeeded")
     done = await _wait_job(client, job_id)
     assert done["status"] == "succeeded", done
-    assert not paths["workspace"].exists()
-    assert not paths["worktree"].exists()
-    assert not paths["log_path"].exists()
+    assert done["result"]["task_id"] == tid
 
 
 async def test_delete_async_mode_returns_job_handle(client, app):
@@ -168,6 +158,4 @@ async def test_delete_async_mode_returns_job_handle(client, app):
     assert (await client.get(f"{API}/tasks/{tid}", headers=human_headers())).status_code == 404
     done = await _wait_job(client, body["id"])
     assert done["status"] == "succeeded", done
-    assert not paths["workspace"].exists()
-    assert not paths["worktree"].exists()
-    assert not paths["log_path"].exists()
+    assert done["result"]["task_id"] == tid

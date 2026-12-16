@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from dataclasses import dataclass
 from typing import Awaitable, Callable
@@ -56,6 +57,7 @@ class Case:
     body: object | None = None
     setup: str | None = None
     note: str = ""
+    body_check: Callable[[object, dict], None] | None = None
 
 
 SETUPS: dict[str, Setup] = {}
@@ -327,6 +329,37 @@ DECISION_FIELDS = {
 }
 
 
+
+
+@setup("jobs")
+async def _setup_jobs(client, app, monkeypatch, env) -> dict:
+    """Create one failed developer-owned job and one reviewer-owned job."""
+    from anvil.services import role_generation
+
+    def fail_generate(*_a, **_k):
+        raise role_generation.RoleGenerationError(
+            "permission matrix job failure", status_code=502)
+
+    monkeypatch.setattr(role_generation, "generate_profile", fail_generate)
+    manager = app.state.background_jobs
+    own = manager.submit(
+        "role.generate", {"slug": "developer", "brief": "权限矩阵",
+                          "timeout": 5},
+        idempotency_key="perm-job-key", owner_role="developer",
+        owner_task_id=env["tasks"]["mine"], max_attempts=1)
+    other = manager.submit(
+        "role.generate", {"slug": "reviewer", "brief": "权限矩阵",
+                          "timeout": 5},
+        owner_role="reviewer", owner_task_id=env["tasks"]["other"],
+        max_attempts=1)
+    terminal = {"failed", "timed_out", "canceled", "succeeded"}
+    for _ in range(200):
+        if (manager.get(own["id"])["status"] in terminal
+                and manager.get(other["id"])["status"] in terminal):
+            break
+        await asyncio.sleep(0.01)
+    return {"job": own["id"], "other_job": other["id"]}
+
 @setup("cindy_task")
 async def _setup_cindy_task(client, app, monkeypatch, env) -> dict:
     await client.post(f"{API}/roles", json=role_payload("cindy"),
@@ -443,6 +476,56 @@ CHECK = {
 }
 
 POC_SPEC = {"network": "none", "phases": {"run": [{"name": "poc", "cmd": "./poc"}]}}
+
+
+
+def _check_job_reused(body: object, values: dict) -> None:
+    assert isinstance(body, dict)
+    assert body["id"] == values["job"]
+    assert body["reused"] is True
+
+
+def _check_job_retry(body: object, values: dict) -> None:
+    assert isinstance(body, dict)
+    assert body["id"] == values["job"]
+    assert body["status"] == "queued"
+
+
+def _check_job_list_owner(body: object, values: dict) -> None:
+    assert isinstance(body, list)
+    ids = {item["id"] for item in body}
+    assert values["job"] in ids
+    assert values["other_job"] not in ids
+    assert all(item.get("owner_role") == "developer" for item in body)
+
+
+def _check_job_list_human(body: object, values: dict) -> None:
+    assert isinstance(body, list)
+    ids = {item["id"] for item in body}
+    assert {values["job"], values["other_job"]} <= ids
+
+
+def _check_task_page_participant(body: object, _values: dict) -> None:
+    assert isinstance(body, dict)
+    ids = {item["id"] for item in body["items"]}
+    assert "T-MINE" in ids
+    assert "T-OTHER" not in ids
+    assert "T-WS-OTHER" not in ids
+
+
+def _check_task_page_other(body: object, _values: dict) -> None:
+    assert isinstance(body, dict)
+    ids = {item["id"] for item in body["items"]}
+    assert "T-OTHER" in ids
+    assert "T-MINE" not in ids
+    assert "T-WS-MINE" not in ids
+
+
+def _check_system_metrics(body: object, _values: dict) -> None:
+    assert isinstance(body, dict)
+    assert body["rss_bytes"] > 0
+    assert "delivery_queue" in body
+
 
 # ---------------------------------------------------------------------------
 # 矩阵
@@ -967,6 +1050,100 @@ CASES: tuple[Case, ...] = (
          f"{API}/tasks/{{finding_task}}/findings", principal="reviewer",
          body=TOREE_FINDING, setup="finding_board",
          note="原 test_issue_board_end_to_end"),
+
+    # --- v1.87.5 review fixes: new endpoints + agent scoping --------------
+    Case("system_metrics.agent", "agent", "n/a",
+         "GET /system/metrics", 403, "get", f"{API}/system/metrics",
+         note="进程级性能指标仅人类可见"),
+    Case("system_metrics.system", "system", "n/a",
+         "GET /system/metrics", 403, "get", f"{API}/system/metrics",
+         principal="system", note="系统伪角色不是自然人"),
+    Case("system_metrics.human", "human", "n/a",
+         "GET /system/metrics", 200, "get", f"{API}/system/metrics",
+         body_check=_check_system_metrics,
+         note="人类可读系统性能指标"),
+    Case("jobs.submit_agent", "agent", "n/a",
+         "POST /jobs", 403, "post", f"{API}/jobs",
+         body={"kind": "role.generate",
+               "payload": {"slug": "developer", "brief": "x"}},
+         note="通用后台作业提交仅人类可用"),
+    Case("jobs.submit_human_idempotent", "human", "n/a",
+         "POST /jobs", 202, "post", f"{API}/jobs",
+         body={"kind": "role.generate",
+               "payload": {"slug": "developer", "brief": "权限矩阵"},
+               "idempotency_key": "perm-job-key"},
+         setup="jobs", body_check=_check_job_reused,
+         note="幂等键复用同一后台作业"),
+    Case("jobs.get_owner_agent", "agent", "owner",
+         "GET /jobs/{id}", 200, "get", f"{API}/jobs/{{job}}",
+         principal="developer", setup="jobs",
+         note="owner 角色可读自己的后台作业"),
+    Case("jobs.get_other_agent", "agent", "other",
+         "GET /jobs/{id}", 403, "get", f"{API}/jobs/{{job}}",
+         principal="reviewer", setup="jobs",
+         note="其他角色不能读不属于自己的后台作业"),
+    Case("jobs.get_system", "system", "other",
+         "GET /jobs/{id}", 403, "get", f"{API}/jobs/{{job}}",
+         principal="system", setup="jobs",
+         note="系统伪角色不是作业 owner"),
+    Case("jobs.get_human", "human", "owner",
+         "GET /jobs/{id}", 200, "get", f"{API}/jobs/{{job}}",
+         setup="jobs", note="人类可读任意后台作业"),
+    Case("jobs.retry_other_agent", "agent", "other",
+         "POST /jobs/{id}/retry", 403, "post",
+         f"{API}/jobs/{{job}}/retry", principal="reviewer", setup="jobs",
+         note="其他角色不能重试不属于自己的后台作业"),
+    Case("jobs.retry_owner_agent", "agent", "owner",
+         "POST /jobs/{id}/retry", 200, "post",
+         f"{API}/jobs/{{job}}/retry", principal="developer", setup="jobs",
+         body_check=_check_job_retry,
+         note="owner 角色可重试自己的失败后台作业"),
+    Case("jobs.retry_human", "human", "owner",
+         "POST /jobs/{id}/retry", 200, "post",
+         f"{API}/jobs/{{job}}/retry", setup="jobs",
+         note="人类可重试任意失败后台作业"),
+    Case("jobs.list_owner_agent", "agent", "owner",
+         "GET /jobs", 200, "get", f"{API}/jobs",
+         principal="developer", setup="jobs",
+         body_check=_check_job_list_owner,
+         note="角色列表只返回自己的后台作业"),
+    Case("jobs.list_human", "human", "owner",
+         "GET /jobs", 200, "get", f"{API}/jobs",
+         setup="jobs", body_check=_check_job_list_human,
+         note="人类列表可见全部后台作业"),
+    Case("task_page.participant_agent", "agent", "participant",
+         "GET /tasks/page?scope=all", 200, "get",
+         f"{API}/tasks/page?scope=all", principal="developer",
+         body_check=_check_task_page_participant,
+         note="任务分页只返回 agent 参与的任务"),
+    Case("task_page.non_participant_agent", "agent", "non_participant",
+         "GET /tasks/page?scope=all", 200, "get",
+         f"{API}/tasks/page?scope=all", principal="outsider",
+         body_check=_check_task_page_other,
+         note="任务分页对非参与任务过滤而非泄露"),
+    Case("task_page.human", "human", "n/a",
+         "GET /tasks/page", 200, "get", f"{API}/tasks/page",
+         note="人类可读任务分页"),
+    Case("workflow_summary.task_participant_agent", "agent", "participant",
+         "GET /tasks/{tid}/workflow/summary", 200, "get",
+         f"{API}/tasks/T-WF/workflow/summary", principal="developer",
+         note="参与任务的 agent 可读工作流摘要"),
+    Case("workflow_summary.task_non_participant_agent", "agent",
+         "non_participant", "GET /tasks/{tid}/workflow/summary", 403, "get",
+         f"{API}/tasks/T-WF/workflow/summary", principal="outsider",
+         note="非参与任务的 agent 不能读工作流摘要"),
+    Case("workflow_summary.workflow_participant_agent", "agent", "participant",
+         "GET /workflows/{wid}/summary", 200, "get",
+         f"{API}/workflows/{{wf}}/summary", principal="developer",
+         note="参与任务的 agent 可按 workflow id 读摘要"),
+    Case("workflow_summary.workflow_non_participant_agent", "agent",
+         "non_participant", "GET /workflows/{wid}/summary", 403, "get",
+         f"{API}/workflows/{{wf}}/summary", principal="outsider",
+         note="非参与任务的 agent 不能按 workflow id 读摘要"),
+    Case("workflow_summary.human", "human", "n/a",
+         "GET /tasks/{tid}/workflow/summary", 200, "get",
+         f"{API}/tasks/T-WF/workflow/summary",
+         note="人类可读工作流摘要"),
 )
 
 
@@ -1032,11 +1209,10 @@ def test_matrix_rows_are_well_formed():
     assert len(ids) == len(set(ids)), "matrix case_id 必须唯一"
     for case in CASES:
         assert case.role in ("human", "agent", "system"), case.case_id
-        assert case.expected in (200, 201, 204, 403, 409), case.case_id
+        assert case.expected in (200, 201, 202, 204, 403, 409), case.case_id
 
 
-@pytest.mark.parametrize("case", CASES, ids=[c.case_id for c in CASES])
-async def test_permission_matrix(client, app, monkeypatch, case: Case):
+async def _run_case(client, app, monkeypatch, case: Case):
     env = await _seed(client, app)
     extra: dict = {}
     if case.setup:
@@ -1051,3 +1227,55 @@ async def test_permission_matrix(client, app, monkeypatch, case: Case):
     assert response.status_code == case.expected, (
         f"{case.case_id}: expected {case.expected}, got {response.status_code} "
         f"({case.action}) {response.text}")
+    if case.body_check is not None:
+        case.body_check(response.json(), values)
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c.case_id for c in CASES])
+async def test_permission_matrix(client, app, monkeypatch, case: Case):
+    await _run_case(client, app, monkeypatch, case)
+
+
+REVIEW_CASE_IDS = {
+    "system_metrics.agent", "system_metrics.system", "system_metrics.human",
+    "jobs.submit_agent", "jobs.submit_human_idempotent",
+    "jobs.get_owner_agent", "jobs.get_other_agent", "jobs.get_system",
+    "jobs.get_human", "jobs.retry_other_agent", "jobs.retry_owner_agent",
+    "jobs.retry_human", "jobs.list_owner_agent", "jobs.list_human",
+    "task_page.participant_agent", "task_page.non_participant_agent",
+    "task_page.human", "workflow_summary.task_participant_agent",
+    "workflow_summary.task_non_participant_agent",
+    "workflow_summary.workflow_participant_agent",
+    "workflow_summary.workflow_non_participant_agent",
+    "workflow_summary.human",
+}
+REVIEW_CASES = tuple(case for case in CASES if case.case_id in REVIEW_CASE_IDS)
+
+
+@pytest.mark.parametrize(
+    "case", REVIEW_CASES, ids=[c.case_id for c in REVIEW_CASES])
+async def test_v187_review_permission_cases(client, app, monkeypatch,
+                                            case: Case):
+    await _run_case(client, app, monkeypatch, case)
+
+
+def test_v187_review_permission_cases_are_present():
+    ids = {case.case_id for case in CASES}
+    expected = {
+        "system_metrics.agent", "system_metrics.system",
+        "system_metrics.human",
+        "jobs.submit_agent", "jobs.submit_human_idempotent",
+        "jobs.get_owner_agent", "jobs.get_other_agent", "jobs.get_system",
+        "jobs.get_human", "jobs.retry_other_agent",
+        "jobs.retry_owner_agent", "jobs.retry_human",
+        "jobs.list_owner_agent", "jobs.list_human",
+        "task_page.participant_agent", "task_page.non_participant_agent",
+        "task_page.human",
+        "workflow_summary.task_participant_agent",
+        "workflow_summary.task_non_participant_agent",
+        "workflow_summary.workflow_participant_agent",
+        "workflow_summary.workflow_non_participant_agent",
+        "workflow_summary.human",
+    }
+    assert expected <= ids
+    assert len(CASES) >= 161

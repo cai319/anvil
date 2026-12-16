@@ -117,12 +117,15 @@ def test_changed_candidate_is_audited_again(conn, monkeypatch):
 
     result = lesson_consolidation.consolidate_pool(conn, scope="repo-a")
     assert result["scanned"] == 2
-    assert result["audited"] == 1
-    assert result["skipped"] == 1
+    # L-2's candidate view changed and L-1's comparison pool input changed, so
+    # both decisions are re-audited (pool content/status is part of the
+    # shadow decision fingerprint).
+    assert result["audited"] == 2
+    assert result["skipped"] == 0
     audits = _audit(conn)
-    assert len(audits) == 3
-    assert audits[-1]["lesson_id"] == "L-2"
-    assert _event_count(conn) == 3
+    assert len(audits) == 4
+    assert {row["lesson_id"] for row in audits[-2:]} == {"L-1", "L-2"}
+    assert _event_count(conn) == 4
 
 
 def test_shadow_dedupe_state_persists_across_connections(tmp_path, monkeypatch):
@@ -248,3 +251,39 @@ def test_enforce_exception_queue_semantics_unchanged(conn, monkeypatch):
     assert conn.execute(
         "SELECT COUNT(*) FROM human_todos WHERE source='lesson_consolidation'"
     ).fetchone()[0] == count_before
+
+
+def test_comparison_pool_content_or_status_change_reaudits_unchanged_candidate(
+        conn, monkeypatch):
+    monkeypatch.setattr(
+        lesson_consolidation, "lesson_similarity", lambda _a, _b: 0.0)
+    _insert(conn, "L-1", content=CONTENT)
+    _insert(conn, "L-2", content=DISTINCT)
+    first = lesson_consolidation.consolidate_pool(conn, scope="repo-a")
+    assert first["audited"] == 2
+    assert len(_audit(conn)) == 2
+
+    # Change only L-1's content metadata: L-2 itself is unchanged, but its
+    # comparison pool input changed, so both decisions must be re-audited.
+    updated = memory.update_lesson(conn, "L-1", title="比较池内容变更")
+    assert updated is not None
+    second = lesson_consolidation.consolidate_pool(conn, scope="repo-a")
+    assert second["scanned"] == 2
+    assert second["audited"] == 2
+    assert second["skipped"] == 0
+    assert len(_audit(conn)) == 4
+
+    # A comparison candidate status change (approved -> pending, still in the
+    # eligible pool) also changes the fingerprint and triggers re-audit.
+    conn.execute("UPDATE lessons SET status='pending' WHERE id='L-1'")
+    conn.commit()
+    third = lesson_consolidation.consolidate_pool(conn, scope="repo-a")
+    assert third["audited"] == 2
+    assert third["skipped"] == 0
+    assert len(_audit(conn)) == 6
+
+    # An unchanged pool still dedupes.
+    fourth = lesson_consolidation.consolidate_pool(conn, scope="repo-a")
+    assert fourth["audited"] == 0
+    assert fourth["skipped"] == 2
+    assert len(_audit(conn)) == 6

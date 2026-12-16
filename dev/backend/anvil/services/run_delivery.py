@@ -11,14 +11,71 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from datetime import timedelta
 
-from ..util import now_iso, parse_utc
+from .. import config
+from ..util import now_iso, now_utc, parse_utc
 
 QUEUED = "queued"
 DELIVERING = "delivering"
 DELIVERED = "delivered"
 DROPPED = "dropped"
 ACTIVE_STATUSES = (QUEUED, DELIVERING)
+TERMINAL_STATUSES = (DELIVERED, DROPPED)
+
+
+def retry_delay_seconds(attempt: int) -> float:
+    """Exponential backoff for one failed delivery attempt (1-based)."""
+    base = max(0.0, float(getattr(
+        config, "DELIVERY_RETRY_BACKOFF_SECONDS", 30.0)))
+    cap = max(base, float(getattr(
+        config, "DELIVERY_RETRY_MAX_BACKOFF_SECONDS", 600.0)))
+    return min(cap, base * (2 ** max(0, int(attempt) - 1)))
+
+
+def next_retry_at(attempt: int, *, now: str | None = None) -> str:
+    """ISO timestamp for the next deliverable time after a failed attempt."""
+    stamp = parse_utc(now) if now is not None else now_utc()
+    if stamp is None:
+        stamp = now_utc()
+    return (stamp + timedelta(seconds=retry_delay_seconds(attempt))).isoformat()
+
+
+def queue_scope_matches(row: object, *, task_id: str | None = None,
+                        slice_key: str | None = None,
+                        slice_id: str | None = None,
+                        stage: str | None = None,
+                        all_slices: bool = False,
+                        key: str | None = None) -> bool:
+    """Shared queue-item/DB-row scope predicate for reset/drop helpers.
+
+    ``row`` may be a lightweight ``_Queued`` item or a ``run_deliveries``
+    mapping. Stage matches use the explicit coordinates; otherwise the
+    canonical context key is compared.
+    """
+    def field(name: str):
+        if isinstance(row, dict):
+            return row.get(name)
+        try:
+            return row[name]
+        except (TypeError, IndexError, KeyError):
+            return getattr(row, name, None)
+
+    item_task = field("task_id")
+    if task_id is not None and item_task != task_id:
+        return False
+    if all_slices:
+        return item_task == task_id
+    if stage is not None:
+        return (item_task == task_id and field("stage") == stage
+                and (slice_id is None or field("slice_id") == slice_id))
+    if key is None:
+        from .daemon_common import context_key
+        key = context_key(task_id, slice_key, slice_id=slice_id, stage=stage)
+    from .daemon_common import context_key
+    return context_key(
+        item_task, field("slice_key"), slice_id=field("slice_id"),
+        stage=field("stage")) == key
 
 
 def _row(row) -> dict | None:
@@ -156,7 +213,7 @@ def claim_delivering(conn: sqlite3.Connection, run_id: str, *,
 def mark_delivering(conn: sqlite3.Connection, run_id: str, *,
                     now: str | None = None,
                     commit: bool = True) -> bool:
-    """Claim the, active queued row as an actual delivery attempt."""
+    """Claim the active queued row as an actual delivery attempt."""
     return claim_delivering(
         conn, run_id, now=now, commit=commit) is not None
 
