@@ -438,7 +438,7 @@ def _role_note_completion_prompt(row) -> str:
         "去掉大段原始日志，保留结论、适用场景、证据路径与执行/验证方式。\n"
         f"按 kind={kind} 补齐字段：{', '.join(required) or 'use_when, expected_effect, evidence'}；"
         "通用 use_when / expected_effect / evidence 必须填写，单字段 ≤2000 字。\n"
-        f"完成后执行：anvil knowledge fill {row['id']} --title \"...\" --tldr \"...\" "
+        f"完成后执行：anvil knowledge fill --id {row['id']} --title \"...\" --tldr \"...\" "
         "--content-file <精炼后的正文文件> --field use_when=\"...\" "
         "--field expected_effect=\"...\" --field evidence=\"...\" ...\n"
         "请使用你对该知识产生过程的上下文与证据，不要编造；无法确认的边界写明确。"

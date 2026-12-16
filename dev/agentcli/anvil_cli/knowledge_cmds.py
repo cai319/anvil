@@ -112,7 +112,7 @@ def knowledge_cmd(
         if not note_id:
             _usage_error(
                 "knowledge fill 需要 --id <note-id>",
-                "例如 `anvil knowledge fill K-1 --title \"...\" --tldr \"...\" "
+                "例如 `anvil knowledge fill --id K-1 --title \"...\" --tldr \"...\" "
                 "--content-file body.md --field use_when=\"...\"`。")
         payload: dict = {"fields": {}}
         if title is not None:
