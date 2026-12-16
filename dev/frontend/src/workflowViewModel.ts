@@ -109,9 +109,21 @@ function sliceKindOf(
   if (kind === "loop_header") return "loop_header";
   // A loop coordinate is authoritative even on legacy rows that persisted a
   // stale/plain slice_kind; never flatten loop members into standalone steps.
-  if (kind === "loop_body" || text(slice.loop_id)) return "loop_body";
+  if (kind === "loop_body" || kind === "loop_slice" || text(slice.loop_id)) {
+    return "loop_body";
+  }
   if (kind === "plain") return "plain";
   return "plain";
+}
+
+/** Legacy slice/step ids are `<loopId>.<cycleKey>.<logical>`; canonical
+ * hashed ids (`sl_...`) carry no readable loop prefix. */
+function legacyLoopPrefix(stepId: string): string | null {
+  const dot = stepId.indexOf(".");
+  if (dot <= 0) return null;
+  const prefix = stepId.slice(0, dot);
+  if (/^(sl_|wfs_|cyc_|sp_|loop_|node_)/.test(prefix)) return null;
+  return prefix;
 }
 
 function countDone(items: ReadonlyArray<{ status?: unknown }>): number {
@@ -139,7 +151,14 @@ function toSliceFromSlicesInput(
   rawStep: WorkflowStep | null,
 ): WorkflowViewModelSlice {
   const stepId = text(raw.step_id) || text(raw.slice_id);
-  const loopId = textOrNull(raw.loop_item_id ?? raw.loop_id);
+  const rawKind = text(raw.slice_kind);
+  let loopId = textOrNull(
+    raw.loop_item_id ?? raw.loop_id
+    ?? rawStep?.loop_item_id ?? null,
+  );
+  if (!loopId && (rawKind === "loop_body" || rawKind === "loop_slice")) {
+    loopId = legacyLoopPrefix(text(raw.slice_id) || stepId);
+  }
   const status = text(raw.status) || "pending";
   const sliceKind = sliceKindOf({ slice_kind: raw.slice_kind, loop_id: loopId });
   return {
@@ -532,6 +551,14 @@ function viewModelFromSlices(
       );
     });
 
+  // Defensive: never render loop_body slices as standalone serial steps when
+  // both backend loop coordinates and legacy prefixes are unavailable.
+  for (const slice of slices) {
+    if (!slice.loop_id && slice.slice_kind === "loop_body") {
+      slice.loop_id = legacyLoopPrefix(slice.step_id) || "__orphan_loop__";
+    }
+  }
+
   const slicesByCycle = new Map<string, WorkflowViewModelSlice[]>();
   for (const slice of slices) {
     const key = cycleIdentity(slice.loop_id, slice.cycle_key);
@@ -620,8 +647,13 @@ function isDynamicStep(step: WorkflowStepInput): boolean {
 }
 
 function loopKeyOf(step: WorkflowStepInput): string {
-  return text(step.source_step_id) || text(step.loop_item_id)
+  const explicit = text(step.source_step_id) || text(step.loop_item_id)
     || text(step.loop_id);
+  if (explicit) return explicit;
+  if (step.slice_kind === "loop_body" || step.slice_kind === "loop_slice") {
+    return legacyLoopPrefix(text(step.step_id)) || "__orphan_loop__";
+  }
+  return "";
 }
 
 function lastSegment(stepId: string): string {

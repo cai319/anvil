@@ -170,6 +170,36 @@ def test_missing_loop_node_coordinates_fall_back_to_loop_headers(converted):
     assert loops["L1"]["slice_count"] == 4
 
 
+def test_canonical_hashed_slices_without_loop_nodes_still_resolve_loop(converted):
+    """Canonical Cycle Split Plan slices use hashed ``slice_id``/``step_id``
+    (``step_id == loop_item_id``). If the loop_step node row is absent, the
+    public read model must still resolve the loop via the deterministic loop
+    header hash instead of flattening every cycle slice into standalone steps."""
+    conn = db.connect(str(converted))
+    try:
+        conn.execute(
+            "UPDATE workflow_slices SET slice_id='sl_' || substr(slice_id, -8), "
+            "step_id=loop_item_id "
+            "WHERE workflow_id='W1' AND loop_item_id IS NOT NULL")
+        conn.execute("DELETE FROM workflow_nodes WHERE workflow_id='W1'")
+        conn.commit()
+        body = slices_service.read_model(conn, "W1")
+    finally:
+        conn.close()
+
+    loop_slices = [s for s in body["slices"] if s["slice_kind"] == "loop_body"]
+    assert len(loop_slices) == 4
+    assert all(s["loop_item_id"] == "L1" for s in loop_slices)
+    assert [s["cycle_key"] for s in loop_slices] == ["C1", "C1", "C2", "C2"]
+    loops = {loop["loop_item_id"]: loop for loop in body["loops"]}
+    assert set(loops) == {"L1"}
+    assert loops["L1"]["cycles"] == ["C1", "C2"]
+    assert loops["L1"]["slice_count"] == 4
+    by_key = {c["cycle_key"]: c for c in body["cycles"]}
+    assert by_key["C1"]["loop_item_id"] == "L1"
+    assert by_key["C2"]["loop_item_id"] == "L1"
+
+
 def test_converted_v5_status_follows_canonical_slice_rows(converted):
     conn = db.connect(str(converted))
     try:

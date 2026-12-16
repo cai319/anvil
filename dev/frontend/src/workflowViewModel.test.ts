@@ -770,6 +770,71 @@ describe("legacy/migrated loop metadata hardening", () => {
     expect(view.loops[0].slices[0].slice_kind).toBe("loop_body");
   });
 
+  it("recovers loop membership from the matching raw workflow step", () => {
+    const view = buildWorkflowViewModel({
+      workflow_id: "W-CANON",
+      task_id: "T-3",
+      loops: [],
+      cycles: [],
+      slices: [{
+        step_id: "sl_abc",
+        slice_id: "sl_abc",
+        cycle_key: "c1",
+        loop_item_id: null,
+        logical_step_id: "impl",
+        slice_kind: "loop_body",
+        status: "running",
+      }],
+    }, {
+      id: "W-CANON",
+      task_id: "T-3",
+      steps: [step({
+        step_id: "sl_abc",
+        slice_kind: "loop_body",
+        loop_item_id: "loop_hash",
+        cycle_key: "c1",
+        slice_index: 0,
+      })],
+    });
+    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["loop_hash"]);
+    expect(view.loops[0].slices.map((slice) => slice.step_id)).toEqual(["sl_abc"]);
+    expect(view.standalone).toHaveLength(0);
+  });
+
+  it("never flattens orphan loop_body slices into standalone serial steps", () => {
+    const view = buildWorkflowViewModel({
+      workflow_id: "W-ORPHAN",
+      task_id: "T-4",
+      loops: [],
+      cycles: [],
+      slices: [
+        {
+          step_id: "sl_a",
+          slice_id: "sl_a",
+          cycle_key: "c1",
+          loop_item_id: null,
+          logical_step_id: "impl",
+          slice_kind: "loop_body",
+          status: "pending",
+        },
+        {
+          step_id: "sl_b",
+          slice_id: "sl_b",
+          cycle_key: "c1",
+          loop_item_id: null,
+          logical_step_id: "verify",
+          slice_kind: "loop_body",
+          status: "pending",
+        },
+      ],
+    }, { id: "W-ORPHAN", task_id: "T-4", steps: [] });
+    expect(view.source).toBe("slices");
+    expect(view.standalone).toHaveLength(0);
+    expect(view.loops).toHaveLength(1);
+    expect(view.loops[0].slices.map((slice) => slice.step_id))
+      .toEqual(["sl_a", "sl_b"]);
+  });
+
   it("synthesizes a loop from slice coordinates when loops[] is missing", () => {
     const view = buildWorkflowViewModel({
       workflow_id: "W-MISSING-LOOP",

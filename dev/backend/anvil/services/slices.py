@@ -20,6 +20,7 @@ v1.8x #242：本模块只从 canonical v5 表（``workflow_slices`` / ``workflow
 """
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from typing import Iterable
 
@@ -160,29 +161,79 @@ def _loop_nodes(conn: sqlite3.Connection, workflow_id: str) -> dict[str, str]:
     }
 
 
+def _loop_item_hash(workflow_id: str, loop_id: str) -> str:
+    """Canonical ``workflow_slices.loop_item_id`` alias for a loop header id.
+
+    Must match ``db.v18x_expand._hid("loop_", workflow_id, loop_id)``.
+    """
+    raw = f"{workflow_id}|{loop_id}"
+    return "loop_" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+
+
 def _loop_header_fallbacks(conn: sqlite3.Connection, workflow_id: str,
                            definition_loop_ids: Iterable[str] = ()
                            ) -> dict[str, str]:
-    """Public loop header step_id -> loop_id fallback when node coordinates are
+    """Alias -> public loop header step_id fallback when node coordinates are
     missing (e.g. a database upgraded from a build that did not persist
-    ``workflow_nodes.loop_step`` rows). Keeps loop slices nested instead of
-    degrading them into flat standalone rows."""
-    out: dict[str, str] = {
-        str(loop_id): str(loop_id)
-        for loop_id in definition_loop_ids if loop_id
-    }
+    ``workflow_nodes.loop_step`` rows, or canonical slices whose hashed
+    ``slice_id``/``step_id`` lost their node link).
+
+    Keeps loop slices nested instead of degrading them into flat standalone
+    rows. Accepts public header ids, hashed canonical ``loop_item_id`` values,
+    workflow_steps header keys and legacy ``slice_id`` prefixes.
+    """
+    out: dict[str, str] = {}
+
+    def register(alias: object, loop_id: str) -> None:
+        alias_text = str(alias or "").strip()
+        public = str(loop_id or "").strip()
+        if not alias_text or not public:
+            return
+        out.setdefault(alias_text, public)
+
+    def register_loop(loop_id: object) -> None:
+        public = str(loop_id or "").strip()
+        if not public:
+            return
+        register(public, public)
+        register(_loop_item_hash(workflow_id, public), public)
+
+    for loop_id in definition_loop_ids:
+        register_loop(loop_id)
     try:
         rows = conn.execute(
-            "SELECT step_id, loop_id FROM workflow_steps "
-            "WHERE workflow_id=? AND slice_kind='loop_header' "
-            "AND step_id IS NOT NULL ORDER BY rowid",
+            "SELECT step_id, loop_id, loop_header_id, slice_kind FROM workflow_steps "
+            "WHERE workflow_id=? "
+            "AND (slice_kind='loop_header' OR loop_id IS NOT NULL "
+            "     OR loop_header_id IS NOT NULL) ORDER BY rowid",
             (workflow_id,)).fetchall()
     except sqlite3.OperationalError:
-        return out
+        rows = []
     for row in rows:
-        step_id = str(row["step_id"] or "")
-        if step_id:
-            out[step_id] = str(row["loop_id"] or step_id)
+        loop_id = str(row["loop_id"] or row["loop_header_id"] or "").strip()
+        if not loop_id:
+            continue
+        register_loop(loop_id)
+        header_id = str(row["step_id"] or "").strip()
+        if header_id and str(row["slice_kind"] or "") == "loop_header":
+            register(header_id, loop_id)
+    # Other node kinds (logical_step/flat_step) retain loop_item_id when the
+    # loop_step row itself is missing; step_id is the public loop header id.
+    try:
+        node_rows = conn.execute(
+            "SELECT step_id, loop_item_id FROM workflow_nodes "
+            "WHERE workflow_id=? AND loop_item_id IS NOT NULL "
+            "ORDER BY CASE node_kind WHEN 'loop_step' THEN 0 ELSE 1 END, rowid",
+            (workflow_id,)).fetchall()
+    except sqlite3.OperationalError:
+        node_rows = []
+    for row in node_rows:
+        loop_hash = str(row["loop_item_id"] or "").strip()
+        step_id = str(row["step_id"] or "").strip()
+        if loop_hash and step_id:
+            out.setdefault(loop_hash, step_id)
+            register(step_id, step_id)
+            register_loop(step_id)
     return out
 
 
@@ -334,8 +385,15 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             if loop_header_fallbacks is None:
                 loop_header_fallbacks = _loop_header_fallbacks(
                     conn, wid, tuple(loop_specs.keys()))
-            header_key = str(row["step_id"] or "")
-            loop_id = loop_header_fallbacks.get(header_key)
+            if loop_hash:
+                loop_id = loop_header_fallbacks.get(loop_hash)
+            if not loop_id and crow is not None and crow.get("loop_item_id"):
+                cycle_loop = str(crow["loop_item_id"])
+                loop_id = (loop_by_hash.get(cycle_loop)
+                           or loop_header_fallbacks.get(cycle_loop))
+            if not loop_id:
+                header_key = str(row["step_id"] or "")
+                loop_id = loop_header_fallbacks.get(header_key)
             if not loop_id:
                 prefix = slice_id.split(".", 1)[0]
                 loop_id = loop_header_fallbacks.get(prefix)
@@ -406,7 +464,14 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             cid = group_key[1]
             crow = cycle_rows.get(cid) or {}
             loop_hash = str(crow.get("loop_item_id") or "")
-            loop_id = loop_by_hash.get(loop_hash) or items[0]["loop_item_id"]
+            if loop_hash and loop_header_fallbacks is None:
+                loop_header_fallbacks = _loop_header_fallbacks(
+                    conn, wid, tuple(loop_specs.keys()))
+            loop_id = (
+                loop_by_hash.get(loop_hash)
+                or (loop_header_fallbacks or {}).get(loop_hash)
+                or items[0]["loop_item_id"]
+            )
             cycle_key = str(crow.get("cycle_key") or items[0]["cycle_key"])
         else:
             _, loop_id, cycle_key = group_key
@@ -440,8 +505,13 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         own_slices.setdefault(loop_id, []).append(item)
         first_seen.setdefault(loop_id, position)
     for loop_id in own_slices:
-        if loop_id not in loop_nodes:
+        if loop_id not in loop_ids:
             loop_ids.append(loop_id)
+    parents, depths = _loop_hierarchy(loop_ids)
+    for item in slices:
+        loop_id = item["loop_item_id"]
+        item["parent_slice_id"] = (
+            loop_id if loop_id and depths.get(loop_id, 0) > 0 else None)
     children: dict[str, list[str]] = {}
     for loop_id in loop_ids:
         parent = parents.get(loop_id)
