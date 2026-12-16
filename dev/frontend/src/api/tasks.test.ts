@@ -352,3 +352,41 @@ describe("task list page request shape (#449)", () => {
     expect(url).toBe("/api/v1/tasks?workspace_id=W-1");
   });
 });
+
+
+describe("task delete async cleanup handle", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 202,
+      statusText: "Accepted",
+      json: async () => ({
+        id: "job_cleanup", job_id: "job_cleanup", task_id: "T-1",
+        deleted: true, kind: "task.delete_cleanup", status: "queued",
+        status_url: "/api/v1/jobs/job_cleanup",
+      }),
+      text: async () => "{}",
+    }) as unknown as Response);
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("requests async delete and returns the cleanup job handle", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    const job = await tasksApi.deleteTask("T-1", true);
+
+    expect(job.id).toBe("job_cleanup");
+    expect(job.kind).toBe("task.delete_cleanup");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1?async=true&force=true");
+    expect(init.method).toBe("DELETE");
+  });
+});

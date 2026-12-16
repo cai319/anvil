@@ -139,12 +139,18 @@ def _record_retry_locked(role: str, *, attempt: int | None,
 def note_delivery_attempt(role: str, *, attempt: int,
                           run_id: str | None = None,
                           task_id: str | None = None,
-                          reason: str = "redelivery") -> None:
-    """Record one delivery attempt; attempts beyond the first are retries (#455)."""
+                          reason: str = "redelivery",
+                          count_retry: bool = True) -> None:
+    """Record one delivery attempt; attempts beyond the first are retries (#455).
+
+    ``count_retry=False`` is used when the retry was already counted by
+    :func:`note_delivery_retry` at failure/release time, so one queued retry is
+    not double-counted as both a scheduled retry and a claim.
+    """
     global _delivery_attempts_total
     with _lock:
         _delivery_attempts_total += 1
-        if int(attempt) > 1:
+        if int(attempt) > 1 and count_retry:
             _record_retry_locked(
                 role, attempt=attempt, run_id=run_id, task_id=task_id,
                 reason=reason)

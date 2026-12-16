@@ -32,7 +32,7 @@ from typing import Any, Callable
 
 from .. import config
 from ..db import connect, open_conn
-from ..status_vocab import BackgroundJobStatus
+from ..status_vocab import BackgroundJobStatus, TERMINAL_BACKGROUND_JOB_STATUSES
 from ..util import now_iso
 
 logger = logging.getLogger("anvil.services.background_jobs")
@@ -44,7 +44,7 @@ FAILED = BackgroundJobStatus.failed.value
 TIMED_OUT = BackgroundJobStatus.timed_out.value
 CANCELED = BackgroundJobStatus.canceled.value
 ACTIVE_STATUSES = (QUEUED, RUNNING)
-TERMINAL_STATUSES = (SUCCEEDED, FAILED, TIMED_OUT, CANCELED)
+TERMINAL_STATUSES = TERMINAL_BACKGROUND_JOB_STATUSES
 RETRYABLE_STATUSES = (FAILED, TIMED_OUT, CANCELED)
 
 KIND_ISSUE_TRACKER_TEST = "issue_tracker.test"

@@ -85,6 +85,11 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "clarification_questions",
     "clarification_answers",
     "clarification_brief_deltas",
+    # v1.87.5 performance hardening (#444 persistent delivery queue,
+    # #451 lesson shadow dedupe cache, #453 unified background jobs).
+    "run_deliveries",
+    "background_jobs",
+    "lesson_consolidation_shadow",
 )
 
 # table -> canonical writer(s).
@@ -654,6 +659,59 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
             "tests/test_state_writer_map.py",
         ),
     },
+    # ---- v1.87.5 performance hardening state families ---------------------
+    "run_deliveries": {
+        "writer": "anvil.services.run_delivery",
+        "modules": ("anvil.services.run_delivery",),
+        "columns": ("status", "attempts", "next_delivery_at", "claimed_at",
+                    "delivered_at", "dropped_reason"),
+        "state_columns": ("status",),
+        "fact": "persistent run delivery queue row (queued/delivering/"
+                "delivered/dropped) with attempts, next deliverable time and "
+                "retry/drop reason",
+        "guard": "one active row per run via partial unique index "
+                 "(queued/delivering); claim increments attempts; delivered/"
+                 "dropped terminal; failure release returns to queued with "
+                 "next_delivery_at + reason; retention deletes terminal rows only",
+        "tests": (
+            "tests/test_run_delivery_queue.py",
+            "tests/graph/test_run_delivery_flow.py",
+            "tests/test_history_retention.py",
+        ),
+    },
+    "background_jobs": {
+        "writer": "anvil.services.background_jobs",
+        "modules": ("anvil.services.background_jobs",),
+        "columns": ("status", "attempts", "result_json", "error",
+                    "started_at", "finished_at"),
+        "state_columns": ("status",),
+        "fact": "unified background job lifecycle (queued/running/succeeded/"
+                "failed/timed_out/canceled), attempts, timeout, result/error "
+                "and owner",
+        "guard": "status-scoped UPDATE; retry only failed/timed_out/canceled; "
+                 "late results never overwrite terminal rows; retention "
+                 "deletes terminal rows only",
+        "tests": (
+            "tests/test_background_jobs.py",
+            "tests/api/test_background_jobs_api.py",
+            "tests/test_history_retention.py",
+        ),
+    },
+    "lesson_consolidation_shadow": {
+        "writer": "anvil.services.lesson_consolidation._save_shadow_fingerprint",
+        "modules": ("anvil.services.lesson_consolidation",),
+        "columns": ("lesson_id", "fingerprint", "updated_at"),
+        "state_columns": ("fingerprint",),
+        "fact": "last audited shadow decision fingerprint per lesson (dedupe "
+                "cache only; append-only audit/events remain authoritative)",
+        "guard": "UPSERT keyed by lesson_id; fingerprint covers candidate, "
+                 "comparison pool content/status and decision; ADR-0020 "
+                 "audit/events are exempt from retention",
+        "tests": (
+            "tests/test_lesson_consolidation_shadow_dedupe.py",
+            "tests/test_history_retention.py",
+        ),
+    },
 }
 
 # Known direct writes that bypass the canonical writer but are still within the
@@ -703,12 +761,35 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
     ),
     "settings": (
         "anvil.scheduler_phases.reconcile",  # #191: daily cleanup markers
+        # #451: persistent dirty generations for low-frequency phases.
+        "anvil.scheduler_dirty",
         "anvil.services.governance",
         "anvil.services.features",
         "anvil.services.ledger",
         "anvil.services.tokens",
         "anvil.services.issue_tracker",
         "anvil.services.operations",  # #343: operator kill-switch state
+        "anvil.services.lesson_consolidation",  # #451 pool rotation cursor
+    ),
+    # #452 documented history-retention exception. `services.ledger` remains
+    # the sole append writer; `history_retention.prune` is the only runtime
+    # deleter of expired, non-protected history/terminal queue/job rows.
+    # ADR-0020 lesson.consolidation audit/events and active task facts are
+    # protected; see dev/architecture-guardrails.md for the recovery plan.
+    "events": (
+        "anvil.services.history_retention",
+    ),
+    "audit": (
+        "anvil.services.history_retention",
+    ),
+    "leases": (
+        "anvil.services.history_retention",
+    ),
+    "run_deliveries": (
+        "anvil.services.history_retention",
+    ),
+    "background_jobs": (
+        "anvil.services.history_retention",
     ),
 }
 

@@ -1079,3 +1079,124 @@ def test_in_memory_prune_never_touches_shared_graph_database(
     finally:
         g.close()
     assert threads == {"R-UNRELATED"}
+
+
+def test_prune_cleans_terminal_run_deliveries_and_background_jobs(tmp_path,
+                                                                  monkeypatch):
+    from anvil.services import history_retention
+
+    monkeypatch.setattr(config, "HISTORY_DELIVERY_RETENTION_DAYS", 30)
+    monkeypatch.setattr(config, "HISTORY_BACKGROUND_JOB_RETENTION_DAYS", 30)
+    conn = _conn(tmp_path)
+    try:
+        # run_deliveries: delivered/dropped terminal rows expire; fresh and
+        # active queued/delivering rows are never touched.
+        deliveries = [
+            ("R-DEL-OLD", "delivered", None, OLD, OLD),
+            ("R-DROP-OLD", "dropped", None, OLD, OLD),
+            ("R-DEL-FRESH", "delivered", None, RECENT, RECENT),
+            ("R-QUEUED-OLD", "queued", None, OLD, OLD),
+            ("R-DELIVERING-OLD", "delivering", None, OLD, OLD),
+        ]
+        for run_id, status, drafted, enqueued, updated in deliveries:
+            conn.execute(
+                "INSERT INTO run_deliveries (run_id, role_slug, task_id, "
+                "status, enqueued_at, delivered_at, dropped_reason, updated_at) "
+                "VALUES (?, 'dev', NULL, ?, ?, ?, ?, ?)",
+                (run_id, status, enqueued,
+                 updated if status == "delivered" else None,
+                 "reason" if status == "dropped" else None,
+                 updated))
+
+        # background_jobs: terminal old rows expire; active/fresh rows stay.
+        jobs = [
+            ("job-succeeded-old", "succeeded", OLD, OLD),
+            ("job-failed-old", "failed", OLD, OLD),
+            ("job-timeout-old", "timed_out", OLD, OLD),
+            ("job-canceled-old", "canceled", OLD, OLD),
+            ("job-succeeded-fresh", "succeeded", RECENT, RECENT),
+            ("job-queued-old", "queued", None, OLD),
+            ("job-running-old", "running", None, OLD),
+        ]
+        for job_id, status, finished, updated in jobs:
+            conn.execute(
+                "INSERT INTO background_jobs (id, kind, status, payload_json, "
+                "attempts, max_attempts, created_at, finished_at, updated_at) "
+                "VALUES (?, 'role.generate', ?, '{}', 1, 1, ?, ?, ?)",
+                (job_id, status, OLD, finished, updated))
+        conn.commit()
+
+        first = history_retention.prune(conn, now=NOW)
+        assert first["run_deliveries"] == 2
+        assert first["background_jobs"] == 4
+
+        delivery_status = {
+            r["run_id"]: r["status"] for r in conn.execute(
+                "SELECT run_id, status FROM run_deliveries")}
+        assert delivery_status == {
+            "R-DEL-FRESH": "delivered",
+            "R-QUEUED-OLD": "queued",
+            "R-DELIVERING-OLD": "delivering",
+        }
+        job_ids = {r["id"] for r in conn.execute(
+            "SELECT id FROM background_jobs")}
+        assert job_ids == {
+            "job-succeeded-fresh", "job-queued-old", "job-running-old"}
+
+        second = history_retention.prune(conn, now=NOW)
+        assert second["run_deliveries"] == 0
+        assert second["background_jobs"] == 0
+    finally:
+        conn.close()
+
+
+def test_history_retention_enabled_flag_disables_prune_and_orphan_cleanup(
+        tmp_path, monkeypatch):
+    from anvil.services import history_retention
+
+    monkeypatch.setattr(config, "HISTORY_RETENTION_ENABLED", False)
+    data = tmp_path / "data"
+    workspaces = data / "task-workspaces"
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", workspaces)
+    monkeypatch.setattr(config, "TASK_WORKSPACE_ENABLED", True)
+    monkeypatch.setattr(config, "TASK_WORKSPACE_CLEANUP_ENABLED", True)
+    monkeypatch.setattr(config, "HISTORY_EVENT_RETENTION_DAYS", 30)
+
+    conn = _conn(tmp_path)
+    try:
+        _seed_task(conn, "T-DONE", "done")
+        _event(conn, ts=OLD, task_id="T-DONE")
+        orphan = workspaces / "flag-orphan"
+        (orphan / "work").mkdir(parents=True)
+        conn.commit()
+
+        pruned = history_retention.prune(conn, now=NOW)
+        assert pruned["events"] == 0
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+        cleaned = history_retention.cleanup_orphans(conn, now=NOW)
+        assert cleaned["task_workspaces"] == 0
+        assert orphan.exists()
+    finally:
+        conn.close()
+
+
+def test_prune_respects_vacuum_and_analyze_rollback_flags(tmp_path, monkeypatch):
+    from anvil.services import history_retention
+
+    monkeypatch.setattr(config, "HISTORY_EVENT_RETENTION_DAYS", 30)
+    monkeypatch.setattr(config, "HISTORY_RETENTION_VACUUM_ENABLED", False)
+    monkeypatch.setattr(config, "HISTORY_RETENTION_ANALYZE_ENABLED", False)
+    conn = _conn(tmp_path)
+    try:
+        _seed_task(conn, "T-DONE", "done")
+        _event(conn, ts=OLD, task_id="T-DONE")
+        conn.commit()
+        result = history_retention.prune(conn, now=NOW)
+        assert result["events"] == 1
+        space = result["space"]["database"]
+        assert space["vacuumed"] is False
+        assert space["optimized"] is False
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+    finally:
+        conn.close()

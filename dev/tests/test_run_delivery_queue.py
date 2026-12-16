@@ -135,3 +135,32 @@ def test_queue_table_is_additive_idempotent_migration(tmp_path):
         ).fetchone()["value"] == "1"
     finally:
         conn.close()
+
+
+def test_queue_scope_matcher_is_shared_between_items_and_persisted_rows():
+    from types import SimpleNamespace
+    from anvil.services.daemon_common import context_key
+    from anvil.services.run_delivery import queue_scope_matches
+
+    row = {"task_id": "T1", "slice_key": "C1", "slice_id": "S1",
+           "stage": "verify"}
+    item = SimpleNamespace(task_id="T1", slice_key="C1", slice_id="S1",
+                           stage="verify")
+    key = context_key("T1", "C1", slice_id="S1", stage="verify")
+    for candidate in (row, item):
+        assert queue_scope_matches(candidate, task_id="T1", key=key)
+        assert not queue_scope_matches(candidate, task_id="T2", key=key)
+        assert queue_scope_matches(
+            candidate, task_id="T1", stage="verify", slice_id="S1")
+        assert not queue_scope_matches(
+            candidate, task_id="T1", stage="verify", slice_id="S2")
+        assert queue_scope_matches(candidate, task_id="T1", all_slices=True)
+    old_row = {"task_id": "T1", "slice_key": "C2", "slice_id": "S2",
+               "stage": "verify"}
+    assert not queue_scope_matches(
+        old_row, task_id="T1", key=context_key("T1", "C1",
+                                               slice_id="S1", stage="verify"))
+    assert queue_scope_matches(
+        old_row, task_id="T1", key=context_key("T1", "C2",
+                                               slice_id="S2", stage="verify"))
+    assert queue_scope_matches(old_row, task_id="T1", all_slices=True)

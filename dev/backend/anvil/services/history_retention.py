@@ -3,7 +3,8 @@
 The deep module owns two idempotent operations:
 
 * :func:`prune` — delete expired history rows (``events``, ``audit``,
-  ``leases``, ``lesson_retrieval_events``), reclaim terminal-run LangGraph
+  ``leases``, ``lesson_retrieval_events``, terminal ``run_deliveries`` and
+  terminal ``background_jobs``), reclaim terminal-run LangGraph
   checkpoints/writes, remove expired/orphan task workspaces, run homes, role
   logs, sandbox remnants and backups, then run SQLite space maintenance.
 * :func:`cleanup_orphans` — remove only orphaned artifacts (no retention-age
@@ -20,6 +21,12 @@ Protected semantics:
   disposable per-run materialized home is cleaned.
 * Busy/active context slots and active runs are skipped by workspace, home,
   log, sandbox and checkpoint cleanup.
+* Queued/delivering ``run_deliveries`` rows and queued/running
+  ``background_jobs`` rows are never touched by retention.
+* Documented exception to the append-only guardrail: ``prune`` is the sole
+  runtime deleter of expired ``events``/``audit``/``leases`` (see
+  ``dev/architecture-guardrails.md``). ``HISTORY_RETENTION_ENABLED=0``
+  (rollback flag) disables both prune and startup orphan cleanup.
 """
 from __future__ import annotations
 
@@ -33,6 +40,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .. import config, run_status
+from . import task_paths
 from ..util import now_utc, parse_utc
 
 logger = logging.getLogger("anvil.services.history_retention")
@@ -178,6 +186,8 @@ class RetentionPolicy:
     audit_days: int = 180
     leases_days: int = 30
     lesson_retrieval_days: int = 30
+    deliveries_days: int = 30
+    background_jobs_days: int = 30
     checkpoints_days: int = 30
     workspaces_days: int = 30
     run_homes_hours: int = 24
@@ -198,6 +208,10 @@ class RetentionPolicy:
             leases_days=max(0, int(config.HISTORY_LEASE_RETENTION_DAYS)),
             lesson_retrieval_days=max(
                 0, int(config.LESSON_RETRIEVAL_EVENT_RETENTION_DAYS)),
+            deliveries_days=max(
+                0, int(config.HISTORY_DELIVERY_RETENTION_DAYS)),
+            background_jobs_days=max(
+                0, int(config.HISTORY_BACKGROUND_JOB_RETENTION_DAYS)),
             checkpoints_days=max(
                 0, int(config.RUN_CHECKPOINT_RETENTION_DAYS)),
             workspaces_days=max(0, int(config.TASK_WORKSPACE_RETENTION_DAYS)),
@@ -238,6 +252,8 @@ def _blank_result(now_dt: datetime) -> dict:
         "audit": 0,
         "leases": 0,
         "lesson_retrieval_events": 0,
+        "run_deliveries": 0,
+        "background_jobs": 0,
         "checkpoints": 0,
         "writes": 0,
         "checkpoint_blobs": 0,
@@ -529,6 +545,25 @@ class HistoryRetention:
             (cutoff,))
         return int(cur.rowcount or 0)
 
+    def _prune_run_deliveries(self, cutoff: str) -> int:
+        if not _table_exists(self.conn, "run_deliveries"):
+            return 0
+        cur = self.conn.execute(
+            "DELETE FROM run_deliveries WHERE "
+            "(status='delivered' AND COALESCE(delivered_at, updated_at) < ?) "
+            "OR (status='dropped' AND updated_at < ?)",
+            (cutoff, cutoff))
+        return int(cur.rowcount or 0)
+
+    def _prune_background_jobs(self, cutoff: str) -> int:
+        if not _table_exists(self.conn, "background_jobs"):
+            return 0
+        cur = self.conn.execute(
+            "DELETE FROM background_jobs WHERE "
+            "status IN ('succeeded','failed','timed_out','canceled') "
+            "AND COALESCE(finished_at, updated_at) < ?", (cutoff,))
+        return int(cur.rowcount or 0)
+
     # -- checkpoints --------------------------------------------------------
 
     def _terminal_run_ids(self, cutoff_dt: datetime) -> list[str]:
@@ -745,7 +780,7 @@ class HistoryRetention:
         self, now_dt: datetime, policy: RetentionPolicy
     ) -> list[str]:
         """#453 fallback: remove per-run worktree dirs whose run row is gone."""
-        root = Path(getattr(config, "DATA_DIR")) / "worktrees"
+        root = task_paths.worktrees_root(self.data_dir)
         if not root.is_dir():
             return []
         try:
@@ -800,7 +835,8 @@ class HistoryRetention:
         for role_dir in role_dirs:
             if role_dir.is_symlink() or not role_dir.is_dir():
                 continue
-            homes = role_dir / role_space.RUN_HOMES_DIRNAME
+            homes = task_paths.run_homes_root(
+                role_dir.name, agents_dir=self.agents_dir)
             if not homes.is_dir():
                 continue
             try:
@@ -858,8 +894,8 @@ class HistoryRetention:
             if row["log_path"]:
                 candidates.append(Path(str(row["log_path"])))
             if role:
-                candidates.append(
-                    self.agents_dir / role / "logs" / f"run-{run_id}.log")
+                candidates.append(task_paths.run_log_path(
+                    role, run_id, agents_dir=self.agents_dir))
             seen: set[Path] = set()
             for candidate in candidates:
                 if candidate in seen:
@@ -902,8 +938,8 @@ class HistoryRetention:
                 if path.is_symlink() or not path.is_file():
                     continue
                 name = path.name
-                if name.startswith("run-") and name.endswith(".log"):
-                    run_id = name[len("run-"):-len(".log")]
+                run_id = task_paths.run_id_from_log_name(name)
+                if run_id is not None:
                     if run_id not in run_ids:
                         try:
                             path.unlink()
@@ -1056,6 +1092,8 @@ class HistoryRetention:
         now_dt = _as_utc(now)
         policy = self._effective_policy()
         result = _blank_result(now_dt)
+        if not bool(getattr(config, "HISTORY_RETENTION_ENABLED", True)):
+            return result
         events_cutoff = (
             now_dt - timedelta(days=policy.events_days)).isoformat()
         audit_cutoff = (
@@ -1064,12 +1102,18 @@ class HistoryRetention:
             now_dt - timedelta(days=policy.leases_days)).isoformat()
         retrieval_cutoff = (
             now_dt - timedelta(days=policy.lesson_retrieval_days)).isoformat()
+        delivery_cutoff = (
+            now_dt - timedelta(days=policy.deliveries_days)).isoformat()
+        job_cutoff = (
+            now_dt - timedelta(days=policy.background_jobs_days)).isoformat()
 
         result["events"] = self._prune_events(events_cutoff, policy)
         result["audit"] = self._prune_audit(audit_cutoff, policy)
         result["leases"] = self._prune_leases(lease_cutoff, policy)
         result["lesson_retrieval_events"] = self._prune_lesson_retrieval(
             retrieval_cutoff)
+        result["run_deliveries"] = self._prune_run_deliveries(delivery_cutoff)
+        result["background_jobs"] = self._prune_background_jobs(job_cutoff)
 
         cp_counts, graph_space = self._prune_checkpoints(now_dt, policy)
         for table in _GRAPH_TABLES:
@@ -1116,7 +1160,8 @@ class HistoryRetention:
 
         deleted_rows = int(
             result["events"] + result["audit"] + result["leases"]
-            + result["lesson_retrieval_events"])
+            + result["lesson_retrieval_events"]
+            + result["run_deliveries"] + result["background_jobs"])
         try:
             self.conn.commit()
         except sqlite3.Error:
@@ -1126,13 +1171,16 @@ class HistoryRetention:
             vacuum=policy.vacuum_enabled,
             analyze=policy.analyze_enabled,
             analyze_tables=("events", "audit", "leases",
-                            "lesson_retrieval_events"))
+                            "lesson_retrieval_events", "run_deliveries",
+                            "background_jobs"))
         return result
 
     def cleanup_orphans(self, now: object = None) -> dict:
         now_dt = _as_utc(now)
         policy = self._effective_policy()
         result = _blank_result(now_dt)
+        if not bool(getattr(config, "HISTORY_RETENTION_ENABLED", True)):
+            return result
         cp_counts = self._cleanup_orphan_checkpoints()
         for table in _GRAPH_TABLES:
             result[table] = int(cp_counts.get(table, 0))

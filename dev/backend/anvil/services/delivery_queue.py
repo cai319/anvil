@@ -353,16 +353,85 @@ class DeliveryQueueMixin:
         stamp = parse_utc(now or now_iso())
         return stamp is None or next_at <= stamp
 
+    def _schedule_retry_after_failure(
+            self, conn, r: _Role, item: _Queued, *, reason: str,
+            error: Exception | None = None) -> bool:
+        """Release a persisted delivery failure for backoff retry (#444).
+
+        Returns ``False`` when the caller must finalize the failure (not a
+        persisted queue item, run became non-dispatchable, or attempts are
+        exhausted). Retry schedule records next_delivery_at + reason on the
+        queue row, an audit row and retry metrics.
+        """
+        if not (item.persistent and item.run_id):
+            return False
+        row = run_delivery.active_for_run(conn, item.run_id)
+        if row is None:
+            return False
+        attempts = int(row.get("attempts") or 0)
+        max_attempts = max(1, int(getattr(
+            config, "DELIVERY_RETRY_MAX_ATTEMPTS", 3) or 3))
+        if attempts <= 0 or attempts >= max_attempts:
+            return False
+        from . import runs as runs_service
+        run_row = conn.execute(
+            "SELECT status FROM runs WHERE id=?", (item.run_id,)).fetchone()
+        if (run_row is None
+                or runs_service.is_terminal_status(run_row["status"])):
+            return False
+        if str(run_row["status"]) != "projecting":
+            if not runs_service.set_status(
+                    conn, item.run_id, "projecting",
+                    from_statuses=("created", "projecting", "running",
+                                   "suspended")):
+                return False
+        retry_at = run_delivery.next_retry_at(attempts)
+        if not run_delivery.release(
+                conn, item.run_id, retry_at=retry_at, reason=reason,
+                commit=False):
+            return False
+        payload = {
+            "run_id": item.run_id,
+            "role": r.role,
+            "task_id": item.task_id,
+            "attempt": attempts,
+            "next_attempt": attempts + 1,
+            "reason": reason,
+            "next_delivery_at": retry_at,
+            "error": (str(error)[:300] if error is not None else None),
+        }
+        ledger.emit_audit(
+            conn, role_slug=r.role, task_id=item.task_id,
+            action="queue.delivery_retry", payload=jdumps(payload),
+            now=now_iso())
+        conn.commit()
+        perf_metrics.note_delivery_retry(
+            r.role, attempt=attempts + 1, run_id=item.run_id,
+            task_id=item.task_id, reason=reason)
+        self._log(
+            r.role,
+            f"[anvil] delivery retry scheduled run={item.run_id} "
+            f"attempt={attempts}/{max_attempts} reason={reason} "
+            f"next={retry_at}")
+        return True
+
     def _resolve_lazy_item(self, conn, r: _Role, item: _Queued) -> bool:
         """Resolve spec/prompt/snapshot at delivery time for a queued run."""
         if item.run_id and item.persistent:
+            before = run_delivery.get(conn, item.run_id)
+            already_counted = bool(
+                before
+                and before.get("status") == run_delivery.QUEUED
+                and int(before.get("attempts") or 0) >= 1
+                and before.get("dropped_reason"))
             attempt = run_delivery.claim_delivering(
                 conn, item.run_id, commit=True)
             if attempt is None:
                 return False
+            item.delivery_attempt = attempt
             perf_metrics.note_delivery_attempt(
                 r.role, attempt=attempt, run_id=item.run_id,
-                task_id=item.task_id)
+                task_id=item.task_id, count_retry=not already_counted)
         resolver = getattr(self, "on_resolve_delivery", None)
         try:
             if resolver is not None:
@@ -374,6 +443,9 @@ class DeliveryQueueMixin:
             self._log(
                 r.role,
                 f"[anvil] delivery plan failed run={item.run_id}: {exc}")
+            if self._schedule_retry_after_failure(
+                    conn, r, item, reason="spawn_error", error=exc):
+                return False
             if item.run_id:
                 from . import runs as runs_service
                 runs_service.set_status(
@@ -778,18 +850,32 @@ class DeliveryQueueMixin:
 
     def _delivery_failed(self, conn, r: _Role, item: _Queued, error: Exception) -> None:
         from . import runs as runs_service
+        from . import clarification as clarification_service
         self._log(
             r.role,
             f"[anvil] delivery failed run={item.run_id} task={item.task_id}: {error}",
         )
         self._clear_current_locked(r)
+        brief_error = isinstance(
+            error, clarification_service.BriefExpiredError)
+        if (not brief_error and self._schedule_retry_after_failure(
+                conn, r, item, reason="delivery_error", error=error)):
+            # Retry owns the run/queue state; clear the broken process and
+            # leave the persisted row queued for its next_delivery_at.
+            if r.proc is not None and r.proc.poll() is None:
+                r.suppress_exit = True
+                try:
+                    self._kill_locked(r, graceful=True)
+                finally:
+                    r.suppress_exit = False
+            self._db_upsert(conn, r, status="dead", error=str(error)[:500])
+            return
         marked = False
         if item.run_id:
             row = conn.execute(
                 "SELECT origin, task_id, stage, brief_version "
                 "FROM runs WHERE id=?", (item.run_id,)).fetchone()
-            from . import clarification as clarification_service
-            if isinstance(error, clarification_service.BriefExpiredError):
+            if brief_error:
                 # v1.81 #282: a pinned planner run whose live brief moved on is
                 # stopped here. This path also sets recovery exhaustion so the
                 # failed-run recovery query skips it and the human is notified
@@ -857,12 +943,26 @@ class DeliveryQueueMixin:
                 continue
             if item.lazy and item.run_id:
                 if not self._resolve_lazy_item(conn, r, item):
-                    drop_reason = (
-                        self._run_drop_reason(conn, item.run_id)
-                        or self._DROP_NON_DISPATCHABLE)
-                    if item.persistent and item.run_id:
-                        run_delivery.mark_dropped(
-                            conn, item.run_id, drop_reason)
+                    active = (run_delivery.active_for_run(conn, item.run_id)
+                              if item.persistent else None)
+                    if active is not None and active.get("status") == (
+                            run_delivery.QUEUED):
+                        # A delivery failure scheduled a backoff retry: the
+                        # row stays queued and the next reconcile delivers it.
+                        continue
+                    stored = (run_delivery.get(conn, item.run_id)
+                              if item.persistent else None)
+                    if stored is not None and stored.get("status") == (
+                            run_delivery.DROPPED) and stored.get(
+                                "dropped_reason"):
+                        drop_reason = str(stored["dropped_reason"])
+                    else:
+                        drop_reason = (
+                            self._run_drop_reason(conn, item.run_id)
+                            or self._DROP_NON_DISPATCHABLE)
+                        if item.persistent and item.run_id:
+                            run_delivery.mark_dropped(
+                                conn, item.run_id, drop_reason)
                     self._queue_drop(conn, r, item, drop_reason)
                     continue
             if item.spec is None:
@@ -888,7 +988,8 @@ class DeliveryQueueMixin:
                     delivered = self._switch_context_locked(conn, r, item)
             except Exception as exc:  # noqa: BLE001 —— 单条消息失败不能阻塞队列
                 self._delivery_failed(conn, r, item, exc)
-                if item.persistent and item.run_id:
+                if (item.persistent and item.run_id
+                        and not run_delivery.is_queued(conn, item.run_id)):
                     run_delivery.mark_dropped(
                         conn, item.run_id, "delivery_error")
                 continue

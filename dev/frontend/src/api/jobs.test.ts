@@ -50,6 +50,28 @@ describe("background jobs API helper", () => {
     expect(url).toBe("/api/v1/jobs/j1");
   });
 
+  it("reports in-progress and terminal states while waiting", async () => {
+    fetchMock
+      .mockResolvedValueOnce(response({ id: "j5", kind: "task.delete_cleanup", status: "queued" }))
+      .mockResolvedValueOnce(response({ id: "j5", kind: "task.delete_cleanup", status: "running" }))
+      .mockResolvedValueOnce(response({ id: "j5", kind: "task.delete_cleanup", status: "failed", error: "boom" }));
+    const { jobsApi, isTerminalJobStatus } = await import("./jobs");
+    const updates: string[] = [];
+
+    const done = await jobsApi.waitForJob("j5", {
+      intervalMs: 10,
+      onUpdate: (job) => updates.push(String(job.status)),
+    });
+
+    expect(done.status).toBe("failed");
+    expect(updates).toEqual(["queued", "running", "failed"]);
+    expect(isTerminalJobStatus("queued")).toBe(false);
+    expect(isTerminalJobStatus("running")).toBe(false);
+    for (const status of ["succeeded", "failed", "timed_out", "canceled"]) {
+      expect(isTerminalJobStatus(status)).toBe(true);
+    }
+  });
+
   it("surfaces failed job errors", async () => {
     fetchMock.mockResolvedValueOnce(response({
       id: "j2", kind: "role.generate", status: "failed", error: "runtime exploded",

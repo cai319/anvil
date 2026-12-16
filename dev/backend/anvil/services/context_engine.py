@@ -241,30 +241,17 @@ class ContextEngineMixin:
                 if clear_all:
                     removed_queue = list(r.queue)
                     r.queue.clear()
-                elif all_slices:
-                    removed_queue = [q for q in r.queue if q.task_id == task_id]
-                    r.queue = [q for q in r.queue if q.task_id != task_id]
-                elif stage is not None:
-                    # 按 (task, slice_id, stage) 维度清队列，不依赖 opaque key 形态。
-                    removed_queue = [
-                        q for q in r.queue
-                        if (q.task_id == task_id and q.stage == stage
-                            and (slice_id is None
-                                 or q.slice_id == slice_id))]
-                    r.queue = [
-                        q for q in r.queue
-                        if not (q.task_id == task_id and q.stage == stage
-                                and (slice_id is None
-                                     or q.slice_id == slice_id))]
                 else:
+                    scope = dict(
+                        task_id=task_id, slice_key=slice_key,
+                        slice_id=slice_id, stage=stage, all_slices=all_slices,
+                        key=key)
                     removed_queue = [
                         q for q in r.queue
-                        if context_key(q.task_id, q.slice_key,
-                                       slice_id=q.slice_id, stage=q.stage) == key]
+                        if run_delivery.queue_scope_matches(q, **scope)]
                     r.queue = [
                         q for q in r.queue
-                        if context_key(q.task_id, q.slice_key,
-                                       slice_id=q.slice_id, stage=q.stage) != key]
+                        if not run_delivery.queue_scope_matches(q, **scope)]
                 if removed_queue or clear_all or all_slices:
                     conn_q = open_conn(self.db_path)
                     try:
@@ -326,19 +313,15 @@ class ContextEngineMixin:
             elif all_slices and task_id is not None:
                 run_delivery.drop_for_task(conn, task_id, "session_reset")
             else:
-                def _matches(row):
-                    if stage is not None:
-                        return (row.get("task_id") == task_id
-                                and row.get("stage") == stage
-                                and (slice_id is None
-                                     or row.get("slice_id") == slice_id))
-                    return context_key(
-                        row.get("task_id"), row.get("slice_key"),
-                        slice_id=row.get("slice_id"),
-                        stage=row.get("stage")) == key
+                scope = dict(
+                    task_id=task_id, slice_key=slice_key,
+                    slice_id=slice_id, stage=stage, all_slices=all_slices,
+                    key=key)
                 run_delivery.drop_matching(
-                    conn, match=_matches, reason="session_reset",
-                    role_slug=role)
+                    conn,
+                    match=lambda row: run_delivery.queue_scope_matches(
+                        row, **scope),
+                    reason="session_reset", role_slug=role)
             clear_session(
                 conn, role, "session reset",
                 task_key_value=_ALL_SLOTS if clear_all else key,

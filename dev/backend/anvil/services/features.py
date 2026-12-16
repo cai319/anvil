@@ -491,6 +491,57 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="rollback",
     ),
     FeatureFlag(
+        key="db_pool",
+        attr="DB_POOL_ENABLED",
+        title="SQLite 连接池（v1.87.5）",
+        summary="请求连接默认复用进程级有界连接池；关闭回滚为逐连接直开。",
+        description=(
+            "开启（默认）：请求连接经进程级有界连接池租约复用，默认 8 连接、"
+            "2 MiB 页缓存、无 mmap，降低并发读的 RSS 放大。关闭：回滚到每个请求"
+            "新建/关闭 SQLite 连接（ANVIL_DB_POOL=0 等价），仅用于排障。"
+        ),
+        category="rollback",
+    ),
+    FeatureFlag(
+        key="history_retention",
+        attr="HISTORY_RETENTION_ENABLED",
+        title="历史保留与孤儿清理（v1.87.5）",
+        summary="按保留期清理过期历史、终态队列表/后台作业与孤儿文件。",
+        description=(
+            "开启（默认）：启动时执行一次幂等孤儿清理，调度维护 phase 按保留期"
+            "清理 events/audit/leases/检索事件、终态 run_deliveries 与"
+            "background_jobs、终态 checkpoints 及过期/孤立文件；ADR-0020 "
+            "经验整合审计/回滚数据和活跃任务事实永远豁免。关闭：不执行自动"
+            "清理与启动孤儿清理（ANVIL_HISTORY_RETENTION=0 等价），仅用于回滚。"
+        ),
+        category="rollback",
+    ),
+    FeatureFlag(
+        key="history_retention_vacuum",
+        attr="HISTORY_RETENTION_VACUUM_ENABLED",
+        title="历史清理后空间整理（v1.87.5）",
+        summary="清理后执行 SQLite 增量 VACUUM 回收空闲页；关闭只删除不整理。",
+        description=(
+            "开启（默认）：历史保留删除数据后执行 incremental_vacuum/VACUUM 回收"
+            "磁盘空间。关闭（ANVIL_HISTORY_RETENTION_VACUUM=0 等价）：只删除行，"
+            "不执行 VACUUM，用于排障或规避长写锁。"
+        ),
+        category="rollback",
+    ),
+    FeatureFlag(
+        key="history_retention_analyze",
+        attr="HISTORY_RETENTION_ANALYZE_ENABLED",
+        title="历史清理后统计信息更新（v1.87.5）",
+        summary="清理后执行 ANALYZE/PRAGMA optimize 更新查询计划统计。",
+        description=(
+            "开启（默认）：历史保留删除数据后对相关表执行 ANALYZE 与 "
+            "PRAGMA optimize，避免删除后查询计划退化。关闭"
+            "（ANVIL_HISTORY_RETENTION_ANALYZE=0 等价）：跳过统计更新，"
+            "仅用于回滚/排障。"
+        ),
+        category="rollback",
+    ),
+    FeatureFlag(
         key="sandbox",
         attr="SANDBOX_ENABLED",
         title="执行沙箱",

@@ -223,18 +223,19 @@ class ReapPhases:
         ).fetchall()
         queued = run_delivery.active_run_ids(conn)
         for row in rows:
+            # #444/#457: an already-persisted queued run (queued/delivering)
+            # belongs to the delivery queue. It must not be promoted to running
+            # or marked delivered before the role actually delivers it, even if
+            # an older native_session_id is still present; the queue row and
+            # its eventually-idle delivery own the transition.
+            if row["id"] in queued:
+                continue
             if elapsed_seconds(row["started_at"]) < config.RUN_PHASE_STALL_SECONDS:
                 continue
             if row["native_session_id"]:
                 from ..services import runs as runs_service
                 runs_service.set_status(
                     conn, row["id"], "running", from_statuses=("projecting",))
-                if row["id"] in queued:
-                    run_delivery.mark_delivered(conn, row["id"])
-                continue
-            # #444: an already-persisted queued run must not be re-pumped every
-            # tick; the delivery queue owns its delivery (busy/idle/restart).
-            if row["id"] in queued:
                 continue
             self._pump(row["id"], "wake")  # 失败下一轮 tick 继续尝试
 

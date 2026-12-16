@@ -348,6 +348,12 @@ HISTORY_RETENTION_VACUUM_ENABLED = _env(
     "ANVIL_HISTORY_RETENTION_VACUUM", "1") != "0"
 HISTORY_RETENTION_ANALYZE_ENABLED = _env(
     "ANVIL_HISTORY_RETENTION_ANALYZE", "1") != "0"
+# Terminal persisted run_deliveries rows and background_jobs rows follow
+# configurable retention too (#457 review fix for #452).
+HISTORY_DELIVERY_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_DELIVERY_RETENTION_DAYS", "30"))
+HISTORY_BACKGROUND_JOB_RETENTION_DAYS = int(
+    _env("ANVIL_HISTORY_BACKGROUND_JOB_RETENTION_DAYS", "30"))
 
 # 投递队列老化：排队超过 N 秒的消息逐步提升优先级，避免持续到来的
 # return/delegation 把普通步骤长期压住（0 关闭老化）。
@@ -359,6 +365,15 @@ DELIVERY_QUEUE_AGING_STEP = int(
 # 排队状态中，只把内存里的轻量引用限制在此深度内，并产生可观测背压信号。
 DELIVERY_QUEUE_MAX_DEPTH = max(1, int(
     _env("ANVIL_DELIVERY_QUEUE_MAX_DEPTH", "100")))
+# #444/#457: persisted delivery failures retry with exponential backoff until
+# the attempt budget is exhausted; queued rows record next_delivery_at/reason.
+DELIVERY_RETRY_MAX_ATTEMPTS = max(1, int(
+    _env("ANVIL_DELIVERY_RETRY_MAX_ATTEMPTS", "3")))
+DELIVERY_RETRY_BACKOFF_SECONDS = max(0.0, float(
+    _env("ANVIL_DELIVERY_RETRY_BACKOFF_SECONDS", "30")))
+DELIVERY_RETRY_MAX_BACKOFF_SECONDS = max(
+    DELIVERY_RETRY_BACKOFF_SECONDS,
+    float(_env("ANVIL_DELIVERY_RETRY_MAX_BACKOFF_SECONDS", "600")))
 
 # #454 角色常驻进程内存治理：按最大连续轮次或单角色进程树 RSS 预算计划内回收。
 # 0 关闭对应触发条件；空闲回收沿用 ROLE_IDLE_RELEASE_MINUTES。

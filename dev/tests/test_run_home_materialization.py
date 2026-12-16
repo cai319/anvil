@@ -175,3 +175,41 @@ def test_marker_version_mismatch_rematerializes_without_using_stale_home(
         assert refreshed["digest"] == published["manifest_digest"]
     finally:
         conn.close()
+
+
+def test_reuse_rebuilds_when_extra_unmanifested_versioned_file_is_injected(
+        tmp_path, monkeypatch):
+    conn, published, run = _setup(tmp_path, monkeypatch)
+    try:
+        calls = {"copy": 0}
+        orig_copy = role_space._copy_unversioned_home
+
+        def copy(source, target):
+            calls["copy"] += 1
+            return orig_copy(source, target)
+
+        monkeypatch.setattr(role_space, "_copy_unversioned_home", copy)
+        home = role_space.run_home_for_row(conn, run)
+        assert calls["copy"] == 1
+        extra = home / "playbooks" / "injected.md"
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.write_text("not in manifest\n", encoding="utf-8")
+        card_extra = home / "notes" / "memory" / "cards" / "injected.md"
+        card_extra.parent.mkdir(parents=True, exist_ok=True)
+        card_extra.write_text("not in manifest\n", encoding="utf-8")
+
+        # Reuse must fail closed on extra versioned content and rebuild from
+        # the verified snapshot, pruning the unmanifested files.
+        rebuilt = role_space.run_home_for_row(conn, run)
+        assert rebuilt == home
+        assert calls["copy"] == 2
+        assert not extra.exists()
+        assert not card_extra.exists()
+        manifest = role_space.get_manifest(conn, "rsi-role",
+                                           published["version"])
+        for item in manifest["files"]:
+            assert (home / item["path"]).is_file()
+        assert (home / "instruction.md").read_text(encoding="utf-8").count(
+            "身份 v1") == 1
+    finally:
+        conn.close()

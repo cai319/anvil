@@ -43,6 +43,10 @@ from ..services import (
     tooling as tooling_service,
 )
 from ..services.mention_intent import MentionContext
+from ..services.tasks.timeline_sql import (
+    activity_scope_matches,
+    cycle_scope_sql,
+)
 from ..util import jdumps, jloads, now_iso, read_text_file
 
 logger = logging.getLogger("anvil.nodes")
@@ -327,12 +331,9 @@ def _clip_text(text: str, max_chars: int) -> str:
 
 def _timeline_in_scope(entry: dict, slice_key: str | None,
                        task_wide: bool = False) -> bool:
-    if task_wide:
-        return True
-    value = entry.get("cycle_key")
-    if slice_key:
-        return value in (None, slice_key)
-    return value is None
+    return activity_scope_matches(
+        entry.get("cycle_key"), entry.get("step_id"),
+        slice_key=slice_key, task_wide=task_wide)
 
 
 # Prompt-render transcript reads are bounded to the newest N events.  The
@@ -361,13 +362,12 @@ def _bounded_transcript_rows(conn: sqlite3.Connection, task_id: str, *,
         "SELECT 'activity' AS src, id, role_slug, kind, payload_json, "
         "created_at FROM activities WHERE task_id=?")
     activity_params: list = [task_id]
-    if not task_wide:
-        scoped = str(slice_key or "").strip() or None
-        if scoped is not None:
-            activity_sql += " AND (cycle_key IS NULL OR cycle_key=?)"
-            activity_params.append(scoped)
-        else:
-            activity_sql += " AND cycle_key IS NULL"
+    scoped = str(slice_key or "").strip() or None
+    scope_clauses, scope_params = cycle_scope_sql(
+        scoped, task_wide=task_wide)
+    if scope_clauses:
+        activity_sql += " AND " + " AND ".join(scope_clauses)
+        activity_params.extend(scope_params)
     sql = (
         "SELECT * FROM (" + audit_sql + " UNION ALL " + activity_sql + ") "
         "ORDER BY created_at DESC, (src || '-' || id) DESC LIMIT ?")

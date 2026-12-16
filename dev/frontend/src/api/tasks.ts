@@ -3,6 +3,7 @@ import type { Schemas } from "./http";
 import type { Workflow, WorkflowWeight } from "./workflows";
 import type { Run, RunSummary, TimelineEvent, TimelinePage } from "./runs";
 import type { RunStatus } from "../generated/statusVocabulary";
+import type { BackgroundJob } from "./jobs";
 import type {
   ClarificationLedgerDeltas,
   ClarificationLedgerSummary,
@@ -602,8 +603,11 @@ export const tasksApi = {
     const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
     return req("POST", `/tasks/archive-completed${qs}`, {}).then((r) => json<Task[]>(r));
   },
-  deleteTask: (id: string, force = false): Promise<void> =>
-    req("DELETE", `/tasks/${id}${force ? "?force=true" : ""}`).then((r) => {
-      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-    }),
+  /** Delete the task synchronously in DB, returning the cleanup job handle. */
+  deleteTask: (id: string, force = false): Promise<BackgroundJob> => {
+    const params = new URLSearchParams({ async: "true" });
+    if (force) params.set("force", "true");
+    return req("DELETE", `/tasks/${id}?${params.toString()}`)
+      .then((r) => json<BackgroundJob>(r));
+  },
 };

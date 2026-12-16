@@ -1473,19 +1473,22 @@ def _write_run_home_marker(target: Path, slug: str, version: int,
 
 
 def _run_home_files_match(target: Path, manifest: dict) -> bool:
-    """Whether every versioned file in ``target`` still matches the manifest.
+    """Whether ``target``'s versioned content exactly matches the manifest.
 
-    Detects a missing or drifted/disposable home so reuse can rebuild it from
-    the verified snapshot instead of trusting a stale directory.
+    Detects missing, drifted *and extra unmanifested* files under versioned
+    paths so reuse rebuilds from the verified snapshot and consumed content
+    always matches the immutable manifest (ADR-0021).
     """
     try:
         root = target.resolve()
     except OSError:
         return False
+    expected: set[str] = set()
     for item in manifest.get("files", []):
         rel = str(item.get("path") or "")
-        if not rel:
+        if not rel or rel in expected:
             return False
+        expected.add(rel)
         candidate = (target / rel).resolve()
         try:
             candidate.relative_to(root)
@@ -1497,7 +1500,7 @@ def _run_home_files_match(target: Path, manifest: dict) -> bool:
             return False
         if _sha256_bytes(data) != str(item.get("sha256") or ""):
             return False
-    return True
+    return set(_iter_home_versioned_files(target)) == expected
 
 
 def _iter_home_versioned_files(home: Path) -> Iterable[str]:

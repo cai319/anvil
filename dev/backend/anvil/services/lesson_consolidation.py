@@ -59,6 +59,9 @@ class ConsolidationDecision:
     merged_fields: dict = field(default_factory=dict)
     supersede_ids: tuple[str, ...] = ()
     mode: str = "shadow"
+    # Snapshot of the comparison-pool candidates (content/status identity)
+    # used for shadow dedupe; internal, not emitted in decision payloads.
+    comparison_pool: tuple[dict, ...] = ()
 
 
 def _resolve_mode(value: str | None = None) -> str:
@@ -246,11 +249,42 @@ def _sort_matches(scored: list[tuple[float, dict]]) -> list[tuple[float, dict]]:
     return scored
 
 
+def _comparison_pool_snapshot(pool) -> tuple[dict, ...]:
+    """Deterministic content/status snapshot of the comparison pool.
+
+    The planned decision alone does not identify which pool versions were
+    compared: a matched neighbor can change content or status while the
+    action/ids stay the same. Including this snapshot in the shadow decision
+    fingerprint forces a re-audit whenever the pool input changes.
+    """
+    entries: list[dict] = []
+    for lesson in pool or ():
+        entries.append({
+            "lesson_id": _lesson_id(lesson),
+            "repo": _repo(lesson),
+            "fingerprint": _fingerprint(lesson),
+            "content": str((lesson or {}).get("content") or ""),
+            "title": str((lesson or {}).get("title") or ""),
+            "tldr": str((lesson or {}).get("tldr") or ""),
+            "tags": list((lesson or {}).get("tags") or []),
+            "fields": _canonical_fields(lesson),
+            "status": str((lesson or {}).get("status") or ""),
+            "lifecycle": str((lesson or {}).get("lifecycle") or "active"),
+            "approved_at": str((lesson or {}).get("approved_at") or ""),
+            "created_at": str((lesson or {}).get("created_at") or ""),
+        })
+    entries.sort(key=lambda item: (
+        str(item.get("lesson_id") or ""), str(item.get("repo") or ""),
+        str(item.get("fingerprint") or "")))
+    return tuple(entries)
+
+
 def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecision:
     repo = _repo(candidate)
     cand_id = _lesson_id(candidate)
     auto = float(config.LESSON_CONSOLIDATION_AUTO_MERGE_SCORE)
     ambiguous = float(config.LESSON_CONSOLIDATION_AMBIGUOUS_SCORE)
+    pool_snapshot = _comparison_pool_snapshot(pool)
 
     scored: list[tuple[float, dict]] = []
     for lesson in pool:
@@ -277,6 +311,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
             merged_fields={},
             supersede_ids=(),
             mode=mode,
+            comparison_pool=pool_snapshot,
         )
 
     if same and same[0][0] >= ambiguous:
@@ -307,6 +342,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
                     merged_fields=_merged_fields(candidate, best),
                     supersede_ids=(_lesson_id(best),) if _lesson_id(best) else (),
                     mode=mode,
+                    comparison_pool=pool_snapshot,
                 )
             best_id = _lesson_id(best)
             return ConsolidationDecision(
@@ -319,6 +355,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
                 merged_fields=_merged_fields(best, candidate),
                 supersede_ids=(),
                 mode=mode,
+                comparison_pool=pool_snapshot,
             )
         ids = _sorted_ids(
             [item for item in same if item[0] >= ambiguous])
@@ -332,6 +369,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
             merged_fields={},
             supersede_ids=(),
             mode=mode,
+            comparison_pool=pool_snapshot,
         )
 
     if cross and cross[0][0] >= ambiguous:
@@ -347,6 +385,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
             merged_fields={},
             supersede_ids=(),
             mode=mode,
+            comparison_pool=pool_snapshot,
         )
 
     best_score = scored[0][0] if scored else 0.0
@@ -359,6 +398,7 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
         merged_fields={},
         supersede_ids=(),
         mode=mode,
+        comparison_pool=pool_snapshot,
     )
 
 
@@ -535,6 +575,7 @@ def _decision_fingerprint(decision: ConsolidationDecision,
     payload = {
         "lesson_id": _lesson_id(candidate),
         "repo": _repo(candidate),
+        "comparison_pool": [dict(entry) for entry in decision.comparison_pool],
         "candidate": {
             "fingerprint": _fingerprint(candidate),
             "content": str((candidate or {}).get("content") or ""),

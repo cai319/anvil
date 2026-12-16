@@ -97,6 +97,14 @@ export const BACKGROUND_JOB_STATUSES = [
 ] as const;
 export type BackgroundJobStatus = (typeof BACKGROUND_JOB_STATUSES)[number];
 
+export const TERMINAL_BACKGROUND_JOB_STATUSES = [
+  "succeeded",
+  "failed",
+  "timed_out",
+  "canceled",
+] as const;
+export type TerminalBackgroundJobStatus = (typeof TERMINAL_BACKGROUND_JOB_STATUSES)[number];
+
 export const DISPATCH_STATUSES = [
   "none",
   "open",
