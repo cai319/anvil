@@ -19,13 +19,17 @@ def conn(tmp_path):
     c.close()
 
 
-def _task(conn, tid, *, board=False):
+def _task(conn, tid, *, board=False, reviewers=()):
     now = now_iso()
     conn.execute(
         "INSERT INTO tasks (id,title,status,issue_board_enabled,created_at,updated_at) "
         "VALUES (?,?,?,?,?,?)",
         (tid, "t", "in_progress", 1 if board else 0, now, now),
     )
+    for role in reviewers:
+        conn.execute(
+            "INSERT INTO task_reviewers (task_id, role_slug, source, added_at) "
+            "VALUES (?,?,?,?)", (tid, role, "human", now))
     conn.commit()
 
 
@@ -63,7 +67,7 @@ def _link_core(conn, did, tid, fid):
 
 
 def test_board_probe_reports_incomplete_board_and_undecided_findings(conn):
-    _task(conn, "T-probe-open", board=True)
+    _task(conn, "T-probe-open", board=True, reviewers=("reviewer",))
     _board(conn, "T-probe-open", status="in_progress")
     open_blockers = findings_service.task_review_blockers(
         conn, "T-probe-open", require_decided=True)
@@ -72,8 +76,10 @@ def test_board_probe_reports_incomplete_board_and_undecided_findings(conn):
     assert open_blockers[0]["message"] == (
         "issue board is not completed; finish all findings and mark the board "
         "complete before approving the task")
+    assert open_blockers[0]["evidence"]["has_reviewers"] is True
+    assert open_blockers[0]["evidence"]["human_can_complete"] is False
 
-    _task(conn, "T-probe-pending", board=True)
+    _task(conn, "T-probe-pending", board=True, reviewers=("reviewer",))
     _board(conn, "T-probe-pending", status="completed")
     _finding(conn, "F-probe", "T-probe-pending", status="submitted")
     pending = findings_service.task_review_blockers(
@@ -83,11 +89,162 @@ def test_board_probe_reports_incomplete_board_and_undecided_findings(conn):
         "issue board still has unconfirmed findings (submitted=1); confirm or "
         "mark them false-positive before approving the task")
 
-    _task(conn, "T-probe-done", board=True)
+    _task(conn, "T-probe-done", board=True, reviewers=("reviewer",))
     _board(conn, "T-probe-done", status="completed")
     _finding(conn, "F-probe-done", "T-probe-done", status="false_positive")
     assert findings_service.task_review_blockers(
         conn, "T-probe-done", require_decided=True) == []
+
+
+def test_empty_board_without_reviewers_auto_passes(conn):
+    """v1.87.7: 0 active findings + no bound reviewer never deadlocks."""
+    for tid, board in (("T-empty-progress", True),
+                       ("T-empty-missing", False)):
+        _task(conn, tid, board=board)
+        if board:
+            _board(conn, tid, status="in_progress")
+        assert findings_service.task_review_blockers(
+            conn, tid, require_decided=False) == []
+        assert findings_service.task_review_blockers(
+            conn, tid, require_decided=True) == []
+
+    # Only withdrawn findings count as empty too.
+    _task(conn, "T-withdrawn-only", board=True)
+    _board(conn, "T-withdrawn-only", status="in_progress")
+    _finding(conn, "F-wd", "T-withdrawn-only", status="withdrawn")
+    assert findings_service.task_review_blockers(
+        conn, "T-withdrawn-only", require_decided=True) == []
+
+
+def test_empty_board_with_bound_reviewer_still_blocks(conn):
+    _task(conn, "T-empty-rev", board=True, reviewers=("reviewer",))
+    _board(conn, "T-empty-rev", status="in_progress")
+    blockers = findings_service.task_review_blockers(
+        conn, "T-empty-rev", require_decided=True)
+    assert [b["code"] for b in blockers] == ["issue_board_not_completed"]
+    assert blockers[0]["evidence"]["has_reviewers"] is True
+
+
+def test_no_reviewer_nonempty_board_is_human_completable(conn):
+    _task(conn, "T-human", board=True)
+    _board(conn, "T-human", status="in_progress")
+    _finding(conn, "F-done", "T-human", status="confirmed", severity="high")
+    blockers = findings_service.task_review_blockers(
+        conn, "T-human", require_decided=True)
+    assert [b["code"] for b in blockers] == ["issue_board_not_completed"]
+    evidence = blockers[0]["evidence"]
+    assert evidence["has_reviewers"] is False
+    assert evidence["human_can_complete"] is True
+    assert "human" in blockers[0]["message"]
+
+    conn.execute(
+        "UPDATE task_finding_boards SET status='completed', completed_at=?, "
+        "summary='done' WHERE task_id='T-human'", (now_iso(),))
+    conn.commit()
+    assert findings_service.task_review_blockers(
+        conn, "T-human", require_decided=True) == []
+
+
+def test_missing_board_row_for_enabled_task_is_safe(conn):
+    """Enabled task without a board row must never deadlock."""
+    _task(conn, "T-missing-row", board=True)
+    _finding(conn, "F-done", "T-missing-row", status="confirmed")
+    blockers = findings_service.task_review_blockers(
+        conn, "T-missing-row", require_decided=True)
+    assert [b["code"] for b in blockers] == ["issue_board_not_completed"]
+    assert blockers[0]["evidence"]["board_status"] is None
+    assert blockers[0]["evidence"]["human_can_complete"] is True
+    summary = findings_service.board_summary(conn, "T-missing-row")
+    assert summary["board"]["status"] == "in_progress"
+    assert summary["human_can_complete"] is True
+
+
+def test_no_reviewer_board_with_pending_findings_is_not_human_completable(conn):
+    _task(conn, "T-human-pending", board=True)
+    _board(conn, "T-human-pending", status="in_progress")
+    _finding(conn, "F-open", "T-human-pending", status="submitted")
+    blockers = findings_service.task_review_blockers(
+        conn, "T-human-pending", require_decided=True)
+    assert blockers[0]["evidence"]["human_can_complete"] is False
+
+
+def test_board_summary_exposes_final_summary_fields(conn):
+    _task(conn, "T-summary", board=True)
+    _board(conn, "T-summary", status="in_progress")
+    conn.execute(
+        "UPDATE task_finding_boards SET summary='最终安全汇总' WHERE task_id='T-summary'")
+    _finding(conn, "F-high", "T-summary", status="submitted", severity="high")
+    _finding(conn, "F-low", "T-summary", status="submitted", severity="low")
+    _finding(conn, "F-ok", "T-summary", status="confirmed", severity="medium")
+    conn.commit()
+
+    summary = findings_service.board_summary(conn, "T-summary")
+    assert summary["total"] == 3
+    assert summary["all_total"] == 3
+    assert summary["pending"] == 2
+    assert summary["gating_pending"] == 1
+    assert summary["pending_gating"] == 1
+    assert summary["gating_pending_by_status"] == {"submitted": 1}
+    assert summary["gating_pending_ids"] == ["F-high"]
+    assert summary["empty"] is False
+    assert summary["has_reviewers"] is False
+    assert summary["auto_passed"] is False
+    assert summary["human_can_complete"] is False
+    assert summary["final_summary"] == "最终安全汇总"
+    assert summary["review_ready"] is False
+
+    # Decide the submitted findings: low does not gate, high does.
+    conn.execute(
+        "UPDATE task_findings SET status='confirmed' WHERE id='F-high'")
+    conn.execute(
+        "UPDATE task_findings SET status='confirmed' WHERE id='F-low'")
+    conn.commit()
+    decided = findings_service.board_summary(conn, "T-summary")
+    assert decided["gating_pending"] == 0
+    assert decided["human_can_complete"] is True
+    # Board still in_progress, so final review is not ready yet.
+    assert decided["review_ready"] is False
+
+    conn.execute(
+        "UPDATE task_finding_boards SET status='completed', completed_at=?, "
+        "completed_by='human' WHERE task_id='T-summary'", (now_iso(),))
+    conn.commit()
+    completed = findings_service.board_summary(conn, "T-summary")
+    assert completed["review_ready"] is True
+    assert completed["human_can_complete"] is False
+    assert completed["all_decided"] is True
+
+    # Empty board, no reviewers: auto-passed and ready without explicit review.
+    _task(conn, "T-summary-empty", board=True)
+    _board(conn, "T-summary-empty", status="in_progress")
+    empty = findings_service.board_summary(conn, "T-summary-empty")
+    assert empty["empty"] is True
+    assert empty["auto_passed"] is True
+    assert empty["review_ready"] is True
+    assert empty["gating_pending"] == 0
+    assert empty["has_reviewers"] is False
+
+    # A board with a bound reviewer does not auto-pass.
+    _task(conn, "T-summary-rev", board=True, reviewers=("reviewer",))
+    _board(conn, "T-summary-rev", status="in_progress")
+    rev = findings_service.board_summary(conn, "T-summary-rev")
+    assert rev["empty"] is True
+    assert rev["auto_passed"] is False
+    assert rev["has_reviewers"] is True
+    assert rev["review_ready"] is False
+
+
+def test_low_only_submitted_finding_does_not_block_final_review(conn):
+    _task(conn, "T-low", board=True)
+    _board(conn, "T-low", status="completed")
+    _finding(conn, "F-low", "T-low", status="submitted", severity="low")
+    assert findings_service.task_review_blockers(
+        conn, "T-low", require_decided=True) == []
+    summary = findings_service.board_summary(conn, "T-low")
+    assert summary["review_ready"] is True
+    assert summary["gating_pending"] == 0
+    assert summary["pending"] == 1
+    assert summary["all_decided"] is False
 
 
 def test_enter_review_board_probe_allows_submitted_findings(conn):
@@ -301,3 +458,39 @@ def test_batch_preview_excludes_withdrawn_explicit_ids(conn):
     assert preview["finding_ids"] == ["F-low"]
     reasons = {item["finding_id"]: item["reason"] for item in preview["skipped"]}
     assert reasons["F-withdrawn"] == "withdrawn"
+
+def test_archived_and_terminal_boards_never_report_human_can_complete(conn):
+    """BoardFacts is the single owner: archived/done boards never surface as
+    human-completable from /findings/summary or readiness evidence."""
+    from anvil.services import board_facts
+
+    for tid, status, archived in (
+            ("T-archived", "in_review", now_iso()),
+            ("T-done", "done", None),
+            ("T-closed", "closed", None)):
+        _task(conn, tid, board=True)
+        conn.execute(
+            "UPDATE tasks SET status=?, archived_at=? WHERE id=?",
+            (status, archived, tid))
+        _board(conn, tid, status="in_progress")
+        _finding(conn, f"F-{tid}", tid, status="confirmed")
+        conn.commit()
+
+        fact = board_facts.derive_facts(conn, task_ids=[tid])[0]
+        assert fact.human_can_complete is False
+        summary = findings_service.board_summary(conn, tid)
+        assert summary["human_can_complete"] is False
+        assert summary["can_complete"] is False
+        blockers = findings_service.task_review_blockers(
+            conn, tid, require_decided=True)
+        assert blockers[0]["evidence"]["human_can_complete"] is False
+
+
+def test_legacy_can_complete_aligns_with_human_can_complete(conn):
+    """Deprecated legacy can_complete no longer disagrees with the owner."""
+    _task(conn, "T-legacy-flag", board=True, reviewers=("reviewer",))
+    _board(conn, "T-legacy-flag", status="in_progress")
+    _finding(conn, "F-legacy", "T-legacy-flag", status="submitted")
+    summary = findings_service.board_summary(conn, "T-legacy-flag")
+    assert summary["human_can_complete"] is False
+    assert summary["can_complete"] is False

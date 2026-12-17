@@ -94,10 +94,21 @@
 
 `GET /inbox` 条目新增 additive 字段 `task_title`、`actor`、`actor_kind`；
 1.81.8 再新增 `notice_count`（通知条数）、mention 条目的 `reply_required` /
-`notification` 语义；聚合口径中 `count` 只统计需要动作的条目。前端采用
-「全部 / 待决策 / 待回复 / 待跟进 / 通知」筛选桶。仅通知条目可通过
-`POST /inbox/ack` 手动已阅。运行时提案的 `meta` 增加 `summary`、
+`notification` 语义；聚合口径中 `count` 只统计需要动作的条目。1.81.8 时期前端采用
+「全部 / 待决策 / 待回复 / 待跟进 / 通知」筛选桶，仅通知条目可通过
+`POST /inbox/ack` 手动已阅。**v1.87.7 起**：`/inbox` items 只含需要 human
+决策的 L1/L2 条目（问题板最终汇总卡使用独立 `board` 桶）；`count` 只统计主决策条目，
+不计入 `board` 桶（前端按 items/bucket 单独派生问题板计数）；L4 通知不进入 items
+（`notice_count` 保留兼容值 0；旧 ack 仍可用，L4 保留在 `/human-todos`/时间线），
+前端移除「通知」页签；运行时提案的 `meta` 增加 `summary`、
 `proposed_change_md` 与证据关联任务字段。
+
+**v1.87.7 破坏性 API 变更（非纯 additive）**：移除
+`POST /tasks/{tid}/issue-board/enable`（旧客户端会得到 404/405）；
+`PATCH /tasks/{tid}` 请求把 `issue_board_enabled` 置为 `true` 现在返回 409（问题板只能在
+创建任务时启用），置为 `false` 的既有语义保留。`FindingSummaryOut` 新增
+gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 新增
+`target_slice_id`/`target_step_id` 为 additive；`info.version` 为 `1.87.7`。
 
 ### 2.3 提及投递与旧数据回填（1.83.3）
 

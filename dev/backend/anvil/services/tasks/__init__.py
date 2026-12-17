@@ -77,11 +77,11 @@ from .timeline import (
     waiting_human_mention_coords,
     withdraw_mention,
 )
+from .execution_gate import assert_claimable as _assert_claimable
 from .transition import (
     _active_run_for_role,
     _assert_can_reopen,
     _assert_can_terminate,
-    _assert_claimable,
     _assert_not_terminal,
     _assert_submittable,
     _complete_runs,

@@ -9,6 +9,7 @@ import { DraftWorkflowView } from "../../components/DraftWorkflowView";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import { Icon } from "../../components/Icon";
 import { confirmDialog, promptDialog } from "../../components/dialogs";
+import { promptReviewFeedback } from "../../reviewFeedback";
 import { formatClock, formatDuration } from "../../time";
 import { runStatusLabel } from "../../statusPresentation";
 import { stripSliceCriteria } from "../../internalMarkers";
@@ -975,7 +976,13 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                       <button className="small primary" disabled={busy}
                         onClick={() => act(() => api.reviewTask(id, true))}>通过</button>
                       <button className="small danger" disabled={busy}
-                        onClick={() => act(() => api.reviewTask(id, false))}>驳回</button>
+                        onClick={() => {
+                          void (async () => {
+                            const feedback = await promptReviewFeedback();
+                            if (feedback === null) return;
+                            void act(() => api.reviewTask(id, false, { feedback }));
+                          })();
+                        }}>驳回</button>
                       <a className="small" href="/inbox">在收件箱处理</a>
                     </div>
                   </div>

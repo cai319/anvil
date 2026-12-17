@@ -1,5 +1,6 @@
 /*
- * Inbox v1.8x：16 类收敛为 4 桶；时间倒序 + 任务二级分组；紧凑两行。
+ * Inbox v1.8x：精确类型收敛为 4 个主决策桶 + 独立问题板确认桶；
+ * 时间倒序 + 任务二级分组；紧凑两行。v1.87.7 起 L4 通知不再进入收件箱。
  * 不放在 legacy/refresh 层：需要在 type-scale 之后覆盖旧字号，同时保留
  * refresh.css 里的 --kind-* 颜色变量。
  */
@@ -306,6 +307,18 @@
   font-size: var(--fs-card-meta);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.inbox-row-board-summary {
+  margin: 3px 0 0;
+  color: var(--text-paper-secondary);
+  font-size: var(--fs-card-meta);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.inbox-row-board-summary .inbox-meta-chip {
+  margin-right: 4px;
 }
 
 .inbox-row-actions {

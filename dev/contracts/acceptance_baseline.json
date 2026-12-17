@@ -50,14 +50,16 @@
     {
       "id": "2",
       "title": "issue-board inbox",
-      "summary": "One finding_board card per in_review task, board suppresses per-finding cards, legacy boardless tasks keep per-finding cards, archived/done/closed hidden, kind/title correct, inbox/human_wait consume BoardFacts while reconcile keeps workflow-scoped RECONCILE_SIGNALS.",
+      "summary": "v1.87.7 convergence: one board-level final summary card per in_review task (never intermediate per-finding/board cards), boardless legacy tasks synthesize one summary card at final review, empty no-reviewer boards auto-pass with no card and keep the review card, reviewer-blocked/gating-blocked tasks suppress dead-end review cards, archived/done/closed hidden, kind/title correct, inbox/human_wait consume BoardFacts while reconcile keeps workflow-scoped RECONCILE_SIGNALS.",
       "criteria": [
-        "一任务一条 finding_board 卡",
-        "仅 in_review 任务派生问题板卡",
-        "有板无逐条 finding 卡",
-        "遗留/无板任务保留逐条卡",
+        "一任务最多一条 finding_board 最终汇总卡（仅最终评审阶段）",
+        "收集中间阶段不生成 per-finding / 问题板 / review 中间卡",
+        "空问题板（无 reviewer）自动放行且不生成问题板卡，保留评审卡",
+        "无 reviewer 非空问题板可由 human 安全结单；reviewer 绑定时等待 reviewer",
+        "遗留/无板任务在最终评审只生成一张汇总卡",
+        "问题板/门控未就绪时不生成死路评审卡",
         "archived/done/closed 隐藏",
-        "inbox_kind（kind）与标题正确",
+        "inbox_kind（kind）与标题正确，finding_board 映射独立 board 桶",
         "收件箱与 human_wait 使用同一 BoardFacts 结论；reconcile 保持 workflow-scoped RECONCILE_SIGNALS"
       ],
       "checks": [
@@ -69,13 +71,17 @@
             "tests/test_board_facts.py::test_inbox_board_card_is_single_item_with_legacy_identity",
             "tests/test_board_facts.py::test_inbox_board_matrix_hides_cards_outside_waiting_state",
             "tests/test_board_facts.py::test_inbox_board_matrix_archived_and_terminal_hide_legacy_cards",
-            "tests/test_board_facts.py::test_inbox_legacy_boardless_tasks_keep_per_finding_cards",
+            "tests/test_board_facts.py::test_inbox_legacy_boardless_tasks_have_no_intermediate_cards",
+            "tests/test_board_facts.py::test_inbox_legacy_boardless_task_gets_one_summary_card_at_final_review",
             "tests/test_board_facts.py::test_inbox_board_row_suppresses_per_finding_cards",
+            "tests/test_board_facts.py::test_inbox_no_reviewer_incomplete_board_card_only_at_final_review",
+            "tests/test_board_facts.py::test_inbox_empty_auto_pass_board_has_no_card_but_keeps_review",
+            "tests/test_board_facts.py::test_inbox_reviewer_incomplete_board_hides_board_and_review_cards",
             "tests/test_board_facts.py::test_inbox_one_board_card_per_task",
             "tests/test_board_facts.py::test_wait_conclusions_agree_across_inbox_human_wait_and_reconcile",
             "tests/test_human_wait.py::test_inbox_board_is_one_card_only_when_task_in_review",
             "tests/test_human_wait.py::test_inbox_board_card_hidden_for_archived_or_done_task",
-            "tests/test_human_wait.py::test_inbox_legacy_task_without_board_keeps_per_finding_card",
+            "tests/test_human_wait.py::test_inbox_legacy_task_without_board_summarizes_only_at_final_review",
             "tests/test_reconcile.py::test_workflow_waiting_human_keeps_reconcile_workflow_signals",
             "tests/test_reconcile.py::test_report_board_wait_does_not_exempt_stale_workflow",
             "tests/test_reconcile.py::test_repair_stale_workflows_terminates_board_wait_workflow_by_default",
@@ -1412,6 +1418,80 @@
       "notes": [
         "Covers spec #458 and tickets #459-#463 plus the v1.87.6 two-axis review fixes. Historical entries live in contracts/historical_regression_map.json under area clarification_brief_lifecycle.",
         "All checks are deterministic; clarify replay is offline-only and never calls a real model. The default pytest suite still skips ANVIL_PERF=1 perf gates."
+      ]
+    },
+    {
+      "id": "23",
+      "title": "task execution gates, board closeout & inbox convergence (#465)",
+      "summary": "v1.87.7: active clarification and plan_first todo are enforced as service-layer task execution gates; issue board is creation-only (late enable removed); empty no-reviewer boards auto-pass, no-reviewer non-empty boards allow safe human completion, H6/5B gates final review only on undecided gating findings, and dead-end review cards are suppressed; /inbox is decision-only (L4 notices excluded) with a separate board bucket, no intermediate cards, one final summary card, and frontend readiness aligned; final-review rejection feedback routes to workflow physical slice sessions without mutating the workflow definition or bouncing through task submit.",
+      "criteria": [
+        "活跃澄清（in_progress/stale）在 service 层拒绝 task claim/task submit/planner 启动，错误文案可执行；plan_first todo claim 需 confirmed/skipped 且不追溯存量；claim 受 planning_conflict 约束；普通直接任务不受影响。",
+        "新建任务问题板默认勾选且可取消；后启用端点已移除、PATCH 启用返回 409；存量已启用任务可读可写。",
+        "空问题板（0 有效 finding + 无 reviewer + 无待处理）在 enter_review/final_review/acceptance 与 closeout 自动放行；有 reviewer 仍等待完成；无 reviewer 非空板全部已决后 human 可安全结单（必填 summary + 审计/comment）；reviewer/非 reviewer agent 权限不变。",
+        "终审只被未决 gating findings 阻断（H6/5B）；所有 findings 在最终汇总/问题板可见；low/info 可批量确认/已阅；问题板/门控未就绪不生成死路 review 卡。",
+        "/inbox 不含 L4/SLA/普通通知且 notice_count=0（L4 保留在 /human-todos）；finding_board 映射独立 board 桶且不在「全部」；执行中间无 per-finding/board/review 卡；最终每任务至多一张问题板汇总卡；空板不出卡；legacy 无板任务最终只一张汇总卡。",
+        "终审驳回反馈默认路由到最后物理切片会话（可显式指定物理 slice/step，歧义/无效 fail closed），不重置 workflow、不重新澄清、不走 task submit；反馈路由活跃期间非 human task submit 409；直接任务/无物理切片回退 assignee 返工；审计与前端反馈入口同步。"
+      ],
+      "checks": [
+        {
+          "label": "Task execution gates: claim/submit/planner clarification, plan_first todo, planning_conflict + creation-only board enable",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_task_execution_gates.py",
+            "tests/api/test_task_execution_gates_api.py",
+            "tests/api/test_issue_board_enable.py"
+          ]
+        },
+        {
+          "label": "Issue board: empty auto-pass, human safe completion, H6/5B gating, dead-end review suppression, permissions/readiness/closeout",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_board_facts.py",
+            "tests/test_findings_readiness.py",
+            "tests/test_task_readiness.py",
+            "tests/test_task_closeout.py",
+            "tests/test_permissions.py",
+            "tests/api/test_issue_board_api.py",
+            "tests/api/test_permission_matrix.py"
+          ]
+        },
+        {
+          "label": "Inbox decision-only, separate board bucket, final summary card / no intermediate cards, status vocabulary",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_inbox.py",
+            "tests/api/test_inbox.py::test_inbox_explicit_need_reply_visible_during_in_review",
+            "tests/test_human_wait.py",
+            "tests/test_status_vocab.py"
+          ]
+        },
+        {
+          "label": "Final review rejection feedback routing to physical slice sessions (no workflow mutation, no task-submit bypass)",
+          "kind": "pytest",
+          "targets": [
+            "tests/api/test_review_feedback_routing_api.py",
+            "tests/api/test_task_state_review.py::test_review_reject_records_rework_targets_and_acceptance_criteria",
+            "tests/api/test_task_state_review.py::test_repeated_final_review_rejects_escalate_once",
+            "tests/api/test_task_state_review.py::test_rejected_task_stays_in_progress_while_rework_workflow_running",
+            "tests/api/test_task_state_review.py::test_rejected_task_reenters_review_when_workflow_completes_after_rejection",
+            "tests/api/test_task_state_review.py::test_review_reject_wakes_and_does_not_bounce"
+          ]
+        },
+        {
+          "label": "Frontend inbox board bucket/final summary, issue-board readiness/human completion, review feedback API payload",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/inboxLayout.test.ts",
+            "src/issueBoard.test.ts",
+            "src/api/tasks.test.ts",
+            "src/reviewFeedback.test.ts"
+          ]
+        }
+      ],
+      "notes": [
+        "Covers spec #465 and v1.87.7 implementation commits c41b42b6..88d00a1b plus review fixes. Historical entries live in contracts/historical_regression_map.json under area task_execution_board_inbox_v1877.",
+        "SCHEMA_VERSION stays 5 (no migration); OpenAPI/frontend changes are NOT purely additive: POST /tasks/{tid}/issue-board/enable is removed and PATCH issue_board_enabled=true now returns 409 (breaking); FindingSummaryOut gating/auto-pass fields and ReviewIn.target_slice_id/target_step_id are additive. Area 5 still runs the complete tsc + vitest suite."
       ]
     }
   ]

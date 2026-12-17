@@ -446,7 +446,8 @@ FLAGS: tuple[FeatureFlag, ...] = (
         description=(
             "开启后：工作流定义可在终止静态 decision 步骤（kind=decision，"
             "authority=human|joint）声明 accepts_task。人工批准该步骤前先做与任务"
-            "终审相同的就绪检查（问题板完成且 findings 已确认、无未完成子任务、"
+            "终审相同的就绪检查（问题板就绪：完成或空板无 reviewer 自动放行，"
+            "gating findings 已决、无未完成子任务、"
             "无其他 running workflow）；就绪则任务直接 done，驳回仍走 on_reject "
             "返工，joint 下 AI 只记录建议。关闭后：批准 decision 步骤仍按旧路径"
             "进入任务级最终评审；已通过验收的任务保持 done（有审计）。"

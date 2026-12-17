@@ -444,7 +444,7 @@ ORDER BY id DESC LIMIT 10;
 
 ### Q19. 出现了 slug 为 `workflow` / `system` 的“角色”
 
-它们**不是 Agent 角色**，是任务时间线与收件箱的系统伪发送者：
+它们**不是 Agent 角色**，是任务时间线与治理读模型的系统伪发送者：
 
 | slug | 显示名 | 用途 |
 |---|---|---|
@@ -452,7 +452,9 @@ ORDER BY id DESC LIMIT 10;
 | `system` | 系统 | 上游任务完成等系统通知 |
 
 它们没有 `roles` 行、没有 `data/agents/<slug>/` home、没有 session/run，不会消耗 token。
-前端时间线显示“工作流引擎”/“系统”，收件箱 detail 为“系统通知，请处理”。
+前端时间线显示“工作流引擎”/“系统”；系统通知属于 L4，**不进入 `/inbox` items**
+（v1.87.7 起），保留在 `/human-todos`、时间线与审计中；只有 `@human --need-reply` /
+`--decision` 等需要人决策的内容进入收件箱。
 
 - 2026-10-23 起，`workflow` / `system` / `human` 是**保留 slug**：不能创建为角色；
   即使历史数据里有同名 role 行，`@workflow` / `@system` 也不会唤醒。
@@ -566,15 +568,25 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 如果是某个网卡 IP，就用该 IP 对应网卡抓包。`proxy_source=env:HTTP_PROXY` 等字段
 可确认实际使用的代理变量。
 
-### Q22. 创建 workflow 草案返回 409 / Cindy 一直停在澄清
+### Q22. 创建 workflow 草案 / claim / submit / 规划返回 409 / Cindy 一直停在澄清
 
 - 查 `tasks.clarification_status`：
   - `in_progress`：澄清进行中；在任务会话顶部的简报卡确认或跳过，才允许创建
-    workflow / workflow_revision 草案。
+    workflow / workflow_revision 草案，也才允许 `task claim` / `task submit` /
+    启动 planner（v1.87.7 起 service 层统一拒绝并返回 409，错误信息含任务 id 与状态）。
   - `stale`：确认后任务定义又发生材料性变更（标题/描述/验收/scope/repo/type/
     base_branch）；重新确认或跳过。
-  - `confirmed` / `skipped`：门禁已放行；检查是否还有 pending 角色建议或 planner run。
-- 确认/跳过是 human-only 的 Web 动作；CLI 的 `anvil task clarify` 只更新草稿。
+  - `confirmed` / `skipped`：门禁已放行；检查是否还有 pending 角色建议、planner run、
+    pending planning draft 或 running workflow（`planning_conflict`）。
+- `plan_first=1` 且任务在 `todo` 时，`task claim` 还要求简报已 `confirmed`/`skipped`；
+  否则提示先走 `/plan`、`/dispatch` 或简报确认/跳过。该限制不追溯已有
+  `in_progress/in_review/done` 的存量任务。
+- 确认/跳过/接受开放问题是 human-only 的 Web 动作；CLI 的 `anvil task clarify` 用
+  `--file` 只更新草稿，或用 `--resolve <qid> --folded-into <字段|JSON对象>` 收束已答复问题
+  （`--resolve` 不能与 `--file` 同用；`blocking` 问题需已有 human 回答或 human 编辑依据）。
+- Cindy 结构化问题必须带固定枚举 `dimension`（不含 `other`）与布尔 `blocking`；缺失/非法
+  产生格式诊断且不计轮、不静默入账。历史文本前缀 `[已接受]`/无前缀只经读适配器物化为
+  `open`（不是 human 接受）；历史无维度问题覆盖度显示不可度量。
 - 不确定是否该触发时，检查 `cindy_clarification` 开关（默认开）与任务是否满足首次规划条件：
   `todo`、从未有 workflow、无执行 run、planner 是 Cindy、非派生子任务。
 - 已有 workflow、已执行、非 `todo` 的任务不会进入澄清，也不会被此门禁阻塞。
@@ -599,19 +611,26 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 - 修改 effort 不会热切换已有常驻进程，需下一次 spawn/resume 或空闲回收后生效。
 - Codex/Gemini 等未声明 `thinking_effort` 能力的运行时会忽略该字段。
 
-### Q25. 收件箱 `@human` 提醒不消失 / 误消失
+### Q25. 收件箱 `@human` 提醒不消失 / 误消失，或通知不见了
 
 - 每个 `(task_id, role_slug)` 只保留最新一条 `@human`；不同角色各自等待，不会互相覆盖。
 - 只有该 mention 之后 `activities.role_slug='human'` 的活动才算回应；agent/system/workflow
   的 comment 不会清除提醒。
-- 任务进入 `in_review` 后，最终评审/问题板条目是唯一收件箱待办；该任务的 `@human`
-  消息仍保留在任务时间线，但不再单独显示为 mention 条目。
+- v1.87.7 起 `/inbox` 只放需要 human 决策的 L1/L2：默认仅通知（`reply_required=false`）
+  的 `@human`、SLA 提醒、系统通知等 L4 **不再出现在 `/inbox` items**，`notice_count`
+  恒为 0；它们仍保留在 `/human-todos`（可按 `kind=l4_notice` 查询/已阅）、时间线与审计中。
+  这不是丢数据，也不需要刷新修复。
+- `@human --decision/--need-reply`、显式 workflow gate/decision 步骤、`accepts_task`
+  验收步骤等正式决策请求仍是收件箱条目（`in_review` 期间 `--need-reply` 也保留）；
+  普通评审说明（默认仅通知，无 `--need-reply`/`--decision`）不进入收件箱，只保留在
+  任务时间线。任务进入 `in_review` 后，最终评审 / 问题板最终汇总卡仍是该任务的主要
+  收件箱待办，但显式决策请求不与之合并。
 - 以下情况会自动隐藏：
   - 简报确认/跳过或编辑后，早于 `clarification_confirmed_at` 的澄清提醒；
   - 对应 board draft 已批准/驳回；
   - 任务 `done`/`closed` 或已归档；
   - `role_suggestion_rejected` 后已绑定角色，或失败步骤已重试/重新决策。
-- 若提醒仍不消失，查该任务的 `activities` 时间线：确认 mention 之后没有人类活动，
+- 若决策提醒仍不消失，查该任务的 `activities` 时间线：确认 mention 之后没有人类活动，
   且任务未处于终态；`PUT /clarification/brief` 会补发 task SSE，可先刷新页面。
 
 ### Q26. `npm run rebuild` 后旧页面点击没有响应
@@ -625,14 +644,28 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   无法让已经打开、仍持有旧 bundle 的标签页自动更新。
 - 若重载后仍 404，检查后端是否仍指向旧 `dist`，以及是否在构建完成前就刷新了页面。
 
-### Q27. 收件箱出现大量历史「问题板待确认」或不消失
+### Q27. 问题板收件箱卡 / 空板无法结单 / 问题板未完成却出现评审卡
 
-- v1.87.1 起问题板收件箱按 `BoardFacts` 统一派生：只有 `in_review` 任务会派生
-  **每个任务至多一条** `finding_board` 卡（`inbox_kind="finding_board"`，标题带任务名）；
-  有 `task_finding_boards` 行的任务不再派生逐条 `finding` 卡，逐条 confirmation 在
-  问题板页签内完成；只有无 board 行的遗留任务保留逐条卡；`archived`/`done`/`closed`
-  任务不出卡。
-- 若升级后仍看到旧行为：确认后端/前端都是 v1.87.1+ 并重建前端（`npm run rebuild`）、
+- v1.87.7 起问题板收件箱按 `BoardFacts` 统一派生，并位于**独立 `board` 桶**（「问题板
+  确认」），不出现在「全部」/主待决策列表与主待办徽章：
+  - 执行/收集中间阶段（`todo`/`in_progress`）不生成 per-finding、问题板中间状态或
+    review 卡；`issue_board_enabled` 但无 board 行的任务按问题板处理，不回落 legacy
+    per-finding。
+  - 最终评审阶段，每任务至多一张 `finding_board` **最终汇总卡**，展示 reviewer 写入的
+    `board.summary` 与数量/状态；无 board 行的遗留任务也只合成一张汇总卡；空板自动
+    放行不出卡。
+  - 问题板/finding 未就绪（reviewer 未结单、gating findings 未决、changes_requested
+    返工中）时不生成批准必 409 的 `task_review` 死路卡；`archived`/`done`/`closed`
+    不出卡。
+- 空问题板（0 有效 finding + 无绑定 reviewer + 无待处理）在终审/closeout 自动放行，
+  无需 reviewer 显式 `finding complete`。若「空板但 reviewer 已绑定」，仍等待 reviewer
+  完成并提交最终 summary。
+- 无 reviewer 的非空问题板：全部 finding 已决后，human 可在问题板页签点「人工完成问题板」
+  （或 `POST /tasks/{id}/findings/complete`）填写必填 summary 安全结单；有 pending
+  finding 时返回 409，reviewer 已绑定时 human 调用返回 403。
+- 最终评审只被未决 gating findings 阻断（low/info 不阻断，可批量确认/已阅），所有
+  finding 仍在最终汇总/问题板展示。
+- 若升级后仍看到旧卡：确认后端/前端都是 v1.87.7+ 并重建前端（`npm run rebuild`）、
   重启后端；历史待办由每轮 reconcile/HumanTodo 同步收敛。
 
 ### Q28. 决策步骤反复因证据过期升级人工
@@ -718,6 +751,35 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   `dispatch.enforced` 出现），再清理历史无步骤 run、回填 rework 待办并重试耗尽步骤。
   handoff 预算可用 `ANVIL_CONTEXT_HANDOFF_MAX_ITEMS`（10）与
   `ANVIL_CONTEXT_HANDOFF_MAX_CHARS`（2000）调整。
+
+### Q31. 终审驳回后角色没有被唤醒 / `task submit` 被 409 拒绝
+
+- v1.87.7 起 workflow 任务的终审驳回（`POST /tasks/{id}/review {approve:false}`）
+  不再重置 workflow 步骤，也不让 assignee 用 `task submit` 重交；系统把反馈路由到
+  最新 workflow **最后一个可执行物理切片/步骤会话**，创建切片级 reply run，并写
+  `review.feedback_routed` 审计（含 workflow/slice/cycle/role/mode/reply_run_id）。
+- 若指定了 `target_slice_id`/`target_step_id`：目标必须是当前最新 workflow 的物理
+  可执行 slice；两者冲突、不属于该 workflow、指向 loop header 或多个 cycle 的歧义
+  逻辑 id 会 409 fail closed（错误文案会列出可选物理 cycle slice）。loop 任务请指定
+  具体 cycle 的物理 slice（如 `<loop>.<cycle>.<step>`）。
+- 反馈 run 活跃且任务处于 `in_progress` 时，非 human `task submit` 返回 409：「final-review
+  feedback is routed to workflow slice sessions」；这是防止绕过步骤状态机，不是丢失消息。
+  等待反馈 run 完成（`rework_completed_after_rejection` 要求 routed run 完成且无其他
+  活跃返工 run）或既有 workflow/board 完成后，任务回到最终评审。
+- 无 workflow 或 workflow 无物理切片时回退 assignee 返工通知（`task.review_rejected`
+  唤醒，提示按反馈返工）；直接任务无 workflow 时仍回到 `in_progress` 由执行角色返工。
+- 若驳回后没有产生 run：查 `audit` 中 `review.feedback_routed` 的 `mode`/`fallback`/
+  `reason`，以及目标角色是否可运行、切片会话是否可用；fallback 会改走 assignee 通知。
+  workflow 定义/结构（`workflows.definition_json`、步骤行）应保持不变。
+
+### Q32. 新建任务问题板看不到后启用入口 / PATCH 启用问题板返回 409
+
+- v1.87.7 起问题板**只在创建任务时**决定启用：Web 新建任务表单默认勾选，可取消；
+  `PATCH /tasks/{id} {issue_board_enabled:true}` 返回 409「issue board can only be
+  enabled when creating the task」，旧 `POST /tasks/{id}/issue-board/enable` 已删除
+  （404/405）。
+- 已创建但未启用的任务无法再补开问题板；需要时新建任务并保留默认勾选（或 CLI
+  `anvil task create --issue-board`）。历史已启用问题板的任务继续可读可写，无需迁移。
 
 ---
 

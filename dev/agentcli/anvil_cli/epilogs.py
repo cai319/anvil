@@ -22,7 +22,8 @@ MAIN_EPILOG = """\b
 
 规则:
   · 工作流步骤用 anvil step，不要用 task claim/submit 代替。
-  · 问题板 finding 只有 task reviewer 能写；human 在 Web 逐条确认真实/误报。
+  · 问题板 finding 只有 task reviewer 能写；human 在 Web 逐条确认高风险/阻断级 finding，
+    低风险可批量确认/已阅。
   · 身份由 ANVIL_TOKEN / ANVIL_TASK_ID 环境变量决定；不要伪造角色。
   · 删除、审批、重置等人类操作需要 human token。
   · 退出码: 0 成功 / 1 通用失败 / 2 参数错误 / 3 状态冲突 / 4 无权限。
@@ -74,7 +75,8 @@ TASK_EPILOG = """\b
                                         自动复用/切换切片上下文
           [--cycle-id C1] [--context-mode auto|reuse|switch|dispatch]
           [--need-reply]                标记 @human 需要人类回复（普通问答/确认）
-                                        不加 = 仅通知：进收件箱「通知」区，不占待办
+                                        不加 = 仅通知：L4 通知不进收件箱；保留在
+                                        /human-todos 与时间线，可手动已阅
           [--notify]                    显式标记仅通知（默认；不能与 --need-reply 同用）
           [--park]                      发送方 run 继续停住等待（草案就绪等审批用）
           [--decision]                  在 slice 上请求人工决策（--to human）
@@ -351,13 +353,14 @@ requires_restart 时请改交完整 workflow 草案，由 human 决定是否重�
 """
 
 FINDING_EPILOG = """\b
-问题板流程（仅 task_reviewers；human 只能批准/驳回）:
+问题板流程（仅 task_reviewers 写入；human 做真实性确认与最终评审）:
   1. anvil finding template > finding.json     生成模板并补全所有必填字段
   2. anvil finding add --file finding.json --submit
   3. anvil finding list                        检查是否还有 draft/missing 字段
   4. 等整个 workflow（所有切片/步骤）完成后：
      anvil finding complete --summary "未发现安全问题；已覆盖 X/Y/Z"
-  5. human 在 Web「问题板」页签逐条确认真实/误报
+  5. human 在 Web「问题板」页签确认高风险/阻断级 finding（低风险可批量确认），
+     问题板就绪且阻断级 finding 已决后最终评审通过
 
 示例:
   anvil finding add --file finding.json --task $ANVIL_TASK_ID --submit
@@ -370,6 +373,9 @@ FINDING_EPILOG = """\b
   · 所有字段提交时必填；缺字段返回 422 与 missing_fields。
   · 工作流步骤 run 只记录本步骤 findings，不要执行 finding complete；
     等整个 workflow（所有切片/步骤）完成后系统会唤醒问题板收口 run。
-  · workflow 仍在 running 时 complete 返回 409；后续切片写入已提前完成的问题板会自动重开。
-  · 问题板完成且所有 finding 已确认/误报后，任务才能最终通过。
+  · workflow 仍在 running 时 complete 返回 409（仅当只剩终止 accepts_task 验收步骤
+    且功能开启时可提前完成）；后续切片写入已提前完成的问题板会自动重开。
+  · 空问题板且无绑定 reviewer 时终审自动放行，无需显式 complete；无 reviewer 的非空
+    问题板在全部 finding 已决后可由 human 在页面安全结单。
+  · 最终评审只被未决阻断级（gating）finding 阻断；low/info 不阻断但仍在最终汇总展示。
 """

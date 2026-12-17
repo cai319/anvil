@@ -1125,9 +1125,21 @@ class FindingSummaryOut(BaseModel):
     counts: dict[str, int] = Field(default_factory=dict)
     severity_counts: dict[str, int] = Field(default_factory=dict)
     total: int = 0
+    all_total: int = 0
     pending: int = 0
+    # H6/5B: only gating pending findings block final review.
+    gating_pending: int = 0
+    pending_gating: int = 0
+    gating_pending_by_status: dict[str, int] = Field(default_factory=dict)
+    gating_pending_ids: list[str] = Field(default_factory=list)
     can_complete: bool = False
     all_decided: bool = False
+    empty: bool = False
+    has_reviewers: bool = False
+    auto_passed: bool = False
+    human_can_complete: bool = False
+    review_ready: bool = False
+    final_summary: str = ""
     items: list[FindingOut] | None = None
 
 
@@ -1770,6 +1782,10 @@ class ReviewIn(BaseModel):
     # H9: structured rework contract for a final-review rejection.
     rework_targets: list[str] | None = None
     acceptance_criteria: list[str] | None = None
+    # v1.87.7: explicit physical workflow slice/step target for rejection
+    # feedback routing (defaults to the latest workflow's last analysis slice).
+    target_slice_id: str | None = Field(default=None, max_length=120)
+    target_step_id: str | None = Field(default=None, max_length=120)
 
 
 class FindingIn(BaseModel):

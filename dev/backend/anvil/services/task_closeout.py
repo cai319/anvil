@@ -15,7 +15,6 @@ import sqlite3
 from dataclasses import dataclass
 from enum import Enum
 
-from ..util import parse_utc
 from . import task_readiness
 from .task_readiness import ReadinessBlocker, ReadinessPhase, TaskReadiness
 
@@ -100,26 +99,14 @@ def task_requires_final_review(conn: sqlite3.Connection, task_id: str) -> bool:
     return True
 
 
-def _completed_after(value, since) -> bool:
-    completed = parse_utc(value)
-    rejected = parse_utc(since)
-    return completed is not None and rejected is not None and completed > rejected
-
-
 def _rework_completed_after_rejection(
         conn: sqlite3.Connection, task_id: str, rejected_at) -> bool:
-    latest = conn.execute(
-        "SELECT status, COALESCE(finished_at, updated_at) AS completed_at "
-        "FROM workflows WHERE task_id=? "
-        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
-    if (latest is not None and latest["status"] == "done"
-            and _completed_after(latest["completed_at"], rejected_at)):
-        return True
-    board = conn.execute(
-        "SELECT status, completed_at FROM task_finding_boards WHERE task_id=?",
-        (task_id,)).fetchone()
-    return (board is not None and board["status"] == "completed"
-            and _completed_after(board["completed_at"], rejected_at))
+    from . import review_feedback
+
+    # One shared convergence helper with stuck_tasks: routed feedback completion
+    # owns convergence and ignores incidental board/workflow timestamps.
+    return review_feedback.rework_completed_after_rejection(
+        conn, task_id, rejected_at)
 
 
 def _latest_workflow_id(conn: sqlite3.Connection, task_id: str) -> str | None:
@@ -220,12 +207,24 @@ def _build_recovery(conn: sqlite3.Connection, task_id: str,
 def _classify(conn: sqlite3.Connection, task_id: str,
               phase: ReadinessPhase,
               readiness: TaskReadiness) -> CloseoutOutcome:
+    from . import findings as findings_service
+
     blockers = list(readiness.blockers)
     codes = {b.code for b in blockers}
     recover = [b for b in blockers if b.code in RECOVER_CODES]
     human = [b for b in blockers if b.code in HUMAN_CODES]
     platform = [b for b in blockers if b.code in PLATFORM_CODES]
     wait = [b for b in blockers if b.code in WAIT_CODES]
+
+    # v1.87.7: an incomplete issue board with no bound reviewer is human-
+    # resolvable (human can safely complete it), never a platform recovery.
+    if recover and not findings_service.reviewer_roles(conn, task_id):
+        human_board = [
+            b for b in recover
+            if b.code == "issue_board_not_completed"]
+        if human_board:
+            human.extend(human_board)
+            recover = [b for b in recover if b not in human_board]
 
     recovery = _build_recovery(conn, task_id, recover) if recover else None
     if recover and (_recovery_attempts(conn, task_id, {b.code for b in recover})

@@ -4,6 +4,7 @@ import {
   subscribeSseStatus, subscribeUnauthorized,
 } from "./api/client";
 import { queries } from "./queries";
+import { bucketCounts } from "./inboxLayout";
 import { describeSseStatus, type SseStatus } from "./api/sseState";
 import { useLiveRefresh } from "./useLiveRefresh";
 import { installLinkInterceptor, setRouteListener } from "./router";
@@ -247,8 +248,10 @@ function TopStatus() {
 function InboxBadge() {
   const [count, setCount] = useState(0);
   // 收件箱计数由 task/proposal 事件即时驱动；30s 轮询兜底漏事件/断线。
+  // 主待办徽章只统计主决策桶；问题板确认由前端按 items bucket 单独派生。
   useLiveRefresh(
-    () => queries.inbox().then((b) => setCount(b.count)).catch(() => {}),
+    () => queries.inbox().then((b) => setCount(bucketCounts(b.items).all))
+      .catch(() => {}),
     { topics: ["task", "proposal"], pollMs: 30_000 },
   );
   if (!count) return null;

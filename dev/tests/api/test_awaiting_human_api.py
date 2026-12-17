@@ -171,7 +171,8 @@ def _seed_s6(conn):
 
 
 def _seed_s7(conn):
-    _task(conn)
+    # S7 is final-review scoped: the completed board waits at in_review.
+    _task(conn, status="in_review")
     _workflow(conn, status="done")
     _board(conn)
     _finding(conn, status="submitted")
@@ -199,6 +200,10 @@ POSITIVE_CASES = [
 ]
 
 
+def _expected_seed_status(reason: str) -> str:
+    return "in_review" if reason == "findings" else "in_progress"
+
+
 @pytest.mark.parametrize("seed,reason", POSITIVE_CASES)
 async def test_task_detail_exposes_awaiting_human(client, conn, seed, reason):
     if reason == "acceptance":
@@ -208,7 +213,7 @@ async def test_task_detail_exposes_awaiting_human(client, conn, seed, reason):
     assert task["awaiting_human"] is True
     assert task["awaiting_human_reason"] == reason
     # The persisted status is untouched: derived state is display-only.
-    assert task["status"] == "in_progress"
+    assert task["status"] == _expected_seed_status(reason)
 
 
 @pytest.mark.parametrize("seed,reason", POSITIVE_CASES)
@@ -219,7 +224,7 @@ async def test_task_list_exposes_awaiting_human(client, conn, seed, reason):
     task = await _list_task(client)
     assert task["awaiting_human"] is True
     assert task["awaiting_human_reason"] == reason
-    assert task["status"] == "in_progress"
+    assert task["status"] == _expected_seed_status(reason)
 
 
 async def test_acceptance_reason_hidden_when_feature_flag_off(client, conn):

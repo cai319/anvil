@@ -175,12 +175,18 @@ class MentionState(str, Enum):
 
 
 class InboxBucket(str, Enum):
-    """收件箱导航桶（前端「全部」之外的四类）。"""
+    """收件箱导航桶（前端「全部」之外的四类决策桶 + 独立问题板桶）。
+
+    ``board`` is deliberately separate from ``decide``: issue-board/finding
+    confirmation is a final-summary cleanup confirmation, not part of the
+    main "all" decision list (v1.87.7).
+    """
 
     decide = "decide"
     respond = "respond"
     follow = "follow"
     notice = "notice"
+    board = "board"
 
 
 class InboxKind(str, Enum):
@@ -231,14 +237,22 @@ INBOX_KIND_META: dict[InboxKind, InboxKindMeta] = {
     InboxKind.slice_decision: InboxKindMeta("待决策", InboxBucket.decide),
     InboxKind.clarification: InboxKindMeta("简报", InboxBucket.decide),
     InboxKind.action: InboxKindMeta("操作", InboxBucket.decide),
-    InboxKind.finding: InboxKindMeta("问题板", InboxBucket.decide),
-    InboxKind.finding_board: InboxKindMeta("问题板", InboxBucket.decide),
+    InboxKind.finding: InboxKindMeta("问题板", InboxBucket.board),
+    InboxKind.finding_board: InboxKindMeta("问题板", InboxBucket.board),
     InboxKind.governance_block: InboxKindMeta("阻塞", InboxBucket.follow),
     InboxKind.blocker: InboxKindMeta("阻塞升级", InboxBucket.follow),
     InboxKind.rsi_candidate: InboxKindMeta("角色演化", InboxBucket.follow),
     InboxKind.runtime_proposal: InboxKindMeta("运行时", InboxBucket.follow),
     InboxKind.poc_job: InboxKindMeta("PoC", InboxBucket.decide),
 }
+
+
+def inbox_bucket_of(kind: str | None) -> InboxBucket | None:
+    """Navigation bucket for an inbox item kind (single source for counts)."""
+    try:
+        return INBOX_KIND_META[InboxKind(str(kind or ""))].bucket
+    except ValueError:
+        return None
 
 
 # ---- ordered tuples (stable for codegen and tests) -----------------------

@@ -22,6 +22,8 @@ from ._common import (LEASE_SECONDS, NON_TERMINAL_TASK_STATUSES,
 from . import role_eval_hooks
 # Re-exported for services.tasks consumers; termination paths no longer use it.
 from .role_eval_hooks import run_pending as run_pending_role_evaluations
+from .execution_gate import (assert_claim_gate, assert_claimable,
+                             assert_clarification_gate)
 from .query import _role_claim, get
 from .timeline import mention, notify_downstream
 from .delegation_review import (
@@ -222,7 +224,8 @@ def claim(conn: sqlite3.Connection, tid: str, role: str,
         t = get(conn, tid)
         if t is None:
             raise LookupError(tid)
-        _assert_claimable(conn, t)
+        assert_claim_gate(conn, t, tid)
+        assert_claimable(conn, t)
         resolved_class = governance.resolve_work_class(conn, t, work_class)
         governance.check_claim_allowed(conn, t, role, work_class=resolved_class)
         # #303: manual claim and the scheduler tick share one dispatch decision
@@ -478,6 +481,7 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
     t = get(conn, tid)
     if t is None:
         raise LookupError(tid)
+    assert_clarification_gate(t, "submitting")
     _assert_submittable(conn, t)
     running_workflow = conn.execute(
         "SELECT id FROM workflows WHERE task_id=? AND status='running' "
@@ -490,6 +494,18 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
         from .. import workflow as workflow_service
         workflow_service.terminate_running_workflows(
             conn, tid, "人工强制收口并提交任务评审")
+    # v1.87.7: final-review feedback on a workflow task is routed to physical
+    # slice sessions; task submit must not bypass that step state machine.
+    if (role and role != "human" and t.get("review_rejected_at")
+            and str(t.get("status") or "") == "in_progress"):
+        from .. import review_feedback
+        if review_feedback.feedback_route_active(
+                conn, tid, str(t["review_rejected_at"])):
+            raise ConflictError(
+                f"task {tid} final-review feedback is routed to workflow slice "
+                "sessions; do not use task submit to bypass the step state machine. "
+                "Wait for the feedback run to complete and the task to return to "
+                "final review.")
     # 三交集之一：角色对 repo 无写权限 → 拒（scope ∩ role access ∩ .anvilignore）
     if not governance.role_can_write(conn, role, t["repo"]):
         raise ConflictError(f"role {role} has no write access to repo {t['repo']}")
@@ -694,8 +710,10 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
            role: str | None = None, *, feedback: str | None = None,
            notify_rework: bool = True, notify_parent: bool = True,
            rework_targets: list[str] | None = None,
-           acceptance_criteria: list[str] | None = None) -> dict:
-    from .. import rework_closure
+           acceptance_criteria: list[str] | None = None,
+           target_slice_id: str | None = None,
+           target_step_id: str | None = None) -> dict:
+    from .. import review_feedback, rework_closure
 
     t = get(conn, tid)
     if t is None:
@@ -715,8 +733,15 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
     default_targets = list(dict.fromkeys(
         [r for r in (t.get("assignees") or []) if r]
         + ([t["assignee"]] if t.get("assignee") else [])))
-    targets = (rework_closure.normalize_targets(rework_targets)
-               or default_targets)
+    provided_targets = rework_closure.normalize_targets(rework_targets)
+    targets = provided_targets or default_targets
+    # v1.87.7: resolve (and validate) the physical slice/step feedback target
+    # before mutating task state so an invalid explicit target fails closed.
+    route_plan = None
+    if not approve:
+        route_plan = review_feedback.plan_feedback_route(
+            conn, t, target_slice_id=target_slice_id,
+            target_step_id=target_step_id, rework_targets=provided_targets)
     criteria = (rework_closure.normalize_criteria(acceptance_criteria)
                 or rework_closure.normalize_criteria(
                     jloads(t.get("acceptance_json") or "[]", [])))
@@ -762,6 +787,7 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
                 "acceptance_criteria": criteria,
                 "review_rework_count": next_count,
                 "rework_escalated": escalate,
+                "feedback_route": review_feedback.audit_payload(route_plan or {}),
             }),
         })
         conn.commit()
@@ -787,7 +813,19 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
                 note="final_review_rejected_below_threshold")
             conn.commit()
         if notify_rework:
-            _notify_task_rework(conn, t, role, feedback)
+            delivered = None
+            if route_plan and route_plan.get("mode") == review_feedback.MODE_SLICE:
+                delivered = review_feedback.deliver_slice_feedback(
+                    conn, t, route_plan, reviewer=role, feedback=feedback)
+                if delivered.get("fallback"):
+                    _notify_task_rework(conn, t, role, feedback)
+            else:
+                _notify_task_rework(conn, t, role, feedback)
+            _audit(conn, role, tid, "review.feedback_routed",
+                   review_feedback.audit_payload(
+                       route_plan or {}, delivered,
+                       rejected_at=now, feedback=feedback))
+            conn.commit()
         try:
             from .. import experience_capture
             experience_capture.capture_review_rejection(
@@ -1321,13 +1359,6 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
                 logger.exception("task delete inline cleanup failed task=%s", tid)
     return True
 
-def _assert_claimable(conn: sqlite3.Connection, t: dict) -> None:
-    """§5.4 认领守卫：depends_on 前置依赖须全部 done。"""
-    for dep in t["depends_on"]:
-        dt = get(conn, dep)
-        if dt is None or dt["status"] != "done":
-            raise ConflictError(f"dependency {dep} not done")
-
 def _current_workflow_id(conn: sqlite3.Connection, tid: str) -> str | None:
     row = conn.execute(
         "SELECT id FROM workflows WHERE task_id=? "
@@ -1340,7 +1371,7 @@ def _assert_submittable(conn: sqlite3.Connection, t: dict) -> None:
     派遣子任务是空闲角色临时抽离的小切片，明确不阻塞父任务提交。
     closed（人工取消）视为已解除；旧 execution 的残留委派不阻塞新执行。
     """
-    _assert_claimable(conn, t)
+    assert_claimable(conn, t)
     latest = _current_workflow_id(conn, t["id"])
     sql = ("SELECT 1 FROM tasks WHERE parent_id=? "
            "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "

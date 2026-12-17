@@ -2524,30 +2524,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/tasks/{tid}/issue-board/enable": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Enable Issue Board
-         * @description 后启用问题板（仅 human）：打开 board，并由 planner（Cindy）选择 reviewer。
-         *
-         *     与创建任务流程一致：human 不选 review role，Cindy 从现有角色中挑选，
-         *     且审查者必须独立于实现者/发现问题者。允许非归档任务，包括 workflow
-         *     运行中、in_review 与 done。已启用且已有 reviewer 时只是幂等打开。
-         */
-        post: operations["enable_issue_board_api_v1_tasks__tid__issue_board_enable_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/tasks/{tid}/reviewers/{role}": {
         parameters: {
             query?: never;
@@ -2574,11 +2550,11 @@ export interface paths {
         };
         /**
          * Get Inbox
-         * @description 聚合人机决策点与仅通知消息。
+         * @description 聚合人类决策点（L1/L2）；L4 仅通知不进入收件箱。
          *
-         *     ``count`` 只统计需要人类动作的条目；仅通知条目在 ``items`` 中
-         *     ``kind="notification"``，计入 ``notice_count``，可手动「已阅」。
-         *     操作复用现有端点；仅通知的已阅走 ``POST /inbox/ack``。
+         *     ``count`` 只统计需要人类动作的条目；``notice_count`` 保留兼容值 0。
+         *     L4 记录仍在 ``/human-todos``、时间线与审计中；旧通知的已阅仍可通过
+         *     ``POST /inbox/ack`` 完成。
          */
         get: operations["get_inbox_api_v1_inbox_get"];
         put?: never;
@@ -10862,10 +10838,31 @@ export interface components {
              */
             total: number;
             /**
+             * All Total
+             * @default 0
+             */
+            all_total: number;
+            /**
              * Pending
              * @default 0
              */
             pending: number;
+            /**
+             * Gating Pending
+             * @default 0
+             */
+            gating_pending: number;
+            /**
+             * Pending Gating
+             * @default 0
+             */
+            pending_gating: number;
+            /** Gating Pending By Status */
+            gating_pending_by_status?: {
+                [key: string]: number;
+            };
+            /** Gating Pending Ids */
+            gating_pending_ids?: string[];
             /**
              * Can Complete
              * @default false
@@ -10876,6 +10873,36 @@ export interface components {
              * @default false
              */
             all_decided: boolean;
+            /**
+             * Empty
+             * @default false
+             */
+            empty: boolean;
+            /**
+             * Has Reviewers
+             * @default false
+             */
+            has_reviewers: boolean;
+            /**
+             * Auto Passed
+             * @default false
+             */
+            auto_passed: boolean;
+            /**
+             * Human Can Complete
+             * @default false
+             */
+            human_can_complete: boolean;
+            /**
+             * Review Ready
+             * @default false
+             */
+            review_ready: boolean;
+            /**
+             * Final Summary
+             * @default
+             */
+            final_summary: string;
             /** Items */
             items?: components["schemas"]["FindingOut"][] | null;
         };
@@ -12793,6 +12820,10 @@ export interface components {
             rework_targets?: string[] | null;
             /** Acceptance Criteria */
             acceptance_criteria?: string[] | null;
+            /** Target Slice Id */
+            target_slice_id?: string | null;
+            /** Target Step Id */
+            target_step_id?: string | null;
         };
         /** ReviewersIn */
         ReviewersIn: {
@@ -23972,40 +24003,6 @@ export interface operations {
                 "application/json": components["schemas"]["ReviewersIn"];
             };
         };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FindingSummaryOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    enable_issue_board_api_v1_tasks__tid__issue_board_enable_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "X-Anvil-Session"?: string | null;
-                "X-Anvil-Role"?: string | null;
-            };
-            path: {
-                tid: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

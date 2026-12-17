@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from tests.inbox_support import sync_todos
 
+import json
 import sqlite3
 
 import pytest
@@ -218,8 +219,8 @@ async def test_finding_batch_preview_and_confirm(client, app):
     assert forbidden.status_code == 403, forbidden.text
 
 
-async def test_empty_board_requires_explicit_complete(client, app):
-    """空问题板也必须显式 complete + summary，之后 human 才能通过任务。"""
+async def test_reviewer_bound_empty_board_requires_explicit_complete(client, app):
+    """有绑定 reviewer 时，空问题板仍要 reviewer 显式 complete + summary。"""
     reviewer = await _seed(client, app, "T-IB-EMPTY")
     patched = await client.patch(f"{API}/tasks/T-IB-EMPTY",
                                  json={"status": "in_review"}, headers=human_headers())
@@ -240,6 +241,191 @@ async def test_empty_board_requires_explicit_complete(client, app):
     approved = await client.post(f"{API}/tasks/T-IB-EMPTY/review",
                                  json={"approve": True}, headers=human_headers())
     assert approved.status_code == 200, approved.text
+
+
+async def test_empty_board_without_reviewers_auto_passes_final_review(
+        client, app):
+    """v1.87.7: 0 findings + no reviewer auto-passes without explicit complete."""
+    await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
+    await client.post(f"{API}/roles", json=role_payload("dev"), headers=auth_headers())
+    for tid in ("T-IB-AUTO", "T-IB-AUTO-NOROW"):
+        created = await client.post(f"{API}/tasks", json={
+            **task_payload(id_=tid), "assignees": ["dev"],
+            "issue_board_enabled": True,
+        }, headers=human_headers())
+        assert created.status_code == 201, created.text
+        patched = await client.patch(f"{API}/tasks/{tid}",
+                                     json={"status": "in_review"},
+                                     headers=human_headers())
+        assert patched.status_code == 200, patched.text
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO task_finding_boards (task_id, status, created_at, "
+            "updated_at) VALUES ('T-IB-AUTO','in_progress',?,?) "
+            "ON CONFLICT(task_id) DO UPDATE SET status='in_progress'",
+            ("2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"))
+        conn.commit()
+    finally:
+        conn.close()
+
+    for tid in ("T-IB-AUTO", "T-IB-AUTO-NOROW"):
+        summary = (await client.get(
+            f"{API}/tasks/{tid}/findings/summary",
+            headers=human_headers())).json()
+        assert summary["empty"] is True
+        assert summary["auto_passed"] is True
+        assert summary["has_reviewers"] is False
+        assert summary["review_ready"] is True
+        approved = await client.post(f"{API}/tasks/{tid}/review",
+                                     json={"approve": True},
+                                     headers=human_headers())
+        assert approved.status_code == 200, approved.text
+
+
+async def _seed_no_reviewer_board(client, app, tid: str, *,
+                                  finding_status: str | None = None):
+    await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
+    await client.post(f"{API}/roles", json=role_payload("dev"), headers=auth_headers())
+    created = await client.post(f"{API}/tasks", json={
+        **task_payload(id_=tid), "assignees": ["dev"],
+        "issue_board_enabled": True,
+    }, headers=human_headers())
+    assert created.status_code == 201, created.text
+    patched = await client.patch(f"{API}/tasks/{tid}",
+                                 json={"status": "in_review"},
+                                 headers=human_headers())
+    assert patched.status_code == 200, patched.text
+    stamp = "2026-01-01T00:00:00+00:00"
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO task_finding_boards (task_id, status, created_at, "
+            "updated_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(task_id) DO UPDATE SET status='in_progress', "
+            "completed_at=NULL",
+            (tid, "in_progress", stamp, stamp))
+        if finding_status:
+            conn.execute(
+                "INSERT INTO task_findings (id, task_id, author_role, status, "
+                "severity, risk_type, created_at, updated_at) "
+                "VALUES (?,?,'reviewer',?,'high','injection',?,?)",
+                (f"F-{tid}", tid, finding_status, stamp, stamp))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_human_can_complete_no_reviewer_board_when_safe(client, app):
+    tid = "T-IB-HUMAN"
+    await _seed_no_reviewer_board(client, app, tid, finding_status="confirmed")
+
+    missing = await client.post(f"{API}/tasks/{tid}/findings/complete",
+                                json={"summary": " "}, headers=human_headers())
+    assert missing.status_code == 422, missing.text
+    completed = await client.post(
+        f"{API}/tasks/{tid}/findings/complete",
+        json={"summary": "人工确认最终汇总"}, headers=human_headers())
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == "completed"
+    assert completed.json()["completed_by"] == "human"
+
+    summary = (await client.get(f"{API}/tasks/{tid}/findings/summary",
+                                headers=human_headers())).json()
+    assert summary["board"]["status"] == "completed"
+    assert summary["final_summary"] == "人工确认最终汇总"
+    assert summary["human_can_complete"] is False
+    assert summary["review_ready"] is True
+
+    conn = open_conn(app.state.db_path)
+    try:
+        audit = conn.execute(
+            "SELECT payload_json FROM audit WHERE task_id=? "
+            "AND action='finding_board.complete'", (tid,)).fetchone()
+        comments = conn.execute(
+            "SELECT payload_json FROM activities WHERE task_id=? AND kind='comment'",
+            (tid,)).fetchall()
+    finally:
+        conn.close()
+    assert audit is not None
+    payload = json.loads(audit["payload_json"])
+    assert payload["by_human"] is True
+    assert payload["summary"] == "人工确认最终汇总"
+    assert any("人工完成" in (row["payload_json"] or "") for row in comments)
+
+    approved = await client.post(f"{API}/tasks/{tid}/review",
+                                 json={"approve": True}, headers=human_headers())
+    assert approved.status_code == 200, approved.text
+
+
+async def test_human_board_complete_forbidden_on_completed_reviewer_board(
+        client, app):
+    """Reviewer binding applies even after completion (fail-closed ordering)."""
+    reviewer = await _seed(client, app, "T-IB-REV-DONE")
+    completed = await client.post(
+        f"{API}/tasks/T-IB-REV-DONE/findings/complete",
+        json={"summary": "reviewer 已完成"}, headers=reviewer)
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == "completed"
+
+    forbidden = await client.post(
+        f"{API}/tasks/T-IB-REV-DONE/findings/complete",
+        json={"summary": "human 代劳"}, headers=human_headers())
+    assert forbidden.status_code == 403, forbidden.text
+
+    # Reviewer retry stays idempotent.
+    again = await client.post(
+        f"{API}/tasks/T-IB-REV-DONE/findings/complete",
+        json={"summary": "reviewer 已完成"}, headers=reviewer)
+    assert again.status_code == 200, again.text
+
+    # No-reviewer completed board keeps the idempotent human path.
+    tid = "T-IB-HUMAN-DONE"
+    await _seed_no_reviewer_board(client, app, tid, finding_status="confirmed")
+    first = await client.post(
+        f"{API}/tasks/{tid}/findings/complete",
+        json={"summary": "人工完成"}, headers=human_headers())
+    assert first.status_code == 200, first.text
+    retry = await client.post(
+        f"{API}/tasks/{tid}/findings/complete",
+        json={"summary": "人工完成"}, headers=human_headers())
+    assert retry.status_code == 200, retry.text
+
+
+async def test_human_board_complete_rejects_unsafe_states(client, app):
+    # Pending submitted finding: not safe for human completion.
+    tid = "T-IB-HUMAN-PENDING"
+    await _seed_no_reviewer_board(client, app, tid, finding_status="submitted")
+    pending = await client.post(
+        f"{API}/tasks/{tid}/findings/complete",
+        json={"summary": "提前结单"}, headers=human_headers())
+    assert pending.status_code == 409, pending.text
+    assert "decide all findings" in pending.text
+    summary = (await client.get(f"{API}/tasks/{tid}/findings/summary",
+                                headers=human_headers())).json()
+    assert summary["human_can_complete"] is False
+
+    # Bound reviewer: human must not bypass the reviewer flow.
+    await _seed(client, app, "T-IB-REVIEWER")
+    forbidden = await client.post(
+        f"{API}/tasks/T-IB-REVIEWER/findings/complete",
+        json={"summary": "human 代劳"}, headers=human_headers())
+    assert forbidden.status_code == 403, forbidden.text
+
+    # Non-reviewer agent still gets 403 (service permission is authoritative).
+    await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
+    await client.post(f"{API}/roles", json=role_payload("dev"), headers=auth_headers())
+    await client.post(f"{API}/roles", json=role_payload("auditor"), headers=auth_headers())
+    created = await client.post(f"{API}/tasks", json={
+        **task_payload(id_="T-IB-AGENT-DONE"), "assignees": ["dev"],
+        "issue_board_enabled": True,
+    }, headers=human_headers())
+    assert created.status_code == 201, created.text
+    dev = _agent_headers(app, "dev", "dev-board-complete-token")
+    denied = await client.post(
+        f"{API}/tasks/T-IB-AGENT-DONE/findings/complete",
+        json={"summary": "by dev"}, headers=dev)
+    assert denied.status_code == 403, denied.text
 
 
 async def test_confidence_zero_is_a_valid_value(client, app):

@@ -12,7 +12,9 @@ S3  decision step in ``submitted`` status with a pending packet
 S4  run ``suspended`` with ``suspend_kind='waiting_human'``
 S5  pending slice-level ``decision_requests`` row
 S6  legacy role->human mention with no human activity after it
-S7  issue board ``completed`` with at least one ``submitted`` finding
+S7  issue board genuinely waiting on a human: completed board with gating
+    submitted findings, or a no-reviewer enabled board awaiting human
+    completion/decision (empty no-reviewer boards auto-pass and never wait)
 S8  acceptance step (``accepts_task``) waiting on a pending human packet
 S9  failed step escalated after exhausting reworks (``rework_escalated``)
 
@@ -307,12 +309,13 @@ def completed_boards_with_submitted_findings(
         conn: sqlite3.Connection, *,
         task_ids: list[str] | tuple[str, ...] | None = None,
         task_statuses: tuple[str, ...] | None = None) -> list[dict]:
-    """S7: completed issue boards with at least one *gating* submitted finding.
+    """S7: issue boards genuinely waiting on a human decision.
 
     Delegates the wait predicate to :mod:`services.board_facts`, the single
-    owner of board-wait facts (task status, board status, gating submitted
-    findings, changes_requested, archived/terminal state). Kept as a thin
-    compatibility adapter for callers that still read the legacy dict shape.
+    owner of board-wait facts (task status/flag, board status, reviewers,
+    gating submitted/pending findings, changes_requested, empty auto-pass,
+    archived/terminal state). Kept as a thin compatibility adapter for callers
+    that still read the legacy dict shape.
     """
     from . import board_facts
 
@@ -730,23 +733,29 @@ def task_awaiting_human(
         require_in_progress: bool = True) -> HumanWait:
     """Is the task's latest workflow waiting on a human?
 
-    By default the derived state only exists for ``in_progress`` tasks whose
-    latest workflow is still running (S1-S6). S7 is board/task-level and keeps
-    applying when the latest workflow has already finished, because the human
-    still has to confirm the findings before the task can be reviewed.
+    By default workflow signals (S1-S6, S8/S9) only exist for ``in_progress``
+    tasks whose latest workflow is still running. S7 (board/finding waiting)
+    is final-review scoped: it applies to ``in_review`` tasks (and is already
+    restricted to actionable board states by :mod:`services.board_facts`),
+    even when the latest workflow has finished.
     """
     selected = _selected_signals(signals)
     task = _as_dict(task)
     if not _task_active(task):
         return NOT_WAITING
-    if require_in_progress and str(task.get("status") or "") != "in_progress":
+    status = str(task.get("status") or "") if task is not None else ""
+    if require_in_progress and status not in ("in_progress", "in_review"):
         return NOT_WAITING
 
     task_id = str(task.get("id") or "") if task is not None else ""
     latest = latest_workflow(conn, task_id) if task_id else None
     latest_id = str(latest["id"]) if latest is not None else None
 
-    if latest is not None and str(latest["status"]) == "running":
+    # Workflow-scoped waits remain in_progress-only in the default read model;
+    # an in_review task is already at the task-level human review gate.
+    workflow_scope = (not require_in_progress) or status == "in_progress"
+    if (workflow_scope and latest is not None
+            and str(latest["status"]) == "running"):
         matched = evaluate_workflow_signals(
             conn, [latest_id], signals=selected).get(latest_id)
         if matched is not None:
@@ -779,10 +788,12 @@ def task_awaiting_human_batch(
         t for t in tasks
         if t.get("id") and _task_active(t)
         and (not require_in_progress
-             or str(t.get("status") or "") == "in_progress")
+             or str(t.get("status") or "") in ("in_progress", "in_review"))
     ]
     if not eligible:
         return out
+    status_by_id = {str(t["id"]): str(t.get("status") or "")
+                    for t in eligible}
     ids = [str(t["id"]) for t in eligible]
     placeholders = _placeholders(ids)
 
@@ -796,17 +807,25 @@ def task_awaiting_human_batch(
                     FROM workflows WHERE task_id IN ({placeholders})
                 ) WHERE rn=1""", ids).fetchall():
         latest[str(row["task_id"])] = dict(row)
-    running_ids = [str(wf["id"]) for wf in latest.values()
-                   if str(wf["status"]) == "running"]
+    # Workflow-scoped signals keep the in_progress-only default scope.
+    workflow_ids = [
+        str(wf["id"]) for tid, wf in latest.items()
+        if str(wf["status"]) == "running"
+        and (not require_in_progress or status_by_id.get(tid) == "in_progress")
+    ]
 
     workflow_matches = evaluate_workflow_signals(
-        conn, running_ids, signals=selected)
+        conn, workflow_ids, signals=selected)
     task_matches = evaluate_task_signals(conn, ids, signals=selected)
 
     for tid in ids:
         wf = latest.get(tid)
         wid = str(wf["id"]) if wf is not None else None
-        matched = workflow_matches.get(wid) if wid is not None else None
+        matched = None
+        if (wid is not None
+                and (not require_in_progress
+                     or status_by_id.get(tid) == "in_progress")):
+            matched = workflow_matches.get(wid)
         if matched is None:
             matched = task_matches.get(tid)
         if matched is not None:

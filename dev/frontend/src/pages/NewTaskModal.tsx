@@ -24,7 +24,7 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
   const [channelOptions, setChannelOptions] = useState<Channel[]>(channels);
   const [channelId, setChannelId] = useState(defaultChannelId ?? "");
   const [newChannelName, setNewChannelName] = useState("");
-  const [issueBoard, setIssueBoard] = useState(false);
+  const [issueBoard, setIssueBoard] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const composingRef = useRef(false);
@@ -81,7 +81,7 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
           version: seed.published_version,
           name: seed.name,
         } : undefined,
-        issue_board_enabled: issueBoard || undefined,
+        issue_board_enabled: issueBoard,
       });
       onCreated(task);
     } catch (e) {
@@ -168,7 +168,7 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
             <input type="checkbox" checked={issueBoard}
               onChange={(e) => setIssueBoard(e.target.checked)} />
             <span className="field-label">启用问题板（安全审计 findings）
-              <Hint text="启用后任务详情会增加「问题板」页签，收集本任务排查出的安全问题。Cindy 会从已选角色中指定审核者；没有合适角色时会绑定现有角色或提案新建（仍需你批准）。所有问题分析完成并由你逐条确认真实/误报后，任务才能最终通过。" />
+              <Hint text="启用后任务详情会增加「问题板」页签，收集本任务排查出的安全问题。Cindy 会从已选角色中指定审查者；没有合适角色时会绑定现有角色或提案新建（仍需你批准）。高风险/阻断级 finding 需你逐条确认真实/误报，低风险可批量确认；问题板就绪且阻断级 finding 已决后任务才能最终通过。" />
             </span>
           </span>
         </label>

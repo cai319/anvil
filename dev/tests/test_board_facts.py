@@ -26,11 +26,13 @@ def conn(tmp_path):
 
 
 def _task(conn, tid="T1", *, status="in_review", archived_at=None,
-          title=None) -> None:
+          title=None, issue_board_enabled=False) -> None:
     conn.execute(
         "INSERT INTO tasks (id, title, status, archived_at, scope_paths_json, "
-        "acceptance_json, created_at, updated_at) VALUES (?,?,?,?,'[]','[]',?,?)",
-        (tid, title or f"task {tid}", status, archived_at, OLD, OLD))
+        "acceptance_json, issue_board_enabled, created_at, updated_at) "
+        "VALUES (?,?,?,?,'[]','[]',?,?,?)",
+        (tid, title or f"task {tid}", status, archived_at,
+         1 if issue_board_enabled else 0, OLD, OLD))
     conn.commit()
 
 
@@ -53,7 +55,7 @@ def _finding(conn, fid="F1", tid="T1", *, status="submitted",
 
 
 def test_completed_board_with_gating_submitted_finding_waits_on_human(conn):
-    _task(conn, status="in_review")
+    _task(conn, status="in_review", issue_board_enabled=True)
     _board(conn, status="completed")
     _finding(conn, status="submitted", severity="high")
 
@@ -68,6 +70,7 @@ def test_completed_board_with_gating_submitted_finding_waits_on_human(conn):
     assert fact.archived is False
     assert fact.waiting_for_human is True
     assert fact.inbox_board_card is True
+    assert fact.final_summary_card is True
     assert fact.suppresses_per_finding is True
     assert fact.as_board_dict() == {
         "task_id": "T1",
@@ -91,7 +94,8 @@ _ACTIVE = {"todo", "in_progress", "in_review"}
 
 def _seed_state(conn, *, task_status, board_status, findings, archived):
     _task(conn, status=task_status,
-          archived_at=OLD if archived else None)
+          archived_at=OLD if archived else None,
+          issue_board_enabled=board_status is not None)
     if board_status is not None:
         _board(conn, status=board_status)
     for index, spec in enumerate(findings):
@@ -101,10 +105,23 @@ def _seed_state(conn, *, task_status, board_status, findings, archived):
 
 def _expected_waiting(*, task_status, board_status, findings, archived):
     active = not archived and task_status not in ("done", "closed")
-    gating = any(status == "submitted" and severity == "high"
-                 for status, severity in findings)
+    pending = any(status in ("submitted", "draft") for status, _ in findings)
     rework = any(status == "changes_requested" for status, _ in findings)
-    return (board_status == "completed" and active and not rework and gating)
+    empty = not any(status != "withdrawn" for status, _ in findings)
+    if not active or rework:
+        return False
+    # S7/board waiting facts are actionable only at final review (in_review).
+    if task_status != "in_review":
+        return False
+    if board_status == "completed":
+        # Any pending decision (including low/info submitted) surfaces the
+        # final summary; confirmed/false_positive-only boards need no card.
+        return pending
+    if board_status is not None:
+        # incomplete enabled board, no bound reviewer: non-empty needs human.
+        return not empty
+    # legacy boardless task: any pending/submitted finding (including low/info)
+    return pending
 
 
 MATRIX_CASES = [
@@ -188,11 +205,12 @@ def test_board_facts_state_matrix(conn, task_status, board_status, findings,
         findings=findings, archived=archived)
     assert fact.waiting_for_human is waiting
     assert fact.inbox_board_card is (waiting and task_status == "in_review")
-    assert fact.suppresses_per_finding is (board_status is not None)
+    assert fact.final_summary_card is (waiting and task_status == "in_review")
+    assert fact.suppresses_per_finding is True
     assert fact.legacy_finding_card is (
-        board_status is None and active
-        and any(status == "submitted" and severity == "high"
-                for status, severity in findings))
+        board_status is None and active and task_status == "in_review"
+        and not any(status == "changes_requested" for status, _ in findings)
+        and any(status in ("submitted", "draft") for status, _ in findings))
 
     assert [f.task_id for f in board_facts.waiting_boards(conn)] == (
         ["T1"] if waiting else [])
@@ -217,10 +235,12 @@ def test_waiting_boards_filters_by_task_ids_and_statuses(conn):
         (OLD,))
     conn.commit()
 
+    # S7/waiting facts are final-review scoped: in_progress collection is not
+    # awaiting a human.
     assert [f.task_id for f in board_facts.waiting_boards(conn)] == [
-        "T-PROGRESS", "T-REVIEW"]
-    assert [f.task_id for f in board_facts.waiting_boards(
-        conn, task_ids=["T-PROGRESS"])] == ["T-PROGRESS"]
+        "T-REVIEW"]
+    assert board_facts.waiting_boards(
+        conn, task_ids=["T-PROGRESS"]) == []
     assert [f.task_id for f in board_facts.waiting_boards(
         conn, task_statuses=("in_review",))] == ["T-REVIEW"]
     assert board_facts.waiting_boards(conn, task_ids=[]) == []
@@ -251,6 +271,8 @@ def test_inbox_board_card_is_single_item_with_legacy_identity(conn):
     assert len(cards) == 1
     card = cards[0]
     assert card["id"] == "finding:T1"
+    # The board bucket is separate from the main decision count/badge.
+    assert collect_inbox(conn)["count"] == 0
     assert card["kind"] == "finding_board"
     assert card["object_type"] == "finding_board"
     assert card["task_id"] == "T1"
@@ -278,11 +300,6 @@ def test_inbox_board_matrix_hides_cards_outside_waiting_state(conn):
     _board(conn, "T-REOPEN", status="in_progress")
     _finding(conn, "F-RE", "T-REOPEN", status="submitted")
 
-    # only non-gating submitted findings.
-    _task(conn, "T-NONGATE", status="in_review")
-    _board(conn, "T-NONGATE", status="completed")
-    _finding(conn, "F-LOW", "T-NONGATE", status="submitted", severity="low")
-
     # archived / done / closed completed boards.
     _task(conn, "T-ARCH", status="in_review", archived_at=OLD)
     _task(conn, "T-DONE", status="done")
@@ -292,6 +309,20 @@ def test_inbox_board_matrix_hides_cards_outside_waiting_state(conn):
         _finding(conn, f"F-{tid}", tid, status="submitted")
 
     assert _finding_cards(conn) == []
+
+    # completed boards with only pending non-gating findings still surface the
+    # reviewer's final summary confirmation card.
+    _task(conn, "T-NONGATE", status="in_review", title="低风险汇总")
+    _board(conn, "T-NONGATE", status="completed")
+    _finding(conn, "F-LOW", "T-NONGATE", status="submitted", severity="low")
+    cards = _finding_cards(conn)
+    assert [card["id"] for card in cards] == ["finding:T-NONGATE"]
+    assert cards[0]["kind"] == "finding_board"
+    assert cards[0]["meta"]["finding_pending"] == 1
+    assert cards[0]["meta"]["gating_pending"] == 0
+    assert cards[0]["meta"]["final_summary"] == "待确认"
+    assert not any(
+        item["id"] == "review:T-NONGATE" for item in collect_inbox(conn)["items"])
 
 
 def test_inbox_board_matrix_archived_and_terminal_hide_legacy_cards(conn):
@@ -304,29 +335,157 @@ def test_inbox_board_matrix_archived_and_terminal_hide_legacy_cards(conn):
     assert _finding_cards(conn) == []
 
 
-@pytest.mark.parametrize("task_status", ["todo", "in_progress", "in_review"])
-def test_inbox_legacy_boardless_tasks_keep_per_finding_cards(
+@pytest.mark.parametrize("task_status", ["todo", "in_progress"])
+def test_inbox_legacy_boardless_tasks_have_no_intermediate_cards(
         conn, task_status):
     _task(conn, status=task_status)
     _finding(conn, fid="F-GATE", status="submitted", severity="high")
     _finding(conn, fid="F-LOW", status="submitted", severity="low")
     _finding(conn, fid="F-CONF", status="confirmed", severity="high")
 
+    assert _finding_cards(conn) == []
+
+
+def test_inbox_legacy_boardless_task_gets_one_summary_card_at_final_review(conn):
+    _task(conn, status="in_review")
+    _finding(conn, fid="F-GATE", status="submitted", severity="high")
+    _finding(conn, fid="F-GATE2", status="submitted", severity="critical")
+    _finding(conn, fid="F-LOW", status="submitted", severity="low")
+    _finding(conn, fid="F-CONF", status="confirmed", severity="high")
+
     cards = _finding_cards(conn)
 
-    assert [card["id"] for card in cards] == ["finding_item:F-GATE"]
-    assert cards[0]["kind"] == "finding"
-    assert cards[0]["object_type"] == "finding"
+    assert [card["id"] for card in cards] == ["finding:T1"]
+    assert cards[0]["kind"] == "finding_board"
+    assert cards[0]["object_type"] == "finding_board"
     assert cards[0]["task_id"] == "T1"
+    assert cards[0]["meta"]["finding_pending"] == 3
+    assert cards[0]["meta"]["finding_total"] == 4
+    assert cards[0]["meta"]["legacy"] is True
+    assert not any(card["kind"] == "finding" for card in cards)
+    # Summary card replaces the dead-end task review card while findings wait.
+    review_items = [i for i in collect_inbox(conn)["items"]
+                    if i["kind"] == "review"]
+    assert review_items == []
 
 
 def test_inbox_board_row_suppresses_per_finding_cards(conn):
     """Any board row suppresses per-finding cards, even a reopened board."""
-    _task(conn, status="in_progress")
+    _task(conn, status="in_progress", issue_board_enabled=True)
     _board(conn, status="in_progress")
     _finding(conn, status="submitted", severity="high")
 
     assert _finding_cards(conn) == []
+
+
+def test_inbox_no_reviewer_incomplete_board_card_only_at_final_review(conn):
+    _task(conn, status="in_progress", issue_board_enabled=True)
+    _board(conn, status="in_progress")
+    _finding(conn, fid="F1", status="confirmed", severity="high")
+    assert _finding_cards(conn) == []
+
+    conn.execute("UPDATE tasks SET status='in_review' WHERE id='T1'")
+    conn.commit()
+    cards = _finding_cards(conn)
+    assert [card["id"] for card in cards] == ["finding:T1"]
+    assert cards[0]["kind"] == "finding_board"
+    assert cards[0]["meta"]["human_can_complete"] is True
+    assert cards[0]["meta"]["finding_total"] == 1
+    assert cards[0]["meta"]["finding_pending"] == 0
+    assert cards[0]["meta"]["finding_summary"]
+    review_items = [i for i in collect_inbox(conn)["items"]
+                    if i["kind"] == "review"]
+    assert review_items == []
+
+
+def test_inbox_empty_auto_pass_board_has_no_card_but_keeps_review(conn):
+    _task(conn, status="in_review", issue_board_enabled=True)
+    _board(conn, status="in_progress")
+
+    body = collect_inbox(conn)
+    assert _finding_cards(conn) == []
+    assert any(i["id"] == "review:T1" for i in body["items"])
+
+
+def test_inbox_reviewer_incomplete_board_hides_board_and_review_cards(conn):
+    _task(conn, status="in_review", issue_board_enabled=True)
+    conn.execute(
+        "INSERT INTO task_reviewers (task_id, role_slug, source, added_at) "
+        "VALUES ('T1','auditor','human',?)", (OLD,))
+    conn.commit()
+    _board(conn, status="in_progress")
+    _finding(conn, fid="F1", status="submitted", severity="high")
+
+    body = collect_inbox(conn)
+    assert _finding_cards(conn) == []
+    # Dead-end review card suppressed until the reviewer completes the board.
+    assert not any(i["id"] == "review:T1" for i in body["items"])
+
+
+def test_inbox_enabled_task_without_board_row_is_not_legacy(conn):
+    _task(conn, status="in_review", issue_board_enabled=True)
+    _finding(conn, fid="F1", status="confirmed", severity="high")
+
+    cards = _finding_cards(conn)
+    assert [card["id"] for card in cards] == ["finding:T1"]
+    assert cards[0]["kind"] == "finding_board"
+    assert cards[0]["meta"]["legacy"] is False
+    assert cards[0]["meta"]["human_can_complete"] is True
+    body = collect_inbox(conn)
+    assert not any(i["id"] == "review:T1" for i in body["items"])
+
+
+def test_inbox_completed_board_with_low_finding_surfaces_final_summary(conn):
+    _task(conn, status="in_review", issue_board_enabled=True)
+    _board(conn, status="completed")
+    _finding(conn, fid="F-low", status="submitted", severity="low")
+
+    cards = _finding_cards(conn)
+    assert [card["id"] for card in cards] == ["finding:T1"]
+    assert cards[0]["kind"] == "finding_board"
+    assert cards[0]["meta"]["finding_pending"] == 1
+    assert cards[0]["meta"]["gating_pending"] == 0
+    body = collect_inbox(conn)
+    assert not any(i["id"] == "review:T1" for i in body["items"])
+
+    # Once every finding is decided there is no human decision pending: the
+    # summary card disappears and the ordinary final-review card returns.
+    conn.execute(
+        "UPDATE task_findings SET status='confirmed' WHERE id='F-low'")
+    conn.commit()
+    assert _finding_cards(conn) == []
+    assert any(i["id"] == "review:T1" for i in collect_inbox(conn)["items"])
+
+
+def test_inbox_legacy_boardless_low_findings_surface_one_summary_card(conn):
+    _task(conn, status="in_review", title="无板低风险")
+    _finding(conn, fid="F-low", status="submitted", severity="low")
+    _finding(conn, fid="F-info", status="submitted", severity="info")
+
+    cards = _finding_cards(conn)
+    assert [card["id"] for card in cards] == ["finding:T1"]
+    assert cards[0]["kind"] == "finding_board"
+    assert cards[0]["meta"]["legacy"] is True
+    assert cards[0]["meta"]["finding_pending"] == 2
+    assert cards[0]["meta"]["finding_total"] == 2
+    assert cards[0]["meta"]["gating_pending"] == 0
+    body = collect_inbox(conn)
+    assert not any(i["id"] == "review:T1" for i in body["items"])
+
+    conn.execute(
+        "UPDATE task_findings SET status='confirmed' WHERE id IN ('F-low','F-info')")
+    conn.commit()
+    assert _finding_cards(conn) == []
+    assert any(i["id"] == "review:T1" for i in collect_inbox(conn)["items"])
+
+
+def test_inbox_legacy_boardless_confirmed_only_has_no_summary_card(conn):
+    _task(conn, status="in_review")
+    _finding(conn, fid="F-ok", status="confirmed", severity="high")
+    _finding(conn, fid="F-fp", status="false_positive", severity="low")
+
+    assert _finding_cards(conn) == []
+    assert any(i["id"] == "review:T1" for i in collect_inbox(conn)["items"])
 
 
 def test_inbox_one_board_card_per_task(conn):
@@ -370,7 +529,7 @@ def test_wait_conclusions_agree_across_inbox_human_wait_and_reconcile(
     assert [i["task_id"] for i in board_cards] == (
         ["T1"] if fact.inbox_board_card else [])
     finding_cards = [i for i in items if i["kind"] == "finding"]
-    assert bool(finding_cards) is fact.legacy_finding_card
+    assert finding_cards == []
 
     task_row = dict(conn.execute(
         "SELECT id, title, status, archived_at FROM tasks WHERE id='T1'"
@@ -391,14 +550,13 @@ def test_wait_conclusions_agree_across_inbox_human_wait_and_reconcile(
     assert (batch.awaiting, batch.reason, batch.signal) == (
         single.awaiting, single.reason, single.signal)
 
-    # The default read-model scope still only derives S7 for in_progress
-    # tasks; in_review is already the task-level human review gate.
+    # S7 is final-review scoped: the default task read model derives it at
+    # in_review (while workflow signals remain in_progress-only).
     default_single = human_wait.task_awaiting_human(conn, task_row)
     default_batch = human_wait.task_awaiting_human_batch(
         conn, [task_row])["T1"]
-    expected_default = waiting and task_status == "in_progress"
-    assert default_single.awaiting is expected_default
-    assert default_batch.awaiting is expected_default
+    assert default_single.awaiting is waiting
+    assert default_batch.awaiting is waiting
 
     # Reconcile consumes workflow-scoped RECONCILE_SIGNALS only: a board-only
     # wait never exempts a trailing workflow (ADR-0015).

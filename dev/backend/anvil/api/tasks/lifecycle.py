@@ -140,21 +140,16 @@ def patch_task(tid: str, body: TaskPatch, force: bool = False,
     fields = body.model_dump(exclude_none=True)
     if "issue_board_enabled" in fields:
         if fields["issue_board_enabled"]:
-            running = conn.execute(
-                "SELECT 1 FROM workflows WHERE task_id=? AND status='running' LIMIT 1",
-                (tid,)).fetchone()
-            if task["status"] not in ("todo", "in_progress") or running is not None:
-                raise HTTPException(
-                    status_code=409,
-                    detail="issue board can only be enabled before the workflow starts")
-        else:
-            findings_count = conn.execute(
-                "SELECT COUNT(*) AS n FROM task_findings WHERE task_id=?", (tid,)
-            ).fetchone()["n"]
-            if findings_count and not force:
-                raise HTTPException(
-                    status_code=409,
-                    detail="task has findings; pass force=true to hide the issue board")
+            raise HTTPException(
+                status_code=409,
+                detail="issue board can only be enabled when creating the task")
+        findings_count = conn.execute(
+            "SELECT COUNT(*) AS n FROM task_findings WHERE task_id=?", (tid,)
+        ).fetchone()["n"]
+        if findings_count and not force:
+            raise HTTPException(
+                status_code=409,
+                detail="task has findings; pass force=true to hide the issue board")
     repos = fields.pop("knowledge_repos", None)
     if repos is not None:
         repos = [r if isinstance(r, dict) else {"repo": str(r)} for r in repos]

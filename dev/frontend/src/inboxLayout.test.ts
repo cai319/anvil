@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { InboxItem } from "./api/inbox";
 import type { Lesson } from "./api/lessons";
 import {
+  INBOX_BUCKETS,
   INBOX_KIND_META,
   bucketCounts,
   bucketOf,
   filterInbox,
+  findingBoardCardView,
+  findingBoardCountsText,
   groupInbox,
   hasExtraDetail,
   plainMarkdown,
@@ -53,7 +56,8 @@ describe("category buckets", () => {
   it("maps every kind to exactly one bucket", () => {
     expect(Object.keys(INBOX_KIND_META)).toHaveLength(20);
     expect(bucketOf("clarification")).toBe("decide");
-    expect(bucketOf("finding_board")).toBe("decide");
+    expect(bucketOf("finding_board")).toBe("board");
+    expect(bucketOf("finding")).toBe("board");
     expect(bucketOf("blocker")).toBe("follow");
     expect(bucketOf("review")).toBe("decide");
     expect(bucketOf("mention")).toBe("respond");
@@ -63,26 +67,39 @@ describe("category buckets", () => {
     expect(bucketOf("lesson")).toBe("decide");
   });
 
-  it("counts and filters all buckets", () => {
+  it("exposes the board bucket and removes the notice tab", () => {
+    expect(INBOX_BUCKETS.map((b) => b.key)).toEqual([
+      "all", "decide", "respond", "follow", "board",
+    ]);
+    expect(INBOX_BUCKETS.some((b) => (b.key as string) === "notice")).toBe(false);
+  });
+
+  it("counts all decision buckets and excludes board/notice from all", () => {
     const items = [
       item({ id: "1", kind: "review" }),
       item({ id: "2", kind: "mention" }),
       item({ id: "3", kind: "governance_block" }),
       item({ id: "4", kind: "delegation_request" }),
       item({ id: "5", kind: "draft" }),
-      item({ id: "6", kind: "notification" }),
+      item({ id: "6", kind: "finding_board" }),
+      item({ id: "7", kind: "finding" }),
+      item({ id: "8", kind: "notification" }),
     ];
-    expect(bucketCounts(items)).toEqual({
-      all: 6, decide: 2, respond: 1, follow: 2, notice: 1,
+    const counts = bucketCounts(items);
+    expect(counts).toEqual({
+      all: 5, decide: 2, respond: 1, follow: 2, board: 2,
     });
+    expect(counts).not.toHaveProperty("notice");
     expect(filterInbox(items, "follow").map((x) => x.id)).toEqual(["3", "4"]);
-    expect(filterInbox(items, "notice").map((x) => x.id)).toEqual(["6"]);
-    expect(filterInbox(items, "all")).toHaveLength(6);
+    expect(filterInbox(items, "board").map((x) => x.id)).toEqual(["6", "7"]);
+    expect(filterInbox(items, "all").map((x) => x.id)).toEqual([
+      "1", "2", "3", "4", "5",
+    ]);
   });
 });
 
-describe("notification rows", () => {
-  it("strips the actor prefix and explains that no reply is needed", () => {
+describe("legacy notification rows", () => {
+  it("are excluded from every inbox bucket", () => {
     const notice = item({
       id: "notification:T1:9",
       kind: "notification",
@@ -91,9 +108,93 @@ describe("notification rows", () => {
       task_id: "T1",
       meta: { sender: "pm", reply_required: false, notification: true },
     });
-    expect(primaryTextOf(notice)).toBe("进度：已完成第一步");
-    expect(secondaryOf(notice)).toBe("仅通知，无需回复");
-    expect(hasExtraDetail(notice)).toBe(false);
+    expect(filterInbox([notice], "all")).toEqual([]);
+    expect(bucketCounts([notice])).toEqual({
+      all: 0, decide: 0, respond: 0, follow: 0, board: 0,
+    });
+  });
+});
+
+describe("issue-board final summary card", () => {
+  const boardCard = item({
+    id: "finding:T1",
+    kind: "finding_board",
+    title: "问题板待确认 — 登录页修复",
+    task_id: "T1",
+    task_title: "登录页修复",
+    meta: {
+      total: 4,
+      pending: 3,
+      pending_gating: 2,
+      gating_pending: 2,
+      confirmed: 1,
+      false_positive: 0,
+      finding_total: 4,
+      finding_pending: 3,
+      finding_confirmed: 1,
+      finding_false_positive: 0,
+      finding_summary: "共 4 条 finding · 3 条待处理，1 条已确认，0 条误报",
+      final_summary: "最终安全汇总：高危 1 条已核实",
+      reviewers: ["auditor"],
+      has_reviewers: true,
+      human_can_complete: false,
+      empty: false,
+      auto_passed: false,
+      legacy: false,
+    },
+  });
+
+  it("surfaces reviewer summary and counts for the one final confirmation card", () => {
+    const view = findingBoardCardView(boardCard);
+    expect(view).toMatchObject({
+      total: 4,
+      pending: 3,
+      gatingPending: 2,
+      confirmed: 1,
+      falsePositive: 0,
+      reviewers: ["auditor"],
+      summary: "最终安全汇总：高危 1 条已核实",
+      finalSummary: "最终安全汇总：高危 1 条已核实",
+      humanCanComplete: false,
+      legacy: false,
+    });
+    const counts = findingBoardCountsText(view!);
+    expect(counts).toContain("共 4 条");
+    expect(counts).toContain("3 条待确认");
+    expect(counts).toContain("2 条阻断");
+    expect(counts).toContain("审查者 auditor");
+    expect(secondaryOf(boardCard)).toBe(counts);
+    expect(hasExtraDetail(boardCard)).toBe(true);
+  });
+
+  it("falls back to finding_summary when final_summary is empty", () => {
+    const view = findingBoardCardView(item({
+      id: "finding:T2",
+      kind: "finding_board",
+      meta: {
+        finding_pending: 3,
+        finding_summary: "共 3 条 finding · 3 条待处理",
+      },
+    }));
+    expect(view?.summary).toBe("共 3 条 finding · 3 条待处理");
+    expect(findingBoardCountsText(view!)).toContain("3 条待确认");
+  });
+
+  it("marks human-completable and legacy summary cards", () => {
+    const view = findingBoardCardView(item({
+      id: "finding:T3",
+      kind: "finding_board",
+      meta: {
+        finding_total: 1,
+        finding_pending: 0,
+        finding_summary: "共 1 条 finding · 0 条待处理，1 条已确认",
+        human_can_complete: true,
+        legacy: true,
+      },
+    }));
+    expect(view?.humanCanComplete).toBe(true);
+    expect(view?.legacy).toBe(true);
+    expect(findingBoardCountsText(view!)).toContain("可由人工完成结单");
   });
 });
 

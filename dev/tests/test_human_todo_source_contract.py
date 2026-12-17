@@ -140,6 +140,10 @@ L3_ONLY_SOURCES: frozenset[str] = frozenset({
     "step_wake_budget",
 })
 
+# v1.87.7 retires per-finding cards; the legacy source remains declared for
+# validation/projection/terminal cleanup but emits no derived drafts.
+LEGACY_EMPTY_DERIVE_SOURCES: frozenset[str] = frozenset({"finding"})
+
 
 def _per_source_snapshot() -> dict:
     return json.loads(_FIXTURE.read_text(encoding="utf-8"))["per_source"]
@@ -358,9 +362,14 @@ def test_derive_matches_ownership_and_only_emits_declared_shapes(
         f"swept source {definition.id} must declare derive")
     allowed = {shape.key for shape in definition.shapes}
     drafts = list(definition.derive(parity_conn))
-    assert drafts, (
-        f"swept source {definition.id} produced no draft on the fixture; "
-        "extend the fixture so every swept source is exercised")
+    if definition.id not in LEGACY_EMPTY_DERIVE_SOURCES:
+        assert drafts, (
+            f"swept source {definition.id} produced no draft on the fixture; "
+            "extend the fixture so every swept source is exercised")
+    else:
+        # v1.87.7: per-finding inbox cards are retired; the legacy source keeps
+        # its vocabulary/projection/terminal seams but derives nothing.
+        assert drafts == []
     for draft in drafts:
         assert draft.shape.key in allowed, (
             f"{definition.id} derived {draft.shape.key}, which it does not "

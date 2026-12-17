@@ -15,6 +15,7 @@ import {
 } from "./lobby/lobbyBoard";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
+import { promptReviewFeedback } from "../reviewFeedback";
 import { PageHeader } from "../components/ui";
 import { globalRoleState, type StatusTone } from "../roleStatus";
 import { TASK_STATUS_META, runStatusLabel } from "../statusPresentation";
@@ -93,7 +94,8 @@ function describe(a: Record<string, unknown>): Activity {
   };
 }
 
-async function moveTask(task: TaskListItem, target: TaskStatus): Promise<unknown> {
+async function moveTask(task: TaskListItem, target: TaskStatus,
+                        opts?: { feedback?: string }): Promise<unknown> {
   const s = task.status;
   if (s === target) return task;
   if (s === "todo" && target === "in_progress") {
@@ -106,7 +108,9 @@ async function moveTask(task: TaskListItem, target: TaskStatus): Promise<unknown
   }
   if (s === "in_progress" && target === "in_review") return api.submitTask(task.id);
   if (s === "in_review" && target === "done") return api.reviewTask(task.id, true);
-  if (s === "in_review" && target === "in_progress") return api.reviewTask(task.id, false);
+  if (s === "in_review" && target === "in_progress") {
+    return api.reviewTask(task.id, false, opts);
+  }
   if (s === "in_progress" && target === "todo") return api.unclaimTask(task.id);
   throw new Error(`不支持 ${s} -> ${target}`);
 }
@@ -434,6 +438,12 @@ export function Lobby() {
     setDragId(null);
     setDragAutoExpand(null);
     if (!task || task.status === target) return;
+    if (task.status === "in_review" && target === "in_progress") {
+      const feedback = await promptReviewFeedback();
+      if (feedback === null) return;
+      await act(task.id, () => moveTask(task, target, { feedback }));
+      return;
+    }
     await act(task.id, () => moveTask(task, target));
   };
 
@@ -485,7 +495,15 @@ export function Lobby() {
       act(task.id, () => api.submitTask(task.id));
       return;
     }
-    act(task.id, () => api.reviewTask(task.id, action === "approve"));
+    if (action === "reject") {
+      void (async () => {
+        const feedback = await promptReviewFeedback();
+        if (feedback === null) return;
+        await act(task.id, () => api.reviewTask(task.id, false, { feedback }));
+      })();
+      return;
+    }
+    act(task.id, () => api.reviewTask(task.id, true));
   };
 
   const renderCard = (task: TaskListItem) => (

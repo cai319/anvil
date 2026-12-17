@@ -353,7 +353,6 @@ _register("findings", {
     "external_submit_findings": FindingExternalResultOut,
     "external_submit_finding": FindingOut,
     "set_reviewers": FindingSummaryOut,
-    "enable_issue_board": FindingSummaryOut,
     "remove_reviewer": FindingSummaryOut,
 })
 

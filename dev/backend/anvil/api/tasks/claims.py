@@ -138,7 +138,9 @@ def review_task(tid: str, body: ReviewIn, request: Request, conn=Depends(get_db)
         result = services.tasks.review(
             conn, tid, body.approve, auth.role, feedback=body.feedback,
             rework_targets=body.rework_targets,
-            acceptance_criteria=body.acceptance_criteria)
+            acceptance_criteria=body.acceptance_criteria,
+            target_slice_id=body.target_slice_id,
+            target_step_id=body.target_step_id)
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:

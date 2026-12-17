@@ -8,9 +8,10 @@ when their live conditions still match:
 - supersede orphaned pending packets on terminated workflows;
 - close an ``in_progress`` task whose latest workflow is terminated and which
   has no other running workflow (#290 conditions);
-- clear ``review_rejected_at`` once rework completed after the rejection, i.e.
-  the latest workflow is ``done`` and the issue board (when enabled) completed
-  after the rejection (#289 convergence).
+- clear ``review_rejected_at`` once rework completed after the rejection:
+  for v1.87.7 routed slice feedback that means the routed reply run completed;
+  for legacy/non-routed flows the latest workflow is ``done`` and the issue
+  board (when enabled) completed after the rejection (#289 convergence).
 
 Every change goes through the existing single-writer helpers
 (``reviews.supersede_pending_packets``, ``tasks.close_after_workflow_termination``
@@ -22,7 +23,6 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..util import parse_utc
 from . import ledger, reviews
 from . import tasks as tasks_service
 
@@ -36,12 +36,6 @@ class UnknownTasksError(Exception):
     def __init__(self, task_ids: list[str]) -> None:
         self.task_ids = task_ids
         super().__init__("unknown task ids: " + ", ".join(task_ids))
-
-
-def _after(value, since) -> bool:
-    completed = parse_utc(value)
-    rejected = parse_utc(since)
-    return completed is not None and rejected is not None and completed > rejected
 
 
 def _latest_workflow(conn: sqlite3.Connection, tid: str):
@@ -73,32 +67,18 @@ def _close_eligible(task, latest, running: bool) -> bool:
             and latest["status"] == "terminated" and not running)
 
 
-def _board_completed_after(conn: sqlite3.Connection, tid: str, since) -> bool:
-    board = conn.execute(
-        "SELECT status, completed_at FROM task_finding_boards WHERE task_id=?",
-        (tid,)).fetchone()
-    return (board is not None and board["status"] == "completed"
-            and _after(board["completed_at"], since))
-
-
-def _clear_rejected_eligible(conn: sqlite3.Connection, task, latest,
-                             running: bool) -> bool:
+def _clear_rejected_eligible(conn: sqlite3.Connection, task) -> bool:
     rejected_at = task["review_rejected_at"]
     if not rejected_at:
         return False
     if task["status"] in ("done", "closed"):
         return False
-    if latest is None or latest["status"] != "done" or running:
-        return False
-    if task["issue_board_enabled"]:
-        # The board is the rework signal for issue-board tasks: it must have
-        # been completed after the rejection (#289).
-        return _board_completed_after(conn, task["id"], rejected_at)
-    # Without a board, the latest workflow itself must have completed after the
-    # rejection; an old done workflow that merely still exists did not finish
-    # the rework.
-    workflow_completed = latest["finished_at"] or latest["updated_at"]
-    return _after(workflow_completed, rejected_at)
+    # Shared with task_closeout: routed feedback converges only when its run
+    # completes; non-routed legacy flows use workflow/board completion.
+    from . import review_feedback
+
+    return review_feedback.rework_completed_after_rejection(
+        conn, task["id"], rejected_at)
 
 
 def _inspect(conn: sqlite3.Connection, task) -> dict:
@@ -110,7 +90,7 @@ def _inspect(conn: sqlite3.Connection, task) -> dict:
         actions.append("supersede_packets")
     if _close_eligible(task, latest, running):
         actions.append("close_task")
-    if _clear_rejected_eligible(conn, task, latest, running):
+    if _clear_rejected_eligible(conn, task):
         actions.append("clear_review_rejected_at")
     return {
         "task_id": task["id"],
@@ -211,8 +191,7 @@ def _apply_task(conn: sqlite3.Connection, task) -> list[str]:
         "SELECT id, title, status, review_rejected_at, issue_board_enabled "
         "FROM tasks WHERE id=?", (task["id"],)).fetchone()
     latest = _latest_workflow(conn, task["id"])
-    if current is not None and _clear_rejected_eligible(
-            conn, current, latest, _has_running_workflow(conn, task["id"])):
+    if current is not None and _clear_rejected_eligible(conn, current):
         rejected_at = current["review_rejected_at"]
         if tasks_service.update_task_fields(
                 conn, task["id"], fields={"review_rejected_at": None}):

@@ -282,10 +282,12 @@ async def test_human_ack_marks_only_human_delivery_read(client, app, seeded):
 
     sync_todos(client)
     inbox = await client.get(f"{API}/inbox", headers=human_headers())
-    item = next(i for i in inbox.json()["items"]
-                if i["kind"] == "notification")
+    assert not any(i["kind"] == "notification" for i in inbox.json()["items"])
+    notices = (await client.get(f"{API}/human-todos?kind=l4_notice",
+                                headers=human_headers())).json()["items"]
+    item = next(i for i in notices if i["task_id"] == "T-ACK")
     acked = await client.post(
-        f"{API}/inbox/ack", json={"item_id": item["id"]},
+        f"{API}/inbox/ack", json={"todo_id": item["id"]},
         headers=human_headers())
     assert acked.status_code == 200, acked.text
 

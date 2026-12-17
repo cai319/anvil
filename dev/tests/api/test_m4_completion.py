@@ -95,8 +95,13 @@ async def test_reminder_cron_crud(client):
 
 async def test_reminder_when_condition_fires(client):
     await _seed(client)
-    await client.post(f"{API}/tasks", json={"id": "T-COND", "title": "条件任务"},
-                      headers=auth_headers())
+    # 绑定执行角色：tick 自动唤醒的是 qa-role，而不是 planner/onboarding；
+    # v1.87.7 起活跃 planner run 期间 claim 会被 planning_conflict 拒绝。
+    created = await client.post(
+        f"{API}/tasks",
+        json={"id": "T-COND", "title": "条件任务", "assignees": ["qa-role"]},
+        headers=auth_headers())
+    assert created.status_code == 201, created.text
     await client.post(f"{API}/reminders", json={
         "role_slug": "qa-role", "kind": "when", "when_condition": "T-COND",
         "prompt": "任务完成了，检查后续",
@@ -107,9 +112,12 @@ async def test_reminder_when_condition_fires(client):
     runs = await _run_details(client, auth_headers())
     assert not any(run.get("prompt") == "任务完成了，检查后续" for run in runs)
 
-    await client.post(f"{API}/tasks/T-COND/claim", json={}, headers=auth_headers())
-    await client.post(f"{API}/tasks/T-COND/submit", json={}, headers=auth_headers())
-    await client.post(f"{API}/tasks/T-COND/review", json={"approve": True}, headers=human_headers())
+    claimed = await client.post(f"{API}/tasks/T-COND/claim", json={}, headers=auth_headers())
+    assert claimed.status_code == 200, claimed.text
+    submitted = await client.post(f"{API}/tasks/T-COND/submit", json={}, headers=auth_headers())
+    assert submitted.status_code == 200, submitted.text
+    reviewed = await client.post(f"{API}/tasks/T-COND/review", json={"approve": True}, headers=human_headers())
+    assert reviewed.status_code == 200, reviewed.text
     await client.post(f"{API}/control/tick", headers=auth_headers())
     runs = await _run_details(client, auth_headers())
     assert any(run.get("prompt") == "任务完成了，检查后续" for run in runs)

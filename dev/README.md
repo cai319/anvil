@@ -100,17 +100,27 @@ dev/scripts/verify-acceptance.sh            # 跑全部验收套件并打印覆�
 dev/scripts/verify-acceptance.sh --list     # 只打印覆盖清单
 ```
 
-脚本读取 `dev/contracts/acceptance_baseline.json`，按票面 ①–⑤ 执行既有回归测试和
-本票补充的验收用例，逐项输出 PASS/FAIL 与测试数：
+脚本读取 `dev/contracts/acceptance_baseline.json`，执行当前 **㉓ 个验收区域**（①–㉓）
+的既有回归测试和补充验收用例，逐项输出 PASS/FAIL 与测试数。前五区为原始基线：
 
 1. ① `subagent_hint`：默认冷唤醒包注入/不注入矩阵（hinted、unhinted、能力不足、Codex）、步骤标记读取、流读取对非对象 `message` 的容错；
-2. ② 收件箱问题板：一任务一条 `finding_board` 卡、仅 `in_review`、有板无逐条 finding 卡、遗留无板任务保留逐条卡、archived/done/closed 隐藏、kind/标题与 API 字段；
+2. ② 收件箱问题板（v1.87.7 口径）：最终阶段一任务至多一张 `finding_board` 最终汇总卡（独立 `board` 桶，不计入 `/inbox` count/主徽章）、仅 pending/submitted（含 low/info）时展示汇总卡、全部 confirmed/false_positive 后不出板卡、收集中间无 per-finding/board/review 卡、空板无 reviewer 自动放行且保留评审卡、无 reviewer 非空板可由 human 安全结单、问题板/门控未就绪不出死路评审卡、legacy 无板任务最终只一张汇总卡、archived/done/closed 隐藏、kind/标题与 API 字段；
 3. ③ 证据 TTL：上游证据免 24h TTL、本步骤过期仍阻塞、显式重供刷新、escalate 带证据（service/API/CLI）、历史包前缀回退、`evidence_missing` 解析上游、API `stale_evidence`；
 4. ④ 配额失败：退出码 0/None 与看门狗停滞分类、运行时熔断/incident、provider 类 non-retryable、每 incident 一张升级卡、非配额 `step_failure` 非阻塞待办、恢复并重试只重置 failed 步骤；
 5. ⑤ 契约与 CI 守卫：OpenAPI 成功响应类型化与 digest 同步、import layering lint、task API contract、前端 tsc + vitest（含 `src/jsxTextSpacing.test.ts`）。
 
-CI 由现有 job 覆盖同一组用例，无需单独验收 job：backend job 跑完整
-`dev/scripts/test.sh -q`（包含全部验收 pytest 用例）、`sync_openapi.py --check` 与
+其余 ⑥–㉒ 覆盖 v1.87.4–v1.87.6 的架构深化、性能/后台 job、历史回归映射与
+澄清问题生命周期（#458）等；区域 ⑳ 为最终历史回归与性能门禁，㉒ 为澄清简报生命周期。
+v1.87.7 新增区域 ㉓ `task execution gates, board closeout & inbox convergence (#465)`：
+任务执行门控（claim/submit/planner）、问题板创建时启用与后启用移除、空板自动放行/
+人工结单/死路抑制、收件箱决策化/独立 board 桶/最终汇总卡、终审驳回反馈路由与
+前端检查（`src/inboxLayout.test.ts`、`src/issueBoard.test.ts`、`src/api/tasks.test.ts`、
+`src/reviewFeedback.test.ts`）。
+完整清单可运行 `dev/scripts/verify-acceptance.sh --list`。
+
+CI 有专门的 `acceptance` job 运行 `dev/scripts/verify-acceptance.sh`，并在 backend 与
+acceptance job 都执行离线澄清回放 `python dev/scripts/clarify_replay.py --offline --json`；
+backend job 另跑完整 `dev/scripts/test.sh -q`、`sync_openapi.py --check` 与
 `python -m scripts.import_lint`；frontend job 跑 `npm run build` + `npm test`（包含
 vitest 与 JSX text spacing 测试）。
 
@@ -161,6 +171,8 @@ anvil --help
 
 # v1.51：Cindy 澄清 / 角色 RSI / 运行时提案
 anvil task clarify $ANVIL_TASK_ID --file brief.json   # 仅更新简报草稿；确认/跳过在 Web
+anvil task clarify $ANVIL_TASK_ID --resolve q1 --folded-into acceptance  # #458 收束已答复问题
+anvil task create --title "..." --issue-board --assignees auditor  # v1.87.7 仅创建时启用问题板
 anvil rsi show --role <slug>
 anvil runtime proposals
 anvil role export <slug> --version <n>
@@ -188,11 +200,18 @@ Windows 安装、运行时发现和 `claude.exe` 注意事项见根 README 的�
 - 频道（`workspaces`）是任务的上一层归属，不是聊天室；执行工作区是任务运行时的 worktree；
   角色工作区是 `agents/<slug>/` 私有 home。三者不要混用。
 - Cindy 澄清五态：`none / in_progress / confirmed / skipped / stale`；`in_progress` 与
-  `stale` 时不能创建 workflow / workflow_revision 草案，也不能直接拉起执行 run。
+  `stale` 时不能创建 workflow / workflow_revision 草案、不能直接拉起执行 run，且
+  service 层拒绝 `task claim`/`task submit`/planner 启动；`plan_first` 且 `todo` 的
+  任务 claim 需简报已 `confirmed`/`skipped`。
 - 角色建议门禁：pending `role_suggestion` 阻塞 workflow 审批；`create_bind` 批准时创建并
   绑定角色，`authorize` 只授权 planner 创建/绑定，完成前审批保持锁定。
-- 收件箱 `@human` 提醒按 `(task_id, role_slug)` 各自保留最新一条；只有 `role_slug=human`
+- 收件箱（v1.87.7）：`/inbox` 只放需要 human 决策的 L1/L2（问题板确认在独立 `board`
+  桶，不在「全部」）；L4 通知/SLA 不进 `/inbox`，留在 `/human-todos` 与时间线。
+  `@human` 提醒按 `(task_id, role_slug)` 各自保留最新一条；只有 `role_slug=human`
   的活动算回应。
+- 问题板（v1.87.7）：仅创建任务时启用（Web 默认勾选）；空板无 reviewer 终审自动放行；
+  无 reviewer 非空板全部已决时 human 可安全结单；终审只被未决 gating findings 阻断；
+  终审驳回反馈路由到 workflow 物理切片会话（不改 workflow 定义，不走 `task submit` 重交）。
 - 角色思考强度默认：Cindy `max`，其他角色 `high`；修改不热切换已有常驻进程。
 - 完整状态机、dispatch、协作协议、subagent 观测和知识作用域等设计细节见本地设计文档
   （`design.md`、`docs/superpowers/`、`docs/adr/`、`dev/architecture-*` 等，不随仓库发布）。
@@ -203,6 +222,6 @@ Windows 安装、运行时发现和 `claude.exe` 注意事项见根 README 的�
 - CLI：[docs/cli-reference.md](../docs/cli-reference.md)
 - 问题板：[docs/issue-board.md](../docs/issue-board.md)
 - 术语：本地 `GLOSSARY.md`（开发者契约，不随仓库发布）
-- 变更记录：`docs/v*-release.md`；最新 [v1.87.6](../docs/v1.87.6-release.md)
-  （上一版：[v1.87.4](../docs/v1.87.4-release.md)、[v1.87.3](../docs/v1.87.3-release.md)、[v1.87.2](../docs/v1.87.2-release.md)、[v1.87.1](../docs/v1.87.1-release.md)、[v1.87.0](../docs/v1.87.0-release.md)）
+- 变更记录：`docs/v*-release.md`；最新 [v1.87.7](../docs/v1.87.7-release.md)
+  （上一版：[v1.87.6](../docs/v1.87.6-release.md)、[v1.87.5](../docs/v1.87.5-release.md)、[v1.87.4](../docs/v1.87.4-release.md)、[v1.87.3](../docs/v1.87.3-release.md)、[v1.87.2](../docs/v1.87.2-release.md)、[v1.87.1](../docs/v1.87.1-release.md)、[v1.87.0](../docs/v1.87.0-release.md)）
 - 测试说明：[tests/README.md](tests/README.md)

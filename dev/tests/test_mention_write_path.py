@@ -166,7 +166,7 @@ def test_plain_mention_does_not_persist_an_event_key(conn):
 @pytest.mark.parametrize("context", NOTIFY_CONTEXTS,
                          ids=lambda ctx: ctx.value)
 def test_notify_context_is_notification_and_keeps_run_parked(conn, context):
-    """E4a notices land in the notification bucket but park the sender's run."""
+    """E4a notices are L4 (not delivered in /inbox) but park the sender's run."""
     tasks_service.mention(
         conn, "T-W", "dev", "human", f"系统通知：{context.value}", context=context)
 
@@ -179,9 +179,16 @@ def test_notify_context_is_notification_and_keeps_run_parked(conn, context):
 
     box = collect_inbox(conn)
     assert box["count"] == 0
-    assert box["notice_count"] == 1
-    notice = next(i for i in box["items"] if i["kind"] == "notification")
-    assert notice["meta"]["reply_required"] is False
+    assert box["notice_count"] == 0
+    assert box["items"] == []
+    # The L4 notice record still exists for /human-todos and governance.
+    from anvil.services import human_todos
+    activity_id = conn.execute(
+        "SELECT MAX(id) AS id FROM activities WHERE task_id='T-W'").fetchone()["id"]
+    notice_todo = human_todos.get(
+        conn, ("mention", str(activity_id), "acknowledge_notice"))
+    assert notice_todo is not None
+    assert notice_todo.kind.value == "l4_notice"
 
     # The sender remains awaiting a human: both bounded and timeline lookups
     # still see the parked mention.

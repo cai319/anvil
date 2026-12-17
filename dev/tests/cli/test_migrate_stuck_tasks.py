@@ -303,6 +303,66 @@ def test_review_rejected_cleared_only_when_rework_completed_after_rejection(
         check.close()
 
 
+def _routed_feedback_audit(conn, tid: str, run_id: str) -> None:
+    conn.execute(
+        "INSERT INTO audit (role_slug, task_id, action, payload_json, created_at) "
+        "VALUES ('human', ?, 'review.feedback_routed', ?, ?)",
+        (tid, json.dumps({
+            "mode": "slice_session",
+            "reply_run_id": run_id,
+            "rejected_at": OLD,
+        }), RECENT))
+
+
+def _reply_run(conn, rid: str, tid: str, *, status: str,
+               ended_at: str | None = None) -> None:
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, started_at, ended_at) "
+        "VALUES (?, 'analyst', ?, ?, ?, ?)",
+        (rid, tid, status, OLD, ended_at))
+
+
+def test_routed_feedback_completion_clears_review_rejected_at(tmp_path):
+    """v1.87.7: routed slice feedback converges on its completed reply run."""
+    path, conn = _connect(tmp_path)
+    _task(conn, "T-FB", review_rejected_at=OLD, issue_board_enabled=0)
+    # Workflow finished before the rejection: legacy convergence would hold.
+    _workflow(conn, "W-FB", "T-FB", status="done",
+              finished_at=BEFORE_REJECTION)
+    _reply_run(conn, "R-FB", "T-FB", status="completed", ended_at=RECENT)
+    _routed_feedback_audit(conn, "T-FB", "R-FB")
+
+    # Still-active routed feedback holds even if a workflow finished earlier.
+    _task(conn, "T-FB-HOLD", review_rejected_at=OLD, issue_board_enabled=0)
+    _workflow(conn, "W-FB-HOLD", "T-FB-HOLD", status="done",
+              finished_at=BEFORE_REJECTION)
+    _reply_run(conn, "R-FB-HOLD", "T-FB-HOLD", status="running")
+    _routed_feedback_audit(conn, "T-FB-HOLD", "R-FB-HOLD")
+    conn.commit()
+    conn.close()
+
+    dry = _invoke(path, "--json")
+    assert dry.exit_code == 0, dry.output
+    items = {i["task_id"]: i for i in json.loads(dry.stdout)["items"]}
+    assert "clear_review_rejected_at" in items["T-FB"]["recommended_actions"]
+    assert "clear_review_rejected_at" not in (
+        items["T-FB-HOLD"]["recommended_actions"])
+
+    result = _invoke(
+        path, "--apply", "--task-ids", "T-FB,T-FB-HOLD", "--json")
+    assert result.exit_code == 0, result.output
+    check = db.open_conn(str(path))
+    try:
+        assert check.execute(
+            "SELECT review_rejected_at FROM tasks WHERE id='T-FB'"
+        ).fetchone()[0] is None
+        assert check.execute(
+            "SELECT review_rejected_at FROM tasks WHERE id='T-FB-HOLD'"
+        ).fetchone()[0] == OLD
+    finally:
+        check.close()
+
+
 def test_closing_rejected_stuck_task_clears_review_rejected_at(tmp_path):
     """Closing must clear the rejection flag so later dry-runs converge."""
     path, conn = _connect(tmp_path)
