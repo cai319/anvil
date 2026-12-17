@@ -14,11 +14,11 @@ router = ContractRouter()
 @router.get("/inbox")
 def get_inbox(conn=Depends(get_db),
               auth: Auth = Depends(require_human)):
-    """聚合人机决策点与仅通知消息。
+    """聚合人类决策点（L1/L2）；L4 仅通知不进入收件箱。
 
-    ``count`` 只统计需要人类动作的条目；仅通知条目在 ``items`` 中
-    ``kind="notification"``，计入 ``notice_count``，可手动「已阅」。
-    操作复用现有端点；仅通知的已阅走 ``POST /inbox/ack``。
+    ``count`` 只统计需要人类动作的条目；``notice_count`` 保留兼容值 0。
+    L4 记录仍在 ``/human-todos``、时间线与审计中；旧通知的已阅仍可通过
+    ``POST /inbox/ack`` 完成。
     """
     return services.inbox.collect(conn)
 

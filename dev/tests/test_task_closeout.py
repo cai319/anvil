@@ -260,3 +260,80 @@ def test_blocker_summary_lists_every_blocker(conn):
 
     assert "findings_not_decided" in summary
     assert "deliverables_missing" in summary
+
+
+# ---------------------------------------------------------------------------
+# v1.87.7: empty auto-pass + no-reviewer human-resolvable closeout
+# ---------------------------------------------------------------------------
+
+def test_empty_board_without_reviewers_auto_passes_closeout(conn):
+    _task(conn, tid="T-EMPTY", status="in_review", board=1)
+    _workflow(conn, tid="T-EMPTY", wid="W-EMPTY")
+    conn.commit()
+
+    outcome = task_closeout.decide_closeout(conn, "T-EMPTY")
+
+    assert outcome.action is CloseoutAction.READY_FOR_HUMAN
+    assert outcome.ready
+
+
+def test_empty_board_without_reviewers_auto_passes_direct_done(conn):
+    _task(conn, tid="T-EMPTY-DONE", status="in_progress", board=1)
+    conn.execute(
+        "INSERT INTO task_finding_boards (task_id, status, created_at, updated_at) "
+        "VALUES ('T-EMPTY-DONE','in_progress',?,?)", (NOW, NOW))
+    conn.commit()
+
+    outcome = task_closeout.decide_closeout(
+        conn, "T-EMPTY-DONE", direct_done=True)
+
+    assert outcome.action is CloseoutAction.DONE
+    assert outcome.ready
+
+
+def test_empty_board_with_reviewer_still_blocks_closeout(conn):
+    _task(conn, tid="T-EMPTY-REV", board=1)
+    _workflow(conn, tid="T-EMPTY-REV", wid="W-EMPTY-REV")
+    conn.execute(
+        "INSERT INTO task_reviewers (task_id, role_slug, source, added_at) "
+        "VALUES ('T-EMPTY-REV','auditor','human',?)", (NOW,))
+    conn.execute(
+        "INSERT INTO task_finding_boards (task_id, status, created_at, updated_at) "
+        "VALUES ('T-EMPTY-REV','in_progress',?,?)", (NOW, NOW))
+    conn.commit()
+
+    outcome = task_closeout.decide_closeout(
+        conn, "T-EMPTY-REV", direct_done=True)
+
+    assert outcome.action is CloseoutAction.RECOVER_AGENT
+    assert outcome.recovery is not None
+    assert outcome.recovery.reviewer_roles == ("auditor",)
+
+
+def test_no_reviewer_incomplete_board_is_human_resolvable_not_platform(conn):
+    _task(conn, tid="T-HUMAN-BOARD", board=1)
+    _workflow(conn, tid="T-HUMAN-BOARD", wid="W-HUMAN-BOARD")
+    conn.execute(
+        "INSERT INTO task_finding_boards (task_id, status, created_at, updated_at) "
+        "VALUES ('T-HUMAN-BOARD','in_progress',?,?)", (NOW, NOW))
+    conn.execute(
+        "INSERT INTO task_findings (id, task_id, author_role, status, "
+        "severity, risk_type, created_at, updated_at) "
+        "VALUES ('F1','T-HUMAN-BOARD','reviewer','confirmed','high',"
+        "'injection',?,?)", (NOW, NOW))
+    conn.commit()
+
+    outcome = task_closeout.decide_closeout(
+        conn, "T-HUMAN-BOARD", direct_done=True)
+
+    assert outcome.action is CloseoutAction.AWAIT_HUMAN
+    assert outcome.owner == "human"
+    assert outcome.recovery is None
+    assert [b.code for b in outcome.blockers] == [
+        "issue_board_not_completed"]
+    assert "human" in task_closeout.blocker_summary(outcome)
+    assert task_closeout.apply_closeout(conn, outcome) is False
+    ops = conn.execute(
+        "SELECT COUNT(*) AS n FROM human_todos "
+        "WHERE task_id='T-HUMAN-BOARD' AND kind='l3_ops'").fetchone()["n"]
+    assert ops == 0

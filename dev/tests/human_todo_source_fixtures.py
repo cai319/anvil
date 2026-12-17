@@ -119,8 +119,8 @@ def seed_parity_fixture(conn):
     _packet(conn, "P-GATE", "W-GATE", "T-GATE", "STEP-G", kind="gate")
     conn.execute("UPDATE gate_packets SET evidence_json=? WHERE id='P-GATE'",
                  (json.dumps([{"kind": "diff", "ref": "gate"}]),))
-    # per-finding confirm (no board) with finding evidence
-    _task(conn, "T-FIND", status="in_progress")
+    # legacy boardless finding at final review: one synthesized summary card
+    _task(conn, "T-FIND", status="in_review")
     _finding(conn, "F-HIGH", "T-FIND", severity="high")
     conn.execute("UPDATE task_findings SET evidence_json=? WHERE id='F-HIGH'",
                  (json.dumps([{"kind": "scan", "ref": "finding"}]),))

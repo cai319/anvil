@@ -220,12 +220,24 @@ def _build_recovery(conn: sqlite3.Connection, task_id: str,
 def _classify(conn: sqlite3.Connection, task_id: str,
               phase: ReadinessPhase,
               readiness: TaskReadiness) -> CloseoutOutcome:
+    from . import findings as findings_service
+
     blockers = list(readiness.blockers)
     codes = {b.code for b in blockers}
     recover = [b for b in blockers if b.code in RECOVER_CODES]
     human = [b for b in blockers if b.code in HUMAN_CODES]
     platform = [b for b in blockers if b.code in PLATFORM_CODES]
     wait = [b for b in blockers if b.code in WAIT_CODES]
+
+    # v1.87.7: an incomplete issue board with no bound reviewer is human-
+    # resolvable (human can safely complete it), never a platform recovery.
+    if recover and not findings_service.reviewer_roles(conn, task_id):
+        human_board = [
+            b for b in recover
+            if b.code == "issue_board_not_completed"]
+        if human_board:
+            human.extend(human_board)
+            recover = [b for b in recover if b not in human_board]
 
     recovery = _build_recovery(conn, task_id, recover) if recover else None
     if recover and (_recovery_attempts(conn, task_id, {b.code for b in recover})

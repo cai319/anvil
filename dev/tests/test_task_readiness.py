@@ -26,13 +26,17 @@ def conn(tmp_path):
     c.close()
 
 
-def _task(conn, tid="T1", *, status="in_progress", board=False):
+def _task(conn, tid="T1", *, status="in_progress", board=False, reviewers=()):
     now = now_iso()
     conn.execute(
         "INSERT INTO tasks (id,title,status,issue_board_enabled,created_at,updated_at) "
         "VALUES (?,?,?,?,?,?)",
         (tid, "t", status, 1 if board else 0, now, now),
     )
+    for role in reviewers:
+        conn.execute(
+            "INSERT INTO task_reviewers (task_id, role_slug, source, added_at) "
+            "VALUES (?,?,?,?)", (tid, role, "human", now))
     conn.commit()
 
 
@@ -148,7 +152,7 @@ def test_enter_review_ignores_board_when_disabled(conn):
 
 
 def test_enter_review_blocks_when_board_incomplete(conn):
-    _task(conn, board=True)
+    _task(conn, board=True, reviewers=("reviewer",))
     _board(conn, status="in_progress")
 
     readiness = evaluate_task_readiness(conn, "T1", ReadinessPhase.ENTER_REVIEW)
@@ -159,6 +163,29 @@ def test_enter_review_blocks_when_board_incomplete(conn):
         "complete before approving the task")
     assert readiness.blockers[0].evidence["task_id"] == "T1"
     assert readiness.blockers[0].evidence["board_status"] == "in_progress"
+
+
+@pytest.mark.parametrize("with_board_row", [True, False])
+def test_empty_board_without_reviewers_auto_passes_both_phases(
+        conn, with_board_row):
+    """v1.87.7: empty board + no reviewer never deadlocks either phase."""
+    _task(conn, status="in_progress", board=True)
+    if with_board_row:
+        _board(conn, status="in_progress")
+
+    assert evaluate_task_readiness(
+        conn, "T1", ReadinessPhase.ENTER_REVIEW).ready is True
+    assert evaluate_task_readiness(
+        conn, "T1", ReadinessPhase.FINAL_REVIEW).ready is True
+
+
+def test_empty_board_with_reviewer_blocks_until_reviewer_completes(conn):
+    _task(conn, board=True, reviewers=("reviewer",))
+    _board(conn, status="in_progress")
+
+    assert _codes(evaluate_task_readiness(
+        conn, "T1", ReadinessPhase.FINAL_REVIEW)) == [
+            "issue_board_not_completed"]
 
 
 def test_enter_review_allows_submitted_findings(conn):
@@ -203,7 +230,7 @@ def test_final_review_ready_when_board_and_findings_are_decided(conn):
 
 
 def test_final_review_blocks_when_board_incomplete(conn):
-    _task(conn, board=True)
+    _task(conn, board=True, reviewers=("reviewer",))
     _board(conn, status="in_progress")
 
     readiness = evaluate_task_readiness(conn, "T1", ReadinessPhase.FINAL_REVIEW)
@@ -446,7 +473,7 @@ def test_acceptance_blocks_on_current_workflow_without_exclusion(conn):
 
 
 def test_enter_review_blocker_order(conn):
-    _task(conn, status="in_review", board=True)
+    _task(conn, status="in_review", board=True, reviewers=("reviewer",))
     _board(conn, status="in_progress")
     _child(conn, "C1")
     _workflow(conn, "W1", status="running")
@@ -460,7 +487,7 @@ def test_enter_review_blocker_order(conn):
 
 
 def test_final_review_blocker_order(conn):
-    _task(conn, board=True)
+    _task(conn, board=True, reviewers=("reviewer",))
     _board(conn, status="in_progress")
     _child(conn, "C1")
     _workflow(conn, "W1", status="running")

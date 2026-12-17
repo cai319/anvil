@@ -40,7 +40,7 @@
     {
       "id": "issue-board-one-card-and-hidden-states",
       "area": "issue_board_inbox",
-      "historical_fix": "One finding_board inbox card per in_review task; suppress per-finding cards; hide archived/done/closed; keep reconcile workflow-scoped.",
+      "historical_fix": "One board-level final summary card per in_review task; no intermediate per-finding/board cards (legacy boardless synthesizes one summary at final review); empty no-reviewer boards auto-pass; dead-end review cards suppressed; hide archived/done/closed; keep reconcile workflow-scoped.",
       "source": "docs/v1.87.2-release.md (area 2); v1.87.1 production fix 1",
       "status": "covered",
       "acceptance_area": "2",

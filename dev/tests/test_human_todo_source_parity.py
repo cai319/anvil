@@ -104,8 +104,9 @@ def test_derive_all_yields_sources_in_catalogue_order():
     finally:
         conn.close()
 
-    catalogue_order = [definition.id for definition in sources.sources()
-                       if definition.derive is not None]
+    catalogue_order = [
+        definition.id for definition in sources.sources()
+        if definition.derive is not None and definition.id != "finding"]
     assert seen == catalogue_order
 
 

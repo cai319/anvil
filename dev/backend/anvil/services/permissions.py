@@ -371,6 +371,21 @@ def _reviewer_only(action: str, actor: Actor, obj: Target,
     return denied if denied is not None else _allow(action)
 
 
+def _finding_board_complete(action: str, actor: Actor, obj: Target,
+                            stage: Stage) -> PermissionDecision:
+    """Reviewer flow unchanged; human fallback safety is enforced in service.
+
+    The service owns the DB-backed safety check (no bound reviewer and all
+    findings decided); this pure rule only says which actor kinds may call.
+    """
+    if _kind(actor) == "human":
+        return _allow(action)
+    denied = _reviewer_gate(
+        action, actor,
+        message="only task reviewers or a human can complete the issue board")
+    return denied if denied is not None else _allow(action)
+
+
 # --- evidence / mention / draft rules --------------------------------------
 
 
@@ -470,7 +485,7 @@ _RULES: dict[str, Callable[[str, Actor, Target, Stage], PermissionDecision]] = {
     "finding.request_changes": _finding_request_changes,
     "finding.delete": _finding_delete,
     "finding_board.write": _reviewer_only,
-    "finding_board.complete": _reviewer_only,
+    "finding_board.complete": _finding_board_complete,
     # evidence
     "evidence.attach": _evidence_attach,
     # mentions (H8 consumes these; no endpoints here)

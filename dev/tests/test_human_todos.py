@@ -544,11 +544,12 @@ def test_sync_expires_swept_todo_when_source_object_is_deleted(
     _sync_enabled(monkeypatch)
     _shadow_task(conn, "T-DEL")
     _shadow_finding(conn, "F-DEL", "T-DEL")
+    # Legacy per-finding rows are no longer derived; seed the legacy todo so
+    # the source's terminal override still expires it when the row is gone.
+    todo = _upsert(
+        conn, kind="l1_gate", object_type="finding", object_id="F-DEL",
+        action="confirm", source="finding", task_id="T-DEL")
     conn.commit()
-
-    ht.sync(conn)
-    todo = ht.get(conn, ("finding", "F-DEL", "confirm"))
-    assert todo.state is HumanTodoState.OPEN
 
     conn.execute("DELETE FROM task_findings WHERE id='F-DEL'")
     conn.commit()
@@ -579,10 +580,11 @@ def test_sync_materializes_derived_todos_and_is_idempotent(conn, monkeypatch):
     assert _todo_count(conn) == first["derived"]
 
 
-def test_sync_derives_finding_todo_only_for_gating_findings(
+def test_sync_emits_no_per_finding_todo_and_one_summary_at_final_review(
         conn, monkeypatch):
+    """v1.87.7: legacy boardless findings only summarize at final review."""
     _sync_enabled(monkeypatch)
-    _shadow_task(conn, "T-GATING")
+    _shadow_task(conn, "T-GATING", status="in_review")
     _shadow_finding(conn, "F-HIGH", "T-GATING", severity="high")
     _shadow_finding(conn, "F-LOW", "T-GATING", severity="low")
     _shadow_finding(conn, "F-INFO", "T-GATING", severity="info")
@@ -590,16 +592,37 @@ def test_sync_derives_finding_todo_only_for_gating_findings(
 
     ht.sync(conn)
 
-    assert ht.get(conn, ("finding", "F-HIGH", "confirm")) is not None
+    assert ht.get(conn, ("finding", "F-HIGH", "confirm")) is None
     assert ht.get(conn, ("finding", "F-LOW", "confirm")) is None
     assert ht.get(conn, ("finding", "F-INFO", "confirm")) is None
+    summary = ht.get(conn, ("finding_board", "T-GATING", "confirm_board"))
+    assert summary is not None
+    assert summary.source == "finding_board"
+    assert summary.context["legacy"] is True
+    assert summary.context["finding_pending"] == 3
+    assert summary.context["gating_pending"] == 1
+    assert summary.context["finding_total"] == 3
     assert _todo_count(conn) == 1
 
 
-def test_sync_derives_medium_finding_todo_when_core_linked(
+def test_sync_does_not_emit_legacy_summary_during_collection(
         conn, monkeypatch):
     _sync_enabled(monkeypatch)
-    _shadow_task(conn, "T-CORE")
+    _shadow_task(conn, "T-COLLECT", status="in_progress")
+    _shadow_finding(conn, "F-HIGH", "T-COLLECT", severity="high")
+    conn.commit()
+
+    ht.sync(conn)
+
+    assert ht.get(conn, ("finding", "F-HIGH", "confirm")) is None
+    assert ht.get(conn, ("finding_board", "T-COLLECT", "confirm_board")) is None
+    assert _todo_count(conn) == 0
+
+
+def test_sync_derives_medium_gating_finding_in_summary(
+        conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-CORE", status="in_review")
     _shadow_finding(conn, "F-MED", "T-CORE", severity="medium",
                     risk_type="logic_flaw")
     conn.execute(
@@ -611,7 +634,9 @@ def test_sync_derives_medium_finding_todo_when_core_linked(
 
     ht.sync(conn)
 
-    assert ht.get(conn, ("finding", "F-MED", "confirm")) is not None
+    summary = ht.get(conn, ("finding_board", "T-CORE", "confirm_board"))
+    assert summary is not None
+    assert summary.context["gating_pending"] == 1
 
 
 def test_sync_updates_the_same_todo_when_predicate_fields_change(
@@ -665,12 +690,12 @@ def test_sync_resolves_todo_when_business_action_completes(conn, monkeypatch):
 def test_sync_expires_todos_when_task_is_terminal(
         conn, monkeypatch, status, archived_at):
     _sync_enabled(monkeypatch)
-    _shadow_task(conn, "T-F")
+    _shadow_task(conn, "T-F", status="in_review")
     _shadow_finding(conn, "F-1", "T-F")
     conn.commit()
 
     ht.sync(conn)
-    todo = ht.get(conn, ("finding", "F-1", "confirm"))
+    todo = ht.get(conn, ("finding_board", "T-F", "confirm_board"))
     assert todo.state is HumanTodoState.OPEN
 
     conn.execute(

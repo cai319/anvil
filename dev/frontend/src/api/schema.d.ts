@@ -2574,11 +2574,11 @@ export interface paths {
         };
         /**
          * Get Inbox
-         * @description 聚合人机决策点与仅通知消息。
+         * @description 聚合人类决策点（L1/L2）；L4 仅通知不进入收件箱。
          *
-         *     ``count`` 只统计需要人类动作的条目；仅通知条目在 ``items`` 中
-         *     ``kind="notification"``，计入 ``notice_count``，可手动「已阅」。
-         *     操作复用现有端点；仅通知的已阅走 ``POST /inbox/ack``。
+         *     ``count`` 只统计需要人类动作的条目；``notice_count`` 保留兼容值 0。
+         *     L4 记录仍在 ``/human-todos``、时间线与审计中；旧通知的已阅仍可通过
+         *     ``POST /inbox/ack`` 完成。
          */
         get: operations["get_inbox_api_v1_inbox_get"];
         put?: never;
@@ -10862,10 +10862,31 @@ export interface components {
              */
             total: number;
             /**
+             * All Total
+             * @default 0
+             */
+            all_total: number;
+            /**
              * Pending
              * @default 0
              */
             pending: number;
+            /**
+             * Gating Pending
+             * @default 0
+             */
+            gating_pending: number;
+            /**
+             * Pending Gating
+             * @default 0
+             */
+            pending_gating: number;
+            /** Gating Pending By Status */
+            gating_pending_by_status?: {
+                [key: string]: number;
+            };
+            /** Gating Pending Ids */
+            gating_pending_ids?: string[];
             /**
              * Can Complete
              * @default false
@@ -10876,6 +10897,36 @@ export interface components {
              * @default false
              */
             all_decided: boolean;
+            /**
+             * Empty
+             * @default false
+             */
+            empty: boolean;
+            /**
+             * Has Reviewers
+             * @default false
+             */
+            has_reviewers: boolean;
+            /**
+             * Auto Passed
+             * @default false
+             */
+            auto_passed: boolean;
+            /**
+             * Human Can Complete
+             * @default false
+             */
+            human_can_complete: boolean;
+            /**
+             * Review Ready
+             * @default false
+             */
+            review_ready: boolean;
+            /**
+             * Final Summary
+             * @default
+             */
+            final_summary: string;
             /** Items */
             items?: components["schemas"]["FindingOut"][] | null;
         };

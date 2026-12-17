@@ -266,14 +266,17 @@ def test_withdrawn_ask_disappears_from_the_inbox(conn):
 
 
 def test_withdrawn_notice_disappears_from_the_inbox(conn):
-    from anvil.services import inbox as inbox_service
-
     mention_id = _mention(conn, "进度更新", need_reply=False)
-    assert collect_inbox(conn)["notice_count"] == 1
+    todo = _todo(conn, mention_id, action="acknowledge_notice",
+                 kind="l4_notice")
+    assert collect_inbox(conn)["notice_count"] == 0
+    assert collect_inbox(conn)["items"] == []
 
     tasks_service.withdraw_mention(conn, mention_id, actor="dev")
 
     assert collect_inbox(conn)["notice_count"] == 0
+    assert human_todos.get(conn, todo.id).state is (
+        human_todos.HumanTodoState.RESOLVED)
 
 
 @pytest.mark.parametrize("need_reply", [True, False],
