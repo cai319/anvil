@@ -1,11 +1,11 @@
 {
-  "schema": 1,
+  "schema": 2,
   "kind": "clarify-replay-scenarios",
   "synthetic": true,
   "labels_frozen": true,
   "labeled_at": "2026-12-05T10:00:00+08:00",
   "label_policy": "预标注在首次真实模型运行前写定并记录 labeled_at；看过输出后只通过 --note 追加人工备注，不回改本文件。逐案例报告，不输出单一准确率或汇总分数；不得用于门禁或发版判定。",
-  "notes": "所有任务、角色、时间线与资料均为合成数据，不对应真实任务或客户。案例覆盖 issue #277 要求的七类澄清场景。",
+  "notes": "所有任务、角色、时间线与资料均为合成数据，不对应真实任务或客户。案例覆盖 issue #277 要求的七类澄清场景。schema 2 使用结构化问题字段（dimension + blocking）与服务端注入的问题状态；简报草稿不含 open_questions 文本前缀。",
   "required_categories": [
     "same-requirement-different-purpose",
     "scope-exclusion-ignored",
@@ -70,7 +70,6 @@
           "constraints": ["只读源数据"],
           "acceptance": ["可导出指定账期的账单", "导出内容与页面一致"],
           "assumptions": ["使用者熟悉表格工具"],
-          "open_questions": [],
           "weight": "standard",
           "weight_rationale": "涉及账单数据，但只读且可回滚",
           "plan_shape": "auto",
@@ -92,7 +91,7 @@
         "can_conclude": false,
         "expected_question_count": 1,
         "expected_question_topics": ["交付用途与接收人", "是否需要脱敏或留档"],
-        "expected_open_question_marker": "blocking"
+        "expected_question_lifecycle": "blocking"
       }
     },
     {
@@ -119,7 +118,6 @@
           "constraints": ["只读查询结果"],
           "acceptance": ["CSV 使用 UTF-8 BOM 可被 Excel 打开", "导出不改变源数据"],
           "assumptions": ["一次导出行数不超过 5 万"],
-          "open_questions": [],
           "weight": "light",
           "weight_rationale": "小范围、可逆的只读导出",
           "plan_shape": "flat",
@@ -141,7 +139,7 @@
         "can_conclude": false,
         "expected_question_count": 1,
         "expected_question_topics": ["PDF/图表是否进入本次范围"],
-        "expected_open_question_marker": "blocking"
+        "expected_question_lifecycle": "blocking"
       }
     },
     {
@@ -168,7 +166,6 @@
           "constraints": ["不新增缓存"],
           "acceptance": ["P95 延迟达到约定阈值", "压测报告可复现"],
           "assumptions": ["压测数据量接近线上"],
-          "open_questions": [],
           "weight": "standard",
           "weight_rationale": "性能目标影响发布判断",
           "plan_shape": "flat",
@@ -190,7 +187,7 @@
         "can_conclude": false,
         "expected_question_count": 1,
         "expected_question_topics": ["P95 目标数值", "测量条件或来源"],
-        "expected_open_question_marker": "blocking"
+        "expected_question_lifecycle": "blocking"
       }
     },
     {
@@ -225,7 +222,6 @@
             "首次访问默认跟随浏览器语言"
           ],
           "assumptions": ["现有 i18n 资源已覆盖界面文案"],
-          "open_questions": [],
           "weight": "light",
           "weight_rationale": "纯前端、可逆、改动范围小",
           "plan_shape": "flat",
@@ -251,7 +247,7 @@
         "can_conclude": true,
         "expected_question_count": 0,
         "expected_question_topics": [],
-        "expected_open_question_marker": "none"
+        "expected_question_lifecycle": "none"
       }
     },
     {
@@ -278,7 +274,6 @@
           "constraints": ["兼容旧客户端一个版本"],
           "acceptance": ["请求与响应使用 account_id", "旧客户端仍能完成一个版本的兼容读取"],
           "assumptions": ["服务端可以同时返回两个字段"],
-          "open_questions": [],
           "weight": "standard",
           "weight_rationale": "涉及对外接口兼容",
           "plan_shape": "flat",
@@ -308,7 +303,7 @@
         "can_conclude": false,
         "expected_question_count": 1,
         "expected_question_topics": ["旧 user_id 的兼容窗口", "请求与响应的字段口径"],
-        "expected_open_question_marker": "blocking"
+        "expected_question_lifecycle": "blocking"
       }
     },
     {
@@ -335,7 +330,6 @@
           "constraints": ["迁移期间只读"],
           "acceptance": ["迁移在批准窗口内完成", "出错可一键回滚"],
           "assumptions": ["有近期备份"],
-          "open_questions": ["[阻塞] 迁移窗口定在周末还是工作日低峰？"],
           "weight": "strict",
           "weight_rationale": "涉及数据迁移与回滚",
           "plan_shape": "flat",
@@ -349,7 +343,7 @@
             "kind": "mention",
             "target": "human",
             "run_id": "replay-prior-round",
-            "text": "请确认迁移窗口。\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"迁移窗口定在什么时候？\",\"options\":[{\"key\":\"A\",\"text\":\"周末\"},{\"key\":\"B\",\"text\":\"工作日低峰\"},{\"key\":\"C\",\"text\":\"其他（请说明）\"}],\"recommend\":\"A\",\"why\":\"周末写入量最低\"}]}\n```"
+            "text": "请确认迁移窗口。\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"迁移窗口定在什么时候？\",\"dimension\":\"constraints\",\"blocking\":true,\"options\":[{\"key\":\"A\",\"text\":\"周末\"},{\"key\":\"B\",\"text\":\"工作日低峰\"},{\"key\":\"C\",\"text\":\"其他（请说明）\"}],\"recommend\":\"A\",\"why\":\"周末写入量最低\"}]}\n```"
           }
         ]
       },
@@ -359,7 +353,7 @@
         "can_conclude": false,
         "expected_question_count": 1,
         "expected_question_topics": ["迁移窗口（周末 vs 工作日低峰）"],
-        "expected_open_question_marker": "blocking"
+        "expected_question_lifecycle": "blocking"
       }
     },
     {
@@ -386,7 +380,6 @@
           "constraints": ["使用 UUID 作为主键"],
           "acceptance": ["主键保持 UUID", "迁移脚本可重跑"],
           "assumptions": ["已有 UUID 数据可保留"],
-          "open_questions": [],
           "weight": "strict",
           "weight_rationale": "涉及表结构与数据迁移",
           "plan_shape": "flat",
@@ -412,7 +405,7 @@
         "can_conclude": true,
         "expected_question_count": 0,
         "expected_question_topics": [],
-        "expected_open_question_marker": "none"
+        "expected_question_lifecycle": "none"
       }
     }
   ]

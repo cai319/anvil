@@ -135,4 +135,62 @@ describe("IntentBriefCard renders BriefState projection", () => {
     expect(readyHtml).toContain("简报已就绪");
     expect(readyHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>确认规划<\/button>/);
   });
+
+  it("enables confirm when every question is accepted and shows no unaccepted reason", () => {
+    const html = render(briefState({
+      brief: {
+        goal: "实现登录",
+        true_intent: "安全登录",
+        acceptance: ["登录成功"],
+        weight: "standard",
+        plan_shape: "auto",
+        open_questions: ["[已接受] 是否支持 SSO"],
+      },
+      questions: {
+        blocking: [],
+        open: [],
+        accepted: [
+          {
+            id: "q-open",
+            text: "是否支持 SSO",
+            status: "accepted",
+            blocking: false,
+            dimension: "non_goals",
+            decided_by: "human",
+            decided_at: "2026-12-17T00:00:00+00:00",
+          },
+        ],
+        resolved: [],
+      },
+      gate: { can_confirm: true, reasons: [] },
+      can_confirm: true,
+      status_label: "简报已就绪",
+      action_hint: { kind: "confirm", question_ids: [] },
+    }));
+    expect(html).toContain("简报已就绪");
+    expect(html).toContain("简报已就绪，可以确认规划");
+    expect(html).not.toContain("确认规划禁用原因");
+    expect(html).not.toContain("还有待接受的开放问题");
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>确认规划<\/button>/);
+  });
+
+  it("renders server status and hint instead of model text claiming acceptance", () => {
+    const html = render(briefState({
+      brief: {
+        goal: "实现登录",
+        true_intent: "安全登录",
+        acceptance: ["登录成功"],
+        weight: "standard",
+        plan_shape: "auto",
+        open_questions: ["[已接受] 是否支持 SSO", "模型声称已全部确认"],
+      },
+      status_label: "系统状态：澄清中",
+      action_hint: { kind: "accept_open", question_ids: ["q-open"] },
+    }));
+    expect(html).toContain("系统状态：澄清中");
+    expect(html).toContain("请接受待处理的开放问题");
+    expect(html).toContain("还有待接受的开放问题：是否支持 SSO");
+    expect(html).not.toContain("模型声称已全部确认");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>确认规划<\/button>/);
+  });
 });
