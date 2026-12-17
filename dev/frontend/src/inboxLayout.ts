@@ -11,8 +11,13 @@ import { parseTime } from "./time";
 export { INBOX_KIND_META, bucketOf, inboxKindLabel };
 export type { InboxBucket };
 
-/** 收件箱的筛选桶：全部 / 待决策 / 待回复 / 待跟进 / 通知。 */
-export type InboxBucketKey = "all" | InboxBucket;
+/**
+ * 收件箱的筛选桶：全部 / 待决策 / 待回复 / 待跟进 / 问题板确认。
+ *
+ * v1.87.7：问题板确认是独立桶，不进「全部」主决策列表；L4 通知不再进入
+ * 收件箱，因此 UI 不暴露「通知」桶。
+ */
+export type InboxBucketKey = "all" | Exclude<InboxBucket, "notice">;
 
 export interface InboxBucketDef {
   key: InboxBucketKey;
@@ -24,24 +29,36 @@ export const INBOX_BUCKETS: InboxBucketDef[] = [
   { key: "decide", label: "待决策" },
   { key: "respond", label: "待回复" },
   { key: "follow", label: "待跟进" },
-  { key: "notice", label: "通知" },
+  { key: "board", label: "问题板确认" },
 ];
 
-/** 精确类型只作为行首胶囊；导航按上面的 4 桶。 */
+/** 精确类型只作为行首胶囊；导航按上面的 4 个主决策桶 + 独立问题板桶。 */
 export function bucketCounts(items: InboxItem[]): Record<InboxBucketKey, number> {
   const counts: Record<InboxBucketKey, number> = {
-    all: items.length,
+    all: 0,
     decide: 0,
     respond: 0,
     follow: 0,
-    notice: 0,
+    board: 0,
   };
-  for (const item of items) counts[bucketOf(item.kind)] += 1;
+  for (const item of items) {
+    const bucket = bucketOf(item.kind);
+    if (bucket === "notice") continue;
+    counts[bucket] += 1;
+  }
+  // 主决策列表（全部）不包含独立的问题板确认桶。
+  counts.all = counts.decide + counts.respond + counts.follow;
   return counts;
 }
 
 export function filterInbox(items: InboxItem[], bucket: InboxBucketKey): InboxItem[] {
-  return bucket === "all" ? items.slice() : items.filter((item) => bucketOf(item.kind) === bucket);
+  if (bucket === "all") {
+    return items.filter((item) => {
+      const mapped = bucketOf(item.kind);
+      return mapped !== "board" && mapped !== "notice";
+    });
+  }
+  return items.filter((item) => bucketOf(item.kind) === bucket);
 }
 
 /** 任务标识：review/draft 等直接有 task_id；lesson 只有 meta.source_task。 */
@@ -105,8 +122,7 @@ export function primaryTextOf(item: InboxItem): string {
       return "子任务待验收";
     case "governance_block":
       return "委派被阻塞";
-    case "mention":
-    case "notification": {
+    case "mention": {
       const prefix = item.actor ? `${item.actor}：` : "";
       if (prefix && item.title.startsWith(prefix)) {
         return item.title.slice(prefix.length).trim() || item.title;
@@ -158,8 +174,8 @@ export function secondaryOf(item: InboxItem): string | null {
       return meta?.reason || null;
     case "finding":
     case "finding_board": {
-      const pending = meta?.finding_pending ?? 0;
-      return pending > 0 ? `${pending} 条待确认` : null;
+      const view = findingBoardCardView(item);
+      return view ? findingBoardCountsText(view) || null : null;
     }
     case "lesson": {
       const repo = meta?.repo;
@@ -185,11 +201,67 @@ export function secondaryOf(item: InboxItem): string | null {
       return meta?.reason || meta?.failure_class || null;
     case "slice_decision":
       return meta?.group ? `分组 ${meta.group}` : null;
-    case "notification":
-      return item.actor_kind === "system" ? "系统通知，仅告知" : "仅通知，无需回复";
     default:
       return null;
   }
+}
+
+export interface FindingBoardCardView {
+  total: number;
+  pending: number;
+  gatingPending: number;
+  confirmed: number;
+  falsePositive: number;
+  reviewers: string[];
+  /** Reviewer-written final summary (falls back to the server's synthesized summary). */
+  summary: string;
+  finalSummary: string;
+  humanCanComplete: boolean;
+  legacy: boolean;
+  autoPassed: boolean;
+  empty: boolean;
+}
+
+/** Final-summary card projection for a `finding_board`/`finding` inbox item. */
+export function findingBoardCardView(item: InboxItem): FindingBoardCardView | null {
+  if (item.kind !== "finding_board" && item.kind !== "finding") return null;
+  const meta = item.meta ?? {};
+  const pending = meta.finding_pending ?? meta.pending ?? 0;
+  const total = meta.finding_total ?? meta.total ?? 0;
+  const finalSummary = (meta.final_summary ?? "").trim();
+  return {
+    total,
+    pending,
+    gatingPending: meta.gating_pending ?? meta.pending_gating ?? 0,
+    confirmed: meta.finding_confirmed ?? meta.confirmed ?? 0,
+    falsePositive: meta.finding_false_positive ?? meta.false_positive ?? 0,
+    reviewers: meta.reviewers ?? [],
+    summary: finalSummary || (meta.finding_summary ?? "").trim(),
+    finalSummary,
+    humanCanComplete: Boolean(meta.human_can_complete),
+    legacy: Boolean(meta.legacy),
+    autoPassed: Boolean(meta.auto_passed),
+    empty: Boolean(meta.empty),
+  };
+}
+
+/** One-line counts/summary for the board's final confirmation inbox card. */
+export function findingBoardCountsText(view: FindingBoardCardView): string {
+  const parts: string[] = [];
+  if (view.total > 0) parts.push(`共 ${view.total} 条`);
+  if (view.pending > 0) {
+    parts.push(view.gatingPending > 0
+      ? `${view.pending} 条待确认（${view.gatingPending} 条阻断）`
+      : `${view.pending} 条待确认`);
+  }
+  if (view.humanCanComplete) parts.push("可由人工完成结单");
+  if (view.confirmed > 0 || view.falsePositive > 0) {
+    parts.push(`已确认 ${view.confirmed} · 误报 ${view.falsePositive}`);
+  }
+  if (view.reviewers.length > 0) {
+    parts.push(`审核者 ${view.reviewers.join("、")}`);
+  }
+  return parts.join(" · ");
 }
 
 export type InboxSignalTone = "red" | "amber" | "blue" | "green" | "gray";
@@ -243,6 +315,16 @@ export function hasExtraDetail(item: InboxItem): boolean {
       return Boolean(meta?.network || meta?.profile || meta?.finding_id);
     case "governance_block":
       return Boolean(meta?.parent_step_id || meta?.reason);
+    case "finding":
+    case "finding_board": {
+      const view = findingBoardCardView(item);
+      return Boolean(view && (
+        view.summary
+        || view.reviewers.length > 0
+        || view.humanCanComplete
+        || view.legacy
+      ));
+    }
     default:
       return false;
   }
@@ -361,9 +443,17 @@ export function signalsOf(item: InboxItem, now: number): InboxSignal[] {
       });
     }
   }
-  if ((item.kind === "finding" || item.kind === "finding_board")
-      && (meta?.finding_pending ?? 0) > 0) {
-    out.push({ label: `${meta?.finding_pending} 条待确认`, tone: "amber" });
+  if (item.kind === "finding" || item.kind === "finding_board") {
+    const view = findingBoardCardView(item);
+    if (view) {
+      if (view.gatingPending > 0) {
+        out.push({ label: `${view.gatingPending} 条阻断待确认`, tone: "amber" });
+      } else if (view.pending > 0) {
+        out.push({ label: `${view.pending} 条待确认`, tone: "amber" });
+      } else if (view.humanCanComplete) {
+        out.push({ label: "待人工结单", tone: "amber" });
+      }
+    }
   }
   if (item.kind === "mention") out.push({ label: "等你回复", tone: "blue" });
   if (item.kind === "poc_job") out.push({ label: "待批准", tone: "amber" });

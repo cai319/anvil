@@ -9,6 +9,7 @@ import { Icon } from "../../components/Icon";
 import { TaskHeader } from "../../components/TaskHeader";
 import { confirmDialog } from "../../components/dialogs";
 import { TASK_TAB_LABELS, visibleTaskTabs } from "../../taskTab";
+import { taskReviewReadiness } from "../../issueBoard";
 import { taskTabBadges } from "./taskDetailSelectors";
 import type { BackgroundJob } from "../../api/jobs";
 import type { TaskDetailHeaderModel } from "./taskDetailModels";
@@ -124,32 +125,28 @@ function TaskDetailHeaderImpl({
 
     {/* 待任务评审横幅（HITL 醒目提示） */}
     {task.status === "in_review" && (() => {
-      const boardPending = (findingSummary?.counts.submitted || 0)
-        + (findingSummary?.counts.changes_requested || 0);
-      // 摘要加载失败时不锁死按钮：后端 review 仍会硬校验问题板。
-      const boardUnknown = Boolean(task.issue_board_enabled && !findingSummary);
-      const boardReady = !task.issue_board_enabled || boardUnknown
-        || Boolean(findingSummary?.board.status === "completed" && findingSummary?.all_decided);
+      // 与后端最终评审门控对齐：空板自动放行、H6 低风险不阻断、
+      // reviewer/gating 未就绪才阻断；摘要加载失败时不锁死按钮。
+      const readiness = taskReviewReadiness(task, findingSummary);
       return (
         <div className="review-banner">
           <span className="review-banner-text">
             <Icon name="alert" />
-            {boardUnknown
-              ? "问题板状态加载中 —— 通过时后端仍会校验问题板"
-              : task.issue_board_enabled && !boardReady
-                ? (findingSummary?.board.status !== "completed"
-                  ? "问题板未完成 —— 审核者需完成问题板后，才能最终评审"
-                  : `问题板还有 ${boardPending} 条 finding 待你逐条确认真实/误报`)
-                : "待任务评审 —— 请确认产出后「通过」或「驳回」"}
+            {readiness.message
+              ?? (readiness.note
+                ? `待任务评审 —— ${readiness.note}；请确认产出后「通过」或「驳回」`
+                : "待任务评审 —— 请确认产出后「通过」或「驳回」")}
           </span>
-          {task.issue_board_enabled && (
+          {readiness.canOpenBoard && (
             <button className="small" onClick={() => selectTab("findings")}>
-              打开问题板
+              {readiness.actionLabel ?? "打开问题板"}
             </button>
           )}
           <button className="primary"
-            disabled={busy || !boardReady}
-            title={!boardReady ? "请先完成问题板并逐条确认所有 finding" : undefined}
+            disabled={busy || !readiness.ready}
+            title={!readiness.ready
+              ? (readiness.message ?? "请先完成问题板或处理阻断级 finding")
+              : undefined}
             onClick={() => act(() => api.reviewTask(id, true))}>通过</button>
           <button className="danger" onClick={() => act(() => api.reviewTask(id, false))} disabled={busy}>驳回</button>
         </div>

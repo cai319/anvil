@@ -7,7 +7,8 @@ import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
 import { matchesTaskEvent } from "../refreshCoordinator";
 import { FindingDrawer, FINDING_STATUS_LABEL, riskLabel, severityLabel, sortFindings } from "../components/FindingDrawer";
 import { Icon } from "../components/Icon";
-import { confirmDialog } from "../components/dialogs";
+import { confirmDialog, promptDialog } from "../components/dialogs";
+import { boardCompletionState, boardDisplayState } from "../issueBoard";
 import { formatDateTime } from "../time";
 import {
   DEFAULT_LIST_LIMIT,
@@ -65,6 +66,9 @@ export function TaskFindingBoard({
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchMessage, setBatchMessage] = useState<string | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
+  const [completeBusy, setCompleteBusy] = useState(false);
+  const [completeMessage, setCompleteMessage] = useState<string | null>(null);
+  const [completeError, setCompleteError] = useState<string | null>(null);
   const [findingLimit, setFindingLimit] = useState(DEFAULT_LIST_LIMIT);
 
   const load = useCallback((silent = false) => {
@@ -138,8 +142,23 @@ export function TaskFindingBoard({
 
   const board: FindingBoard | null = summary?.board ?? null;
   const counts = summary?.counts || {};
-  const pending = (counts.submitted || 0) + (counts.changes_requested || 0);
+  const pending = summary?.pending
+    ?? ((counts.submitted || 0) + (counts.changes_requested || 0) + (counts.draft || 0));
   const completed = board?.status === "completed";
+  const gatingPending = summary?.gating_pending ?? 0;
+  const finalSummary = (summary?.final_summary || board?.summary || "").trim();
+  const displayState = boardDisplayState(summary);
+  const displayLabel = displayState === "completed"
+    ? "审核者已完成"
+    : displayState === "auto_passed"
+      ? "空板自动放行"
+      : displayState === "waiting_human"
+        ? "待人工结单"
+        : "分析进行中";
+  const completion = boardCompletionState(summary);
+  const autoPassed = completion.autoPassed;
+  const reworkPending = (counts.changes_requested || 0) > 0
+    || (counts.draft || 0) > 0;
   const eligible = items.filter((f) => (
     f.status === "submitted" || f.status === "confirmed"
     || f.status === "changes_requested"
@@ -220,6 +239,41 @@ export function TaskFindingBoard({
     }
   };
 
+  const completeByHuman = async () => {
+    if (!summary) return;
+    setCompleteError(null);
+    setCompleteMessage(null);
+    const defaultSummary = boardCompletionState(summary).defaultSummary;
+    const input = await promptDialog({
+      title: "人工完成问题板",
+      message: "当前没有绑定审核者，且全部 finding 都已处置。请填写最终汇总说明（必填，会写入审计与评论）。",
+      confirmLabel: "完成结单",
+      input: {
+        label: "最终汇总说明",
+        placeholder: "例如：共 2 条 finding，1 条确认真实，1 条误报。",
+        initial: defaultSummary,
+        multiline: true,
+      },
+      inputRequired: true,
+    });
+    if (input === null) return;
+    const text = input.trim();
+    if (!text) {
+      setCompleteError("完成说明不能为空。");
+      return;
+    }
+    setCompleteBusy(true);
+    try {
+      await api.completeFindingBoard(taskId, text);
+      setCompleteMessage("问题板已由人工完成结单。");
+      notifyChanged();
+    } catch (e) {
+      setCompleteError(String(e));
+    } finally {
+      setCompleteBusy(false);
+    }
+  };
+
   return (
     <div className="finding-board">
       <div className="finding-board-head">
@@ -227,12 +281,12 @@ export function TaskFindingBoard({
           <span className="finding-board-kicker">SECURITY ISSUE BOARD</span>
           <h2>
             问题板
-            <span className={`finding-board-state is-${completed ? "completed" : "in_progress"}`}>
-              {completed ? "审核者已完成" : "分析进行中"}
+            <span className={`finding-board-state is-${displayState === "completed" || displayState === "auto_passed" ? "completed" : "in_progress"}`}>
+              {displayLabel}
             </span>
           </h2>
           <p className="muted">
-            本任务排查出的安全问题集中在这里。审核者通过 CLI 按固定字段填写，你在这里逐条确认真实问题或误报；高风险必须逐条确认，低风险/提示级可批量确认。
+            本任务排查出的安全问题全部在这里展示。高风险（阻断级）finding 必须逐条确认真实/误报后，最终评审才能通过；低风险/提示级可批量确认，不阻断最终评审。未绑定审核者时，全部 finding 确认后可由人工完成结单。
           </p>
         </div>
         <div className="finding-board-head-side">
@@ -269,7 +323,11 @@ export function TaskFindingBoard({
               (summary?.board_reviewer_roles ?? summary?.reviewers ?? []).map(
                 (r) => <span key={r} className="chip">{r}</span>)
             ) : (
-              <span className="muted">尚未指定（Cindy 规划时指定）</span>
+              <span className="muted">
+                {summary
+                  ? (summary.auto_passed ? "未绑定审核者（空板自动放行）" : "未绑定审核者")
+                  : "尚未指定（Cindy 规划时指定）"}
+              </span>
             )}
           </div>
         </div>
@@ -361,12 +419,42 @@ export function TaskFindingBoard({
         </div>
       )}
 
+      {completeMessage && (
+        <div className="finding-submit-result is-success" role="status">
+          <Icon name="check" size={16} />
+          <div className="finding-submit-result-body">
+            <strong>{completeMessage}</strong>
+          </div>
+          <button type="button" className="finding-submit-dismiss"
+            aria-label="关闭人工结单结果" onClick={() => setCompleteMessage(null)}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      )}
+
+      {completeError && (
+        <div className="finding-submit-result is-error" role="alert">
+          <Icon name="alert" size={16} />
+          <div className="finding-submit-result-body">
+            <strong>人工完成问题板失败</strong>
+            <span>{completeError}</span>
+          </div>
+          <button type="button" className="finding-submit-dismiss"
+            aria-label="关闭人工结单错误" onClick={() => setCompleteError(null)}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      )}
+
       <div className="finding-board-stats">
         <div className="finding-stat is-total">
           <span>全部</span><strong>{summary?.total ?? 0}</strong>
         </div>
         <div className="finding-stat is-pending">
           <span>待你确认</span><strong>{counts.submitted || 0}</strong>
+        </div>
+        <div className="finding-stat is-pending">
+          <span>阻断级待决</span><strong>{gatingPending}</strong>
         </div>
         <div className="finding-stat is-confirmed">
           <span>真实问题</span><strong>{counts.confirmed || 0}</strong>
@@ -382,29 +470,72 @@ export function TaskFindingBoard({
         </div>
       </div>
 
-      {(completed || pending > 0 || (counts.changes_requested || 0) > 0) && (
-        <div className={`finding-board-banner ${completed && pending === 0 ? "is-done" : "is-wait"}`}>
-          <Icon name={completed && pending === 0 ? "shield" : "alert"} />
+      {autoPassed && !completed && (
+        <div className="finding-board-banner is-done">
+          <Icon name="shield" />
           <span>
-            {completed && pending === 0
-              ? "问题板已完成且所有条目均已确认"
-              : pending > 0
-                ? `有 ${pending} 条 finding 等待你确认真实/误报`
-                : "审核者正在补充或重新评估 findings"}
+            问题板为空且未绑定审核者：最终评审将自动放行，无需审核者或人工显式结单。
           </span>
-          {board?.summary && <span className="muted finding-board-summary">总结：{board.summary}</span>}
         </div>
       )}
 
-      {!completed && items.length === 0 && (
+      {(completed || (!autoPassed && (completion.visible || pending > 0
+        || (counts.changes_requested || 0) > 0 || (counts.draft || 0) > 0))) && (
+        <div className={`finding-board-banner ${
+          (completed && pending === 0) || completion.visible ? "is-done" : "is-wait"
+        }`}>
+          <Icon name={(completed && pending === 0) || completion.visible ? "shield" : "alert"} />
+          <span>
+            {completed
+              ? (pending > 0
+                ? (gatingPending > 0
+                  ? `问题板已完成；还有 ${gatingPending} 条阻断级 finding 待你逐条确认`
+                  : reworkPending
+                    ? "审核者正在补充或重新评估 findings"
+                    : `问题板已完成；有 ${pending} 条低风险/提示级 finding 可批量确认（不阻断最终评审）`)
+                : "问题板已完成且所有条目均已确认")
+              : completion.visible
+                ? "全部 finding 已确认；无审核者绑定，可由人工完成结单。"
+                : reworkPending
+                  ? "审核者正在补充或重新评估 findings"
+                  : pending > 0
+                    ? (gatingPending > 0
+                      ? `有 ${gatingPending} 条阻断级 finding 待你确认（共 ${pending} 条待处理）`
+                      : `有 ${pending} 条低风险/提示级 finding 待确认，可批量确认或逐条确认`)
+                    : "问题板尚未完成"}
+          </span>
+          {completion.visible && (
+            <button type="button" className="small primary"
+              disabled={completeBusy}
+              onClick={() => { void completeByHuman(); }}>
+              <Icon name="check" size={14} />
+              {completeBusy ? "结单中…" : "人工完成问题板"}
+            </button>
+          )}
+          {finalSummary && (
+            <span className="muted finding-board-summary">最终汇总：{finalSummary}</span>
+          )}
+        </div>
+      )}
+
+      {!completed && !autoPassed && items.length === 0 && (
         <div className="finding-empty">
           <Icon name="shield" />
-          <p>审核者尚未录入 finding。</p>
-          <small className="muted">
-            审核者可在自己的 agent 会话中执行
-            {" "}<code>anvil finding add --task {taskId} --file finding.json</code>{" "}
-            填写问题，完成后执行 <code>anvil finding complete --summary "..."</code>；即使没有发现问题，也必须显式完成并写明「未发现安全问题」。
-          </small>
+          {summary?.has_reviewers ? (
+            <>
+              <p>审核者尚未录入 finding。</p>
+              <small className="muted">
+                审核者可在自己的 agent 会话中执行
+                {" "}<code>anvil finding add --task {taskId} --file finding.json</code>{" "}
+                填写问题，完成后执行 <code>anvil finding complete --summary "..."</code>；即使没有发现问题，也需由审核者显式完成并写明「未发现安全问题」。
+              </small>
+            </>
+          ) : (
+            <>
+              <p>问题板尚未录入 finding。</p>
+              <small className="muted">等待问题板状态就绪；全部 finding 展示后按阻断级别处理。</small>
+            </>
+          )}
         </div>
       )}
 
@@ -412,7 +543,7 @@ export function TaskFindingBoard({
         <div className="finding-empty is-done">
           <Icon name="shield" />
           <p>审核者已完成问题板：本任务未发现安全问题。</p>
-          {board?.summary && <small className="muted">{board.summary}</small>}
+          {finalSummary && <small className="muted">{finalSummary}</small>}
         </div>
       )}
 
