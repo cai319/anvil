@@ -8626,6 +8626,40 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ClarificationCoverageGapOut */
+        ClarificationCoverageGapOut: {
+            /** Dimension */
+            dimension: string;
+            /**
+             * Reason
+             * @default no_answered_question
+             */
+            reason: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ClarificationCoverageOut
+         * @description Measurable clarification coverage read model (#462).
+         */
+        ClarificationCoverageOut: {
+            /**
+             * Measurable
+             * @default true
+             */
+            measurable: boolean;
+            /** Covered */
+            covered?: string[];
+            /** Gaps */
+            gaps?: components["schemas"]["ClarificationCoverageGapOut"][];
+            /**
+             * Unclassified Questions
+             * @default 0
+             */
+            unclassified_questions: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationGateOut */
         ClarificationGateOut: {
             /**
@@ -8725,6 +8759,7 @@ export interface components {
             covered_dimensions?: string[];
             /** Coverage Warnings */
             coverage_warnings?: string[];
+            coverage?: components["schemas"]["ClarificationCoverageOut"] | null;
             /**
              * Recommendations Declined
              * @default 0
@@ -8997,6 +9032,7 @@ export interface components {
             missing_fields?: string[];
             questions?: components["schemas"]["ClarificationQuestionsOut"] | null;
             gate?: components["schemas"]["ClarificationGateOut"] | null;
+            coverage?: components["schemas"]["ClarificationCoverageOut"] | null;
             /**
              * Status Label
              * @default

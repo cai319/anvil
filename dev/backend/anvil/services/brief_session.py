@@ -67,6 +67,18 @@ STATUS_LABELS = {
     "stale": "简报已过期",
 }
 
+DIMENSION_LABELS = {
+    "goal": "目标",
+    "true_intent": "真实意图",
+    "non_goals": "非目标",
+    "constraints": "约束",
+    "acceptance": "验收",
+    "assumptions": "假设",
+    "risks": "风险",
+    "delivery_basis": "交付基础",
+    "other": "其他",
+}
+
 _QUESTION_RECORD_TABLE = "clarification_question_records"
 
 
@@ -850,9 +862,13 @@ def _build_state(conn: sqlite3.Connection, task: dict, *,
     can_retry = (status == "in_progress" and not has_active_run
                  and can_clarify(conn, task_id))
     max_rounds = _max_rounds()
+    strict = _is_strict_weight(weight)
     ledger_summary = clarification_ledger.summary(
-        conn, task_id, strict=_is_strict_weight(weight)) if include_ledger else {}
+        conn, task_id, strict=strict) if include_ledger else {}
     ledger_summary["max_rounds"] = max_rounds
+    coverage_data = (
+        ledger_summary["coverage"] if include_ledger
+        else clarification_ledger.coverage(conn, task_id, strict=strict))
     gate = _build_gate(
         status, ready, missing, grouped["blocking"], grouped["open"])
     hint = _action_hint(status, gate, grouped["blocking"], grouped["open"])
@@ -864,6 +880,7 @@ def _build_state(conn: sqlite3.Connection, task: dict, *,
         "round": round_no,
         "max_rounds": max_rounds,
         "ledger": ledger_summary,
+        "coverage": coverage_data,
         "brief": brief,
         "content": content,
         "brief_version": version,
@@ -957,6 +974,18 @@ def render_clarify_state_context(state: dict) -> str:
         suffix=lambda q: (
             f"（folded_into={q.get('folded_into')}）"
             if q.get("folded_into") is not None else ""))
+    coverage = state.get("coverage") or {}
+    gaps = coverage.get("gaps") or []
+    if coverage.get("measurable") and gaps:
+        lines.append("")
+        lines.append("## 澄清覆盖缺口（系统注入，strict 任务；不阻塞 human 确认）")
+        for gap in gaps:
+            dim = str(gap.get("dimension") or "")
+            label = DIMENSION_LABELS.get(dim, dim)
+            lines.append(f"- 尚未就结构化问题确认：{label}（{dim}）")
+        lines.append(
+            "- 处理方式：可向 human 补问结构化问题，或把对应假设/风险显式写入"
+            "简报内容；覆盖缺口不阻塞 human 确认。")
     return "\n".join(lines)
 
 

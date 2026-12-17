@@ -6,6 +6,7 @@ import type { Run, RunSummary, TimelineEvent, TimelinePage } from "./runs";
 import type { RunStatus } from "../generated/statusVocabulary";
 import type { BackgroundJob } from "./jobs";
 import type {
+  ClarificationCoverage,
   ClarificationLedgerDeltas,
   ClarificationLedgerSummary,
 } from "../clarifyLedger";
@@ -241,6 +242,8 @@ export interface ClarificationState {
   missing_fields?: string[];
   questions?: ClarificationQuestions;
   gate?: ClarificationGate;
+  /** #462 覆盖度结构化投影：可度量性与 strict 过程缺口。 */
+  coverage?: ClarificationCoverage | null;
   status_label?: string;
   action_hint?: ClarificationActionHint;
   blocking_open_questions?: string[];

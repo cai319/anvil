@@ -1074,6 +1074,17 @@ async def test_strict_task_coverage_warnings_are_visible_and_non_blocking(
     assert state["ledger"]["covered_dimensions"] == ["goal"]
     assert state["ledger"]["coverage_warnings"] == [
         "constraints", "risks", "acceptance"]
+    assert state["coverage"] == {
+        "measurable": True,
+        "covered": ["goal"],
+        "gaps": [
+            {"dimension": "constraints", "reason": "no_answered_question"},
+            {"dimension": "risks", "reason": "no_answered_question"},
+            {"dimension": "acceptance", "reason": "no_answered_question"},
+        ],
+        "unclassified_questions": 0,
+    }
+    assert state["ledger"]["coverage"] == state["coverage"]
 
     ledger = (await client.get(
         f"{API}/tasks/{tid}/clarification/ledger",
@@ -1081,6 +1092,7 @@ async def test_strict_task_coverage_warnings_are_visible_and_non_blocking(
     assert ledger["summary"]["covered_dimensions"] == ["goal"]
     assert ledger["summary"]["coverage_warnings"] == [
         "constraints", "risks", "acceptance"]
+    assert ledger["summary"]["coverage"] == state["coverage"]
 
     # 警告只提示：确认仍然成功。
     confirmed = await client.post(
@@ -1107,6 +1119,66 @@ async def test_non_strict_task_has_no_coverage_warning(client, seeded):
         f"{API}/tasks/{tid}/clarification/ledger",
         headers=human_headers())).json()
     assert ledger["summary"]["covered_dimensions"] == ["goal"]
+    assert ledger["summary"]["coverage_warnings"] == []
+
+
+async def test_historical_all_other_coverage_is_unmeasurable_via_api(
+        client, seeded, app):
+    from anvil.db import open_conn
+
+    tid = await _create_task(client, "T-COVER-LEGACY")
+    await _dispatch(client, tid)
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(weight="strict")})).status_code == 200
+
+    conn = open_conn(app.state.db_path)
+    try:
+        stamp = now_iso()
+        round_id = "legacy-round-1"
+        conn.execute(
+            "INSERT INTO clarification_rounds "
+            "(id,task_id,round_no,run_id,source_activity_id,format_valid,"
+            " diagnostic,created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (round_id, tid, 1, "legacy-run", None, 1, None, stamp))
+        for ordinal in range(1, 4):
+            qid = f"old{ordinal}"
+            conn.execute(
+                "INSERT INTO clarification_questions "
+                "(id,round_id,task_id,question_id,ordinal,text,dimension,"
+                " blocking,options_json,recommended,why,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"qrow-{ordinal}", round_id, tid, qid, ordinal,
+                 f"历史问题{ordinal}", "other", None,
+                 '[{"key":"A","text":"甲"},{"key":"B","text":"乙"}]',
+                 "A", None, stamp))
+            conn.execute(
+                "INSERT INTO clarification_answers "
+                "(id,task_id,round_id,question_id,answer_key,chosen_option,"
+                " free_text,source_activity_id,accepted_recommendation,"
+                " unlinked,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (f"arow-{ordinal}", tid, round_id, qid, f"q:{qid}", "A",
+                 None, None, 1, 0, stamp))
+        conn.commit()
+    finally:
+        conn.close()
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["coverage"] == {
+        "measurable": False,
+        "covered": [],
+        "gaps": [],
+        "unclassified_questions": 3,
+    }
+    assert state["ledger"]["covered_dimensions"] == []
+    assert state["ledger"]["coverage_warnings"] == []
+    assert state["ledger"]["coverage"] == state["coverage"]
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["coverage"] == state["coverage"]
     assert ledger["summary"]["coverage_warnings"] == []
 
 

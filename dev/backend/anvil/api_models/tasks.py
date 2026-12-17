@@ -79,6 +79,20 @@ class ClarificationBriefDeltaOut(ApiModel):
     created_at: str | None = None
 
 
+class ClarificationCoverageGapOut(ApiModel):
+    dimension: str
+    reason: str = "no_answered_question"
+
+
+class ClarificationCoverageOut(ApiModel):
+    """Measurable clarification coverage read model (#462)."""
+
+    measurable: bool = True
+    covered: list[str] = Field(default_factory=list)
+    gaps: list[ClarificationCoverageGapOut] = Field(default_factory=list)
+    unclassified_questions: int = 0
+
+
 class ClarificationLedgerSummaryOut(ApiModel):
     rounds: int = 0
     recorded_rounds: int = 0
@@ -93,6 +107,7 @@ class ClarificationLedgerSummaryOut(ApiModel):
     recommendations_accepted: int = 0
     covered_dimensions: list[str] = Field(default_factory=list)
     coverage_warnings: list[str] = Field(default_factory=list)
+    coverage: ClarificationCoverageOut | None = None
     recommendations_declined: int = 0
     brief_changes: int = 0
     assumption_changes: int = 0
@@ -209,6 +224,7 @@ class ClarificationStateOut(ApiModel):
     missing_fields: list[str] = Field(default_factory=list)
     questions: ClarificationQuestionsOut | None = None
     gate: ClarificationGateOut | None = None
+    coverage: ClarificationCoverageOut | None = None
     status_label: str = ""
     action_hint: ClarificationActionHintOut | None = None
     blocking_open_questions: list[str] = Field(default_factory=list)

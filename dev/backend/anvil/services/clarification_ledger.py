@@ -633,6 +633,67 @@ def _covered_dimensions(conn: sqlite3.Connection, task_id: str) -> list[str]:
     return [dim for dim in CLARIFICATION_DIMENSIONS if dim in covered]
 
 
+def _unclassified_question_count(conn: sqlite3.Connection,
+                                 task_id: str) -> int:
+    """Questions with missing/unknown/``other`` dimension (#462).
+
+    Ledger rows are the historical source of truth; legacy brief questions
+    materialized into ``clarification_question_records`` lack dimensions too.
+    Rows already mirrored from the ledger (``source='ledger'``) are not counted
+    twice. No dimension is ever inferred from question text.
+    """
+    ledger_rows = conn.execute(
+        "SELECT dimension, text FROM clarification_questions WHERE task_id=?",
+        (task_id,)).fetchall()
+    count = sum(
+        1 for row in ledger_rows
+        if _dimension_key(row["dimension"]) == NON_COVERING_DIMENSION)
+    ledger_texts = {
+        _collapse_whitespace(row["text"]) for row in ledger_rows
+        if str(row["text"] or "").strip()}
+    try:
+        record_rows = conn.execute(
+            "SELECT dimension, text FROM clarification_question_records "
+            "WHERE task_id=? AND COALESCE(source,'') <> 'ledger'",
+            (task_id,)).fetchall()
+    except sqlite3.OperationalError:
+        record_rows = []
+    for row in record_rows:
+        if _dimension_key(row["dimension"]) != NON_COVERING_DIMENSION:
+            continue
+        text = _collapse_whitespace(row["text"])
+        if text and text in ledger_texts:
+            continue
+        count += 1
+    return count
+
+
+def coverage(conn: sqlite3.Connection, task_id: str, *,
+             strict: bool = False) -> dict:
+    """Measurable coverage read model (#462).
+
+    Coverage answers only "was a structured question asked and answered for
+    this dimension". Any historical unclassified question makes the task
+    unmeasurable: no per-dimension gap conclusions are emitted. Strict gaps use
+    process wording in callers and never block confirmation.
+    """
+    covered = _covered_dimensions(conn, task_id)
+    unclassified = _unclassified_question_count(conn, task_id)
+    measurable = unclassified == 0
+    gaps: list[dict] = []
+    if strict and measurable:
+        gaps = [
+            {"dimension": dim, "reason": "no_answered_question"}
+            for dim in STRICT_COVERAGE_DIMENSIONS if dim not in covered
+        ]
+    return {
+        "measurable": measurable,
+        "covered": covered,
+        "gaps": gaps,
+        "unclassified_questions": unclassified,
+    }
+
+
 def _round_totals(conn: sqlite3.Connection, task_id: str) -> tuple[int, int]:
     """(highest round_no, recorded round rows); both 0 when there are none."""
     row = conn.execute(
@@ -758,17 +819,16 @@ def summary(conn: sqlite3.Connection, task_id: str, *,
             strict: bool = False) -> dict:
     """Lightweight read model embedded in clarification state.
 
-    ``covered_dimensions`` exposes the answered-dimension set for every task.
-    ``coverage_warnings`` is non-empty only for strict tasks and lists each
-    required dimension (constraints/risks/acceptance) with no answer covering
-    it; it is informational and never blocks confirmation.
+    ``coverage`` is the structured measurable coverage projection (#462):
+    ``measurable`` is false when historical unclassified questions exist;
+    ``covered`` lists answered linked structured dimensions; strict ``gaps``
+    are informational and never block confirmation. Compatibility fields
+    ``covered_dimensions`` / ``coverage_warnings`` mirror the same data.
     """
     rounds, recorded_rounds = _round_totals(conn, task_id)
     counts = _summary_counts(conn, task_id)
-    covered = _covered_dimensions(conn, task_id)
-    warnings = [] if not strict else [
-        dim for dim in STRICT_COVERAGE_DIMENSIONS if dim not in covered
-    ]
+    coverage_data = coverage(conn, task_id, strict=strict)
+    warnings = [gap["dimension"] for gap in coverage_data["gaps"]]
     has_records = recorded_rounds > 0
     result = {
         "rounds": rounds,
@@ -781,8 +841,9 @@ def summary(conn: sqlite3.Connection, task_id: str, *,
         "recommended_questions": counts["recommended_questions"],
         "recommendations_answered": counts["recommendations_answered"],
         "recommendations_accepted": counts["recommendations_accepted"],
-        "covered_dimensions": covered,
+        "covered_dimensions": coverage_data["covered"],
         "coverage_warnings": warnings,
+        "coverage": coverage_data,
         "recommendations_declined": counts["recommendations_declined"],
         "brief_changes": counts["brief_changes"],
         "assumption_changes": counts["assumption_changes"],

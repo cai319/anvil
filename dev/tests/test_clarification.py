@@ -1449,6 +1449,116 @@ def test_coverage_warning_does_not_block_confirmation(conn):
     assert state["status"] == "confirmed"
 
 
+# ---- #462 覆盖度可度量性与历史数据诚实展示 ---------------------------------
+
+def _historical_ledger_round(conn, *, round_no: int = 1,
+                             dimensions=("other", "other", "other"),
+                             answered=(0,), tid: str = "T1") -> None:
+    """Insert a legacy ledger round directly (old writes could lack dimensions)."""
+    round_id = new_id()
+    stamp = now_iso()
+    conn.execute(
+        "INSERT INTO clarification_rounds "
+        "(id,task_id,round_no,run_id,source_activity_id,format_valid,"
+        " diagnostic,created_at) VALUES (?,?,?,?,?,?,?,?)",
+        (round_id, tid, round_no, f"legacy-{round_no}", None, 1, None, stamp))
+    for ordinal, dimension in enumerate(dimensions, start=1):
+        qid = f"old{ordinal}"
+        conn.execute(
+            "INSERT INTO clarification_questions "
+            "(id,round_id,task_id,question_id,ordinal,text,dimension,blocking,"
+            " options_json,recommended,why,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (new_id(), round_id, tid, qid, ordinal, f"历史问题{ordinal}",
+             dimension, None,
+             '[{"key":"A","text":"甲"},{"key":"B","text":"乙"}]',
+             "A", None, stamp))
+        if (ordinal - 1) in answered:
+            conn.execute(
+                "INSERT INTO clarification_answers "
+                "(id,task_id,round_id,question_id,answer_key,chosen_option,"
+                " free_text,source_activity_id,accepted_recommendation,"
+                " unlinked,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (new_id(), tid, round_id, qid, f"q:{qid}", "A", None, None,
+                 1, 0, stamp))
+    conn.commit()
+
+
+def test_coverage_exposes_structured_object_and_compat_fields(conn):
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
+
+    summary = _ledger(conn)["summary"]
+    assert summary["coverage"] == {
+        "measurable": True,
+        "covered": ["goal"],
+        "gaps": [
+            {"dimension": "constraints", "reason": "no_answered_question"},
+            {"dimension": "risks", "reason": "no_answered_question"},
+            {"dimension": "acceptance", "reason": "no_answered_question"},
+        ],
+        "unclassified_questions": 0,
+    }
+    assert summary["covered_dimensions"] == ["goal"]
+    assert summary["coverage_warnings"] == [
+        "constraints", "risks", "acceptance"]
+    state = clarification.get_state(conn, "T1")
+    assert state["coverage"] == summary["coverage"]
+    assert state["ledger"]["coverage"] == summary["coverage"]
+
+
+def test_historical_other_questions_make_coverage_unmeasurable(conn):
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    _historical_ledger_round(
+        conn, dimensions=("other", "other", "other"), answered=(0, 1, 2))
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["coverage"] == {
+        "measurable": False,
+        "covered": [],
+        "gaps": [],
+        "unclassified_questions": 3,
+    }
+    assert ledger["summary"]["covered_dimensions"] == []
+    assert ledger["summary"]["coverage_warnings"] == []
+
+    state = clarification.get_state(conn, "T1")
+    assert state["coverage"] == ledger["summary"]["coverage"]
+    assert state["ledger"]["coverage_warnings"] == []
+
+
+def test_missing_dimension_history_is_unclassified_with_structured_answers(conn):
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
+    _historical_ledger_round(conn, round_no=2, dimensions=(None,), answered=())
+
+    summary = _ledger(conn)["summary"]
+    assert summary["coverage"]["measurable"] is False
+    assert summary["coverage"]["unclassified_questions"] == 1
+    # Covered dimensions remain factual, but no per-dimension gap conclusions.
+    assert summary["coverage"]["covered"] == ["goal"]
+    assert summary["coverage"]["gaps"] == []
+    assert summary["coverage_warnings"] == []
+
+
+def test_legacy_brief_questions_make_coverage_unmeasurable(conn):
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    clarification.save_draft(
+        conn, "T1", _brief(open_questions=["旧浏览器不覆盖"]), actor="cindy")
+
+    state = clarification.get_state(conn, "T1")
+    assert state["coverage"]["measurable"] is False
+    assert state["coverage"]["unclassified_questions"] == 1
+    assert state["coverage"]["gaps"] == []
+    assert state["ledger"]["coverage_warnings"] == []
+
+
 # ---- #353 历史回填与轮次投影 -----------------------------------------------
 
 _BACKFILL_BAD = "```anvil-questions\n{不是合法 JSON}\n```"

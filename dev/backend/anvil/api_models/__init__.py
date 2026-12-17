@@ -40,6 +40,8 @@ _EXPORTS: dict[str, str] = {
     "TaskKnowledgeReposOut": ".tasks",
     "ClarificationBriefOut": ".tasks",
     "ClarificationStateOut": ".tasks",
+    "ClarificationCoverageGapOut": ".tasks",
+    "ClarificationCoverageOut": ".tasks",
     "ClarificationLedgerSummaryOut": ".tasks",
     "ClarificationLedgerOut": ".tasks",
     "ClarificationMetricsOut": ".tasks",

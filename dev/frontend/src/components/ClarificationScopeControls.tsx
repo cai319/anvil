@@ -1,23 +1,45 @@
-import { coverageWarningLabel } from "../clarifyLedger";
+import {
+  coverageNotice,
+  coverageWarningLabel,
+  type ClarificationCoverage,
+} from "../clarifyLedger";
 
 /**
- * #352：strict 任务的未覆盖维度提示。
+ * #462：澄清覆盖度提示（strict 过程缺口 / 历史未分类）。
  *
- * 只提示、不阻塞确认；非 strict 任务的 warnings 为空，不渲染。问答记录不在
- * 简报卡重复展示，因此这个警告是确认前唯一需要看到的覆盖信息。
+ * 只提示、不阻塞确认；可度量时才列出「尚未就结构化问题确认」的维度。
+ * 历史问题缺维度时只说明无法计算覆盖度，不输出具体维度的否定结论。
  */
-export function CoverageWarningNotice({ warnings }: { warnings: string[] }) {
-  if (warnings.length === 0) return null;
+export function CoverageWarningNotice({
+  coverage,
+  warnings = [],
+}: {
+  coverage?: ClarificationCoverage | null;
+  warnings?: string[];
+}) {
+  const notice = coverageNotice(coverage, warnings);
+  if (notice.kind === "none") return null;
+  if (notice.kind === "unmeasurable") {
+    return (
+      <div
+        className="muted ibc-ledger-coverage ibc-coverage-warning"
+        role="status"
+        aria-label="覆盖度不可度量"
+      >
+        <span>{notice.message}</span>
+      </div>
+    );
+  }
   return (
     <div
       className="muted ibc-ledger-coverage ibc-coverage-warning"
       role="status"
-      aria-label="未覆盖维度"
+      aria-label="澄清覆盖缺口"
     >
-      <span>以下方面未被已回答的问题覆盖（不阻塞确认）：</span>
-      {warnings.map((dimension) => (
+      <span>澄清记录（过程缺口，不阻塞确认）：</span>
+      {notice.dimensions.map((dimension) => (
         <span key={dimension} className="ibc-ledger-coverage-warning">
-          未覆盖：{coverageWarningLabel(dimension)}
+          尚未就结构化问题确认：{coverageWarningLabel(dimension)}
         </span>
       ))}
     </div>

@@ -21,7 +21,7 @@ import {
 import {
   dimensionLabel,
   questionStatusLabel,
-  visibleCoverageWarnings,
+  resolveCoverage,
   type ClarificationBriefDelta,
   type ClarificationLedgerDeltas,
 } from "../clarifyLedger";
@@ -623,12 +623,6 @@ export function IntentBriefCard({
         </ul>
       )}
 
-      {/* 澄清问答在会话里可见；简报卡只保留可操作的 strict 警告与范围确认。 */}
-      {active && (
-        <CoverageWarningNotice
-          warnings={visibleCoverageWarnings(state.ledger)} />
-      )}
-
       {expanded && (
         <div className="ibc-body">
           <BriefSummary
@@ -638,6 +632,11 @@ export function IntentBriefCard({
             highlightAssumptions={changedBriefItems(briefDeltas, "assumptions")}
             highlightRisks={changedBriefItems(briefDeltas, "risks")}
           />
+
+          {/* #462：覆盖缺口只在展开的澄清记录详情中展示，不占顶部与最终稿并排。 */}
+          <CoverageWarningNotice
+            coverage={resolveCoverage(state)}
+            warnings={state.ledger?.coverage_warnings} />
 
           {blockingQuestions.length > 0 && (
             <div className="ibc-blocking" role="alert">
