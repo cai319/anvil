@@ -259,26 +259,37 @@ def _brief_block(task: dict) -> str:
         lines.append(
             "- 已决定的澄清问题（human 已接受或 human 答复/编辑后收束；"
             "证据随确认快照保存）：")
-        for decision in decisions:
-            if not isinstance(decision, dict):
-                continue
-            status = str(decision.get("status") or "")
-            folded = decision.get("folded_into")
-            if isinstance(folded, dict):
-                folded_text = json.dumps(folded, ensure_ascii=False)
-            else:
-                folded_text = str(folded) if folded is not None else ""
-            parts = [
-                f"[{status}]",
-                str(decision.get("id") or ""),
-                str(decision.get("text") or ""),
-                f"决定者：{decision.get('decided_by') or 'human'}",
-            ]
-            if folded_text:
-                parts.append(f"落点：{folded_text}")
-            if decision.get("decided_at"):
-                parts.append(f"时间：{decision['decided_at']}")
-            lines.append("  - " + "；".join(p for p in parts if p))
+        accepted = [
+            item for item in decisions
+            if isinstance(item, dict) and item.get("status") == "accepted"]
+        resolved = [
+            item for item in decisions
+            if isinstance(item, dict) and item.get("status") == "resolved"]
+        if accepted:
+            lines.append(
+                "- human 已接受的问题决定（保留为已接受风险，不得改写成 acceptance）：")
+            for item in accepted:
+                who = item.get("decided_by") or "human"
+                when = item.get("decided_at") or "时间未记录"
+                qid = item.get("id")
+                suffix = f"；id={qid}" if qid else ""
+                lines.append(
+                    f"  - {item.get('text') or ''}（{who} 接受于 {when}{suffix}）")
+        if resolved:
+            lines.append("- 已并入简报的问题决定（含收束依据）：")
+            for item in resolved:
+                who = item.get("decided_by") or "cindy"
+                when = item.get("decided_at") or "时间未记录"
+                folded = item.get("folded_into")
+                if isinstance(folded, (dict, list)):
+                    folded_text = json.dumps(folded, ensure_ascii=False)
+                else:
+                    folded_text = str(folded or "")
+                qid = item.get("id")
+                suffix = f"；id={qid}" if qid else ""
+                lines.append(
+                    f"  - {item.get('text') or ''} → 已并入 {folded_text}"
+                    f"（{who}，{when}{suffix}）")
     if brief.get("weight"):
         lines.append(
             f"- 流程强度（human 确认）：{brief['weight']}"

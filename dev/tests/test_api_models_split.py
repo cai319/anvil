@@ -190,7 +190,7 @@ from anvil import api_models
 # response fields were already pinned by #433).
 # Re-captured for #455: additive SystemMetricsOut sections (scheduler/SSE/
 # delivery-queue totals+retries/database+WAL sizes); no route changes.
-OPENAPI_SHA256 = "264477b2f89adc750c8612968e71987a549c7dca793aad991748de6581b1002b"
+OPENAPI_SHA256 = "76786b33759d6a7f607f38449966f691f897740149f7fd1dbc2a5be493ef7440"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -313,7 +313,7 @@ def test_response_registry_is_unchanged():
     # returns ClarificationStateOut (+1).
     # Recaptured for #461: POST /tasks/{tid}/clarification/questions/resolve
     # returns ClarificationStateOut (+1).
-    assert len(api_models.RESPONSE_MODELS) == 334
+    assert len(api_models.RESPONSE_MODELS) == 335
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

@@ -1,4 +1,5 @@
 import { BASE, authFetch, json, req } from "./http";
+import { briefContentOnly } from "../briefContent";
 import type { Schemas } from "./http";
 import type { Workflow, WorkflowWeight } from "./workflows";
 import type { Run, RunSummary, TimelineEvent, TimelinePage } from "./runs";
@@ -511,8 +512,20 @@ export const tasksApi = {
     clarification: ClarificationState; run: Run;
   }> => req("POST", `/tasks/${taskId}/clarification/start`, { reason }).then((r) => json(r)),
   saveClarificationDraft: (taskId: string, brief: IntentBrief): Promise<ClarificationState> =>
-    req("PUT", `/tasks/${taskId}/clarification/draft`, { brief })
+    req("PUT", `/tasks/${taskId}/clarification/draft`,
+      { brief: briefContentOnly(brief) })
       .then((r) => json<ClarificationState>(r)),
+  /** 只读校验草稿内容：返回后端同一门控实现计算的权威 BriefState。 */
+  validateClarificationDraft: (
+    taskId: string,
+    brief: IntentBrief,
+    opts?: { weight?: WorkflowWeight; plan_shape?: ClarificationPlanShape },
+  ): Promise<ClarificationState> =>
+    req("POST", `/tasks/${taskId}/clarification/draft/validate`, {
+      brief: briefContentOnly(brief),
+      weight: opts?.weight,
+      plan_shape: opts?.plan_shape,
+    }).then((r) => json<ClarificationState>(r)),
   /** human 只读查看工作区 brief.json；不会自动导入。 */
   previewWorkspaceBrief: (taskId: string): Promise<{
     exists: boolean;
@@ -564,7 +577,8 @@ export const tasksApi = {
   }> => req("POST", `/tasks/${taskId}/clarification/skip`, { reason }).then((r) => json(r)),
   updateClarificationBrief: (taskId: string, brief: IntentBrief,
                              reason?: string): Promise<ClarificationState> =>
-    req("PUT", `/tasks/${taskId}/clarification/brief`, { brief, reason })
+    req("PUT", `/tasks/${taskId}/clarification/brief`,
+      { brief: briefContentOnly(brief), reason })
       .then((r) => json<ClarificationState>(r)),
   assignRoles: (id: string, roles: string[]): Promise<Task> =>
     req("POST", `/tasks/${id}/assign`, { roles }).then((r) => json<Task>(r)),

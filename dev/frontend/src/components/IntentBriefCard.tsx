@@ -10,8 +10,10 @@ import { confirmDialog } from "./dialogs";
 import { Icon } from "./Icon";
 import {
   actionHintText,
+  briefContentOnly,
   briefQuestions,
   clarificationStatusLabel,
+  effectiveBriefState,
   gateCanConfirm,
   isJsonObject,
   visibleGateReasons,
@@ -171,7 +173,7 @@ function BriefSummary({
 
 export function IntentBriefCard({
   taskId, state, planningActive, draftPending, hasWorkflow, pendingQuestions,
-  onChanged, onStateUpdated,
+  onChanged, onStateUpdated, initialExpanded = false, initialEditing = false,
 }: {
   taskId: string;
   state: ClarificationState | null;
@@ -183,12 +185,18 @@ export function IntentBriefCard({
   onChanged: () => void;
   /** 命令返回的权威 BriefState：先应用再刷新，避免依赖本地推断。 */
   onStateUpdated?: (state: ClarificationState) => void;
+  /** 测试/静态渲染可直接展开；生产交互仍由按钮控制。 */
+  initialExpanded?: boolean;
+  /** 测试/静态渲染可直接进入编辑态；生产交互仍由按钮控制。 */
+  initialEditing?: boolean;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draftText, setDraftText] = useState("{}");
+  const [editing, setEditing] = useState(initialEditing);
+  const [draftText, setDraftText] = useState(() => (
+    state ? JSON.stringify(state.content ?? state.brief ?? {}, null, 2) : "{}"
+  ));
   const [weight, setWeight] = useState<WorkflowWeight>("standard");
   const [planShape, setPlanShape] = useState<ClarificationPlanShape>("auto");
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initialExpanded);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [workspacePreview, setWorkspacePreview] = useState<{
@@ -202,6 +210,15 @@ export function IntentBriefCard({
   const lastScope = useRef("");
   // 简报展开时才取字段 diff；只用来高亮 assumptions/risks，不展示问答记录。
   const [briefDeltas, setBriefDeltas] = useState<ClarificationBriefDelta[]>([]);
+  // 编辑时由后端 validate 返回权威门控；前端只做 JSON 语法预检。
+  const [draftValidation, setDraftValidation] = useState<{
+    key: string;
+    state: ClarificationState;
+  } | null>(null);
+  const [draftValidationError, setDraftValidationError] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!state || !expanded) return;
@@ -224,7 +241,46 @@ export function IntentBriefCard({
     setEditing(false);
     setError(null);
     setWorkspacePreview(null);
+    setDraftValidation(null);
+    setDraftValidationError(null);
   }, [state?.task_id, state?.status, state?.brief_version]);
+
+  const draftKey = `${draftText}\u0000${weight}\u0000${planShape}`;
+  useEffect(() => {
+    if (!editing || !state) {
+      setDraftValidation(null);
+      setDraftValidationError(null);
+      return;
+    }
+    if (!isJsonObject(draftText)) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      let parsed: IntentBrief;
+      try {
+        parsed = JSON.parse(draftText) as IntentBrief;
+      } catch {
+        return;
+      }
+      api.validateClarificationDraft(state.task_id, briefContentOnly(parsed), {
+        weight,
+        plan_shape: planShape,
+      })
+        .then((result) => {
+          if (cancelled) return;
+          setDraftValidation({ key: draftKey, state: result });
+          setDraftValidationError(null);
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          setDraftValidation(null);
+          setDraftValidationError({ key: draftKey, message: String(e) });
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [editing, state?.task_id, draftKey]);
 
   // 换任务或状态变化时回到紧凑栏；用户主动展开/编辑才占用会话高度。
   useEffect(() => {
@@ -263,11 +319,19 @@ export function IntentBriefCard({
   const openQuestions = questions.open;
   const acceptedQuestions = questions.accepted;
   const currentBrief = state.content ?? state.brief;
-  // 禁用只看服务端门控；编辑时只做 JSON 语法预检（权限与字段仍由后端校验）。
-  const canConfirm = gateCanConfirm(state);
-  const gateReasons = visibleGateReasons(state);
-  const actionHint = actionHintText(state);
-  const draftInvalid = editing && !isJsonObject(draftText);
+  const validatedDraft = editing && draftValidation?.key === draftKey
+    ? draftValidation.state : null;
+  const validationError = editing && draftValidationError?.key === draftKey
+    ? draftValidationError.message : null;
+  const validationPending = editing && isJsonObject(draftText)
+    && validatedDraft === null && validationError === null;
+  // 禁用只看服务端门控；编辑时使用后端 validate 返回的权威投影。
+  const gateState = effectiveBriefState(state, Boolean(validatedDraft), validatedDraft);
+  const canConfirm = gateCanConfirm(gateState);
+  const gateReasons = visibleGateReasons(gateState);
+  const actionHint = actionHintText(gateState);
+  const draftInvalid = editing && (!isJsonObject(draftText) || validationPending
+    || Boolean(validationError));
   const hasBlocking = blockingQuestions.length > 0;
 
   const parseDraft = (): IntentBrief | null => {
@@ -276,7 +340,8 @@ export function IntentBriefCard({
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("简报必须是 JSON 对象");
       }
-      return parsed as IntentBrief;
+      // 只提交可编辑内容字段；问题状态由服务端持有，不能被草稿文本改写。
+      return briefContentOnly(parsed as IntentBrief);
     } catch (e) {
       setError(`简报 JSON 无法解析：${String(e)}`);
       return null;
@@ -493,7 +558,11 @@ export function IntentBriefCard({
               <button className="primary ibc-control"
                 disabled={busy || !canConfirm || draftInvalid} onClick={confirm}
                 title={draftInvalid
-                  ? "简报 JSON 无法解析，请修正后再点击「确认规划」"
+                  ? !isJsonObject(draftText)
+                    ? "简报 JSON 无法解析，请修正后再点击「确认规划」"
+                    : validationError
+                      ? `草稿校验失败：${validationError}`
+                      : "正在校验草稿，请稍候"
                   : !canConfirm
                     ? gateReasons.join("；") || "服务端门控尚未允许确认"
                     : undefined}>
@@ -540,7 +609,13 @@ export function IntentBriefCard({
         <ul className="ibc-gate-reasons" role="status"
           aria-label="确认规划禁用原因">
           {draftInvalid && (
-            <li>简报 JSON 无法解析，请修正后再点击「确认规划」</li>
+            <li>
+              {!isJsonObject(draftText)
+                ? "简报 JSON 无法解析，请修正后再点击「确认规划」"
+                : validationError
+                  ? `草稿校验失败：${validationError}`
+                  : "正在校验草稿，请稍候"}
+            </li>
           )}
           {gateReasons.map((reason, index) => (
             <li key={`${reason}-${index}`}>{reason}</li>
@@ -607,26 +682,27 @@ export function IntentBriefCard({
           )}
 
           {acceptedQuestions.length > 0 && (
-            <div className="ibc-open-group ibc-accepted-questions">
-              <strong>已接受的问题</strong>
-              <ul className="ibc-open">
-                {acceptedQuestions.map((q) => (
-                  <li key={q.id} className="ibc-question-item">
-                    <QuestionMeta
-                      dimension={q.dimension}
-                      status="accepted"
-                      blocking={q.blocking}
-                    />
-                    <span>{q.text}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            <p className="muted ibc-accepted-questions">
+              已接受：{acceptedQuestions.map((q) => q.text).join("；")}
+              {acceptedQuestions.map((q) => (
+                <QuestionMeta
+                  key={q.id}
+                  dimension={q.dimension}
+                  status="accepted"
+                  blocking={q.blocking}
+                />
+              ))}
+            </p>
           )}
 
           {editing && (active || state.status === "confirmed") && (
-            <textarea className="ibc-editor mono" value={draftText} disabled={busy}
-              onChange={(e) => setDraftText(e.target.value)} rows={12} />
+            <>
+              <p className="muted ibc-editor-hint">
+                仅编辑简报内容字段；开放问题状态由系统维护。
+              </p>
+              <textarea className="ibc-editor mono" value={draftText} disabled={busy}
+                onChange={(e) => setDraftText(e.target.value)} rows={12} />
+            </>
           )}
         </div>
       )}

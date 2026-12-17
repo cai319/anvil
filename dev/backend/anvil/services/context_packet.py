@@ -732,16 +732,27 @@ def _render_brief(brief: dict | None, status: str) -> str:
         if brief.get("acceptance") else "- 验收：—",
     ]
     decisions = brief.get("question_decisions") or []
-    if isinstance(decisions, list) and decisions:
-        lines.append("- 已决定的澄清问题：")
-        for decision in decisions:
-            if not isinstance(decision, dict):
+    if isinstance(decisions, list):
+        for item in decisions:
+            if not isinstance(item, dict):
                 continue
-            folded = decision.get("folded_into")
-            lines.append(
-                f"  - [{decision.get('status')}] {decision.get('id')} "
-                f"{decision.get('text')}（决定者：{decision.get('decided_by') or 'human'}"
-                + (f"，落点：{folded}" if folded is not None else "") + "）")
+            status_value = item.get("status")
+            who = item.get("decided_by") or ("human" if status_value == "accepted" else "cindy")
+            when = item.get("decided_at") or "时间未记录"
+            text = item.get("text") or ""
+            qid = item.get("id")
+            suffix = f"；id={qid}" if qid else ""
+            if status_value == "accepted":
+                lines.append(
+                    f"- 已接受决定：{text}（{who} 接受于 {when}{suffix}）")
+            elif status_value == "resolved":
+                folded = item.get("folded_into")
+                folded_text = (
+                    json.dumps(folded, ensure_ascii=False)
+                    if isinstance(folded, (dict, list)) else str(folded or ""))
+                lines.append(
+                    f"- 已并入简报：{text} → {folded_text}"
+                    f"（{who}，{when}{suffix}）")
     return "\n".join(lines)
 
 
