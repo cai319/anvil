@@ -259,7 +259,7 @@ export function findingBoardCountsText(view: FindingBoardCardView): string {
     parts.push(`已确认 ${view.confirmed} · 误报 ${view.falsePositive}`);
   }
   if (view.reviewers.length > 0) {
-    parts.push(`审核者 ${view.reviewers.join("、")}`);
+    parts.push(`审查者 ${view.reviewers.join("、")}`);
   }
   return parts.join(" · ");
 }

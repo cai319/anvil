@@ -79,11 +79,12 @@ async def test_inbox_review_item(client, seeded):
     assert (await _inbox(client))["count"] == 0
 
 
-async def test_inbox_review_survives_non_gating_findings_only(
+async def test_inbox_completed_board_with_non_gating_finding_surfaces_summary(
         client, seeded, app):
-    """H6: low/info findings must not hide the task's final-review action."""
+    """H6/5B: non-gating findings surface the final summary confirmation card
+    without blocking final review; they never enter the main decision count."""
     await client.post("/api/v1/tasks", json=task_payload(
-        id="T-NONGATE"), headers=auth_headers())
+        id="T-NONGATE", issue_board_enabled=True), headers=auth_headers())
     await client.patch("/api/v1/tasks/T-NONGATE", json={"status": "in_review"},
                        headers=human_headers())
     conn = open_conn(app.state.db_path)
@@ -91,7 +92,9 @@ async def test_inbox_review_survives_non_gating_findings_only(
         now = now_iso()
         conn.execute(
             "INSERT INTO task_finding_boards (task_id, status, created_at, "
-            "updated_at, completed_at) VALUES ('T-NONGATE','completed',?,?,?)",
+            "updated_at, completed_at) VALUES ('T-NONGATE','completed',?,?,?) "
+            "ON CONFLICT(task_id) DO UPDATE SET status='completed', "
+            "completed_at=excluded.completed_at, updated_at=excluded.updated_at",
             (now, now, now))
         conn.execute(
             "INSERT INTO task_findings (id, task_id, author_role, status, "
@@ -102,10 +105,25 @@ async def test_inbox_review_survives_non_gating_findings_only(
     finally:
         conn.close()
 
-    items = (await _inbox(client))["items"]
-    assert any(item["id"] == "review:T-NONGATE" for item in items)
-    assert not any(
-        item["kind"] in ("finding", "finding_board") for item in items)
+    body = await _inbox(client)
+    items = body["items"]
+    assert not any(item["id"] == "review:T-NONGATE" for item in items)
+    board = next(
+        item for item in items if item["kind"] == "finding_board")
+    assert board["id"] == "finding:T-NONGATE"
+    assert board["meta"]["finding_pending"] == 1
+    assert board["meta"]["gating_pending"] == 0
+    # Board confirmations stay in the separate board bucket, not count/badge.
+    assert body["count"] == 0
+
+    confirm = await client.post(
+        f"{API}/tasks/T-NONGATE/findings/F-LOW/confirm", json={},
+        headers=human_headers())
+    assert confirm.status_code == 200, confirm.text
+    body = await _inbox(client)
+    assert not any(item["kind"] == "finding_board" for item in body["items"])
+    assert any(item["id"] == "review:T-NONGATE" for item in body["items"])
+    assert body["count"] == 1
 
 
 async def test_inbox_finding_board_is_one_card_without_per_finding_duplicate(
@@ -141,6 +159,8 @@ async def test_inbox_finding_board_is_one_card_without_per_finding_duplicate(
     assert boards[0]["task_id"] == "T-GATE-F"
     assert boards[0]["meta"]["finding_pending"] == 1
     assert not any(item["object_type"] == "finding" for item in items)
+    # Board confirmation is not part of the main decision count/badge.
+    assert (await _inbox(client))["count"] == 0
 
 
 async def test_inbox_items_carry_task_title_and_actor(client, seeded):

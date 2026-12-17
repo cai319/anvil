@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from dataclasses import dataclass
 from typing import Any
 
 from .. import run_status
@@ -38,38 +39,57 @@ def latest_workflow(conn: sqlite3.Connection, task_id: str) -> dict | None:
     return dict(row) if row is not None else None
 
 
+def _accepts_task_step_ids(conn: sqlite3.Connection, wid: str) -> set[str]:
+    row = conn.execute(
+        "SELECT definition_json FROM workflows WHERE id=?", (wid,)).fetchone()
+    if row is None:
+        return set()
+    from .workflow_common import definition_accepts_task_ids
+
+    return definition_accepts_task_ids(
+        jloads(row["definition_json"] or "{}", {}))
+
+
 def _physical_rows(conn: sqlite3.Connection, wid: str) -> list[dict]:
     """All physical slice rows of one workflow, in definition order.
 
-    ``workflow_steps`` carries the logical loop id and cycle key used by the
-    public workflow read models; fall back to the canonical ``workflow_slices``
-    projection when a workflow has not been mirrored into ``workflow_steps``.
+    DB column names are normalized to the canonical coordinates
+    (``cycle_id``/``loop_item_id``/``logical_step_id``) at this read
+    boundary; callers never see the legacy column aliases. Falls back to the
+    canonical ``workflow_slices`` projection when a workflow has not been
+    mirrored into ``workflow_steps``.
     """
+    accepts = _accepts_task_step_ids(conn, wid)
     rows = [dict(r) for r in conn.execute(
         "SELECT step_id, title, role_slug, kind, slice_kind, cycle_key, "
-        "slice_key, loop_id, body_step_id, slice_index, depends_on_json "
+        "loop_id, body_step_id, slice_index, depends_on_json "
         "FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
         (wid,)).fetchall()]
     if rows:
         for row in rows:
+            row["cycle_id"] = row.get("cycle_key")
             row["loop_item_id"] = row.get("loop_id")
-            row["cycle_id"] = row.get("cycle_key") or row.get("slice_key")
+            row["logical_step_id"] = row.get("body_step_id")
+            row["accepts_task"] = (
+                str(row.get("step_id") or "") in accepts)
         return rows
     rows = [dict(r) for r in conn.execute(
         "SELECT slice_id AS step_id, title, role_slug, slice_kind, "
-        "cycle_key, cycle_id, loop_item_id, logical_step_id AS body_step_id, "
+        "cycle_key, cycle_id, loop_item_id, logical_step_id, "
         "slice_index, depends_on_json FROM workflow_slices "
         "WHERE workflow_id=? ORDER BY rowid", (wid,)).fetchall()]
     for row in rows:
         row.setdefault("kind", None)
+        row["cycle_id"] = row.get("cycle_id") or row.get("cycle_key")
+        row["accepts_task"] = (
+            str(row.get("step_id") or "") in accepts)
     return rows
 
 
 def _row_coords(row: dict) -> dict:
     sid = str(row.get("step_id") or "")
-    cycle = str(row.get("cycle_key") or row.get("cycle_id")
-                or row.get("slice_key") or sid)
-    loop_item = str(row.get("loop_item_id") or row.get("loop_id") or "") or None
+    cycle = str(row.get("cycle_id") or row.get("cycle_key") or sid)
+    loop_item = str(row.get("loop_item_id") or "") or None
     return {
         "target_slice_id": sid,
         "target_step_id": sid,
@@ -82,7 +102,13 @@ def _row_coords(row: dict) -> dict:
 
 
 def _is_executable(row: dict) -> bool:
+    """A physical work/Analysis slice; terminal gates/slices are excluded."""
     if str(row.get("slice_kind") or "") == "loop_header":
+        return False
+    kind = str(row.get("kind") or "").strip()
+    if kind in ("decision", "plan_slices"):
+        return False
+    if row.get("accepts_task"):
         return False
     return bool(str(row.get("role_slug") or "").strip())
 
@@ -159,7 +185,7 @@ def plan_feedback_route(
             matches = [
                 r for r in rows
                 if _is_executable(r)
-                and str(r.get("body_step_id") or "") == explicit
+                and str(r.get("logical_step_id") or "") == explicit
             ]
             if len(matches) == 1:
                 row = matches[0]
@@ -207,16 +233,22 @@ def build_feedback_message(task: dict, plan: dict, feedback: str | None,
     reviewer_text = reviewer or "human"
     target_title = plan.get("target_title") or plan.get("target_slice_id")
     target_slice = plan.get("target_slice_id")
+    if plan.get("selection") == "explicit":
+        target_line = (
+            f"你被路由到指定物理切片「{target_title}」（{target_slice}）的会话。")
+    else:
+        target_line = (
+            f"你被路由到工作流最后一个可执行物理切片"
+            f"「{target_title}」（{target_slice}）的会话。")
     return (
         f"[最终评审驳回] 任务「{title}」({tid}) 的最终评审被 {reviewer_text} 驳回，"
         f"反馈如下：\n{text[:2000]}\n\n"
-        f"你被路由到工作流最后一个物理切片「{target_title}」"
-        f"（{target_slice}）的会话。请在不修改 workflow 定义/结构、不重新澄清、"
+        f"{target_line}请在不修改 workflow 定义/结构、不重新澄清、"
         "不新建主任务、也不绕过步骤状态机改用任务级重交的前提下，"
         "阅读反馈并选择最短可行路径：\n"
         "1) 补充：若只需补充信息/说明，@ 对应可映射物理 step/slice 的角色会话"
         "（携带上下文），完成后 @human 汇总；\n"
-        "2) 返工：若需重做，从最终事物定位覆盖它的最短必要物理 workflow "
+        "2) 返工：若需重做，从最终交付件定位覆盖它的最短必要物理 workflow "
         "step/slice 路径（loop 需定位到具体 cycle 的物理 slice），只让必要"
         "执行单元重做，完成后 @human 汇总；\n"
         "3) 无法映射到现有 step：触发 `anvil task dispatch` 或委派子任务携带"
@@ -256,7 +288,7 @@ def deliver_slice_feedback(
             conn, task_id=tid, sender=sender, body=message,
             mentions=[role],
             intent_flags={
-                "slice_key": cycle,
+                "cycle_id": cycle,
                 "step_id": sid,
             },
         )
@@ -377,14 +409,68 @@ def _routed_payload(
     return payload
 
 
+@dataclass(frozen=True)
+class FeedbackRouteState:
+    """Unified state of a rejection's feedback routing (single source).
+
+    ``routed``: the latest rejection audit routed feedback to a slice run.
+    ``active``: that routed run or another rework-window run is still active.
+    ``completed``: the routed run completed after the rejection and no other
+    rework-window run is active.
+    """
+
+    routed: bool = False
+    active: bool = False
+    completed: bool = False
+
+
+def _completed_after(value, rejected_at) -> bool:
+    completed = parse_utc(value)
+    rejected = parse_utc(rejected_at)
+    return (completed is not None and rejected is not None
+            and completed >= rejected)
+
+
+def feedback_route_state(
+    conn: sqlite3.Connection,
+    task_id: str,
+    rejected_at: str | None,
+) -> FeedbackRouteState:
+    """Derive whether routed feedback is active or has converged."""
+    payload = _routed_payload(conn, task_id, rejected_at)
+    if payload is None:
+        return FeedbackRouteState()
+    run_id = str(payload.get("reply_run_id") or "")
+    if not run_id:
+        return FeedbackRouteState(routed=True)
+    run = conn.execute(
+        "SELECT status, ended_at FROM runs WHERE id=?", (run_id,)).fetchone()
+    if run is None:
+        return FeedbackRouteState(routed=True)
+    status = str(run["status"])
+    placeholders = ",".join("?" for _ in run_status.TERMINAL_RUN_STATUSES)
+    other_active = conn.execute(
+        f"SELECT 1 FROM runs WHERE task_id=? AND id<>? "
+        f"AND status NOT IN ({placeholders}) "
+        "AND COALESCE(started_at, '') >= ? LIMIT 1",
+        (task_id, run_id, *run_status.TERMINAL_RUN_STATUSES, rejected_at),
+    ).fetchone()
+    if status not in run_status.TERMINAL_RUN_STATUSES:
+        return FeedbackRouteState(routed=True, active=True)
+    if other_active is not None:
+        return FeedbackRouteState(routed=True, active=True)
+    completed = status == "completed" and _completed_after(
+        run["ended_at"], rejected_at)
+    return FeedbackRouteState(routed=True, completed=completed)
+
+
 def feedback_route_active(
     conn: sqlite3.Connection,
     task_id: str,
     rejected_at: str | None,
 ) -> bool:
-    """True when this rejection's feedback was routed to a physical slice run."""
-    payload = _routed_payload(conn, task_id, rejected_at)
-    return bool(payload and payload.get("reply_run_id"))
+    """True only while the routed feedback run/processing is still active."""
+    return feedback_route_state(conn, task_id, rejected_at).active
 
 
 def rework_completed_after_rejection(
@@ -392,30 +478,29 @@ def rework_completed_after_rejection(
     task_id: str,
     rejected_at: str | None,
 ) -> bool:
-    """True once the feedback reply run routed for this rejection completed.
+    """Unified rework-convergence predicate shared by closeout and migration.
 
-    Only completed runs count; failed/abandoned feedback runs stay in progress
-    so an operator can intervene. Any other still-active run on the task
-    created during the rework window also keeps the task out of final review.
+    When this rejection routed feedback to a slice run, convergence is owned
+    solely by that routed run's completion (a board/workflow completing during
+    an active routed run cannot converge early). For non-routed legacy flows
+    the board (when enabled) or latest workflow must complete after rejection.
     """
-    payload = _routed_payload(conn, task_id, rejected_at)
-    if payload is None:
-        return False
-    run_id = str(payload.get("reply_run_id") or "")
-    if not run_id:
-        return False
-    run = conn.execute(
-        "SELECT status, ended_at FROM runs WHERE id=?", (run_id,)).fetchone()
-    if run is None or str(run["status"]) != "completed":
-        return False
-    ended = parse_utc(run["ended_at"])
-    rejected = parse_utc(rejected_at)
-    if ended is None or rejected is None or ended < rejected:
-        return False
-    placeholders = ",".join("?" for _ in run_status.TERMINAL_RUN_STATUSES)
-    active = conn.execute(
-        f"SELECT 1 FROM runs WHERE task_id=? AND status NOT IN ({placeholders}) "
-        "AND COALESCE(started_at, '') >= ? LIMIT 1",
-        (task_id, *run_status.TERMINAL_RUN_STATUSES, rejected_at),
-    ).fetchone()
-    return active is None
+    state = feedback_route_state(conn, task_id, rejected_at)
+    if state.routed:
+        return state.completed
+    task = conn.execute(
+        "SELECT issue_board_enabled FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if task is not None and bool(task["issue_board_enabled"]):
+        board = conn.execute(
+            "SELECT status, completed_at FROM task_finding_boards "
+            "WHERE task_id=?", (task_id,)).fetchone()
+        return bool(
+            board is not None and board["status"] == "completed"
+            and _completed_after(board["completed_at"], rejected_at))
+    latest = conn.execute(
+        "SELECT status, COALESCE(finished_at, updated_at) AS completed_at "
+        "FROM workflows WHERE task_id=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+    return bool(
+        latest is not None and latest["status"] == "done"
+        and _completed_after(latest["completed_at"], rejected_at))

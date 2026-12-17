@@ -26,8 +26,8 @@ TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({"done", "closed"})
 
 #: Only a task in final review gets the single ``finding_board`` summary card;
 #: collection/intermediate stages never push finding/board cards (#289,
-#: v1.87.7). ``waiting_for_human`` itself is status-agnostic for callers such
-#: as ``human_wait`` that already scoped the task.
+#: v1.87.7). Waiting facts (including HumanWait S7) are scoped to the same
+#: final-review state so derived "awaiting human" is always actionable.
 BOARD_CARD_TASK_STATUSES: tuple[str, ...] = ("in_review",)
 
 
@@ -101,21 +101,30 @@ class BoardFacts:
     def waiting_for_human(self) -> bool:
         """The board genuinely needs a human confirmation/decision now.
 
-        * Completed board with gating submitted findings: human confirmation.
+        Only a final-review (``in_review``) task can be waiting on the human
+        for board cleanup/confirmation; collection/intermediate stages never
+        produce a human wait.
+
+        * Completed board with pending decisions (submitted/draft, including
+          non-gating low/info): human confirmation of the final summary.
+          Confirmed/false_positive-only and empty boards need no human action.
         * Enabled, incomplete (or missing) board with no bound reviewer and
           non-empty findings: human decides/completes the final summary.
           Reviewer-bound incomplete boards wait on the reviewer instead.
-        * Boardless legacy active task with gating submitted findings.
+        * Boardless legacy task with pending/submitted findings (including
+          low/info) or with a gating pending finding.
         * ``changes_requested`` is role rework, not a human wait; an empty
           enabled board without reviewers auto-passes (no human wait).
         """
         if not self.active or self.changes_requested:
             return False
+        if self.task_status not in BOARD_CARD_TASK_STATUSES:
+            return False
         if self.auto_passed:
             return False
         if self.has_board:
             if self.board_status == "completed":
-                return self.gating_submitted > 0
+                return self.pending_findings > 0
             if not self.issue_board_enabled:
                 return False
             if self.has_reviewers:
@@ -125,7 +134,7 @@ class BoardFacts:
             if self.has_reviewers:
                 return False
             return not self.empty
-        return self.gating_submitted > 0
+        return self.pending_findings > 0
 
     @property
     def inbox_board_card(self) -> bool:
@@ -159,10 +168,7 @@ class BoardFacts:
         """Boardless legacy task gets one summary card only at final review."""
         return (not self.has_board
                 and not self.issue_board_enabled
-                and self.active
-                and self.task_status in BOARD_CARD_TASK_STATUSES
-                and not self.changes_requested
-                and self.gating_submitted > 0)
+                and self.waiting_for_human)
 
     @property
     def pending(self) -> int:

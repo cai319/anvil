@@ -358,6 +358,40 @@ async def test_human_can_complete_no_reviewer_board_when_safe(client, app):
     assert approved.status_code == 200, approved.text
 
 
+async def test_human_board_complete_forbidden_on_completed_reviewer_board(
+        client, app):
+    """Reviewer binding applies even after completion (fail-closed ordering)."""
+    reviewer = await _seed(client, app, "T-IB-REV-DONE")
+    completed = await client.post(
+        f"{API}/tasks/T-IB-REV-DONE/findings/complete",
+        json={"summary": "reviewer 已完成"}, headers=reviewer)
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == "completed"
+
+    forbidden = await client.post(
+        f"{API}/tasks/T-IB-REV-DONE/findings/complete",
+        json={"summary": "human 代劳"}, headers=human_headers())
+    assert forbidden.status_code == 403, forbidden.text
+
+    # Reviewer retry stays idempotent.
+    again = await client.post(
+        f"{API}/tasks/T-IB-REV-DONE/findings/complete",
+        json={"summary": "reviewer 已完成"}, headers=reviewer)
+    assert again.status_code == 200, again.text
+
+    # No-reviewer completed board keeps the idempotent human path.
+    tid = "T-IB-HUMAN-DONE"
+    await _seed_no_reviewer_board(client, app, tid, finding_status="confirmed")
+    first = await client.post(
+        f"{API}/tasks/{tid}/findings/complete",
+        json={"summary": "人工完成"}, headers=human_headers())
+    assert first.status_code == 200, first.text
+    retry = await client.post(
+        f"{API}/tasks/{tid}/findings/complete",
+        json={"summary": "人工完成"}, headers=human_headers())
+    assert retry.status_code == 200, retry.text
+
+
 async def test_human_board_complete_rejects_unsafe_states(client, app):
     # Pending submitted finding: not safe for human completion.
     tid = "T-IB-HUMAN-PENDING"

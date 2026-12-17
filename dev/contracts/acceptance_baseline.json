@@ -1460,6 +1460,7 @@
           "kind": "pytest",
           "targets": [
             "tests/api/test_inbox.py",
+            "tests/api/test_inbox.py::test_inbox_explicit_need_reply_visible_during_in_review",
             "tests/test_human_wait.py",
             "tests/test_status_vocab.py"
           ]
@@ -1483,13 +1484,14 @@
           "args": [
             "src/inboxLayout.test.ts",
             "src/issueBoard.test.ts",
-            "src/api/tasks.test.ts"
+            "src/api/tasks.test.ts",
+            "src/reviewFeedback.test.ts"
           ]
         }
       ],
       "notes": [
-        "Covers spec #465 and v1.87.7 implementation commits c41b42b6..a8a81565. Historical entries live in contracts/historical_regression_map.json under area task_execution_board_inbox_v1877.",
-        "SCHEMA_VERSION stays 5 (no migration); OpenAPI/frontend type changes are additive (FindingSummaryOut gating/auto-pass fields and ReviewIn.target_slice_id/target_step_id). Area 5 still runs the complete tsc + vitest suite."
+        "Covers spec #465 and v1.87.7 implementation commits c41b42b6..88d00a1b plus review fixes. Historical entries live in contracts/historical_regression_map.json under area task_execution_board_inbox_v1877.",
+        "SCHEMA_VERSION stays 5 (no migration); OpenAPI/frontend changes are NOT purely additive: POST /tasks/{tid}/issue-board/enable is removed and PATCH issue_board_enabled=true now returns 409 (breaking); FindingSummaryOut gating/auto-pass fields and ReviewIn.target_slice_id/target_step_id are additive. Area 5 still runs the complete tsc + vitest suite."
       ]
     }
   ]

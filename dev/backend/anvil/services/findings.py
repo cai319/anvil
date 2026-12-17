@@ -529,32 +529,42 @@ def _status_counts(conn: sqlite3.Connection, task_id: str) -> dict[str, int]:
 
 def _board_progress(conn: sqlite3.Connection, task_id: str, *,
                     board: dict | None = None) -> dict:
-    """Shared safe-completion / auto-pass facts for one issue board."""
+    """Board facts projected from :mod:`services.board_facts` (single owner).
+
+    Predicates (auto-pass, human-safe completion, pending/total/empty facts)
+    are never re-derived here; this adapter only keeps the legacy dict shape
+    and the display-only status counts/board row for the findings API.
+    """
+    from . import board_facts
+
     if board is None:
         board = _board_row(conn, task_id)
     counts = _status_counts(conn, task_id)
-    total = sum(n for status, n in counts.items() if status != "withdrawn")
-    pending = (counts["submitted"] + counts["changes_requested"]
-               + counts["draft"])
-    reviewers = reviewer_roles(conn, task_id)
-    board_state = str(board["status"]) if board is not None else None
-    empty = total == 0
-    has_reviewers = bool(reviewers)
+    fact = next(iter(board_facts.derive_facts(conn, task_ids=[task_id])), None)
+    if fact is None:  # defensively no task row: report no derived capability
+        return {
+            "board": board,
+            "board_status": str(board["status"]) if board is not None else None,
+            "counts": counts,
+            "total": 0,
+            "pending": 0,
+            "reviewers": [],
+            "has_reviewers": False,
+            "empty": True,
+            "auto_passed": False,
+            "human_can_complete": False,
+        }
     return {
         "board": board,
-        "board_status": board_state,
+        "board_status": fact.board_status,
         "counts": counts,
-        "total": total,
-        "pending": pending,
-        "reviewers": reviewers,
-        "has_reviewers": has_reviewers,
-        "empty": empty,
-        # v1.87.7 auto-pass: empty board + no bound reviewer never deadlocks.
-        "auto_passed": empty and not has_reviewers,
-        "human_can_complete": (
-            board_state != "completed"
-            and not has_reviewers
-            and pending == 0),
+        "total": fact.total_active,
+        "pending": fact.pending_findings,
+        "reviewers": list(fact.reviewers),
+        "has_reviewers": fact.has_reviewers,
+        "empty": fact.empty,
+        "auto_passed": fact.auto_passed,
+        "human_can_complete": fact.human_can_complete,
     }
 
 
@@ -1081,15 +1091,17 @@ def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
     if len(summary) > 4000:
         raise FindingValidationError([], ["问题板完成说明超过 4000 字符"])
     board = ensure_board(conn, task_id)
-    if board["status"] == "completed":
-        return board
     reviewers = reviewer_roles(conn, task_id)
     human_actor = str(role or "").strip() in ("", "human")
+    # Authorization is checked before the idempotent completed-board return so
+    # a human cannot bypass reviewer binding on an already-completed board.
+    if human_actor and reviewers:
+        raise PermissionError(
+            "only task reviewers can complete the issue board while "
+            "reviewers are bound")
+    if board["status"] == "completed":
+        return board
     if human_actor:
-        if reviewers:
-            raise PermissionError(
-                "only task reviewers can complete the issue board while "
-                "reviewers are bound")
         pending_all = conn.execute(
             "SELECT COUNT(*) AS n FROM task_findings WHERE task_id=? "
             "AND status IN ('draft','submitted','changes_requested')",
@@ -1159,8 +1171,9 @@ def board_summary(conn: sqlite3.Connection, task_id: str) -> dict:
     # exclude it from the active board total and every gating predicate.
     total = progress["total"]
     pending = progress["pending"]
-    can_complete = (board["status"] == "in_progress"
-                    and counts["draft"] == 0 and counts["changes_requested"] == 0)
+    # ``can_complete`` is the deprecated legacy alias of the BoardFacts-owned
+    # ``human_can_complete`` predicate; it must never disagree with it.
+    can_complete = bool(progress["human_can_complete"])
     all_decided = total == 0 or (
         counts["confirmed"] + counts["false_positive"] == total)
     gating = gating_blockers(conn, task_id)

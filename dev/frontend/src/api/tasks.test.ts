@@ -563,4 +563,16 @@ describe("reviewTask feedback request shape", () => {
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({ approve: true });
   });
+
+  it("does not silently drop an explicit empty feedback field", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.reviewTask("T-4", false, { feedback: "" });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      approve: false,
+      feedback: "",
+    });
+  });
 });

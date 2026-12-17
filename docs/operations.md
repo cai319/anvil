@@ -37,10 +37,11 @@
 
 ## 升级到 v1.87.7（任务执行门控、问题板收口与收件箱收敛）
 
-`SCHEMA_VERSION=5` 不变，**无 DDL/迁移**；OpenAPI 仅 additive 变更
-（`FindingSummaryOut` 新增 gating/auto_pass/human_complete/review_ready/final_summary 等字段，
-`ReviewIn` 新增 `target_slice_id`/`target_step_id`，`info.version` 同步为 `1.87.7`）；
-后端/前端需一起更新，旧 v5 库直接打开：
+`SCHEMA_VERSION=5` 不变，**无 DDL/迁移**；OpenAPI 有破坏性变更（移除
+`POST /tasks/{tid}/issue-board/enable` 路由，`PATCH /tasks/{tid}` 启用 `issue_board_enabled`
+返回 409），并 additive 新增 `FindingSummaryOut` gating/auto_pass/human_complete/
+review_ready/final_summary 等字段与 `ReviewIn` 的 `target_slice_id`/`target_step_id`
+（`info.version` 同步为 `1.87.7`）；后端/前端需一起更新，旧 v5 库直接打开：
 
 1. 停止后端并备份 `data/`，更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
 2. 行为要点（详见 `docs/v1.87.7-release.md`）：
@@ -51,8 +52,9 @@
    - 空问题板（0 有效 finding + 无 reviewer）终审自动放行；无 reviewer 非空板全部已决后
      可由 human 安全结单；终审只被未决 gating findings 阻断（low/info 可批量确认）。
    - `/inbox` 只放需要 human 决策的 L1/L2；L4 通知/SLA 保留在 `/human-todos` 与时间线；
-     问题板确认使用独立 `board` 桶且不在「全部」；最终阶段每任务至多一张问题板汇总卡，
-     执行中间无 per-finding/board/review 卡，问题板未就绪不出死路 review 卡。
+     问题板确认使用独立 `board` 桶且不在「全部」/`count` 主决策计数中；最终阶段每任务
+     至多一张问题板汇总卡（含仅 low/info pending 时也展示最终汇总），执行中间无
+     per-finding/board/review 卡，问题板未就绪不出死路 review 卡。
    - 终审驳回反馈默认路由到 workflow 最后物理切片会话（可指定 `target_slice_id`/
      `target_step_id`），不重置 workflow、不走 `task submit` 重交；反馈路由活跃期间
      非 human `task submit` 409。

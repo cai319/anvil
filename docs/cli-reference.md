@@ -298,7 +298,7 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   Cindy 计划先行（`plan_first`）。**v1.87.7 移除后启用**：`POST
   /tasks/{tid}/issue-board/enable` 已删除，`PATCH /tasks/{tid}` 把
   `issue_board_enabled` 改为 true 返回 409；历史已启用任务继续可读可写。agent 创建
-  子任务不能开启问题板。Cindy 用 `task reviewers <id> --assignees <role>` 指定审核者
+  子任务不能开启问题板。Cindy 用 `task reviewers <id> --assignees <role>` 指定审查者
   （必须是已存在且被 running workflow 覆盖的角色），之后 reviewer 用 `anvil finding ...`
   填写问题板；审查者必须独立于实现者与发现问题者。
 - **交付件页面**：执行角色用 `anvil task deliverable add <任务> --title ... --path|--url`

@@ -315,7 +315,7 @@ def test_step_facts_are_empty_for_inactive_task(conn):
 # ---------------------------------------------------------------------------
 
 def test_workflow_wait_fact_covers_board_findings_with_completed_at(conn):
-    _task(conn)
+    _task(conn, status="in_review")
     _workflow(conn, status="done")
     _board(conn, status="completed")
     _finding(conn, status="submitted")

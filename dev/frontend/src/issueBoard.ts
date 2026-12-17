@@ -138,7 +138,7 @@ export function taskReviewReadiness(
       if (humanCanComplete) {
         message = "问题板已全部确认但尚未结单 —— 请在问题板完成结单后再通过";
       } else if (hasReviewers) {
-        message = "问题板未完成 —— 等待审核者完成问题板并提交最终汇总";
+        message = "问题板未完成 —— 等待审查者完成问题板并提交最终汇总";
       } else {
         const pending = pendingCountOf(summary);
         message = pending > 0
@@ -159,7 +159,7 @@ export function taskReviewReadiness(
     gatingPending,
     message,
     note: ready && autoPassed && !completed
-      ? "问题板为空且未绑定审核者，已自动放行"
+      ? "问题板为空且未绑定审查者，已自动放行"
       : null,
     canOpenBoard,
     actionLabel,
@@ -230,13 +230,13 @@ export function issueBoardSideHint(
       : null;
   }
   if (summary.auto_passed) {
-    return "问题板为空且未绑定审核者：最终评审自动放行。";
+    return "问题板为空且未绑定审查者：最终评审自动放行。";
   }
   if (summary.human_can_complete) {
     return "全部 finding 已确认：可由人工在问题板完成结单。";
   }
   if (hasReviewersOf(summary)) {
-    return "问题板尚未完成：等待审核者完成结单并提交最终汇总。";
+    return "问题板尚未完成：等待审查者完成结单并提交最终汇总。";
   }
   const pending = pendingCountOf(summary);
   if (pending > 0) {

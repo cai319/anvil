@@ -155,7 +155,7 @@ function formatFindingEntries(text: string): string {
   return out.replace(/\n{3,}/g, "\n\n");
 }
 
-/** 单条 finding 详情与人工决策。Web 侧只读展示；写入由审核者通过 CLI 完成。 */
+/** 单条 finding 详情与人工决策。Web 侧只读展示；写入由审查者通过 CLI 完成。 */
 export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = false,
   onClose, onChanged }: {
   taskId: string;
@@ -267,7 +267,7 @@ export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = f
   const requestChanges = async () => {
     const note = await promptDialog({
       title: "要求重新评估",
-      message: "审核者会被唤醒并收到你的意见；问题板会回到进行中，任务退回进行中。",
+      message: "审查者会被唤醒并收到你的意见；问题板会回到进行中，任务退回进行中。",
       confirmLabel: "退回重评",
       danger: true,
       inputRequired: true,
@@ -280,7 +280,7 @@ export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = f
   const reopen = async () => {
     const ok = await confirmDialog({
       title: "推翻已有结论？",
-      message: "该条 finding 会回到「需重新评估」，并通知审核者复核。",
+      message: "该条 finding 会回到「需重新评估」，并通知审查者复核。",
       confirmLabel: "重新打开",
       danger: true,
     });
@@ -397,13 +397,13 @@ export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = f
             {finding.status === "changes_requested" && (
               <div className="finding-callout is-warn" role="status">
                 <Icon name="alert" size={16} aria-hidden="true" />
-                <span>已要求重新评估。等待审核者更新并重新提交后，问题板才能完成。</span>
+                <span>已要求重新评估。等待审查者更新并重新提交后，问题板才能完成。</span>
               </div>
             )}
             {finding.status === "draft" && (
               <div className="finding-callout is-draft" role="status">
                 <Icon name="file-text" size={16} aria-hidden="true" />
-                <span>审核者仍在填写草稿，字段不完整时不能提交。</span>
+                <span>审查者仍在填写草稿，字段不完整时不能提交。</span>
               </div>
             )}
             {finding.status === "withdrawn" && (

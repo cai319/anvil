@@ -637,7 +637,9 @@ export const tasksApi = {
     },
   ): Promise<Task> => {
     const body: Record<string, unknown> = { approve };
-    if (opts?.feedback) body.feedback = opts.feedback;
+    // Keep an explicit (even empty) feedback value; only omit when the caller
+    // did not send a feedback field at all.
+    if (opts?.feedback !== undefined) body.feedback = opts.feedback;
     if (opts?.target_slice_id) body.target_slice_id = opts.target_slice_id;
     if (opts?.target_step_id) body.target_step_id = opts.target_step_id;
     return req("POST", `/tasks/${id}/review`, body).then((r) => json<Task>(r));

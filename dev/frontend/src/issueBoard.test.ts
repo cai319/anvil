@@ -132,7 +132,7 @@ describe("taskReviewReadiness", () => {
       }),
     );
     expect(readiness.ready).toBe(false);
-    expect(readiness.message).toContain("等待审核者");
+    expect(readiness.message).toContain("等待审查者");
     expect(readiness.message).not.toContain("人工完成结单");
   });
 
@@ -260,7 +260,7 @@ describe("issueBoardSideHint", () => {
     }))).toContain("人工");
     expect(issueBoardSideHint(boardSummary({
       has_reviewers: true, total: 1, pending: 1,
-    }))).toContain("审核者");
+    }))).toContain("审查者");
     expect(issueBoardSideHint(boardSummary({
       has_reviewers: false, total: 2, pending: 2,
     }))).toContain("2 条 finding");

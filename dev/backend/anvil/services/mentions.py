@@ -55,8 +55,8 @@ _TRANSITIONS: dict[str, frozenset[str]] = {
 }
 
 _ALLOWED_INTENT_FLAGS = frozenset({
-    "slice_key", "decision_id", "reply_to", "step_id", "run_id", "clarify",
-    "need_reply", "notify", "park", "decision", "context", "event",
+    "cycle_id", "slice_key", "decision_id", "reply_to", "step_id", "run_id",
+    "clarify", "need_reply", "notify", "park", "decision", "context", "event",
     "question_block", "answers", "free_text",
 })
 
@@ -210,6 +210,12 @@ def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
     primary = HUMAN if HUMAN in recipients else recipients[0]
     flags = {key: value for key, value in (intent_flags or {}).items()
              if key in _ALLOWED_INTENT_FLAGS}
+    # Canonical callers pass ``cycle_id``; tasks_service.mention keeps its
+    # legacy ``slice_key`` keyword at this adapter boundary.
+    if "cycle_id" in flags:
+        cycle_id = flags.pop("cycle_id")
+        if "slice_key" not in flags:
+            flags["slice_key"] = cycle_id
     # A formal decision has exactly one human owner; fanning it out would
     # require several humans to answer the same gate.
     if flags.get("decision") and recipients != [HUMAN]:

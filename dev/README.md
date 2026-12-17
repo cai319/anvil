@@ -104,7 +104,7 @@ dev/scripts/verify-acceptance.sh --list     # 只打印覆盖清单
 的既有回归测试和补充验收用例，逐项输出 PASS/FAIL 与测试数。前五区为原始基线：
 
 1. ① `subagent_hint`：默认冷唤醒包注入/不注入矩阵（hinted、unhinted、能力不足、Codex）、步骤标记读取、流读取对非对象 `message` 的容错；
-2. ② 收件箱问题板（v1.87.7 口径）：最终阶段一任务至多一张 `finding_board` 最终汇总卡（独立 `board` 桶）、收集中间无 per-finding/board/review 卡、空板无 reviewer 自动放行且保留评审卡、无 reviewer 非空板可由 human 安全结单、问题板/门控未就绪不出死路评审卡、legacy 无板任务最终只一张汇总卡、archived/done/closed 隐藏、kind/标题与 API 字段；
+2. ② 收件箱问题板（v1.87.7 口径）：最终阶段一任务至多一张 `finding_board` 最终汇总卡（独立 `board` 桶，不计入 `/inbox` count/主徽章）、仅 pending/submitted（含 low/info）时展示汇总卡、全部 confirmed/false_positive 后不出板卡、收集中间无 per-finding/board/review 卡、空板无 reviewer 自动放行且保留评审卡、无 reviewer 非空板可由 human 安全结单、问题板/门控未就绪不出死路评审卡、legacy 无板任务最终只一张汇总卡、archived/done/closed 隐藏、kind/标题与 API 字段；
 3. ③ 证据 TTL：上游证据免 24h TTL、本步骤过期仍阻塞、显式重供刷新、escalate 带证据（service/API/CLI）、历史包前缀回退、`evidence_missing` 解析上游、API `stale_evidence`；
 4. ④ 配额失败：退出码 0/None 与看门狗停滞分类、运行时熔断/incident、provider 类 non-retryable、每 incident 一张升级卡、非配额 `step_failure` 非阻塞待办、恢复并重试只重置 failed 步骤；
 5. ⑤ 契约与 CI 守卫：OpenAPI 成功响应类型化与 digest 同步、import layering lint、task API contract、前端 tsc + vitest（含 `src/jsxTextSpacing.test.ts`）。
@@ -114,7 +114,8 @@ dev/scripts/verify-acceptance.sh --list     # 只打印覆盖清单
 v1.87.7 新增区域 ㉓ `task execution gates, board closeout & inbox convergence (#465)`：
 任务执行门控（claim/submit/planner）、问题板创建时启用与后启用移除、空板自动放行/
 人工结单/死路抑制、收件箱决策化/独立 board 桶/最终汇总卡、终审驳回反馈路由与
-前端检查（`src/inboxLayout.test.ts`、`src/issueBoard.test.ts`、`src/api/tasks.test.ts`）。
+前端检查（`src/inboxLayout.test.ts`、`src/issueBoard.test.ts`、`src/api/tasks.test.ts`、
+`src/reviewFeedback.test.ts`）。
 完整清单可运行 `dev/scripts/verify-acceptance.sh --list`。
 
 CI 有专门的 `acceptance` job 运行 `dev/scripts/verify-acceptance.sh`，并在 backend 与

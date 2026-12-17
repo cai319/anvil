@@ -223,7 +223,8 @@ def claim(conn: sqlite3.Connection, tid: str, role: str,
         if t is None:
             raise LookupError(tid)
         _assert_clarification_gate(t, "claiming")
-        if t["status"] == "todo" and t.get("plan_first"):
+        if (t["status"] == "todo" and t.get("plan_first")
+                and not _legacy_late_enabled_board(conn, t)):
             status = str(t.get("clarification_status") or "none")
             if status not in ("confirmed", "skipped"):
                 raise ConflictError(
@@ -1367,6 +1368,40 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
             except Exception:  # noqa: BLE001 —— 清理失败不影响删除结果
                 logger.exception("task delete inline cleanup failed task=%s", tid)
     return True
+
+#: Marker the removed late-enable planner prompt carried (commit c41b42b6).
+_LEGACY_LATE_BOARD_MARKER = "[anvil:late-board]"
+
+
+def _legacy_late_enabled_board(conn: sqlite3.Connection, t: dict) -> bool:
+    """Pre-upgrade tasks whose ``plan_first=1`` came from the removed late-enable path.
+
+    The old ``findings.enable_board`` set ``issue_board_enabled=1,
+    plan_first=1`` and wrote a ``finding_board.enable`` audit (mirrored as an
+    event) plus a planner run carrying ``[anvil:late-board]``. Creation-time
+    boards never carry these markers, so only genuinely legacy late-enabled
+    rows are exempt from the new plan_first todo claim gate.
+    """
+    if not t.get("issue_board_enabled") or not t.get("plan_first"):
+        return False
+    tid = str(t.get("id") or "")
+    if not tid:
+        return False
+    if conn.execute(
+            "SELECT 1 FROM audit WHERE task_id=? "
+            "AND action='finding_board.enable' LIMIT 1", (tid,)).fetchone():
+        return True
+    if conn.execute(
+            "SELECT 1 FROM events WHERE task_id=? "
+            "AND event_type IN ('finding_board.enable', "
+            "'audit.finding_board.enable') LIMIT 1", (tid,)).fetchone():
+        return True
+    if conn.execute(
+            "SELECT 1 FROM runs WHERE task_id=? AND prompt LIKE ? LIMIT 1",
+            (tid, f"%{_LEGACY_LATE_BOARD_MARKER}%")).fetchone():
+        return True
+    return False
+
 
 def _assert_clarification_gate(t: dict, action: str) -> None:
     """活跃澄清期间拒绝执行动作（claim/submit），错误信息须可执行。"""

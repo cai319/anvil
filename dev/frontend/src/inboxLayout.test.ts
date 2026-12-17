@@ -162,7 +162,7 @@ describe("issue-board final summary card", () => {
     expect(counts).toContain("共 4 条");
     expect(counts).toContain("3 条待确认");
     expect(counts).toContain("2 条阻断");
-    expect(counts).toContain("审核者 auditor");
+    expect(counts).toContain("审查者 auditor");
     expect(secondaryOf(boardCard)).toBe(counts);
     expect(hasExtraDetail(boardCard)).toBe(true);
   });

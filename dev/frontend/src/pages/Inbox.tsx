@@ -637,7 +637,7 @@ export function Inbox() {
           <span className="inbox-meta-chip">已确认真实 {boardView.confirmed}</span>
           <span className="inbox-meta-chip">误报 {boardView.falsePositive}</span>
           {boardView.reviewers.map((reviewer) => (
-            <span key={reviewer} className="inbox-meta-chip">审核者 {reviewer}</span>
+            <span key={reviewer} className="inbox-meta-chip">审查者 {reviewer}</span>
           ))}
           {boardView.humanCanComplete && (
             <span className="inbox-meta-chip">可由人工完成结单</span>
@@ -988,7 +988,7 @@ export function Inbox() {
         <p className="inbox-notice">
           该任务的问题板尚未就绪，请
           <a href={taskTabHref(boardBlock, "findings")}>打开问题板</a>
-          查看待确认的 finding 或审核者结单状态（无审核者且全部已确认时可在问题板人工完成结单），就绪后再通过。
+          查看待确认的 finding 或审查者结单状态（无审查者且全部已确认时可在问题板人工完成结单），就绪后再通过。
         </p>
       )}
 

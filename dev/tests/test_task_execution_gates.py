@@ -206,6 +206,50 @@ def test_plan_first_todo_allowed_after_brief_confirmed_or_skipped(env, status):
     assert claimed["assignee"] == "worker"
 
 
+def test_legacy_late_enabled_board_todo_claim_is_exempt(env):
+    """Spec §2.2: pre-upgrade late-enabled board rows are not mis-blocked.
+
+    Old ``findings.enable_board`` persisted ``finding_board.enable`` audit
+    (and started a planner run carrying the late-board marker). A task that
+    only got ``plan_first=1`` through that removed path stays claimable.
+    """
+    conn = env
+    _task(conn, "T-PF-LATE-AUDIT", assignees=["worker"],
+          plan_first=True, issue_board_enabled=True)
+    _task(conn, "T-PF-LATE-RUN", assignees=["worker"],
+          plan_first=True, issue_board_enabled=True)
+    _set_task(conn, "T-PF-LATE-AUDIT", clarification_status="none",
+              status="todo")
+    _set_task(conn, "T-PF-LATE-RUN", clarification_status="none",
+              status="todo")
+    conn.execute(
+        "INSERT INTO audit (role_slug, task_id, action, payload_json, created_at) "
+        "VALUES ('human', ?, 'finding_board.enable', ?, ?)",
+        ("T-PF-LATE-AUDIT", '{"roles": [], "reviewer_source": "planner"}',
+         now_iso()))
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, stage, prompt, "
+        "started_at) VALUES (?, 'cindy', ?, 'completed', 'planning', ?, ?)",
+        (new_id(), "T-PF-LATE-RUN",
+         "[anvil:late-board]\nselect reviewer", now_iso()))
+    conn.commit()
+
+    claimed_audit = tasks_service.claim(conn, "T-PF-LATE-AUDIT", "worker")
+    claimed_run = tasks_service.claim(conn, "T-PF-LATE-RUN", "worker")
+    assert claimed_audit["status"] == "in_progress"
+    assert claimed_run["status"] == "in_progress"
+
+
+def test_normally_planned_board_todo_is_still_blocked(env):
+    """A creation-time board task has no late-enable marker and stays gated."""
+    conn = env
+    _task(conn, "T-PF-BOARD-OK", assignees=["worker"],
+          plan_first=True, issue_board_enabled=True)
+    with pytest.raises(ConflictError, match="plan_first"):
+        tasks_service.claim(conn, "T-PF-BOARD-OK", "worker")
+    assert tasks_service.get(conn, "T-PF-BOARD-OK")["status"] == "todo"
+
+
 def test_plan_first_gate_does_not_retroactively_block_in_progress_legacy(env):
     conn = env
     _task(conn, "T-PF-LEGACY", assignees=["worker"], plan_first=True)

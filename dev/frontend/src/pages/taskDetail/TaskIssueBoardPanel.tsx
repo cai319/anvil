@@ -33,12 +33,12 @@ export function TaskIssueBoardPanel({ model }: { model: TaskIssueBoardModel }) {
     : selectingReviewer
       ? "Cindy 正在选择审查角色"
       : autoPassed
-        ? "未绑定审核者 · 空问题板自动放行"
+        ? "未绑定审查者 · 空问题板自动放行"
         : summary?.human_can_complete
-          ? "未绑定审核者 · 可由人工结单"
+          ? "未绑定审查者 · 可由人工结单"
           : completed
-            ? "未绑定审核者 · 已完成"
-            : "未绑定审核者";
+            ? "未绑定审查者 · 已完成"
+            : "未绑定审查者";
   return (
     <section className="side-issue-board">
       <header className="side-block-head">

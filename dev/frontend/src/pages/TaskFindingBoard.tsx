@@ -36,7 +36,7 @@ const SEVERITY_FILTERS: { key: string; label: string }[] = [
   { key: "info", label: "提示" },
 ];
 
-/** 任务问题板：展示审核者填写的 finding，并由自然人逐条确认。 */
+/** 任务问题板：展示审查者填写的 finding，并由自然人逐条确认。 */
 export function TaskFindingBoard({
   taskId, taskVersion, onChanged, initialFindingId, onSummary, terminal = false,
 }: {
@@ -149,7 +149,7 @@ export function TaskFindingBoard({
   const finalSummary = (summary?.final_summary || board?.summary || "").trim();
   const displayState = boardDisplayState(summary);
   const displayLabel = displayState === "completed"
-    ? "审核者已完成"
+    ? "审查者已完成"
     : displayState === "auto_passed"
       ? "空板自动放行"
       : displayState === "waiting_human"
@@ -246,7 +246,7 @@ export function TaskFindingBoard({
     const defaultSummary = boardCompletionState(summary).defaultSummary;
     const input = await promptDialog({
       title: "人工完成问题板",
-      message: "当前没有绑定审核者，且全部 finding 都已处置。请填写最终汇总说明（必填，会写入审计与评论）。",
+      message: "当前没有绑定审查者，且全部 finding 都已处置。请填写最终汇总说明（必填，会写入审计与评论）。",
       confirmLabel: "完成结单",
       input: {
         label: "最终汇总说明",
@@ -286,7 +286,7 @@ export function TaskFindingBoard({
             </span>
           </h2>
           <p className="muted">
-            本任务排查出的安全问题全部在这里展示。高风险（阻断级）finding 必须逐条确认真实/误报后，最终评审才能通过；低风险/提示级可批量确认，不阻断最终评审。未绑定审核者时，全部 finding 确认后可由人工完成结单。
+            本任务排查出的安全问题全部在这里展示。高风险（阻断级）finding 必须逐条确认真实/误报后，最终评审才能通过；低风险/提示级可批量确认，不阻断最终评审。未绑定审查者时，全部 finding 确认后可由人工完成结单。
           </p>
         </div>
         <div className="finding-board-head-side">
@@ -318,14 +318,14 @@ export function TaskFindingBoard({
             </div>
           )}
           <div className="finding-board-reviewers">
-            <span className="muted">审核者</span>
+            <span className="muted">审查者</span>
             {(summary?.board_reviewer_roles ?? summary?.reviewers)?.length ? (
               (summary?.board_reviewer_roles ?? summary?.reviewers ?? []).map(
                 (r) => <span key={r} className="chip">{r}</span>)
             ) : (
               <span className="muted">
                 {summary
-                  ? (summary.auto_passed ? "未绑定审核者（空板自动放行）" : "未绑定审核者")
+                  ? (summary.auto_passed ? "未绑定审查者（空板自动放行）" : "未绑定审查者")
                   : "尚未指定（Cindy 规划时指定）"}
               </span>
             )}
@@ -474,7 +474,7 @@ export function TaskFindingBoard({
         <div className="finding-board-banner is-done">
           <Icon name="shield" />
           <span>
-            问题板为空且未绑定审核者：最终评审将自动放行，无需审核者或人工显式结单。
+            问题板为空且未绑定审查者：最终评审将自动放行，无需审查者或人工显式结单。
           </span>
         </div>
       )}
@@ -491,13 +491,13 @@ export function TaskFindingBoard({
                 ? (gatingPending > 0
                   ? `问题板已完成；还有 ${gatingPending} 条阻断级 finding 待你逐条确认`
                   : reworkPending
-                    ? "审核者正在补充或重新评估 findings"
+                    ? "审查者正在补充或重新评估 findings"
                     : `问题板已完成；有 ${pending} 条低风险/提示级 finding 可批量确认（不阻断最终评审）`)
                 : "问题板已完成且所有条目均已确认")
               : completion.visible
-                ? "全部 finding 已确认；无审核者绑定，可由人工完成结单。"
+                ? "全部 finding 已确认；无审查者绑定，可由人工完成结单。"
                 : reworkPending
-                  ? "审核者正在补充或重新评估 findings"
+                  ? "审查者正在补充或重新评估 findings"
                   : pending > 0
                     ? (gatingPending > 0
                       ? `有 ${gatingPending} 条阻断级 finding 待你确认（共 ${pending} 条待处理）`
@@ -523,11 +523,11 @@ export function TaskFindingBoard({
           <Icon name="shield" />
           {summary?.has_reviewers ? (
             <>
-              <p>审核者尚未录入 finding。</p>
+              <p>审查者尚未录入 finding。</p>
               <small className="muted">
-                审核者可在自己的 agent 会话中执行
+                审查者可在自己的 agent 会话中执行
                 {" "}<code>anvil finding add --task {taskId} --file finding.json</code>{" "}
-                填写问题，完成后执行 <code>anvil finding complete --summary "..."</code>；即使没有发现问题，也需由审核者显式完成并写明「未发现安全问题」。
+                填写问题，完成后执行 <code>anvil finding complete --summary "..."</code>；即使没有发现问题，也需由审查者显式完成并写明「未发现安全问题」。
               </small>
             </>
           ) : (
@@ -542,7 +542,7 @@ export function TaskFindingBoard({
       {items.length === 0 && completed && (
         <div className="finding-empty is-done">
           <Icon name="shield" />
-          <p>审核者已完成问题板：本任务未发现安全问题。</p>
+          <p>审查者已完成问题板：本任务未发现安全问题。</p>
           {finalSummary && <small className="muted">{finalSummary}</small>}
         </div>
       )}

@@ -247,6 +247,14 @@ INBOX_KIND_META: dict[InboxKind, InboxKindMeta] = {
 }
 
 
+def inbox_bucket_of(kind: str | None) -> InboxBucket | None:
+    """Navigation bucket for an inbox item kind (single source for counts)."""
+    try:
+        return INBOX_KIND_META[InboxKind(str(kind or ""))].bucket
+    except ValueError:
+        return None
+
+
 # ---- ordered tuples (stable for codegen and tests) -----------------------
 
 TASK_STATUSES: tuple[str, ...] = tuple(status.value for status in TaskStatus)

@@ -124,15 +124,19 @@ def _collect_from_todos(conn: sqlite3.Connection) -> dict:
     startup and in the scheduler's ``reconcile.human_todo_sync`` phase, so a
     GET never writes, commits, or races a concurrent request.
     """
+    from ..status_vocab import InboxBucket, inbox_bucket_of
     from . import human_todos
 
     todos = human_todos.list_open(conn, kinds=["l1_gate", "l2_request"])
     items = [_todo_item(conn, todo) for todo in todos]
     _attach_task_titles(conn, items)
     items.sort(key=lambda item: item["created_at"] or "", reverse=True)
+    # ``count`` is the main decision count/badge: the separate board bucket
+    # (finding / finding_board final confirmations) does not increment it.
     count = sum(1 for item in items
                 if item["todo_kind"] in ("l1_gate", "l2_request")
-                and item["blocking"])
+                and item["blocking"]
+                and inbox_bucket_of(item["kind"]) is not InboxBucket.board)
     return {"count": count, "notice_count": 0, "items": items}
 
 

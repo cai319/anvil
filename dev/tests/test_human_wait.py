@@ -189,7 +189,8 @@ def _seed_s6(conn):
 
 
 def _seed_s7(conn):
-    _task(conn)
+    # S7 is final-review scoped: the board waits on the human at in_review.
+    _task(conn, status="in_review")
     _workflow(conn, status="done")
     _board(conn)
     _finding(conn, status="submitted")
@@ -398,8 +399,8 @@ def test_archived_task_is_not_waiting(conn):
 
 
 def test_findings_wait_does_not_require_running_workflow(conn):
-    """S7 is task/board-level: a completed board can wait on a done workflow."""
-    _task(conn, status="in_progress")
+    """S7 is final-review scoped and applies after the workflow finished."""
+    _task(conn, status="in_review")
     _workflow(conn, status="done")
     _board(conn)
     _finding(conn, status="submitted")
@@ -407,8 +408,20 @@ def test_findings_wait_does_not_require_running_workflow(conn):
         conn, _task_model(conn)).reason == "findings"
 
 
-def test_board_without_submitted_findings_is_not_waiting(conn):
-    _task(conn)
+def test_findings_wait_is_not_derived_before_final_review(conn):
+    """Collection/in_progress is not actionable; S7 only fires at in_review."""
+    _task(conn, status="in_progress")
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, status="submitted")
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).awaiting is False
+    assert human_wait.completed_boards_with_submitted_findings(
+        conn, task_ids=["T1"]) == []
+
+
+def test_board_without_pending_findings_is_not_waiting(conn):
+    _task(conn, status="in_review")
     _workflow(conn, status="done")
     _board(conn)
     _finding(conn, status="confirmed")
@@ -417,28 +430,39 @@ def test_board_without_submitted_findings_is_not_waiting(conn):
         conn, _task_model(conn)).awaiting is False
 
 
-def test_session_wait_ignores_non_gating_submitted_findings(conn):
-    """S7 gates only on gating findings; low/info can be batch-covered later."""
-    _task(conn)
+def test_session_wait_surfaces_summary_for_non_gating_submitted_findings(conn):
+    """Low/info still need final-summary confirmation but never gate review."""
+    from anvil.services import findings as findings_service
+
+    _task(conn, status="in_review")
     _workflow(conn, status="done")
-    _board(conn)
+    _board(conn, status="completed")
     _finding(conn, status="submitted", severity="low")
     _finding(conn, fid="F2", status="submitted", severity="info")
 
-    assert human_wait.completed_boards_with_submitted_findings(
-        conn, task_ids=["T1"]) == []
+    assert [b["task_id"] for b in
+            human_wait.completed_boards_with_submitted_findings(
+                conn, task_ids=["T1"])] == ["T1"]
     assert human_wait.task_awaiting_human(
-        conn, _task_model(conn)).awaiting is False
+        conn, _task_model(conn)).reason == "findings"
+    assert findings_service.task_review_blockers(
+        conn, "T1", require_decided=True) == []
 
 
 def test_session_wait_still_gates_on_high_and_medium_core(conn):
-    _task(conn)
+    from anvil.services import findings as findings_service
+
+    _task(conn, status="in_review")
+    conn.execute("UPDATE tasks SET issue_board_enabled=1 WHERE id='T1'")
+    conn.commit()
     _workflow(conn, status="done")
-    _board(conn)
+    _board(conn, status="completed")
     _finding(conn, status="submitted", severity="medium",
              risk_type="logic_flaw")
     assert human_wait.task_awaiting_human(
-        conn, _task_model(conn)).awaiting is False
+        conn, _task_model(conn)).reason == "findings"
+    assert findings_service.task_review_blockers(
+        conn, "T1", require_decided=True) == []
 
     # Linking a core deliverable makes the medium finding gating.
     conn.execute(
@@ -447,8 +471,9 @@ def test_session_wait_still_gates_on_high_and_medium_core(conn):
         "VALUES ('D1','T1','file','core','reports/x.txt',?,'F1',?,?)",
         ("0" * 64, OLD, OLD))
     conn.commit()
-    assert human_wait.task_awaiting_human(
-        conn, _task_model(conn)).reason == "findings"
+    blockers = findings_service.task_review_blockers(
+        conn, "T1", require_decided=True)
+    assert [b["code"] for b in blockers] == ["findings_not_decided"]
 
 
 # ---------------------------------------------------------------------------
@@ -516,7 +541,7 @@ def test_batch_matches_single_task_result(conn):
     _step(conn, wid="W-dec", status="running", kind="decision")
     _packet(conn, wid="W-dec", task_id="T-decision")
 
-    _task(conn, tid="T-findings")
+    _task(conn, tid="T-findings", status="in_review")
     _workflow(conn, wid="W-fin", tid="T-findings", status="done")
     _board(conn, "T-findings")
     _finding(conn, fid="F-fin", task_id="T-findings", status="submitted")

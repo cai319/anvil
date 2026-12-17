@@ -561,7 +561,8 @@
         "tests/api/test_issue_board_api.py::test_human_board_complete_rejects_unsafe_states",
         "tests/test_board_facts.py::test_inbox_empty_auto_pass_board_has_no_card_but_keeps_review",
         "tests/test_board_facts.py::test_inbox_reviewer_incomplete_board_hides_board_and_review_cards",
-        "tests/test_board_facts.py::test_inbox_completed_board_with_low_finding_keeps_review_card",
+        "tests/test_board_facts.py::test_inbox_completed_board_with_low_finding_surfaces_final_summary",
+        "tests/test_board_facts.py::test_inbox_legacy_boardless_low_findings_surface_one_summary_card",
         "tests/api/test_permission_matrix.py::test_permission_matrix"
       ]
     },
@@ -574,6 +575,7 @@
       "acceptance_area": "23",
       "verification": [
         "tests/api/test_inbox.py::test_inbox_excludes_l4_notices_but_keeps_human_todos",
+        "tests/api/test_inbox.py::test_inbox_explicit_need_reply_visible_during_in_review",
         "tests/api/test_inbox.py::test_inbox_finding_board_is_one_card_without_per_finding_duplicate",
         "tests/api/test_inbox.py::test_todo_inbox_adapter_excludes_sla_overdue_notice",
         "tests/test_board_facts.py::test_inbox_legacy_boardless_tasks_have_no_intermediate_cards",

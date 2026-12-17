@@ -15,7 +15,6 @@ import sqlite3
 from dataclasses import dataclass
 from enum import Enum
 
-from ..util import parse_utc
 from . import task_readiness
 from .task_readiness import ReadinessBlocker, ReadinessPhase, TaskReadiness
 
@@ -100,32 +99,12 @@ def task_requires_final_review(conn: sqlite3.Connection, task_id: str) -> bool:
     return True
 
 
-def _completed_after(value, since) -> bool:
-    completed = parse_utc(value)
-    rejected = parse_utc(since)
-    return completed is not None and rejected is not None and completed > rejected
-
-
 def _rework_completed_after_rejection(
         conn: sqlite3.Connection, task_id: str, rejected_at) -> bool:
     from . import review_feedback
 
-    latest = conn.execute(
-        "SELECT status, COALESCE(finished_at, updated_at) AS completed_at "
-        "FROM workflows WHERE task_id=? "
-        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
-    if (latest is not None and latest["status"] == "done"
-            and _completed_after(latest["completed_at"], rejected_at)):
-        return True
-    board = conn.execute(
-        "SELECT status, completed_at FROM task_finding_boards WHERE task_id=?",
-        (task_id,)).fetchone()
-    if (board is not None and board["status"] == "completed"
-            and _completed_after(board["completed_at"], rejected_at)):
-        return True
-    # v1.87.7: workflow tasks route rejection feedback to a physical slice
-    # reply run without resetting workflow steps; convergence is the completed
-    # feedback run rather than a workflow/board completion timestamp.
+    # One shared convergence helper with stuck_tasks: routed feedback completion
+    # owns convergence and ignores incidental board/workflow timestamps.
     return review_feedback.rework_completed_after_rejection(
         conn, task_id, rejected_at)
 

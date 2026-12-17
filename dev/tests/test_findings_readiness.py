@@ -458,3 +458,39 @@ def test_batch_preview_excludes_withdrawn_explicit_ids(conn):
     assert preview["finding_ids"] == ["F-low"]
     reasons = {item["finding_id"]: item["reason"] for item in preview["skipped"]}
     assert reasons["F-withdrawn"] == "withdrawn"
+
+def test_archived_and_terminal_boards_never_report_human_can_complete(conn):
+    """BoardFacts is the single owner: archived/done boards never surface as
+    human-completable from /findings/summary or readiness evidence."""
+    from anvil.services import board_facts
+
+    for tid, status, archived in (
+            ("T-archived", "in_review", now_iso()),
+            ("T-done", "done", None),
+            ("T-closed", "closed", None)):
+        _task(conn, tid, board=True)
+        conn.execute(
+            "UPDATE tasks SET status=?, archived_at=? WHERE id=?",
+            (status, archived, tid))
+        _board(conn, tid, status="in_progress")
+        _finding(conn, f"F-{tid}", tid, status="confirmed")
+        conn.commit()
+
+        fact = board_facts.derive_facts(conn, task_ids=[tid])[0]
+        assert fact.human_can_complete is False
+        summary = findings_service.board_summary(conn, tid)
+        assert summary["human_can_complete"] is False
+        assert summary["can_complete"] is False
+        blockers = findings_service.task_review_blockers(
+            conn, tid, require_decided=True)
+        assert blockers[0]["evidence"]["human_can_complete"] is False
+
+
+def test_legacy_can_complete_aligns_with_human_can_complete(conn):
+    """Deprecated legacy can_complete no longer disagrees with the owner."""
+    _task(conn, "T-legacy-flag", board=True, reviewers=("reviewer",))
+    _board(conn, "T-legacy-flag", status="in_progress")
+    _finding(conn, "F-legacy", "T-legacy-flag", status="submitted")
+    summary = findings_service.board_summary(conn, "T-legacy-flag")
+    assert summary["human_can_complete"] is False
+    assert summary["can_complete"] is False
