@@ -192,7 +192,7 @@ from anvil import api_models
 # delivery-queue totals+retries/database+WAL sizes); no route changes.
 # Re-captured for #462: additive ClarificationCoverageOut on clarification
 # state + ledger summary (measurable coverage read model).
-OPENAPI_SHA256 = "dd8d9d1ed5ef4ae1068c2ce8760d905848bdcf0456b718655200c0c21c486a06"
+OPENAPI_SHA256 = "578ee03e746a660652522c4c16029170ff373277ffbf8fff8ca4f67eeab13237"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
