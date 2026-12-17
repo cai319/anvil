@@ -21,7 +21,8 @@
     "task_delete_and_termination",
     "planning_brief_pin_and_reconcile",
     "recent_recovery_hitl_and_loop",
-    "clarification_brief_lifecycle"
+    "clarification_brief_lifecycle",
+    "task_execution_board_inbox_v1877"
   ],
   "entries": [
     {
@@ -513,6 +514,96 @@
         "tests/test_state_writer_map.py::test_question_record_deletes_only_go_through_brief_session",
         "frontend/src/components/IntentBriefCard.test.ts",
         "frontend/src/clarifyBrief.edit.test.ts",
+        "frontend/src/api/tasks.test.ts"
+      ]
+    },
+    {
+      "id": "task-execution-gates-and-creation-only-board",
+      "area": "task_execution_board_inbox_v1877",
+      "historical_fix": "Active clarification (in_progress/stale) rejects task claim/submit and planner start at the service layer with actionable errors; plan_first todo claim requires confirmed/skipped without retroactive blocking; claim honors planning_conflict; ordinary direct tasks still claim; late issue-board enable endpoint is removed and PATCH cannot enable after creation, while existing enabled boards stay readable/writable.",
+      "source": "spec #465; v1.87.7 commits c41b42b6/250d3d47; docs/v1.87.7-release.md; docs/issue-board.md",
+      "status": "covered",
+      "acceptance_area": "23",
+      "verification": [
+        "tests/test_task_execution_gates.py::test_active_clarification_blocks_claim_without_state_change",
+        "tests/test_task_execution_gates.py::test_active_clarification_blocks_submit_without_state_change",
+        "tests/test_task_execution_gates.py::test_active_clarification_blocks_planner_unconditionally",
+        "tests/test_task_execution_gates.py::test_plan_first_todo_without_brief_confirmation_blocks_claim",
+        "tests/test_task_execution_gates.py::test_plan_first_gate_does_not_retroactively_block_in_progress_legacy",
+        "tests/test_task_execution_gates.py::test_ordinary_direct_task_without_clarification_still_claims",
+        "tests/test_task_execution_gates.py::test_claim_blocked_while_workflow_running",
+        "tests/api/test_task_execution_gates_api.py::test_active_clarification_blocks_claim_and_submit_api",
+        "tests/api/test_task_execution_gates_api.py::test_plan_first_todo_claim_blocked_until_confirmed_or_skipped",
+        "tests/api/test_issue_board_enable.py::test_late_enable_endpoint_is_gone",
+        "tests/api/test_issue_board_enable.py::test_patch_cannot_enable_issue_board_after_creation",
+        "tests/api/test_issue_board_enable.py::test_existing_enabled_board_rows_still_readable_and_writable"
+      ]
+    },
+    {
+      "id": "issue-board-empty-autopass-human-completion-h6-deadend",
+      "area": "task_execution_board_inbox_v1877",
+      "historical_fix": "Empty enabled boards with zero active findings and no bound reviewer auto-pass enter_review/final_review/acceptance and closeout without explicit reviewer completion; reviewer-bound boards still wait; no-reviewer non-empty boards become safely human-completable once all findings are decided (audited with summary/comment); final review blocks only on undecided gating findings (H6/5B); dead-end review cards and platform-recovery classification are eliminated.",
+      "source": "spec #465 §4; v1.87.7 commit 2c823165; docs/v1.87.7-release.md; docs/issue-board.md",
+      "status": "covered",
+      "acceptance_area": "23",
+      "verification": [
+        "tests/test_findings_readiness.py::test_empty_board_without_reviewers_auto_passes",
+        "tests/test_findings_readiness.py::test_empty_board_with_bound_reviewer_still_blocks",
+        "tests/test_findings_readiness.py::test_no_reviewer_nonempty_board_is_human_completable",
+        "tests/test_findings_readiness.py::test_final_review_blocks_only_on_gating_findings",
+        "tests/test_task_readiness.py::test_empty_board_without_reviewers_auto_passes_both_phases",
+        "tests/test_task_readiness.py::test_empty_board_with_reviewer_blocks_until_reviewer_completes",
+        "tests/test_task_closeout.py::test_empty_board_without_reviewers_auto_passes_closeout",
+        "tests/test_task_closeout.py::test_no_reviewer_incomplete_board_is_human_resolvable_not_platform",
+        "tests/api/test_issue_board_api.py::test_reviewer_bound_empty_board_requires_explicit_complete",
+        "tests/api/test_issue_board_api.py::test_empty_board_without_reviewers_auto_passes_final_review",
+        "tests/api/test_issue_board_api.py::test_human_can_complete_no_reviewer_board_when_safe",
+        "tests/api/test_issue_board_api.py::test_human_board_complete_rejects_unsafe_states",
+        "tests/test_board_facts.py::test_inbox_empty_auto_pass_board_has_no_card_but_keeps_review",
+        "tests/test_board_facts.py::test_inbox_reviewer_incomplete_board_hides_board_and_review_cards",
+        "tests/test_board_facts.py::test_inbox_completed_board_with_low_finding_keeps_review_card",
+        "tests/api/test_permission_matrix.py::test_permission_matrix"
+      ]
+    },
+    {
+      "id": "inbox-decision-only-board-bucket-and-final-summary",
+      "area": "task_execution_board_inbox_v1877",
+      "historical_fix": "/inbox items/count contain only human decisions (L4 notices/SLA excluded; notice_count=0, L4 kept in /human-todos/timeline); finding/finding_board map to a separate board bucket outside all/main counts and the notice tab is removed; execution/intermediate stages emit no per-finding/board/review cards; final review emits at most one final summary card (board.summary + counts), empty boards emit none, legacy boardless tasks synthesize one summary card, and status vocabulary/generated frontend/CLI stay in sync.",
+      "source": "spec #465 §5; v1.87.7 commit 88ea48d1; docs/v1.87.7-release.md; docs/troubleshooting.md Q25/Q27",
+      "status": "covered",
+      "acceptance_area": "23",
+      "verification": [
+        "tests/api/test_inbox.py::test_inbox_excludes_l4_notices_but_keeps_human_todos",
+        "tests/api/test_inbox.py::test_inbox_finding_board_is_one_card_without_per_finding_duplicate",
+        "tests/api/test_inbox.py::test_todo_inbox_adapter_excludes_sla_overdue_notice",
+        "tests/test_board_facts.py::test_inbox_legacy_boardless_tasks_have_no_intermediate_cards",
+        "tests/test_board_facts.py::test_inbox_legacy_boardless_task_gets_one_summary_card_at_final_review",
+        "tests/test_board_facts.py::test_inbox_no_reviewer_incomplete_board_card_only_at_final_review",
+        "tests/test_board_facts.py::test_inbox_one_board_card_per_task",
+        "tests/test_board_facts.py::test_wait_conclusions_agree_across_inbox_human_wait_and_reconcile",
+        "tests/test_human_wait.py::test_inbox_board_is_one_card_only_when_task_in_review",
+        "tests/test_human_wait.py::test_inbox_legacy_task_without_board_summarizes_only_at_final_review",
+        "tests/test_status_vocab.py::test_inbox_kind_metadata_pins_label_and_bucket",
+        "tests/test_status_vocab.py::test_generated_frontend_inbox_kind_metadata_is_checked_in_and_current",
+        "frontend/src/inboxLayout.test.ts",
+        "frontend/src/issueBoard.test.ts"
+      ]
+    },
+    {
+      "id": "final-review-feedback-routing-physical-slices",
+      "area": "task_execution_board_inbox_v1877",
+      "historical_fix": "Final-review rejection on a workflow task routes feedback to the latest workflow's last executable physical slice session (or explicit physical target_slice_id/target_step_id; invalid/ambiguous targets fail closed) via a slice reply run + mention/audit, without resetting workflow steps, re-clarifying or bouncing through task submit; task submit is blocked while routed feedback is active; direct/no-physical-slice tasks fall back to assignee rework; workflow definition/steps stay unchanged.",
+      "source": "spec #465 §6; v1.87.7 commits 10576122/a8a81565; docs/v1.87.7-release.md; docs/issue-board.md §3.1",
+      "status": "covered",
+      "acceptance_area": "23",
+      "verification": [
+        "tests/api/test_review_feedback_routing_api.py::test_workflow_reject_routes_to_last_analysis_slice_without_resetting_workflow",
+        "tests/api/test_review_feedback_routing_api.py::test_workflow_reject_explicit_target_slice_resumes_slice_session",
+        "tests/api/test_review_feedback_routing_api.py::test_workflow_reject_loop_targets_physical_cycle_slice",
+        "tests/api/test_review_feedback_routing_api.py::test_workflow_reject_rejects_target_outside_latest_workflow",
+        "tests/api/test_review_feedback_routing_api.py::test_direct_task_reject_keeps_assignee_rework_fallback",
+        "tests/api/test_task_state_review.py::test_review_reject_records_rework_targets_and_acceptance_criteria",
+        "tests/api/test_task_state_review.py::test_rejected_task_stays_in_progress_while_rework_workflow_running",
         "frontend/src/api/tasks.test.ts"
       ]
     }

@@ -166,7 +166,7 @@ def test_plain_mention_does_not_persist_an_event_key(conn):
 @pytest.mark.parametrize("context", NOTIFY_CONTEXTS,
                          ids=lambda ctx: ctx.value)
 def test_notify_context_is_notification_and_keeps_run_parked(conn, context):
-    """E4a notices land in the notification bucket but park the sender's run."""
+    """E4a notices are L4 (not delivered in /inbox) but park the sender's run."""
     tasks_service.mention(
         conn, "T-W", "dev", "human", f"系统通知：{context.value}", context=context)
 

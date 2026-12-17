@@ -892,7 +892,7 @@ async def test_non_human_mention_does_not_create_human_inbox_items(client, seede
 
 
 async def test_inbox_notification_does_not_replace_pending_reply(client, seeded):
-    """同一角色先提问、后发通知：提问仍是待办，通知单独进通知区。"""
+    """同一角色先提问、后发通知：提问仍是待办，L4 通知不进收件箱。"""
     await client.post("/api/v1/tasks", json=task_payload(id="T-ASK-NOTICE"),
                       headers=auth_headers())
     await client.post("/api/v1/tasks/T-ASK-NOTICE/mention",

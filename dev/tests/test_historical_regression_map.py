@@ -34,6 +34,7 @@ REQUIRED_SPEC_AREAS = {
     "planning_brief_pin_and_reconcile",
     "recent_recovery_hitl_and_loop",
     "clarification_brief_lifecycle",
+    "task_execution_board_inbox_v1877",
 }
 
 # Areas ①-⑥ are the pre-#443 deterministic baseline and must not shrink.
@@ -128,6 +129,8 @@ def test_acceptance_baseline_keeps_prior_areas_and_all_targets_exist():
 
     assert "7" in areas
     assert len(areas["7"].get("checks") or []) >= 7
+    assert "23" in areas
+    assert len(areas["23"].get("checks") or []) >= 5
     total_checks = sum(len(area.get("checks") or [])
                        for area in baseline["areas"])
     assert total_checks >= sum(MIN_CHECKS_BY_AREA.values()) + 7
@@ -159,7 +162,13 @@ def test_verify_acceptance_list_prints_mapping_and_new_area(capsys):
     assert "projected-mcp-json-managed-path" in out
     assert "clarify-accepted-prefix-and-persisted-gate" in out
     assert "clarification brief lifecycle & interaction (#458)" in out
+    assert "task execution gates, board closeout & inbox convergence (#465)" in out
+    assert "task-execution-gates-and-creation-only-board" in out
+    assert "issue-board-empty-autopass-human-completion-h6-deadend" in out
+    assert "inbox-decision-only-board-bucket-and-final-summary" in out
+    assert "final-review-feedback-routing-physical-slices" in out
     assert "historical regression & performance prerequisites (#443)" in out
     assert "⑦" in out
     assert "㉒" in out
+    assert "㉓" in out
     assert "Performance baseline prerequisites (#443)" in out
