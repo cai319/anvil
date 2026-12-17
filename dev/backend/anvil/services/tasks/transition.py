@@ -707,8 +707,10 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
            role: str | None = None, *, feedback: str | None = None,
            notify_rework: bool = True, notify_parent: bool = True,
            rework_targets: list[str] | None = None,
-           acceptance_criteria: list[str] | None = None) -> dict:
-    from .. import rework_closure
+           acceptance_criteria: list[str] | None = None,
+           target_slice_id: str | None = None,
+           target_step_id: str | None = None) -> dict:
+    from .. import review_feedback, rework_closure
 
     t = get(conn, tid)
     if t is None:
@@ -728,8 +730,15 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
     default_targets = list(dict.fromkeys(
         [r for r in (t.get("assignees") or []) if r]
         + ([t["assignee"]] if t.get("assignee") else [])))
-    targets = (rework_closure.normalize_targets(rework_targets)
-               or default_targets)
+    provided_targets = rework_closure.normalize_targets(rework_targets)
+    targets = provided_targets or default_targets
+    # v1.87.7: resolve (and validate) the physical slice/step feedback target
+    # before mutating task state so an invalid explicit target fails closed.
+    route_plan = None
+    if not approve:
+        route_plan = review_feedback.plan_feedback_route(
+            conn, t, target_slice_id=target_slice_id,
+            target_step_id=target_step_id, rework_targets=provided_targets)
     criteria = (rework_closure.normalize_criteria(acceptance_criteria)
                 or rework_closure.normalize_criteria(
                     jloads(t.get("acceptance_json") or "[]", [])))
@@ -775,6 +784,7 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
                 "acceptance_criteria": criteria,
                 "review_rework_count": next_count,
                 "rework_escalated": escalate,
+                "feedback_route": review_feedback.audit_payload(route_plan or {}),
             }),
         })
         conn.commit()
@@ -800,7 +810,19 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
                 note="final_review_rejected_below_threshold")
             conn.commit()
         if notify_rework:
-            _notify_task_rework(conn, t, role, feedback)
+            delivered = None
+            if route_plan and route_plan.get("mode") == review_feedback.MODE_SLICE:
+                delivered = review_feedback.deliver_slice_feedback(
+                    conn, t, route_plan, reviewer=role, feedback=feedback)
+                if delivered.get("fallback"):
+                    _notify_task_rework(conn, t, role, feedback)
+            else:
+                _notify_task_rework(conn, t, role, feedback)
+            _audit(conn, role, tid, "review.feedback_routed",
+                   review_feedback.audit_payload(
+                       route_plan or {}, delivered,
+                       rejected_at=now, feedback=feedback))
+            conn.commit()
         try:
             from .. import experience_capture
             experience_capture.capture_review_rejection(

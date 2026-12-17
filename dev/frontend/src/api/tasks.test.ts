@@ -510,3 +510,57 @@ describe("clarification brief session API shapes", () => {
     expect(body).not.toHaveProperty("acknowledge_open_questions");
   });
 });
+
+describe("reviewTask feedback request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse({ id: "T-1", status: "in_progress" }));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("passes rejection feedback through to the review endpoint", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.reviewTask("T-1", false, { feedback: "证据不足，请补复现" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/review");
+    expect(JSON.parse(String(init.body))).toEqual({
+      approve: false,
+      feedback: "证据不足，请补复现",
+    });
+  });
+
+  it("passes explicit physical slice targets through on rejection", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.reviewTask("T-2", false, {
+      feedback: "返工验证步骤",
+      target_slice_id: "deliver.c1.test",
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      approve: false,
+      feedback: "返工验证步骤",
+      target_slice_id: "deliver.c1.test",
+    });
+  });
+
+  it("keeps approval payload minimal", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.reviewTask("T-3", true);
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ approve: true });
+  });
+});

@@ -108,6 +108,8 @@ def _completed_after(value, since) -> bool:
 
 def _rework_completed_after_rejection(
         conn: sqlite3.Connection, task_id: str, rejected_at) -> bool:
+    from . import review_feedback
+
     latest = conn.execute(
         "SELECT status, COALESCE(finished_at, updated_at) AS completed_at "
         "FROM workflows WHERE task_id=? "
@@ -118,8 +120,14 @@ def _rework_completed_after_rejection(
     board = conn.execute(
         "SELECT status, completed_at FROM task_finding_boards WHERE task_id=?",
         (task_id,)).fetchone()
-    return (board is not None and board["status"] == "completed"
-            and _completed_after(board["completed_at"], rejected_at))
+    if (board is not None and board["status"] == "completed"
+            and _completed_after(board["completed_at"], rejected_at)):
+        return True
+    # v1.87.7: workflow tasks route rejection feedback to a physical slice
+    # reply run without resetting workflow steps; convergence is the completed
+    # feedback run rather than a workflow/board completion timestamp.
+    return review_feedback.rework_completed_after_rejection(
+        conn, task_id, rejected_at)
 
 
 def _latest_workflow_id(conn: sqlite3.Connection, task_id: str) -> str | None:

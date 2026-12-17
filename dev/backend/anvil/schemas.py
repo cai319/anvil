@@ -1770,6 +1770,10 @@ class ReviewIn(BaseModel):
     # H9: structured rework contract for a final-review rejection.
     rework_targets: list[str] | None = None
     acceptance_criteria: list[str] | None = None
+    # v1.87.7: explicit physical workflow slice/step target for rejection
+    # feedback routing (defaults to the latest workflow's last analysis slice).
+    target_slice_id: str | None = Field(default=None, max_length=120)
+    target_step_id: str | None = Field(default=None, max_length=120)
 
 
 class FindingIn(BaseModel):

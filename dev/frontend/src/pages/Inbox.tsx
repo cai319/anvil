@@ -41,6 +41,7 @@ import { toolingHref } from "./tooling/toolingRoute";
 import { PageHeader } from "../components/ui";
 import { GateReviewDrawer } from "../components/GateReviewDrawer";
 import { confirmDialog, promptDialog } from "../components/dialogs";
+import { promptReviewFeedback } from "../reviewFeedback";
 import {
   LessonDetailModal,
   normalizeLesson,
@@ -303,8 +304,14 @@ export function Inbox() {
               onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true),
                 it.task_id ?? undefined)}>通过</button>
             <button className="small danger" disabled={disabled}
-              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, false),
-                it.task_id ?? undefined)}>驳回</button>
+              onClick={() => {
+                void (async () => {
+                  const feedback = await promptReviewFeedback();
+                  if (feedback === null) return;
+                  void act(it.id, () => api.reviewTask(it.task_id!, false, { feedback }),
+                    it.task_id ?? undefined);
+                })();
+              }}>驳回</button>
             <a className="small" href={taskDeliverablesHref(it.task_id!)}>查看交付件</a>
             <a className="small" href={`/tasks/${it.task_id}`}>看详情</a>
           </>

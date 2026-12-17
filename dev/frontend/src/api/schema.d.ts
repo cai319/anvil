@@ -12769,6 +12769,10 @@ export interface components {
             rework_targets?: string[] | null;
             /** Acceptance Criteria */
             acceptance_criteria?: string[] | null;
+            /** Target Slice Id */
+            target_slice_id?: string | null;
+            /** Target Step Id */
+            target_step_id?: string | null;
         };
         /** ReviewersIn */
         ReviewersIn: {

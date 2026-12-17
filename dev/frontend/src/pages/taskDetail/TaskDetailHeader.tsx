@@ -8,6 +8,7 @@ import {
 import { Icon } from "../../components/Icon";
 import { TaskHeader } from "../../components/TaskHeader";
 import { confirmDialog } from "../../components/dialogs";
+import { promptReviewFeedback } from "../../reviewFeedback";
 import { TASK_TAB_LABELS, visibleTaskTabs } from "../../taskTab";
 import { taskTabBadges } from "./taskDetailSelectors";
 import type { BackgroundJob } from "../../api/jobs";
@@ -151,7 +152,14 @@ function TaskDetailHeaderImpl({
             disabled={busy || !boardReady}
             title={!boardReady ? "请先完成问题板并逐条确认所有 finding" : undefined}
             onClick={() => act(() => api.reviewTask(id, true))}>通过</button>
-          <button className="danger" onClick={() => act(() => api.reviewTask(id, false))} disabled={busy}>驳回</button>
+          <button className="danger" disabled={busy}
+            onClick={() => {
+              void (async () => {
+                const feedback = await promptReviewFeedback();
+                if (feedback === null) return;
+                void act(() => api.reviewTask(id, false, { feedback }));
+              })();
+            }}>驳回</button>
         </div>
       );
     })()}

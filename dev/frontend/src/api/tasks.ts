@@ -627,8 +627,21 @@ export const tasksApi = {
   submitTask: (id: string, opts?: { force_terminate_workflow?: boolean }): Promise<Task> =>
     req("POST", `/tasks/${id}/submit`, { summary: "web submit", ...opts })
       .then((r) => json<Task>(r)),
-  reviewTask: (id: string, approve: boolean): Promise<Task> =>
-    req("POST", `/tasks/${id}/review`, { approve }).then((r) => json<Task>(r)),
+  reviewTask: (
+    id: string,
+    approve: boolean,
+    opts?: {
+      feedback?: string;
+      target_slice_id?: string;
+      target_step_id?: string;
+    },
+  ): Promise<Task> => {
+    const body: Record<string, unknown> = { approve };
+    if (opts?.feedback) body.feedback = opts.feedback;
+    if (opts?.target_slice_id) body.target_slice_id = opts.target_slice_id;
+    if (opts?.target_step_id) body.target_step_id = opts.target_step_id;
+    return req("POST", `/tasks/${id}/review`, body).then((r) => json<Task>(r));
+  },
   getTaskTimeline: (
     id: string,
     opts?: {

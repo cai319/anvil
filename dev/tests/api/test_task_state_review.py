@@ -21,7 +21,8 @@ async def _seed(client):
     await client.post(f"{API}/roles", json=role_payload("qa-role"))
 
 
-async def _make_review_task(client, app, tid: str = "T-RJ") -> None:
+async def _make_review_task(client, app, tid: str = "T-RJ", *,
+                            with_workflow: bool = False) -> None:
     await _seed(client)
     r = await client.post(
         f"{API}/tasks",
@@ -33,16 +34,17 @@ async def _make_review_task(client, app, tid: str = "T-RJ") -> None:
     assert (await client.post(
         f"{API}/tasks/{tid}/submit", json={"summary": "done"},
         headers=auth_headers("qa-role"))).status_code == 200
-    conn = open_conn(app.state.db_path)
-    try:
-        conn.execute(
-            "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
-            "created_at, approved_at, updated_at, execution_no) "
-            "VALUES (?,?,?,?,?,?,?,?,1)",
-            ("WF-RJ", tid, "{}", "done", "human", now_iso(), now_iso(), now_iso()))
-        conn.commit()
-    finally:
-        conn.close()
+    if with_workflow:
+        conn = open_conn(app.state.db_path)
+        try:
+            conn.execute(
+                "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
+                "created_at, approved_at, updated_at, execution_no) "
+                "VALUES (?,?,?,?,?,?,?,?,1)",
+                ("WF-RJ", tid, "{}", "done", "human", now_iso(), now_iso(), now_iso()))
+            conn.commit()
+        finally:
+            conn.close()
 
 
 async def test_review_reject_wakes_and_does_not_bounce(client, app):
@@ -230,7 +232,7 @@ async def test_final_review_escalation_expires_on_task_termination(client, app, 
 async def test_rejected_task_reenters_review_when_workflow_completes_after_rejection(
         client, app):
     """返工 workflow 在驳回后再次完成 → 标记收敛，任务回到待评审。"""
-    await _make_review_task(client, app, "T-RWW")
+    await _make_review_task(client, app, "T-RWW", with_workflow=True)
     rejected = await client.post(
         f"{API}/tasks/T-RWW/review",
         json={"approve": False, "feedback": "补证据"},
@@ -260,7 +262,7 @@ async def test_rejected_task_reenters_review_when_workflow_completes_after_rejec
 async def test_rejected_task_stays_in_progress_while_rework_workflow_running(
         client, app):
     """返工 workflow 仍在跑 → 不清除标记，任务保持 in_progress。"""
-    await _make_review_task(client, app, "T-RWP")
+    await _make_review_task(client, app, "T-RWP", with_workflow=True)
     rejected = await client.post(
         f"{API}/tasks/T-RWP/review",
         json={"approve": False, "feedback": "返工"},

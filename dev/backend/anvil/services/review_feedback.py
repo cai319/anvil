@@ -1,0 +1,400 @@
+"""Final-review rejection feedback routing into workflow physical slice sessions.
+
+v1.87.7: a final review rejection on a workflow task must not reset workflow
+steps or bounce the task back through ``task submit``. The human feedback is
+routed to the workflow's last physical analysis slice/step (or an explicitly
+selected physical slice/step), whose role session interprets the feedback and
+picks the shortest suitable path (supplement by @mention, targeted physical
+slice rework, or dispatch/delegation). Workflow definition and steps are never
+mutated here.
+
+The routing uses the canonical reply-run seam (:mod:`anvil.services.replies`)
+so the target role run inherits the physical slice session when one exists, and
+records a task-timeline mention addressed to the physical slice coordinates.
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+from typing import Any
+
+from .. import run_status
+from ..util import ConflictError, jloads, parse_utc
+from . import mentions, replies
+
+logger = logging.getLogger("anvil.services.review_feedback")
+
+MODE_SLICE = "slice_session"
+MODE_FALLBACK = "assignee_fallback"
+
+
+def latest_workflow(conn: sqlite3.Connection, task_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT id, status, definition_json, execution_no, created_at, "
+        "finished_at, updated_at FROM workflows WHERE task_id=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _physical_rows(conn: sqlite3.Connection, wid: str) -> list[dict]:
+    """All physical slice rows of one workflow, in definition order.
+
+    ``workflow_steps`` carries the logical loop id and cycle key used by the
+    public workflow read models; fall back to the canonical ``workflow_slices``
+    projection when a workflow has not been mirrored into ``workflow_steps``.
+    """
+    rows = [dict(r) for r in conn.execute(
+        "SELECT step_id, title, role_slug, kind, slice_kind, cycle_key, "
+        "slice_key, loop_id, body_step_id, slice_index, depends_on_json "
+        "FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
+        (wid,)).fetchall()]
+    if rows:
+        for row in rows:
+            row["loop_item_id"] = row.get("loop_id")
+            row["cycle_id"] = row.get("cycle_key") or row.get("slice_key")
+        return rows
+    rows = [dict(r) for r in conn.execute(
+        "SELECT slice_id AS step_id, title, role_slug, slice_kind, "
+        "cycle_key, cycle_id, loop_item_id, logical_step_id AS body_step_id, "
+        "slice_index, depends_on_json FROM workflow_slices "
+        "WHERE workflow_id=? ORDER BY rowid", (wid,)).fetchall()]
+    for row in rows:
+        row.setdefault("kind", None)
+    return rows
+
+
+def _row_coords(row: dict) -> dict:
+    sid = str(row.get("step_id") or "")
+    cycle = str(row.get("cycle_key") or row.get("cycle_id")
+                or row.get("slice_key") or sid)
+    loop_item = str(row.get("loop_item_id") or row.get("loop_id") or "") or None
+    return {
+        "target_slice_id": sid,
+        "target_step_id": sid,
+        "target_cycle_id": cycle,
+        "target_loop_item_id": loop_item,
+        "target_role": str(row.get("role_slug") or "").strip() or None,
+        "target_title": str(row.get("title") or sid),
+        "target_kind": str(row.get("kind") or "").strip() or None,
+    }
+
+
+def _is_executable(row: dict) -> bool:
+    if str(row.get("slice_kind") or "") == "loop_header":
+        return False
+    return bool(str(row.get("role_slug") or "").strip())
+
+
+def _fallback(wid: str | None, reason: str, **fields: Any) -> dict:
+    return {
+        "mode": MODE_FALLBACK,
+        "selection": "fallback",
+        "fallback": True,
+        "reason": reason,
+        "workflow_id": wid,
+        "target_slice_id": None,
+        "target_step_id": None,
+        "target_cycle_id": None,
+        "target_loop_item_id": None,
+        "target_role": None,
+        "target_title": None,
+        **fields,
+    }
+
+
+def _explicit_target(target_slice_id: str | None,
+                     target_step_id: str | None) -> str | None:
+    a = str(target_slice_id or "").strip() or None
+    b = str(target_step_id or "").strip() or None
+    if a and b and a != b:
+        raise ConflictError(
+            f"conflicting feedback targets: target_slice_id={a} and "
+            f"target_step_id={b}")
+    return a or b
+
+
+def plan_feedback_route(
+    conn: sqlite3.Connection,
+    task: dict,
+    *,
+    target_slice_id: str | None = None,
+    target_step_id: str | None = None,
+    rework_targets: list[str] | None = None,
+) -> dict:
+    """Resolve where a workflow rejection's feedback should be routed.
+
+    Read-only. Explicit physical targets must belong to the task's latest
+    workflow; without one, the workflow's last executable physical slice is
+    used. Tasks without a workflow (or a workflow with no physical slice) fall
+    back to the assignee rework notification.
+    """
+    tid = str(task.get("id") or "")
+    explicit = _explicit_target(target_slice_id, target_step_id)
+    wf = latest_workflow(conn, tid)
+    if wf is None:
+        if explicit:
+            raise ConflictError(
+                f"feedback target {explicit} is invalid: task {tid} has no workflow")
+        return _fallback(None, "no_workflow")
+
+    rows = _physical_rows(conn, wf["id"])
+    by_step = {str(r.get("step_id") or ""): r for r in rows}
+    if explicit is None and rework_targets:
+        # Existing ``rework_targets`` remains role-oriented for direct tasks;
+        # when a value names an actual physical workflow step/slice it is
+        # accepted as an explicit target for workflow feedback routing.
+        for raw in rework_targets:
+            candidate = str(raw or "").strip()
+            if candidate and candidate in by_step:
+                explicit = candidate
+                break
+    if explicit is not None:
+        row = by_step.get(explicit)
+        if row is None:
+            # A logical loop body step id is accepted only when it maps to a
+            # single physical slice; multi-cycle loops stay ambiguous and must
+            # name a concrete cycle slice.
+            matches = [
+                r for r in rows
+                if _is_executable(r)
+                and str(r.get("body_step_id") or "") == explicit
+            ]
+            if len(matches) == 1:
+                row = matches[0]
+            elif len(matches) > 1:
+                raise ConflictError(
+                    f"feedback target {explicit} is ambiguous in workflow "
+                    f"{wf['id']}; specify a physical cycle slice (one of: "
+                    + ", ".join(str(r.get('step_id')) for r in matches) + ")")
+        if row is None:
+            raise ConflictError(
+                f"feedback target {explicit} does not belong to latest "
+                f"workflow {wf['id']}")
+        if not _is_executable(row):
+            raise ConflictError(
+                f"feedback target {explicit} is not an executable physical "
+                f"slice of workflow {wf['id']}; specify a loop cycle slice "
+                "(for example <loop>.<cycle>.<step>)")
+        return {
+            "mode": MODE_SLICE,
+            "selection": "explicit",
+            "fallback": False,
+            "reason": None,
+            "workflow_id": wf["id"],
+            **_row_coords(row),
+        }
+
+    executable = [row for row in rows if _is_executable(row)]
+    if not executable:
+        return _fallback(wf["id"], "workflow_has_no_physical_slice")
+    return {
+        "mode": MODE_SLICE,
+        "selection": "last_analysis",
+        "fallback": False,
+        "reason": None,
+        "workflow_id": wf["id"],
+        **_row_coords(executable[-1]),
+    }
+
+
+def build_feedback_message(task: dict, plan: dict, feedback: str | None,
+                           reviewer: str | None) -> str:
+    title = str(task.get("title") or task.get("id") or "当前任务")
+    tid = str(task.get("id") or "")
+    text = (feedback or "").strip() or "人工最终评审驳回，未提供文字反馈。"
+    reviewer_text = reviewer or "human"
+    target_title = plan.get("target_title") or plan.get("target_slice_id")
+    target_slice = plan.get("target_slice_id")
+    return (
+        f"[最终评审驳回] 任务「{title}」({tid}) 的最终评审被 {reviewer_text} 驳回，"
+        f"反馈如下：\n{text[:2000]}\n\n"
+        f"你被路由到工作流最后一个物理切片「{target_title}」"
+        f"（{target_slice}）的会话。请在不修改 workflow 定义/结构、不重新澄清、"
+        "不新建主任务、也不绕过步骤状态机改用任务级重交的前提下，"
+        "阅读反馈并选择最短可行路径：\n"
+        "1) 补充：若只需补充信息/说明，@ 对应可映射物理 step/slice 的角色会话"
+        "（携带上下文），完成后 @human 汇总；\n"
+        "2) 返工：若需重做，从最终事物定位覆盖它的最短必要物理 workflow "
+        "step/slice 路径（loop 需定位到具体 cycle 的物理 slice），只让必要"
+        "执行单元重做，完成后 @human 汇总；\n"
+        "3) 无法映射到现有 step：触发 `anvil task dispatch` 或委派子任务携带"
+        "上下文执行，结果回流后 @human 汇总。\n"
+        "处理完成后请重新汇总交付件/问题并 @human 返回最终评审。"
+    )
+
+
+def deliver_slice_feedback(
+    conn: sqlite3.Connection,
+    task: dict,
+    plan: dict,
+    *,
+    reviewer: str | None,
+    feedback: str | None,
+) -> dict:
+    """Send the feedback to the target physical slice session.
+
+    Records a mention addressed to the physical slice coordinates and creates a
+    slice-scoped reply run (resuming the target role's physical slice session
+    when available). On failure returns a fallback plan result so the caller can
+    still notify assignees and keep the feedback actionable.
+    """
+    tid = str(task.get("id") or "")
+    role = plan.get("target_role")
+    sid = plan.get("target_slice_id")
+    wid = plan.get("workflow_id")
+    cycle = plan.get("target_cycle_id")
+    if not role or not sid or not wid:
+        return {**plan, "mode": MODE_FALLBACK, "fallback": True,
+                "reason": "incomplete_route_plan"}
+    message = build_feedback_message(task, plan, feedback, reviewer)
+    sender = reviewer or "human"
+    activity_id: int | None = None
+    try:
+        sent = mentions.send(
+            conn, task_id=tid, sender=sender, body=message,
+            mentions=[role],
+            intent_flags={
+                "slice_key": cycle,
+                "step_id": sid,
+            },
+        )
+        activity_id = int(sent["activity_id"])
+        target_address = {
+            "task_id": tid,
+            "workflow_id": wid,
+            "slice_id": sid,
+            "stage": "work",
+        }
+        if cycle:
+            target_address["cycle_id"] = cycle
+        if plan.get("target_loop_item_id"):
+            target_address["loop_item_id"] = plan["target_loop_item_id"]
+        route = replies.create_reply_run(
+            conn, task_id=tid, target_role=role, reply_scope="slice",
+            source_address={"task_id": tid},
+            target_address=target_address,
+            message=message,
+            reply_to=str(activity_id),
+            sender=sender,
+            allow_temporary=True,
+            completion_policy="turn",
+            reuse_existing=False,
+        )
+        mentions.mark_activity(conn, activity_id, "woken", by="review_feedback")
+        conn.commit()
+        run = route.get("run") or {}
+        return {
+            **plan,
+            "fallback": False,
+            "reply_run_id": run.get("id"),
+            "reply_run_status": run.get("status"),
+            "reply_run_kind": run.get("run_kind"),
+            "queued": bool(route.get("queued")),
+            "temporary": bool(route.get("temporary")),
+            "reply_scope": "slice",
+            "mention_activity_id": activity_id,
+            "target_context_address": route.get("target_context_address"),
+        }
+    except Exception as exc:  # noqa: BLE001 —— 路由失败回退到负责人通知，不吞掉驳回反馈
+        logger.warning(
+            "review feedback slice routing failed task=%s workflow=%s slice=%s: %s",
+            tid, wid, sid, exc)
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        if activity_id is not None:
+            try:
+                mentions.mark_activity(
+                    conn, activity_id, "suppressed", by="review_feedback")
+                conn.commit()
+            except Exception:  # noqa: BLE001
+                pass
+        return {
+            **plan,
+            "mode": MODE_FALLBACK,
+            "selection": "fallback",
+            "fallback": True,
+            "reason": f"slice_reply_failed: {exc}",
+            "reply_run_id": None,
+            "reply_run_status": None,
+            "queued": False,
+            "temporary": False,
+            "mention_activity_id": activity_id,
+            "error": str(exc),
+        }
+
+
+def audit_payload(plan: dict, result: dict | None = None,
+                  *, rejected_at: str | None = None,
+                  feedback: str | None = None) -> dict:
+    """Stable audit metadata for a rejected workflow review's feedback route."""
+    data = dict(plan)
+    if result:
+        for key in (
+            "reply_run_id", "reply_run_status", "reply_run_kind", "queued",
+            "temporary", "reply_scope", "mention_activity_id", "error",
+            "target_context_address",
+        ):
+            if key in result:
+                data[key] = result[key]
+        data["mode"] = result.get("mode", data.get("mode"))
+        data["fallback"] = bool(result.get("fallback", data.get("fallback")))
+        if result.get("reason"):
+            data["reason"] = result.get("reason")
+    if rejected_at:
+        data["rejected_at"] = rejected_at
+    if feedback is not None:
+        data["feedback"] = str(feedback)[:2000]
+    return data
+
+
+def rework_completed_after_rejection(
+    conn: sqlite3.Connection,
+    task_id: str,
+    rejected_at: str | None,
+) -> bool:
+    """True once the feedback reply run routed for this rejection completed.
+
+    Only completed runs count; failed/abandoned feedback runs stay in progress
+    so an operator can intervene. Any other still-active run on the task
+    created during the rework window also keeps the task out of final review.
+    """
+    if not rejected_at:
+        return False
+    row = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id=? "
+        "AND action='review.feedback_routed' ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    payload = jloads(row["payload_json"] or "{}", {})
+    if not isinstance(payload, dict):
+        return False
+    if str(payload.get("mode") or "") != MODE_SLICE:
+        return False
+    routed_rejected_at = str(payload.get("rejected_at") or "")
+    if routed_rejected_at:
+        if parse_utc(routed_rejected_at) != parse_utc(rejected_at):
+            return False
+    run_id = str(payload.get("reply_run_id") or "")
+    if not run_id:
+        return False
+    run = conn.execute(
+        "SELECT status, ended_at FROM runs WHERE id=?", (run_id,)).fetchone()
+    if run is None or str(run["status"]) != "completed":
+        return False
+    ended = parse_utc(run["ended_at"])
+    rejected = parse_utc(rejected_at)
+    if ended is None or rejected is None or ended < rejected:
+        return False
+    placeholders = ",".join("?" for _ in run_status.TERMINAL_RUN_STATUSES)
+    active = conn.execute(
+        f"SELECT 1 FROM runs WHERE task_id=? AND status NOT IN ({placeholders}) "
+        "AND COALESCE(started_at, '') >= ? LIMIT 1",
+        (task_id, *run_status.TERMINAL_RUN_STATUSES, rejected_at),
+    ).fetchone()
+    return active is None
