@@ -772,10 +772,10 @@ def _action_hint(status: str, gate: dict, blocking: list[dict],
 
 
 def _build_state(conn: sqlite3.Connection, task: dict, *,
-                 round_no: int) -> dict:
+                 round_no: int, brief_override: dict | None = None) -> dict:
     task_id = str(task["id"])
     status = str(task.get("clarification_status") or "none")
-    raw_brief = task.get("intent_brief")
+    raw_brief = brief_override if brief_override is not None else task.get("intent_brief")
     if not isinstance(raw_brief, dict):
         raw_brief = None
     ready = brief_ready(raw_brief)
@@ -872,6 +872,84 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     return _build_state(conn, task, round_no=round_no)
 
 
+class _ValidationRollback(Exception):
+    """Carry the read-only validation result out of a rolled-back savepoint."""
+
+    def __init__(self, result: dict):
+        super().__init__("validation rollback")
+        self.result = result
+
+
+def _has_historical_decision(conn: sqlite3.Connection, task_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM task_brief_versions WHERE task_id=? "
+        "AND kind IN ('confirmed','human_edit','skipped') LIMIT 1",
+        (task_id,)).fetchone() is not None
+
+
+def _allow_incoming_legacy_questions(
+        conn: sqlite3.Connection, task: dict, previous_version: int) -> bool:
+    """Only the initial legacy draft may import open-question strings.
+
+    Once a draft exists (or after confirmation/stale re-entry), question state
+    is server-owned: edits to brief text can neither add nor re-arm questions.
+    """
+    if previous_version != 0:
+        return False
+    if str(task.get("clarification_status") or "none") != "in_progress":
+        return False
+    task_id = str(task["id"])
+    if _has_historical_decision(conn, task_id):
+        return False
+    existing = conn.execute(
+        f"SELECT 1 FROM {_QUESTION_RECORD_TABLE} WHERE task_id=? LIMIT 1",
+        (task_id,)).fetchone()
+    return existing is None
+
+
+def validate_draft(conn: sqlite3.Connection, task_id: str, brief: dict, *,
+                   weight: str | None = None, plan_shape: str | None = None,
+                   actor: str = "human") -> dict:
+    """Validate proposed brief content with the same gate used by confirm.
+
+    Read-only: no version bump, event, projection or question transition is
+    persisted. Question state comes from server-owned records; incoming
+    ``open_questions`` text is ignored except for the initial legacy draft
+    import (matching :func:`save_draft`). Returns the ``BriefState`` projection
+    with the proposed content so callers can show authoritative reasons.
+    """
+    task = _require_task(conn, task_id)
+    if not isinstance(brief, dict):
+        raise ValueError("brief must be a JSON object")
+    merged: dict[str, Any] = dict(brief)
+    if weight is not None:
+        merged["weight"] = weight
+    if plan_shape is not None:
+        merged["plan_shape"] = plan_shape
+    for server_field in SERVER_BRIEF_FIELDS:
+        merged.pop(server_field, None)
+    normalized = _normalize_brief(merged, strict=False)
+    previous_version = int(task.get("intent_brief_version") or 0)
+    round_no = int(task.get("clarification_round") or 0)
+    try:
+        with _atomic(conn):
+            stored = task.get("intent_brief")
+            materialize_questions(
+                conn, task_id,
+                stored_brief=stored if isinstance(stored, dict) else None)
+            if (normalized.get("open_questions")
+                    and _allow_incoming_legacy_questions(
+                        conn, task, previous_version)):
+                materialize_questions(
+                    conn, task_id, brief_override=normalized)
+            fresh = _require_task(conn, task_id)
+            result = _build_state(
+                conn, fresh, round_no=round_no, brief_override=normalized)
+            raise _ValidationRollback(result)
+    except _ValidationRollback as rollback:
+        return rollback.result
+
+
 # ---- 状态迁移命令 ---------------------------------------------------------
 
 
@@ -960,8 +1038,12 @@ def save_draft(conn: sqlite3.Connection, task_id: str, brief: dict, *,
         materialize_questions(
             conn, task_id,
             stored_brief=task.get("intent_brief")
-            if isinstance(task.get("intent_brief"), dict) else None,
-            brief_override=normalized)
+            if isinstance(task.get("intent_brief"), dict) else None)
+        if (normalized.get("open_questions")
+                and _allow_incoming_legacy_questions(
+                    conn, task, previous_version)):
+            materialize_questions(
+                conn, task_id, brief_override=normalized)
         questions = _question_rows(conn, task_id)
         normalized["open_questions"] = _derive_open_questions(questions)
         normalized["basis_hash"] = basis_hash(task)
@@ -1187,8 +1269,7 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
         materialize_questions(
             conn, task_id,
             stored_brief=task.get("intent_brief")
-            if isinstance(task.get("intent_brief"), dict) else None,
-            brief_override=normalized)
+            if isinstance(task.get("intent_brief"), dict) else None)
         questions = _question_rows(conn, task_id)
         blocking = [q for q in questions if q["status"] == "blocking"]
         opening = [q for q in questions if q["status"] == "open"]
@@ -1279,6 +1360,11 @@ def skip(conn: sqlite3.Connection, task_id: str, *,
         unresolved = [q for q in questions
                       if q["status"] in OPEN_QUESTION_STATUSES]
         unresolved_texts = [q["text"] for q in unresolved]
+        # Skipping never approves unresolved questions: record them in the
+        # skipped snapshot/audit rather than fabricating a confirmed brief.
+        skipped_brief = dict(brief)
+        skipped_brief["open_questions"] = _derive_open_questions(questions)
+        skipped_brief["question_decisions"] = _question_decisions(questions)
         changed = tasks_service.update_task_fields(
             conn, task_id,
             fields={
@@ -1292,7 +1378,8 @@ def skip(conn: sqlite3.Connection, task_id: str, *,
             extra_params=(status, previous_version), now=now)
         if changed != 1:
             raise ConflictError("clarification state changed; retry")
-        _record_version(conn, task_id, version, "skipped", brief, actor, reason)
+        _record_version(
+            conn, task_id, version, "skipped", skipped_brief, actor, reason)
         ledger.emit(
             conn, "clarification.skipped", task_id=task_id,
             actor_type="human", actor=actor,
@@ -1626,6 +1713,12 @@ class BriefSession:
                             reason=reason, expected_version=expected_version)
 
     edit_confirmed_content = update_brief
+
+    def validate_draft(self, brief: dict, *, weight: str | None = None,
+                       plan_shape: str | None = None,
+                       actor: str = "human") -> dict:
+        return validate_draft(self.conn, self.task_id, brief, weight=weight,
+                              plan_shape=plan_shape, actor=actor)
 
     def mark_stale(self, *, reason: str | None = None,
                    actor: str = "system") -> dict | None:

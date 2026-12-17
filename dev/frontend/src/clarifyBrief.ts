@@ -5,6 +5,8 @@ import type {
   ClarificationState,
 } from "./api/client";
 
+export { briefContentOnly } from "./briefContent";
+
 /**
  * 简报卡只消费后端 BriefState 投影（#459）：
  * - 状态文案读 status_label；
@@ -156,4 +158,16 @@ export function openQuestions(
   state: ClarificationState,
 ): ClarificationQuestionRecord[] {
   return briefQuestions(state).open;
+}
+
+/**
+ * While editing, the backend-validated projection is the authoritative gate;
+ * outside editing (or before validation returns) use the server state.
+ */
+export function effectiveBriefState(
+  state: ClarificationState,
+  editing: boolean,
+  validated: ClarificationState | null,
+): ClarificationState {
+  return editing && validated ? validated : state;
 }

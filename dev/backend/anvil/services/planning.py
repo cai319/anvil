@@ -254,6 +254,34 @@ def _brief_block(task: dict) -> str:
                 + numbered)
         else:
             lines.append(f"- {label}：" + "；".join(str(v) for v in values))
+    decisions = brief.get("question_decisions") or []
+    if isinstance(decisions, list):
+        accepted = [
+            item for item in decisions
+            if isinstance(item, dict) and item.get("status") == "accepted"]
+        resolved = [
+            item for item in decisions
+            if isinstance(item, dict) and item.get("status") == "resolved"]
+        if accepted:
+            lines.append("- human 已接受的问题决定（保留为已接受风险，不得改写成 acceptance）：")
+            for item in accepted:
+                who = item.get("decided_by") or "human"
+                when = item.get("decided_at") or "时间未记录"
+                lines.append(
+                    f"  - {item.get('text') or ''}（{who} 接受于 {when}）")
+        if resolved:
+            lines.append("- 已并入简报的问题决定（含收束依据）：")
+            for item in resolved:
+                who = item.get("decided_by") or "cindy"
+                when = item.get("decided_at") or "时间未记录"
+                folded = item.get("folded_into")
+                if isinstance(folded, (dict, list)):
+                    folded_text = json.dumps(folded, ensure_ascii=False)
+                else:
+                    folded_text = str(folded or "")
+                lines.append(
+                    f"  - {item.get('text') or ''} → 已并入 {folded_text}"
+                    f"（{who}，{when}）")
     if brief.get("weight"):
         lines.append(
             f"- 流程强度（human 确认）：{brief['weight']}"

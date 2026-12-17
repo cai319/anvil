@@ -37,6 +37,7 @@ from .brief_session import (  # noqa: F401 - compatibility surface
     project_brief, propose_questions, question_round_count,
     recover_after_failed_run, resolve_question, save_draft, skip,
     split_open_questions, start, sync_question_rounds, update_brief,
+    validate_draft,
 )
 
 # v1.81 #282: 规划 run pin 过期统一失败类与原因。

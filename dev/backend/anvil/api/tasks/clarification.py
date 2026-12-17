@@ -93,6 +93,36 @@ def save_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
     return state
 
 
+@router.post("/{tid}/clarification/draft/validate")
+def validate_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
+                                 auth: Auth = Depends(get_auth)):
+    """只读校验简报草稿：返回与保存/确认一致的后端权威门控结果。"""
+    _assert_session_task(conn, auth, tid)
+    task = services.tasks.get(conn, tid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    if auth.role != "human":
+        planner = str(task.get("planner") or "")
+        if not (auth.role == planner
+                or services.roles.is_onboarding(conn, auth.role or "")):
+            raise HTTPException(
+                status_code=403,
+                detail="only the task planner can validate a brief draft")
+    brief = body.get("brief")
+    if not isinstance(brief, dict):
+        raise HTTPException(status_code=422, detail="brief is required")
+    try:
+        return services.clarification.validate_draft(
+            conn, tid, brief, weight=body.get("weight"),
+            plan_shape=body.get("plan_shape"), actor=auth.role or "human")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="task not found")
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @router.post("/{tid}/clarification/questions/accept")
 def accept_clarification_questions(tid: str, body: dict | None = None,
                                    conn=Depends(get_db),

@@ -721,7 +721,7 @@ def _render_findings(findings: list[dict]) -> str:
 def _render_brief(brief: dict | None, status: str) -> str:
     if not brief:
         return ""
-    return "\n".join([
+    lines = [
         "## 已确认/当前任务简报",
         f"- 澄清状态：{status or 'none'}",
         f"- 目标：{brief.get('goal') or '—'}",
@@ -730,7 +730,26 @@ def _render_brief(brief: dict | None, status: str) -> str:
         f"- 流程强度：{brief.get('weight') or '—'}",
         "- 验收：" + "；".join(map(str, brief.get("acceptance") or []))
         if brief.get("acceptance") else "- 验收：—",
-    ])
+    ]
+    decisions = brief.get("question_decisions") or []
+    if isinstance(decisions, list):
+        for item in decisions:
+            if not isinstance(item, dict):
+                continue
+            status_value = item.get("status")
+            who = item.get("decided_by") or ("human" if status_value == "accepted" else "cindy")
+            when = item.get("decided_at") or "时间未记录"
+            text = item.get("text") or ""
+            if status_value == "accepted":
+                lines.append(f"- 已接受决定：{text}（{who} 接受于 {when}）")
+            elif status_value == "resolved":
+                folded = item.get("folded_into")
+                folded_text = (
+                    json.dumps(folded, ensure_ascii=False)
+                    if isinstance(folded, (dict, list)) else str(folded or ""))
+                lines.append(
+                    f"- 已并入简报：{text} → {folded_text}（{who}，{when}）")
+    return "\n".join(lines)
 
 
 def _render_understanding(task: dict | None, brief: dict | None) -> str:

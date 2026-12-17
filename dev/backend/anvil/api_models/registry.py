@@ -332,6 +332,7 @@ _register("tasks.clarification", {
     "get_clarification_ledger": ClarificationLedgerOut,
     "start_clarification": PlannerRunOut,
     "save_clarification_draft": ClarificationStateOut,
+    "validate_clarification_draft": ClarificationStateOut,
     "accept_clarification_questions": ClarificationStateOut,
     "confirm_clarification": PlannerRunOut,
     "skip_clarification": PlannerRunOut,
