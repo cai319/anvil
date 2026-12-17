@@ -351,6 +351,42 @@ def audit_payload(plan: dict, result: dict | None = None,
     return data
 
 
+def _routed_payload(
+    conn: sqlite3.Connection,
+    task_id: str,
+    rejected_at: str | None,
+) -> dict | None:
+    """Latest slice-routed feedback audit payload matching this rejection."""
+    if not rejected_at:
+        return None
+    row = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id=? "
+        "AND action='review.feedback_routed' ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    payload = jloads(row["payload_json"] or "{}", {})
+    if not isinstance(payload, dict):
+        return None
+    if str(payload.get("mode") or "") != MODE_SLICE:
+        return None
+    routed_rejected_at = str(payload.get("rejected_at") or "")
+    if routed_rejected_at and parse_utc(routed_rejected_at) != parse_utc(rejected_at):
+        return None
+    return payload
+
+
+def feedback_route_active(
+    conn: sqlite3.Connection,
+    task_id: str,
+    rejected_at: str | None,
+) -> bool:
+    """True when this rejection's feedback was routed to a physical slice run."""
+    payload = _routed_payload(conn, task_id, rejected_at)
+    return bool(payload and payload.get("reply_run_id"))
+
+
 def rework_completed_after_rejection(
     conn: sqlite3.Connection,
     task_id: str,
@@ -362,24 +398,9 @@ def rework_completed_after_rejection(
     so an operator can intervene. Any other still-active run on the task
     created during the rework window also keeps the task out of final review.
     """
-    if not rejected_at:
+    payload = _routed_payload(conn, task_id, rejected_at)
+    if payload is None:
         return False
-    row = conn.execute(
-        "SELECT payload_json FROM audit WHERE task_id=? "
-        "AND action='review.feedback_routed' ORDER BY id DESC LIMIT 1",
-        (task_id,),
-    ).fetchone()
-    if row is None:
-        return False
-    payload = jloads(row["payload_json"] or "{}", {})
-    if not isinstance(payload, dict):
-        return False
-    if str(payload.get("mode") or "") != MODE_SLICE:
-        return False
-    routed_rejected_at = str(payload.get("rejected_at") or "")
-    if routed_rejected_at:
-        if parse_utc(routed_rejected_at) != parse_utc(rejected_at):
-            return False
     run_id = str(payload.get("reply_run_id") or "")
     if not run_id:
         return False

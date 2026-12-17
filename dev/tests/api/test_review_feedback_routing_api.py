@@ -201,6 +201,17 @@ async def test_workflow_reject_routes_to_last_analysis_slice_without_resetting_w
     assert audit["reply_run_id"] == run["id"]
     assert "证据不足" in audit["feedback"]
 
+    # Task submit must not bypass the routed feedback work / step state machine.
+    bypass = await client.post(
+        f"{API}/tasks/{tid}/submit", json={"summary": "bypass"},
+        headers=auth_headers("analyst"))
+    assert bypass.status_code == 409, bypass.text
+    assert "step state machine" in bypass.json()["detail"]
+    still_task = (await client.get(
+        f"{API}/tasks/{tid}", headers=human_headers())).json()
+    assert still_task["status"] == "in_progress"
+    assert _task_review_snapshot(app, tid, wf["id"]) == before
+
     # While the routed feedback run is still active the scheduler must not
     # bounce the task back into review; once it completes, the task returns to
     # final review without task.submit.

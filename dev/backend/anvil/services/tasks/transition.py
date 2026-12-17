@@ -503,6 +503,18 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
         from .. import workflow as workflow_service
         workflow_service.terminate_running_workflows(
             conn, tid, "人工强制收口并提交任务评审")
+    # v1.87.7: final-review feedback on a workflow task is routed to physical
+    # slice sessions; task submit must not bypass that step state machine.
+    if (role and role != "human" and t.get("review_rejected_at")
+            and str(t.get("status") or "") == "in_progress"):
+        from .. import review_feedback
+        if review_feedback.feedback_route_active(
+                conn, tid, str(t["review_rejected_at"])):
+            raise ConflictError(
+                f"task {tid} final-review feedback is routed to workflow slice "
+                "sessions; do not use task submit to bypass the step state machine. "
+                "Wait for the feedback run to complete and the task to return to "
+                "final review.")
     # 三交集之一：角色对 repo 无写权限 → 拒（scope ∩ role access ∩ .anvilignore）
     if not governance.role_can_write(conn, role, t["repo"]):
         raise ConflictError(f"role {role} has no write access to repo {t['repo']}")
