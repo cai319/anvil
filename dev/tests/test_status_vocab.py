@@ -157,8 +157,8 @@ EXPECTED_INBOX_KIND_META = {
     "slice_decision": ("待决策", "decide"),
     "clarification": ("简报", "decide"),
     "action": ("操作", "decide"),
-    "finding": ("问题板", "decide"),
-    "finding_board": ("问题板", "decide"),
+    "finding": ("问题板", "board"),
+    "finding_board": ("问题板", "board"),
     "governance_block": ("阻塞", "follow"),
     "blocker": ("阻塞升级", "follow"),
     "rsi_candidate": ("角色演化", "follow"),
@@ -199,7 +199,7 @@ def test_inbox_kind_metadata_pins_label_and_bucket():
     assert actual == EXPECTED_INBOX_KIND_META
     assert set(status_vocab.INBOX_KIND_META) == set(status_vocab.InboxKind)
     assert set(status_vocab.INBOX_BUCKETS) == {
-        "decide", "respond", "follow", "notice"}
+        "decide", "respond", "follow", "notice", "board"}
 
 
 def test_findings_service_uses_the_single_source():

@@ -13,7 +13,7 @@
         "recommendation": {},
         "role_slug": "dev",
         "step_id": "STEP-A",
-        "waiting_seconds": 10800,
+        "waiting_seconds": "<elapsed>",
         "workflow_id": "W-ACC"
       },
       "evidence_refs": [],
@@ -120,7 +120,7 @@
         "recommendation": {},
         "role_slug": "dev",
         "step_id": "STEP-D",
-        "waiting_seconds": 10800,
+        "waiting_seconds": "<elapsed>",
         "workflow_id": "W-DEC"
       },
       "evidence_refs": [],
@@ -166,36 +166,25 @@
     {
       "blocking": true,
       "context": {
-        "detail": "high · injection",
-        "finding_id": "F-HIGH",
-        "risk_type": "injection",
-        "severity": "high"
-      },
-      "evidence_refs": [],
-      "expected_action": "确认或标记误报",
-      "key": [
-        "finding",
-        "F-HIGH",
-        "confirm"
-      ],
-      "kind": "l1_gate",
-      "provenance": "human_todo_sync:finding",
-      "source": "finding",
-      "task_id": "T-FIND",
-      "title": "确认 finding：F-HIGH"
-    },
-    {
-      "blocking": true,
-      "context": {
+        "auto_passed": false,
         "confirmed": 0,
-        "detail": "1 条 finding 待确认",
+        "detail": "共 1 条 finding · 1 条待确认 · 汇总：summary",
+        "empty": false,
         "false_positive": 0,
+        "final_summary": "summary",
         "finding_confirmed": 0,
         "finding_false_positive": 0,
         "finding_pending": 1,
         "finding_summary": "summary",
+        "finding_total": 1,
+        "gating_pending": 1,
+        "has_reviewers": false,
+        "human_can_complete": false,
+        "legacy": false,
         "pending": 1,
-        "reviewers": []
+        "pending_gating": 1,
+        "reviewers": [],
+        "total": 1
       },
       "evidence_refs": [],
       "expected_action": "确认问题板",
@@ -213,6 +202,42 @@
     {
       "blocking": true,
       "context": {
+        "auto_passed": false,
+        "confirmed": 0,
+        "detail": "共 1 条 finding · 1 条待确认 · 汇总：共 1 条 finding · 1 条待处理，0 条已确认，0 条误报",
+        "empty": false,
+        "false_positive": 0,
+        "final_summary": "",
+        "finding_confirmed": 0,
+        "finding_false_positive": 0,
+        "finding_pending": 1,
+        "finding_summary": "共 1 条 finding · 1 条待处理，0 条已确认，0 条误报",
+        "finding_total": 1,
+        "gating_pending": 1,
+        "has_reviewers": false,
+        "human_can_complete": false,
+        "legacy": true,
+        "pending": 1,
+        "pending_gating": 1,
+        "reviewers": [],
+        "total": 1
+      },
+      "evidence_refs": [],
+      "expected_action": "确认问题板",
+      "key": [
+        "finding_board",
+        "T-FIND",
+        "confirm_board"
+      ],
+      "kind": "l1_gate",
+      "provenance": "human_todo_sync:finding_board",
+      "source": "finding_board",
+      "task_id": "T-FIND",
+      "title": "问题板待确认 — task T-FIND"
+    },
+    {
+      "blocking": true,
+      "context": {
         "authority": "human",
         "detail": "approve?",
         "evidence_count": 1,
@@ -221,7 +246,7 @@
         "role_slug": "dev",
         "step_id": "STEP-G",
         "summary": "",
-        "waiting_seconds": 10800,
+        "waiting_seconds": "<elapsed>",
         "workflow_id": "W-GATE"
       },
       "evidence_refs": [],
@@ -443,11 +468,10 @@
       "blocking": false,
       "context": {
         "candidate_id": "RS1",
-        "role": "dev",
-        "role_slug": "dev",
-        "status": "pending",
-        "tier": "human_approval",
+        "cost": {},
+        "detail": "评估通过 · held-in Δ0.12 · held-out Δ0.08",
         "eval_id": "E-RS1",
+        "eval_reason": "held-in/held-out paired gain",
         "eval_verdict": "promote",
         "held_in": {
           "delta": 0.12
@@ -455,9 +479,10 @@
         "held_out": {
           "delta": 0.08
         },
-        "cost": {},
-        "eval_reason": "held-in/held-out paired gain",
-        "detail": "评估通过 · held-in Δ0.12 · held-out Δ0.08"
+        "role": "dev",
+        "role_slug": "dev",
+        "status": "pending",
+        "tier": "human_approval"
       },
       "evidence_refs": [],
       "expected_action": "批准或驳回角色演化",
@@ -856,48 +881,11 @@
       "todo_kind": "l1_gate"
     },
     {
-      "action": "confirm",
-      "actor": null,
-      "actor_kind": "agent",
-      "blocking": true,
-      "detail": "high · injection",
-      "evidence_refs": [
-        {
-          "kind": "scan",
-          "ref": "finding"
-        }
-      ],
-      "expected_action": "确认或标记误报",
-      "history": [],
-      "id": "finding_item:F-HIGH",
-      "kind": "finding",
-      "meta_keys": [
-        "action",
-        "blocking",
-        "detail",
-        "expected_action",
-        "finding_id",
-        "object_id",
-        "object_type",
-        "risk_type",
-        "severity",
-        "todo_id",
-        "todo_kind"
-      ],
-      "object_id": "F-HIGH",
-      "object_type": "finding",
-      "recommended_default": null,
-      "role_slug": null,
-      "task_id": "T-FIND",
-      "title": "确认 finding：F-HIGH",
-      "todo_kind": "l1_gate"
-    },
-    {
       "action": "confirm_board",
       "actor": null,
       "actor_kind": "agent",
       "blocking": true,
-      "detail": "1 条 finding 待确认",
+      "detail": "共 1 条 finding · 1 条待确认 · 汇总：summary",
       "evidence_refs": [],
       "expected_action": "确认问题板",
       "history": [],
@@ -905,21 +893,31 @@
       "kind": "finding_board",
       "meta_keys": [
         "action",
+        "auto_passed",
         "blocking",
         "confirmed",
         "detail",
+        "empty",
         "expected_action",
         "false_positive",
+        "final_summary",
         "finding_confirmed",
         "finding_false_positive",
         "finding_pending",
         "finding_summary",
+        "finding_total",
+        "gating_pending",
+        "has_reviewers",
+        "human_can_complete",
+        "legacy",
         "object_id",
         "object_type",
         "pending",
+        "pending_gating",
         "reviewers",
         "todo_id",
-        "todo_kind"
+        "todo_kind",
+        "total"
       ],
       "object_id": "T-BOARD",
       "object_type": "finding_board",
@@ -927,6 +925,53 @@
       "role_slug": null,
       "task_id": "T-BOARD",
       "title": "问题板待确认 — task T-BOARD",
+      "todo_kind": "l1_gate"
+    },
+    {
+      "action": "confirm_board",
+      "actor": null,
+      "actor_kind": "agent",
+      "blocking": true,
+      "detail": "共 1 条 finding · 1 条待确认 · 汇总：共 1 条 finding · 1 条待处理，0 条已确认，0 条误报",
+      "evidence_refs": [],
+      "expected_action": "确认问题板",
+      "history": [],
+      "id": "finding:T-FIND",
+      "kind": "finding_board",
+      "meta_keys": [
+        "action",
+        "auto_passed",
+        "blocking",
+        "confirmed",
+        "detail",
+        "empty",
+        "expected_action",
+        "false_positive",
+        "final_summary",
+        "finding_confirmed",
+        "finding_false_positive",
+        "finding_pending",
+        "finding_summary",
+        "finding_total",
+        "gating_pending",
+        "has_reviewers",
+        "human_can_complete",
+        "legacy",
+        "object_id",
+        "object_type",
+        "pending",
+        "pending_gating",
+        "reviewers",
+        "todo_id",
+        "todo_kind",
+        "total"
+      ],
+      "object_id": "T-FIND",
+      "object_type": "finding_board",
+      "recommended_default": null,
+      "role_slug": null,
+      "task_id": "T-FIND",
+      "title": "问题板待确认 — task T-FIND",
       "todo_kind": "l1_gate"
     },
     {
@@ -1160,69 +1205,6 @@
       "task_id": "T-REPLY",
       "title": "dev：second evidence",
       "todo_kind": "l2_request"
-    },
-    {
-      "action": "acknowledge_notice",
-      "actor": null,
-      "actor_kind": "agent",
-      "blocking": false,
-      "detail": "已阅该提醒；超时项仍需通过各自业务动作处理",
-      "evidence_refs": [],
-      "expected_action": "已阅该提醒；超时项仍需通过各自业务动作处理",
-      "history": [],
-      "id": "l4_notice:<sla-todo>",
-      "kind": "notification",
-      "meta_keys": [
-        "action",
-        "blocking",
-        "date",
-        "expected_action",
-        "object_id",
-        "object_type",
-        "todo_id",
-        "todo_ids",
-        "todo_kind"
-      ],
-      "object_id": "T-SLA",
-      "object_type": "task",
-      "recommended_default": null,
-      "role_slug": null,
-      "task_id": "T-SLA",
-      "title": "SLA 提醒：1 项人工待办已超时",
-      "todo_kind": "l4_notice"
-    },
-    {
-      "action": "acknowledge_notice",
-      "actor": "dev",
-      "actor_kind": "agent",
-      "blocking": false,
-      "detail": "仅通知，无需回复",
-      "evidence_refs": [],
-      "expected_action": "已阅该通知",
-      "history": [],
-      "id": "notification:T-NOTICE:2",
-      "kind": "notification",
-      "meta_keys": [
-        "action",
-        "activity_id",
-        "blocking",
-        "event",
-        "expected_action",
-        "message",
-        "object_id",
-        "object_type",
-        "reply_required",
-        "sender",
-        "todo_id",
-        "todo_kind"
-      ],
-      "object_id": "2",
-      "object_type": "mention",
-      "recommended_default": null,
-      "role_slug": null,
-      "task_id": "T-NOTICE",
-      "title": "dev：just informing",
-      "todo_kind": "l4_notice"
     },
     {
       "action": "approve",
@@ -1473,14 +1455,6 @@
         "blocker"
       ]
     },
-    "context_fit_r4": {
-      "derive_keys": [],
-      "item_id_prefixes": []
-    },
-    "step_failure": {
-      "derive_keys": [],
-      "item_id_prefixes": []
-    },
     "board_draft": {
       "derive_keys": [
         [
@@ -1510,6 +1484,10 @@
         "clarification"
       ]
     },
+    "context_fit_r4": {
+      "derive_keys": [],
+      "item_id_prefixes": []
+    },
     "decision": {
       "derive_keys": [
         [
@@ -1535,22 +1513,19 @@
       ]
     },
     "finding": {
-      "derive_keys": [
-        [
-          "finding",
-          "F-HIGH",
-          "confirm"
-        ]
-      ],
-      "item_id_prefixes": [
-        "finding_item"
-      ]
+      "derive_keys": [],
+      "item_id_prefixes": []
     },
     "finding_board": {
       "derive_keys": [
         [
           "finding_board",
           "T-BOARD",
+          "confirm_board"
+        ],
+        [
+          "finding_board",
+          "T-FIND",
           "confirm_board"
         ]
       ],
@@ -1686,6 +1661,10 @@
       "item_id_prefixes": [
         "slice_decision"
       ]
+    },
+    "step_failure": {
+      "derive_keys": [],
+      "item_id_prefixes": []
     },
     "task_review": {
       "derive_keys": [

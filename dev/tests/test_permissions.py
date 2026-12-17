@@ -134,6 +134,17 @@ CASES = [
      stage(), CONFLICT),
     ("finding.delete", role("out", reviewer=False), finding("draft"),
      stage(), FORBIDDEN),
+    # -- issue board completion -------------------------------------------
+    ("finding_board.complete", role("reviewer", reviewer=True),
+     Target(type="finding_board", state="in_progress"), stage(), ALLOWED),
+    ("finding_board.complete", human(),
+     Target(type="finding_board", state="in_progress"), stage(), ALLOWED),
+    ("finding_board.complete", role("dev", assignee=True),
+     Target(type="finding_board", state="in_progress"), stage(), FORBIDDEN),
+    ("finding_board.complete", role("reviewer", reviewer=False),
+     Target(type="finding_board", state="in_progress"), stage(), FORBIDDEN),
+    ("finding_board.complete", system(),
+     Target(type="finding_board", state="in_progress"), stage(), FORBIDDEN),
     # -- evidence attach: bound roles only --------------------------------
     ("evidence.attach", human(), Target(type="evidence", task_id="T1"),
      stage(), ALLOWED),

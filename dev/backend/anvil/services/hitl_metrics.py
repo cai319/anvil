@@ -98,6 +98,19 @@ def due_at_for(created_at: str, kind: str, *, action: str | None = None,
 
 _HUMAN_ACTION_KINDS = frozenset({"l1_gate", "l2_request", "l3_ops"})
 _MAIN_LIST_KINDS = frozenset({"l1_gate", "l2_request"})
+#: Issue-board / finding confirmation lives in its own inbox bucket (v1.87.7)
+#: and is never part of the main decision list.
+_BOARD_OBJECT_TYPES = frozenset({"finding", "finding_board"})
+
+
+def _in_main_list(row: sqlite3.Row) -> bool:
+    """Whether an open todo is delivered in the /inbox main decision list.
+
+    v1.87.7: L4 notices are excluded from /inbox entirely, and board/finding
+    confirmation cards live in the separate ``board`` bucket.
+    """
+    return (str(row["kind"]) in _MAIN_LIST_KINDS
+            and str(row["object_type"]) not in _BOARD_OBJECT_TYPES)
 _AGE_BUCKETS = (("<8h", 8.0), ("8-24h", 24.0), ("24-72h", 72.0))
 
 
@@ -223,11 +236,14 @@ def snapshot(conn: sqlite3.Connection, *, now: str | None = None,
     # Orphans: open todos whose object graph is terminal or missing.
     orphan_open = sum(1 for row in opened if _terminal_reason(conn, row) is not None)
 
-    # Noise: L4 notices are never part of the L1+L2 main list.
+    # Noise: L4 notices never enter /inbox (v1.87.7). ``l4_in_main`` counts
+    # any L4 row that would be delivered in the main list; because /inbox
+    # filters L4 out completely it is structurally 0. ``main_total`` mirrors
+    # the delivered main decision list (L1/L2 minus the separate board bucket).
     l4_open = sum(1 for row in opened if str(row["kind"]) == "l4_notice")
     l4_in_main = sum(1 for row in opened
-                     if str(row["kind"]) == "l4_notice" and bool(row["blocking"]))
-    main_total = sum(1 for row in opened if str(row["kind"]) in _MAIN_LIST_KINDS)
+                     if str(row["kind"]) == "l4_notice" and _in_main_list(row))
+    main_total = sum(1 for row in opened if _in_main_list(row))
 
     # SLA: computed overdue state; no state change.
     due_rows = [row for row in opened if row["due_at"]]

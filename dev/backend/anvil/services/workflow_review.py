@@ -1142,7 +1142,7 @@ def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str,
 
 def _finalize_if_done(conn: sqlite3.Connection, wid: str,
                       *, actor: str | None = None) -> None:
-    """所有步骤完成 → workflow done；问题板完成后再进入最终人工评审。
+    """所有步骤完成 → workflow done；问题板就绪（完成或空板自动放行）后再进入最终人工评审。
 
     读/写必须在同一把 task 生命周期锁和 BEGIN IMMEDIATE 内完成，并且 UPDATE
     带 status='running' 条件，避免与 external_nodes/restart 的收口竞态。

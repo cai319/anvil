@@ -42,6 +42,31 @@ async def test_inbox_empty(client, seeded):
     assert await _inbox(client) == {"count": 0, "notice_count": 0, "items": []}
 
 
+async def test_inbox_excludes_l4_notices_but_keeps_human_todos(
+        client, seeded, app):
+    """v1.87.7: /inbox holds only decision items; L4 stays in human-todos."""
+    await client.post("/api/v1/tasks", json=task_payload(id="T-NOTICE-OUT"),
+                      headers=auth_headers())
+    await client.post("/api/v1/tasks/T-NOTICE-OUT/mention",
+                      json={"target": "human", "message": "进度：已完成第一步"},
+                      headers=auth_headers("pm"))
+    _sync_todos(app)
+
+    body = await _inbox(client)
+    assert body["count"] == 0
+    assert body["notice_count"] == 0
+    assert body["items"] == []
+
+    conn = open_conn(app.state.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT kind, state FROM human_todos WHERE kind='l4_notice'"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [(r["kind"], r["state"]) for r in rows] == [("l4_notice", "open")]
+
+
 async def test_inbox_review_item(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-REV"), headers=auth_headers())
     await client.patch("/api/v1/tasks/T-REV", json={"status": "in_review"}, headers=human_headers())
@@ -658,8 +683,9 @@ async def test_clarification_confirmation_suppresses_older_mention(client, seede
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
 
 
-async def test_inbox_plain_mention_is_notification_and_can_be_acknowledged(client, seeded):
-    """默认 @human 仅通知：不计入待办，可手动已阅。"""
+async def test_inbox_plain_mention_is_not_notification_and_legacy_ack_works(
+        client, seeded, app):
+    """v1.87.7: plain @human notices stay out of /inbox; legacy ack still resolves."""
     await client.post("/api/v1/tasks", json=task_payload(id="T-NOTICE"),
                       headers=auth_headers())
     await client.post("/api/v1/tasks/T-NOTICE/mention",
@@ -668,18 +694,28 @@ async def test_inbox_plain_mention_is_notification_and_can_be_acknowledged(clien
 
     body = await _inbox(client)
     assert body["count"] == 0
-    assert body["notice_count"] == 1
-    item = next(i for i in body["items"] if i["kind"] == "notification")
-    assert item["task_id"] == "T-NOTICE"
-    assert item["detail"] == "仅通知，无需回复"
-    assert item["meta"]["reply_required"] is False
+    assert body["notice_count"] == 0
+    assert body["items"] == []
 
-    acked = await client.post("/api/v1/inbox/ack", json={"item_id": item["id"]},
+    todos = (await client.get("/api/v1/human-todos?kind=l4_notice",
+                              headers=human_headers())).json()
+    assert todos["count"] == 1
+    todo_id = todos["items"][0]["id"]
+
+    acked = await client.post("/api/v1/inbox/ack", json={"todo_id": todo_id},
                               headers=human_headers())
     assert acked.status_code == 200, acked.text
     body = await _inbox(client)
     assert body["notice_count"] == 0
-    assert all(i["id"] != item["id"] for i in body["items"])
+    assert body["items"] == []
+
+    conn = open_conn(app.state.db_path)
+    try:
+        state = conn.execute(
+            "SELECT state FROM human_todos WHERE id=?", (todo_id,)).fetchone()["state"]
+    finally:
+        conn.close()
+    assert state == "resolved"
 
     # 时间线仍保留该消息。
     timeline = await client.get("/api/v1/tasks/T-NOTICE/timeline",
@@ -709,10 +745,16 @@ async def test_inbox_legacy_plain_mention_is_notification_and_timeline_resolved(
         conn.close()
 
     body = await _inbox(client)
-    assert body["count"] == 0 and body["notice_count"] == 1
-    item = next(i for i in body["items"] if i["kind"] == "notification")
-    assert item["task_id"] == "T-LEGACY"
-    assert item["meta"]["reply_required"] is False
+    assert body["count"] == 0 and body["notice_count"] == 0
+    assert body["items"] == []
+    conn = open_conn(app.state.db_path)
+    try:
+        todo = conn.execute(
+            "SELECT state FROM human_todos WHERE kind='l4_notice' "
+            "AND task_id='T-LEGACY'").fetchone()
+    finally:
+        conn.close()
+    assert todo is not None and todo["state"] == "open"
 
     timeline = await client.get("/api/v1/tasks/T-LEGACY/timeline",
                                 headers=human_headers())
@@ -814,9 +856,8 @@ async def test_inbox_park_only_notice_stays_parked(client, seeded):
     assert r.status_code == 200, r.text
 
     body = await _inbox(client)
-    assert body["count"] == 0 and body["notice_count"] == 1
-    notice = next(i for i in body["items"] if i["kind"] == "notification")
-    assert notice["meta"]["reply_required"] is False
+    assert body["count"] == 0 and body["notice_count"] == 0
+    assert body["items"] == []
 
 
 async def test_inbox_reply_required_body_alias_creates_mention(client, seeded):
@@ -862,9 +903,9 @@ async def test_inbox_notification_does_not_replace_pending_reply(client, seeded)
                       json={"target": "human", "message": "补充进度：已定位问题"},
                       headers=auth_headers("pm"))
     body = await _inbox(client)
-    assert body["count"] == 1 and body["notice_count"] == 1
+    assert body["count"] == 1 and body["notice_count"] == 0
     assert any(i["kind"] == "mention" for i in body["items"])
-    assert any(i["kind"] == "notification" for i in body["items"])
+    assert not any(i["kind"] == "notification" for i in body["items"])
 
 
 async def test_closed_task_mention_hidden(client, seeded, app):
@@ -935,9 +976,8 @@ async def test_mention_policy_downgrades_reply_to_notification(
     _sync_todos(app)
 
     body = await _inbox(client)
-    assert body["count"] == 0 and body["notice_count"] == 1
-    notice = next(i for i in body["items"] if i["kind"] == "notification")
-    assert notice["meta"]["reply_required"] is False
+    assert body["count"] == 0 and body["notice_count"] == 0
+    assert body["items"] == []
 
 
 async def test_mention_policy_gating_hint_keeps_reply_required(
@@ -968,9 +1008,8 @@ async def test_mention_policy_park_only_stays_a_parked_notification(
     _sync_todos(app)
 
     body = await _inbox(client)
-    assert body["count"] == 0 and body["notice_count"] == 1
-    notice = next(i for i in body["items"] if i["kind"] == "notification")
-    assert notice["meta"]["reply_required"] is False
+    assert body["count"] == 0 and body["notice_count"] == 0
+    assert body["items"] == []
 
 
 async def test_mention_policy_ignores_unknown_hint_shapes(
@@ -989,8 +1028,9 @@ async def test_mention_policy_ignores_unknown_hint_shapes(
     _sync_todos(app)
 
     body = await _inbox(client)
-    # Notifications from the same sender collapse to the latest one.
-    assert body["count"] == 0 and body["notice_count"] == 1
+    # Notifications stay out of /inbox entirely.
+    assert body["count"] == 0 and body["notice_count"] == 0
+    assert body["items"] == []
 
 
 def _setup_slice_run(app, tid: str, *, role: str = "pm",
@@ -1180,10 +1220,10 @@ async def test_todo_inbox_adapter_maps_fields_and_separates_notices(
     body = await _inbox(client)
 
     assert body["count"] == 2
-    assert body["notice_count"] == 1
+    assert body["notice_count"] == 0
     review = next(i for i in body["items"] if i["kind"] == "review")
     mention = next(i for i in body["items"] if i["kind"] == "mention")
-    notice = next(i for i in body["items"] if i["kind"] == "notification")
+    assert not any(i["kind"] == "notification" for i in body["items"])
 
     assert review["todo_kind"] == "l1_gate"
     assert review["object_type"] == "task"
@@ -1205,10 +1245,15 @@ async def test_todo_inbox_adapter_maps_fields_and_separates_notices(
     assert mention["action"] == "reply"
     assert mention["blocking"] is True
 
-    assert notice["todo_kind"] == "l4_notice"
-    assert notice["action"] == "acknowledge_notice"
-    assert notice["blocking"] is False
-    assert notice["due_at"] is None
+    # The L4 notice still lives in human_todos for /human-todos/governance.
+    conn = open_conn(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT kind, state FROM human_todos WHERE kind='l4_notice'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None and row["state"] == "open"
 
 
 async def test_todo_inbox_adapter_shows_rework_escalation_as_l1(
@@ -1243,11 +1288,9 @@ async def test_todo_inbox_adapter_shows_rework_escalation_as_l1(
     assert body["count"] >= 1
 
 
-async def test_todo_inbox_adapter_maps_sla_overdue_notice_to_notification(
+async def test_todo_inbox_adapter_excludes_sla_overdue_notice(
         client, seeded, app):
-    """S5: ``sla_overdue`` emits an l4_notice; the adapter must expose the
-    known ``notification`` kind so the frontend ``bucketCounts()`` never sees
-    the unknown ``l4_notice`` kind."""
+    """v1.87.7: SLA L4 notices stay in /human-todos, never in /inbox."""
     await client.post("/api/v1/tasks", json=task_payload(id="T-SLA"),
                       headers=auth_headers())
     conn = open_conn(app.state.db_path)
@@ -1265,11 +1308,14 @@ async def test_todo_inbox_adapter_maps_sla_overdue_notice_to_notification(
         conn.close()
 
     body = await _inbox(client)
+    assert body["notice_count"] == 0
+    assert not any(i["todo_kind"] == "l4_notice" for i in body["items"])
 
-    item = next(i for i in body["items"] if i["todo_kind"] == "l4_notice")
-    assert item["kind"] == "notification"
-    assert item["action"] == "acknowledge_notice"
-    assert body["notice_count"] == 1
+    todos = (await client.get("/api/v1/human-todos?kind=l4_notice",
+                              headers=human_headers())).json()
+    assert todos["count"] == 1
+    assert todos["items"][0]["kind"] == "l4_notice"
+    assert todos["items"][0]["action"] == "acknowledge_notice"
 
 
 async def test_todo_inbox_adapter_excludes_l3_ops(client, seeded, app,
@@ -1307,7 +1353,11 @@ async def test_todo_inbox_adapter_ack_resolves_only_l4(
 
     body = await _inbox(client)
     review = next(i for i in body["items"] if i["kind"] == "review")
-    notice = next(i for i in body["items"] if i["kind"] == "notification")
+    assert not any(i["kind"] == "notification" for i in body["items"])
+    notices = (await client.get("/api/v1/human-todos?kind=l4_notice",
+                                headers=human_headers())).json()["items"]
+    assert len(notices) == 1
+    notice = notices[0]
 
     rejected = await client.post("/api/v1/inbox/ack",
                                  json={"item_id": review["todo_id"]},
@@ -1316,7 +1366,7 @@ async def test_todo_inbox_adapter_ack_resolves_only_l4(
     assert "l4_notice" in rejected.json()["detail"]
 
     acked = await client.post("/api/v1/inbox/ack",
-                              json={"item_id": notice["todo_id"]},
+                              json={"todo_id": notice["id"]},
                               headers=human_headers())
     assert acked.status_code == 200, acked.text
 

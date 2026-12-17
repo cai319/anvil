@@ -10,8 +10,11 @@
   changes_requested -> submitted（reviewer 补证/修改后重交）；
   submitted -> withdrawn（作者在 human 处置前撤回；终态，不计入门禁统计）；
 - board: in_progress -> completed；human request-changes/reopen -> in_progress；
-- task: board completed + workflow done -> in_review；review approve 要求所有 finding
-  已 confirmed/false_positive。
+  reviewer 完成流程不变；无 reviewer 的非空板在全部 finding 已决后允许 human
+  安全结单；空板（排除 withdrawn）+ 无 reviewer 在终审自动放行；
+- task: board 就绪（completed 或空板自动放行）+ workflow done -> in_review；
+  H6/5B final review 仅被未决 gating findings 阻断（low/info 不阻断，可在
+  最终阶段批量确认/已阅），全部 findings 仍在最终汇总/问题板视图呈现。
 """
 from __future__ import annotations
 
@@ -512,6 +515,47 @@ def _board_row(conn: sqlite3.Connection, task_id: str) -> dict | None:
 def board_status(conn: sqlite3.Connection, task_id: str) -> str | None:
     row = _board_row(conn, task_id)
     return str(row["status"]) if row is not None else None
+
+
+def _status_counts(conn: sqlite3.Connection, task_id: str) -> dict[str, int]:
+    counts = {status: 0 for status in STATUSES}
+    for row in conn.execute(
+            "SELECT status, COUNT(*) AS n FROM task_findings WHERE task_id=? "
+            "GROUP BY status", (task_id,)).fetchall():
+        if row["status"] in counts:
+            counts[str(row["status"])] = int(row["n"])
+    return counts
+
+
+def _board_progress(conn: sqlite3.Connection, task_id: str, *,
+                    board: dict | None = None) -> dict:
+    """Shared safe-completion / auto-pass facts for one issue board."""
+    if board is None:
+        board = _board_row(conn, task_id)
+    counts = _status_counts(conn, task_id)
+    total = sum(n for status, n in counts.items() if status != "withdrawn")
+    pending = (counts["submitted"] + counts["changes_requested"]
+               + counts["draft"])
+    reviewers = reviewer_roles(conn, task_id)
+    board_state = str(board["status"]) if board is not None else None
+    empty = total == 0
+    has_reviewers = bool(reviewers)
+    return {
+        "board": board,
+        "board_status": board_state,
+        "counts": counts,
+        "total": total,
+        "pending": pending,
+        "reviewers": reviewers,
+        "has_reviewers": has_reviewers,
+        "empty": empty,
+        # v1.87.7 auto-pass: empty board + no bound reviewer never deadlocks.
+        "auto_passed": empty and not has_reviewers,
+        "human_can_complete": (
+            board_state != "completed"
+            and not has_reviewers
+            and pending == 0),
+    }
 
 
 def ensure_board(conn: sqlite3.Connection, task_id: str) -> dict:
@@ -1018,8 +1062,19 @@ def _only_acceptance_step_open(conn: sqlite3.Connection, workflow_id: str) -> bo
 
 def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
                    summary: str) -> dict:
+    """Complete the issue board; reviewer flow unchanged, safe human fallback.
+
+    A bound reviewer completes the board with a summary (submitted findings may
+    still await human decisions). A human may complete only when no reviewer is
+    bound and every finding is already decided (no draft/submitted/
+    changes_requested) — otherwise the reviewer remains responsible.
+    """
     _enabled_task(conn, task_id)
-    _require_reviewer(conn, task_id, role, action="finding_board.complete")
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, role), "finding_board.complete",
+        permissions.Target(type="finding_board",
+                           state=board_status(conn, task_id)),
+        _permission_stage(conn, task_id)))
     summary = str(summary or "").strip()
     if not summary:
         raise FindingValidationError(["summary"], ["问题板完成说明不能为空"])
@@ -1028,6 +1083,22 @@ def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
     board = ensure_board(conn, task_id)
     if board["status"] == "completed":
         return board
+    reviewers = reviewer_roles(conn, task_id)
+    human_actor = str(role or "").strip() in ("", "human")
+    if human_actor:
+        if reviewers:
+            raise PermissionError(
+                "only task reviewers can complete the issue board while "
+                "reviewers are bound")
+        pending_all = conn.execute(
+            "SELECT COUNT(*) AS n FROM task_findings WHERE task_id=? "
+            "AND status IN ('draft','submitted','changes_requested')",
+            (task_id,)).fetchone()["n"]
+        if pending_all:
+            raise ConflictError(
+                f"{pending_all} finding(s) are still draft/submitted/"
+                "changes_requested; decide all findings before a human "
+                "completes the issue board")
     running = conn.execute(
         "SELECT id FROM workflows WHERE task_id=? AND status='running' "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)
@@ -1050,26 +1121,32 @@ def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
         (summary, role, now, now, task_id),
     )
     _audit(conn, role, task_id, "finding_board.complete",
-           {"summary": summary})
+           {"summary": summary, "by_human": human_actor,
+            "reviewers": reviewers})
     conn.commit()
-    _comment(conn, task_id, role, f"问题板已完成：{summary}")
+    _comment(conn, task_id, role,
+             f"问题板已由人工完成：{summary}" if human_actor
+             else f"问题板已完成：{summary}")
     from . import workflow as workflow_service
     workflow_service.finalize_task_review_if_ready(conn, task_id)
     return ensure_board(conn, task_id)
 
 
 def board_summary(conn: sqlite3.Connection, task_id: str) -> dict:
+    """Board/finding summary for the board view and final-review hand-off.
+
+    H6/5B: every non-withdrawn finding is shown/aggregated, but only gating
+    pending findings block final review. Additive fields expose what the
+    frontend needs: gating counts, empty/auto-pass, human completion and
+    ``review_ready``.
+    """
     task = _enabled_task(conn, task_id)
     board = _board_row(conn, task_id)
     if board is None:
         board = ensure_board(conn, task_id)
         conn.commit()
-    counts = {status: 0 for status in STATUSES}
-    for r in conn.execute(
-        "SELECT status, COUNT(*) AS n FROM task_findings WHERE task_id=? GROUP BY status",
-        (task_id,),
-    ).fetchall():
-        counts[r["status"]] = int(r["n"])
+    progress = _board_progress(conn, task_id, board=board)
+    counts = progress["counts"]
     severity = {s: 0 for s in SEVERITIES}
     for r in conn.execute(
         "SELECT severity, COUNT(*) AS n FROM task_findings WHERE task_id=? "
@@ -1080,13 +1157,14 @@ def board_summary(conn: sqlite3.Connection, task_id: str) -> dict:
             severity[r["severity"]] = int(r["n"])
     # ``withdrawn`` is historical only: keep it in ``counts`` for display but
     # exclude it from the active board total and every gating predicate.
-    total = sum(n for status, n in counts.items() if status != "withdrawn")
-    pending = counts["submitted"] + counts["changes_requested"] + counts["draft"]
+    total = progress["total"]
+    pending = progress["pending"]
     can_complete = (board["status"] == "in_progress"
                     and counts["draft"] == 0 and counts["changes_requested"] == 0)
     all_decided = total == 0 or (
         counts["confirmed"] + counts["false_positive"] == total)
-    reviewers = reviewer_roles(conn, task_id)
+    gating = gating_blockers(conn, task_id)
+    reviewers = progress["reviewers"]
     return {
         "task_id": task_id,
         "task_status": task["status"],
@@ -1097,9 +1175,21 @@ def board_summary(conn: sqlite3.Connection, task_id: str) -> dict:
         "counts": counts,
         "severity_counts": severity,
         "total": total,
+        "all_total": total,
         "pending": pending,
+        "gating_pending": gating["pending_count"],
+        "pending_gating": gating["pending_count"],
+        "gating_pending_by_status": dict(gating["pending"]),
+        "gating_pending_ids": list(gating["finding_ids"]),
         "can_complete": can_complete,
         "all_decided": all_decided,
+        "empty": progress["empty"],
+        "has_reviewers": progress["has_reviewers"],
+        "auto_passed": progress["auto_passed"],
+        "human_can_complete": progress["human_can_complete"],
+        "review_ready": not task_review_blockers(
+            conn, task_id, require_decided=True),
+        "final_summary": str(board.get("summary") or ""),
     }
 
 
@@ -1109,8 +1199,14 @@ def task_review_blockers(conn: sqlite3.Connection, task_id: str, *,
 
     ``require_decided=False`` is the "enter review" hand-off: a completed board
     is enough, submitted findings may still await a human decision.
-    ``require_decided=True`` is final review/acceptance: every finding must be
-    confirmed or marked false-positive. Disabled boards never block.
+    ``require_decided=True`` is final review/acceptance: only gating findings
+    must be decided; non-gating low/info findings never block. Disabled boards
+    never block.
+
+    v1.87.7 auto-pass: an enabled board with 0 active findings (withdrawn
+    excluded) and no bound reviewer passes in both phases without an explicit
+    reviewer completion or human confirmation card. Missing board rows are
+    treated as an empty/in-progress board and never deadlock.
 
     Returns ``{code, message, evidence}`` dicts (possibly empty). The prose is
     the stable contract for task readiness callers.
@@ -1120,20 +1216,33 @@ def task_review_blockers(conn: sqlite3.Connection, task_id: str, *,
     ).fetchone()
     if task is None or not task["issue_board_enabled"]:
         return []
-    board = _board_row(conn, task_id)
-    board_status = str(board["status"]) if board is not None else None
-    if board_status != "completed":
+    progress = _board_progress(conn, task_id)
+    if progress["auto_passed"]:
+        return []
+    if progress["board_status"] != "completed":
+        has_reviewers = progress["has_reviewers"]
+        message = (
+            "issue board is not completed; finish all findings and mark the "
+            "board complete before approving the task"
+            if has_reviewers else
+            "issue board is not completed; no reviewer is bound, so a human "
+            "can complete it after all findings are decided")
         return [{
             "code": "issue_board_not_completed",
-            "message": (
-                "issue board is not completed; finish all findings and mark the "
-                "board complete before approving the task"),
-            "evidence": {"task_id": task_id, "board_status": board_status},
+            "message": message,
+            "evidence": {
+                "task_id": task_id,
+                "board_status": progress["board_status"],
+                "has_reviewers": has_reviewers,
+                "human_can_complete": progress["human_can_complete"],
+                "empty": progress["empty"],
+            },
         }]
     if not require_decided:
         return []
-    # H6: only gating findings block final review. Non-gating low/info findings
-    # may be batch/board-confirmed later without delaying the critical path.
+    # H6/5B: only gating findings block final review. Non-gating low/info
+    # findings may be batch/board-confirmed later without delaying the
+    # critical path.
     gating = gating_blockers(conn, task_id)
     pending = gating["pending"]
     if not pending:

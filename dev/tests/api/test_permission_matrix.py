@@ -270,6 +270,33 @@ async def _setup_finding_board(client, app, monkeypatch, env) -> dict:
     return {"finding_task": tid}
 
 
+@setup("finding_board_no_reviewer")
+async def _setup_finding_board_no_reviewer(client, app, monkeypatch, env) -> dict:
+    """Enabled board, no reviewers, one decided finding: human may complete."""
+    tid = "T-FINDINGS-HUMAN"
+    await _create_task(client, tid, assignees=["developer"],
+                       issue_board_enabled=True)
+    await _transition(client, tid, "in_review")
+    stamp = now_iso()
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO task_finding_boards (task_id, status, summary, "
+            "created_at, updated_at) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(task_id) DO UPDATE SET status='in_progress', "
+            "completed_at=NULL",
+            (tid, "in_progress", "待人工结单", stamp, stamp))
+        conn.execute(
+            "INSERT INTO task_findings (id, task_id, author_role, status, "
+            "severity, risk_type, created_at, updated_at) "
+            "VALUES ('F-MATRIX','T-FINDINGS-HUMAN','reviewer','confirmed',"
+            "'high','injection',?,?)", (stamp, stamp))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"human_board_task": tid}
+
+
 @setup("check_job")
 async def _setup_check_job(client, app, monkeypatch, env) -> dict:
     return {}
@@ -1046,6 +1073,30 @@ CASES: tuple[Case, ...] = (
          f"{API}/tasks/{{finding_task}}/findings", principal="reviewer",
          body=TOREE_FINDING, setup="finding_board",
          note="原 test_issue_board_end_to_end"),
+    Case("issue_board.complete_non_reviewer", "agent", "in_progress",
+         "POST /tasks/{tid}/findings/complete", 403, "post",
+         f"{API}/tasks/{{finding_task}}/findings/complete",
+         principal="developer", body={"summary": "by developer"},
+         setup="finding_board",
+         note="service permission: non-reviewer agents stay 403"),
+    Case("issue_board.complete_reviewer", "agent", "in_progress",
+         "POST /tasks/{tid}/findings/complete", 200, "post",
+         f"{API}/tasks/{{finding_task}}/findings/complete",
+         principal="reviewer", body={"summary": "reviewer summary"},
+         setup="finding_board",
+         note="reviewer completion flow unchanged"),
+    Case("issue_board.complete_human_reviewer_bound", "human", "in_progress",
+         "POST /tasks/{tid}/findings/complete", 403, "post",
+         f"{API}/tasks/{{finding_task}}/findings/complete",
+         body={"summary": "human cannot bypass reviewer"},
+         setup="finding_board",
+         note="human fallback only when no reviewer is bound"),
+    Case("issue_board.complete_human_no_reviewer", "human", "in_progress",
+         "POST /tasks/{tid}/findings/complete", 200, "post",
+         f"{API}/tasks/{{human_board_task}}/findings/complete",
+         body={"summary": "human final summary"},
+         setup="finding_board_no_reviewer",
+         note="safe human completion: no reviewers + all findings decided"),
 
     # --- v1.87.5 review fixes: new endpoints + agent scoping --------------
     Case("system_metrics.agent", "agent", "n/a",

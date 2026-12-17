@@ -114,7 +114,11 @@ def _todo_item(conn: sqlite3.Connection, todo) -> dict:
 
 
 def _collect_from_todos(conn: sqlite3.Connection) -> dict:
-    """Adapter: L1+L2 in the main list, L4 in the notice area, L3 excluded.
+    """Adapter: only decision items (L1+L2); L4 notices and L3 are excluded.
+
+    v1.87.7: ``/inbox`` is the human decision surface only. L4 notices remain
+    in ``human_todos`` / ``/human-todos`` / timeline / audit, but never appear
+    here. ``notice_count`` stays in the response shape as 0 for compatibility.
 
     Read-only with respect to ``human_todos``: materialization happens at app
     startup and in the scheduler's ``reconcile.human_todo_sync`` phase, so a
@@ -122,16 +126,14 @@ def _collect_from_todos(conn: sqlite3.Connection) -> dict:
     """
     from . import human_todos
 
-    todos = human_todos.list_open(
-        conn, kinds=["l1_gate", "l2_request", "l4_notice"])
+    todos = human_todos.list_open(conn, kinds=["l1_gate", "l2_request"])
     items = [_todo_item(conn, todo) for todo in todos]
     _attach_task_titles(conn, items)
     items.sort(key=lambda item: item["created_at"] or "", reverse=True)
-    notice_count = sum(1 for item in items if item["todo_kind"] == "l4_notice")
     count = sum(1 for item in items
                 if item["todo_kind"] in ("l1_gate", "l2_request")
                 and item["blocking"])
-    return {"count": count, "notice_count": notice_count, "items": items}
+    return {"count": count, "notice_count": 0, "items": items}
 
 
 def _todo_for_ack(conn: sqlite3.Connection, item_id: str, todo_id: str):
@@ -203,9 +205,9 @@ def acknowledge(conn: sqlite3.Connection, item_id: str, actor: str, *,
 
 
 def collect(conn: sqlite3.Connection) -> dict:
-    """收件箱只读 HumanTodo：L1+L2 主列表，L4 在通知区。
+    """收件箱只读 HumanTodo：仅需要 human 决策的 L1/L2 条目。
 
-    ``count`` 只统计真正需要人类动作的条目；仅通知条目计入 ``notice_count``，
-    但仍出现在 ``items`` 中，交给收件箱的「通知」分区展示和手动「已阅」。
+    v1.87.7 起 L4 通知完全不进入 ``/inbox``；``notice_count`` 保留兼容值 0，
+    L4 记录仍可在 ``/human-todos``、时间线与治理读模型中查看/已阅。
     """
     return _collect_from_todos(conn)

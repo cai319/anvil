@@ -139,10 +139,10 @@ def finding_summary(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_aut
 def complete_finding_board(tid: str, body: FindingCompleteIn,
                            conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     access.assert_task_read(conn, auth, tid)
-    _reviewer(conn, auth, tid)
+    # Service permission is authoritative (reviewer, or safe human fallback).
     try:
         board = findings_service.complete_board(conn, tid, auth.role or "", body.summary)
-    except (LookupError, ConflictError) as exc:
+    except (LookupError, ConflictError, PermissionError) as exc:
         raise _conflict(exc, not_found=True)
     _publish_finding(conn, tid, "board_complete")
     return board

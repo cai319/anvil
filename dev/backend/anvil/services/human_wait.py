@@ -12,7 +12,9 @@ S3  decision step in ``submitted`` status with a pending packet
 S4  run ``suspended`` with ``suspend_kind='waiting_human'``
 S5  pending slice-level ``decision_requests`` row
 S6  legacy role->human mention with no human activity after it
-S7  issue board ``completed`` with at least one ``submitted`` finding
+S7  issue board genuinely waiting on a human: completed board with gating
+    submitted findings, or a no-reviewer enabled board awaiting human
+    completion/decision (empty no-reviewer boards auto-pass and never wait)
 S8  acceptance step (``accepts_task``) waiting on a pending human packet
 S9  failed step escalated after exhausting reworks (``rework_escalated``)
 
@@ -307,12 +309,13 @@ def completed_boards_with_submitted_findings(
         conn: sqlite3.Connection, *,
         task_ids: list[str] | tuple[str, ...] | None = None,
         task_statuses: tuple[str, ...] | None = None) -> list[dict]:
-    """S7: completed issue boards with at least one *gating* submitted finding.
+    """S7: issue boards genuinely waiting on a human decision.
 
     Delegates the wait predicate to :mod:`services.board_facts`, the single
-    owner of board-wait facts (task status, board status, gating submitted
-    findings, changes_requested, archived/terminal state). Kept as a thin
-    compatibility adapter for callers that still read the legacy dict shape.
+    owner of board-wait facts (task status/flag, board status, reviewers,
+    gating submitted/pending findings, changes_requested, empty auto-pass,
+    archived/terminal state). Kept as a thin compatibility adapter for callers
+    that still read the legacy dict shape.
     """
     from . import board_facts
 

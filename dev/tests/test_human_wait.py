@@ -722,14 +722,21 @@ def test_inbox_board_card_hidden_for_archived_or_done_task(conn):
     assert _finding_cards(conn) == []
 
 
-def test_inbox_legacy_task_without_board_keeps_per_finding_card(conn):
-    """Legacy/board-less tasks still confirm findings one by one."""
+def test_inbox_legacy_task_without_board_summarizes_only_at_final_review(conn):
+    """v1.87.7: no per-finding cards; one summary card at final review."""
     _task(conn, status="in_progress")
     _finding(conn, status="submitted")
 
+    assert _finding_cards(conn) == []
+
+    conn.execute("UPDATE tasks SET status='in_review' WHERE id='T1'")
+    conn.commit()
     items = _finding_cards(conn)
-    assert [i["id"] for i in items] == ["finding_item:F1"]
-    assert items[0]["kind"] == "finding"
+    assert [i["id"] for i in items] == ["finding:T1"]
+    assert items[0]["kind"] == "finding_board"
+    assert items[0]["object_type"] == "finding_board"
+    assert items[0]["meta"]["finding_pending"] == 1
+    assert items[0]["meta"]["legacy"] is True
 
 
 def test_inbox_finding_item_hidden_for_reopened_or_changes_requested(conn):

@@ -21,6 +21,7 @@ import {
   INBOX_KIND_META,
   bucketCounts,
   filterInbox,
+  findingBoardCardView,
   groupInbox,
   hasExtraDetail,
   plainMarkdown,
@@ -203,7 +204,7 @@ export function Inbox() {
 
   const now = useNow(30_000);
   const counts = bucketCounts(items);
-  // “待我处理”只算需要动作的条目；通知单独展示，不占待办徽章。
+  // “待我处理”只算主决策桶；问题板确认独立成桶，不占主待办徽章。
   const actionableCount = counts.decide + counts.respond + counts.follow;
   const shown = filterInbox(items, bucket);
   const sections = groupInbox(shown, now);
@@ -339,22 +340,6 @@ export function Inbox() {
             <a className="small" href={`/tasks/${it.task_id}`}>看详情</a>
           </>
         );
-      case "notification": {
-        const activityId = it.meta?.activity_id
-          || it.id.split(":")[2] || "";
-        const href = activityId
-          ? `/tasks/${it.task_id}?tab=chat&highlight=activity-${activityId}`
-          : `/tasks/${it.task_id}`;
-        return (
-          <>
-            <a className="small" href={href}>去查看</a>
-            <button className="small" disabled={disabled}
-              onClick={() => act(it.id, () => api.ackInboxItem(it.id))}>
-              已阅
-            </button>
-          </>
-        );
-      }
       case "mention": {
         // inbox id = mention:<task_id>:<activity_id>；活动行在时间线里的 key
         // 是 activity-<id>，带上它才能定位到具体那条 @human。
@@ -534,26 +519,45 @@ export function Inbox() {
           </>
         );
       }
-      case "finding_board":
+      case "finding_board": {
         // 问题板是整任务唯一的人工确认入口；板内 gating finding 仍需逐条确认，
         // 这里只负责把人带到问题板，不自动批量确认。
-        return (
-          <>
-            {it.task_id && (
-              <a className="primary small button-like"
-                href={taskTabHref(it.task_id, "findings")}>打开问题板</a>
-            )}
-            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
-          </>
-        );
-      case "finding":
+        if (!it.task_id) return null;
+        const boardView = findingBoardCardView(it);
+        if (boardView?.legacy) {
+          // 遗留无问题板任务没有 findings 页签：避免跳转到不存在的结单入口。
+          return (
+            <a className="primary small button-like" href={`/tasks/${it.task_id}`}>
+              查看任务并确认
+            </a>
+          );
+        }
         return (
           <>
             <a className="primary small button-like"
-              href={`/tasks/${it.task_id}?tab=findings`}>逐条确认 finding</a>
+              href={taskTabHref(it.task_id, "findings")}>打开问题板</a>
             <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>
           </>
         );
+      }
+      case "finding": {
+        if (!it.task_id) return null;
+        const boardView = findingBoardCardView(it);
+        if (boardView?.legacy) {
+          return (
+            <a className="primary small button-like" href={`/tasks/${it.task_id}`}>
+              查看任务并确认
+            </a>
+          );
+        }
+        return (
+          <>
+            <a className="primary small button-like"
+              href={taskTabHref(it.task_id, "findings")}>打开问题板</a>
+            <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>
+          </>
+        );
+      }
       case "gate":
       case "decision": {
         const [, wid, sid] = it.id.split(":");
@@ -617,8 +621,30 @@ export function Inbox() {
     return key ? avatarColor(key) : "#8b8496";
   };
 
-  const detailBlock = (it: InboxItem) => (
+  const detailBlock = (it: InboxItem) => {
+    const boardView = findingBoardCardView(it);
+    return (
     <div className="inbox-row-detail">
+      {boardView && (
+        <div className="inbox-lesson-meta">
+          <span className="inbox-meta-chip">共 {boardView.total} 条</span>
+          {boardView.pending > 0 && (
+            <span className="inbox-meta-chip">{boardView.pending} 条待确认</span>
+          )}
+          {boardView.gatingPending > 0 && (
+            <span className="inbox-meta-chip">{boardView.gatingPending} 条阻断</span>
+          )}
+          <span className="inbox-meta-chip">已确认真实 {boardView.confirmed}</span>
+          <span className="inbox-meta-chip">误报 {boardView.falsePositive}</span>
+          {boardView.reviewers.map((reviewer) => (
+            <span key={reviewer} className="inbox-meta-chip">审核者 {reviewer}</span>
+          ))}
+          {boardView.humanCanComplete && (
+            <span className="inbox-meta-chip">可由人工完成结单</span>
+          )}
+          {boardView.legacy && <span className="inbox-meta-chip">遗留任务</span>}
+        </div>
+      )}
       {(it.kind === "gate" || it.kind === "decision" || it.kind === "lesson")
         && it.detail && (
         <p className="inbox-row-detail-text">{it.detail}</p>
@@ -828,7 +854,8 @@ export function Inbox() {
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   const renderRow = (it: InboxItem, grouped: boolean) => {
     const expandable = hasExtraDetail(it);
@@ -838,6 +865,7 @@ export function Inbox() {
     const taskTitle = taskTitleOf(it);
     const relatedTask = relatedTaskLabelOf(it);
     const secondary = secondaryOf(it);
+    const boardView = findingBoardCardView(it);
     const hasTask = taskKeyOf(it) !== null;
     const actorTone = it.actor_kind === "system"
       ? "#8b8496"
@@ -911,6 +939,11 @@ export function Inbox() {
           )}
           <div className="card-actions inbox-row-actions">{renderActions(it)}</div>
         </div>
+        {boardView?.summary && (
+          <p className="inbox-row-board-summary">
+            <span className="inbox-meta-chip">最终汇总</span> {boardView.summary}
+          </p>
+        )}
         {expanded && detailBlock(it)}
       </div>
     );
@@ -946,11 +979,6 @@ export function Inbox() {
           收件箱 · 待我处理 {actionableCount > 0 && (
             <span className="badge badge-in_progress">{actionableCount}</span>
           )}
-          {counts.notice > 0 && (
-            <span className="muted" style={{ fontSize: 13, marginLeft: 8 }}>
-              通知 {counts.notice}
-            </span>
-          )}
         </>}
       />
 
@@ -958,9 +986,9 @@ export function Inbox() {
       {notice && <p className="inbox-notice">{notice}</p>}
       {boardBlock && (
         <p className="inbox-notice">
-          该任务的问题板尚未完成，请先
+          该任务的问题板尚未就绪，请
           <a href={taskTabHref(boardBlock, "findings")}>打开问题板</a>
-          完成并结单后再通过。
+          查看待确认的 finding 或审核者结单状态（无审核者且全部已确认时可在问题板人工完成结单），就绪后再通过。
         </p>
       )}
 

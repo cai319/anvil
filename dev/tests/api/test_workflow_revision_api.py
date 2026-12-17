@@ -116,8 +116,16 @@ async def test_repeated_revision_submission_is_idempotent(client, app):
     inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
     draft_items = [i for i in inbox["items"] if i["kind"] == "draft"]
     assert [i["id"] for i in draft_items] == [f"draft:{first.json()['id']}"]
-    notices = [i for i in inbox["items"] if i["kind"] == "notification"]
-    assert len(notices) == 1
+    # v1.87.7: the parked L4 notice is not an inbox decision item.
+    assert not any(i["kind"] == "notification" for i in inbox["items"])
+    conn = open_conn(app.state.db_path)
+    try:
+        notices = conn.execute(
+            "SELECT COUNT(*) AS n FROM human_todos WHERE kind='l4_notice' "
+            "AND state='open'").fetchone()["n"]
+    finally:
+        conn.close()
+    assert notices == 1
 
 
 async def test_revision_requires_restart_is_rejected_at_creation(client, app):

@@ -254,6 +254,9 @@ def test_snapshot_noise_stays_out_of_main_list_by_design(conn):
     _upsert(conn, kind="l4_notice", object_type="mention", object_id="201",
             action="acknowledge_notice")
     _upsert(conn, object_id="T1", task_id="T1")
+    # The separate board bucket is not part of the main decision list either.
+    _upsert(conn, object_type="finding_board", object_id="T1",
+            action="confirm_board")
     snap = hitl_metrics.snapshot(conn, now=_iso(NOW))
     noise = snap["noise"]
     assert noise["l4_open_notices"] == 1

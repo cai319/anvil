@@ -413,70 +413,80 @@ def _derive_gates(conn: sqlite3.Connection) -> list[TodoDraft]:
 
 
 def _derive_findings(conn: sqlite3.Connection) -> list[TodoDraft]:
-    from . import board_facts
-    from . import findings as findings_service
+    """v1.87.7: no per-finding inbox cards at any stage.
 
-    # A task with an issue-board row confirms its findings *inside the board*:
-    # the single ``finding_board`` card is the human action, and per-finding
-    # cards would duplicate it. Only legacy tasks with no board row (unit
-    # fixtures / old data) still get one ``finding_item`` card per finding.
-    eligible_tasks = [
-        fact.task_id for fact in board_facts.legacy_finding_facts(conn)]
-    gating_by_task = findings_service.gating_pending_batch(
-        conn, eligible_tasks, statuses=("submitted",))
-    out: list[TodoDraft] = []
-    for task_id, findings in gating_by_task.items():
-        for finding in findings:
-            out.append(_draft(
-                object_type="finding", object_id=finding["id"],
-                action="confirm", kind="l1_gate",
-                title=f"确认 finding：{finding.get('title') or finding['id']}",
-                task_id=task_id,
-                expected_action="确认或标记误报",
-                context={"finding_id": finding["id"],
-                         "severity": finding.get("severity"),
-                         "risk_type": finding.get("risk_type"),
-                         "detail": f"{finding.get('severity') or ''} · "
-                                   f"{finding.get('risk_type') or ''}"}))
-    return out
+    Legacy ``finding`` rows stay readable/validatable through the catalogue
+    (terminal/project/close), but the inbox only surfaces one board-level
+    final summary card per task (see ``_derive_finding_boards``).
+    """
+    return []
+
+
+def _finding_summary_text(fact) -> str:
+    summary = str(fact.summary or "").strip()
+    if summary:
+        return summary
+    if not fact.total_active:
+        return ""
+    return (
+        f"共 {fact.total_active} 条 finding · "
+        f"{fact.pending_findings} 条待处理，"
+        f"{fact.confirmed} 条已确认，"
+        f"{fact.false_positive} 条误报")
 
 
 def _derive_finding_boards(conn: sqlite3.Connection) -> list[TodoDraft]:
+    """At most one final board summary card per task at the final-review stage.
+
+    Covers enabled boards (human confirmation / no-reviewer completion) and
+    boardless legacy tasks (synthesized summary replacing per-finding cards).
+    Empty auto-pass boards and reviewer-bound incomplete boards produce none.
+    """
     from . import board_facts
 
     boards = board_facts.inbox_board_facts(conn)
-    board_task_ids = {board.task_id for board in boards}
-    reviewers_by_task: dict[str, list[str]] = {}
-    if board_task_ids:
-        marks = ",".join("?" for _ in board_task_ids)
-        for row in conn.execute(
-                f"SELECT task_id, role_slug FROM task_reviewers "
-                f"WHERE task_id IN ({marks}) ORDER BY added_at",
-                tuple(board_task_ids)).fetchall():
-            reviewers_by_task.setdefault(str(row["task_id"]), []).append(
-                str(row["role_slug"]))
     out: list[TodoDraft] = []
     for board in boards:
         task_id = board.task_id
-        reviewers = reviewers_by_task.get(task_id, [])
-        pending = board.gating_submitted
-        detail = f"{pending} 条 finding 待确认" + (
-            f" · reviewer: {', '.join(reviewers)}" if reviewers else "")
+        reviewers = list(board.reviewers)
+        pending = board.pending_findings
+        summary_text = _finding_summary_text(board)
+        detail = f"共 {board.total_active} 条 finding · {pending} 条待确认"
+        if reviewers:
+            detail += f" · reviewer: {', '.join(reviewers)}"
+        elif board.issue_board_enabled and not board.auto_passed:
+            detail += " · 无 reviewer，人工确认并结单"
+        if summary_text:
+            detail += f" · 汇总：{summary_text[:160]}"
         out.append(_draft(
             object_type="finding_board", object_id=task_id,
             action="confirm_board", kind="l1_gate",
             title=f"问题板待确认 — {board.title}",
             task_id=task_id,
             expected_action="确认问题板",
-            context={"pending": pending,
-                     "confirmed": board.confirmed,
-                     "false_positive": board.false_positive,
-                     # Legacy inbox field names survive the adapter.
-                     "finding_pending": pending,
-                     "finding_confirmed": board.confirmed,
-                     "finding_false_positive": board.false_positive,
-                     "finding_summary": board.summary,
-                     "reviewers": reviewers, "detail": detail}))
+            context={
+                "pending": pending,
+                "pending_gating": board.gating_pending,
+                "gating_pending": board.gating_pending,
+                "confirmed": board.confirmed,
+                "false_positive": board.false_positive,
+                "total": board.total_active,
+                # Legacy inbox field names survive the adapter.
+                "finding_pending": pending,
+                "finding_confirmed": board.confirmed,
+                "finding_false_positive": board.false_positive,
+                "finding_total": board.total_active,
+                "finding_summary": summary_text,
+                "final_summary": str(board.summary or ""),
+                "reviewers": reviewers,
+                "has_reviewers": board.has_reviewers,
+                "human_can_complete": board.human_can_complete,
+                "empty": board.empty,
+                "auto_passed": board.auto_passed,
+                "legacy": (not board.has_board
+                           and not board.issue_board_enabled),
+                "detail": detail,
+            }))
     return out
 
 
@@ -567,12 +577,28 @@ def _derive_delegations(conn: sqlite3.Connection) -> list[TodoDraft]:
 
 
 def _derive_task_reviews(conn: sqlite3.Connection) -> list[TodoDraft]:
-    board_task_ids = _board_wait_task_ids(conn)
+    """Final-review card only when board/finding readiness permits review.
+
+    v1.87.7: tasks whose board/finding gate is incomplete or has undecided
+    gating findings must not surface a dead-end review card; empty auto-pass
+    boards allow the review card. Board/legacy summary cards also replace the
+    review card while they wait on the human.
+    """
+    from . import board_facts
+
+    rows = _review_candidate_rows(conn)
+    task_ids = [str(row["id"]) for row in rows]
+    facts = {
+        fact.task_id: fact
+        for fact in board_facts.derive_facts(conn, task_ids=task_ids)
+    } if task_ids else {}
     out: list[TodoDraft] = []
-    for row in _review_candidate_rows(conn):
-        if str(row["id"]) in board_task_ids:
-            continue
+    for row in rows:
         if str(row["type"] or "") == "delegation":
+            continue
+        fact = facts.get(str(row["id"]))
+        if fact is not None and (
+                fact.final_review_blocked or fact.final_summary_card):
             continue
         out.append(_draft(
             object_type="task", object_id=row["id"], action="review",

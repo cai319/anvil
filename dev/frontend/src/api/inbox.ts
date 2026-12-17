@@ -16,7 +16,7 @@ export interface InboxDraftMeta {
   reply_required?: boolean;
   /** v1.82：问题块格式无效时的诊断；仍可按文字回复。 */
   invalid_question?: string;
-  /** v1.82：仅通知条目标记（收件箱「通知」区）。 */
+  /** v1.82 legacy：仅通知条目标记；v1.87.7 起 /inbox 不再返回 L4 通知。 */
   notification?: boolean;
   // 待创建委派请求（#37）
   request_id?: string;
@@ -96,12 +96,25 @@ export interface InboxDraftMeta {
   role_slug?: string;
   field?: string;
   rationale?: string | null;
-  // finding board metadata
+  // finding board metadata (final-review summary card; v1.87.7)
+  pending?: number;
+  pending_gating?: number;
+  gating_pending?: number;
+  confirmed?: number;
+  false_positive?: number;
+  total?: number;
   finding_pending?: number;
   finding_confirmed?: number;
   finding_false_positive?: number;
+  finding_total?: number;
   finding_summary?: string;
+  final_summary?: string;
   reviewers?: string[];
+  has_reviewers?: boolean;
+  human_can_complete?: boolean;
+  empty?: boolean;
+  auto_passed?: boolean;
+  legacy?: boolean;
   // lesson metadata
   lesson_id?: string;
   tldr?: string;

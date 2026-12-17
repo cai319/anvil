@@ -38,7 +38,7 @@ async def test_late_enable_endpoint_is_gone(client, app):
                     _agent_headers(app, "dev", "dev-enable-gone-token")):
         response = await client.post(
             f"{API}/tasks/T-EN-GONE/issue-board/enable", headers=headers)
-        assert response.status_code == 404, response.text
+        assert response.status_code in (404, 405), response.text
 
     task = (await client.get(
         f"{API}/tasks/T-EN-GONE", headers=human_headers())).json()

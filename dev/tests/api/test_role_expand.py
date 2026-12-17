@@ -59,7 +59,7 @@ async def test_expand_requires_approved_role_suggestion(client, seeded, monkeypa
     assert r.status_code == 403, r.text
 
 
-async def test_agent_expands_team_and_notifies_human(client, seeded, monkeypatch):
+async def test_agent_expands_team_and_notifies_human(client, seeded, monkeypatch, app):
     monkeypatch.setattr("anvil.api.roles.utility.generate",
                         lambda conn, prompt, **kwargs: json.dumps(GEN))
     await _authorize_role_creation(client, ["pathfinder"])
@@ -77,8 +77,17 @@ async def test_agent_expands_team_and_notifies_human(client, seeded, monkeypatch
     # human 在任务会话收到通知
     sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
-    assert any(i["kind"] == "notification" and "新 agent" in i["title"]
-               for i in inbox["items"])
+    # v1.87.7: notifications stay out of /inbox; the L4 notice lives in human_todos.
+    assert not any(i["kind"] == "notification" for i in inbox["items"])
+    from anvil.db import open_conn
+    conn = open_conn(app.state.db_path)
+    try:
+        notice = conn.execute(
+            "SELECT title FROM human_todos WHERE kind='l4_notice' "
+            "AND state='open' AND title LIKE '%新 agent%'").fetchone()
+    finally:
+        conn.close()
+    assert notice is not None
     # E4a: role-created is a parked notification (ROLE_CREATED context), never
     # an inbox todo and never carries the producer context.
     timeline = (await client.get(f"{API}/tasks/T-EXP/timeline",
