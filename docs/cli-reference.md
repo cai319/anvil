@@ -212,7 +212,8 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   时间线与审计中，可通过 `POST /inbox/ack` 或 `/human-todos/{id}/ack` 已阅；
   `notice_count` 保留兼容值 0。需要人类回复时加 `--need-reply`，正式拍板用
   `--decision`；草案就绪但不需要文字回复时用 `--park` 让 run 继续停住等待审批。
-  显式 `--decision`/`--need-reply` 是收件箱决策条目（见下方澄清与门控规则）。
+  显式 `--decision`/`--need-reply` 是收件箱决策条目，`in_review` 期间也保留；
+  默认仅通知的评审说明只留在时间线（见下方澄清与门控规则）。
 - **@ 请求身份与答复路由（v1.86.1）**：每个收件人的 delivery 行是一个独立请求，
   系统在 @ 提示与 wake note 中给出 `request_id`。答复用
   `anvil task mention <id> --to <请求作者> --request-id <request-id> "答复"`：

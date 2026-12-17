@@ -901,7 +901,10 @@ def _mention_drafts(conn: sqlite3.Connection) -> tuple[list[TodoDraft],
     notices: list[TodoDraft] = []
 
     for row in latest_reply.values():
-        if row["task_status"] == "in_review" or row["task_status"] in ("done", "closed"):
+        # Explicit decision requests (--decision/--need-reply) remain actionable
+        # during in_review; only terminal tasks suppress them. Plain review
+        # commentary is a notice (L4) and stays hidden from the inbox.
+        if row["task_status"] in ("done", "closed"):
             continue
         lifecycle = mention_lifecycle.resolve_mention_lifecycle(
             conn, int(row["aid"]), task_scoped=True)

@@ -620,11 +620,11 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   的 `@human`、SLA 提醒、系统通知等 L4 **不再出现在 `/inbox` items**，`notice_count`
   恒为 0；它们仍保留在 `/human-todos`（可按 `kind=l4_notice` 查询/已阅）、时间线与审计中。
   这不是丢数据，也不需要刷新修复。
-- `@human --decision`、显式 workflow gate/decision 步骤、`accepts_task` 验收步骤等
-  正式决策请求仍是收件箱条目；`@human --need-reply` 对非 `in_review` 任务进入收件箱。
-  任务进入 `in_review` 后，最终评审 / 问题板最终汇总卡是该任务的主要收件箱待办；
-  该任务的 `@human` mention（含 `--need-reply`）保留在任务时间线，但不再单独显示为
-  mention 条目；正式人工决策走 `--decision` / gate / 验收步骤条目。
+- `@human --decision/--need-reply`、显式 workflow gate/decision 步骤、`accepts_task`
+  验收步骤等正式决策请求仍是收件箱条目（`in_review` 期间 `--need-reply` 也保留）；
+  普通评审说明（默认仅通知，无 `--need-reply`/`--decision`）不进入收件箱，只保留在
+  任务时间线。任务进入 `in_review` 后，最终评审 / 问题板最终汇总卡仍是该任务的主要
+  收件箱待办，但显式决策请求不与之合并。
 - 以下情况会自动隐藏：
   - 简报确认/跳过或编辑后，早于 `clarification_confirmed_at` 的澄清提醒；
   - 对应 board draft 已批准/驳回；

@@ -186,6 +186,24 @@ async def test_inbox_review_suppresses_agent_review_mention(client, seeded):
     )
 
 
+async def test_inbox_explicit_need_reply_visible_during_in_review(client, seeded):
+    """显式 --need-reply 是决策请求，in_review 期间仍进入收件箱。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-REV-NEED", assignees=["pm"]), headers=auth_headers())
+    await client.patch("/api/v1/tasks/T-REV-NEED", json={"status": "in_review"},
+                       headers=human_headers())
+    await client.post("/api/v1/tasks/T-REV-NEED/mention",
+                      json={"target": "human", "message": "请决定是否接受该风险",
+                            "need_reply": True},
+                      headers=auth_headers("pm"))
+    items = (await _inbox(client))["items"]
+    assert any(i["id"] == "review:T-REV-NEED" for i in items)
+    mention = next(i for i in items if i["kind"] == "mention")
+    assert mention["task_id"] == "T-REV-NEED"
+    assert mention["meta"]["reply_required"] is True
+    assert "请决定是否接受该风险" in mention["title"]
+
+
 async def test_inbox_mention_lifecycle(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-MEN"), headers=auth_headers())
     await client.post("/api/v1/tasks/T-MEN/mention",

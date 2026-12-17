@@ -353,8 +353,8 @@ Windows 补充：
 草案批准/驳回、任务关闭/归档后，对应提醒自动隐藏；简报更新会补发任务 SSE。
 
 任务进入 `in_review` 后，最终评审或问题板最终汇总卡是该任务的主要收件箱待办；agent 的
-评审说明 / 交付件路径仍保留在任务时间线，但不再单独生成 `@human` 收件箱条目（显式
-workflow gate/decision/验收步骤与 `@human --decision` 等正式决策仍各自成项）。
+普通评审说明 / 交付件路径仍保留在任务时间线，但不再单独生成 `@human` 通知条目；显式
+workflow gate/decision/验收步骤与 `@human --decision/--need-reply` 等正式决策请求仍各自成项。
 
 角色建议必须先于 workflow 审批解决：pending 建议会阻塞审批；`authorize` 建议批准后
 planner 才创建/绑定角色，完成前 workflow 审批保持锁定。
