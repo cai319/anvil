@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ClarificationState } from "../api/client";
-import { IntentBriefCard } from "./IntentBriefCard";
+import { IntentBriefCard, QuestionMeta } from "./IntentBriefCard";
 
 function briefState(overrides: Partial<ClarificationState> = {}): ClarificationState {
   return {
@@ -30,10 +30,10 @@ function briefState(overrides: Partial<ClarificationState> = {}): ClarificationS
     ready: true,
     questions: {
       blocking: [
-        { id: "q-block", text: "证据不足时算完成吗？", status: "blocking", blocking: true },
+        { id: "q-block", text: "证据不足时算完成吗？", status: "blocking", blocking: true, dimension: "acceptance" },
       ],
       open: [
-        { id: "q-open", text: "是否支持 SSO", status: "open", blocking: false },
+        { id: "q-open", text: "是否支持 SSO", status: "open", blocking: false, dimension: "non_goals" },
       ],
       accepted: [],
       resolved: [],
@@ -94,6 +94,26 @@ describe("IntentBriefCard renders BriefState projection", () => {
     expect(html).not.toContain("我已接受这些开放问题");
     // Action hint is rendered from the server projection.
     expect(html).toContain("请先解决阻塞性开放问题");
+  });
+
+  it("renders question dimension and blocking/awaiting-acceptance status", () => {
+    const blocking = renderToStaticMarkup(createElement(QuestionMeta, {
+      dimension: "acceptance", status: "blocking", blocking: true,
+    }));
+    expect(blocking).toContain("验收");
+    expect(blocking).toContain("阻塞");
+
+    const open = renderToStaticMarkup(createElement(QuestionMeta, {
+      dimension: "non_goals", status: "open", blocking: false,
+    }));
+    expect(open).toContain("非目标");
+    expect(open).toContain("待接受");
+
+    const accepted = renderToStaticMarkup(createElement(QuestionMeta, {
+      dimension: "risks", status: "accepted", blocking: false,
+    }));
+    expect(accepted).toContain("风险");
+    expect(accepted).toContain("已接受");
   });
 
   it("confirms only from server gate.can_confirm and never re-derives from text", () => {

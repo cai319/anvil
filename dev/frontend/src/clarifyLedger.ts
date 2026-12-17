@@ -33,7 +33,7 @@ export interface ClarificationLedgerDeltas {
   unattached_brief_changes?: ClarificationBriefDelta[];
 }
 
-// 维度覆盖（#352）使用紧凑标签；未知值原样返回。
+// 维度覆盖（#352/#461）使用紧凑标签；未知值原样返回。
 const DIMENSION_LABELS: Record<string, string> = {
   goal: "目标",
   true_intent: "真实意图",
@@ -42,13 +42,41 @@ const DIMENSION_LABELS: Record<string, string> = {
   acceptance: "验收",
   assumptions: "假设",
   risks: "风险",
-  delivery_basis: "交付依据",
+  delivery_basis: "交付基础",
   other: "其他",
 };
 
 /** 固定维度词表的中文标签；未知值原样返回。 */
-export function coverageWarningLabel(dimension: string): string {
+export function dimensionLabel(dimension: string): string {
   return DIMENSION_LABELS[dimension] ?? dimension;
+}
+
+/** 固定维度词表的中文标签；未知值原样返回。 */
+export function coverageWarningLabel(dimension: string): string {
+  return dimensionLabel(dimension);
+}
+
+export type QuestionStatusLabelKey =
+  | "blocking" | "open" | "accepted" | "resolved";
+
+const QUESTION_STATUS_LABELS: Record<QuestionStatusLabelKey, string> = {
+  blocking: "阻塞",
+  open: "待接受",
+  accepted: "已接受",
+  resolved: "已收束",
+};
+
+/** 问题生命周期状态的中文标签。 */
+export function questionStatusLabel(
+  status?: string | null,
+  blocking?: boolean | null,
+): string | null {
+  if (status && status in QUESTION_STATUS_LABELS) {
+    return QUESTION_STATUS_LABELS[status as QuestionStatusLabelKey];
+  }
+  if (blocking === true) return QUESTION_STATUS_LABELS.blocking;
+  if (blocking === false) return QUESTION_STATUS_LABELS.open;
+  return null;
 }
 
 /**

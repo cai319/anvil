@@ -25,8 +25,8 @@ PROTOCOL_HASHES = {
     "FINDING_WRITE_PROTOCOL": "3351d2138dbf79535ecb270f7fbf883d33b4e0463f5cd9b831d444ba3c3cba88",
     "FINDING_PROTOCOL": "e7796b5732d6b56fc99c327101486377ea791f7d5ef0604da341fd5239c4e027",
     "STEP_FINDING_PROTOCOL": "068aba37f396c6c234dd39c3fb65e7384f055e6aa37470c3bcd5e35c49b901ae",
-    "CLARIFY_PROTOCOL": "16057ec4699daa6555af857f12bda857353d411cf3964519fec4ccac518efbf8",
-    "PLANNING_PROTOCOL": "e62cb7dcbbffd2344f9f8b286053ccf41594e1b4d9e57060ab6c4c41a8e0b513",
+    "CLARIFY_PROTOCOL": "523710846f06926a788f004d6306556025842ba67bd8c6201286be57f7dfd9ba",
+    "PLANNING_PROTOCOL": "3ac7416fdf00c53cefc6d5a417f275ba1cd8051639bac76e30cad3ac70a6619e",
     "REVISION_PROTOCOL": "3bd46369781affefa318f3198b968c96343e70bd5ebb8cbc79f5219885995885",
 }
 
@@ -140,7 +140,7 @@ def test_execution_and_role_dialogue_rules_are_injected():
 
 def test_clarify_protocol_folds_miss_delivery_angles_into_pre_closure_check():
     text = render.CLARIFY_PROTOCOL
-    pre_closure = text.split("正常收束前检查", 1)[1].split("未决项用前缀区分", 1)[0]
+    pre_closure = text.split("正常收束前检查", 1)[1].split("## 每轮收尾", 1)[0]
     assert "交付用途与接收人" in pre_closure
     assert "范围与非目标" in pre_closure
     assert "可验证的通过条件" in pre_closure

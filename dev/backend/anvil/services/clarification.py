@@ -377,7 +377,8 @@ def _answer_cutoff(conn: sqlite3.Connection, task_id: str,
 
 
 def _malformed_diagnostic(message: str) -> str:
-    block = mention_intent.parse_question_block(message, strict=False)
+    block = mention_intent.parse_question_block(
+        message, strict=False, lifecycle=True)
     return block.diagnostic or "anvil-questions block is invalid"
 
 
@@ -417,7 +418,7 @@ def backfill_ledger(conn: sqlite3.Connection) -> dict:
             if target == "human" and role and (
                     role == planner or roles_service.is_onboarding(conn, role)):
                 block = mention_intent.parse_question_block(
-                    message, strict=False)
+                    message, strict=False, lifecycle=True)
                 if block.questions:
                     created = clarification_ledger.record_round(
                         conn, tid, questions=list(block.questions),
@@ -501,7 +502,8 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
         return current
     if (status == "in_progress" and message is not None
             and not _rounds_any_mention()):
-        block = mention_intent.parse_question_block(message, strict=False)
+        block = mention_intent.parse_question_block(
+            message, strict=False, lifecycle=True)
         if block.questions:
             clarification_ledger.record_round(
                 conn, task_id,
@@ -522,15 +524,18 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
             payload={"round": round_no, "max_rounds": _max_rounds()})
     if (status == "in_progress" and message is not None
             and _has_malformed_question_block(message)):
+        diagnostic = _malformed_diagnostic(message)
         if _rounds_any_mention():
             note = (
-                "Cindy 的 anvil-questions 问题块格式无效；回滚开关下任意 mention "
-                "计轮，本轮仍计入澄清轮次。请修正为合法 JSON 且包含非空 "
-                "questions 列表。")
+                "Cindy 的 anvil-questions 问题块格式无效（"
+                f"{diagnostic}）；回滚开关下任意 mention 计轮，本轮仍计入"
+                "澄清轮次。请修正为合法 JSON、每题带合法 dimension 与布尔 "
+                "blocking，且包含非空 questions 列表。")
         else:
             note = (
-                "Cindy 的 anvil-questions 问题块格式无效，本轮未计入澄清轮次；"
-                "请修正为合法 JSON 且包含非空 questions 列表。")
+                "Cindy 的 anvil-questions 问题块格式无效（"
+                f"{diagnostic}），本轮未计入澄清轮次；请修正为合法 JSON、"
+                "每题带合法 dimension 与布尔 blocking，且包含非空 questions 列表。")
         tasks_service.context_note(conn, task_id, "system", note)
     return round_no
 
@@ -603,7 +608,8 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     if must_conclude:
         prompt += (
             "\n\n## 本轮强制收束\n已达 grill 问题上限：不再开新问题。"
-            "若仍有 [阻塞] 条目：不能提示 human 点击「确认规划」；写清阻塞、影响和 human 需要补齐的决定，"
+            "若系统注入的当前问题状态仍有阻塞性问题（blocking）："
+            "不能提示 human 点击「确认规划」；写清阻塞、影响和 human 需要补齐的决定，"
             "保存草稿后结束回合。否则写最终简报并用 anvil task mention 提示 human 点击「确认规划」。\n")
     elif any_mention:
         prompt += (

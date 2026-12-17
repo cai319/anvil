@@ -315,7 +315,8 @@ def test_cindy_can_resolve_blocking_only_after_human_answer(conn):
     brief_session.start(conn, "T1", actor="human")
     proposed = brief_session.propose_questions(
         conn, "T1",
-        [{"id": "q1", "text": "阻塞问题", "blocking": True,
+        [{"id": "q1", "text": "阻塞问题", "dimension": "constraints",
+          "blocking": True,
           "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]}],
         actor="cindy")
     assert [q["status"] for q in proposed["questions"]["blocking"]] == [
@@ -327,6 +328,7 @@ def test_cindy_can_resolve_blocking_only_after_human_answer(conn):
     clarification_ledger.record_round(
         conn, "T1",
         questions=[{"id": "q1", "text": "阻塞问题",
+                    "dimension": "constraints", "blocking": True,
                     "options": [{"key": "A", "text": "甲"},
                                 {"key": "B", "text": "乙"}]}],
         run_id="run-1")
@@ -339,6 +341,7 @@ def test_cindy_can_resolve_blocking_only_after_human_answer(conn):
     assert record["id"] == "q1"
     assert record["decided_by"] == "cindy"
     assert record["folded_into"] == "acceptance"
+    assert resolved["questions"]["blocking"] == []
 
 
 def test_legacy_question_remains_gated_after_refresh_without_human_accept(conn):
@@ -357,3 +360,108 @@ def test_legacy_question_remains_gated_after_refresh_without_human_accept(conn):
     again = brief_session.get_state(conn, "T1")
     assert [q["id"] for q in again["questions"]["open"]] == [
         state["questions"]["open"][0]["id"]]
+
+
+def _propose_blocking(conn, task_id: str = "T1") -> dict:
+    brief_session.propose_questions(
+        conn, task_id,
+        [{"id": "q1", "text": "证据不足算完成吗？", "dimension": "acceptance",
+          "blocking": True,
+          "options": [{"key": "A", "text": "算"}, {"key": "B", "text": "不算"}]}],
+        actor="cindy")
+    return brief_session.get_state(conn, task_id)
+
+
+@pytest.mark.parametrize("folded_into", [
+    "", "   ", "open_questions", "unknown_field", "question_decisions",
+    {}, {"index": 0}, {"field": "unknown_field"}, 123,
+])
+def test_resolve_rejects_folded_into_outside_brief_content(conn, folded_into):
+    _task(conn)
+    brief_session.start(conn, "T1", actor="human")
+    _propose_blocking(conn)
+    with pytest.raises(ValueError):
+        brief_session.resolve_question(
+            conn, "T1", "q1", folded_into=folded_into, actor="human")
+    state = brief_session.get_state(conn, "T1")
+    assert [q["id"] for q in state["questions"]["blocking"]] == ["q1"]
+
+
+def test_cindy_cannot_resolve_blocking_before_human_edit_or_answer(conn):
+    _task(conn)
+    brief_session.start(conn, "T1", actor="human")
+    # A human edit *before* the question exists is not evidence for it.
+    brief_session.save_draft(
+        conn, "T1", _brief(constraints=["沿用现有会话表"]), actor="human")
+    _propose_blocking(conn)
+    with pytest.raises(ConflictError, match="human"):
+        brief_session.resolve_question(
+            conn, "T1", "q1",
+            folded_into={"field": "acceptance", "index": 0}, actor="cindy")
+    assert [q["id"] for q in brief_session.get_state(
+        conn, "T1")["questions"]["blocking"]] == ["q1"]
+
+
+def test_human_edit_evidence_allows_cindy_to_resolve_blocking(conn):
+    _task(conn)
+    brief_session.start(conn, "T1", actor="human")
+    _propose_blocking(conn)
+    edited = brief_session.save_draft(
+        conn, "T1",
+        _brief(acceptance=["登录成功返回 token", "证据不足时写明无法判断"]),
+        actor="human")
+    assert edited["version"] == 1
+    resolved = brief_session.resolve_question(
+        conn, "T1", "q1",
+        folded_into={"field": "acceptance", "index": 1}, actor="cindy")
+    assert resolved["questions"]["blocking"] == []
+    record = resolved["questions"]["resolved"][0]
+    assert record["id"] == "q1"
+    assert record["decided_by"] == "cindy"
+    assert record["folded_into"] == {"field": "acceptance", "index": 1}
+    assert any(e.get("kind") == "human_edit" for e in record["evidence"])
+    assert resolved["gate"]["can_confirm"] is True
+
+
+def test_resolved_question_evidence_retained_in_confirmed_snapshot_and_planner(
+        conn):
+    from anvil.services import planning
+
+    _task(conn)
+    brief_session.start(conn, "T1", actor="human")
+    block = (
+        "```anvil-questions\n"
+        '{"questions":[{"id":"q1","text":"证据不足算完成吗？",'
+        '"dimension":"acceptance","blocking":true,"options":['
+        '{"key":"A","text":"算"},{"key":"B","text":"不算"}],'
+        '"recommend":"B"}]}\n```')
+    tasks.mention(conn, "T1", "cindy", "human", block, run_id="run-1")
+    tasks.mention(
+        conn, "T1", "human", "cindy", "回答",
+        answers=[{"question_id": "q1", "option": "B"}])
+    resolved = brief_session.resolve_question(
+        conn, "T1", "q1", folded_into="acceptance", actor="cindy")
+    record = resolved["questions"]["resolved"][0]
+    assert any(e.get("kind") == "human_answer" and e.get("answer") == "B"
+               for e in record["evidence"])
+
+    brief_session.save_draft(
+        conn, "T1",
+        _brief(acceptance=["登录成功返回 token", "证据不足时写明无法判断"]),
+        actor="human")
+    confirmed = brief_session.confirm(conn, "T1", accept_open=True, actor="human")
+    assert confirmed["status"] == "confirmed"
+    decisions = confirmed["brief"]["question_decisions"]
+    assert len(decisions) == 1
+    decision = decisions[0]
+    assert decision["id"] == "q1"
+    assert decision["status"] == "resolved"
+    assert decision["folded_into"] == "acceptance"
+    assert decision["decided_by"] == "cindy"
+    assert decision["evidence"]
+
+    task = tasks.get(conn, "T1")
+    block = planning._brief_block(task)
+    assert "已决定的澄清问题" in block
+    assert "q1" in block
+    assert "acceptance" in block

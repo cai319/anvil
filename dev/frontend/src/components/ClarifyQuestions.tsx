@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { api } from "../api/client";
 import { stripInternalMarkers } from "../internalMarkers";
-import { resolveQuestionIds } from "../clarifyLedger";
+import {
+  dimensionLabel,
+  questionStatusLabel,
+  resolveQuestionIds,
+} from "../clarifyLedger";
 
 interface ClarifyQuestionOption {
   key: string;
@@ -14,6 +18,10 @@ interface ClarifyQuestion {
   options: ClarifyQuestionOption[];
   recommend?: string;
   why?: string;
+  /** 澄清维度（固定枚举）；旧通用问题块可能缺省。 */
+  dimension?: string;
+  /** 是否阻塞；缺省表示旧通用问题块未声明。 */
+  blocking?: boolean;
 }
 
 const BLOCK_RE = /```anvil-questions\s*\n?([\s\S]*?)```/i;
@@ -37,12 +45,19 @@ function normalizeQuestion(raw: unknown): ClarifyQuestion | null {
   if (options.length < 2) return null;
   const recommendRaw = String(item.recommend || "").trim().toUpperCase();
   const recommend = seen.has(recommendRaw) ? recommendRaw : undefined;
+  const dimension = item.dimension == null
+    ? undefined
+    : String(item.dimension).trim().toLowerCase() || undefined;
+  const blocking = typeof item.blocking === "boolean"
+    ? item.blocking : undefined;
   return {
     id: item.id == null ? undefined : String(item.id),
     text,
     options: options.slice(0, 4),
     recommend,
     why: item.why == null ? undefined : String(item.why).trim() || undefined,
+    dimension,
+    blocking,
   };
 }
 
@@ -177,9 +192,25 @@ export function ClarifyQuestions({
   return (
     <div className="clarify-questions">
       <div className="cq-head">{title || "澄清问题"}</div>
-      {questions.map((question, index) => (
+      {questions.map((question, index) => {
+        const statusLabel = questionStatusLabel(undefined, question.blocking);
+        return (
         <div className="cq-question" key={question.id || index}>
           <div className="cq-text">Q{index + 1}. {question.text}</div>
+          {(question.dimension || statusLabel) && (
+            <div className="cq-meta">
+              {question.dimension && (
+                <span className="cq-dimension">
+                  {dimensionLabel(question.dimension)}
+                </span>
+              )}
+              {statusLabel && (
+                <span className={`cq-status is-${question.blocking ? "blocking" : "open"}`}>
+                  {statusLabel}
+                </span>
+              )}
+            </div>
+          )}
           <div className="cq-options">
             {question.options.map((option) => (
               <button
@@ -204,7 +235,8 @@ export function ClarifyQuestions({
             </div>
           )}
         </div>
-      ))}
+        );
+      })}
       {!locked && (
         <input
           className="cq-free-text"

@@ -589,10 +589,27 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
     # ``event`` is a persisted activity event; producer ``context`` never is.
     if event is not None:
         payload["event"] = event
+    # Clarification question blocks carry the required lifecycle schema (#461).
+    question_lifecycle = bool(clarify)
+    if (not question_lifecycle and target == "human"
+            and role and role != "human"):
+        task_row = conn.execute(
+            "SELECT clarification_status, planner FROM tasks WHERE id=?",
+            (tid,)).fetchone()
+        if (task_row is not None
+                and str(task_row["clarification_status"] or "none")
+                in ("in_progress", "stale")):
+            planner = str(task_row["planner"] or "cindy")
+            if role == planner:
+                question_lifecycle = True
+            else:
+                from .. import roles as roles_service
+                question_lifecycle = roles_service.is_onboarding(conn, role)
     result = mention_intent.classify(
         target=target, message=message, context=context, event=event,
         need_reply=need_reply, notify=notify, park=park, decision=decision,
-        decision_id=decision_id, question_block=question_block)
+        decision_id=decision_id, question_block=question_block,
+        lifecycle=question_lifecycle)
     payload = mention_intent.build_payload(payload, result)
     # v1.86.1: persist the routing envelope on the message/request. The request
     # carries the context the sender asked from; a reply must be processed

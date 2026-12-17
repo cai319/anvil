@@ -17,6 +17,8 @@ import {
   visibleGateReasons,
 } from "../clarifyBrief";
 import {
+  dimensionLabel,
+  questionStatusLabel,
   visibleCoverageWarnings,
   type ClarificationBriefDelta,
   type ClarificationLedgerDeltas,
@@ -97,6 +99,28 @@ function BriefList({
         );
       })}
     </ul>
+  );
+}
+
+/** 问题维度 + 阻塞/待接受/已接受状态标签（#461）。 */
+export function QuestionMeta({
+  dimension, status, blocking,
+}: {
+  dimension?: string | null;
+  status?: string | null;
+  blocking?: boolean | null;
+}) {
+  const dim = dimension ? dimensionLabel(dimension) : null;
+  const statusText = questionStatusLabel(status, blocking);
+  if (!dim && !statusText) return null;
+  const statusKey = status || (blocking ? "blocking" : "open");
+  return (
+    <span className="ibc-q-meta">
+      {dim && <span className="ibc-q-dim">{dim}</span>}
+      {statusText && (
+        <span className={`ibc-q-status is-${statusKey}`}>{statusText}</span>
+      )}
+    </span>
   );
 }
 
@@ -545,7 +569,14 @@ export function IntentBriefCard({
               <strong>阻塞性开放问题：确认前必须解决</strong>
               <ul className="ibc-open">
                 {blockingQuestions.map((q) => (
-                  <li key={q.id}>{q.text}</li>
+                  <li key={q.id} className="ibc-question-item">
+                    <QuestionMeta
+                      dimension={q.dimension}
+                      status="blocking"
+                      blocking={q.blocking}
+                    />
+                    <span>{q.text}</span>
+                  </li>
                 ))}
               </ul>
             </div>
@@ -557,6 +588,11 @@ export function IntentBriefCard({
               <ul className="ibc-open">
                 {openQuestions.map((q) => (
                   <li key={q.id} className="ibc-question-item">
+                    <QuestionMeta
+                      dimension={q.dimension}
+                      status="open"
+                      blocking={q.blocking}
+                    />
                     <span>{q.text}</span>
                     {active && (
                       <button className="small ibc-control" disabled={busy}
@@ -571,9 +607,21 @@ export function IntentBriefCard({
           )}
 
           {acceptedQuestions.length > 0 && (
-            <p className="muted ibc-accepted-questions">
-              已接受：{acceptedQuestions.map((q) => q.text).join("；")}
-            </p>
+            <div className="ibc-open-group ibc-accepted-questions">
+              <strong>已接受的问题</strong>
+              <ul className="ibc-open">
+                {acceptedQuestions.map((q) => (
+                  <li key={q.id} className="ibc-question-item">
+                    <QuestionMeta
+                      dimension={q.dimension}
+                      status="accepted"
+                      blocking={q.blocking}
+                    />
+                    <span>{q.text}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           {editing && (active || state.status === "confirmed") && (

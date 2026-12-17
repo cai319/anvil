@@ -82,7 +82,8 @@ def task_cmd(
     reason: str = typer.Option(
         None, "--reason",
         help="create/delegation-request：委派原因/血缘说明；"
-             "delegation-withdraw/delegation-accept-covered：收口原因（写入审计）",
+             "delegation-withdraw/delegation-accept-covered：收口原因（写入审计）；"
+             "clarify --resolve：收束原因（写入审计）",
         rich_help_panel="查询 / 创建"),
     ttl: int = typer.Option(
         None, "--ttl",
@@ -181,6 +182,16 @@ def task_cmd(
         None, "--file",
         help="clarify：任务简报 JSON；comment/mention/dispatch：消息正文文件"
              "（自动识别 UTF-8/UTF-16/GBK，Windows 上优先用此通道）",
+        rich_help_panel="执行 / 协作"),
+    resolve: str = typer.Option(
+        None, "--resolve",
+        help="clarify：按问题 id 收束已答复的澄清问题（需 --folded-into）；"
+             "blocking 问题需已有 human 回答或 human 编辑依据",
+        rich_help_panel="执行 / 协作"),
+    folded_into: str = typer.Option(
+        None, "--folded-into",
+        help="clarify --resolve：收束结论落入的简报内容字段（如 acceptance、"
+             "constraints、risks；也接受 JSON 对象）",
         rich_help_panel="执行 / 协作"),
     criteria_file: str = typer.Option(
         None, "--criteria-file",
@@ -612,20 +623,57 @@ def task_cmd(
             f"/api/v1/tasks/{tid}/mentions/{mention_id}/withdraw")
         payload = {}
     elif action == "clarify":
-        if not file:
-            _usage_error(
-                "task clarify 需要 --file <brief.json>",
-                "例如 `anvil task clarify $ANVIL_TASK_ID --file brief.json`；"
-                "只更新简报草稿，不确认、不跳过。")
-        try:
-            brief = json.loads(_read_text_file(file))
-        except (OSError, json.JSONDecodeError) as exc:
-            _usage_error(f"无法读取简报 JSON: {exc}",
-                         "检查文件路径与 JSON 语法。")
-        if not isinstance(brief, dict):
-            _usage_error("简报必须是 JSON 对象", "顶层必须是 {...}。")
-        method, path, payload = (
-            "PUT", f"/api/v1/tasks/{tid}/clarification/draft", {"brief": brief})
+        if resolve:
+            if file:
+                _usage_error(
+                    "task clarify 的 --resolve 不能与 --file 同时使用",
+                    "收束问题用 `--resolve <id> --folded-into <字段>`；"
+                    "更新简报草稿用 `--file <brief.json>`，可分两条命令执行。")
+            if not folded_into:
+                _usage_error(
+                    "task clarify --resolve 需要 --folded-into <简报字段>",
+                    "例如 `anvil task clarify $ANVIL_TASK_ID --resolve q1 "
+                    "--folded-into acceptance`；folded_into 指向简报内容字段。")
+            folded_value: object = folded_into.strip()
+            if folded_value.startswith("{"):
+                try:
+                    folded_value = json.loads(str(folded_value))
+                except json.JSONDecodeError as exc:
+                    _usage_error(
+                        f"--folded-into 不是合法 JSON: {exc}",
+                        "传字段名（如 acceptance）或 JSON 对象"
+                        "（如 '{\"field\":\"acceptance\",\"index\":0}'）。")
+                if not isinstance(folded_value, dict):
+                    _usage_error(
+                        "--folded-into JSON 必须是对象",
+                        "例如 '{\"field\":\"acceptance\",\"index\":0}'。")
+            payload = {
+                "question_id": resolve.strip(),
+                "folded_into": folded_value,
+            }
+            if reason:
+                payload["reason"] = reason.strip()
+            method, path = (
+                "POST",
+                f"/api/v1/tasks/{tid}/clarification/questions/resolve")
+        else:
+            if not file:
+                _usage_error(
+                    "task clarify 需要 --file <brief.json> 或 --resolve",
+                    "例如 `anvil task clarify $ANVIL_TASK_ID --file brief.json`"
+                    "（只更新简报草稿，不确认、不跳过），或 "
+                    "`anvil task clarify $ANVIL_TASK_ID --resolve q1 "
+                    "--folded-into acceptance`（收束已答复问题）。")
+            try:
+                brief = json.loads(_read_text_file(file))
+            except (OSError, json.JSONDecodeError) as exc:
+                _usage_error(f"无法读取简报 JSON: {exc}",
+                             "检查文件路径与 JSON 语法。")
+            if not isinstance(brief, dict):
+                _usage_error("简报必须是 JSON 对象", "顶层必须是 {...}。")
+            method, path, payload = (
+                "PUT", f"/api/v1/tasks/{tid}/clarification/draft",
+                {"brief": brief})
     elif action == "cancel":
         method, path, payload = "POST", f"/api/v1/tasks/{tid}/cancel", {}
     elif action == "reopen":

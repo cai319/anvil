@@ -23,7 +23,8 @@ from tests.mention_test_support import assert_mention_intent, last_mention_paylo
 # 合法问题批次：至少一题、每题至少两个带 key 的选项（#348/#10）。
 _VALID_BATCH = (
     "```anvil-questions\n"
-    '{"questions":[{"id":"scope","text":"范围？",'
+    '{"questions":[{"id":"scope","text":"范围？","dimension":"constraints",'
+    '"blocking":false,'
     '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
     '"recommend":"A"}]}\n```')
 
@@ -641,7 +642,8 @@ def test_start_clarify_run_must_conclude(conn, tmp_path):
         conn, str(tmp_path / "c.db"), None, "T1", "cindy")
     assert "must_conclude：true" in run["prompt"]
     assert "已达 grill 问题上限" in run["prompt"]
-    assert "若仍有 [阻塞]" in run["prompt"]
+    assert "若系统注入的当前问题状态仍有阻塞性问题（blocking）" in run["prompt"]
+    assert "[阻塞]" not in run["prompt"]
 
 
 def test_clarify_max_rounds_defaults_to_ten(conn):
@@ -695,14 +697,28 @@ def test_thinking_stops_when_waiting_for_human(conn, tmp_path):
 
 def test_clarify_protocol_has_structured_questions():
     from anvil.graph import render
-    assert "anvil-questions" in render.CLARIFY_PROTOCOL
-    assert '"recommend"' in render.CLARIFY_PROTOCOL
-    assert "2–4" in render.CLARIFY_PROTOCOL
-    assert "文字回答" in render.CLARIFY_PROTOCOL
-    assert "Roster 为空不是阻塞项" in render.CLARIFY_PROTOCOL
-    assert "Meeple/能力需求" in render.CLARIFY_PROTOCOL
-    assert "工作流模板页调整绑定" in render.CLARIFY_PROTOCOL
-    assert "投入角色 base" in render.CLARIFY_PROTOCOL
+    protocol = render.CLARIFY_PROTOCOL
+    assert "anvil-questions" in protocol
+    assert '"recommend"' in protocol
+    assert "2–4" in protocol
+    assert "文字回答" in protocol
+    assert "Roster 为空不是阻塞项" in protocol
+    assert "Meeple/能力需求" in protocol
+    assert "工作流模板页调整绑定" in protocol
+    assert "投入角色 base" in protocol
+
+
+def test_clarify_protocol_describes_lifecycle_fields_resolve_and_injected_state():
+    from anvil.graph import render
+    protocol = render.CLARIFY_PROTOCOL
+    for needle in (
+            '"dimension"', '"blocking"', "delivery_basis", "true_intent",
+            "folded_into", "--resolve", "anvil task clarify",
+            "系统注入", "当前问题状态"):
+        assert needle in protocol, needle
+    # Text-prefix state rules and model-driven accept reminders are gone (#461).
+    for legacy in ("[阻塞]", "[已接受]", "无前缀按 legacy", "提醒 human 在简报卡"):
+        assert legacy not in protocol, legacy
 
 
 # ---- 阻塞性开放问题（v1.80.6） -------------------------------------------
@@ -820,7 +836,8 @@ def test_open_question_marker_prefers_blocking_when_both_appear():
 
 _LEDGER_MARKER = (
     "```anvil-questions\n"
-    '{"questions":[{"id":"scope","text":"范围？",'
+    '{"questions":[{"id":"scope","text":"范围？","dimension":"constraints",'
+    '"blocking":false,'
     '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
     '"recommend":"A","why":"先定边界"}]}\n'
     "```")
@@ -846,7 +863,8 @@ def test_valid_question_batch_records_one_round_and_questions(conn):
         "question_id": "scope",
         "ordinal": 1,
         "text": "范围？",
-        "dimension": "other",
+        "dimension": "constraints",
+        "blocking": False,
         "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}],
         "recommended": "A",
         "why": "先定边界",
@@ -958,7 +976,7 @@ def test_recorded_round_count_is_authoritative_for_must_conclude(conn, tmp_path)
     from anvil.services import clarification_ledger
     _task(conn)
     clarification.start(conn, "T1")
-    questions = [{"text": "范围？"}]
+    questions = [{"text": "范围？", "dimension": "goal", "blocking": False}]
     for i in range(1, 10):
         clarification_ledger.record_round(
             conn, "T1", questions=questions, run_id=f"seed-{i}")
@@ -999,10 +1017,11 @@ def test_tasks_without_records_fall_back_to_derived_count(conn):
 _LEDGER_TWO = (
     "```anvil-questions\n"
     '{"questions":['
-    '{"id":"scope","text":"范围？",'
+    '{"id":"scope","text":"范围？","dimension":"constraints","blocking":false,'
     '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
     '"recommend":"A","why":"先定边界"},'
-    '{"id":"stack","text":"技术栈？",'
+    '{"id":"stack","text":"技术栈？","dimension":"acceptance",'
+    '"blocking":false,'
     '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
     '"recommend":"C"}'
     "]}\n```")
@@ -1014,6 +1033,109 @@ def _ask(conn, message: str = _LEDGER_MARKER, run_id: str = "run-1") -> None:
 
 def _answer(conn, message: str = "回答", **kwargs) -> None:
     tasks.mention(conn, "T1", "human", "cindy", message, **kwargs)
+
+
+_LIFECYCLE_BLOCK = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"id":"scope","text":"范围？","dimension":"constraints",'
+    '"blocking":true,"options":[{"key":"A","text":"甲"},'
+    '{"key":"B","text":"乙"}],"recommend":"A","why":"先定边界"},'
+    '{"id":"style","text":"风格？","dimension":"non_goals",'
+    '"blocking":false,"options":[{"key":"C","text":"丙"},'
+    '{"key":"D","text":"丁"}],"recommend":"C"}'
+    "]}\n```")
+
+
+def test_lifecycle_question_block_persists_dimension_and_blocking(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _LIFECYCLE_BLOCK, run_id="run-life")
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["rounds"] == 1
+    first, second = ledger["rounds"][0]["questions"]
+    assert first["dimension"] == "constraints"
+    assert first["blocking"] is True
+    assert second["dimension"] == "non_goals"
+    assert second["blocking"] is False
+
+    state = clarification.get_state(conn, "T1")
+    assert [q["id"] for q in state["questions"]["blocking"]] == ["scope"]
+    assert [q["id"] for q in state["questions"]["open"]] == ["style"]
+    assert state["questions"]["blocking"][0]["dimension"] == "constraints"
+    assert state["questions"]["open"][0]["dimension"] == "non_goals"
+
+
+@pytest.mark.parametrize("bad_question, needle", [
+    ({"id": "q1", "text": "范围？", "blocking": True,
+      "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]},
+     "dimension"),
+    ({"id": "q1", "text": "范围？", "dimension": "other", "blocking": True,
+      "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]},
+     "dimension"),
+    ({"id": "q1", "text": "范围？", "dimension": "mystery", "blocking": False,
+      "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]},
+     "dimension"),
+    ({"id": "q1", "text": "范围？", "dimension": "goal",
+      "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]},
+     "blocking"),
+    ({"id": "q1", "text": "范围？", "dimension": "goal", "blocking": "yes",
+      "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]},
+     "blocking"),
+])
+def test_invalid_lifecycle_question_block_is_rejected_with_diagnostic(
+        conn, bad_question, needle):
+    _task(conn)
+    clarification.start(conn, "T1")
+    message = "```anvil-questions\n" + json.dumps(
+        {"questions": [bad_question]}, ensure_ascii=False) + "\n```"
+    _ask(conn, message, run_id="run-bad-life")
+
+    assert _ledger(conn)["rounds"] == []
+    assert clarification.get_state(conn, "T1")["round"] == 0
+    assert clarification.get_state(conn, "T1")["questions"]["blocking"] == []
+    assert clarification.get_state(conn, "T1")["questions"]["open"] == []
+    payloads = [a["payload"] or {} for a in tasks.list_activities(conn, "T1")
+                if a["kind"] == "mention"]
+    assert payloads and payloads[-1]["invalid_question"]
+    assert needle in payloads[-1]["invalid_question"]
+    bodies = [str((a["payload"] or {}).get("body") or "")
+              for a in tasks.list_activities(conn, "T1")
+              if a["kind"] == "comment" and not a["role_slug"]]
+    note = next(body for body in bodies if "问题块" in body)
+    assert "未计入澄清轮次" in note
+    assert needle in note
+
+
+def test_propose_questions_requires_lifecycle_metadata(conn):
+    _task(conn)
+    brief_session.start(conn, "T1", actor="human")
+    with pytest.raises(ValueError, match="dimension"):
+        brief_session.propose_questions(
+            conn, "T1",
+            [{"id": "q1", "text": "问题", "blocking": True,
+              "options": [{"key": "A", "text": "甲"},
+                          {"key": "B", "text": "乙"}]}],
+            actor="cindy")
+    with pytest.raises(ValueError, match="blocking"):
+        brief_session.propose_questions(
+            conn, "T1",
+            [{"id": "q1", "text": "问题", "dimension": "goal",
+              "options": [{"key": "A", "text": "甲"},
+                          {"key": "B", "text": "乙"}]}],
+            actor="cindy")
+    state = brief_session.propose_questions(
+        conn, "T1",
+        [{"id": "q1", "text": "问题", "dimension": "risks",
+          "blocking": False,
+          "options": [{"key": "A", "text": "甲"},
+                      {"key": "B", "text": "乙"}]}],
+        actor="cindy")
+    record = state["questions"]["open"][0]
+    assert record["id"] == "q1"
+    assert record["dimension"] == "risks"
+    assert record["blocking"] is False
 
 
 def test_structured_answer_records_choice_and_acceptance(conn):
@@ -1144,7 +1266,8 @@ def test_answer_to_earlier_round_links_to_that_round(conn):
     _ask(conn, run_id="run-1")  # 第 1 轮：scope
     later = (
         "```anvil-questions\n"
-        '{"questions":[{"id":"later","text":"后来？",'
+        '{"questions":[{"id":"later","text":"后来？","dimension":"risks",'
+        '"blocking":false,'
         '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
         '"recommend":"C"}]}\n```')
     _ask(conn, later, run_id="run-2")  # 第 2 轮：later
@@ -1209,17 +1332,17 @@ def test_free_text_supplement_with_structured_choice(conn):
 _DIMENSION_QUESTIONS = (
     "```anvil-questions\n"
     '{"questions":['
-    '{"id":"goal-q","text":"目标？","dimension":"goal",'
+    '{"id":"goal-q","text":"目标？","dimension":"goal","blocking":false,'
     '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"},'
-    '{"id":"con-q","text":"约束？","dimension":"constraints",'
+    '{"id":"con-q","text":"约束？","dimension":"constraints","blocking":false,'
     '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],"recommend":"C"},'
-    '{"id":"other-q","text":"其他？","dimension":"other",'
+    '{"id":"risk-q","text":"风险？","dimension":"risks","blocking":false,'
     '"options":[{"key":"E","text":"戊"},{"key":"F","text":"己"}],"recommend":"E"}'
     "]}\n```")
 
 
-def test_answered_questions_yield_dimension_coverage_without_other(conn):
-    """覆盖度只来自已回答题；``other`` 不算覆盖，未回答的题不计入。"""
+def test_answered_questions_yield_dimension_coverage_without_unanswered(conn):
+    """覆盖度只来自已回答题；未回答的题不计入。"""
     _task(conn)
     clarification.start(conn, "T1")
     _ask(conn, _DIMENSION_QUESTIONS)
@@ -1241,20 +1364,24 @@ def test_unanswered_question_does_not_add_coverage(conn):
     assert summary["covered_dimensions"] == []
 
 
-def test_unknown_dimension_is_recorded_as_other_and_not_covered(conn):
+def test_unknown_dimension_is_rejected_not_recorded_as_other(conn):
     _task(conn)
     clarification.start(conn, "T1")
     mystery = (
         "```anvil-questions\n"
         '{"questions":[{"id":"mystery","text":"这是什么？","dimension":"mystery",'
+        '"blocking":false,'
         '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
         '"recommend":"A"}]}\n```')
     _ask(conn, mystery)
     _answer(conn, answers=[{"question_id": "mystery", "option": "A"}])
 
     ledger = _ledger(conn)
-    assert ledger["rounds"][0]["questions"][0]["dimension"] == "other"
+    assert ledger["rounds"] == []
     assert ledger["summary"]["covered_dimensions"] == []
+    state = clarification.get_state(conn, "T1")
+    assert state["questions"]["blocking"] == []
+    assert state["questions"]["open"] == []
 
 
 def test_strict_task_warns_for_each_uncovered_required_dimension(conn):
@@ -1281,11 +1408,11 @@ def test_strict_task_with_required_coverage_has_no_warning(conn):
     questions = (
         "```anvil-questions\n"
         '{"questions":['
-        '{"id":"c","text":"约束？","dimension":"constraints",'
+        '{"id":"c","text":"约束？","dimension":"constraints","blocking":false,'
         '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"},'
-        '{"id":"r","text":"风险？","dimension":"risks",'
+        '{"id":"r","text":"风险？","dimension":"risks","blocking":false,'
         '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],"recommend":"C"},'
-        '{"id":"a","text":"验收？","dimension":"acceptance",'
+        '{"id":"a","text":"验收？","dimension":"acceptance","blocking":false,'
         '"options":[{"key":"E","text":"戊"},{"key":"F","text":"己"}],"recommend":"E"}'
         "]}\n```")
     _ask(conn, questions)
@@ -1317,7 +1444,8 @@ def test_coverage_warning_does_not_block_confirmation(conn):
     _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
     assert _ledger(conn)["summary"]["coverage_warnings"]
 
-    state = clarification.confirm(conn, "T1", brief=_brief(weight="strict"))
+    state = clarification.confirm(
+        conn, "T1", brief=_brief(weight="strict"), accept_open=True)
     assert state["status"] == "confirmed"
 
 
@@ -1327,8 +1455,10 @@ _BACKFILL_BAD = "```anvil-questions\n{不是合法 JSON}\n```"
 _MISSING_IDS = (
     "```anvil-questions\n"
     '{"questions":['
-    '{"text":"范围？","options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}]},'
-    '{"text":"技术栈？","options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}]}'
+    '{"text":"范围？","dimension":"constraints","blocking":false,'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}]},'
+    '{"text":"技术栈？","dimension":"acceptance","blocking":false,'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}]}'
     "]}\n```")
 
 
@@ -1491,7 +1621,9 @@ def test_backfill_projects_ledger_round_and_audits_mismatch(conn):
     # A ledger round with no matching chat message (e.g. recorded before a
     # crash) makes the ledger count authoritative over the derived count.
     clarification_ledger.record_round(
-        conn, "T1", questions=[{"text": "种子？"}], run_id="seed")
+        conn, "T1",
+        questions=[{"text": "种子？", "dimension": "goal", "blocking": False}],
+        run_id="seed")
     conn.commit()
     _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
                         run_id="r1", ts=_ts(1))
@@ -1671,7 +1803,7 @@ def test_confirm_records_brief_delta_from_previous_version(conn):
     _task(conn)
     clarification.start(conn, "T1")
     _ask(conn)  # 第 1 轮
-    clarification.confirm(conn, "T1", brief=_brief())
+    clarification.confirm(conn, "T1", brief=_brief(), accept_open=True)
 
     ledger = _ledger(conn)
     [round_] = ledger["rounds"]
@@ -1726,10 +1858,10 @@ def test_clarification_metrics_empty_task_has_zero_counts(conn):
 _LEDGER_DIMENSIONS = (
     "```anvil-questions\n"
     '{"questions":['
-    '{"id":"scope","text":"范围？","dimension":"constraints",'
+    '{"id":"scope","text":"范围？","dimension":"constraints","blocking":false,'
     '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
     '"recommend":"A"},'
-    '{"id":"success","text":"验收？","dimension":"acceptance",'
+    '{"id":"success","text":"验收？","dimension":"acceptance","blocking":false,'
     '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
     '"recommend":"C"}'
     "]}\n```")
@@ -1774,7 +1906,9 @@ def test_clarification_metrics_report_acceptance_rate_and_brief_changes(conn):
 
     metrics = clarification.read_ledger(conn, "T1")["metrics"]
     assert metrics["rounds"] == 2
-    assert metrics["questions_by_dimension"]["other"] == 3
+    assert metrics["questions_by_dimension"]["constraints"] == 2
+    assert metrics["questions_by_dimension"]["acceptance"] == 1
+    assert metrics["questions_by_dimension"]["other"] == 0
     assert metrics["answered"] == 2
     assert metrics["unanswered"] == 1
     assert metrics["unlinked"] == 0
@@ -1803,7 +1937,7 @@ def test_clarification_metrics_confirmation_counts_come_from_confirmed_brief(con
     assert before["assumptions_at_confirmation"] is None
     assert before["risks_at_confirmation"] is None
 
-    clarification.confirm(conn, "T1", actor="human")
+    clarification.confirm(conn, "T1", actor="human", accept_open=True)
     metrics = clarification.read_ledger(conn, "T1")["metrics"]
     assert metrics["assumptions_at_confirmation"] == 1
     assert metrics["risks_at_confirmation"] == 1

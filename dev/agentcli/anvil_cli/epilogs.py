@@ -89,6 +89,9 @@ TASK_EPILOG = """\b
                                         撤回自己仍 live 的 @human 提及；相关待办消失
                                         （仅作者，时间窗同 mention-edit）
   clarify <id> --file <brief.json>      更新规划前澄清简报草稿（不确认、不跳过）
+  clarify <id> --resolve <qid> --folded-into <field>
+                                        按问题 id 收束已答复问题（folded_into 必填；
+                                        指向简报内容字段；blocking 需 human 回答/编辑依据）
   dispatch <id> --to <role> "正文"      创建来源 task 下的派遣子任务（不阻塞，submit 即 done）
           [--cycle-id C1] [--context-mode dispatch] [--acceptance "a;b"]
   archive | unarchive <id>              归档/取消归档（human）
@@ -134,6 +137,8 @@ TASK_EPILOG = """\b
   anvil task mention $ANVIL_TASK_ID --to pm --request-id <request-id> "接口确认"
     # 答复一条 @ 请求：只结算该请求并回到请求方提问时的上下文
   anvil task clarify $ANVIL_TASK_ID --file brief.json           # 规划前澄清：更新简报草稿
+  anvil task clarify $ANVIL_TASK_ID --resolve q1 --folded-into acceptance
+    # 收束已答复问题：写入落点后标记 resolved
   anvil task dispatch $ANVIL_TASK_ID --to developer --cycle-id C1 \\
     -m "修复另一个领域的缓存问题" --acceptance "问题复现;修复完成"
   anvil task deliverable add $ANVIL_TASK_ID --title "项目源码" --kind artifact \\

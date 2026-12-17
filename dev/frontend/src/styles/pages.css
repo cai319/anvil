@@ -2173,6 +2173,44 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.ibc-question-item .ibc-q-meta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ibc-q-dim,
+.cq-dimension {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.ibc-q-status,
+.cq-status {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+}
+.ibc-q-status.is-blocking,
+.cq-status.is-blocking {
+  border-color: var(--red);
+  color: var(--red);
+}
+.ibc-q-status.is-open,
+.cq-status.is-open {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.ibc-q-status.is-accepted {
+  border-color: var(--green, var(--accent));
+  color: var(--green, var(--accent));
+}
 .ibc-accepted-questions {
   margin: 6px 0;
   font-size: var(--fs-hint);
@@ -2290,6 +2328,13 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 }
 .cq-text {
   font-size: var(--fs-hint);
+  margin-bottom: 4px;
+}
+.cq-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
   margin-bottom: 4px;
 }
 .cq-options {

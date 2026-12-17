@@ -193,6 +193,8 @@ export interface ClarificationQuestionRecord {
   decided_by?: string | null;
   decided_at?: string | null;
   folded_into?: unknown;
+  /** 收束时保留的 human 回答/编辑审计依据。 */
+  evidence?: Array<Record<string, unknown>>;
   source?: string | null;
   question_id?: string | null;
   round_id?: string | null;
@@ -536,6 +538,16 @@ export const tasksApi = {
   ): Promise<ClarificationState> =>
     req("POST", `/tasks/${taskId}/clarification/questions/accept`,
       questionIds ? { question_ids: questionIds } : {})
+      .then((r) => json<ClarificationState>(r)),
+  /** Cindy 按 id 收束已答复问题；folded_into 指向简报内容字段。 */
+  resolveClarificationQuestion: (
+    taskId: string,
+    questionId: string,
+    foldedInto: string | Record<string, unknown>,
+    reason?: string,
+  ): Promise<ClarificationState> =>
+    req("POST", `/tasks/${taskId}/clarification/questions/resolve`,
+      { question_id: questionId, folded_into: foldedInto, reason })
       .then((r) => json<ClarificationState>(r)),
   confirmClarification: (taskId: string, body: {
     brief?: IntentBrief;

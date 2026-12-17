@@ -158,6 +158,53 @@ def test_clarify_packet_uses_draft_brief_and_protocol(conn):
     assert "## 任务契约" in text
 
 
+def test_clarify_packet_injects_remaining_questions_from_server_state(conn):
+    from anvil.services import brief_session
+
+    task = _task(conn, status="in_progress")
+    brief_session.propose_questions(
+        conn, task["id"],
+        [
+            {"id": "q-block", "text": "证据不足时算完成吗？",
+             "dimension": "acceptance", "blocking": True,
+             "options": [{"key": "A", "text": "算"}, {"key": "B", "text": "不算"}]},
+            {"id": "q-open", "text": "旧浏览器是否覆盖？",
+             "dimension": "non_goals", "blocking": False,
+             "options": [{"key": "A", "text": "覆盖"}, {"key": "B", "text": "不覆盖"}]},
+        ],
+        actor="cindy")
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="clarify")
+    text = packet.render()
+    names = {section["name"] for section in packet.sections}
+    assert "clarification_state" in names
+    assert "当前澄清问题状态" in text
+    assert "q-block" in text and "证据不足时算完成吗？" in text
+    assert "dimension=acceptance" in text
+    assert "q-open" in text and "旧浏览器是否覆盖？" in text
+    assert "dimension=non_goals" in text
+    assert "can_confirm=false" in text
+    assert "阻塞" in text and "待接受" in text
+
+
+def test_clarify_warm_state_includes_remaining_questions(conn):
+    from anvil.services import brief_session
+
+    task = _task(conn, status="in_progress")
+    brief_session.propose_questions(
+        conn, task["id"],
+        [{"id": "q-block", "text": "阻塞问题", "dimension": "risks",
+          "blocking": True,
+          "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]}],
+        actor="cindy")
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="clarify",
+        warm=True)
+    text = packet.render()
+    assert "q-block" in text and "阻塞问题" in text
+    assert "can_confirm=false" in text
+
+
 def test_packet_stage_detection_prefers_stage_column_then_marker(conn):
     task = _task(conn)
     planned = runs_service.create_run(

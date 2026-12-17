@@ -115,6 +115,7 @@ class ClarificationQuestionOut(ApiModel):
     ordinal: int = 0
     text: str = ""
     dimension: str | None = None
+    blocking: bool | None = None
     options: list[dict] = Field(default_factory=list)
     recommended: str | None = None
     why: str | None = None
@@ -162,6 +163,7 @@ class ClarificationQuestionRecordOut(ApiModel):
     decided_by: str | None = None
     decided_at: str | None = None
     folded_into: Any = None
+    evidence: list[dict] = Field(default_factory=list)
     source: str | None = None
     question_id: str | None = None
     round_id: str | None = None

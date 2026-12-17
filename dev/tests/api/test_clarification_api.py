@@ -825,6 +825,7 @@ async def test_edited_brief_failed_planner_is_not_auto_recovered(
 
 _LEDGER_MARKER = (
     '```anvil-questions\n{"questions":[{"id":"scope","text":"范围？",'
+    '"dimension":"constraints","blocking":false,'
     '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
     '"recommend":"A","why":"先定边界"}]}\n```')
 _MALFORMED = "```anvil-questions\n{不是合法 JSON}\n```"
@@ -965,10 +966,11 @@ async def test_partial_answers_leave_other_question_unanswered(client, seeded):
     two = (
         "```anvil-questions\n"
         '{"questions":['
-        '{"id":"scope","text":"范围？",'
+        '{"id":"scope","text":"范围？","dimension":"constraints","blocking":false,'
         '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
         '"recommend":"A"},'
-        '{"id":"stack","text":"技术栈？",'
+        '{"id":"stack","text":"技术栈？","dimension":"acceptance",'
+        '"blocking":false,'
         '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
         '"recommend":"C"}'
         "]}\n```")
@@ -1044,11 +1046,11 @@ async def test_clarification_ledger_read_is_task_scoped(client, seeded, app):
 _DIMENSION_MARKER = (
     '```anvil-questions\n'
     '{"questions":['
-    '{"id":"goal-q","text":"目标？","dimension":"goal",'
+    '{"id":"goal-q","text":"目标？","dimension":"goal","blocking":false,'
     '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"},'
-    '{"id":"con-q","text":"约束？","dimension":"constraints",'
+    '{"id":"con-q","text":"约束？","dimension":"constraints","blocking":false,'
     '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],"recommend":"C"},'
-    '{"id":"other-q","text":"其他？","dimension":"other",'
+    '{"id":"risk-q","text":"风险？","dimension":"risks","blocking":false,'
     '"options":[{"key":"E","text":"戊"},{"key":"F","text":"己"}],"recommend":"E"}'
     "]}\n```")
 
@@ -1210,10 +1212,10 @@ async def test_brief_draft_deltas_exposed_in_ledger_api(client, seeded):
 _DIMENSION_QUESTIONS = (
     "```anvil-questions\n"
     '{"questions":['
-    '{"id":"scope","text":"范围？","dimension":"constraints",'
+    '{"id":"scope","text":"范围？","dimension":"constraints","blocking":false,'
     '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
     '"recommend":"A"},'
-    '{"id":"success","text":"验收？","dimension":"acceptance",'
+    '{"id":"success","text":"验收？","dimension":"acceptance","blocking":false,'
     '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
     '"recommend":"C"}'
     "]}\n```")
@@ -1432,3 +1434,147 @@ async def test_confirm_rejects_stale_expected_version_without_writes(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
     assert unchanged["status"] == "in_progress"
     assert unchanged["version"] == state["version"]
+
+
+# ---- #461: structured question metadata, resolve command and context --------
+
+_BLOCKING_QUESTION = (
+    "```anvil-questions\n"
+    '{"questions":[{"id":"gap","text":"证据不足时算完成吗？",'
+    '"dimension":"acceptance","blocking":true,'
+    '"options":[{"key":"A","text":"算"},{"key":"B","text":"不算"}],'
+    '"recommend":"B","why":"验收需要可观察证据"}]}\n```')
+
+
+async def test_question_block_without_lifecycle_metadata_is_rejected_api(
+        client, seeded):
+    tid = await _create_task(client, "T-461-BAD")
+    await _dispatch(client, tid)
+    missing = (
+        "```anvil-questions\n"
+        '{"questions":[{"id":"q1","text":"问题？",'
+        '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+        '"recommend":"A"}]}\n```')
+    await _post_cindy_questions(client, tid, missing)
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["round"] == 0
+    assert state["ledger"]["rounds"] == 0
+    assert state["questions"]["blocking"] == []
+    assert state["questions"]["open"] == []
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["rounds"] == []
+    # Visible diagnostic reminder exists in the timeline.
+    timeline = await client.get(
+        f"{API}/tasks/{tid}/timeline", headers=human_headers())
+    assert timeline.status_code == 200, timeline.text
+    assert "问题块" in timeline.text and "未计入澄清轮次" in timeline.text
+    items = timeline.json()["items"]
+    mention_row = next(
+        item for item in items
+        if item.get("kind") == "mention" and item.get("role") == "cindy")
+    diagnostic = (mention_row.get("payload") or {}).get("invalid_question") or ""
+    assert "dimension" in diagnostic
+
+
+async def test_resolve_question_endpoint_requires_evidence_and_records_audit(
+        client, seeded):
+    tid = await _create_task(client, "T-461-RESOLVE")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _BLOCKING_QUESTION)
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert [q["id"] for q in state["questions"]["blocking"]] == ["gap"]
+    assert state["questions"]["blocking"][0]["dimension"] == "acceptance"
+    assert state["questions"]["blocking"][0]["blocking"] is True
+
+    # Non-planner agent cannot resolve.
+    forbidden = await client.post(
+        f"{API}/tasks/{tid}/clarification/questions/resolve",
+        headers=auth_headers("developer"),
+        json={"question_id": "gap", "folded_into": "acceptance"})
+    assert forbidden.status_code in (401, 403), forbidden.text
+
+    # Missing/invalid folded_into is rejected.
+    invalid = await client.post(
+        f"{API}/tasks/{tid}/clarification/questions/resolve",
+        headers=auth_headers("cindy"),
+        json={"question_id": "gap", "folded_into": "open_questions"})
+    assert invalid.status_code == 422, invalid.text
+
+    # Cindy cannot close an unanswered blocking question on her own.
+    blocked = await client.post(
+        f"{API}/tasks/{tid}/clarification/questions/resolve",
+        headers=auth_headers("cindy"),
+        json={"question_id": "gap", "folded_into": "acceptance"})
+    assert blocked.status_code == 409, blocked.text
+    still = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert [q["id"] for q in still["questions"]["blocking"]] == ["gap"]
+
+    # Human answers: Cindy can now resolve by id with a fold target.
+    answer = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答：B",
+              "answers": [{"question_id": "gap", "option": "B"}]})
+    assert answer.status_code == 200, answer.text
+    resolved = await client.post(
+        f"{API}/tasks/{tid}/clarification/questions/resolve",
+        headers=auth_headers("cindy"),
+        json={"question_id": "gap", "folded_into": "acceptance",
+              "reason": "写入验收口径"})
+    assert resolved.status_code == 200, resolved.text
+    body = resolved.json()
+    assert body["questions"]["blocking"] == []
+    assert body["questions"]["open"] == []
+    record = body["questions"]["resolved"][0]
+    assert record["id"] == "gap"
+    assert record["status"] == "resolved"
+    assert record["decided_by"] == "cindy"
+    assert record["folded_into"] == "acceptance"
+    assert any(e.get("kind") == "human_answer" and e.get("answer") == "B"
+               for e in record["evidence"])
+    assert body["gate"]["can_confirm"] is False
+    assert "brief_missing_fields" in [
+        reason["code"] for reason in body["gate"]["reasons"]]
+
+    # Resolved questions leave the pending list and survive refresh; the
+    # snapshot keeps the audit evidence for planner/auditor reads.
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(acceptance=["登录成功返回 token", "证据不足写无法判断"])}
+    )).status_code == 200
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"accept_open": True})
+    assert confirmed.status_code == 200, confirmed.text
+    decisions = confirmed.json()["clarification"]["brief"]["question_decisions"]
+    assert decisions and decisions[0]["id"] == "gap"
+    assert decisions[0]["status"] == "resolved"
+    assert decisions[0]["folded_into"] == "acceptance"
+    assert decisions[0]["evidence"]
+
+
+async def test_human_edit_evidence_allows_cindy_resolve_via_api(client, seeded):
+    tid = await _create_task(client, "T-461-EDIT")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _BLOCKING_QUESTION)
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert [q["id"] for q in state["questions"]["blocking"]] == ["gap"]
+    human_draft = await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(acceptance=["登录成功返回 token", "写明无法判断"])})
+    assert human_draft.status_code == 200, human_draft.text
+    resolved = await client.post(
+        f"{API}/tasks/{tid}/clarification/questions/resolve",
+        headers=auth_headers("cindy"),
+        json={"question_id": "gap",
+              "folded_into": {"field": "acceptance", "index": 1}})
+    assert resolved.status_code == 200, resolved.text
+    record = resolved.json()["questions"]["resolved"][0]
+    assert any(e.get("kind") == "human_edit" for e in record["evidence"])
+    assert record["folded_into"] == {"field": "acceptance", "index": 1}

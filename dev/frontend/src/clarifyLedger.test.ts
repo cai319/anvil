@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   coverageWarningLabel,
+  dimensionLabel,
+  questionStatusLabel,
   resolveQuestionIds,
   visibleCoverageWarnings,
 } from "./clarifyLedger";
@@ -14,7 +16,18 @@ describe("coverageWarningLabel", () => {
     expect(coverageWarningLabel("constraints")).toBe("约束");
     expect(coverageWarningLabel("risks")).toBe("风险");
     expect(coverageWarningLabel("acceptance")).toBe("验收");
+    expect(coverageWarningLabel("delivery_basis")).toBe("交付基础");
     expect(coverageWarningLabel("unknown")).toBe("unknown");
+  });
+
+  it("exposes dimension and question status labels", () => {
+    expect(dimensionLabel("non_goals")).toBe("非目标");
+    expect(questionStatusLabel("blocking")).toBe("阻塞");
+    expect(questionStatusLabel("open")).toBe("待接受");
+    expect(questionStatusLabel("accepted")).toBe("已接受");
+    expect(questionStatusLabel(undefined, true)).toBe("阻塞");
+    expect(questionStatusLabel(undefined, false)).toBe("待接受");
+    expect(questionStatusLabel(undefined, undefined)).toBeNull();
   });
 });
 

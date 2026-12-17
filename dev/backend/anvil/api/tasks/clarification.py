@@ -119,6 +119,46 @@ def accept_clarification_questions(tid: str, body: dict | None = None,
     return state
 
 
+@router.post("/{tid}/clarification/questions/resolve")
+def resolve_clarification_question(tid: str, body: dict,
+                                   conn=Depends(get_db),
+                                   auth: Auth = Depends(get_auth)):
+    """Cindy（任务 planner）按 id 收束已答复问题；human 也可显式收束。
+
+    必须提供指向简报内容字段的 ``folded_into``；blocking 问题在无 human
+    回答或 human 编辑依据时拒绝 Cindy 单方面收束。
+    """
+    _assert_session_task(conn, auth, tid)
+    task = services.tasks.get(conn, tid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    actor = auth.role or "cindy"
+    if actor != "human":
+        planner = str(task.get("planner") or "")
+        if not (actor == planner or services.roles.is_onboarding(conn, actor)):
+            raise HTTPException(
+                status_code=403,
+                detail="only the task planner or human can resolve clarification questions")
+    payload = body or {}
+    question_id = payload.get("question_id") or payload.get("id")
+    if not isinstance(question_id, str) or not question_id.strip():
+        raise HTTPException(status_code=422, detail="question_id is required")
+    try:
+        state = services.clarification.resolve_question(
+            conn, tid, question_id.strip(),
+            folded_into=payload.get("folded_into"),
+            actor=actor,
+            reason=str(payload.get("reason") or "") or None)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="task not found")
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    events.publish_task(conn, {"id": tid, "kind": "clarification_brief"})
+    return state
+
+
 @router.post("/{tid}/clarification/confirm")
 def confirm_clarification(tid: str, body: dict, request: Request,
                           response: Response,

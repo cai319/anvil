@@ -1901,6 +1901,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/clarification/questions/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Clarification Question
+         * @description Cindy（任务 planner）按 id 收束已答复问题；human 也可显式收束。
+         *
+         *     必须提供指向简报内容字段的 ``folded_into``；blocking 问题在无 human
+         *     回答或 human 编辑依据时拒绝 Cindy 单方面收束。
+         */
+        post: operations["resolve_clarification_question_api_v1_tasks__tid__clarification_questions_resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/clarification/confirm": {
         parameters: {
             query?: never;
@@ -8770,6 +8793,8 @@ export interface components {
             text: string;
             /** Dimension */
             dimension?: string | null;
+            /** Blocking */
+            blocking?: boolean | null;
             /** Options */
             options?: {
                 [key: string]: unknown;
@@ -8829,6 +8854,10 @@ export interface components {
             decided_at?: string | null;
             /** Folded Into */
             folded_into?: unknown;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            }[];
             /** Source */
             source?: string | null;
             /** Question Id */
@@ -22483,6 +22512,46 @@ export interface operations {
                 "application/json": {
                     [key: string]: unknown;
                 } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClarificationStateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_clarification_question_api_v1_tasks__tid__clarification_questions_resolve_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
             };
         };
         responses: {

@@ -721,7 +721,7 @@ def _render_findings(findings: list[dict]) -> str:
 def _render_brief(brief: dict | None, status: str) -> str:
     if not brief:
         return ""
-    return "\n".join([
+    lines = [
         "## 已确认/当前任务简报",
         f"- 澄清状态：{status or 'none'}",
         f"- 目标：{brief.get('goal') or '—'}",
@@ -730,7 +730,19 @@ def _render_brief(brief: dict | None, status: str) -> str:
         f"- 流程强度：{brief.get('weight') or '—'}",
         "- 验收：" + "；".join(map(str, brief.get("acceptance") or []))
         if brief.get("acceptance") else "- 验收：—",
-    ])
+    ]
+    decisions = brief.get("question_decisions") or []
+    if isinstance(decisions, list) and decisions:
+        lines.append("- 已决定的澄清问题：")
+        for decision in decisions:
+            if not isinstance(decision, dict):
+                continue
+            folded = decision.get("folded_into")
+            lines.append(
+                f"  - [{decision.get('status')}] {decision.get('id')} "
+                f"{decision.get('text')}（决定者：{decision.get('decided_by') or 'human'}"
+                + (f"，落点：{folded}" if folded is not None else "") + "）")
+    return "\n".join(lines)
 
 
 def _render_understanding(task: dict | None, brief: dict | None) -> str:
@@ -1117,6 +1129,19 @@ def build_context_packet(
         blocks.append(_Block(
             "clarification", clarification_text, required=False,
             kind="clarification", scope="task", source=address.task_id))
+        if status in ("in_progress", "stale"):
+            try:
+                from . import brief_session
+                state = brief_session.readonly_state(conn, address.task_id)
+                question_state = brief_session.render_clarify_state_context(
+                    state)
+            except Exception:  # noqa: BLE001 —— 状态注入失败不阻断唤醒
+                question_state = ""
+            if question_state:
+                blocks.append(_Block(
+                    "clarification_questions", question_state,
+                    required=False, kind="state", scope="task",
+                    source=address.task_id))
         try:
             from . import task_knowledge
             shared = task_knowledge.render_for_task(

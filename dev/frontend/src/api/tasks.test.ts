@@ -154,6 +154,38 @@ describe("task evaluations read request shape", () => {
   });
 });
 
+describe("clarification resolve request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse());
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("posts question_id and folded_into to the structured resolve endpoint", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.resolveClarificationQuestion(
+      "T-RES", "q1", { field: "acceptance", index: 0 }, "写入验收");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-RES/clarification/questions/resolve");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({
+      question_id: "q1",
+      folded_into: { field: "acceptance", index: 0 },
+      reason: "写入验收",
+    });
+  });
+});
+
 describe("delegation closeout request shape", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 

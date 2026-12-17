@@ -223,6 +223,81 @@ def test_lenient_limits_match_frontend_slice_behavior():
 
 
 # ---------------------------------------------------------------------------
+# clarification lifecycle schema (#461)
+# ---------------------------------------------------------------------------
+
+def _lifecycle_question(**overrides):
+    item = _question(dimension="constraints", blocking=False)
+    item.update(overrides)
+    return item
+
+
+def test_lifecycle_block_keeps_dimension_and_blocking():
+    payload = {"questions": [_lifecycle_question(
+        id="q1", dimension="risks", blocking=True)]}
+    block = parse_question_block(
+        _message(payload), strict=False, lifecycle=True)
+    assert block.status is QuestionBlockStatus.RENDERABLE
+    assert block.diagnostic is None
+    q = block.questions[0]
+    assert q["dimension"] == "risks"
+    assert q["blocking"] is True
+    assert q["id"] == "q1"
+    assert q["recommend"] == "a"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"dimension": None},
+    {"dimension": ""},
+    {"dimension": "other"},
+    {"dimension": "mystery"},
+    {"blocking": None},
+    {"blocking": "true"},
+    {"blocking": 1},
+])
+def test_lifecycle_block_rejects_missing_or_invalid_metadata(overrides):
+    q = _lifecycle_question(**overrides)
+    if overrides.get("dimension") is None and "dimension" in overrides:
+        del q["dimension"]
+    if overrides.get("blocking") is None and "blocking" in overrides:
+        del q["blocking"]
+    block = parse_question_block(
+        _message({"questions": [q]}), strict=False, lifecycle=True)
+    assert block.status is QuestionBlockStatus.INVALID
+    assert block.questions == []
+    assert block.questions_present is True
+    assert "dimension" in (block.diagnostic or "") or \
+        "blocking" in (block.diagnostic or "")
+
+
+def test_lifecycle_block_rejects_whole_batch_if_one_question_is_invalid():
+    first = _lifecycle_question(id="q1")
+    second = _lifecycle_question(id="q2", dimension="other")
+    block = parse_question_block(
+        _message({"questions": [first, second]}), strict=False, lifecycle=True)
+    assert block.status is QuestionBlockStatus.INVALID
+    assert block.questions == []
+
+
+def test_strict_decision_validation_stays_compatible_without_lifecycle_fields():
+    # Shared decision-card blocks do not declare clarification lifecycle fields.
+    block = parse_question_block(_message(VALID_PAYLOAD), strict=True)
+    assert block.status is QuestionBlockStatus.RENDERABLE
+    assert block.questions[0]["recommend"] == "a"
+
+
+def test_classify_lifecycle_invalid_block_reports_diagnostic():
+    q = _lifecycle_question()
+    del q["dimension"]
+    result = classify(
+        target="human", message=_message({"questions": [q]}), lifecycle=True)
+    assert result.intent is MentionIntent.ASK
+    assert result.reply_required is True
+    assert result.question_block.status is QuestionBlockStatus.INVALID
+    assert "dimension" in (result.invalid_question or "")
+
+
+# ---------------------------------------------------------------------------
 # classify
 # ---------------------------------------------------------------------------
 

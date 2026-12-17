@@ -430,6 +430,9 @@ def _public_question(row: sqlite3.Row | dict) -> dict:
     options = jloads(row["options_json"], [])
     if not isinstance(options, list):
         options = []
+    evidence = jloads(row["evidence_json"], []) if "evidence_json" in row.keys() else []
+    if not isinstance(evidence, list):
+        evidence = []
     return {
         "id": row["id"],
         "task_id": row["task_id"],
@@ -445,6 +448,7 @@ def _public_question(row: sqlite3.Row | dict) -> dict:
         "decided_by": row["decided_by"],
         "decided_at": row["decided_at"],
         "folded_into": jloads(row["folded_into_json"], None),
+        "evidence": evidence,
         "source": row["source"],
         "question_id": row["question_id"],
         "round_id": row["round_id"],
@@ -484,19 +488,22 @@ def _insert_question_record(
         dimension: str | None = None,
         options: list | None = None, recommend: str | None = None,
         why: str | None = None, proposed_by: str = "cindy",
-        round_id: str | None = None, created_at: str | None = None) -> None:
+        round_id: str | None = None, created_at: str | None = None,
+        ledger_question_id: str | None = None) -> None:
     stamp = created_at or now_iso()
     conn.execute(
         f"INSERT INTO {_QUESTION_RECORD_TABLE} "
         "(id, task_id, source, source_key, question_id, round_id, ordinal, "
         " text, raw_text, dimension, options_json, recommend, why, status, "
         " blocking, proposed_by, decided_by, decided_at, folded_into_json, "
-        " created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (question_id, task_id, source, source_key, question_id, round_id,
-         int(ordinal), text, raw_text, dimension, jdumps(options or []),
-         recommend, why, status, 1 if blocking else 0, proposed_by,
-         None, None, None, stamp, stamp))
+        " evidence_json, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (question_id, task_id, source, source_key,
+         ledger_question_id if ledger_question_id is not None else question_id,
+         round_id, int(ordinal), text, raw_text, dimension,
+         jdumps(options or []), recommend, why, status,
+         1 if blocking else 0, proposed_by, None, None, None, "[]",
+         stamp, stamp))
 
 
 def _legacy_question_id(task_id: str, source_key: str,
@@ -533,6 +540,13 @@ def _materialize_ledger_questions(conn: sqlite3.Connection, task_id: str,
         "FROM clarification_questions q "
         "JOIN clarification_rounds r ON r.id=q.round_id "
         "WHERE q.task_id=? ORDER BY r.round_no, q.ordinal", (task_id,)).fetchall()
+    existing_pairs = {
+        (str(existing["question_id"] or ""), str(existing["text"] or "").strip())
+        for existing in conn.execute(
+            f"SELECT question_id, text FROM {_QUESTION_RECORD_TABLE} "
+            "WHERE task_id=?", (task_id,)).fetchall()
+        if existing["question_id"]
+    }
     created = False
     for row in rows:
         source_key = f"ledger:{row['round_id']}:{row['question_id']}"
@@ -543,6 +557,10 @@ def _materialize_ledger_questions(conn: sqlite3.Connection, task_id: str,
         if row["blocking"] is None and marker != "blocking":
             # Historical ledger rows without lifecycle metadata are history,
             # not new gates (their status stays unclassified/other).
+            continue
+        if (str(row["question_id"] or ""), clean) in existing_pairs:
+            # Same question already materialized from another source/proposal.
+            existing_sources.add(source_key)
             continue
         blocking = bool(row["blocking"]) or marker == "blocking"
         base = str(row["question_id"] or f"q{int(row['ordinal'] or 0)}")
@@ -560,7 +578,8 @@ def _materialize_ledger_questions(conn: sqlite3.Connection, task_id: str,
             options=jloads(row["options_json"], []),
             recommend=row["recommended"], why=row["why"],
             proposed_by="cindy", round_id=row["round_id"],
-            created_at=row["created_at"])
+            created_at=row["created_at"],
+            ledger_question_id=str(row["question_id"]))
         existing_sources.add(source_key)
         created = True
     return created
@@ -674,6 +693,7 @@ def propose_questions(conn: sqlite3.Connection, task_id: str,
     used_ids = {row["id"] for row in conn.execute(
         f"SELECT id FROM {_QUESTION_RECORD_TABLE} WHERE task_id=?",
         (task_id,)).fetchall()}
+    allowed = clarification_ledger.STRUCTURED_DIMENSIONS
     with _atomic(conn):
         for ordinal, raw in enumerate(questions, start=1):
             if not isinstance(raw, dict):
@@ -681,15 +701,27 @@ def propose_questions(conn: sqlite3.Connection, task_id: str,
             text = str(raw.get("text") or "").strip()
             if not text:
                 raise ValueError("question.text is required")
+            dimension = str(raw.get("dimension") or "").strip().lower()
+            if dimension not in allowed:
+                raise ValueError(
+                    "question.dimension must be one of "
+                    f"{', '.join(allowed)} (got {raw.get('dimension')!r})")
+            blocking_flag = raw.get("blocking")
+            if not isinstance(blocking_flag, bool):
+                raise ValueError(
+                    f"question.blocking must be a boolean (got {blocking_flag!r})")
             status = str(raw.get("status") or "").strip().lower()
             if status in ("accepted", "resolved"):
                 raise ConflictError(f"cannot propose a question already {status}")
-            if status not in ("blocking", "open"):
-                blocking_flag = raw.get("blocking")
-                if blocking_flag is not None and not isinstance(blocking_flag, bool):
-                    raise ValueError("question.blocking must be a boolean")
-                status = "blocking" if blocking_flag else "open"
-            blocking = status == "blocking"
+            expected_status = "blocking" if blocking_flag else "open"
+            if status and status not in ("blocking", "open"):
+                raise ValueError(f"invalid question.status: {status!r}")
+            if status and status != expected_status:
+                raise ValueError(
+                    "question.status must match blocking boolean "
+                    f"({expected_status})")
+            status = expected_status
+            blocking = blocking_flag
             base = str(raw.get("id") or raw.get("question_id") or f"q{ordinal}").strip()
             qid = base
             suffix = 2
@@ -703,7 +735,7 @@ def propose_questions(conn: sqlite3.Connection, task_id: str,
                 source_key=source_key, text=text,
                 raw_text=raw.get("raw_text"),
                 status=status, blocking=blocking, ordinal=ordinal,
-                dimension=raw.get("dimension"),
+                dimension=dimension,
                 options=raw.get("options") or [],
                 recommend=raw.get("recommend"), why=raw.get("why"),
                 proposed_by="human" if actor == "human" else "cindy",
@@ -848,6 +880,81 @@ def _build_state(conn: sqlite3.Connection, task: dict, *,
         "can_skip": status in ACTIVE_STATUSES,
         "can_edit": can_edit,
     }
+
+
+def render_clarify_state_context(state: dict) -> str:
+    """Render server-authoritative remaining questions + summary for Cindy.
+
+    Injected into every clarification-round wake packet (cold and warm) so the
+    model never has to infer question state from its own previous prose.
+    """
+    status = str(state.get("status") or "none")
+    gate = state.get("gate") or {}
+    questions = state.get("questions") or {}
+    blocking = list(questions.get("blocking") or [])
+    opening = list(questions.get("open") or [])
+    accepted = list(questions.get("accepted") or [])
+    resolved = list(questions.get("resolved") or [])
+    lines = [
+        "## 当前澄清问题状态（系统注入，权威；不要从历史话术推断）",
+        f"- 澄清状态：{status}（{state.get('status_label') or status}）；"
+        f"简报版本 v{int(state.get('version') or 0)}；"
+        f"轮次 {int(state.get('round') or 0)}/{int(state.get('max_rounds') or 0)}",
+        f"- 确认门控：can_confirm="
+        f"{'true' if gate.get('can_confirm') else 'false'}",
+    ]
+    for reason in gate.get("reasons") or []:
+        code = reason.get("code")
+        detail = ""
+        if reason.get("fields"):
+            detail = "fields=" + ",".join(str(f) for f in reason["fields"])
+        elif reason.get("question_ids"):
+            detail = "question_ids=" + ",".join(
+                str(q) for q in reason["question_ids"])
+        lines.append(f"  - 原因：{code}" + (f"（{detail}）" if detail else ""))
+    hint = state.get("action_hint") or {}
+    if hint.get("kind"):
+        ids = ",".join(str(q) for q in (hint.get("question_ids") or []))
+        lines.append(f"- 系统行动提示：{hint['kind']}" + (
+            f"（question_ids={ids}）" if ids else ""))
+    lines.append(
+        f"- 状态摘要：待解决阻塞 {len(blocking)} 个；待 human 接受 {len(opening)} 个；"
+        f"human 已接受 {len(accepted)} 个；已收束 {len(resolved)} 个")
+
+    def _render(label: str, items: list[dict], *, suffix=None) -> None:
+        if not items:
+            lines.append(f"- {label}：无")
+            return
+        lines.append(f"- {label}：")
+        for question in items:
+            dim = question.get("dimension") or "unclassified"
+            text = str(question.get("text") or "")
+            extra = suffix(question) if suffix else ""
+            lines.append(
+                f"  - {question.get('id')} [dimension={dim}] {text}{extra}")
+
+    _render("待解决阻塞问题（blocking=true，需 human 答复或 human 编辑后按 id 收束）",
+            blocking)
+    _render("待接受的开放问题（blocking=false，不得由 Cindy 代为接受）",
+            opening)
+    _render("human 已接受（accepted，终态）", accepted)
+    _render(
+        "已收束（resolved，不再待处理）", resolved,
+        suffix=lambda q: (
+            f"（folded_into={q.get('folded_into')}）"
+            if q.get("folded_into") is not None else ""))
+    return "\n".join(lines)
+
+
+def readonly_state(conn: sqlite3.Connection, task_id: str) -> dict:
+    """Read-only BriefState projection for context assembly (no writes/commit).
+
+    Used by wake-packet builders so background jobs never take a write lock;
+    callers that mutate state still go through :func:`get_state`.
+    """
+    task = _require_task(conn, task_id)
+    return _build_state(
+        conn, task, round_no=int(task.get("clarification_round") or 0))
 
 
 def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
@@ -1060,26 +1167,104 @@ def accept_open_questions(conn: sqlite3.Connection, task_id: str, *,
     return get_state(conn, task_id)
 
 
+FOLD_TARGET_FIELDS = (
+    CONTENT_LIST_FIELDS + TEXT_FIELDS + ("weight", "plan_shape"))
+
+
+def _validate_folded_into(folded_into: Any) -> Any:
+    """Validate that ``folded_into`` names a brief content field."""
+    if folded_into is None:
+        raise ValueError("folded_into is required to resolve a question")
+    if isinstance(folded_into, str):
+        value = folded_into.strip()
+        if not value:
+            raise ValueError("folded_into is required to resolve a question")
+        field = re.split(r"[.\[]", value, maxsplit=1)[0].strip()
+        if field not in FOLD_TARGET_FIELDS:
+            raise ValueError(
+                "folded_into must reference a brief content field: "
+                f"{', '.join(FOLD_TARGET_FIELDS)} (got {folded_into!r})")
+        return value
+    if isinstance(folded_into, dict):
+        if not folded_into:
+            raise ValueError("folded_into is required to resolve a question")
+        field = folded_into.get("field")
+        if not isinstance(field, str) or field.strip() not in FOLD_TARGET_FIELDS:
+            raise ValueError(
+                "folded_into.field must reference a brief content field: "
+                f"{', '.join(FOLD_TARGET_FIELDS)} (got {field!r})")
+        return folded_into
+    raise ValueError("folded_into must be a field reference string or object")
+
+
+def _human_evidence(conn: sqlite3.Connection, task_id: str,
+                    question: dict, *, actor: str) -> list[dict]:
+    """Collect audit evidence for resolving a question.
+
+    Human answers come from the append-only clarification ledger (linked to
+    the question id). Human edits come from human-authored brief versions
+    created after the question was recorded. Neither is fabricated.
+    """
+    evidence: list[dict] = []
+    qid = question.get("question_id") or question.get("id")
+    if qid:
+        sql = (
+            "SELECT question_id, chosen_option, free_text, "
+            "accepted_recommendation, source_activity_id, created_at "
+            "FROM clarification_answers "
+            "WHERE task_id=? AND unlinked=0 AND question_id=?")
+        params: list[Any] = [task_id, str(qid)]
+        if question.get("round_id"):
+            sql += " AND round_id=?"
+            params.append(str(question["round_id"]))
+        sql += " ORDER BY rowid"
+        for row in conn.execute(sql, params).fetchall():
+            evidence.append({
+                "kind": "human_answer",
+                "question_id": row["question_id"],
+                "answer": row["chosen_option"],
+                "free_text": row["free_text"],
+                "accepted_recommendation": (
+                    None if row["accepted_recommendation"] is None
+                    else bool(row["accepted_recommendation"])),
+                "source_activity_id": row["source_activity_id"],
+                "created_at": row["created_at"],
+            })
+    created_at = question.get("created_at")
+    if created_at:
+        row = conn.execute(
+            "SELECT version, kind, created_at FROM task_brief_versions "
+            "WHERE task_id=? AND actor='human' "
+            "AND kind IN ('draft','human_edit','confirmed') "
+            "AND created_at>=? ORDER BY version DESC LIMIT 1",
+            (task_id, str(created_at))).fetchone()
+        if row is not None:
+            evidence.append({
+                "kind": "human_edit",
+                "version": int(row["version"]),
+                "brief_version_kind": row["kind"],
+                "created_at": row["created_at"],
+            })
+    if actor == "human":
+        evidence.append({"kind": "human_decision", "actor": "human"})
+    return evidence
+
+
 def resolve_question(conn: sqlite3.Connection, task_id: str,
                      question_id: str, *, folded_into: Any,
                      actor: str = "cindy", reason: str | None = None) -> dict:
     """Resolve an open/blocking question into the brief (must cite fold field).
 
     A blocking question may only be resolved by Cindy when a human answer
-    exists (or by a human edit/decision); Cindy cannot close unanswered
-    blocking questions on its own.
+    exists or a human edited the brief after the question was recorded (or by
+    a human decision); Cindy cannot close unanswered blocking questions on its
+    own. The evidence used is stored on the record and retained in the
+    confirmed snapshot.
     """
     task = _require_task(conn, task_id)
     if str(task.get("clarification_status") or "none") not in ACTIVE_STATUSES:
         raise ConflictError("clarification is not active")
-    if folded_into is None:
-        raise ValueError("folded_into is required to resolve a question")
-    if isinstance(folded_into, str) and not folded_into.strip():
-        raise ValueError("folded_into is required to resolve a question")
-    if isinstance(folded_into, dict) and not folded_into:
-        raise ValueError("folded_into is required to resolve a question")
-    if not isinstance(folded_into, (str, dict)):
-        raise ValueError("folded_into must be a field reference string or object")
+    folded_into = _validate_folded_into(folded_into)
     materialize_questions(
         conn, task_id,
         stored_brief=task.get("intent_brief")
@@ -1090,20 +1275,22 @@ def resolve_question(conn: sqlite3.Connection, task_id: str,
         raise ConflictError("accepted question is terminal and cannot be resolved")
     if question["status"] == "resolved":
         raise ConflictError("question is already resolved")
-    if question["status"] == "blocking" and actor != "human":
-        evidence = _has_human_answer_evidence(conn, task_id, question)
-        if not evidence:
-            raise ConflictError(
-                "blocking question requires a human answer or human edit before Cindy can resolve it")
+    evidence = _human_evidence(conn, task_id, question, actor=actor)
+    human_evidence = [e for e in evidence
+                      if e.get("kind") in ("human_answer", "human_edit")]
+    if (question["status"] == "blocking" and actor != "human"
+            and not human_evidence):
+        raise ConflictError(
+            "blocking question requires a human answer or human edit before Cindy can resolve it")
     now = now_iso()
     decided_by = "human" if actor == "human" else "cindy"
     with _atomic(conn):
         cur = conn.execute(
             f"UPDATE {_QUESTION_RECORD_TABLE} "
             "SET status='resolved', decided_by=?, decided_at=?, "
-            "folded_into_json=?, updated_at=? "
+            "folded_into_json=?, evidence_json=?, updated_at=? "
             "WHERE task_id=? AND id=? AND status IN ('blocking','open')",
-            (decided_by, now, jdumps(folded_into), now,
+            (decided_by, now, jdumps(folded_into), jdumps(evidence), now,
              task_id, question["id"]))
         if int(cur.rowcount or 0) != 1:
             raise ConflictError("question state changed; retry")
@@ -1111,21 +1298,9 @@ def resolve_question(conn: sqlite3.Connection, task_id: str,
             conn, "clarification.question_resolved", task_id=task_id,
             actor_type="human" if actor == "human" else "role", actor=actor,
             payload={"question": question["id"], "folded_into": folded_into,
-                     "reason": reason})
+                     "evidence": evidence, "reason": reason})
     conn.commit()
     return get_state(conn, task_id)
-
-
-def _has_human_answer_evidence(conn: sqlite3.Connection, task_id: str,
-                               question: dict) -> bool:
-    qid = question.get("question_id") or question.get("id")
-    if not qid:
-        return False
-    row = conn.execute(
-        "SELECT 1 FROM clarification_answers "
-        "WHERE task_id=? AND unlinked=0 AND question_id=? LIMIT 1",
-        (task_id, str(qid))).fetchone()
-    return row is not None
 
 
 def _validate_accept_ids(questions: list[dict],
@@ -1404,7 +1579,8 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
 
 
 def _question_block_questions(message: str) -> list[Any] | None:
-    block = mention_intent.parse_question_block(message, strict=False)
+    block = mention_intent.parse_question_block(
+        message, strict=False, lifecycle=True)
     if block.status is not mention_intent.QuestionBlockStatus.RENDERABLE:
         return None
     return block.questions
@@ -1413,7 +1589,8 @@ def _question_block_questions(message: str) -> list[Any] | None:
 def _has_malformed_question_block(message: str) -> bool:
     if QUESTION_BLOCK_RE.search(message or "") is None:
         return False
-    block = mention_intent.parse_question_block(message, strict=False)
+    block = mention_intent.parse_question_block(
+        message, strict=False, lifecycle=True)
     return block.status is mention_intent.QuestionBlockStatus.INVALID
 
 

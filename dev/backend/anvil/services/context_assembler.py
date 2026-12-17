@@ -203,6 +203,22 @@ def _brief_block(conn: sqlite3.Connection, task: dict | None, stage: str) -> str
     return "## 当前简报草稿\n尚无；本轮开始建立。"
 
 
+def _clarify_state_block(conn: sqlite3.Connection, task: dict | None) -> str:
+    """Server-injected remaining blocking/open questions + state summary (#461)."""
+    from . import brief_session
+
+    task_id = (task or {}).get("id")
+    if not task_id:
+        return ""
+    try:
+        state = brief_session.readonly_state(conn, task_id)
+    except Exception:  # noqa: BLE001 —— 状态注入失败不阻断唤醒
+        return ""
+    if str(state.get("status") or "none") not in ("in_progress", "stale"):
+        return ""
+    return brief_session.render_clarify_state_context(state)
+
+
 def _roster_block(conn: sqlite3.Connection, task_id: str | None) -> str:
     from . import planning
 
@@ -534,6 +550,16 @@ def _warm_state_block(conn: sqlite3.Connection, task: dict | None,
                 lines.append(
                     f"  - 当前/下一步：{step.get('step_id')} {step.get('title')}"
                     f"（{step.get('role_slug')}，{step.get('status')}）")
+        if status in ("in_progress", "stale"):
+            try:
+                from . import brief_session
+                q_state = brief_session.readonly_state(conn, task_id)
+                context = brief_session.render_clarify_state_context(q_state)
+                if context:
+                    lines.append("")
+                    lines.append(context)
+            except Exception:  # noqa: BLE001 —— 问题状态注入失败不阻断增量唤醒
+                pass
     # 只有状态本身：没有实际状态行时不要产出空块。
     return "\n".join(lines) if len(lines) > 1 else ""
 
@@ -700,6 +726,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     else:
         brief = ""
         roster = ""
+    clarify_state = (
+        _clarify_state_block(conn, task) if stage == STAGE_CLARIFY else "")
 
     if stage == STAGE_PLANNING:
         stage_input = _plan_stage_input(conn, task, task_id, prompt, protocol)
@@ -715,7 +743,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     # 固定区块不受知识/时间线预算挪动，先算出它们占用的字符数。
     # #377：进度便签是固定小区块，计入整包预算但放在上下文末尾。
     fixed_texts = [t for t in (wake_text, stage_input, protocol,
-                               brief, roster, contract, subagent_hint_text,
+                               brief, clarify_state, roster, contract,
+                               subagent_hint_text,
                                recitation_text, planning_feedback_text) if t]
     fixed_len = len("\n\n".join(fixed_texts))
 
@@ -728,6 +757,9 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         sections.append(_section("protocol", "protocol", protocol))
         if brief:
             sections.append(_section("brief", "brief", brief))
+        if clarify_state:
+            sections.append(_section(
+                "clarification_state", "state", clarify_state))
         if roster:
             sections.append(_section("roster", "roster", roster))
         if knowledge:

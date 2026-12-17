@@ -2698,6 +2698,25 @@ def _migrate_clarification_question_lifecycle_v1(conn: sqlite3.Connection) -> No
     conn.commit()
 
 
+def _migrate_clarification_question_lifecycle_v2(conn: sqlite3.Connection) -> None:
+    """#461: structured question metadata on ledger rows + resolution evidence.
+
+    ``clarification_questions.blocking`` records the structured blocking flag
+    (NULL only on historical rows); ``clarification_question_records.evidence_json``
+    keeps the human answer/edit evidence used to resolve a question so the
+    confirmed snapshot stays auditable. Additive; SCHEMA_VERSION unchanged.
+    """
+    # Column adds are cheap/idempotent; always run so a table recreated by the
+    # base ledger migration keeps its schema even when the marker already exists.
+    _add_column(conn, "clarification_questions", "blocking INTEGER")
+    _add_column(
+        conn, "clarification_question_records",
+        "evidence_json TEXT NOT NULL DEFAULT '[]'")
+    if not _setting(conn, "schema.clarification_question_lifecycle_v2"):
+        _set_setting(conn, "schema.clarification_question_lifecycle_v2", "1")
+    conn.commit()
+
+
 def _migrate_clarification_scope_ack_v1(conn: sqlite3.Connection) -> None:
     """#351 确认前假设/风险范围影响勾选：记录是谁、何时接受（幂等）。
 

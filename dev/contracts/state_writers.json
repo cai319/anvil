@@ -281,9 +281,10 @@
         "proposed_by",
         "decided_by",
         "decided_at",
-        "folded_into_json"
+        "folded_into_json",
+        "evidence_json"
       ],
-      "fact": "task-scoped clarification question lifecycle (blocking/open/accepted/resolved), human/cindy decision actor/time and folded-into evidence",
+      "fact": "task-scoped clarification question lifecycle (blocking/open/accepted/resolved), human/cindy decision actor/time, folded-into target and audit evidence",
       "guard": "legacy brief strings materialize idempotently under UNIQUE(task_id, source_key); accepted/resolved are terminal; accept/resolve UPDATEs are CAS-guarded on the prior status; only human commands accept/confirm, confirm accepts open questions and confirms in one transaction",
       "modules": [
         "anvil.services.brief_session"
@@ -304,12 +305,13 @@
         "ordinal",
         "text",
         "dimension",
+        "blocking",
         "options_json",
         "recommended",
         "why"
       ],
-      "fact": "question snapshot (text, dimension, options, recommended, why) captured when the round is recorded",
-      "guard": "written only with a new round; UNIQUE(round_id, question_id) and UNIQUE(round_id, ordinal); generated ids q<ordinal> with a numeric suffix on collision",
+      "fact": "question snapshot (text, dimension, blocking, options, recommended, why) captured when the round is recorded",
+      "guard": "written only with a new round; UNIQUE(round_id, question_id) and UNIQUE(round_id, ordinal); generated ids q<ordinal> with a numeric suffix on collision; new questions must declare a fixed-enum dimension (not other) and boolean blocking",
       "modules": [
         "anvil.services.clarification_ledger"
       ],

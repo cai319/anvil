@@ -171,6 +171,7 @@ def test_force_delete_clears_clarification_ledger(tmp_path, monkeypatch):
     clarification_ledger.record_round(
         conn, tid,
         questions=[{"id": "scope", "text": "范围？",
+                    "dimension": "constraints", "blocking": False,
                     "options": [{"key": "A", "text": "甲"},
                                 {"key": "B", "text": "乙"}]}],
         run_id="run-del", source_activity_id=activity_id)

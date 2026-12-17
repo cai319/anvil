@@ -40,8 +40,8 @@ _ROUND_COLUMNS = (
     "id, task_id, round_no, run_id, source_activity_id, format_valid, "
     "diagnostic, created_at")
 _QUESTION_COLUMNS = (
-    "id, round_id, question_id, ordinal, text, dimension, options_json, "
-    "recommended, why, created_at")
+    "id, round_id, question_id, ordinal, text, dimension, blocking, "
+    "options_json, recommended, why, created_at")
 _ANSWER_COLUMNS = (
     "id, task_id, round_id, question_id, chosen_option, free_text, "
     "source_activity_id, accepted_recommendation, unlinked, created_at")
@@ -50,23 +50,48 @@ _BRIEF_DELTA_COLUMNS = (
     "old_value_json, new_value_json, created_at")
 
 # 简报字段变化（#350）覆盖的字段：文本字段按值比较，列表字段忽略纯顺序变化。
+# ``open_questions`` 是问题生命周期的只读兼容投影（#458/#459），不再作为简报
+# 内容字段产生字段 diff。
 _LIST_BRIEF_FIELDS = (
-    "non_goals", "constraints", "acceptance", "assumptions",
-    "open_questions", "risks")
+    "non_goals", "constraints", "acceptance", "assumptions", "risks")
 _TEXT_BRIEF_FIELDS = (
     "goal", "true_intent", "weight_rationale", "plan_shape_rationale",
     "weight", "plan_shape")
 BRIEF_DELTA_FIELDS = _TEXT_BRIEF_FIELDS + _LIST_BRIEF_FIELDS
 
-# 澄清维度固定枚举（#354）。未知/缺失维度归入 ``other``，不猜测。
-CLARIFICATION_DIMENSIONS = (
+# 澄清维度固定枚举（#354/#461）。新问题必须声明结构化维度；``other`` 只保留
+# 给历史未分类数据（读侧映射），新写入不得使用。
+STRUCTURED_DIMENSIONS = (
     "goal", "true_intent", "non_goals", "constraints", "acceptance",
-    "assumptions", "risks", "delivery_basis", "other")
+    "assumptions", "risks", "delivery_basis")
+CLARIFICATION_DIMENSIONS = STRUCTURED_DIMENSIONS + ("other",)
 
 
 def _dimension_key(value: object) -> str:
     key = str(value).strip().lower() if value is not None else ""
     return key if key in CLARIFICATION_DIMENSIONS else "other"
+
+
+def _lifecycle_question(question: object, index: int) -> tuple[str, bool]:
+    """Validate structured metadata for a new clarification question (#461).
+
+    New rows must declare a fixed-enum dimension (never ``other``) and a
+    boolean blocking flag. Historical rows with NULL metadata are read-side
+    only and never written through this path.
+    """
+    if not isinstance(question, dict):
+        raise ValueError(f"question {index} must be an object")
+    dimension = str(question.get("dimension") or "").strip().lower()
+    if dimension not in STRUCTURED_DIMENSIONS:
+        raise ValueError(
+            f"question {index} dimension must be one of "
+            f"{', '.join(STRUCTURED_DIMENSIONS)} (got "
+            f"{question.get('dimension')!r})")
+    blocking = question.get("blocking")
+    if not isinstance(blocking, bool):
+        raise ValueError(
+            f"question {index} blocking must be a boolean (got {blocking!r})")
+    return dimension, blocking
 
 
 def _collapse_whitespace(value: object) -> str:
@@ -259,6 +284,10 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
                 "WHERE round_id=?", (existing["id"],)).fetchone()["n"]),
         }
 
+    validated: list[tuple[dict, str, bool]] = []
+    for ordinal, question in enumerate(questions or [], start=1):
+        dimension, blocking = _lifecycle_question(question, ordinal)
+        validated.append((question, dimension, blocking))
     resolved_no = _next_round_no(conn, task_id, round_no)
     round_id = new_id()
     stamp = created_at or now_iso()
@@ -272,16 +301,17 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
          1 if format_valid else 0, diagnostic, stamp))
 
     used: set[str] = set()
-    for ordinal, question in enumerate(questions or [], start=1):
+    for ordinal, (question, dimension, blocking) in enumerate(
+            validated, start=1):
         question_id = _question_identity(question, ordinal, used)
         conn.execute(
             "INSERT INTO clarification_questions "
             "(id, round_id, task_id, question_id, ordinal, text, dimension, "
-            " options_json, recommended, why, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " blocking, options_json, recommended, why, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (new_id(), round_id, task_id, question_id, ordinal,
              str(question.get("text") or ""),
-             _dimension_key(question.get("dimension")),
+             dimension, 1 if blocking else 0,
              jdumps(question.get("options") or []),
              question.get("recommend"),
              question.get("why"),
@@ -782,11 +812,13 @@ def _question_row(row: sqlite3.Row, answer: dict | None = None) -> dict:
     options = jloads(row["options_json"], [])
     if not isinstance(options, list):
         options = []
+    blocking = row["blocking"]
     return {
         "question_id": row["question_id"],
         "ordinal": int(row["ordinal"] or 0),
         "text": row["text"],
         "dimension": row["dimension"],
+        "blocking": None if blocking is None else bool(blocking),
         "options": options,
         "recommended": row["recommended"],
         "why": row["why"],
