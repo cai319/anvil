@@ -1,10 +1,12 @@
 import { BASE, authFetch, json, req } from "./http";
+import { briefContentOnly } from "../briefContent";
 import type { Schemas } from "./http";
 import type { Workflow, WorkflowWeight } from "./workflows";
 import type { Run, RunSummary, TimelineEvent, TimelinePage } from "./runs";
 import type { RunStatus } from "../generated/statusVocabulary";
 import type { BackgroundJob } from "./jobs";
 import type {
+  ClarificationCoverage,
   ClarificationLedgerDeltas,
   ClarificationLedgerSummary,
 } from "../clarifyLedger";
@@ -161,6 +163,7 @@ export interface IntentBrief {
   constraints?: string[];
   acceptance?: string[];
   assumptions?: string[];
+  /** 只读兼容投影（服务端由问题记录派生；编辑界面只改内容字段）。 */
   open_questions?: string[];
   weight?: WorkflowWeight;
   weight_rationale?: string;
@@ -170,16 +173,79 @@ export interface IntentBrief {
   basis_hash?: string;
   confirmed_at?: string;
   confirmed_by?: string;
+  question_decisions?: Record<string, unknown>[];
+}
+
+export type ClarificationQuestionStatus =
+  | "blocking" | "open" | "accepted" | "resolved";
+
+/** Server-owned question lifecycle record from BriefSession. */
+export interface ClarificationQuestionRecord {
+  id: string;
+  task_id?: string;
+  text: string;
+  raw_text?: string | null;
+  dimension?: string | null;
+  options?: Array<{ key: string; text: string }>;
+  recommend?: string | null;
+  why?: string | null;
+  status: ClarificationQuestionStatus;
+  blocking: boolean;
+  proposed_by?: string;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  folded_into?: unknown;
+  /** 收束时保留的 human 回答/编辑审计依据。 */
+  evidence?: Array<Record<string, unknown>>;
+  source?: string | null;
+  question_id?: string | null;
+  round_id?: string | null;
+  ordinal?: number;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ClarificationQuestions {
+  blocking: ClarificationQuestionRecord[];
+  open: ClarificationQuestionRecord[];
+  accepted: ClarificationQuestionRecord[];
+  resolved: ClarificationQuestionRecord[];
+}
+
+export interface ClarificationGateReason {
+  code: string;
+  fields?: string[];
+  question_ids?: string[];
+}
+
+export interface ClarificationGate {
+  can_confirm: boolean;
+  reasons: ClarificationGateReason[];
+}
+
+export interface ClarificationActionHint {
+  kind: string;
+  question_ids: string[];
 }
 
 export interface ClarificationState {
   task_id: string;
   status: ClarificationStatus;
+  version?: number;
   round: number;
   max_rounds: number;
   brief: IntentBrief | null;
+  /** BriefContent only (no server-owned question state). */
+  content?: IntentBrief | null;
   brief_version: number;
   ready: boolean;
+  missing_fields?: string[];
+  questions?: ClarificationQuestions;
+  gate?: ClarificationGate;
+  /** #462 覆盖度结构化投影：可度量性与 strict 过程缺口。 */
+  coverage?: ClarificationCoverage | null;
+  status_label?: string;
+  action_hint?: ClarificationActionHint;
   blocking_open_questions?: string[];
   accepted_open_questions?: string[];
   legacy_open_questions?: string[];
@@ -448,9 +514,28 @@ export const tasksApi = {
   startClarification: (taskId: string, reason?: string): Promise<{
     clarification: ClarificationState; run: Run;
   }> => req("POST", `/tasks/${taskId}/clarification/start`, { reason }).then((r) => json(r)),
-  saveClarificationDraft: (taskId: string, brief: IntentBrief): Promise<ClarificationState> =>
-    req("PUT", `/tasks/${taskId}/clarification/draft`, { brief })
+  saveClarificationDraft: (
+    taskId: string,
+    brief: IntentBrief,
+    opts?: { expected_version?: number },
+  ): Promise<ClarificationState> =>
+    req("PUT", `/tasks/${taskId}/clarification/draft`, {
+      brief: briefContentOnly(brief),
+      ...(opts?.expected_version !== undefined
+        ? { expected_version: opts.expected_version } : {}),
+    })
       .then((r) => json<ClarificationState>(r)),
+  /** 只读校验草稿内容：返回后端同一门控实现计算的权威 BriefState。 */
+  validateClarificationDraft: (
+    taskId: string,
+    brief: IntentBrief,
+    opts?: { weight?: WorkflowWeight; plan_shape?: ClarificationPlanShape },
+  ): Promise<ClarificationState> =>
+    req("POST", `/tasks/${taskId}/clarification/draft/validate`, {
+      brief: briefContentOnly(brief),
+      weight: opts?.weight,
+      plan_shape: opts?.plan_shape,
+    }).then((r) => json<ClarificationState>(r)),
   /** human 只读查看工作区 brief.json；不会自动导入。 */
   previewWorkspaceBrief: (taskId: string): Promise<{
     exists: boolean;
@@ -469,20 +554,67 @@ export const tasksApi = {
   }> => req("POST", `/tasks/${taskId}/clarification/import`, {
     reviewed: true, brief,
   }).then((r) => json(r)),
+  /**
+   * human 显式接受非阻塞开放问题；返回后端权威 BriefState。
+   * ``questionIds`` omitted = accept every open question; an explicit empty
+   * array sends ``question_ids: []`` and accepts none.
+   */
+  acceptClarificationQuestions: (
+    taskId: string,
+    questionIds?: string[],
+    opts?: { expected_version?: number },
+  ): Promise<ClarificationState> => {
+    const body: Record<string, unknown> = {};
+    if (questionIds !== undefined) body.question_ids = questionIds;
+    if (opts?.expected_version !== undefined) {
+      body.expected_version = opts.expected_version;
+    }
+    return req("POST", `/tasks/${taskId}/clarification/questions/accept`, body)
+      .then((r) => json<ClarificationState>(r));
+  },
+  /** Cindy 按 id 收束已答复问题；folded_into 指向简报内容字段。 */
+  resolveClarificationQuestion: (
+    taskId: string,
+    questionId: string,
+    foldedInto: string | Record<string, unknown>,
+    reason?: string,
+  ): Promise<ClarificationState> =>
+    req("POST", `/tasks/${taskId}/clarification/questions/resolve`,
+      { question_id: questionId, folded_into: foldedInto, reason })
+      .then((r) => json<ClarificationState>(r)),
   confirmClarification: (taskId: string, body: {
     brief?: IntentBrief;
     weight?: WorkflowWeight;
     plan_shape?: ClarificationPlanShape;
-    acknowledge_open_questions?: boolean;
+    accept_open?: boolean;
+    accept_open_question_ids?: string[];
+    expected_version?: number;
     reason?: string;
   }): Promise<{ clarification: ClarificationState; run: Run }> =>
     req("POST", `/tasks/${taskId}/clarification/confirm`, body).then((r) => json(r)),
-  skipClarification: (taskId: string, reason?: string): Promise<{
+  skipClarification: (
+    taskId: string,
+    reason?: string,
+    opts?: { expected_version?: number },
+  ): Promise<{
     clarification: ClarificationState; run: Run;
-  }> => req("POST", `/tasks/${taskId}/clarification/skip`, { reason }).then((r) => json(r)),
-  updateClarificationBrief: (taskId: string, brief: IntentBrief,
-                             reason?: string): Promise<ClarificationState> =>
-    req("PUT", `/tasks/${taskId}/clarification/brief`, { brief, reason })
+  }> => req("POST", `/tasks/${taskId}/clarification/skip`, {
+    reason,
+    ...(opts?.expected_version !== undefined
+      ? { expected_version: opts.expected_version } : {}),
+  }).then((r) => json(r)),
+  updateClarificationBrief: (
+    taskId: string,
+    brief: IntentBrief,
+    reason?: string,
+    opts?: { expected_version?: number },
+  ): Promise<ClarificationState> =>
+    req("PUT", `/tasks/${taskId}/clarification/brief`, {
+      brief: briefContentOnly(brief),
+      reason,
+      ...(opts?.expected_version !== undefined
+        ? { expected_version: opts.expected_version } : {}),
+    })
       .then((r) => json<ClarificationState>(r)),
   assignRoles: (id: string, roles: string[]): Promise<Task> =>
     req("POST", `/tasks/${id}/assign`, { roles }).then((r) => json<Task>(r)),

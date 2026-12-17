@@ -158,6 +158,109 @@ def test_clarify_packet_uses_draft_brief_and_protocol(conn):
     assert "## 任务契约" in text
 
 
+def test_clarify_packet_injects_remaining_questions_from_server_state(conn):
+    from anvil.services import brief_session
+
+    task = _task(conn, status="in_progress")
+    brief_session.propose_questions(
+        conn, task["id"],
+        [
+            {"id": "q-block", "text": "证据不足时算完成吗？",
+             "dimension": "acceptance", "blocking": True,
+             "options": [{"key": "A", "text": "算"}, {"key": "B", "text": "不算"}]},
+            {"id": "q-open", "text": "旧浏览器是否覆盖？",
+             "dimension": "non_goals", "blocking": False,
+             "options": [{"key": "A", "text": "覆盖"}, {"key": "B", "text": "不覆盖"}]},
+        ],
+        actor="cindy")
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="clarify")
+    text = packet.render()
+    names = {section["name"] for section in packet.sections}
+    assert "clarification_state" in names
+    assert "当前澄清问题状态" in text
+    assert "q-block" in text and "证据不足时算完成吗？" in text
+    assert "dimension=acceptance" in text
+    assert "q-open" in text and "旧浏览器是否覆盖？" in text
+    assert "dimension=non_goals" in text
+    assert "can_confirm=false" in text
+    assert "阻塞" in text and "待接受" in text
+
+
+def test_clarify_warm_state_includes_remaining_questions(conn):
+    from anvil.services import brief_session
+
+    task = _task(conn, status="in_progress")
+    brief_session.propose_questions(
+        conn, task["id"],
+        [{"id": "q-block", "text": "阻塞问题", "dimension": "risks",
+          "blocking": True,
+          "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]}],
+        actor="cindy")
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="clarify",
+        warm=True)
+    text = packet.render()
+    assert "q-block" in text and "阻塞问题" in text
+    assert "can_confirm=false" in text
+
+
+def _strict_in_progress_task(conn):
+    task = _task(conn, status="in_progress")
+    conn.execute(
+        "UPDATE tasks SET intent_brief_json=? WHERE id=?",
+        (json.dumps({**BRIEF, "weight": "strict"}, ensure_ascii=False),
+         task["id"]))
+    conn.commit()
+    return task
+
+
+def test_clarify_packet_injects_measurable_coverage_gaps(conn):
+    from anvil.services import clarification_ledger
+
+    task = _strict_in_progress_task(conn)
+    clarification_ledger.record_round(
+        conn, task["id"], run_id="coverage-round",
+        questions=[{
+            "id": "goal-q", "text": "目标？", "dimension": "goal",
+            "blocking": False,
+            "options": [{"key": "A", "text": "甲"},
+                        {"key": "B", "text": "乙"}],
+        }])
+    clarification_ledger.record_answers(
+        conn, task["id"], answers=[{"question_id": "goal-q", "option": "A"}])
+    conn.commit()
+
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="clarify")
+    text = packet.render()
+    assert "clarification_state" in {s["name"] for s in packet.sections}
+    assert "澄清覆盖缺口" in text
+    assert "尚未就结构化问题确认：约束（constraints）" in text
+    assert "尚未就结构化问题确认：风险（risks）" in text
+    assert "尚未就结构化问题确认：验收（acceptance）" in text
+    assert "不阻塞" in text
+
+
+def test_clarify_packet_skips_gaps_for_unmeasurable_history(conn):
+    task = _strict_in_progress_task(conn)
+    stamp = now_iso()
+    conn.execute(
+        "INSERT INTO clarification_question_records "
+        "(id,task_id,source,source_key,question_id,ordinal,text,raw_text,"
+        " dimension,status,blocking,proposed_by,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("legacy-old", task["id"], "legacy", "legacy:old", None, 1,
+         "历史问题", "历史问题", None, "open", 0, "cindy", stamp, stamp))
+    conn.commit()
+
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="clarify")
+    text = packet.render()
+    assert "澄清覆盖缺口" not in text
+    assert "尚未就结构化问题确认" not in text
+
+
 def test_packet_stage_detection_prefers_stage_column_then_marker(conn):
     task = _task(conn)
     planned = runs_service.create_run(

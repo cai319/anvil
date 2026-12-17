@@ -85,6 +85,8 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "clarification_questions",
     "clarification_answers",
     "clarification_brief_deltas",
+    # #459: task-scoped question lifecycle records (BriefSession).
+    "clarification_question_records",
     # v1.87.5 performance hardening (#444 persistent delivery queue,
     # #451 lesson shadow dedupe cache, #453 unified background jobs).
     "run_deliveries",
@@ -610,14 +612,15 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     "clarification_questions": {
         "writer": "anvil.services.clarification_ledger.record_round",
         "modules": ("anvil.services.clarification_ledger",),
-        "columns": ("question_id", "ordinal", "text", "dimension",
+        "columns": ("question_id", "ordinal", "text", "dimension", "blocking",
                     "options_json", "recommended", "why"),
         "state_columns": (),
-        "fact": "question snapshot (text, dimension, options, recommended, "
-                "why) captured when the round is recorded",
+        "fact": "question snapshot (text, dimension, blocking, options, "
+                "recommended, why) captured when the round is recorded",
         "guard": "written only with a new round; UNIQUE(round_id, question_id) "
                  "and UNIQUE(round_id, ordinal); generated ids q<ordinal> with "
-                 "a numeric suffix on collision",
+                 "a numeric suffix on collision; new questions must declare a "
+                 "fixed-enum dimension (not other) and boolean blocking",
         "tests": (
             "tests/test_clarification.py",
             "tests/api/test_clarification_api.py",
@@ -655,6 +658,28 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
                  "current clarification cycle or stays unattached (NULL)",
         "tests": (
             "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- v1.87.6 #459: BriefSession question lifecycle ----------------------
+    "clarification_question_records": {
+        "writer": "anvil.services.brief_session",
+        "modules": ("anvil.services.brief_session",),
+        "columns": ("status", "blocking", "proposed_by", "decided_by",
+                    "decided_at", "folded_into_json", "evidence_json"),
+        "state_columns": ("status",),
+        "fact": "task-scoped clarification question lifecycle "
+                "(blocking/open/accepted/resolved), human/cindy decision "
+                "actor/time, folded-into target and audit evidence",
+        "guard": "legacy brief strings materialize idempotently under "
+                 "UNIQUE(task_id, source_key); accepted/resolved are terminal; "
+                 "accept/resolve UPDATEs are CAS-guarded on the prior status; "
+                 "only human commands accept/confirm, confirm accepts open "
+                 "questions and confirms in one transaction; hard task delete "
+                 "cascades only via brief_session.delete_for_task",
+        "tests": (
+            "tests/test_brief_session.py",
             "tests/api/test_clarification_api.py",
             "tests/test_state_writer_map.py",
         ),

@@ -20,7 +20,8 @@
     "workspace_lease_and_managed_paths",
     "task_delete_and_termination",
     "planning_brief_pin_and_reconcile",
-    "recent_recovery_hitl_and_loop"
+    "recent_recovery_hitl_and_loop",
+    "clarification_brief_lifecycle"
   ],
   "entries": [
     {
@@ -419,6 +420,100 @@
       "verification": [
         "tests/test_utility.py::test_generate_accepts_explicit_effort_and_model",
         "tests/test_utility.py::test_generate_omits_model_when_empty"
+      ]
+    },
+    {
+      "id": "clarify-accepted-prefix-and-persisted-gate",
+      "area": "clarification_brief_lifecycle",
+      "historical_fix": "Accepted open questions are server-held lifecycle records; model-written `[已接受]` text is never human acceptance; human acceptance is persisted; confirm atomically accepts remaining open questions and confirms; status/disabled reasons come from one server BriefState projection; confirmed edits and stale re-entry keep accepted questions and do not re-arm the gate.",
+      "source": "spec #458; tickets #459/#460; v1.87.6 review + docs/v1.87.6-release.md",
+      "status": "covered",
+      "acceptance_area": "22",
+      "verification": [
+        "tests/test_brief_session.py::test_state_projection_groups_questions_and_derives_system_gate",
+        "tests/test_brief_session.py::test_cindy_message_text_does_not_change_status_label_hint_or_gate",
+        "tests/test_brief_session.py::test_accept_open_questions_persists_human_decision_across_refresh",
+        "tests/test_brief_session.py::test_confirm_atomically_accepts_open_questions_and_persists",
+        "tests/test_brief_session.py::test_legacy_question_remains_gated_after_refresh_without_human_accept",
+        "tests/test_brief_session_edit_handoff.py::test_confirmed_edit_ignores_question_text_and_preserves_decisions",
+        "tests/test_brief_session_edit_handoff.py::test_stale_reentry_keeps_accepted_and_only_new_open_gates",
+        "tests/test_brief_session_edit_handoff.py::test_gate_roundtrip_survives_refresh_after_edit_and_stale",
+        "tests/test_clarify_invariants_e2e.py::test_all_accepted_enables_confirm_without_unaccepted_reason",
+        "tests/test_clarify_invariants_e2e.py::test_confirmed_acceptance_survives_refresh_stale_reentry_and_in_progress",
+        "tests/test_clarify_invariants_e2e.py::test_model_written_accepted_prefix_is_not_human_acceptance",
+        "tests/api/test_clarify_invariants_api.py::test_accept_all_refresh_non_human_and_confirm_persist",
+        "frontend/src/components/IntentBriefCard.test.ts",
+        "frontend/src/clarifyBrief.test.ts"
+      ]
+    },
+    {
+      "id": "clarify-strict-coverage-all-other-false-positive",
+      "area": "clarification_brief_lifecycle",
+      "historical_fix": "Strict coverage is computed only from answered linked structured questions with recorded dimensions; historical questions with missing/`other` dimension make coverage unmeasurable and emit no per-dimension '未覆盖' conclusion; measurable gaps use process wording, appear in expanded clarification details and are injected into Cindy context; brief field content never suppresses coverage gaps and no dimension is inferred from prose.",
+      "source": "spec #458; ticket #462; v1.87.6 review + docs/v1.87.6-release.md",
+      "status": "covered",
+      "acceptance_area": "22",
+      "verification": [
+        "tests/test_clarification.py::test_historical_other_questions_make_coverage_unmeasurable",
+        "tests/test_clarification.py::test_missing_dimension_history_is_unclassified_with_structured_answers",
+        "tests/test_clarification.py::test_legacy_brief_questions_make_coverage_unmeasurable",
+        "tests/test_clarification.py::test_coverage_exposes_structured_object_and_compat_fields",
+        "tests/test_clarification.py::test_strict_task_warns_for_each_uncovered_required_dimension",
+        "tests/test_clarification.py::test_coverage_warning_does_not_block_confirmation",
+        "tests/test_clarify_invariants_e2e.py::test_legacy_unmeasurable_coverage_has_no_dimension_conclusions",
+        "tests/api/test_clarify_invariants_api.py::test_missing_dimension_rejected_and_legacy_coverage_unmeasurable",
+        "tests/test_clarify_replay_fixtures.py::test_offline_replay_injects_structured_question_state_and_coverage",
+        "tests/test_context_assembler.py::test_clarify_packet_injects_measurable_coverage_gaps",
+        "tests/test_context_assembler.py::test_clarify_packet_skips_gaps_for_unmeasurable_history",
+        "frontend/src/intentBriefCard.coverage.test.ts",
+        "frontend/src/clarifyLedger.test.ts"
+      ]
+    },
+    {
+      "id": "clarify-structured-question-dimension-blocking-contract",
+      "area": "clarification_brief_lifecycle",
+      "historical_fix": "New clarification questions require fixed-enum `dimension` and boolean `blocking` at parser/ledger/service write seams; malformed blocks are rejected with diagnostics and no round, while historical blocks missing lifecycle metadata are preserved as unclassified; Cindy resolves answered questions by id with `folded_into`, blocking resolution requires human answer or edit evidence, and remaining questions/state are injected into the next-round context independent of model prose.",
+      "source": "spec #458; ticket #461; v1.87.6 review + docs/v1.87.6-release.md",
+      "status": "covered",
+      "acceptance_area": "22",
+      "verification": [
+        "tests/test_clarify_invariants_e2e.py::test_new_questions_without_dimension_are_rejected_at_write_seam",
+        "tests/test_clarification.py::test_lifecycle_question_block_persists_dimension_and_blocking",
+        "tests/test_clarification.py::test_invalid_lifecycle_question_block_is_rejected_with_diagnostic",
+        "tests/test_clarification.py::test_propose_questions_requires_lifecycle_metadata",
+        "tests/test_clarification.py::test_backfill_preserves_historical_block_without_lifecycle_metadata",
+        "tests/test_clarification.py::test_historical_block_without_lifecycle_metadata_still_counts_round",
+        "tests/test_brief_session.py::test_resolve_blocking_requires_human_evidence_or_human_actor",
+        "tests/test_brief_session.py::test_cindy_can_resolve_blocking_only_after_human_answer",
+        "tests/test_brief_session.py::test_free_text_human_reply_is_evidence_for_cindy_resolve",
+        "tests/test_brief_session.py::test_resolved_question_evidence_retained_in_confirmed_snapshot_and_planner",
+        "tests/test_clarify_replay_fixtures.py::test_replay_script_parses_structured_questions_and_never_accepts_prefix",
+        "tests/test_context_assembler.py::test_clarify_packet_injects_remaining_questions_from_server_state",
+        "frontend/src/components/ClarifyQuestions.test.ts"
+      ]
+    },
+    {
+      "id": "clarify-review-atomicity-version-and-ui-confirm",
+      "area": "clarification_brief_lifecycle",
+      "historical_fix": "Review fixes: explicit empty `question_ids` accepts none rather than all; accept/resolve/confirm materialization, validation and CAS updates are one atomic transaction; `expected_version` is enforced from the brief card; the card atomically accepts remaining open questions when confirming; free-text replies count as human evidence; snapshot renderers do not fabricate decider/time; legacy question ordinals do not collide; direct planning records unresolved items as unapproved facts; response models and writer/guardrail contracts are registered.",
+      "source": "spec #458; tickets #459-#463; v1.87.6 two-axis review fixes; docs/v1.87.6-release.md",
+      "status": "covered",
+      "acceptance_area": "22",
+      "verification": [
+        "tests/test_brief_session.py::test_accept_empty_question_ids_accepts_none_and_none_accepts_all",
+        "tests/test_brief_session.py::test_accept_and_resolve_roll_back_materialization_on_validation_error",
+        "tests/test_brief_session.py::test_accept_enforces_expected_version_when_supplied",
+        "tests/test_brief_session.py::test_confirm_rejects_concurrent_version_change",
+        "tests/test_brief_session.py::test_materialize_legacy_brief_ordinals_follow_existing_records",
+        "tests/test_brief_session_edit_handoff.py::test_renderers_render_only_actual_snapshot_decision_fields",
+        "tests/test_clarify_invariants_e2e.py::test_invalid_question_lifecycle_transitions_are_rejected",
+        "tests/test_clarify_invariants_e2e.py::test_cindy_message_text_cannot_change_status_gate_or_action_hint",
+        "tests/api/test_clarify_invariants_api.py::test_accept_empty_ids_is_noop_and_expected_version_is_enforced",
+        "tests/test_clarification.py::test_clarify_protocol_direct_planning_records_unapproved_facts",
+        "tests/test_state_writer_map.py::test_question_record_deletes_only_go_through_brief_session",
+        "frontend/src/components/IntentBriefCard.test.ts",
+        "frontend/src/clarifyBrief.edit.test.ts",
+        "frontend/src/api/tasks.test.ts"
       ]
     }
   ]

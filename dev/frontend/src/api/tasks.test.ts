@@ -154,6 +154,38 @@ describe("task evaluations read request shape", () => {
   });
 });
 
+describe("clarification resolve request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse());
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("posts question_id and folded_into to the structured resolve endpoint", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.resolveClarificationQuestion(
+      "T-RES", "q1", { field: "acceptance", index: 0 }, "写入验收");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-RES/clarification/questions/resolve");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({
+      question_id: "q1",
+      folded_into: { field: "acceptance", index: 0 },
+      reason: "写入验收",
+    });
+  });
+});
+
 describe("delegation closeout request shape", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -388,5 +420,93 @@ describe("task delete async cleanup handle", () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("/api/v1/tasks/T-1?async=true&force=true");
     expect(init.method).toBe("DELETE");
+  });
+});
+
+describe("clarification brief session API shapes", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse({ task_id: "T-1", status: "in_progress" }));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("accepts all open questions or explicit question ids via the backend command", async () => {
+    const { tasksApi } = await import("./tasks");
+    await tasksApi.acceptClarificationQuestions("T-1");
+    let [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/clarification/questions/accept");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({});
+
+    await tasksApi.acceptClarificationQuestions("T-1", ["q-1", "q-2"]);
+    [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/clarification/questions/accept");
+    expect(JSON.parse(String(init.body))).toEqual({
+      question_ids: ["q-1", "q-2"],
+    });
+  });
+
+  it("sends explicit empty ids and expected_version on accept; None stays omitted", async () => {
+    const { tasksApi } = await import("./tasks");
+    await tasksApi.acceptClarificationQuestions("T-1", [], { expected_version: 7 });
+    let [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/clarification/questions/accept");
+    expect(JSON.parse(String(init.body))).toEqual({
+      question_ids: [],
+      expected_version: 7,
+    });
+
+    await tasksApi.acceptClarificationQuestions("T-1", undefined, { expected_version: 7 });
+    [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ expected_version: 7 });
+  });
+
+  it("sends expected_version on draft, edit and skip commands", async () => {
+    const { tasksApi } = await import("./tasks");
+    await tasksApi.saveClarificationDraft("T-1", { goal: "g" }, { expected_version: 3 });
+    let [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      brief: { goal: "g" },
+      expected_version: 3,
+    });
+
+    await tasksApi.updateClarificationBrief(
+      "T-1", { goal: "g" }, undefined, { expected_version: 5 });
+    [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      brief: { goal: "g" },
+      expected_version: 5,
+    });
+
+    await tasksApi.skipClarification("T-1", undefined, { expected_version: 6 });
+    [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ expected_version: 6 });
+  });
+
+  it("confirms with structured accept intent instead of the legacy ack flag", async () => {
+    const { tasksApi } = await import("./tasks");
+    await tasksApi.confirmClarification("T-1", {
+      accept_open: true,
+      accept_open_question_ids: ["q-1"],
+      weight: "standard",
+      plan_shape: "auto",
+    });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/clarification/confirm");
+    const body = JSON.parse(String(init.body));
+    expect(body).toEqual({
+      accept_open: true,
+      accept_open_question_ids: ["q-1"],
+      weight: "standard",
+      plan_shape: "auto",
+    });
+    expect(body).not.toHaveProperty("acknowledge_open_questions");
   });
 });

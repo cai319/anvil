@@ -17,6 +17,70 @@ class TaskKnowledgeReposOut(ApiModel):
     scope: dict | list | None = None
 
 
+class ClarificationQuestionOptionOut(ApiModel):
+    key: str
+    text: str
+
+
+class ClarificationFoldedIntoOut(ApiModel):
+    """Structured ``folded_into`` target (brief content field + optional locator)."""
+
+    field: str
+    index: int | None = None
+    quote: str | None = None
+    note: str | None = None
+
+
+class ClarificationQuestionEvidenceOut(ApiModel):
+    """Audit evidence retained when a question is resolved."""
+
+    kind: str
+    question_id: str | None = None
+    answer: str | None = None
+    free_text: str | None = None
+    unlinked: bool | None = None
+    accepted_recommendation: bool | None = None
+    source_activity_id: int | None = None
+    created_at: str | None = None
+    version: int | None = None
+    brief_version_kind: str | None = None
+    actor: str | None = None
+
+
+class ClarificationQuestionRecordOut(ApiModel):
+    """Server-owned question lifecycle record (BriefSession)."""
+
+    id: str
+    task_id: str | None = None
+    text: str = ""
+    raw_text: str | None = None
+    dimension: str | None = None
+    options: list[ClarificationQuestionOptionOut] = Field(default_factory=list)
+    recommend: str | None = None
+    why: str | None = None
+    status: str = "open"
+    blocking: bool = False
+    proposed_by: str = "cindy"
+    decided_by: str | None = None
+    decided_at: str | None = None
+    folded_into: str | ClarificationFoldedIntoOut | None = None
+    evidence: list[ClarificationQuestionEvidenceOut] = Field(
+        default_factory=list)
+    source: str | None = None
+    question_id: str | None = None
+    round_id: str | None = None
+    ordinal: int = 0
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class ClarificationQuestionsOut(ApiModel):
+    blocking: list[ClarificationQuestionRecordOut] = Field(default_factory=list)
+    open: list[ClarificationQuestionRecordOut] = Field(default_factory=list)
+    accepted: list[ClarificationQuestionRecordOut] = Field(default_factory=list)
+    resolved: list[ClarificationQuestionRecordOut] = Field(default_factory=list)
+
+
 class ClarificationBriefOut(ApiModel):
     goal: str | None = None
     true_intent: str | None = None
@@ -33,6 +97,7 @@ class ClarificationBriefOut(ApiModel):
     basis_hash: str | None = None
     confirmed_at: str | None = None
     confirmed_by: str | None = None
+    question_decisions: list[ClarificationQuestionRecordOut] | None = None
 
 
 class ClarificationRecommendedMetricsOut(ApiModel):
@@ -78,6 +143,20 @@ class ClarificationBriefDeltaOut(ApiModel):
     created_at: str | None = None
 
 
+class ClarificationCoverageGapOut(ApiModel):
+    dimension: str
+    reason: str = "no_answered_question"
+
+
+class ClarificationCoverageOut(ApiModel):
+    """Measurable clarification coverage read model (#462)."""
+
+    measurable: bool = True
+    covered: list[str] = Field(default_factory=list)
+    gaps: list[ClarificationCoverageGapOut] = Field(default_factory=list)
+    unclassified_questions: int = 0
+
+
 class ClarificationLedgerSummaryOut(ApiModel):
     rounds: int = 0
     recorded_rounds: int = 0
@@ -92,6 +171,7 @@ class ClarificationLedgerSummaryOut(ApiModel):
     recommendations_accepted: int = 0
     covered_dimensions: list[str] = Field(default_factory=list)
     coverage_warnings: list[str] = Field(default_factory=list)
+    coverage: ClarificationCoverageOut | None = None
     recommendations_declined: int = 0
     brief_changes: int = 0
     assumption_changes: int = 0
@@ -114,7 +194,8 @@ class ClarificationQuestionOut(ApiModel):
     ordinal: int = 0
     text: str = ""
     dimension: str | None = None
-    options: list[dict] = Field(default_factory=list)
+    blocking: bool | None = None
+    options: list[ClarificationQuestionOptionOut] = Field(default_factory=list)
     recommended: str | None = None
     why: str | None = None
     answer: ClarificationAnswerOut | None = None
@@ -144,15 +225,42 @@ class ClarificationLedgerOut(ApiModel):
     truncated: bool = False
 
 
+class ClarificationGateReasonOut(ApiModel):
+    code: str
+    fields: list[str] = Field(default_factory=list)
+    question_ids: list[str] = Field(default_factory=list)
+
+
+class ClarificationGateOut(ApiModel):
+    can_confirm: bool = False
+    reasons: list[ClarificationGateReasonOut] = Field(default_factory=list)
+
+
+class ClarificationActionHintOut(ApiModel):
+    kind: str = ""
+    question_ids: list[str] = Field(default_factory=list)
+
+
 class ClarificationStateOut(ApiModel):
     task_id: str
     status: str
+    version: int = 0
     round: int = 0
     max_rounds: int | None = None
     ledger: ClarificationLedgerSummaryOut | None = None
     brief: ClarificationBriefOut | None = None
+    content: ClarificationBriefOut | None = None
     brief_version: int = 0
     ready: bool = False
+    missing_fields: list[str] = Field(default_factory=list)
+    questions: ClarificationQuestionsOut | None = None
+    gate: ClarificationGateOut | None = None
+    coverage: ClarificationCoverageOut | None = None
+    status_label: str = ""
+    action_hint: ClarificationActionHintOut | None = None
+    blocking_open_questions: list[str] = Field(default_factory=list)
+    accepted_open_questions: list[str] = Field(default_factory=list)
+    legacy_open_questions: list[str] = Field(default_factory=list)
     weight: str | None = None
     weight_source: str | None = None
     plan_shape: str | None = None

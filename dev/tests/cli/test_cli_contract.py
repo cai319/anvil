@@ -35,6 +35,10 @@ CONTRACT = {
         ["task", "mention-withdraw", "T-0001", "--mention-id", "42"],
         "POST", f"{API}/tasks/T-0001/mentions/42/withdraw"),
     "task block": (["task", "block", "T-0001", "--on", "T-0002"], "POST", f"{API}/tasks/T-0001/deps"),
+    "task clarify resolve": (
+        ["task", "clarify", "T-0001", "--resolve", "q1",
+         "--folded-into", "acceptance"],
+        "POST", f"{API}/tasks/T-0001/clarification/questions/resolve"),
     "memory append": (["memory", "append", "x"], "POST", f"{API}/me/memory"),
     "memory search": (["memory", "search", "x"], "GET", f"{API}/me/memory/search"),
     "note write": (["note", "write", "p"], "POST", f"{API}/me/notes"),
@@ -203,6 +207,31 @@ def test_command_maps_to_endpoint(name, mock_backend):
     r = _run(args, mock_backend)
     assert r.returncode == EXIT["ok"], f"{name}: stderr={r.stderr!r}"
     assert (method, path) in _Handler.requests, f"{name}: 实际请求 {_Handler.requests}"
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_clarify_resolve_cli_sends_question_fold_payload(mock_backend):
+    """clarify --resolve 走结构化收束接口并传 question_id/folded_into。"""
+    r = _run(["task", "clarify", "T-0001", "--resolve", "q1",
+              "--folded-into", "acceptance", "--reason", "写入验收"],
+             mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert _Handler.bodies[-1] == {
+        "question_id": "q1",
+        "folded_into": "acceptance",
+        "reason": "写入验收",
+    }
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_clarify_resolve_cli_requires_folded_into():
+    env = {**os.environ, "ANVIL_ENDPOINT": "http://127.0.0.1:1",
+           "ANVIL_TASK_ID": "T-0001"}
+    r = subprocess.run(
+        [ANVIL_BIN, "task", "clarify", "T-0001", "--resolve", "q1"], env=env,
+        capture_output=True, text=True, timeout=30)
+    assert r.returncode == EXIT["usage"], r.stderr
+    assert "--folded-into" in r.stderr
 
 
 @pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")

@@ -34,6 +34,7 @@ from .slice_decisions import (
     InvalidQuestions,
     validate_questions,
 )
+from .clarification_ledger import validate_question_lifecycle
 
 
 class MentionIntent(str, Enum):
@@ -134,13 +135,26 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _normalize_question(raw: Any) -> dict | None:
+class _LifecycleValidationError(ValueError):
+    """A clarification question is missing required lifecycle metadata."""
+
+
+def _normalize_question(raw: Any, *, lifecycle: bool = False,
+                        allow_legacy: bool = False,
+                        index: int = 1) -> dict | None:
     """Lenient per-question normalization mirroring frontend ``normalizeQuestion``.
 
     Drops malformed questions: no text, no options list, or fewer than two unique
     keyed options.  Surplus valid options are truncated to four, as the frontend
     does (``options.slice(0, 4)``).  ``recommend`` is optional and only kept when
     it names a surviving option key.
+
+    With ``lifecycle=True`` (new clarification ``anvil-questions`` blocks) each
+    question must declare a fixed-enum ``dimension`` (``other`` is historical
+    only) and a boolean ``blocking``; violations raise a diagnostic instead of
+    silently falling back to ``other``.  ``allow_legacy=True`` is for historical
+    read/backfill paths: missing metadata is preserved as unclassified instead
+    of marking the historical block malformed.
     """
     if not isinstance(raw, dict):
         return None
@@ -164,8 +178,17 @@ def _normalize_question(raw: Any) -> dict | None:
     recommend = _text(raw.get("recommend"))
     raw_id = raw.get("id")
     why = _text(raw.get("why")) or None
-    # #352/#354：保留可选维度供覆盖度与指标统计；未知维度由 ledger 归入 other。
-    dimension = _text(raw.get("dimension")) or None
+    blocking_raw = raw.get("blocking")
+    if lifecycle:
+        try:
+            dimension, blocking = validate_question_lifecycle(
+                raw, index, allow_legacy=allow_legacy)
+        except ValueError as exc:
+            raise _LifecycleValidationError(str(exc)) from exc
+    else:
+        # #352/#354：保留可选维度供覆盖度与指标统计；未知维度由 ledger 归入 other。
+        dimension = _text(raw.get("dimension")) or None
+        blocking = blocking_raw if isinstance(blocking_raw, bool) else None
     return {
         "id": None if raw_id is None else str(raw_id),
         "text": text,
@@ -173,15 +196,28 @@ def _normalize_question(raw: Any) -> dict | None:
         "options": options,
         "recommend": recommend if recommend in seen else None,
         "why": why,
+        "blocking": blocking,
     }
 
 
-def _normalize_questions_lenient(questions: list[Any]) -> list[dict]:
+def _normalize_questions_lenient(questions: list[Any], *,
+                                 lifecycle: bool = False,
+                                 allow_legacy: bool = False) -> list[dict]:
+    if lifecycle:
+        normalized: list[dict] = []
+        for index, raw in enumerate(questions, start=1):
+            item = _normalize_question(
+                raw, lifecycle=True, allow_legacy=allow_legacy, index=index)
+            if item is not None:
+                normalized.append(item)
+        return normalized[:MAX_QUESTIONS]
     kept = [q for q in (_normalize_question(raw) for raw in questions) if q]
     return kept[:MAX_QUESTIONS]
 
 
-def parse_question_block(message: str | None, *, strict: bool) -> QuestionBlock:
+def parse_question_block(message: str | None, *, strict: bool,
+                         lifecycle: bool = False,
+                         allow_legacy: bool = False) -> QuestionBlock:
     """Parse the ``anvil-questions`` block out of a mention message.
 
     No block -> ``none``.  Strict parsing (``--decision``) reuses
@@ -191,6 +227,12 @@ def parse_question_block(message: str | None, *, strict: bool) -> QuestionBlock:
     three questions, and is renderable when any question survives.
     ``questions_present`` is true whenever the raw block lists any question,
     even if none render.
+
+    ``lifecycle=True`` selects the clarification question contract (#461):
+    every question must carry a fixed-enum ``dimension`` and boolean
+    ``blocking``; missing/invalid metadata makes the whole block invalid with a
+    diagnostic so it is never booked silently.  Historical/backfill callers
+    pass ``allow_legacy=True`` to preserve legacy blocks as unclassified.
     """
     match = QUESTION_BLOCK_RE.search(message or "")
     if match is None:
@@ -225,7 +267,15 @@ def parse_question_block(message: str | None, *, strict: bool) -> QuestionBlock:
             questions=normalized,
             questions_present=present,
         )
-    normalized = _normalize_questions_lenient(questions)
+    try:
+        normalized = _normalize_questions_lenient(
+            questions, lifecycle=lifecycle, allow_legacy=allow_legacy)
+    except _LifecycleValidationError as exc:
+        return QuestionBlock(
+            status=QuestionBlockStatus.INVALID,
+            questions_present=present,
+            diagnostic=str(exc),
+        )
     if not normalized:
         return QuestionBlock(
             status=QuestionBlockStatus.INVALID,
@@ -257,7 +307,8 @@ def classify(*, target: str, message: str,
              event: str | None = None, need_reply: bool = False,
              notify: bool = False, park: bool = False,
              decision: bool = False, decision_id: str | None = None,
-             question_block: QuestionBlock | None = None) -> MentionIntentResult:
+             question_block: QuestionBlock | None = None,
+             lifecycle: bool = False) -> MentionIntentResult:
     """Classify an outgoing mention into intent + persisted flags.
 
     Precedence for a human target: decision, renderable block, invalid block,
@@ -268,10 +319,12 @@ def classify(*, target: str, message: str,
     ``notify`` is the explicit default marker (an approved spec interface): it
     keeps the result a notification, but structural reply signals -- a decision,
     a renderable/invalid block, ``need_reply``, or an actionable event/context --
-    take precedence over it.
+    take precedence over it.  ``lifecycle=True`` applies the clarification
+    question schema (#461) when parsing the message block.
     """
     block = (question_block if question_block is not None
-             else parse_question_block(message, strict=False))
+             else parse_question_block(
+                 message, strict=False, lifecycle=lifecycle))
 
     if target != "human":
         return MentionIntentResult(

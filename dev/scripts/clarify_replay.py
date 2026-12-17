@@ -12,9 +12,13 @@
   不手拼 CLARIFY_PROTOCOL；
 - 生产协议要求执行 ``anvil task clarify/mention``；回放只追加一段覆盖指令，
   要求模型打印最终简报 JSON 与拟发送的 @human 消息（含 ``anvil-questions`` 块）；
-- 解析复用现有 ``clarification._normalize_brief``、``split_open_questions`` 与
-  ``slice_decisions.extract_question_block``；「能否确认」用
-  ``clarification.brief_ready`` + 阻塞项计算，不采信模型自报；
+- 问题块按澄清结构化契约解析：每题必须带固定枚举 ``dimension`` 与布尔
+  ``blocking``（``mention_intent.parse_question_block(..., lifecycle=True)``）；
+  不要求、也不采信模型输出的 ``[阻塞]`` / ``[已接受]`` 文本前缀；
+- 解析复用现有 ``brief_session._normalize_brief`` 与问题生命周期语义；
+  「能否确认」按结构化问题状态计算，模型写入的 ``[已接受]`` 绝不当作 human
+  接受；离线 seed 的问题状态与覆盖度来自服务端 ``BriefState`` 投影
+  （覆盖度复用 ``clarification_ledger.coverage()`` 口径）；
 - 预标注在首次运行前冻结在 fixtures 的 ``labeled_at``；看输出后只用
   ``--note CASE_ID=TEXT`` 追加到独立的 notes 文件，从不改写 fixture；
 - 模型与强度默认与生产 Cindy 一致（``--effort max``），报告头记录实际命令。
@@ -58,10 +62,8 @@ from anvil import config  # noqa: E402
 from anvil.db import connect  # noqa: E402
 from anvil.graph import render  # noqa: E402
 from anvil.services import (  # noqa: E402
-    clarification, context_assembler, memory, roles as roles_service,
-    tasks as tasks_service)
-from anvil.services.slice_decisions import (  # noqa: E402
-    QUESTION_BLOCK_RE, InvalidQuestions, extract_question_block)
+    brief_session, clarification, context_assembler, memory, mention_intent,
+    roles as roles_service, tasks as tasks_service)
 from anvil.util import now_iso  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "clarify_scenarios.json"
@@ -76,7 +78,9 @@ REQUIRED_CATEGORIES = {
     "overturn-prior-decision",
 }
 REQUIRED_LABEL_KEYS = {"primary_divergence", "must_preserve", "can_conclude"}
-REQUIRED_SECTIONS = {"protocol", "brief", "roster", "contract"}
+REQUIRED_LIFECYCLE_VALUES = {"blocking", "open", "none"}
+REQUIRED_SECTIONS = {
+    "protocol", "brief", "clarification_state", "roster", "contract"}
 
 # 覆盖生产 CLI 动作。真实协议要求 `anvil task clarify` / `mention`；回放环境
 # 没有这些副作用，因此只要求模型把两样东西打印出来。此段只追加在真实包末尾。
@@ -91,7 +95,7 @@ OVERRIDE_INSTRUCTION = """\
 { ...你最终要保存的完整任务简报 JSON；字段名以澄清协议为准... }
 </final_brief>
 <human_mention>
-...你本来要通过 `anvil task mention --to human` 发给 human 的消息；若本轮提问，末尾附 ```anvil-questions 代码块；若不提问，则不附块...
+...你本来要通过 `anvil task mention --to human` 发给 human 的消息；若本轮提问，末尾附 ```anvil-questions 代码块，每题必须包含固定枚举 `dimension` 与布尔 `blocking`，不得写 `[阻塞]` / `[已接受]` 等文本前缀，也不要改写简报里的 `open_questions`；若不提问，则不附块...
 </human_mention>
 """
 
@@ -127,6 +131,8 @@ def validate_fixture(data: dict) -> list[str]:
     errors: list[str] = []
     if data.get("kind") != "clarify-replay-scenarios":
         errors.append("kind must be clarify-replay-scenarios")
+    if data.get("schema") != 2:
+        errors.append("schema must be 2 (structured question lifecycle)")
     if data.get("synthetic") is not True:
         errors.append("fixture must be marked synthetic=true")
     if data.get("labels_frozen") is not True:
@@ -184,6 +190,15 @@ def validate_fixture(data: dict) -> list[str]:
             if not isinstance(labels.get("can_conclude"), bool):
                 errors.append(
                     f"{case_id or label}: can_conclude must be a bool")
+            if "expected_open_question_marker" in labels:
+                errors.append(
+                    f"{case_id or label}: legacy expected_open_question_marker "
+                    "must be replaced by structured expected_question_lifecycle")
+            lifecycle = labels.get("expected_question_lifecycle")
+            if lifecycle not in REQUIRED_LIFECYCLE_VALUES:
+                errors.append(
+                    f"{case_id or label}: expected_question_lifecycle must be "
+                    f"one of {sorted(REQUIRED_LIFECYCLE_VALUES)}")
 
         seed = case.get("seed")
         if not isinstance(seed, dict):
@@ -199,6 +214,10 @@ def validate_fixture(data: dict) -> list[str]:
         if not isinstance(brief, dict):
             errors.append(f"{case_id or label}: seed.brief_draft is required")
         else:
+            if "open_questions" in brief:
+                errors.append(
+                    f"{case_id or label}: brief_draft must be content-only "
+                    "(questions are structured lifecycle records, not text)")
             if not str(brief.get("goal") or "").strip():
                 errors.append(f"{case_id or label}: brief goal is required")
             if not str(brief.get("true_intent") or "").strip():
@@ -221,9 +240,18 @@ def validate_fixture(data: dict) -> list[str]:
                 if not str(event.get("role") or "").strip():
                     errors.append(
                         f"{case_id or label}: timeline event role is required")
-                if not str(event.get("text") or "").strip():
+                text = str(event.get("text") or "").strip()
+                if not text:
                     errors.append(
                         f"{case_id or label}: timeline event text is required")
+                if "anvil-questions" in text:
+                    block = mention_intent.parse_question_block(
+                        text, strict=False, lifecycle=True)
+                    if block.status is not mention_intent.QuestionBlockStatus.RENDERABLE:
+                        errors.append(
+                            f"{case_id or label}: question block must use "
+                            "structured dimension + blocking metadata: "
+                            f"{block.diagnostic}")
 
     missing_categories = REQUIRED_CATEGORIES - seen_categories
     if missing_categories:
@@ -236,8 +264,18 @@ def validate_fixture(data: dict) -> list[str]:
 # ---- seed + 真实上下文包 ----------------------------------------------------
 
 
-def _isolate_paths(root: Path) -> None:
+def _isolate_paths(root: Path) -> dict[str, object]:
     """把数据目录全部指向临时根，绝不写仓库 data/ 或 agents/。"""
+    previous = {
+        "DATA_DIR": config.DATA_DIR,
+        "AGENTS_DIR": config.AGENTS_DIR,
+        "REPOS_DIR": config.REPOS_DIR,
+        "TASK_WORKSPACES_DIR": config.TASK_WORKSPACES_DIR,
+        "KNOWLEDGE_REPOS_DIR": config.KNOWLEDGE_REPOS_DIR,
+        "CHANNELS_DIR": config.CHANNELS_DIR,
+        "ROLE_EVAL_DIR": config.ROLE_EVAL_DIR,
+        "GRAPH_DB_PATH": config.GRAPH_DB_PATH,
+    }
     data = root / "data"
     config.DATA_DIR = data
     config.AGENTS_DIR = data / "agents"
@@ -252,6 +290,12 @@ def _isolate_paths(root: Path) -> None:
             config.TASK_WORKSPACES_DIR, config.KNOWLEDGE_REPOS_DIR,
             config.CHANNELS_DIR, config.ROLE_EVAL_DIR):
         path.mkdir(parents=True, exist_ok=True)
+    return previous
+
+
+def _restore_paths(previous: dict[str, object]) -> None:
+    for key, value in previous.items():
+        setattr(config, key, value)
 
 
 def _seed_roster(conn, preset_roles: list[dict]) -> list[str]:
@@ -287,10 +331,11 @@ def seed_and_build_packet(case: dict, rosters: dict) -> dict:
     """在临时 DB 中 seed 一个案例，返回真实 clarify 上下文包与输入摘要。"""
     with tempfile.TemporaryDirectory(prefix="clarify-replay-seed-") as tmp:
         root = Path(tmp)
-        _isolate_paths(root)
+        previous_paths = _isolate_paths(root)
         db_path = root / "replay.db"
-        conn = connect(str(db_path))
+        conn = None
         try:
+            conn = connect(str(db_path))
             roles_service.ensure_onboarding(conn)
             seed = case.get("seed") or {}
             preset = rosters[str(seed.get("roster") or "default")]
@@ -340,13 +385,23 @@ def seed_and_build_packet(case: dict, rosters: dict) -> dict:
                 conn, run_id=run["id"], role=roles_service.ONBOARDING_SLUG,
                 task_id=task["id"], stage="clarify")
             task_state = clarification.get_state(conn, task["id"])
+            questions = task_state.get("questions") or {}
             return {
                 "packet": packet,
                 "prompt": packet.render(),
                 "seed_summary": {
                     "task_id": task["id"],
                     "clarification_status": task_state["status"],
+                    "status_label": task_state.get("status_label"),
                     "brief_version": task_state["brief_version"],
+                    "round": task_state.get("round"),
+                    "questions": {
+                        status: len(questions.get(status) or [])
+                        for status in ("blocking", "open", "accepted", "resolved")
+                    },
+                    "gate": task_state.get("gate"),
+                    "coverage": task_state.get("coverage"),
+                    "action_hint": task_state.get("action_hint"),
                     "roster": roster_slugs,
                     "timeline_events": timeline_count,
                     "knowledge_notes": len(seed.get("knowledge_notes") or []),
@@ -354,7 +409,9 @@ def seed_and_build_packet(case: dict, rosters: dict) -> dict:
                 },
             }
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
+            _restore_paths(previous_paths)
 
 
 def offline_checks(case: dict, built: dict) -> list[str]:
@@ -362,6 +419,7 @@ def offline_checks(case: dict, built: dict) -> list[str]:
     errors: list[str] = []
     packet = built["packet"]
     prompt = built["prompt"]
+    summary = built.get("seed_summary") or {}
     if packet.stage != "clarify":
         errors.append(f"packet stage is {packet.stage!r}, expected clarify")
     if packet.protocol != render.CLARIFY_PROTOCOL:
@@ -372,13 +430,16 @@ def offline_checks(case: dict, built: dict) -> list[str]:
         errors.append("packet missing sections: " + ", ".join(sorted(missing)))
     if "当前简报草稿" not in prompt:
         errors.append("packet prompt is missing the current brief draft block")
+    if "## 当前澄清问题状态（系统注入，权威" not in prompt:
+        errors.append(
+            "packet prompt is missing the server-injected clarification state")
     seed = case.get("seed") or {}
     # roster block 由 seed 的角色生成；此处只要至少一个 slug 出现在包内即可。
-    for slug in built["seed_summary"].get("roster") or []:
+    for slug in summary.get("roster") or []:
         if slug and slug not in prompt:
             errors.append(f"roster slug {slug} not found in packet")
             break
-    task_id = built["seed_summary"].get("task_id")
+    task_id = summary.get("task_id")
     if task_id and task_id not in prompt:
         errors.append("task id not found in packet contract")
     task_acceptance = (seed.get("task") or {}).get("acceptance") or []
@@ -387,13 +448,53 @@ def offline_checks(case: dict, built: dict) -> list[str]:
     brief_goal = (seed.get("brief_draft") or {}).get("goal")
     if brief_goal and str(brief_goal) not in prompt:
         errors.append("brief goal not found in packet brief block")
-    human_message = built["seed_summary"].get("human_message")
+    human_message = summary.get("human_message")
     if human_message and human_message not in prompt:
         errors.append("human_message not found in packet stage input")
     if (seed.get("timeline") and "timeline" not in names):
         errors.append("seeded timeline but packet has no timeline section")
     if (seed.get("knowledge_notes") and "knowledge" not in names):
         errors.append("seeded knowledge but packet has no knowledge section")
+
+    # Structured question metadata must reach the injected server state section
+    # without being downgraded to a malformed-block diagnostic.
+    seeded_questions: list[dict] = []
+    for event in seed.get("timeline") or []:
+        text = str(event.get("text") or "")
+        if "anvil-questions" not in text:
+            continue
+        parsed = parse_question_block(text)
+        if parsed["valid"]:
+            seeded_questions.extend(parsed["questions"])
+    if seeded_questions:
+        if "问题块格式无效" in prompt:
+            errors.append(
+                "seeded structured question block produced a malformed diagnostic")
+        for question in seeded_questions:
+            dimension = str(question.get("dimension") or "")
+            if f"[dimension={dimension}]" not in prompt:
+                errors.append(
+                    f"injected clarification state missing structured dimension "
+                    f"{dimension!r}")
+            if question.get("blocking") is True:
+                if "待解决阻塞问题（blocking=true" not in prompt:
+                    errors.append(
+                        "injected clarification state missing blocking group")
+            elif ("待接受的开放问题（blocking=false，不得由 Cindy 代为接受）"
+                  not in prompt):
+                errors.append(
+                    "injected clarification state missing open-acceptance group")
+
+    # Coverage comes from the canonical BriefState/ledger projection.
+    coverage = summary.get("coverage") or {}
+    if coverage.get("measurable") is False:
+        if "尚未就结构化问题确认" in prompt:
+            errors.append(
+                "unmeasurable coverage must not inject per-dimension gaps")
+    elif coverage.get("gaps"):
+        if "尚未就结构化问题确认" not in prompt:
+            errors.append(
+                "packet prompt missing measurable strict coverage gap injection")
     return errors
 
 
@@ -448,46 +549,78 @@ def extract_human_mention(output: str) -> tuple[str, str]:
 
 
 def parse_question_block(mention: str) -> dict:
-    present = QUESTION_BLOCK_RE.search(mention or "") is not None
-    questions: list = []
-    error = None
-    valid = False
-    if present:
-        try:
-            questions = extract_question_block(mention)
-            valid = True
-        except InvalidQuestions as exc:
-            error = str(exc)
-    # 生产轮次统计用的是 clarification 的宽松解析；两种口径都记录。
-    production_counts = (
-        clarification._question_block_questions(mention) is not None)
+    """Parse the clarification ``anvil-questions`` block with lifecycle metadata.
+
+    Production books clarification questions only when every question declares
+    a fixed-enum ``dimension`` and boolean ``blocking``; malformed blocks yield
+    a diagnostic and no lifecycle entries.
+    """
+    block = mention_intent.parse_question_block(
+        mention or "", strict=False, lifecycle=True)
+    valid = block.status is mention_intent.QuestionBlockStatus.RENDERABLE
     return {
-        "present": present,
+        "present": block.questions_present,
+        "status": block.status.value,
         "valid": valid,
-        "count": len(questions),
-        "questions": questions,
-        "error": error,
-        "production_round_counts": production_counts,
+        "count": len(block.questions),
+        "questions": [dict(question) for question in block.questions],
+        "error": block.diagnostic,
+        # 生产轮次统计使用同一生命周期解析口径。
+        "production_round_counts": valid,
     }
 
 
-def compute_readiness(brief: dict | None) -> dict:
-    """复用生产同一判定：brief_ready + open-question split；不采信自报。"""
+def compute_readiness(brief: dict | None,
+                      question_block: dict | None = None) -> dict:
+    """复用生产同一判定：brief_ready + 结构化问题生命周期；不采信自报。
+
+    ``[阻塞]`` / ``[已接受]`` / 无前缀 legacy 字符串只通过读适配器解释：
+    ``[阻塞]`` 归为 blocking；``[已接受]`` 与无前缀都只是待接受的 open，
+    绝不产生 human 接受。结构化问题块按 ``blocking`` 布尔分组。
+    """
     ready = clarification.brief_ready(brief) if isinstance(brief, dict) else False
-    open_questions = clarification.split_open_questions(brief)
+    legacy = (
+        clarification.split_open_questions(brief)
+        if isinstance(brief, dict)
+        else {"blocking": [], "accepted": [], "legacy": []})
+
+    def _clean(text: str) -> str:
+        # Reuse the legacy read adapter: prefixes are display metadata only.
+        return brief_session._strip_leading_markers(text)[0]
+
+    blocking = [_clean(text) for text in legacy["blocking"]]
+    open_questions = [
+        _clean(text) for text in
+        list(legacy["accepted"]) + list(legacy["legacy"])]
+    prefix_not_accepted = list(legacy["accepted"])
+    block_info = question_block or {}
+    for question in block_info.get("questions") or []:
+        text = str(question.get("text") or "")
+        if question.get("blocking") is True:
+            blocking.append(text)
+        else:
+            open_questions.append(text)
+    invalid_block = (
+        block_info.get("error")
+        if block_info.get("status") == "invalid" else None)
     return {
         "ready": ready,
-        "blocking": open_questions["blocking"],
-        "accepted": open_questions["accepted"],
-        "legacy": open_questions["legacy"],
-        "can_confirm": bool(ready and not open_questions["blocking"]),
+        "blocking": blocking,
+        "open": open_questions,
+        "accepted": [],
+        "legacy": list(legacy["legacy"]),
+        "model_prefix_not_accepted": prefix_not_accepted,
+        "invalid_question_block": invalid_block,
+        "can_confirm": bool(
+            ready and not blocking and not open_questions and not invalid_block),
         "source": (
-            "anvil.services.clarification.brief_ready + split_open_questions"),
+            "anvil.services.clarification.brief_ready + structured question "
+            "lifecycle (BriefSession semantics; no text-prefix acceptance)"),
     }
 
 
 def parse_model_output(output: str) -> dict:
-    """用现有 normalizer / splitter / question-block parser 解析模型输出。"""
+    """用现有 normalizer 与生命周期问题解析器解析模型输出。"""
     brief_raw, brief_source = extract_final_brief(output)
     normalized = None
     normalize_error = None
@@ -495,13 +628,13 @@ def parse_model_output(output: str) -> dict:
         normalize_error = "no final brief JSON found"
     else:
         try:
-            normalized = clarification._normalize_brief(
+            normalized = brief_session._normalize_brief(
                 brief_raw, strict=False)
         except ValueError as exc:
             normalize_error = str(exc)
     mention, mention_source = extract_human_mention(output)
     question_block = parse_question_block(mention)
-    readiness = compute_readiness(normalized)
+    readiness = compute_readiness(normalized, question_block)
     return {
         "brief_source": brief_source,
         "brief_raw": brief_raw,
@@ -510,7 +643,12 @@ def parse_model_output(output: str) -> dict:
         "human_mention": mention,
         "mention_source": mention_source,
         "question_block": question_block,
-        "open_questions": clarification.split_open_questions(normalized),
+        "questions": {
+            "blocking": readiness["blocking"],
+            "open": readiness["open"],
+            "accepted": readiness["accepted"],
+            "resolved": [],
+        },
         "readiness": readiness,
     }
 

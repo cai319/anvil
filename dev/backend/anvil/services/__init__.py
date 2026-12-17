@@ -13,7 +13,7 @@ import importlib
 _MODULES = frozenset({
     "actions", "agent_inbox", "artifact_gate", "artifact_sync",
     "background_jobs",
-    "blocker_escalation", "board",
+    "blocker_escalation", "board", "brief_session",
     "check_ledger", "child_handoff", "child_tasks", "clarification",
     "clarification_ledger", "compat",
     "context_assembler", "context_budget", "context_delivery", "context_engine",

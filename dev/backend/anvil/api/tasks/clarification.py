@@ -84,7 +84,110 @@ def save_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=422, detail="brief is required")
     try:
         state = services.clarification.save_draft(
-            conn, tid, brief, actor=auth.role or "cindy")
+            conn, tid, brief, actor=auth.role or "cindy",
+            expected_version=body.get("expected_version"))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    events.publish_task(conn, {"id": tid, "kind": "clarification_brief"})
+    return state
+
+
+@router.post("/{tid}/clarification/draft/validate")
+def validate_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
+                                 auth: Auth = Depends(get_auth)):
+    """只读校验简报草稿：返回与保存/确认一致的后端权威门控结果。"""
+    _assert_session_task(conn, auth, tid)
+    task = services.tasks.get(conn, tid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    if auth.role != "human":
+        planner = str(task.get("planner") or "")
+        if not (auth.role == planner
+                or services.roles.is_onboarding(conn, auth.role or "")):
+            raise HTTPException(
+                status_code=403,
+                detail="only the task planner can validate a brief draft")
+    brief = body.get("brief")
+    if not isinstance(brief, dict):
+        raise HTTPException(status_code=422, detail="brief is required")
+    try:
+        return services.clarification.validate_draft(
+            conn, tid, brief, weight=body.get("weight"),
+            plan_shape=body.get("plan_shape"), actor=auth.role or "human")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="task not found")
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/{tid}/clarification/questions/accept")
+def accept_clarification_questions(tid: str, body: dict | None = None,
+                                   conn=Depends(get_db),
+                                   auth: Auth = Depends(require_human)):
+    """human 显式接受非阻塞开放问题；返回最新 BriefState 投影。
+
+    ``question_ids`` omitted/null accepts every open question; explicit empty
+    ``[]`` accepts none. Optional ``expected_version`` rejects concurrent
+    changes with 409.
+    """
+    _assert_session_task(conn, auth, tid)
+    payload = body or {}
+    question_ids = payload.get("question_ids")
+    if question_ids is None and payload.get("question_id") is not None:
+        question_ids = [payload.get("question_id")]
+    try:
+        state = services.clarification.accept_open_questions(
+            conn, tid,
+            question_ids=question_ids,
+            actor="human",
+            reason=str(payload.get("reason") or "") or None,
+            expected_version=payload.get("expected_version"))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="task not found")
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    events.publish_task(conn, {"id": tid, "kind": "clarification_brief"})
+    return state
+
+
+@router.post("/{tid}/clarification/questions/resolve")
+def resolve_clarification_question(tid: str, body: dict,
+                                   conn=Depends(get_db),
+                                   auth: Auth = Depends(get_auth)):
+    """Cindy（任务 planner）按 id 收束已答复问题；human 也可显式收束。
+
+    必须提供指向简报内容字段的 ``folded_into``；blocking 问题在无 human
+    回答或 human 编辑依据时拒绝 Cindy 单方面收束。
+    """
+    _assert_session_task(conn, auth, tid)
+    task = services.tasks.get(conn, tid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    actor = auth.role or "cindy"
+    if actor != "human":
+        planner = str(task.get("planner") or "")
+        if not (actor == planner or services.roles.is_onboarding(conn, actor)):
+            raise HTTPException(
+                status_code=403,
+                detail="only the task planner or human can resolve clarification questions")
+    payload = body or {}
+    question_id = payload.get("question_id") or payload.get("id")
+    if not isinstance(question_id, str) or not question_id.strip():
+        raise HTTPException(status_code=422, detail="question_id is required")
+    try:
+        state = services.clarification.resolve_question(
+            conn, tid, question_id.strip(),
+            folded_into=payload.get("folded_into"),
+            actor=actor,
+            reason=str(payload.get("reason") or "") or None)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
@@ -97,18 +200,36 @@ def save_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
 def confirm_clarification(tid: str, body: dict, request: Request,
                           response: Response,
                           conn=Depends(get_db), auth: Auth = Depends(require_human)):
-    """human 确认简报：写版本/强度，自动启动 planner run。"""
+    """human 确认简报：写版本/强度，自动启动 planner run。
+
+    规范接受意图为 ``accept_open`` / ``accept_open_question_ids``；旧客户端
+    的 ``acknowledge_open_questions=true`` 作为兼容别名映射为 ``accept_open``。
+    可选 ``expected_version`` 与当前版本不一致时返回 409。
+    """
     _assert_session_task(conn, auth, tid)
     task = services.tasks.get(conn, tid)
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
     planner = _clarification_planner(conn, task)
+    accept_open = body.get("accept_open")
+    if accept_open is None:
+        # Legacy compatibility: the pre-#458 checkbox flag is equivalent to
+        # explicit acceptance of every open question.
+        accept_open = bool(body.get("acknowledge_open_questions"))
+    accept_ids = body.get("accept_open_question_ids")
+    if accept_ids is not None and (
+            not isinstance(accept_ids, list)
+            or any(not isinstance(item, str) for item in accept_ids)):
+        raise HTTPException(
+            status_code=422,
+            detail="accept_open_question_ids must be a list of strings")
     try:
         services.clarification.confirm(
             conn, tid, brief=body.get("brief"), weight=body.get("weight"),
             plan_shape=body.get("plan_shape"),
-            acknowledge_open_questions=bool(
-                body.get("acknowledge_open_questions")),
+            accept_open=bool(accept_open),
+            accept_open_question_ids=accept_ids,
+            expected_version=body.get("expected_version"),
             actor="human", reason=body.get("reason"))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -134,7 +255,8 @@ def skip_clarification(tid: str, request: Request, response: Response,
     try:
         services.clarification.skip(
             conn, tid, actor="human",
-            reason=str((body or {}).get("reason") or "") or None)
+            reason=str((body or {}).get("reason") or "") or None,
+            expected_version=(body or {}).get("expected_version"))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     run = _start_planner_run(
@@ -161,7 +283,8 @@ def edit_clarification_brief(tid: str, body: dict, request: Request,
         raise HTTPException(status_code=422, detail="brief is required")
     try:
         services.clarification.update_brief(
-            conn, tid, brief, actor="human", reason=body.get("reason"))
+            conn, tid, brief, actor="human", reason=body.get("reason"),
+            expected_version=body.get("expected_version"))
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:

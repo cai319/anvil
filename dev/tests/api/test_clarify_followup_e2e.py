@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip("anvil.main")
 
 from anvil.db import open_conn
-from anvil.services import context_assembler, tasks as tasks_service
+from anvil.services import brief_session, context_assembler, tasks as tasks_service
 from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
 )
@@ -63,23 +63,32 @@ async def test_blocking_draft_confirm_and_planner_history(client, app):
     assert draft.status_code == 200, draft.text
     state = (await client.get(
         f"{API}/tasks/T-FOLLOW/clarification", headers=human_headers())).json()
-    assert state["blocking_open_questions"] == ["[阻塞] 证据不足时任务算完成吗？"]
-    assert state["accepted_open_questions"] == ["[已接受] 旧浏览器不覆盖"]
+    assert state["blocking_open_questions"] == ["证据不足时任务算完成吗？"]
+    assert state["accepted_open_questions"] == []
+    assert [q["text"] for q in state["questions"]["open"]] == [
+        "旧浏览器不覆盖"]
     assert state["can_confirm"] is False
 
     rejected = await client.post(
         f"{API}/tasks/T-FOLLOW/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})
+        json={"accept_open": True})
     assert rejected.status_code == 422, rejected.text
     assert "阻塞性开放问题" in rejected.text
 
+    conn = open_conn(app.state.db_path)
+    try:
+        qid = state["questions"]["blocking"][0]["id"]
+        brief_session.resolve_question(
+            conn, "T-FOLLOW", qid, folded_into="acceptance", actor="human")
+    finally:
+        conn.close()
     resolved = _brief(["[已接受] 旧浏览器不覆盖"])
     assert (await client.put(
         f"{API}/tasks/T-FOLLOW/clarification/draft", headers=human_headers(),
         json={"brief": resolved})).status_code == 200
     confirmed = await client.post(
         f"{API}/tasks/T-FOLLOW/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})
+        json={"accept_open": True})
     assert confirmed.status_code == 200, confirmed.text
 
     conn = open_conn(app.state.db_path)

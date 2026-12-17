@@ -1881,6 +1881,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/clarification/draft/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate Clarification Draft
+         * @description 只读校验简报草稿：返回与保存/确认一致的后端权威门控结果。
+         */
+        post: operations["validate_clarification_draft_api_v1_tasks__tid__clarification_draft_validate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/clarification/questions/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Clarification Questions
+         * @description human 显式接受非阻塞开放问题；返回最新 BriefState 投影。
+         *
+         *     ``question_ids`` omitted/null accepts every open question; explicit empty
+         *     ``[]`` accepts none. Optional ``expected_version`` rejects concurrent
+         *     changes with 409.
+         */
+        post: operations["accept_clarification_questions_api_v1_tasks__tid__clarification_questions_accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/clarification/questions/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Clarification Question
+         * @description Cindy（任务 planner）按 id 收束已答复问题；human 也可显式收束。
+         *
+         *     必须提供指向简报内容字段的 ``folded_into``；blocking 问题在无 human
+         *     回答或 human 编辑依据时拒绝 Cindy 单方面收束。
+         */
+        post: operations["resolve_clarification_question_api_v1_tasks__tid__clarification_questions_resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/clarification/confirm": {
         parameters: {
             query?: never;
@@ -1893,6 +1960,10 @@ export interface paths {
         /**
          * Confirm Clarification
          * @description human 确认简报：写版本/强度，自动启动 planner run。
+         *
+         *     规范接受意图为 ``accept_open`` / ``accept_open_question_ids``；旧客户端
+         *     的 ``acknowledge_open_questions=true`` 作为兼容别名映射为 ``accept_open``。
+         *     可选 ``expected_version`` 与当前版本不一致时返回 409。
          */
         post: operations["confirm_clarification_api_v1_tasks__tid__clarification_confirm_post"];
         delete?: never;
@@ -8448,6 +8519,18 @@ export interface components {
             /** Work Class */
             work_class?: ("execution" | "closeout" | "verification") | null;
         };
+        /** ClarificationActionHintOut */
+        ClarificationActionHintOut: {
+            /**
+             * Kind
+             * @default
+             */
+            kind: string;
+            /** Question Ids */
+            question_ids?: string[];
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationAnswerOut */
         ClarificationAnswerOut: {
             /** Question Id */
@@ -8527,6 +8610,8 @@ export interface components {
             confirmed_at?: string | null;
             /** Confirmed By */
             confirmed_by?: string | null;
+            /** Question Decisions */
+            question_decisions?: components["schemas"]["ClarificationQuestionRecordOut"][] | null;
         } & {
             [key: string]: unknown;
         };
@@ -8544,6 +8629,79 @@ export interface components {
              * @default 0
              */
             count: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationCoverageGapOut */
+        ClarificationCoverageGapOut: {
+            /** Dimension */
+            dimension: string;
+            /**
+             * Reason
+             * @default no_answered_question
+             */
+            reason: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ClarificationCoverageOut
+         * @description Measurable clarification coverage read model (#462).
+         */
+        ClarificationCoverageOut: {
+            /**
+             * Measurable
+             * @default true
+             */
+            measurable: boolean;
+            /** Covered */
+            covered?: string[];
+            /** Gaps */
+            gaps?: components["schemas"]["ClarificationCoverageGapOut"][];
+            /**
+             * Unclassified Questions
+             * @default 0
+             */
+            unclassified_questions: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ClarificationFoldedIntoOut
+         * @description Structured ``folded_into`` target (brief content field + optional locator).
+         */
+        ClarificationFoldedIntoOut: {
+            /** Field */
+            field: string;
+            /** Index */
+            index?: number | null;
+            /** Quote */
+            quote?: string | null;
+            /** Note */
+            note?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationGateOut */
+        ClarificationGateOut: {
+            /**
+             * Can Confirm
+             * @default false
+             */
+            can_confirm: boolean;
+            /** Reasons */
+            reasons?: components["schemas"]["ClarificationGateReasonOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationGateReasonOut */
+        ClarificationGateReasonOut: {
+            /** Code */
+            code: string;
+            /** Fields */
+            fields?: string[];
+            /** Question Ids */
+            question_ids?: string[];
         } & {
             [key: string]: unknown;
         };
@@ -8623,6 +8781,7 @@ export interface components {
             covered_dimensions?: string[];
             /** Coverage Warnings */
             coverage_warnings?: string[];
+            coverage?: components["schemas"]["ClarificationCoverageOut"] | null;
             /**
              * Recommendations Declined
              * @default 0
@@ -8695,6 +8854,45 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * ClarificationQuestionEvidenceOut
+         * @description Audit evidence retained when a question is resolved.
+         */
+        ClarificationQuestionEvidenceOut: {
+            /** Kind */
+            kind: string;
+            /** Question Id */
+            question_id?: string | null;
+            /** Answer */
+            answer?: string | null;
+            /** Free Text */
+            free_text?: string | null;
+            /** Unlinked */
+            unlinked?: boolean | null;
+            /** Accepted Recommendation */
+            accepted_recommendation?: boolean | null;
+            /** Source Activity Id */
+            source_activity_id?: number | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Version */
+            version?: number | null;
+            /** Brief Version Kind */
+            brief_version_kind?: string | null;
+            /** Actor */
+            actor?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationQuestionOptionOut */
+        ClarificationQuestionOptionOut: {
+            /** Key */
+            key: string;
+            /** Text */
+            text: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationQuestionOut */
         ClarificationQuestionOut: {
             /** Question Id */
@@ -8711,15 +8909,93 @@ export interface components {
             text: string;
             /** Dimension */
             dimension?: string | null;
+            /** Blocking */
+            blocking?: boolean | null;
             /** Options */
-            options?: {
-                [key: string]: unknown;
-            }[];
+            options?: components["schemas"]["ClarificationQuestionOptionOut"][];
             /** Recommended */
             recommended?: string | null;
             /** Why */
             why?: string | null;
             answer?: components["schemas"]["ClarificationAnswerOut"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ClarificationQuestionRecordOut
+         * @description Server-owned question lifecycle record (BriefSession).
+         */
+        ClarificationQuestionRecordOut: {
+            /** Id */
+            id: string;
+            /** Task Id */
+            task_id?: string | null;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /** Raw Text */
+            raw_text?: string | null;
+            /** Dimension */
+            dimension?: string | null;
+            /** Options */
+            options?: components["schemas"]["ClarificationQuestionOptionOut"][];
+            /** Recommend */
+            recommend?: string | null;
+            /** Why */
+            why?: string | null;
+            /**
+             * Status
+             * @default open
+             */
+            status: string;
+            /**
+             * Blocking
+             * @default false
+             */
+            blocking: boolean;
+            /**
+             * Proposed By
+             * @default cindy
+             */
+            proposed_by: string;
+            /** Decided By */
+            decided_by?: string | null;
+            /** Decided At */
+            decided_at?: string | null;
+            /** Folded Into */
+            folded_into?: string | components["schemas"]["ClarificationFoldedIntoOut"] | null;
+            /** Evidence */
+            evidence?: components["schemas"]["ClarificationQuestionEvidenceOut"][];
+            /** Source */
+            source?: string | null;
+            /** Question Id */
+            question_id?: string | null;
+            /** Round Id */
+            round_id?: string | null;
+            /**
+             * Ordinal
+             * @default 0
+             */
+            ordinal: number;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationQuestionsOut */
+        ClarificationQuestionsOut: {
+            /** Blocking */
+            blocking?: components["schemas"]["ClarificationQuestionRecordOut"][];
+            /** Open */
+            open?: components["schemas"]["ClarificationQuestionRecordOut"][];
+            /** Accepted */
+            accepted?: components["schemas"]["ClarificationQuestionRecordOut"][];
+            /** Resolved */
+            resolved?: components["schemas"]["ClarificationQuestionRecordOut"][];
         } & {
             [key: string]: unknown;
         };
@@ -8783,6 +9059,11 @@ export interface components {
             /** Status */
             status: string;
             /**
+             * Version
+             * @default 0
+             */
+            version: number;
+            /**
              * Round
              * @default 0
              */
@@ -8791,6 +9072,7 @@ export interface components {
             max_rounds?: number | null;
             ledger?: components["schemas"]["ClarificationLedgerSummaryOut"] | null;
             brief?: components["schemas"]["ClarificationBriefOut"] | null;
+            content?: components["schemas"]["ClarificationBriefOut"] | null;
             /**
              * Brief Version
              * @default 0
@@ -8801,6 +9083,23 @@ export interface components {
              * @default false
              */
             ready: boolean;
+            /** Missing Fields */
+            missing_fields?: string[];
+            questions?: components["schemas"]["ClarificationQuestionsOut"] | null;
+            gate?: components["schemas"]["ClarificationGateOut"] | null;
+            coverage?: components["schemas"]["ClarificationCoverageOut"] | null;
+            /**
+             * Status Label
+             * @default
+             */
+            status_label: string;
+            action_hint?: components["schemas"]["ClarificationActionHintOut"] | null;
+            /** Blocking Open Questions */
+            blocking_open_questions?: string[];
+            /** Accepted Open Questions */
+            accepted_open_questions?: string[];
+            /** Legacy Open Questions */
+            legacy_open_questions?: string[];
             /** Weight */
             weight?: string | null;
             /** Weight Source */
@@ -22268,6 +22567,126 @@ export interface operations {
         };
     };
     save_clarification_draft_api_v1_tasks__tid__clarification_draft_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClarificationStateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    validate_clarification_draft_api_v1_tasks__tid__clarification_draft_validate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClarificationStateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_clarification_questions_api_v1_tasks__tid__clarification_questions_accept_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClarificationStateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_clarification_question_api_v1_tasks__tid__clarification_questions_resolve_post: {
         parameters: {
             query?: never;
             header?: {

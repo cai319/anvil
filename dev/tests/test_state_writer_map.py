@@ -421,3 +421,46 @@ def test_status_table_guard_scanner_catches_second_writer_for_new_family(
     assert _state_stmt_offenders(tmp_path) == [
         "services/other.py:1: UPDATE background_jobs writes ('status',) "
         "(canonical module ('anvil.services.background_jobs',))"]
+
+
+_QUESTION_RECORD_DELETE = re.compile(
+    r"DELETE\s+FROM\s+clarification_question_records\b", re.IGNORECASE)
+
+
+def _question_record_delete_offenders(root: pathlib.Path) -> list[str]:
+    """Hard-task-delete cleanup of question lifecycle rows has one owner."""
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root)
+        if rel.as_posix() == "services/brief_session.py":
+            continue
+        if rel.parts[:1] == ("db",):
+            continue
+        text = path.read_text(encoding="utf-8")
+        for match in _QUESTION_RECORD_DELETE.finditer(text):
+            line = text[: match.start()].count("\n") + 1
+            offenders.append(f"{rel.as_posix()}:{line}")
+    return offenders
+
+
+def test_question_record_deletes_only_go_through_brief_session():
+    offenders = _question_record_delete_offenders(BACKEND_ROOT)
+    assert offenders == [], (
+        "clarification_question_records is owned by "
+        "anvil.services.brief_session (delete_for_task):\n" + "\n".join(offenders))
+
+
+def test_question_record_delete_guard_scanner_is_not_vacuous(tmp_path):
+    (tmp_path / "services").mkdir()
+    (tmp_path / "db").mkdir()
+    (tmp_path / "services" / "brief_session.py").write_text(
+        "SQL = \"DELETE FROM clarification_question_records WHERE task_id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "services" / "clarification_ledger.py").write_text(
+        "SQL = \"DELETE FROM clarification_question_records WHERE task_id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "db" / "migrations.py").write_text(
+        "SQL = \"DELETE FROM clarification_question_records\"\n",
+        encoding="utf-8")
+    assert _question_record_delete_offenders(tmp_path) == [
+        "services/clarification_ledger.py:1"]

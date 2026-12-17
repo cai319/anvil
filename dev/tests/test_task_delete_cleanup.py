@@ -171,6 +171,7 @@ def test_force_delete_clears_clarification_ledger(tmp_path, monkeypatch):
     clarification_ledger.record_round(
         conn, tid,
         questions=[{"id": "scope", "text": "范围？",
+                    "dimension": "constraints", "blocking": False,
                     "options": [{"key": "A", "text": "甲"},
                                 {"key": "B", "text": "乙"}]}],
         run_id="run-del", source_activity_id=activity_id)
@@ -180,11 +181,18 @@ def test_force_delete_clears_clarification_ledger(tmp_path, monkeypatch):
     clarification_ledger.record_brief_delta(
         conn, tid, from_version=1, to_version=2,
         old_brief={"goal": "旧目标"}, new_brief={"goal": "新目标"})
+    conn.execute(
+        "INSERT INTO clarification_question_records "
+        "(id, task_id, source, source_key, question_id, ordinal, text, "
+        " status, blocking, proposed_by, created_at, updated_at) "
+        "VALUES ('q-del', ?, 'legacy', 'legacy:x', 'q-del', 1, '问题', "
+        " 'open', 0, 'cindy', ?, ?)", (tid, now, now))
     conn.commit()
 
     ledger_tables = (
         "clarification_rounds", "clarification_questions",
-        "clarification_answers", "clarification_brief_deltas")
+        "clarification_answers", "clarification_brief_deltas",
+        "clarification_question_records")
     for table in ledger_tables:
         assert conn.execute(
             f"SELECT COUNT(*) AS n FROM {table} WHERE task_id=?", (tid,)

@@ -1337,6 +1337,82 @@
         "Review fixes for spec #442 are documented in docs/v1.87.5-release.md and dev/architecture-guardrails.md (local exception/recovery plan). Existing areas 1-20 and historical_regression_map (#443) are unchanged.",
         "Default pytest suite restored to honest skip semantics (dev/pytest.ini has no addopts deselect); perf gates remain opt-in with ANVIL_PERF=1 -m perf."
       ]
+    },
+    {
+      "id": "22",
+      "title": "clarification brief lifecycle & interaction (#458)",
+      "summary": "v1.87.6 clarification interaction: server-held question lifecycle and persisted human acceptance; single BriefState gate reasons/status hints; atomic accept+confirm and concurrency version guards; content-only post-confirm edits and stale re-entry; structured Cindy questions with required dimension/blocking, id-based resolve evidence and system-injected state; measurable coverage with honest historical display; offline replay contract and frontend brief/question UI invariants.",
+      "criteria": [
+        "Accepted/open/blocking/resolved questions are server-held records; model-written `[已接受]` is never human acceptance; human acceptance persists across refresh, edit and stale re-entry; confirm atomically accepts remaining non-blocking open questions.",
+        "Brief card status/disabled reasons/action hint derive from the server BriefState projection; confirm/accept/edit enforce expected_version and expose visible gate reasons.",
+        "New clarification question blocks require fixed-enum dimension and boolean blocking; malformed blocks are rejected with diagnostics; historical blocks without metadata remain unclassified; Cindy resolves with folded_into and human answer/edit evidence.",
+        "Coverage is measurable only from answered linked structured questions with recorded dimensions; legacy all-other/missing-dimension history emits no per-dimension false warnings; measurable gaps use process wording and are injected into Cindy context.",
+        "Post-confirm content-only editing preserves accepted decisions and question state; planner snapshots retain actual decided_by/decided_at/folded_into values; skip records unresolved items as unapproved.",
+        "Offline clarify replay passes with zero errors using structured question/state/coverage injection; frontend brief card/question/ledger/API tests cover the new interaction."
+      ],
+      "checks": [
+        {
+          "label": "BriefSession lifecycle, persisted acceptance, content edit/stale/planner handoff (#459/#460)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_brief_session.py",
+            "tests/test_brief_session_edit_handoff.py",
+            "tests/api/test_clarification_edit_handoff_api.py"
+          ]
+        },
+        {
+          "label": "Clarification invariants, structured question contract, coverage and context (#461/#462)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_clarify_invariants_e2e.py",
+            "tests/api/test_clarify_invariants_api.py",
+            "tests/test_clarify_replay_fixtures.py",
+            "tests/test_mention_intent.py",
+            "tests/test_context_assembler.py::test_clarify_packet_injects_remaining_questions_from_server_state",
+            "tests/test_context_assembler.py::test_clarify_packet_injects_measurable_coverage_gaps",
+            "tests/test_context_assembler.py::test_clarify_packet_skips_gaps_for_unmeasurable_history"
+          ]
+        },
+        {
+          "label": "Clarification service/API/prompt/ledger contracts (#458/#461/#462)",
+          "kind": "pytest",
+          "targets": [
+            "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_planning.py",
+            "tests/test_prompt_snapshot.py",
+            "tests/test_state_writer_map.py::test_question_record_deletes_only_go_through_brief_session"
+          ]
+        },
+        {
+          "label": "Brief card and clarify question UI invariants",
+          "kind": "script",
+          "script": "dev/scripts/frontend-check.sh",
+          "args": [
+            "src/components/IntentBriefCard.test.ts",
+            "src/clarifyBrief.test.ts",
+            "src/clarifyBrief.edit.test.ts",
+            "src/clarifyLedger.test.ts",
+            "src/components/ClarifyQuestions.test.ts",
+            "src/intentBriefCard.coverage.test.ts",
+            "src/api/tasks.test.ts"
+          ]
+        },
+        {
+          "label": "Offline clarify replay contract (no real model)",
+          "kind": "command",
+          "cwd": "dev",
+          "cmd": [
+            "scripts/clarify_replay.py",
+            "--offline",
+            "--json"
+          ]
+        }
+      ],
+      "notes": [
+        "Covers spec #458 and tickets #459-#463 plus the v1.87.6 two-axis review fixes. Historical entries live in contracts/historical_regression_map.json under area clarification_brief_lifecycle.",
+        "All checks are deterministic; clarify replay is offline-only and never calls a real model. The default pytest suite still skips ANVIL_PERF=1 perf gates."
+      ]
     }
   ]
 }

@@ -40,8 +40,8 @@ _ROUND_COLUMNS = (
     "id, task_id, round_no, run_id, source_activity_id, format_valid, "
     "diagnostic, created_at")
 _QUESTION_COLUMNS = (
-    "id, round_id, question_id, ordinal, text, dimension, options_json, "
-    "recommended, why, created_at")
+    "id, round_id, question_id, ordinal, text, dimension, blocking, "
+    "options_json, recommended, why, created_at")
 _ANSWER_COLUMNS = (
     "id, task_id, round_id, question_id, chosen_option, free_text, "
     "source_activity_id, accepted_recommendation, unlinked, created_at")
@@ -50,23 +50,68 @@ _BRIEF_DELTA_COLUMNS = (
     "old_value_json, new_value_json, created_at")
 
 # 简报字段变化（#350）覆盖的字段：文本字段按值比较，列表字段忽略纯顺序变化。
+# ``open_questions`` 是问题生命周期的只读兼容投影（#458/#459），不再作为简报
+# 内容字段产生字段 diff。
 _LIST_BRIEF_FIELDS = (
-    "non_goals", "constraints", "acceptance", "assumptions",
-    "open_questions", "risks")
+    "non_goals", "constraints", "acceptance", "assumptions", "risks")
 _TEXT_BRIEF_FIELDS = (
     "goal", "true_intent", "weight_rationale", "plan_shape_rationale",
     "weight", "plan_shape")
 BRIEF_DELTA_FIELDS = _TEXT_BRIEF_FIELDS + _LIST_BRIEF_FIELDS
 
-# 澄清维度固定枚举（#354）。未知/缺失维度归入 ``other``，不猜测。
-CLARIFICATION_DIMENSIONS = (
+# 澄清维度固定枚举（#354/#461）。新问题必须声明结构化维度；``other`` 只保留
+# 给历史未分类数据（读侧映射），新写入不得使用。
+STRUCTURED_DIMENSIONS = (
     "goal", "true_intent", "non_goals", "constraints", "acceptance",
-    "assumptions", "risks", "delivery_basis", "other")
+    "assumptions", "risks", "delivery_basis")
+CLARIFICATION_DIMENSIONS = STRUCTURED_DIMENSIONS + ("other",)
 
 
 def _dimension_key(value: object) -> str:
     key = str(value).strip().lower() if value is not None else ""
     return key if key in CLARIFICATION_DIMENSIONS else "other"
+
+
+def validate_question_lifecycle(
+        question: object, index: int = 1, *,
+        allow_legacy: bool = False) -> tuple[str | None, bool | None]:
+    """Single contract helper for clarification question lifecycle metadata (#461).
+
+    New questions must declare a fixed-enum ``dimension`` (never ``other``)
+    and a boolean ``blocking`` flag. Historical/backfill rows may predate that
+    contract: with ``allow_legacy=True`` missing/unknown metadata is preserved
+    as ``None`` (unclassified) instead of rejected, so historical rounds and
+    answers stay readable and coverage is honestly unmeasurable.
+    """
+    if not isinstance(question, dict):
+        raise ValueError(f"question {index} must be an object")
+    raw_dimension = question.get("dimension")
+    dimension = str(raw_dimension or "").strip().lower()
+    raw_blocking = question.get("blocking")
+    if allow_legacy:
+        if dimension in CLARIFICATION_DIMENSIONS:
+            safe_dimension: str | None = dimension
+        else:
+            safe_dimension = None
+        safe_blocking: bool | None = (
+            raw_blocking if isinstance(raw_blocking, bool) else None)
+        return safe_dimension, safe_blocking
+    if dimension not in STRUCTURED_DIMENSIONS:
+        raise ValueError(
+            f"question {index} dimension must be one of "
+            f"{', '.join(STRUCTURED_DIMENSIONS)} (got "
+            f"{raw_dimension!r})")
+    if not isinstance(raw_blocking, bool):
+        raise ValueError(
+            f"question {index} blocking must be a boolean (got {raw_blocking!r})")
+    return dimension, raw_blocking
+
+
+def _lifecycle_question(
+        question: object, index: int, *,
+        allow_legacy: bool = False) -> tuple[str | None, bool | None]:
+    return validate_question_lifecycle(
+        question, index, allow_legacy=allow_legacy)
 
 
 def _collapse_whitespace(value: object) -> str:
@@ -183,6 +228,8 @@ def delete_for_task(conn: sqlite3.Connection, task_id: str) -> None:
     The caller owns the transaction; this never commits.
     """
     tid = str(task_id)
+    # ``clarification_question_records`` is owned by ``brief_session``; task
+    # deletion calls ``brief_session.delete_for_task`` alongside this helper.
     conn.execute("DELETE FROM clarification_brief_deltas WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM clarification_answers WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM clarification_questions WHERE task_id=?", (tid,))
@@ -238,7 +285,8 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
                  round_no: int | None = None,
                  format_valid: bool = True,
                  diagnostic: str | None = None,
-                 created_at: str | None = None) -> dict:
+                 created_at: str | None = None,
+                 allow_legacy_lifecycle: bool = False) -> dict:
     """Record one clarification round and its questions; idempotent.
 
     The caller must own the transaction: this function never commits.  A
@@ -257,6 +305,11 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
                 "WHERE round_id=?", (existing["id"],)).fetchone()["n"]),
         }
 
+    validated: list[tuple[dict, str | None, bool | None]] = []
+    for ordinal, question in enumerate(questions or [], start=1):
+        dimension, blocking = _lifecycle_question(
+            question, ordinal, allow_legacy=allow_legacy_lifecycle)
+        validated.append((question, dimension, blocking))
     resolved_no = _next_round_no(conn, task_id, round_no)
     round_id = new_id()
     stamp = created_at or now_iso()
@@ -270,16 +323,18 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
          1 if format_valid else 0, diagnostic, stamp))
 
     used: set[str] = set()
-    for ordinal, question in enumerate(questions or [], start=1):
+    for ordinal, (question, dimension, blocking) in enumerate(
+            validated, start=1):
         question_id = _question_identity(question, ordinal, used)
         conn.execute(
             "INSERT INTO clarification_questions "
             "(id, round_id, task_id, question_id, ordinal, text, dimension, "
-            " options_json, recommended, why, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " blocking, options_json, recommended, why, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (new_id(), round_id, task_id, question_id, ordinal,
              str(question.get("text") or ""),
-             _dimension_key(question.get("dimension")),
+             dimension,
+             None if blocking is None else (1 if blocking else 0),
              jdumps(question.get("options") or []),
              question.get("recommend"),
              question.get("why"),
@@ -601,6 +656,67 @@ def _covered_dimensions(conn: sqlite3.Connection, task_id: str) -> list[str]:
     return [dim for dim in CLARIFICATION_DIMENSIONS if dim in covered]
 
 
+def _unclassified_question_count(conn: sqlite3.Connection,
+                                 task_id: str) -> int:
+    """Questions with missing/unknown/``other`` dimension (#462).
+
+    Ledger rows are the historical source of truth; legacy brief questions
+    materialized into ``clarification_question_records`` lack dimensions too.
+    Rows already mirrored from the ledger (``source='ledger'``) are not counted
+    twice. No dimension is ever inferred from question text.
+    """
+    ledger_rows = conn.execute(
+        "SELECT dimension, text FROM clarification_questions WHERE task_id=?",
+        (task_id,)).fetchall()
+    count = sum(
+        1 for row in ledger_rows
+        if _dimension_key(row["dimension"]) == NON_COVERING_DIMENSION)
+    ledger_texts = {
+        _collapse_whitespace(row["text"]) for row in ledger_rows
+        if str(row["text"] or "").strip()}
+    try:
+        record_rows = conn.execute(
+            "SELECT dimension, text FROM clarification_question_records "
+            "WHERE task_id=? AND COALESCE(source,'') <> 'ledger'",
+            (task_id,)).fetchall()
+    except sqlite3.OperationalError:
+        record_rows = []
+    for row in record_rows:
+        if _dimension_key(row["dimension"]) != NON_COVERING_DIMENSION:
+            continue
+        text = _collapse_whitespace(row["text"])
+        if text and text in ledger_texts:
+            continue
+        count += 1
+    return count
+
+
+def coverage(conn: sqlite3.Connection, task_id: str, *,
+             strict: bool = False) -> dict:
+    """Measurable coverage read model (#462).
+
+    Coverage answers only "was a structured question asked and answered for
+    this dimension". Any historical unclassified question makes the task
+    unmeasurable: no per-dimension gap conclusions are emitted. Strict gaps use
+    process wording in callers and never block confirmation.
+    """
+    covered = _covered_dimensions(conn, task_id)
+    unclassified = _unclassified_question_count(conn, task_id)
+    measurable = unclassified == 0
+    gaps: list[dict] = []
+    if strict and measurable:
+        gaps = [
+            {"dimension": dim, "reason": "no_answered_question"}
+            for dim in STRICT_COVERAGE_DIMENSIONS if dim not in covered
+        ]
+    return {
+        "measurable": measurable,
+        "covered": covered,
+        "gaps": gaps,
+        "unclassified_questions": unclassified,
+    }
+
+
 def _round_totals(conn: sqlite3.Connection, task_id: str) -> tuple[int, int]:
     """(highest round_no, recorded round rows); both 0 when there are none."""
     row = conn.execute(
@@ -726,17 +842,16 @@ def summary(conn: sqlite3.Connection, task_id: str, *,
             strict: bool = False) -> dict:
     """Lightweight read model embedded in clarification state.
 
-    ``covered_dimensions`` exposes the answered-dimension set for every task.
-    ``coverage_warnings`` is non-empty only for strict tasks and lists each
-    required dimension (constraints/risks/acceptance) with no answer covering
-    it; it is informational and never blocks confirmation.
+    ``coverage`` is the structured measurable coverage projection (#462):
+    ``measurable`` is false when historical unclassified questions exist;
+    ``covered`` lists answered linked structured dimensions; strict ``gaps``
+    are informational and never block confirmation. Compatibility fields
+    ``covered_dimensions`` / ``coverage_warnings`` mirror the same data.
     """
     rounds, recorded_rounds = _round_totals(conn, task_id)
     counts = _summary_counts(conn, task_id)
-    covered = _covered_dimensions(conn, task_id)
-    warnings = [] if not strict else [
-        dim for dim in STRICT_COVERAGE_DIMENSIONS if dim not in covered
-    ]
+    coverage_data = coverage(conn, task_id, strict=strict)
+    warnings = [gap["dimension"] for gap in coverage_data["gaps"]]
     has_records = recorded_rounds > 0
     result = {
         "rounds": rounds,
@@ -749,8 +864,9 @@ def summary(conn: sqlite3.Connection, task_id: str, *,
         "recommended_questions": counts["recommended_questions"],
         "recommendations_answered": counts["recommendations_answered"],
         "recommendations_accepted": counts["recommendations_accepted"],
-        "covered_dimensions": covered,
+        "covered_dimensions": coverage_data["covered"],
         "coverage_warnings": warnings,
+        "coverage": coverage_data,
         "recommendations_declined": counts["recommendations_declined"],
         "brief_changes": counts["brief_changes"],
         "assumption_changes": counts["assumption_changes"],
@@ -780,11 +896,13 @@ def _question_row(row: sqlite3.Row, answer: dict | None = None) -> dict:
     options = jloads(row["options_json"], [])
     if not isinstance(options, list):
         options = []
+    blocking = row["blocking"]
     return {
         "question_id": row["question_id"],
         "ordinal": int(row["ordinal"] or 0),
         "text": row["text"],
         "dimension": row["dimension"],
+        "blocking": None if blocking is None else bool(blocking),
         "options": options,
         "recommended": row["recommended"],
         "why": row["why"],

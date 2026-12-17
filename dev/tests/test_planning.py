@@ -198,6 +198,8 @@ def test_restart_running_workflow_keeps_history(tmp_path):
 
 def test_planning_protocol_handles_brief_commitments_and_blockers():
     from anvil.graph.render import PLANNING_PROTOCOL
-    for needle in ("简报 → workflow 交接", "跨轮阻塞处理", "已接受",
-                   "[阻塞]", "不得提交 workflow 草案"):
+    for needle in ("简报 → workflow 交接", "跨轮阻塞处理", "question_decisions",
+                   "阻塞性问题", "不得提交 workflow 草案"):
         assert needle in PLANNING_PROTOCOL, needle
+    assert "[已接受]" not in PLANNING_PROTOCOL
+    assert "[阻塞]" not in PLANNING_PROTOCOL

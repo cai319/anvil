@@ -132,6 +132,7 @@
     "clarification_questions",
     "clarification_answers",
     "clarification_brief_deltas",
+    "clarification_question_records",
     "run_deliveries",
     "background_jobs",
     "lesson_consolidation_shadow"
@@ -273,18 +274,44 @@
       ],
       "writer": "anvil.services.clarification_ledger.record_brief_delta"
     },
+    "clarification_question_records": {
+      "columns": [
+        "status",
+        "blocking",
+        "proposed_by",
+        "decided_by",
+        "decided_at",
+        "folded_into_json",
+        "evidence_json"
+      ],
+      "fact": "task-scoped clarification question lifecycle (blocking/open/accepted/resolved), human/cindy decision actor/time, folded-into target and audit evidence",
+      "guard": "legacy brief strings materialize idempotently under UNIQUE(task_id, source_key); accepted/resolved are terminal; accept/resolve UPDATEs are CAS-guarded on the prior status; only human commands accept/confirm, confirm accepts open questions and confirms in one transaction; hard task delete cascades only via brief_session.delete_for_task",
+      "modules": [
+        "anvil.services.brief_session"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_brief_session.py",
+        "tests/api/test_clarification_api.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.brief_session"
+    },
     "clarification_questions": {
       "columns": [
         "question_id",
         "ordinal",
         "text",
         "dimension",
+        "blocking",
         "options_json",
         "recommended",
         "why"
       ],
-      "fact": "question snapshot (text, dimension, options, recommended, why) captured when the round is recorded",
-      "guard": "written only with a new round; UNIQUE(round_id, question_id) and UNIQUE(round_id, ordinal); generated ids q<ordinal> with a numeric suffix on collision",
+      "fact": "question snapshot (text, dimension, blocking, options, recommended, why) captured when the round is recorded",
+      "guard": "written only with a new round; UNIQUE(round_id, question_id) and UNIQUE(round_id, ordinal); generated ids q<ordinal> with a numeric suffix on collision; new questions must declare a fixed-enum dimension (not other) and boolean blocking",
       "modules": [
         "anvil.services.clarification_ledger"
       ],
