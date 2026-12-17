@@ -203,13 +203,13 @@ def _brief_block(conn: sqlite3.Connection, task: dict | None, stage: str) -> str
     return "## 当前简报草稿\n尚无；本轮开始建立。"
 
 
-def _clarify_state_block(conn: sqlite3.Connection, task: dict | None) -> str:
-    """Server-injected remaining blocking/open questions + state summary (#461)."""
-    from . import brief_session
-
-    task_id = (task or {}).get("id")
+def _clarify_state_injection(conn: sqlite3.Connection,
+                             task_id: str | None) -> str:
+    """Single clarify-state injection seam for cold and warm wake packets."""
     if not task_id:
         return ""
+    from . import brief_session
+
     try:
         state = brief_session.readonly_state(conn, task_id)
     except Exception:  # noqa: BLE001 —— 状态注入失败不阻断唤醒
@@ -217,6 +217,11 @@ def _clarify_state_block(conn: sqlite3.Connection, task: dict | None) -> str:
     if str(state.get("status") or "none") not in ("in_progress", "stale"):
         return ""
     return brief_session.render_clarify_state_context(state)
+
+
+def _clarify_state_block(conn: sqlite3.Connection, task: dict | None) -> str:
+    """Server-injected remaining blocking/open questions + state summary (#461)."""
+    return _clarify_state_injection(conn, (task or {}).get("id"))
 
 
 def _roster_block(conn: sqlite3.Connection, task_id: str | None) -> str:
@@ -551,15 +556,10 @@ def _warm_state_block(conn: sqlite3.Connection, task: dict | None,
                     f"  - 当前/下一步：{step.get('step_id')} {step.get('title')}"
                     f"（{step.get('role_slug')}，{step.get('status')}）")
         if status in ("in_progress", "stale"):
-            try:
-                from . import brief_session
-                q_state = brief_session.readonly_state(conn, task_id)
-                context = brief_session.render_clarify_state_context(q_state)
-                if context:
-                    lines.append("")
-                    lines.append(context)
-            except Exception:  # noqa: BLE001 —— 问题状态注入失败不阻断增量唤醒
-                pass
+            context = _clarify_state_injection(conn, task_id)
+            if context:
+                lines.append("")
+                lines.append(context)
     # 只有状态本身：没有实际状态行时不要产出空块。
     return "\n".join(lines) if len(lines) > 1 else ""
 

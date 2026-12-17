@@ -33,7 +33,8 @@ export function clarificationStatusLabel(state: ClarificationState): string {
   return state.status_label || STATUS_FALLBACK[state.status] || state.status;
 }
 
-function normalizeQuestion(
+/** Normalize a projected state entry (not a raw message block). */
+function normalizeProjectedQuestion(
   item: ClarificationQuestionRecord | string,
   status: ClarificationQuestionRecord["status"],
   index: number,
@@ -53,7 +54,7 @@ function normalizeGroup(
   items: ReadonlyArray<ClarificationQuestionRecord | string> | undefined,
   status: ClarificationQuestionRecord["status"],
 ): ClarificationQuestionRecord[] {
-  return (items ?? []).map((item, index) => normalizeQuestion(item, status, index));
+  return (items ?? []).map((item, index) => normalizeProjectedQuestion(item, status, index));
 }
 
 export function briefQuestions(state: ClarificationState): ClarificationQuestions {
@@ -170,4 +171,27 @@ export function effectiveBriefState(
   validated: ClarificationState | null,
 ): ClarificationState {
   return editing && validated ? validated : state;
+}
+
+/**
+ * Confirm carries explicit accept intent when only non-blocking open questions
+ * remain; the backend accepts them and confirms in one transaction. When the
+ * gate is disabled (blocking/missing fields) no accept intent is sent.
+ */
+export function confirmAcceptIntent(state: ClarificationState): boolean {
+  if (!gateCanConfirm(state)) return false;
+  const reasons = state.gate?.reasons ?? [];
+  if (reasons.some((reason) => reason.code !== "unaccepted_questions")) {
+    return false;
+  }
+  return reasons.some((reason) => reason.code === "unaccepted_questions")
+    || briefQuestions(state).open.length > 0;
+}
+
+/** Version token sent with commands so concurrent changes return 409. */
+export function expectedVersionOf(
+  state: ClarificationState,
+): number | undefined {
+  const version = state.version ?? state.brief_version;
+  return typeof version === "number" ? version : undefined;
 }

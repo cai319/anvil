@@ -13,7 +13,9 @@ import {
   briefContentOnly,
   briefQuestions,
   clarificationStatusLabel,
+  confirmAcceptIntent,
   effectiveBriefState,
+  expectedVersionOf,
   gateCanConfirm,
   isJsonObject,
   visibleGateReasons,
@@ -169,6 +171,19 @@ function BriefSummary({
       </dd>
     </dl>
   );
+}
+
+function draftInvalidReason(
+  draftText: string,
+  validationPending: boolean,
+  validationError: string | null,
+): string | null {
+  if (!isJsonObject(draftText)) {
+    return "简报 JSON 无法解析，请修正后再点击「确认规划」";
+  }
+  if (validationError) return `草稿校验失败：${validationError}`;
+  if (validationPending) return "正在校验草稿，请稍候";
+  return null;
 }
 
 export function IntentBriefCard({
@@ -330,8 +345,12 @@ export function IntentBriefCard({
   const canConfirm = gateCanConfirm(gateState);
   const gateReasons = visibleGateReasons(gateState);
   const actionHint = actionHintText(gateState);
-  const draftInvalid = editing && (!isJsonObject(draftText) || validationPending
-    || Boolean(validationError));
+  const acceptsOpenOnConfirm = confirmAcceptIntent(gateState);
+  const expectedVersion = expectedVersionOf(state);
+  const draftError = editing
+    ? draftInvalidReason(draftText, validationPending, validationError)
+    : null;
+  const draftInvalid = Boolean(draftError);
   const hasBlocking = blockingQuestions.length > 0;
 
   const parseDraft = (): IntentBrief | null => {
@@ -367,7 +386,8 @@ export function IntentBriefCard({
 
   // human 接受开放问题以后端返回的新状态为准；不再维护本地勾选态。
   const acceptOpenQuestions = (questionIds?: string[]) => {
-    void run(async () => api.acceptClarificationQuestions(taskId, questionIds));
+    void run(async () => api.acceptClarificationQuestions(
+      taskId, questionIds, { expected_version: expectedVersion }));
   };
 
   const start = () => run(() => api.startClarification(taskId));
@@ -375,7 +395,8 @@ export function IntentBriefCard({
   const saveDraft = () => {
     const brief = parseDraft();
     if (!brief) return;
-    void run(() => api.saveClarificationDraft(taskId, brief));
+    void run(() => api.saveClarificationDraft(
+      taskId, brief, { expected_version: expectedVersion }));
   };
 
   // 工作区 brief.json 只做“查看 → 人工导入为草稿”，绝不会自动进入 DB。
@@ -408,10 +429,16 @@ export function IntentBriefCard({
       if (!parsed) return;
       brief = parsed;
     }
+    // Open-only state: confirm carries explicit accept intent so the backend
+    // accepts the non-blocking open questions and confirms atomically.
+    const acceptOpen = acceptsOpenOnConfirm;
     void run(() => api.confirmClarification(taskId, {
       brief,
       weight,
       plan_shape: planShape,
+      ...(acceptOpen ? { accept_open: true } : {}),
+      ...(expectedVersion !== undefined
+        ? { expected_version: expectedVersion } : {}),
     }));
   };
 
@@ -426,13 +453,15 @@ export function IntentBriefCard({
       danger: hasBlocking,
     });
     if (!ok) return;
-    void run(() => api.skipClarification(taskId));
+    void run(() => api.skipClarification(
+      taskId, undefined, { expected_version: expectedVersion }));
   };
 
   const saveConfirmed = () => {
     const brief = parseDraft();
     if (!brief) return;
-    void run(() => api.updateClarificationBrief(taskId, brief));
+    void run(() => api.updateClarificationBrief(
+      taskId, brief, undefined, { expected_version: expectedVersion }));
   };
 
   return (
@@ -557,15 +586,13 @@ export function IntentBriefCard({
               )}
               <button className="primary ibc-control"
                 disabled={busy || !canConfirm || draftInvalid} onClick={confirm}
-                title={draftInvalid
-                  ? !isJsonObject(draftText)
-                    ? "简报 JSON 无法解析，请修正后再点击「确认规划」"
-                    : validationError
-                      ? `草稿校验失败：${validationError}`
-                      : "正在校验草稿，请稍候"
+                title={draftError
+                  ? draftError
                   : !canConfirm
                     ? gateReasons.join("；") || "服务端门控尚未允许确认"
-                    : undefined}>
+                    : acceptsOpenOnConfirm
+                      ? "点击将同时接受待处理的开放问题并确认规划"
+                      : undefined}>
                 确认规划
               </button>
               <button className="small danger ibc-control" disabled={busy} onClick={skip}
@@ -604,22 +631,19 @@ export function IntentBriefCard({
         </div>
       </div>
 
-      {/* 禁用原因必须直接可见，不只放在 hover title 里。 */}
-      {active && !canConfirm && (gateReasons.length > 0 || draftInvalid) && (
+      {/* 禁用原因与待接受提示必须直接可见，不只放在 hover title 里。 */}
+      {active && (gateReasons.length > 0 || draftError) && (
         <ul className="ibc-gate-reasons" role="status"
-          aria-label="确认规划禁用原因">
-          {draftInvalid && (
-            <li>
-              {!isJsonObject(draftText)
-                ? "简报 JSON 无法解析，请修正后再点击「确认规划」"
-                : validationError
-                  ? `草稿校验失败：${validationError}`
-                  : "正在校验草稿，请稍候"}
-            </li>
-          )}
+          aria-label={canConfirm ? "确认规划提示" : "确认规划禁用原因"}>
+          {draftError && <li>{draftError}</li>}
           {gateReasons.map((reason, index) => (
             <li key={`${reason}-${index}`}>{reason}</li>
           ))}
+          {canConfirm && acceptsOpenOnConfirm && (
+            <li className="ibc-gate-accept-note">
+              点击「确认规划」将同时接受以上开放问题
+            </li>
+          )}
         </ul>
       )}
 

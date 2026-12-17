@@ -285,7 +285,7 @@
         "evidence_json"
       ],
       "fact": "task-scoped clarification question lifecycle (blocking/open/accepted/resolved), human/cindy decision actor/time, folded-into target and audit evidence",
-      "guard": "legacy brief strings materialize idempotently under UNIQUE(task_id, source_key); accepted/resolved are terminal; accept/resolve UPDATEs are CAS-guarded on the prior status; only human commands accept/confirm, confirm accepts open questions and confirms in one transaction",
+      "guard": "legacy brief strings materialize idempotently under UNIQUE(task_id, source_key); accepted/resolved are terminal; accept/resolve UPDATEs are CAS-guarded on the prior status; only human commands accept/confirm, confirm accepts open questions and confirms in one transaction; hard task delete cascades only via brief_session.delete_for_task",
       "modules": [
         "anvil.services.brief_session"
       ],

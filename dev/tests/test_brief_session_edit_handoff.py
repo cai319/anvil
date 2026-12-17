@@ -70,7 +70,7 @@ def test_validate_draft_uses_server_gate_without_persisting(conn):
     assert missing["ready"] is False
 
     ready = brief_session.validate_draft(conn, "T1", _brief(), actor="human")
-    assert ready["gate"]["can_confirm"] is False
+    assert ready["gate"]["can_confirm"] is True
     assert [r["code"] for r in ready["gate"]["reasons"]] == [
         "unaccepted_questions"]
     assert ready["gate"]["reasons"][0]["question_ids"] == ["q1"]
@@ -208,7 +208,7 @@ def test_stale_reentry_keeps_accepted_and_only_new_open_gates(conn):
     assert [r["code"] for r in with_new["gate"]["reasons"]] == [
         "unaccepted_questions"]
     assert with_new["gate"]["reasons"][0]["question_ids"] == ["q2"]
-    assert with_new["gate"]["can_confirm"] is False
+    assert with_new["gate"]["can_confirm"] is True
     assert with_new["action_hint"] == {
         "kind": "accept_open", "question_ids": ["q2"]}
 
@@ -388,3 +388,38 @@ def test_gate_roundtrip_survives_refresh_after_edit_and_stale(conn, tmp_path):
         assert decisions["q-new"]["decided_by"] == "human"
     finally:
         again.close()
+
+
+def test_renderers_render_only_actual_snapshot_decision_fields():
+    from anvil.services import context_packet
+
+    brief = _brief(question_decisions=[
+        {"id": "legacy-accepted", "text": "旧决定", "status": "accepted"},
+        {"id": "legacy-resolved", "text": "旧收束", "status": "resolved",
+         "folded_into": "acceptance"},
+    ])
+    block = planning._brief_block({
+        "clarification_status": "confirmed", "intent_brief": brief})
+    packet = context_packet._render_brief(brief, "confirmed")
+    for text in (block, packet):
+        assert "旧决定" in text
+        assert "旧收束" in text
+        assert "acceptance" in text
+        # Unknown/legacy fields are omitted, never fabricated (only the
+        # actual id remains in the detail suffix).
+        assert "时间未记录" not in text
+        assert "接受于" not in text
+        assert "收束于" not in text
+        assert "cindy" not in text
+        assert "旧决定（id=legacy-accepted）" in text
+        assert "旧收束 → acceptance（id=legacy-resolved）" in text
+
+    # Actual snapshot fields are rendered verbatim when present.
+    known = _brief(question_decisions=[
+        {"id": "q1", "text": "已接受项", "status": "accepted",
+         "decided_by": "human", "decided_at": "2026-12-17T01:02:03+00:00"},
+    ])
+    known_block = planning._brief_block({
+        "clarification_status": "confirmed", "intent_brief": known})
+    assert "human 接受于 2026-12-17T01:02:03+00:00" in known_block
+    assert "时间未记录" not in known_block

@@ -93,13 +93,13 @@ def test_labels_are_complete_for_every_case():
 
 def test_brief_drafts_pass_the_production_normalizer():
     """Seeds must be usable by the same normalizer the replay harness calls."""
-    from anvil.services import clarification
+    from anvil.services import brief_session
 
     for case in _load().get("scenarios") or []:
         case_id = case.get("id")
         brief = (case.get("seed") or {}).get("brief_draft") or {}
         # Drafts are allowed to be partial; they must still be well-formed.
-        clarification._normalize_brief(brief, strict=False)
+        brief_session._normalize_brief(brief, strict=False)
 
 
 def test_brief_seeds_are_content_only_without_prefix_status():

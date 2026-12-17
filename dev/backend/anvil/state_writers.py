@@ -676,7 +676,8 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
                  "UNIQUE(task_id, source_key); accepted/resolved are terminal; "
                  "accept/resolve UPDATEs are CAS-guarded on the prior status; "
                  "only human commands accept/confirm, confirm accepts open "
-                 "questions and confirms in one transaction",
+                 "questions and confirms in one transaction; hard task delete "
+                 "cascades only via brief_session.delete_for_task",
         "tests": (
             "tests/test_brief_session.py",
             "tests/api/test_clarification_api.py",

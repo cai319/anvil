@@ -84,7 +84,8 @@ def save_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=422, detail="brief is required")
     try:
         state = services.clarification.save_draft(
-            conn, tid, brief, actor=auth.role or "cindy")
+            conn, tid, brief, actor=auth.role or "cindy",
+            expected_version=body.get("expected_version"))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
@@ -127,7 +128,12 @@ def validate_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
 def accept_clarification_questions(tid: str, body: dict | None = None,
                                    conn=Depends(get_db),
                                    auth: Auth = Depends(require_human)):
-    """human 显式接受非阻塞开放问题；返回最新 BriefState 投影。"""
+    """human 显式接受非阻塞开放问题；返回最新 BriefState 投影。
+
+    ``question_ids`` omitted/null accepts every open question; explicit empty
+    ``[]`` accepts none. Optional ``expected_version`` rejects concurrent
+    changes with 409.
+    """
     _assert_session_task(conn, auth, tid)
     payload = body or {}
     question_ids = payload.get("question_ids")
@@ -138,7 +144,8 @@ def accept_clarification_questions(tid: str, body: dict | None = None,
             conn, tid,
             question_ids=question_ids,
             actor="human",
-            reason=str(payload.get("reason") or "") or None)
+            reason=str(payload.get("reason") or "") or None,
+            expected_version=payload.get("expected_version"))
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:
@@ -193,7 +200,12 @@ def resolve_clarification_question(tid: str, body: dict,
 def confirm_clarification(tid: str, body: dict, request: Request,
                           response: Response,
                           conn=Depends(get_db), auth: Auth = Depends(require_human)):
-    """human 确认简报：写版本/强度，自动启动 planner run。"""
+    """human 确认简报：写版本/强度，自动启动 planner run。
+
+    规范接受意图为 ``accept_open`` / ``accept_open_question_ids``；旧客户端
+    的 ``acknowledge_open_questions=true`` 作为兼容别名映射为 ``accept_open``。
+    可选 ``expected_version`` 与当前版本不一致时返回 409。
+    """
     _assert_session_task(conn, auth, tid)
     task = services.tasks.get(conn, tid)
     if task is None:
@@ -201,12 +213,10 @@ def confirm_clarification(tid: str, body: dict, request: Request,
     planner = _clarification_planner(conn, task)
     accept_open = body.get("accept_open")
     if accept_open is None:
-        # 兼容旧客户端：旧的勾选布尔等价于显式接受全部 open 问题。
-        accept_open = bool(body.get("acknowledge_open_questions")
-                           or body.get("accept_open_questions"))
+        # Legacy compatibility: the pre-#458 checkbox flag is equivalent to
+        # explicit acceptance of every open question.
+        accept_open = bool(body.get("acknowledge_open_questions"))
     accept_ids = body.get("accept_open_question_ids")
-    if accept_ids is None:
-        accept_ids = body.get("question_ids")
     if accept_ids is not None and (
             not isinstance(accept_ids, list)
             or any(not isinstance(item, str) for item in accept_ids)):
@@ -245,7 +255,8 @@ def skip_clarification(tid: str, request: Request, response: Response,
     try:
         services.clarification.skip(
             conn, tid, actor="human",
-            reason=str((body or {}).get("reason") or "") or None)
+            reason=str((body or {}).get("reason") or "") or None,
+            expected_version=(body or {}).get("expected_version"))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     run = _start_planner_run(
@@ -272,7 +283,8 @@ def edit_clarification_brief(tid: str, body: dict, request: Request,
         raise HTTPException(status_code=422, detail="brief is required")
     try:
         services.clarification.update_brief(
-            conn, tid, brief, actor="human", reason=body.get("reason"))
+            conn, tid, brief, actor="human", reason=body.get("reason"),
+            expected_version=body.get("expected_version"))
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:

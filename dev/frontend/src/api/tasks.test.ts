@@ -453,6 +453,43 @@ describe("clarification brief session API shapes", () => {
     });
   });
 
+  it("sends explicit empty ids and expected_version on accept; None stays omitted", async () => {
+    const { tasksApi } = await import("./tasks");
+    await tasksApi.acceptClarificationQuestions("T-1", [], { expected_version: 7 });
+    let [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/clarification/questions/accept");
+    expect(JSON.parse(String(init.body))).toEqual({
+      question_ids: [],
+      expected_version: 7,
+    });
+
+    await tasksApi.acceptClarificationQuestions("T-1", undefined, { expected_version: 7 });
+    [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ expected_version: 7 });
+  });
+
+  it("sends expected_version on draft, edit and skip commands", async () => {
+    const { tasksApi } = await import("./tasks");
+    await tasksApi.saveClarificationDraft("T-1", { goal: "g" }, { expected_version: 3 });
+    let [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      brief: { goal: "g" },
+      expected_version: 3,
+    });
+
+    await tasksApi.updateClarificationBrief(
+      "T-1", { goal: "g" }, undefined, { expected_version: 5 });
+    [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      brief: { goal: "g" },
+      expected_version: 5,
+    });
+
+    await tasksApi.skipClarification("T-1", undefined, { expected_version: 6 });
+    [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ expected_version: 6 });
+  });
+
   it("confirms with structured accept intent instead of the legacy ack flag", async () => {
     const { tasksApi } = await import("./tasks");
     await tasksApi.confirmClarification("T-1", {

@@ -1274,8 +1274,9 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     # Clarification ledger rows are append-only while the task exists; physical
     # task deletion is the only cleanup path (answers may be tied to activities,
     # which the cascade above already removed).
-    from .. import clarification_ledger
+    from .. import brief_session, clarification_ledger
     clarification_ledger.delete_for_task(conn, tid)
+    brief_session.delete_for_task(conn, tid)
     # Role evaluations are append-only while the task exists; physical task
     # deletion is the only cleanup path.
     role_eval_hooks.delete_for_task(conn, tid)

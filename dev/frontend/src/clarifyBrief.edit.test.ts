@@ -49,7 +49,7 @@ function state(overrides: Partial<ClarificationState> = {}): ClarificationState 
       resolved: [],
     },
     gate: {
-      can_confirm: false,
+      can_confirm: true,
       reasons: [
         { code: "unaccepted_questions", question_ids: ["q-new"] },
       ],
@@ -148,7 +148,10 @@ describe("IntentBriefCard post-confirm / stale handoff rendering", () => {
     expect(html).toContain("已接受：旧浏览器不覆盖");
     expect(html).toContain("还有待接受的开放问题：新开放问题");
     expect(html).not.toContain("还有待接受的开放问题：旧浏览器不覆盖");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>确认规划<\/button>/);
+    // Open-only state keeps confirm reachable (accept-and-confirm) and shows
+    // the unaccepted reason as a visible notice.
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>确认规划<\/button>/);
+    expect(html).toContain("点击「确认规划」将同时接受以上开放问题");
   });
 
   it("edits brief content only and never seeds question state into the editor", () => {

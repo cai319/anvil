@@ -66,11 +66,6 @@ export function dimensionLabel(dimension: string): string {
   return DIMENSION_LABELS[dimension] ?? dimension;
 }
 
-/** 固定维度词表的中文标签；未知值原样返回。 */
-export function coverageWarningLabel(dimension: string): string {
-  return dimensionLabel(dimension);
-}
-
 export type QuestionStatusLabelKey =
   | "blocking" | "open" | "accepted" | "resolved";
 

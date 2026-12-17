@@ -136,6 +136,35 @@ describe("IntentBriefCard renders BriefState projection", () => {
     expect(readyHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>确认规划<\/button>/);
   });
 
+  it("enables confirm for open-only questions with visible notice and accept intent", () => {
+    const html = render(briefState({
+      questions: {
+        blocking: [],
+        open: [
+          { id: "q-open", text: "是否支持 SSO", status: "open", blocking: false, dimension: "non_goals" },
+        ],
+        accepted: [],
+        resolved: [],
+      },
+      gate: {
+        can_confirm: true,
+        reasons: [
+          { code: "unaccepted_questions", question_ids: ["q-open"] },
+        ],
+      },
+      can_confirm: true,
+      action_hint: { kind: "accept_open", question_ids: ["q-open"] },
+    }));
+    // Confirm is reachable; the reason stays visible as a notice and the
+    // click accepts the open questions atomically.
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>确认规划<\/button>/);
+    expect(html).toContain("还有待接受的开放问题：是否支持 SSO");
+    expect(html).toContain('aria-label="确认规划提示"');
+    expect(html).toContain("点击「确认规划」将同时接受以上开放问题");
+    // Separate per-question accept remains available.
+    expect(html).toContain("接受开放问题");
+  });
+
   it("enables confirm when every question is accepted and shows no unaccepted reason", () => {
     const html = render(briefState({
       brief: {

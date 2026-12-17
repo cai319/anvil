@@ -72,26 +72,46 @@ def _dimension_key(value: object) -> str:
     return key if key in CLARIFICATION_DIMENSIONS else "other"
 
 
-def _lifecycle_question(question: object, index: int) -> tuple[str, bool]:
-    """Validate structured metadata for a new clarification question (#461).
+def validate_question_lifecycle(
+        question: object, index: int = 1, *,
+        allow_legacy: bool = False) -> tuple[str | None, bool | None]:
+    """Single contract helper for clarification question lifecycle metadata (#461).
 
-    New rows must declare a fixed-enum dimension (never ``other``) and a
-    boolean blocking flag. Historical rows with NULL metadata are read-side
-    only and never written through this path.
+    New questions must declare a fixed-enum ``dimension`` (never ``other``)
+    and a boolean ``blocking`` flag. Historical/backfill rows may predate that
+    contract: with ``allow_legacy=True`` missing/unknown metadata is preserved
+    as ``None`` (unclassified) instead of rejected, so historical rounds and
+    answers stay readable and coverage is honestly unmeasurable.
     """
     if not isinstance(question, dict):
         raise ValueError(f"question {index} must be an object")
-    dimension = str(question.get("dimension") or "").strip().lower()
+    raw_dimension = question.get("dimension")
+    dimension = str(raw_dimension or "").strip().lower()
+    raw_blocking = question.get("blocking")
+    if allow_legacy:
+        if dimension in CLARIFICATION_DIMENSIONS:
+            safe_dimension: str | None = dimension
+        else:
+            safe_dimension = None
+        safe_blocking: bool | None = (
+            raw_blocking if isinstance(raw_blocking, bool) else None)
+        return safe_dimension, safe_blocking
     if dimension not in STRUCTURED_DIMENSIONS:
         raise ValueError(
             f"question {index} dimension must be one of "
             f"{', '.join(STRUCTURED_DIMENSIONS)} (got "
-            f"{question.get('dimension')!r})")
-    blocking = question.get("blocking")
-    if not isinstance(blocking, bool):
+            f"{raw_dimension!r})")
+    if not isinstance(raw_blocking, bool):
         raise ValueError(
-            f"question {index} blocking must be a boolean (got {blocking!r})")
-    return dimension, blocking
+            f"question {index} blocking must be a boolean (got {raw_blocking!r})")
+    return dimension, raw_blocking
+
+
+def _lifecycle_question(
+        question: object, index: int, *,
+        allow_legacy: bool = False) -> tuple[str | None, bool | None]:
+    return validate_question_lifecycle(
+        question, index, allow_legacy=allow_legacy)
 
 
 def _collapse_whitespace(value: object) -> str:
@@ -208,8 +228,8 @@ def delete_for_task(conn: sqlite3.Connection, task_id: str) -> None:
     The caller owns the transaction; this never commits.
     """
     tid = str(task_id)
-    conn.execute(
-        "DELETE FROM clarification_question_records WHERE task_id=?", (tid,))
+    # ``clarification_question_records`` is owned by ``brief_session``; task
+    # deletion calls ``brief_session.delete_for_task`` alongside this helper.
     conn.execute("DELETE FROM clarification_brief_deltas WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM clarification_answers WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM clarification_questions WHERE task_id=?", (tid,))
@@ -265,7 +285,8 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
                  round_no: int | None = None,
                  format_valid: bool = True,
                  diagnostic: str | None = None,
-                 created_at: str | None = None) -> dict:
+                 created_at: str | None = None,
+                 allow_legacy_lifecycle: bool = False) -> dict:
     """Record one clarification round and its questions; idempotent.
 
     The caller must own the transaction: this function never commits.  A
@@ -284,9 +305,10 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
                 "WHERE round_id=?", (existing["id"],)).fetchone()["n"]),
         }
 
-    validated: list[tuple[dict, str, bool]] = []
+    validated: list[tuple[dict, str | None, bool | None]] = []
     for ordinal, question in enumerate(questions or [], start=1):
-        dimension, blocking = _lifecycle_question(question, ordinal)
+        dimension, blocking = _lifecycle_question(
+            question, ordinal, allow_legacy=allow_legacy_lifecycle)
         validated.append((question, dimension, blocking))
     resolved_no = _next_round_no(conn, task_id, round_no)
     round_id = new_id()
@@ -311,7 +333,8 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (new_id(), round_id, task_id, question_id, ordinal,
              str(question.get("text") or ""),
-             dimension, 1 if blocking else 0,
+             dimension,
+             None if blocking is None else (1 if blocking else 0),
              jdumps(question.get("options") or []),
              question.get("recommend"),
              question.get("why"),

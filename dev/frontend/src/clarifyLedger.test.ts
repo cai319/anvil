@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   coverageNotice,
-  coverageWarningLabel,
   dimensionLabel,
   questionStatusLabel,
   resolveQuestionIds,
@@ -13,13 +12,13 @@ import {
 } from "./clarifyLedger";
 import { CoverageWarningNotice } from "./components/ClarificationScopeControls";
 
-describe("coverageWarningLabel", () => {
+describe("dimensionLabel", () => {
   it("maps the fixed vocabulary and falls back to the raw value", () => {
-    expect(coverageWarningLabel("constraints")).toBe("约束");
-    expect(coverageWarningLabel("risks")).toBe("风险");
-    expect(coverageWarningLabel("acceptance")).toBe("验收");
-    expect(coverageWarningLabel("delivery_basis")).toBe("交付基础");
-    expect(coverageWarningLabel("unknown")).toBe("unknown");
+    expect(dimensionLabel("constraints")).toBe("约束");
+    expect(dimensionLabel("risks")).toBe("风险");
+    expect(dimensionLabel("acceptance")).toBe("验收");
+    expect(dimensionLabel("delivery_basis")).toBe("交付基础");
+    expect(dimensionLabel("unknown")).toBe("unknown");
   });
 
   it("exposes dimension and question status labels", () => {

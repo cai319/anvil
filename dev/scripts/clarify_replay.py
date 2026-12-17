@@ -15,7 +15,7 @@
 - 问题块按澄清结构化契约解析：每题必须带固定枚举 ``dimension`` 与布尔
   ``blocking``（``mention_intent.parse_question_block(..., lifecycle=True)``）；
   不要求、也不采信模型输出的 ``[阻塞]`` / ``[已接受]`` 文本前缀；
-- 解析复用现有 ``clarification._normalize_brief`` 与问题生命周期语义；
+- 解析复用现有 ``brief_session._normalize_brief`` 与问题生命周期语义；
   「能否确认」按结构化问题状态计算，模型写入的 ``[已接受]`` 绝不当作 human
   接受；离线 seed 的问题状态与覆盖度来自服务端 ``BriefState`` 投影
   （覆盖度复用 ``clarification_ledger.coverage()`` 口径）；
@@ -628,7 +628,7 @@ def parse_model_output(output: str) -> dict:
         normalize_error = "no final brief JSON found"
     else:
         try:
-            normalized = clarification._normalize_brief(
+            normalized = brief_session._normalize_brief(
                 brief_raw, strict=False)
         except ValueError as exc:
             normalize_error = str(exc)

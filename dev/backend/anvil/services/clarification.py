@@ -10,33 +10,18 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from pathlib import Path
-from typing import Any
-
-from .. import config, run_status
+from .. import run_status
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import (brief_session, clarification_ledger, ledger, mention_intent,
                roles as roles_service, task_workspace, tasks as tasks_service,
                weights)
 from .mention_intent import MentionContext, payload_with_intent
-from .brief_session import (  # noqa: F401 - compatibility surface
-    ACCEPTED_OPEN_PREFIX, ACTIVE_STATUSES, BASIS_FIELDS, BLOCKING_OPEN_PREFIX,
-    BRIEF_KEYS, CLARIFY_MARKER, CONFIRM_REQUIRED_LIST, CONFIRM_REQUIRED_TEXT,
-    CONTENT_LIST_FIELDS, LEGACY_PLAN_SHAPES, LIST_FIELDS, PLAN_SHAPES,
-    QUESTION_BLOCK_RE, QUESTION_STATUSES, ROUND_MISMATCH_EVENT, STATUSES,
-    TEXT_FIELDS, BriefSession, _has_active_run, _has_execution_run,
-    _has_malformed_question_block, _has_pending_draft, _is_strict_weight,
-    _is_subtask, _is_thinking, _max_rounds, _mention_rows, _next_version,
-    _normalize_brief, _present_plan_shape, _project_round_from_ledger,
-    _question_block_questions, _record_version, _render_markdown,
-    _require_human, _require_task, _resolve_planner, _rounds_any_mention,
-    _task_effective_weight, _audit_round_mismatch_once, accept_open_questions,
-    accept_questions, basis_hash, brief_ready, can_clarify, confirm,
-    count_question_rounds, get_state, has_workflow, mark_stale,
-    materialize_questions, open_question_marker, owns_transaction,
-    project_brief, propose_questions, question_round_count,
-    recover_after_failed_run, resolve_question, save_draft, skip,
-    split_open_questions, start, sync_question_rounds, update_brief,
+from .brief_session import (  # noqa: F401 - public compatibility surface
+    ACTIVE_STATUSES, CLARIFY_MARKER, ROUND_MISMATCH_EVENT,
+    accept_open_questions,
+    brief_ready, can_clarify, confirm, get_state, has_workflow, mark_stale,
+    open_question_marker, recover_after_failed_run, resolve_question,
+    save_draft, skip, split_open_questions, start, update_brief,
     validate_draft,
 )
 
@@ -59,10 +44,6 @@ class BriefExpiredError(RuntimeError):
     def __init__(self, reason: str):
         super().__init__(f"brief changed: {reason}")
         self.reason = reason
-
-
-def _flag_on() -> bool:
-    return bool(getattr(config, "CINDY_CLARIFICATION_ENABLED", True))
 
 
 # ---- 规划 run brief pin 一致性守卫（v1.81 #282） --------------------------
@@ -145,15 +126,6 @@ def fail_run_for_brief_change(conn: sqlite3.Connection, run: dict,
     return True
 
 
-def _reject_blocking_open_questions(brief: dict | None) -> None:
-    blocking = split_open_questions(brief)["blocking"]
-    if blocking:
-        raise ValueError(
-            "阻塞性开放问题未解决，不能点击「确认规划」："
-            + "；".join(blocking[:3])
-            + ("…" if len(blocking) > 3 else ""))
-
-
 # ---- 工作区简报：只读预览 + 人工确认后导入 --------------------------------
 
 WORKSPACE_BRIEF_CANDIDATES = ("brief.json", ".anvil/intent-brief.json")
@@ -161,7 +133,7 @@ WORKSPACE_BRIEF_MAX_BYTES = 256_000
 
 
 def preview_workspace_brief(conn: sqlite3.Connection, task_id: str) -> dict:
-    _require_task(conn, task_id)
+    brief_session._require_task(conn, task_id)
     workspace = task_workspace.path_for(task_id)
     for rel in WORKSPACE_BRIEF_CANDIDATES:
         path = workspace / rel
@@ -202,11 +174,11 @@ def import_workspace_brief(conn: sqlite3.Connection, task_id: str, *,
                            reviewed: bool = False,
                            actor: str = "human",
                            reason: str | None = None) -> dict:
-    _require_human(actor)
+    brief_session._require_human(actor)
     if not reviewed:
         raise ValueError(
             "workspace brief import requires reviewed=true after preview")
-    task = _require_task(conn, task_id)
+    task = brief_session._require_task(conn, task_id)
     status = str(task.get("clarification_status") or "none")
     if status != "in_progress":
         raise ConflictError(
@@ -217,8 +189,8 @@ def import_workspace_brief(conn: sqlite3.Connection, task_id: str, *,
     if not isinstance(chosen, dict):
         raise ValueError(
             preview.get("error") or "no workspace brief found to import")
-    _normalize_brief(chosen, strict=False)
-    state = save_draft(
+    brief_session._normalize_brief(chosen, strict=False)
+    state = brief_session.save_draft(
         conn, task_id, chosen, actor="human",
         reason=reason or f"imported workspace {preview.get('relative_path') or 'brief'}")
     ledger.emit(
@@ -336,10 +308,10 @@ def enforce_plan_shape(conn: sqlite3.Connection, task_id: str, tree: dict) -> No
 
 
 def read_ledger(conn: sqlite3.Connection, task_id: str) -> dict:
-    task = _require_task(conn, task_id)
+    task = brief_session._require_task(conn, task_id)
     return clarification_ledger.read(
-        conn, task_id, max_rounds=_max_rounds(),
-        strict=_is_strict_weight(_task_effective_weight(task)))
+        conn, task_id, max_rounds=brief_session._max_rounds(),
+        strict=brief_session._is_strict_weight(brief_session._task_effective_weight(task)))
 
 
 # ---- #353 历史回填 ---------------------------------------------------------
@@ -377,16 +349,16 @@ def _answer_cutoff(conn: sqlite3.Connection, task_id: str,
     return str(row["ts"]) if row is not None else None
 
 
-def _malformed_diagnostic(message: str) -> str:
+def _malformed_diagnostic(message: str, *, allow_legacy: bool = False) -> str:
     block = mention_intent.parse_question_block(
-        message, strict=False, lifecycle=True)
+        message, strict=False, lifecycle=True, allow_legacy=allow_legacy)
     return block.diagnostic or "anvil-questions block is invalid"
 
 
 def backfill_ledger(conn: sqlite3.Connection) -> dict:
     stats = {"rounds": 0, "questions": 0, "answers": 0, "unlinked": 0,
              "diagnostics": 0, "projected": 0}
-    if _rounds_any_mention():
+    if brief_session._rounds_any_mention():
         return stats
     task_rows = conn.execute(
         "SELECT DISTINCT task_id FROM activities "
@@ -419,21 +391,24 @@ def backfill_ledger(conn: sqlite3.Connection) -> dict:
             if target == "human" and role and (
                     role == planner or roles_service.is_onboarding(conn, role)):
                 block = mention_intent.parse_question_block(
-                    message, strict=False, lifecycle=True)
+                    message, strict=False, lifecycle=True, allow_legacy=True)
                 if block.questions:
                     created = clarification_ledger.record_round(
                         conn, tid, questions=list(block.questions),
                         run_id=row["run_id"], source_activity_id=activity_id,
                         format_valid=True, diagnostic=None,
-                        created_at=row["created_at"])
+                        created_at=row["created_at"],
+                        allow_legacy_lifecycle=True)
                     if created["created"]:
                         stats["rounds"] += 1
                         stats["questions"] += int(created["question_count"])
                     round_seen = True
                     continue
-                if _has_malformed_question_block(message):
+                if brief_session._has_malformed_question_block(
+                        message, allow_legacy=True):
                     stats["diagnostics"] += _emit_backfill_diagnostic(
-                        conn, tid, activity_id, _malformed_diagnostic(message))
+                        conn, tid, activity_id,
+                        _malformed_diagnostic(message, allow_legacy=True))
                 continue
             if role != "human" or not round_seen or target != planner:
                 continue
@@ -448,7 +423,7 @@ def backfill_ledger(conn: sqlite3.Connection) -> dict:
                 **clarification_ledger.legacy_answer_payload(conn, tid, message))
             stats["answers"] += int(recorded.get("recorded") or 0)
             stats["unlinked"] += int(recorded.get("unlinked") or 0)
-        if _project_round_from_ledger(conn, task) is not None:
+        if brief_session._project_round_from_ledger(conn, task) is not None:
             stats["projected"] += 1
     conn.commit()
     return stats
@@ -457,7 +432,7 @@ def backfill_ledger(conn: sqlite3.Connection) -> dict:
 def backfill_ledger_once(conn: sqlite3.Connection) -> dict:
     zeros = {"rounds": 0, "questions": 0, "answers": 0, "unlinked": 0,
              "diagnostics": 0, "projected": 0}
-    if _rounds_any_mention():
+    if brief_session._rounds_any_mention():
         return zeros
     marker = conn.execute(
         "SELECT value FROM settings WHERE key=?",
@@ -480,7 +455,7 @@ def record_human_answers(conn: sqlite3.Connection, task_id: str, *,
                          free_text: str | None = None,
                          message: str | None = None,
                          source_activity_id: int | None = None) -> dict | None:
-    task = _require_task(conn, task_id)
+    task = brief_session._require_task(conn, task_id)
     if str(task.get("clarification_status") or "none") != "in_progress":
         return None
     planner = str(task.get("planner") or "")
@@ -495,14 +470,14 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
                           actor: str, message: str | None = None,
                           run_id: str | None = None,
                           source_activity_id: int | None = None) -> int:
-    task = _require_task(conn, task_id)
+    task = brief_session._require_task(conn, task_id)
     current = int(task.get("clarification_round") or 0)
     status = str(task.get("clarification_status") or "none")
     planner = str(task.get("planner") or "")
     if not (actor == planner or roles_service.is_onboarding(conn, actor)):
         return current
     if (status == "in_progress" and message is not None
-            and not _rounds_any_mention()):
+            and not brief_session._rounds_any_mention()):
         block = mention_intent.parse_question_block(
             message, strict=False, lifecycle=True)
         if block.questions:
@@ -511,22 +486,22 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
                 questions=list(block.questions),
                 run_id=run_id,
                 source_activity_id=source_activity_id,
-                round_no=count_question_rounds(conn, task),
+                round_no=brief_session.count_question_rounds(conn, task),
                 format_valid=True,
                 diagnostic=None)
             # New structured questions become lifecycle records in the same
             # mention transaction; materialization is idempotent.
-            materialize_questions(conn, task_id)
-    round_no = sync_question_rounds(conn, task)
+            brief_session.materialize_questions(conn, task_id)
+    round_no = brief_session.sync_question_rounds(conn, task)
     if round_no > current:
         ledger.emit(
             conn, "clarification.question_round", task_id=task_id,
             actor_type="role", actor=actor,
-            payload={"round": round_no, "max_rounds": _max_rounds()})
+            payload={"round": round_no, "max_rounds": brief_session._max_rounds()})
     if (status == "in_progress" and message is not None
-            and _has_malformed_question_block(message)):
+            and brief_session._has_malformed_question_block(message)):
         diagnostic = _malformed_diagnostic(message)
-        if _rounds_any_mention():
+        if brief_session._rounds_any_mention():
             note = (
                 "Cindy 的 anvil-questions 问题块格式无效（"
                 f"{diagnostic}）；回滚开关下任意 mention 计轮，本轮仍计入"
@@ -553,7 +528,7 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
 
     if roles_service.is_onboarding(conn, planner):
         roles_service.ensure_onboarding(conn)
-    task = _require_task(conn, task_id)
+    task = brief_session._require_task(conn, task_id)
     if str(task.get("clarification_status") or "none") != "in_progress":
         raise ConflictError(
             f"task {task_id} clarification is {task.get('clarification_status')}; "
@@ -584,15 +559,15 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
         extra_where="clarification_status='in_progress'", now=now)
     if changed != 1:
         raise ConflictError("clarification state changed; retry")
-    task = _require_task(conn, task_id)
-    round_no = sync_question_rounds(conn, task)
-    max_rounds = _max_rounds()
+    task = brief_session._require_task(conn, task_id)
+    round_no = brief_session.sync_question_rounds(conn, task)
+    max_rounds = brief_session._max_rounds()
     must_conclude = round_no >= max_rounds
     if assignees is None:
         assignees = planning_service._assignees(conn, task_id)
 
-    any_mention = _rounds_any_mention()
-    prompt = CLARIFY_MARKER + "\n" + CLARIFY_PROTOCOL
+    any_mention = brief_session._rounds_any_mention()
+    prompt = brief_session.CLARIFY_MARKER + "\n" + CLARIFY_PROTOCOL
     prompt += (
         "\n\n## 当前澄清状态\n"
         f"- 已消耗的澄清轮次：{round_no}/{max_rounds}\n"

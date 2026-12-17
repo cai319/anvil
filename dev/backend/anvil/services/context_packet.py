@@ -731,28 +731,14 @@ def _render_brief(brief: dict | None, status: str) -> str:
         "- 验收：" + "；".join(map(str, brief.get("acceptance") or []))
         if brief.get("acceptance") else "- 验收：—",
     ]
-    decisions = brief.get("question_decisions") or []
-    if isinstance(decisions, list):
-        for item in decisions:
-            if not isinstance(item, dict):
-                continue
-            status_value = item.get("status")
-            who = item.get("decided_by") or ("human" if status_value == "accepted" else "cindy")
-            when = item.get("decided_at") or "时间未记录"
-            text = item.get("text") or ""
-            qid = item.get("id")
-            suffix = f"；id={qid}" if qid else ""
-            if status_value == "accepted":
-                lines.append(
-                    f"- 已接受决定：{text}（{who} 接受于 {when}{suffix}）")
-            elif status_value == "resolved":
-                folded = item.get("folded_into")
-                folded_text = (
-                    json.dumps(folded, ensure_ascii=False)
-                    if isinstance(folded, (dict, list)) else str(folded or ""))
-                lines.append(
-                    f"- 已并入简报：{text} → {folded_text}"
-                    f"（{who}，{when}{suffix}）")
+    from . import brief_session
+
+    accepted_lines, resolved_lines = (
+        brief_session.render_question_decisions(brief))
+    for line in accepted_lines:
+        lines.append(f"- 已接受决定：{line}")
+    for line in resolved_lines:
+        lines.append(f"- 已并入简报：{line}")
     return "\n".join(lines)
 
 

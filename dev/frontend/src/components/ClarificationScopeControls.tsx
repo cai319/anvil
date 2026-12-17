@@ -1,6 +1,6 @@
 import {
   coverageNotice,
-  coverageWarningLabel,
+  dimensionLabel,
   type ClarificationCoverage,
 } from "../clarifyLedger";
 
@@ -39,7 +39,7 @@ export function CoverageWarningNotice({
       <span>澄清记录（过程缺口，不阻塞确认）：</span>
       {notice.dimensions.map((dimension) => (
         <span key={dimension} className="ibc-ledger-coverage-warning">
-          尚未就结构化问题确认：{coverageWarningLabel(dimension)}
+          尚未就结构化问题确认：{dimensionLabel(dimension)}
         </span>
       ))}
     </div>

@@ -14,6 +14,7 @@ import sqlite3
 
 from .. import config, run_status
 from ..util import ConflictError, now_iso
+from . import brief_session
 from . import clarification as clarification_service
 from . import ledger
 from . import roles as roles_service
@@ -254,42 +255,19 @@ def _brief_block(task: dict) -> str:
                 + numbered)
         else:
             lines.append(f"- {label}：" + "；".join(str(v) for v in values))
-    decisions = brief.get("question_decisions") or []
-    if isinstance(decisions, list) and decisions:
+    accepted_lines, resolved_lines = (
+        brief_session.render_question_decisions(brief))
+    if accepted_lines or resolved_lines:
         lines.append(
             "- 已决定的澄清问题（human 已接受或 human 答复/编辑后收束；"
             "证据随确认快照保存）：")
-        accepted = [
-            item for item in decisions
-            if isinstance(item, dict) and item.get("status") == "accepted"]
-        resolved = [
-            item for item in decisions
-            if isinstance(item, dict) and item.get("status") == "resolved"]
-        if accepted:
+        if accepted_lines:
             lines.append(
                 "- human 已接受的问题决定（保留为已接受风险，不得改写成 acceptance）：")
-            for item in accepted:
-                who = item.get("decided_by") or "human"
-                when = item.get("decided_at") or "时间未记录"
-                qid = item.get("id")
-                suffix = f"；id={qid}" if qid else ""
-                lines.append(
-                    f"  - {item.get('text') or ''}（{who} 接受于 {when}{suffix}）")
-        if resolved:
+            lines.extend(f"  - {line}" for line in accepted_lines)
+        if resolved_lines:
             lines.append("- 已并入简报的问题决定（含收束依据）：")
-            for item in resolved:
-                who = item.get("decided_by") or "cindy"
-                when = item.get("decided_at") or "时间未记录"
-                folded = item.get("folded_into")
-                if isinstance(folded, (dict, list)):
-                    folded_text = json.dumps(folded, ensure_ascii=False)
-                else:
-                    folded_text = str(folded or "")
-                qid = item.get("id")
-                suffix = f"；id={qid}" if qid else ""
-                lines.append(
-                    f"  - {item.get('text') or ''} → 已并入 {folded_text}"
-                    f"（{who}，{when}{suffix}）")
+            lines.extend(f"  - {line}" for line in resolved_lines)
     if brief.get("weight"):
         lines.append(
             f"- 流程强度（human 确认）：{brief['weight']}"

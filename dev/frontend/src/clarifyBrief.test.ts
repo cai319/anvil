@@ -4,6 +4,8 @@ import {
   actionHintText,
   briefQuestions,
   clarificationStatusLabel,
+  confirmAcceptIntent,
+  expectedVersionOf,
   gateCanConfirm,
   isJsonObject,
   visibleGateReasons,
@@ -92,5 +94,43 @@ describe("clarify brief projection helpers", () => {
     expect(isJsonObject('{"goal":"g"}')).toBe(true);
     expect(isJsonObject("[]")).toBe(false);
     expect(isJsonObject("{bad")).toBe(false);
+  });
+});
+
+describe("confirm accept intent and expected version", () => {
+  const openQuestion = { id: "q-o", text: "待接受问题", status: "open" as const, blocking: false };
+
+  it("sends accept intent when only non-blocking open questions remain", () => {
+    const openOnly = state({
+      gate: {
+        can_confirm: true,
+        reasons: [{ code: "unaccepted_questions", question_ids: ["q-o"] }],
+      },
+      questions: { blocking: [], open: [openQuestion], accepted: [], resolved: [] },
+    });
+    expect(confirmAcceptIntent(openOnly)).toBe(true);
+
+    const blocked = state({
+      gate: {
+        can_confirm: false,
+        reasons: [
+          { code: "blocking_questions", question_ids: ["q-b"] },
+          { code: "unaccepted_questions", question_ids: ["q-o"] },
+        ],
+      },
+    });
+    expect(confirmAcceptIntent(blocked)).toBe(false);
+
+    const ready = state({
+      gate: { can_confirm: true, reasons: [] },
+      questions: { blocking: [], open: [], accepted: [], resolved: [] },
+      can_confirm: true,
+    });
+    expect(confirmAcceptIntent(ready)).toBe(false);
+  });
+
+  it("reads the expected version from the state projection", () => {
+    expect(expectedVersionOf(state({ version: 4, brief_version: 4 }))).toBe(4);
+    expect(expectedVersionOf(state({ version: undefined, brief_version: 6 }))).toBe(6);
   });
 });

@@ -89,7 +89,7 @@ def test_all_accepted_enables_confirm_without_unaccepted_reason(conn):
     ], actor="cindy")
     before = session.state()
     assert before["status"] == "in_progress"
-    assert before["gate"]["can_confirm"] is False
+    assert before["gate"]["can_confirm"] is True
     assert [r["code"] for r in before["gate"]["reasons"]] == [
         "unaccepted_questions"]
     assert before["gate"]["reasons"][0]["question_ids"] == ["q1", "q2"]
@@ -176,7 +176,7 @@ def test_model_written_accepted_prefix_is_not_human_acceptance(conn):
     assert all(
         q["decided_by"] is None and q["decided_at"] is None
         for q in state["questions"]["open"])
-    assert state["gate"]["can_confirm"] is False
+    assert state["gate"]["can_confirm"] is True
     assert [r["code"] for r in state["gate"]["reasons"]] == [
         "unaccepted_questions"]
 
@@ -187,7 +187,9 @@ def test_model_written_accepted_prefix_is_not_human_acceptance(conn):
     texts = [q["text"] for q in edited["questions"]["open"]]
     assert "编辑写入的接受" not in texts
     assert all(q["decided_by"] is None for q in edited["questions"]["open"])
-    assert edited["gate"]["can_confirm"] is False
+    assert edited["gate"]["can_confirm"] is True
+    assert [r["code"] for r in edited["gate"]["reasons"]] == [
+        "unaccepted_questions"]
 
 
 def test_non_human_cannot_accept_confirm_or_skip(conn):
@@ -212,7 +214,7 @@ def test_non_human_cannot_accept_confirm_or_skip(conn):
     assert after["status"] == before["status"] == "in_progress"
     assert after["questions"] == before["questions"]
     assert after["gate"] == before["gate"]
-    assert after["gate"]["can_confirm"] is False
+    assert after["gate"]["can_confirm"] is True
 
 
 def test_invalid_question_lifecycle_transitions_are_rejected(conn):
@@ -397,6 +399,6 @@ def test_cindy_message_text_cannot_change_status_gate_or_action_hint(conn):
         assert after["status_label"] == before["status_label"]
         assert after["action_hint"] == before["action_hint"]
         assert after["gate"] == before["gate"]
-        assert after["gate"]["can_confirm"] is False
+        assert after["gate"]["can_confirm"] is True
         assert after["questions"]["accepted"] == []
         assert [q["id"] for q in after["questions"]["open"]] == ["q-open"]

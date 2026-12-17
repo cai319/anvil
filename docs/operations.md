@@ -4,7 +4,7 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.8x（当前 v1.87.5，离线 v4→v5 转换）
+## 升级到 v1.8x（当前 v1.87.6，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
 > 后端启动与 `anvil upgrade --migrate` 都会失败关闭。v5 库不能被 1.7x 打开。
@@ -23,17 +23,33 @@
    指向新的 v5 数据目录/库，再启动后端。
 5. 自检：
    ```bash
-   anvil --version                 # 预期 anvil 1.87.5
+   anvil --version                 # 预期 anvil 1.87.6
    anvil upgrade --check           # current_version=5, conversion: up-to-date
    curl -s -H "X-Anvil-Session: <token>" http://127.0.0.1:7317/api/v1/system/meta
    anvil upgrade --doctor
    ```
 6. 回退边界：切换前源 v4 未改动，可直接回退；切换后 v5 接收的新事实不会回写 v4，
    切回会丢失这些新增事实。不要让两个版本指向同一个在线库。详见
-   `docs/migration-v1.8x.md`、`docs/v1.87.5-release.md`、`docs/v1.87.4-release.md`、`docs/v1.87.3-release.md`、
+   `docs/migration-v1.8x.md`、`docs/v1.87.6-release.md`、`docs/v1.87.5-release.md`、`docs/v1.87.4-release.md`、`docs/v1.87.3-release.md`、
    `docs/v1.87.2-release.md`、`docs/v1.87.1-release.md`、`docs/v1.87.0-release.md`、
    `docs/v1.86.0-release.md`、`docs/v1.81.0-release.md` 与
    `docs/v1.80.0-release.md`。
+
+## 升级到 v1.87.6（澄清问题生命周期与简报确认闭环）
+
+`SCHEMA_VERSION=5` 不变；新增 additive 幂等迁移（`clarification_question_records` 表、
+`clarification_questions.blocking` 与 `clarification_question_records.evidence_json` 列），
+旧 v5 库直接打开，无需离线转换或回填：
+
+1. 停止后端并备份 `data/`，更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
+2. 历史任务 `open_questions` 前缀只做读侧归一化（`[已接受]` 不等于 human 接受）；
+   历史无维度问题覆盖度显示「历史问题未标注维度，无法计算覆盖度」，不产生具体维度警告。
+3. 行为要点（详见 `docs/v1.87.6-release.md`）：`BriefSession` 持久化问题生命周期与
+   human 接受；简报卡只读系统门控与可见原因；仅有待接受开放问题时点击「确认规划」由
+   后端同事务接受并确认；确认/接受/编辑携带 `expected_version`，并发返回 409；
+   Cindy 结构化提问/收束与历史未分类覆盖度语义。
+4. 自检：`anvil --version`（预期 1.87.6）、`dev/scripts/verify-acceptance.sh`、
+   `dev/scripts/check-contracts.sh`。
 
 ## 升级到 v1.87.5（历史数据场景性能加固）
 

@@ -582,12 +582,12 @@ def test_round_counting_uses_shared_question_block_parser(conn):
 
     # The shared parser distinguishes "no block" from "invalid block"; a
     # non-empty but unrenderable list is invalid, not a count-able batch.
-    assert clarification._question_block_questions(malformed) is None
-    assert clarification._question_block_questions(empty) is None
-    assert clarification._question_block_questions(optionless) is None
-    assert clarification._has_malformed_question_block(malformed) is True
-    assert clarification._has_malformed_question_block(empty) is True
-    assert clarification._has_malformed_question_block(optionless) is True
+    assert brief_session._question_block_questions(malformed) is None
+    assert brief_session._question_block_questions(empty) is None
+    assert brief_session._question_block_questions(optionless) is None
+    assert brief_session._has_malformed_question_block(malformed) is True
+    assert brief_session._has_malformed_question_block(empty) is True
+    assert brief_session._has_malformed_question_block(optionless) is True
 
 
 def test_malformed_question_block_warns_without_counting(conn):
@@ -768,7 +768,11 @@ def test_model_accepted_prefix_is_not_human_acceptance(conn):
     assert [q["text"] for q in before["questions"]["open"]] == [
         "旧浏览器不覆盖", "legacy 未标记"]
     assert all(q["decided_by"] is None for q in before["questions"]["open"])
-    assert before["can_confirm"] is False
+    # Open-only confirmation stays reachable (confirm will atomically accept),
+    # while the unaccepted reason remains visible.
+    assert before["can_confirm"] is True
+    assert [r["code"] for r in before["gate"]["reasons"]] == [
+        "unaccepted_questions"]
     with pytest.raises(ValueError):
         clarification.confirm(conn, "T1", actor="human")
     state = clarification.confirm(
@@ -2081,3 +2085,57 @@ def test_clarification_metrics_exposed_in_state_and_summary(conn):
     ledger = clarification.read_ledger(conn, "T1")
     assert ledger["metrics"]["rounds"] == 1
     assert ledger["summary"]["metrics"]["rounds"] == 1
+
+
+# ---- #458 review fixes: historical blocks without lifecycle metadata -------
+
+_LEGACY_BLOCK_NO_META = (
+    "```anvil-questions\n"
+    '{"questions":[{"id":"old1","text":"旧问题？",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A"}]}\n```')
+
+
+def test_backfill_preserves_historical_block_without_lifecycle_metadata(conn):
+    _task(conn, workflow_weight="strict")
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEGACY_BLOCK_NO_META,
+                        run_id="r-legacy", ts=_ts(1))
+    _historical_mention(conn, "human", "cindy", "文字回答：先做最小可用",
+                        ts=_ts(2))
+
+    stats = clarification.backfill_ledger(conn)
+    assert stats["rounds"] == 1
+    assert stats["questions"] == 1
+    assert stats["diagnostics"] == 0
+    ledger = _ledger(conn)
+    question = ledger["rounds"][0]["questions"][0]
+    assert question["question_id"] == "old1"
+    assert question["dimension"] in (None, "other")
+    assert question["blocking"] is None
+    assert ledger["summary"]["coverage"] == {
+        "measurable": False,
+        "covered": [],
+        "gaps": [],
+        "unclassified_questions": 1,
+    }
+    assert ledger["summary"]["coverage_warnings"] == []
+    # The historical reply remains in the record.
+    assert ledger["summary"]["unlinked"] == 1
+
+
+def test_historical_block_without_lifecycle_metadata_still_counts_round(conn):
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEGACY_BLOCK_NO_META,
+                        run_id="r-legacy", ts=_ts(1))
+    state = clarification.get_state(conn, "T1")
+    assert state["round"] == 1
+
+
+def test_clarify_protocol_direct_planning_records_unapproved_facts():
+    from anvil.graph import render
+
+    text = render.CLARIFY_PROTOCOL
+    assert "丢弃未决项" not in text
+    assert "记录为未批准事实" in text

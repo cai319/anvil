@@ -505,6 +505,55 @@ def _question_decisions(questions: list[dict]) -> list[dict]:
     return [q for q in questions if q["status"] in ("accepted", "resolved")]
 
 
+def _decision_detail(item: dict, *, verb: str) -> str:
+    """Honest decision detail: only fields actually present in the snapshot."""
+    parts: list[str] = []
+    who = item.get("decided_by")
+    when = item.get("decided_at")
+    if who and when:
+        parts.append(f"{who} {verb}于 {when}")
+    elif who:
+        parts.append(f"{who} {verb}")
+    elif when:
+        parts.append(f"{verb}于 {when}")
+    qid = item.get("id")
+    if qid:
+        parts.append(f"id={qid}")
+    return f"（{'；'.join(parts)}）" if parts else ""
+
+
+def render_question_decisions(brief: dict | None) -> tuple[list[str], list[str]]:
+    """Render accepted/resolved decision bodies from the confirmed snapshot.
+
+    Shared by the planner prompt and context packet so both read the same
+    snapshot fields and omit unknown/legacy fields instead of fabricating
+    ``decided_by``/``decided_at``.
+    """
+    accepted: list[str] = []
+    resolved: list[str] = []
+    decisions = (brief or {}).get("question_decisions") or []
+    if not isinstance(decisions, list):
+        return accepted, resolved
+    for item in decisions:
+        if not isinstance(item, dict):
+            continue
+        status_value = item.get("status")
+        text = str(item.get("text") or "")
+        if status_value == "accepted":
+            accepted.append(
+                f"{text}{_decision_detail(item, verb='接受')}")
+        elif status_value == "resolved":
+            folded = item.get("folded_into")
+            if isinstance(folded, (dict, list)):
+                folded_text = json.dumps(folded, ensure_ascii=False)
+            else:
+                folded_text = str(folded or "")
+            resolved.append(
+                f"{text} → {folded_text}"
+                f"{_decision_detail(item, verb='收束')}")
+    return accepted, resolved
+
+
 def _insert_question_record(
         conn: sqlite3.Connection, task_id: str, *,
         question_id: str, source: str, source_key: str,
@@ -623,8 +672,12 @@ def _materialize_legacy_brief(conn: sqlite3.Connection, task_id: str,
     created = False
     text_counts = known_texts if known_texts is not None else {}
     counts: dict[str, int] = {}
-    base_ordinal = sum(
-        1 for q in _question_rows(conn, task_id)) if text_counts is None else 0
+    # Legacy rows must sort after every already-materialized record (ledger or
+    # earlier legacy rows); otherwise ordinal 0-based indexing collides.
+    max_row = conn.execute(
+        f"SELECT COALESCE(MAX(ordinal), 0) AS n FROM {_QUESTION_RECORD_TABLE} "
+        "WHERE task_id=?", (task_id,)).fetchone()
+    base_ordinal = int(max_row["n"] or 0) if max_row is not None else 0
     for index, raw in enumerate(raw_items, start=1):
         if not isinstance(raw, str):
             raw = str(raw)
@@ -718,7 +771,6 @@ def propose_questions(conn: sqlite3.Connection, task_id: str,
     used_ids = {row["id"] for row in conn.execute(
         f"SELECT id FROM {_QUESTION_RECORD_TABLE} WHERE task_id=?",
         (task_id,)).fetchall()}
-    allowed = clarification_ledger.STRUCTURED_DIMENSIONS
     with _atomic(conn):
         for ordinal, raw in enumerate(questions, start=1):
             if not isinstance(raw, dict):
@@ -726,15 +778,10 @@ def propose_questions(conn: sqlite3.Connection, task_id: str,
             text = str(raw.get("text") or "").strip()
             if not text:
                 raise ValueError("question.text is required")
-            dimension = str(raw.get("dimension") or "").strip().lower()
-            if dimension not in allowed:
-                raise ValueError(
-                    "question.dimension must be one of "
-                    f"{', '.join(allowed)} (got {raw.get('dimension')!r})")
-            blocking_flag = raw.get("blocking")
-            if not isinstance(blocking_flag, bool):
-                raise ValueError(
-                    f"question.blocking must be a boolean (got {blocking_flag!r})")
+            dimension, blocking_flag = (
+                clarification_ledger.validate_question_lifecycle(
+                    raw, ordinal))
+            assert dimension is not None and blocking_flag is not None
             status = str(raw.get("status") or "").strip().lower()
             if status in ("accepted", "resolved"):
                 raise ConflictError(f"cannot propose a question already {status}")
@@ -803,7 +850,12 @@ def _build_gate(status: str, ready: bool, missing: list[str],
             reasons.append({
                 "code": "unaccepted_questions",
                 "question_ids": [q["id"] for q in open_questions]})
-    can_confirm = status in ACTIVE_STATUSES and ready and not reasons
+    # Unaccepted non-blocking open questions do not disable confirm: the UI
+    # sends explicit accept intent and the backend accepts + confirms atomically.
+    # The reason stays in the projection as a visible notice.
+    blocking_reasons = [
+        reason for reason in reasons if reason["code"] != "unaccepted_questions"]
+    can_confirm = status in ACTIVE_STATUSES and ready and not blocking_reasons
     return {"can_confirm": can_confirm, "reasons": reasons}
 
 
@@ -1244,11 +1296,16 @@ def _accept_records(conn: sqlite3.Connection, task_id: str,
 def accept_open_questions(conn: sqlite3.Connection, task_id: str, *,
                           question_ids: list[str] | None = None,
                           actor: str = "human",
-                          reason: str | None = None) -> dict:
+                          reason: str | None = None,
+                          expected_version: int | None = None) -> dict:
     """Human explicitly accepts non-blocking open questions (persisted).
 
-    ``question_ids=None`` accepts every currently open question. Accepted is
-    terminal; blocking/resolved questions cannot be accepted.
+    Contract: ``question_ids=None`` accepts every currently open question;
+    an explicit empty list ``[]`` accepts none (no-op); a list of tokens
+    accepts exactly those open questions. Accepted is terminal; blocking and
+    resolved questions cannot be accepted. Materialization, validation and
+    status transitions share one transaction/savepoint so failures write
+    nothing.
     """
     _require_human(actor)
     task = _require_task(conn, task_id)
@@ -1256,33 +1313,36 @@ def accept_open_questions(conn: sqlite3.Connection, task_id: str, *,
     if status not in ACTIVE_STATUSES:
         raise ConflictError(
             f"task {task_id} clarification is {status}; no open questions to accept")
-    materialize_questions(
-        conn, task_id,
-        stored_brief=task.get("intent_brief")
-        if isinstance(task.get("intent_brief"), dict) else None)
-    questions = _question_rows(conn, task_id)
-    opening = [q for q in questions if q["status"] == "open"]
-    if question_ids is None or question_ids == []:
-        targets = [q["id"] for q in opening]
-    else:
-        if not isinstance(question_ids, list) or any(
-                not isinstance(item, str) for item in question_ids):
-            raise ValueError("question_ids must be a list of strings")
-        targets = []
-        for token in question_ids:
-            question = _find_question(questions, token)
-            if question["status"] == "blocking":
-                raise ValueError(
-                    f"blocking question cannot be accepted: {question['id']}")
-            if question["status"] == "resolved":
-                raise ValueError(
-                    f"resolved question is terminal: {question['id']}")
-            if question["status"] == "accepted":
-                continue
-            if question["id"] not in targets:
-                targets.append(question["id"])
+    previous_version = int(task.get("intent_brief_version") or 0)
+    _check_expected_version(previous_version, expected_version)
+    if question_ids is not None and (
+            not isinstance(question_ids, list)
+            or any(not isinstance(item, str) for item in question_ids)):
+        raise ValueError("question_ids must be a list of strings")
     now = now_iso()
     with _atomic(conn):
+        materialize_questions(
+            conn, task_id,
+            stored_brief=task.get("intent_brief")
+            if isinstance(task.get("intent_brief"), dict) else None)
+        questions = _question_rows(conn, task_id)
+        opening = [q for q in questions if q["status"] == "open"]
+        if question_ids is None:
+            targets = [q["id"] for q in opening]
+        else:
+            targets = []
+            for token in question_ids:
+                question = _find_question(questions, token)
+                if question["status"] == "blocking":
+                    raise ValueError(
+                        f"blocking question cannot be accepted: {question['id']}")
+                if question["status"] == "resolved":
+                    raise ValueError(
+                        f"resolved question is terminal: {question['id']}")
+                if question["status"] == "accepted":
+                    continue
+                if question["id"] not in targets:
+                    targets.append(question["id"])
         accepted = _accept_records(conn, task_id, targets, now=now)
         if accepted:
             ledger.emit(
@@ -1357,6 +1417,31 @@ def _human_evidence(conn: sqlite3.Connection, task_id: str,
                 "created_at": row["created_at"],
             })
     created_at = question.get("created_at")
+    # Free-text / plain-text human replies are stored as unlinked answers; they
+    # still count as human-answer evidence when they arrived after the question
+    # was recorded.
+    free_sql = (
+        "SELECT question_id, chosen_option, free_text, "
+        "accepted_recommendation, source_activity_id, created_at "
+        "FROM clarification_answers "
+        "WHERE task_id=? AND unlinked=1 AND free_text IS NOT NULL "
+        "AND TRIM(free_text) <> ''")
+    free_params: list[Any] = [task_id]
+    if created_at:
+        free_sql += " AND created_at>=?"
+        free_params.append(str(created_at))
+    free_sql += " ORDER BY rowid"
+    for row in conn.execute(free_sql, free_params).fetchall():
+        evidence.append({
+            "kind": "human_answer",
+            "question_id": row["question_id"],
+            "answer": None,
+            "free_text": row["free_text"],
+            "unlinked": True,
+            "accepted_recommendation": None,
+            "source_activity_id": row["source_activity_id"],
+            "created_at": row["created_at"],
+        })
     if created_at:
         row = conn.execute(
             "SELECT version, kind, created_at FROM task_brief_versions "
@@ -1391,26 +1476,26 @@ def resolve_question(conn: sqlite3.Connection, task_id: str,
     if str(task.get("clarification_status") or "none") not in ACTIVE_STATUSES:
         raise ConflictError("clarification is not active")
     folded_into = _validate_folded_into(folded_into)
-    materialize_questions(
-        conn, task_id,
-        stored_brief=task.get("intent_brief")
-        if isinstance(task.get("intent_brief"), dict) else None)
-    questions = _question_rows(conn, task_id)
-    question = _find_question(questions, question_id)
-    if question["status"] == "accepted":
-        raise ConflictError("accepted question is terminal and cannot be resolved")
-    if question["status"] == "resolved":
-        raise ConflictError("question is already resolved")
-    evidence = _human_evidence(conn, task_id, question, actor=actor)
-    human_evidence = [e for e in evidence
-                      if e.get("kind") in ("human_answer", "human_edit")]
-    if (question["status"] == "blocking" and actor != "human"
-            and not human_evidence):
-        raise ConflictError(
-            "blocking question requires a human answer or human edit before Cindy can resolve it")
     now = now_iso()
     decided_by = "human" if actor == "human" else "cindy"
     with _atomic(conn):
+        materialize_questions(
+            conn, task_id,
+            stored_brief=task.get("intent_brief")
+            if isinstance(task.get("intent_brief"), dict) else None)
+        questions = _question_rows(conn, task_id)
+        question = _find_question(questions, question_id)
+        if question["status"] == "accepted":
+            raise ConflictError("accepted question is terminal and cannot be resolved")
+        if question["status"] == "resolved":
+            raise ConflictError("question is already resolved")
+        evidence = _human_evidence(conn, task_id, question, actor=actor)
+        human_evidence = [e for e in evidence
+                          if e.get("kind") in ("human_answer", "human_edit")]
+        if (question["status"] == "blocking" and actor != "human"
+                and not human_evidence):
+            raise ConflictError(
+                "blocking question requires a human answer or human edit before Cindy can resolve it")
         cur = conn.execute(
             f"UPDATE {_QUESTION_RECORD_TABLE} "
             "SET status='resolved', decided_by=?, decided_at=?, "
@@ -1427,6 +1512,7 @@ def resolve_question(conn: sqlite3.Connection, task_id: str,
                      "evidence": evidence, "reason": reason})
     conn.commit()
     return get_state(conn, task_id)
+
 
 
 def _validate_accept_ids(questions: list[dict],
@@ -1455,11 +1541,15 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
             plan_shape: str | None = None,
             accept_open: bool = False,
             accept_open_question_ids: list[str] | None = None,
-            accept_open_questions: bool = False,
-            question_ids: list[str] | None = None,
-            acknowledge_open_questions: bool = False,
             actor: str = "human", reason: str | None = None,
             expected_version: int | None = None) -> dict:
+    """Confirm the brief (human only).
+
+    Canonical accept intent: ``accept_open=True`` (accept every open question)
+    or ``accept_open_question_ids=[...]``. Legacy aliases live only at the API
+    boundary. Legacy materialization and validation share the write
+    transaction so failures leave no partial rows.
+    """
     _require_human(actor)
     task = _require_task(conn, task_id)
     status = str(task.get("clarification_status") or "none")
@@ -1467,10 +1557,6 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
         raise ConflictError(f"task {task_id} clarification is {status}; cannot confirm")
     previous_version = int(task.get("intent_brief_version") or 0)
     _check_expected_version(previous_version, expected_version)
-    if bool(accept_open_questions):
-        accept_open = True
-    if accept_open_question_ids is None and question_ids is not None:
-        accept_open_question_ids = question_ids
     merged: dict[str, Any] = dict(brief if brief is not None else (
         task.get("intent_brief") if isinstance(task.get("intent_brief"), dict) else {}))
     if weight is not None:
@@ -1480,8 +1566,6 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
     for server_field in SERVER_BRIEF_FIELDS:
         merged.pop(server_field, None)
     normalized = _normalize_brief(merged, strict=True)
-    if bool(acknowledge_open_questions):
-        accept_open = True
     now = now_iso()
     version = _next_version(task)
     with _atomic(conn):
@@ -1710,18 +1794,20 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
 
 
 def _question_block_questions(message: str) -> list[Any] | None:
+    # Historical round counting reads old blocks that predate lifecycle fields.
     block = mention_intent.parse_question_block(
-        message, strict=False, lifecycle=True)
+        message, strict=False, lifecycle=True, allow_legacy=True)
     if block.status is not mention_intent.QuestionBlockStatus.RENDERABLE:
         return None
     return block.questions
 
 
-def _has_malformed_question_block(message: str) -> bool:
+def _has_malformed_question_block(message: str, *,
+                                  allow_legacy: bool = False) -> bool:
     if QUESTION_BLOCK_RE.search(message or "") is None:
         return False
     block = mention_intent.parse_question_block(
-        message, strict=False, lifecycle=True)
+        message, strict=False, lifecycle=True, allow_legacy=allow_legacy)
     return block.status is mention_intent.QuestionBlockStatus.INVALID
 
 
@@ -1750,7 +1836,7 @@ def _mention_rows(conn: sqlite3.Connection, task: dict) -> list[Any]:
             continue
         if not isinstance(payload, dict) or payload.get("target") != "human":
             continue
-        out.append((row, str(payload.get("message") or "")))
+        out.append((row, str(payload.get("message") or ""), payload))
     return out
 
 
@@ -1758,7 +1844,13 @@ def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
     any_mention = _rounds_any_mention()
     count = 0
     seen_turns: set[str] = set()
-    for row, message in _mention_rows(conn, task):
+    for row, message, payload in _mention_rows(conn, task):
+        # New invalid blocks are rejected at the write seam and carry a
+        # persisted diagnostic; they must not count via the read-side
+        # legacy-tolerant parser. Historical blocks carry no diagnostic and
+        # are still counted.
+        if not any_mention and payload.get("invalid_question"):
+            continue
         counts = any_mention or _question_block_questions(message) is not None
         if not counts:
             continue
@@ -1840,12 +1932,18 @@ def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
     return actual
 
 
-# ---- 公开模块名兼容（alias） -----------------------------------------------
+# ---- 任务删除级联 ----------------------------------------------------------
 
 
-accept_questions = accept_open_questions
-propose_content = save_draft
-edit_confirmed_content = update_brief
+def delete_for_task(conn: sqlite3.Connection, task_id: str) -> None:
+    """Delete a task's question lifecycle records (physical task deletion).
+
+    Owning-module seam for the hard-delete cleanup; ``clarification_ledger``
+    deletes its own append-only ledger tables and ``tasks.transition.delete``
+    calls both. The caller owns the transaction; this never commits.
+    """
+    conn.execute(
+        f"DELETE FROM {_QUESTION_RECORD_TABLE} WHERE task_id=?", (str(task_id),))
 
 
 class BriefSession:
@@ -1883,8 +1981,6 @@ class BriefSession:
         return save_draft(self.conn, self.task_id, brief, actor=actor,
                           reason=reason, expected_version=expected_version)
 
-    propose_content = save_draft
-
     def propose_questions(self, questions: list[dict], *, actor: str = "cindy",
                           round_id: str | None = None,
                           commit: bool = True) -> dict:
@@ -1900,25 +1996,20 @@ class BriefSession:
 
     def accept_open_questions(self, *, question_ids: list[str] | None = None,
                               actor: str = "human",
-                              reason: str | None = None) -> dict:
-        return accept_open_questions(self.conn, self.task_id,
-                                     question_ids=question_ids, actor=actor,
-                                     reason=reason)
-
-    accept_questions = accept_open_questions
+                              reason: str | None = None,
+                              expected_version: int | None = None) -> dict:
+        return accept_open_questions(
+            self.conn, self.task_id, question_ids=question_ids, actor=actor,
+            reason=reason, expected_version=expected_version)
 
     def confirm(self, *, brief: dict | None = None, weight: str | None = None,
                 plan_shape: str | None = None, accept_open: bool = False,
                 accept_open_question_ids: list[str] | None = None,
-                accept_open_questions: bool = False,
-                question_ids: list[str] | None = None,
                 actor: str = "human", reason: str | None = None,
                 expected_version: int | None = None) -> dict:
         return confirm(self.conn, self.task_id, brief=brief, weight=weight,
                        plan_shape=plan_shape, accept_open=accept_open,
                        accept_open_question_ids=accept_open_question_ids,
-                       accept_open_questions=accept_open_questions,
-                       question_ids=question_ids,
                        actor=actor, reason=reason,
                        expected_version=expected_version)
 
@@ -1932,8 +2023,6 @@ class BriefSession:
                      expected_version: int | None = None) -> dict:
         return update_brief(self.conn, self.task_id, brief, actor=actor,
                             reason=reason, expected_version=expected_version)
-
-    edit_confirmed_content = update_brief
 
     def validate_draft(self, brief: dict, *, weight: str | None = None,
                        plan_shape: str | None = None,

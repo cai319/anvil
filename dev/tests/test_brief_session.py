@@ -107,7 +107,11 @@ def test_cindy_message_text_does_not_change_status_label_hint_or_gate(conn):
     assert after["status_label"] == before["status_label"]
     assert after["action_hint"] == before["action_hint"]
     assert after["gate"] == before["gate"]
-    assert after["can_confirm"] is False
+    # Open-only confirmation stays reachable (confirm atomically accepts);
+    # the unaccepted reason remains visible in the gate projection.
+    assert after["can_confirm"] is True
+    assert [r["code"] for r in after["gate"]["reasons"]] == [
+        "unaccepted_questions"]
 
 
 def test_accept_open_questions_persists_human_decision_across_refresh(conn, tmp_path):
@@ -122,7 +126,7 @@ def test_accept_open_questions_persists_human_decision_across_refresh(conn, tmp_
         conn, "T1", question_ids=[qid], actor="human")
     assert [r["code"] for r in accepted["gate"]["reasons"]] == [
         "unaccepted_questions"]
-    assert accepted["gate"]["can_confirm"] is False
+    assert accepted["gate"]["can_confirm"] is True
     assert [q["id"] for q in accepted["questions"]["accepted"]] == [qid]
     assert accepted["questions"]["accepted"][0]["decided_by"] == "human"
     assert accepted["questions"]["accepted"][0]["decided_at"]
@@ -465,3 +469,163 @@ def test_resolved_question_evidence_retained_in_confirmed_snapshot_and_planner(
     assert "已决定的澄清问题" in block
     assert "q1" in block
     assert "acceptance" in block
+
+
+# ---- Code-review fixes (#458) ---------------------------------------------
+
+
+def test_accept_empty_question_ids_accepts_none_and_none_accepts_all(conn):
+    _task(conn)
+    brief_session.start(conn, "T1", actor="human")
+    brief_session.save_draft(
+        conn, "T1", _brief(open_questions=["问题一", "问题二"]), actor="cindy")
+    before = brief_session.get_state(conn, "T1")
+    empty = brief_session.accept_open_questions(
+        conn, "T1", question_ids=[], actor="human")
+    assert empty["questions"] == before["questions"]
+    assert empty["questions"]["accepted"] == []
+    assert empty["questions"]["open"] == before["questions"]["open"]
+    # Explicit None keeps the "accept every open question" meaning.
+    accepted_all = brief_session.accept_open_questions(
+        conn, "T1", question_ids=None, actor="human")
+    assert [q["id"] for q in accepted_all["questions"]["accepted"]] == [
+        q["id"] for q in before["questions"]["open"]]
+
+
+def test_accept_and_resolve_roll_back_materialization_on_validation_error(conn):
+    _task(conn)
+    conn.execute(
+        "UPDATE tasks SET clarification_status='in_progress', intent_brief_json=? "
+        "WHERE id='T1'", (json.dumps(_brief(open_questions=["待接受项"])),))
+    conn.commit()
+    with pytest.raises(ValueError):
+        brief_session.accept_open_questions(
+            conn, "T1", question_ids=["missing"], actor="human")
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_question_records"
+    ).fetchone()["n"] == 0
+
+    # A shared connection with an outer transaction must not leak the INSERTs.
+    conn.execute("BEGIN")
+    with pytest.raises(ValueError):
+        brief_session.accept_open_questions(
+            conn, "T1", question_ids=["missing"], actor="human")
+    conn.commit()
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_question_records"
+    ).fetchone()["n"] == 0
+
+    with pytest.raises(ValueError):
+        brief_session.resolve_question(
+            conn, "T1", "missing", folded_into="acceptance", actor="human")
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_question_records"
+    ).fetchone()["n"] == 0
+
+    # Confirm rolls back its legacy materialization on a validation failure too.
+    conn.execute(
+        "UPDATE tasks SET intent_brief_json=? WHERE id='T1'",
+        (json.dumps(_brief(open_questions=["[阻塞] 阻塞项"])),))
+    conn.commit()
+    with pytest.raises(ValueError, match="阻塞性开放问题"):
+        brief_session.confirm(conn, "T1", accept_open=True, actor="human")
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_question_records"
+    ).fetchone()["n"] == 0
+
+
+def test_accept_enforces_expected_version_when_supplied(conn):
+    _task(conn)
+    brief_session.start(conn, "T1", actor="human")
+    brief_session.save_draft(
+        conn, "T1", _brief(open_questions=["是否支持 SSO"]), actor="cindy")
+    state = brief_session.get_state(conn, "T1")
+    qid = state["questions"]["open"][0]["id"]
+    with pytest.raises(ConflictError):
+        brief_session.accept_open_questions(
+            conn, "T1", question_ids=[qid], actor="human",
+            expected_version=state["version"] - 1)
+    unchanged = brief_session.get_state(conn, "T1")
+    assert unchanged["questions"]["open"][0]["id"] == qid
+    accepted = brief_session.accept_open_questions(
+        conn, "T1", question_ids=[qid], actor="human",
+        expected_version=state["version"])
+    assert [q["id"] for q in accepted["questions"]["accepted"]] == [qid]
+
+
+def test_free_text_human_reply_is_evidence_for_cindy_resolve(conn):
+    _task(conn)
+    brief_session.start(conn, "T1", actor="human")
+    block = (
+        "```anvil-questions\n"
+        '{"questions":[{"id":"q1","text":"证据不足算完成吗？",'
+        '"dimension":"acceptance","blocking":true,"options":['
+        '{"key":"A","text":"算"},{"key":"B","text":"不算"}],'
+        '"recommend":"B"}]}\n```')
+    tasks.mention(conn, "T1", "cindy", "human", block, run_id="run-1")
+    tasks.mention(
+        conn, "T1", "human", "cindy", "文字回答：证据不足不算完成")
+    rows = conn.execute(
+        "SELECT unlinked, free_text FROM clarification_answers WHERE task_id='T1'"
+    ).fetchall()
+    assert any(row["unlinked"] == 1 and row["free_text"] for row in rows)
+    resolved = brief_session.resolve_question(
+        conn, "T1", "q1", folded_into="acceptance", actor="cindy")
+    record = resolved["questions"]["resolved"][0]
+    assert record["decided_by"] == "cindy"
+    assert any(
+        e.get("kind") == "human_answer" and e.get("free_text")
+        for e in record["evidence"])
+
+
+def test_free_text_before_question_is_not_evidence(conn):
+    _task(conn)
+    brief_session.start(conn, "T1", actor="human")
+    clarification_ledger = __import__(
+        "anvil.services.clarification_ledger", fromlist=["x"])
+    clarification_ledger.record_round(
+        conn, "T1",
+        questions=[{"id": "seed", "text": "种子题", "dimension": "goal",
+                    "blocking": False,
+                    "options": [{"key": "A", "text": "甲"},
+                                {"key": "B", "text": "乙"}]}],
+        run_id="run-seed")
+    tasks.mention(conn, "T1", "human", "cindy", "较早的文字回答")
+    conn.execute(
+        "UPDATE clarification_answers SET created_at='2000-01-01T00:00:00+00:00' "
+        "WHERE task_id='T1'")
+    conn.commit()
+    brief_session.propose_questions(
+        conn, "T1",
+        [{"id": "q2", "text": "新阻塞题", "dimension": "acceptance",
+          "blocking": True,
+          "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]}],
+        actor="cindy")
+    with pytest.raises(ConflictError, match="human"):
+        brief_session.resolve_question(
+            conn, "T1", "q2", folded_into="acceptance", actor="cindy")
+
+
+def test_materialize_legacy_brief_ordinals_follow_existing_records(conn):
+    from anvil.services import clarification_ledger
+
+    _task(conn)
+    conn.execute(
+        "UPDATE tasks SET clarification_status='in_progress', intent_brief_json=? "
+        "WHERE id='T1'",
+        (json.dumps(_brief(open_questions=["旧题一", "旧题二"])),))
+    conn.commit()
+    clarification_ledger.record_round(
+        conn, "T1",
+        questions=[{"id": "led", "text": "账本题", "dimension": "constraints",
+                    "blocking": False,
+                    "options": [{"key": "A", "text": "甲"},
+                                {"key": "B", "text": "乙"}]}],
+        run_id="run-1")
+    conn.commit()
+    brief_session.get_state(conn, "T1")
+    rows = conn.execute(
+        "SELECT ordinal, source FROM clarification_question_records "
+        "WHERE task_id='T1' ORDER BY ordinal, id").fetchall()
+    assert len(rows) == 3
+    assert [int(row["ordinal"]) for row in rows] == [1, 2, 3]

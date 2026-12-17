@@ -1913,6 +1913,10 @@ export interface paths {
         /**
          * Accept Clarification Questions
          * @description human 显式接受非阻塞开放问题；返回最新 BriefState 投影。
+         *
+         *     ``question_ids`` omitted/null accepts every open question; explicit empty
+         *     ``[]`` accepts none. Optional ``expected_version`` rejects concurrent
+         *     changes with 409.
          */
         post: operations["accept_clarification_questions_api_v1_tasks__tid__clarification_questions_accept_post"];
         delete?: never;
@@ -1956,6 +1960,10 @@ export interface paths {
         /**
          * Confirm Clarification
          * @description human 确认简报：写版本/强度，自动启动 planner run。
+         *
+         *     规范接受意图为 ``accept_open`` / ``accept_open_question_ids``；旧客户端
+         *     的 ``acknowledge_open_questions=true`` 作为兼容别名映射为 ``accept_open``。
+         *     可选 ``expected_version`` 与当前版本不一致时返回 409。
          */
         post: operations["confirm_clarification_api_v1_tasks__tid__clarification_confirm_post"];
         delete?: never;
@@ -8603,9 +8611,7 @@ export interface components {
             /** Confirmed By */
             confirmed_by?: string | null;
             /** Question Decisions */
-            question_decisions?: {
-                [key: string]: unknown;
-            }[] | null;
+            question_decisions?: components["schemas"]["ClarificationQuestionRecordOut"][] | null;
         } & {
             [key: string]: unknown;
         };
@@ -8657,6 +8663,22 @@ export interface components {
              * @default 0
              */
             unclassified_questions: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ClarificationFoldedIntoOut
+         * @description Structured ``folded_into`` target (brief content field + optional locator).
+         */
+        ClarificationFoldedIntoOut: {
+            /** Field */
+            field: string;
+            /** Index */
+            index?: number | null;
+            /** Quote */
+            quote?: string | null;
+            /** Note */
+            note?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -8832,6 +8854,45 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * ClarificationQuestionEvidenceOut
+         * @description Audit evidence retained when a question is resolved.
+         */
+        ClarificationQuestionEvidenceOut: {
+            /** Kind */
+            kind: string;
+            /** Question Id */
+            question_id?: string | null;
+            /** Answer */
+            answer?: string | null;
+            /** Free Text */
+            free_text?: string | null;
+            /** Unlinked */
+            unlinked?: boolean | null;
+            /** Accepted Recommendation */
+            accepted_recommendation?: boolean | null;
+            /** Source Activity Id */
+            source_activity_id?: number | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Version */
+            version?: number | null;
+            /** Brief Version Kind */
+            brief_version_kind?: string | null;
+            /** Actor */
+            actor?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationQuestionOptionOut */
+        ClarificationQuestionOptionOut: {
+            /** Key */
+            key: string;
+            /** Text */
+            text: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationQuestionOut */
         ClarificationQuestionOut: {
             /** Question Id */
@@ -8851,9 +8912,7 @@ export interface components {
             /** Blocking */
             blocking?: boolean | null;
             /** Options */
-            options?: {
-                [key: string]: unknown;
-            }[];
+            options?: components["schemas"]["ClarificationQuestionOptionOut"][];
             /** Recommended */
             recommended?: string | null;
             /** Why */
@@ -8881,9 +8940,7 @@ export interface components {
             /** Dimension */
             dimension?: string | null;
             /** Options */
-            options?: {
-                [key: string]: unknown;
-            }[];
+            options?: components["schemas"]["ClarificationQuestionOptionOut"][];
             /** Recommend */
             recommend?: string | null;
             /** Why */
@@ -8908,11 +8965,9 @@ export interface components {
             /** Decided At */
             decided_at?: string | null;
             /** Folded Into */
-            folded_into?: unknown;
+            folded_into?: string | components["schemas"]["ClarificationFoldedIntoOut"] | null;
             /** Evidence */
-            evidence?: {
-                [key: string]: unknown;
-            }[];
+            evidence?: components["schemas"]["ClarificationQuestionEvidenceOut"][];
             /** Source */
             source?: string | null;
             /** Question Id */

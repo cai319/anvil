@@ -514,9 +514,16 @@ export const tasksApi = {
   startClarification: (taskId: string, reason?: string): Promise<{
     clarification: ClarificationState; run: Run;
   }> => req("POST", `/tasks/${taskId}/clarification/start`, { reason }).then((r) => json(r)),
-  saveClarificationDraft: (taskId: string, brief: IntentBrief): Promise<ClarificationState> =>
-    req("PUT", `/tasks/${taskId}/clarification/draft`,
-      { brief: briefContentOnly(brief) })
+  saveClarificationDraft: (
+    taskId: string,
+    brief: IntentBrief,
+    opts?: { expected_version?: number },
+  ): Promise<ClarificationState> =>
+    req("PUT", `/tasks/${taskId}/clarification/draft`, {
+      brief: briefContentOnly(brief),
+      ...(opts?.expected_version !== undefined
+        ? { expected_version: opts.expected_version } : {}),
+    })
       .then((r) => json<ClarificationState>(r)),
   /** 只读校验草稿内容：返回后端同一门控实现计算的权威 BriefState。 */
   validateClarificationDraft: (
@@ -547,14 +554,24 @@ export const tasksApi = {
   }> => req("POST", `/tasks/${taskId}/clarification/import`, {
     reviewed: true, brief,
   }).then((r) => json(r)),
-  /** human 显式接受非阻塞开放问题；返回后端权威 BriefState。 */
+  /**
+   * human 显式接受非阻塞开放问题；返回后端权威 BriefState。
+   * ``questionIds`` omitted = accept every open question; an explicit empty
+   * array sends ``question_ids: []`` and accepts none.
+   */
   acceptClarificationQuestions: (
     taskId: string,
     questionIds?: string[],
-  ): Promise<ClarificationState> =>
-    req("POST", `/tasks/${taskId}/clarification/questions/accept`,
-      questionIds ? { question_ids: questionIds } : {})
-      .then((r) => json<ClarificationState>(r)),
+    opts?: { expected_version?: number },
+  ): Promise<ClarificationState> => {
+    const body: Record<string, unknown> = {};
+    if (questionIds !== undefined) body.question_ids = questionIds;
+    if (opts?.expected_version !== undefined) {
+      body.expected_version = opts.expected_version;
+    }
+    return req("POST", `/tasks/${taskId}/clarification/questions/accept`, body)
+      .then((r) => json<ClarificationState>(r));
+  },
   /** Cindy 按 id 收束已答复问题；folded_into 指向简报内容字段。 */
   resolveClarificationQuestion: (
     taskId: string,
@@ -575,13 +592,29 @@ export const tasksApi = {
     reason?: string;
   }): Promise<{ clarification: ClarificationState; run: Run }> =>
     req("POST", `/tasks/${taskId}/clarification/confirm`, body).then((r) => json(r)),
-  skipClarification: (taskId: string, reason?: string): Promise<{
+  skipClarification: (
+    taskId: string,
+    reason?: string,
+    opts?: { expected_version?: number },
+  ): Promise<{
     clarification: ClarificationState; run: Run;
-  }> => req("POST", `/tasks/${taskId}/clarification/skip`, { reason }).then((r) => json(r)),
-  updateClarificationBrief: (taskId: string, brief: IntentBrief,
-                             reason?: string): Promise<ClarificationState> =>
-    req("PUT", `/tasks/${taskId}/clarification/brief`,
-      { brief: briefContentOnly(brief), reason })
+  }> => req("POST", `/tasks/${taskId}/clarification/skip`, {
+    reason,
+    ...(opts?.expected_version !== undefined
+      ? { expected_version: opts.expected_version } : {}),
+  }).then((r) => json(r)),
+  updateClarificationBrief: (
+    taskId: string,
+    brief: IntentBrief,
+    reason?: string,
+    opts?: { expected_version?: number },
+  ): Promise<ClarificationState> =>
+    req("PUT", `/tasks/${taskId}/clarification/brief`, {
+      brief: briefContentOnly(brief),
+      reason,
+      ...(opts?.expected_version !== undefined
+        ? { expected_version: opts.expected_version } : {}),
+    })
       .then((r) => json<ClarificationState>(r)),
   assignRoles: (id: string, roles: string[]): Promise<Task> =>
     req("POST", `/tasks/${id}/assign`, { roles }).then((r) => json<Task>(r)),

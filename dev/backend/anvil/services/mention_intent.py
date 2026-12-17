@@ -34,7 +34,7 @@ from .slice_decisions import (
     InvalidQuestions,
     validate_questions,
 )
-from .clarification_ledger import STRUCTURED_DIMENSIONS
+from .clarification_ledger import validate_question_lifecycle
 
 
 class MentionIntent(str, Enum):
@@ -140,6 +140,7 @@ class _LifecycleValidationError(ValueError):
 
 
 def _normalize_question(raw: Any, *, lifecycle: bool = False,
+                        allow_legacy: bool = False,
                         index: int = 1) -> dict | None:
     """Lenient per-question normalization mirroring frontend ``normalizeQuestion``.
 
@@ -148,10 +149,12 @@ def _normalize_question(raw: Any, *, lifecycle: bool = False,
     does (``options.slice(0, 4)``).  ``recommend`` is optional and only kept when
     it names a surviving option key.
 
-    With ``lifecycle=True`` (clarification ``anvil-questions`` blocks) each
+    With ``lifecycle=True`` (new clarification ``anvil-questions`` blocks) each
     question must declare a fixed-enum ``dimension`` (``other`` is historical
     only) and a boolean ``blocking``; violations raise a diagnostic instead of
-    silently falling back to ``other``.
+    silently falling back to ``other``.  ``allow_legacy=True`` is for historical
+    read/backfill paths: missing metadata is preserved as unclassified instead
+    of marking the historical block malformed.
     """
     if not isinstance(raw, dict):
         return None
@@ -177,17 +180,11 @@ def _normalize_question(raw: Any, *, lifecycle: bool = False,
     why = _text(raw.get("why")) or None
     blocking_raw = raw.get("blocking")
     if lifecycle:
-        dimension = _text(raw.get("dimension")).lower()
-        if dimension not in STRUCTURED_DIMENSIONS:
-            raise _LifecycleValidationError(
-                f"question {index} dimension must be one of "
-                f"{', '.join(STRUCTURED_DIMENSIONS)} (got "
-                f"{raw.get('dimension')!r})")
-        if not isinstance(blocking_raw, bool):
-            raise _LifecycleValidationError(
-                f"question {index} blocking must be a boolean (got "
-                f"{blocking_raw!r})")
-        blocking: bool | None = blocking_raw
+        try:
+            dimension, blocking = validate_question_lifecycle(
+                raw, index, allow_legacy=allow_legacy)
+        except ValueError as exc:
+            raise _LifecycleValidationError(str(exc)) from exc
     else:
         # #352/#354：保留可选维度供覆盖度与指标统计；未知维度由 ledger 归入 other。
         dimension = _text(raw.get("dimension")) or None
@@ -204,11 +201,13 @@ def _normalize_question(raw: Any, *, lifecycle: bool = False,
 
 
 def _normalize_questions_lenient(questions: list[Any], *,
-                                 lifecycle: bool = False) -> list[dict]:
+                                 lifecycle: bool = False,
+                                 allow_legacy: bool = False) -> list[dict]:
     if lifecycle:
         normalized: list[dict] = []
         for index, raw in enumerate(questions, start=1):
-            item = _normalize_question(raw, lifecycle=True, index=index)
+            item = _normalize_question(
+                raw, lifecycle=True, allow_legacy=allow_legacy, index=index)
             if item is not None:
                 normalized.append(item)
         return normalized[:MAX_QUESTIONS]
@@ -217,7 +216,8 @@ def _normalize_questions_lenient(questions: list[Any], *,
 
 
 def parse_question_block(message: str | None, *, strict: bool,
-                         lifecycle: bool = False) -> QuestionBlock:
+                         lifecycle: bool = False,
+                         allow_legacy: bool = False) -> QuestionBlock:
     """Parse the ``anvil-questions`` block out of a mention message.
 
     No block -> ``none``.  Strict parsing (``--decision``) reuses
@@ -231,7 +231,8 @@ def parse_question_block(message: str | None, *, strict: bool,
     ``lifecycle=True`` selects the clarification question contract (#461):
     every question must carry a fixed-enum ``dimension`` and boolean
     ``blocking``; missing/invalid metadata makes the whole block invalid with a
-    diagnostic so it is never booked silently.
+    diagnostic so it is never booked silently.  Historical/backfill callers
+    pass ``allow_legacy=True`` to preserve legacy blocks as unclassified.
     """
     match = QUESTION_BLOCK_RE.search(message or "")
     if match is None:
@@ -268,7 +269,7 @@ def parse_question_block(message: str | None, *, strict: bool,
         )
     try:
         normalized = _normalize_questions_lenient(
-            questions, lifecycle=lifecycle)
+            questions, lifecycle=lifecycle, allow_legacy=allow_legacy)
     except _LifecycleValidationError as exc:
         return QuestionBlock(
             status=QuestionBlockStatus.INVALID,
