@@ -1,65 +1,96 @@
 import { describe, expect, it } from "vitest";
+import type { ClarificationState } from "./api/client";
 import {
-  acceptableOpenQuestions,
-  blockingOpenQuestions,
-  draftQuestionGate,
-  openQuestionKind,
-  splitOpenQuestions,
+  actionHintText,
+  briefQuestions,
+  clarificationStatusLabel,
+  gateCanConfirm,
+  isJsonObject,
+  visibleGateReasons,
 } from "./clarifyBrief";
 
-describe("clarify open-question markers", () => {
-  it("classifies blocking, accepted, and legacy entries", () => {
-    expect(openQuestionKind("[阻塞] 证据不足时是否继续")).toBe("blocking");
-    expect(openQuestionKind("  [已接受] 兼容旧格式")).toBe("accepted");
-    expect(openQuestionKind("无前缀的旧条目")).toBe("legacy");
+function state(overrides: Partial<ClarificationState> = {}): ClarificationState {
+  return {
+    task_id: "T-1",
+    status: "in_progress",
+    version: 2,
+    round: 1,
+    max_rounds: 10,
+    brief: { goal: "g" },
+    brief_version: 2,
+    ready: true,
+    questions: { blocking: [], open: [], accepted: [], resolved: [] },
+    gate: { can_confirm: false, reasons: [] },
+    status_label: "系统澄清中",
+    action_hint: { kind: "accept_open", question_ids: ["q-1"] },
+    weight: "standard",
+    weight_source: "human",
+    plan_shape: "auto",
+    waiting_for_human: false,
+    thinking: false,
+    stale_reason: null,
+    can_start: false,
+    can_confirm: false,
+    can_skip: true,
+    can_edit: true,
+    ...overrides,
+  } as ClarificationState;
+}
+
+describe("clarify brief projection helpers", () => {
+  it("reads status label and gate only from the server projection", () => {
+    const value = state({
+      status_label: "后端唯一状态文案",
+      gate: { can_confirm: false, reasons: [
+        { code: "blocking_questions", question_ids: ["q-b"] },
+        { code: "unaccepted_questions", question_ids: ["q-o"] },
+      ] },
+      questions: {
+        blocking: [{ id: "q-b", text: "阻塞问题", status: "blocking", blocking: true }],
+        open: [{ id: "q-o", text: "待接受问题", status: "open", blocking: false }],
+        accepted: [],
+        resolved: [],
+      },
+    });
+    expect(clarificationStatusLabel(value)).toBe("后端唯一状态文案");
+    expect(gateCanConfirm(value)).toBe(false);
+    expect(visibleGateReasons(value)).toEqual([
+      "存在阻塞性开放问题，需先解决：阻塞问题",
+      "还有待接受的开放问题：待接受问题",
+    ]);
+    expect(briefQuestions(value).blocking).toHaveLength(1);
+    expect(actionHintText(value)).toBe("请接受待处理的开放问题");
   });
 
-  it("gives blocking precedence when both markers appear", () => {
-    expect(openQuestionKind("[已接受][阻塞] 冲突标记")).toBe("blocking");
-    expect(openQuestionKind("[阻塞][已接受] 冲突标记")).toBe("blocking");
+  it("uses server gate.can_confirm when it is present", () => {
+    expect(gateCanConfirm(state({
+      can_confirm: true,
+      gate: { can_confirm: false, reasons: [
+        { code: "blocking_questions", question_ids: [] },
+      ] },
+    }))).toBe(false);
+    expect(gateCanConfirm(state({
+      can_confirm: false,
+      gate: { can_confirm: true, reasons: [] },
+    }))).toBe(true);
   });
 
-  it("splits a brief and only accepts non-blocking entries", () => {
-    const brief = {
-      open_questions: [
-        "[阻塞] 缺证据算完成吗？",
-        "[已接受] 旧浏览器不覆盖",
-        "legacy 未标记",
-      ],
-    };
-    const split = splitOpenQuestions(brief);
-    expect(split.blocking).toEqual(["[阻塞] 缺证据算完成吗？"]);
-    expect(split.accepted).toEqual(["[已接受] 旧浏览器不覆盖"]);
-    expect(split.legacy).toEqual(["legacy 未标记"]);
-    expect(blockingOpenQuestions(brief)).toHaveLength(1);
-    expect(acceptableOpenQuestions(brief)).toEqual([
-      "[已接受] 旧浏览器不覆盖",
-      "legacy 未标记",
+  it("formats missing field and unknown gate reasons", () => {
+    const value = state({
+      gate: { can_confirm: false, reasons: [
+        { code: "brief_missing_fields", fields: ["acceptance", "weight"] },
+        { code: "future_reason" },
+      ] },
+    });
+    expect(visibleGateReasons(value)).toEqual([
+      "简报缺少必填字段：验收标准、流程强度",
+      "future_reason",
     ]);
   });
-});
 
-describe("draft question gate", () => {
-  it("derives blocking/ack gates from the textarea draft", () => {
-    const withBlocker = draftQuestionGate(JSON.stringify({
-      open_questions: ["[阻塞] 缺证据算完成吗？", "[已接受] 旧浏览器不覆盖"],
-    }));
-    expect(withBlocker.valid).toBe(true);
-    expect(withBlocker.blocking).toEqual(["[阻塞] 缺证据算完成吗？"]);
-    expect(withBlocker.acceptable).toEqual(["[已接受] 旧浏览器不覆盖"]);
-
-    // 删除 [阻塞] 条目后，草稿门禁立即放行，无需先保存/重新拉取。
-    const cleared = draftQuestionGate(JSON.stringify({
-      open_questions: ["[已接受] 旧浏览器不覆盖"],
-    }));
-    expect(cleared.valid).toBe(true);
-    expect(cleared.blocking).toEqual([]);
-    expect(cleared.acceptable).toEqual(["[已接受] 旧浏览器不覆盖"]);
-  });
-
-  it("keeps confirm disabled for malformed or non-object drafts", () => {
-    expect(draftQuestionGate("{不是 JSON}").valid).toBe(false);
-    expect(draftQuestionGate("[]").valid).toBe(false);
-    expect(draftQuestionGate("null").valid).toBe(false);
+  it("only does JSON syntax precheck while editing", () => {
+    expect(isJsonObject('{"goal":"g"}')).toBe(true);
+    expect(isJsonObject("[]")).toBe(false);
+    expect(isJsonObject("{bad")).toBe(false);
   });
 });

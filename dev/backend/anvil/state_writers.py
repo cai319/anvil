@@ -85,6 +85,8 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "clarification_questions",
     "clarification_answers",
     "clarification_brief_deltas",
+    # #459: task-scoped question lifecycle records (BriefSession).
+    "clarification_question_records",
     # v1.87.5 performance hardening (#444 persistent delivery queue,
     # #451 lesson shadow dedupe cache, #453 unified background jobs).
     "run_deliveries",
@@ -655,6 +657,27 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
                  "current clarification cycle or stays unattached (NULL)",
         "tests": (
             "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- v1.87.6 #459: BriefSession question lifecycle ----------------------
+    "clarification_question_records": {
+        "writer": "anvil.services.brief_session",
+        "modules": ("anvil.services.brief_session",),
+        "columns": ("status", "blocking", "proposed_by", "decided_by",
+                    "decided_at", "folded_into_json"),
+        "state_columns": ("status",),
+        "fact": "task-scoped clarification question lifecycle "
+                "(blocking/open/accepted/resolved), human/cindy decision "
+                "actor/time and folded-into evidence",
+        "guard": "legacy brief strings materialize idempotently under "
+                 "UNIQUE(task_id, source_key); accepted/resolved are terminal; "
+                 "accept/resolve UPDATEs are CAS-guarded on the prior status; "
+                 "only human commands accept/confirm, confirm accepts open "
+                 "questions and confirms in one transaction",
+        "tests": (
+            "tests/test_brief_session.py",
             "tests/api/test_clarification_api.py",
             "tests/test_state_writer_map.py",
         ),

@@ -183,6 +183,8 @@ def delete_for_task(conn: sqlite3.Connection, task_id: str) -> None:
     The caller owns the transaction; this never commits.
     """
     tid = str(task_id)
+    conn.execute(
+        "DELETE FROM clarification_question_records WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM clarification_brief_deltas WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM clarification_answers WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM clarification_questions WHERE task_id=?", (tid,))

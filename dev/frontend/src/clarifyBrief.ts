@@ -1,80 +1,159 @@
-import type { IntentBrief } from "./api/client";
-
-export const BLOCKING_OPEN_PREFIX = "[阻塞]";
-export const ACCEPTED_OPEN_PREFIX = "[已接受]";
-
-export type OpenQuestionKind = "blocking" | "accepted" | "legacy";
-
-/** Classify one open-question string; blocking wins if both prefixes appear. */
-export function openQuestionKind(value: string | null | undefined): OpenQuestionKind {
-  let text = String(value ?? "").trimStart();
-  const markers: OpenQuestionKind[] = [];
-  while (true) {
-    if (text.startsWith(BLOCKING_OPEN_PREFIX)) {
-      markers.push("blocking");
-      text = text.slice(BLOCKING_OPEN_PREFIX.length).trimStart();
-    } else if (text.startsWith(ACCEPTED_OPEN_PREFIX)) {
-      markers.push("accepted");
-      text = text.slice(ACCEPTED_OPEN_PREFIX.length).trimStart();
-    } else {
-      break;
-    }
-  }
-  if (markers.includes("blocking")) return "blocking";
-  if (markers.includes("accepted")) return "accepted";
-  return "legacy";
-}
-
-export interface SplitOpenQuestions {
-  blocking: string[];
-  accepted: string[];
-  legacy: string[];
-}
-
-export function splitOpenQuestions(brief: IntentBrief | null | undefined): SplitOpenQuestions {
-  const out: SplitOpenQuestions = { blocking: [], accepted: [], legacy: [] };
-  for (const item of brief?.open_questions ?? []) {
-    out[openQuestionKind(item)].push(item);
-  }
-  return out;
-}
-
-/** Questions the human must still resolve before confirming the brief. */
-export function blockingOpenQuestions(brief: IntentBrief | null | undefined): string[] {
-  return splitOpenQuestions(brief).blocking;
-}
-
-/** Accepted/legacy questions that require the explicit acknowledgement checkbox. */
-export function acceptableOpenQuestions(brief: IntentBrief | null | undefined): string[] {
-  const split = splitOpenQuestions(brief);
-  return [...split.accepted, ...split.legacy];
-}
-
-export interface DraftQuestionGate {
-  /** Parsed draft is a JSON object; false means confirm must stay disabled. */
-  valid: boolean;
-  blocking: string[];
-  acceptable: string[];
-}
+import type {
+  ClarificationGateReason,
+  ClarificationQuestionRecord,
+  ClarificationQuestions,
+  ClarificationState,
+} from "./api/client";
 
 /**
- * Gate the confirm button from the textarea draft while the human is editing.
- * Deleting a `[阻塞]` entry must re-enable confirm without a save/refetch, and
- * malformed JSON must keep it disabled.
+ * 简报卡只消费后端 BriefState 投影（#459）：
+ * - 状态文案读 status_label；
+ * - 确认禁用只看 gate.can_confirm；
+ * - 禁用原因由 gate.reasons 转成可见文案，不在前端解析任何文本前缀。
  */
-export function draftQuestionGate(raw: string): DraftQuestionGate {
+
+const STATUS_FALLBACK: Record<string, string> = {
+  none: "待澄清",
+  in_progress: "澄清中",
+  confirmed: "简报已确认",
+  skipped: "已直接规划",
+  stale: "简报已过期",
+};
+
+const FIELD_LABELS: Record<string, string> = {
+  goal: "目标",
+  true_intent: "真实意图",
+  acceptance: "验收标准",
+  weight: "流程强度",
+};
+
+export function clarificationStatusLabel(state: ClarificationState): string {
+  return state.status_label || STATUS_FALLBACK[state.status] || state.status;
+}
+
+function normalizeQuestion(
+  item: ClarificationQuestionRecord | string,
+  status: ClarificationQuestionRecord["status"],
+  index: number,
+): ClarificationQuestionRecord {
+  if (typeof item === "string") {
+    return {
+      id: `${status}-${index}`,
+      text: item,
+      status,
+      blocking: status === "blocking",
+    };
+  }
+  return { ...item, status: item.status ?? status };
+}
+
+function normalizeGroup(
+  items: ReadonlyArray<ClarificationQuestionRecord | string> | undefined,
+  status: ClarificationQuestionRecord["status"],
+): ClarificationQuestionRecord[] {
+  return (items ?? []).map((item, index) => normalizeQuestion(item, status, index));
+}
+
+export function briefQuestions(state: ClarificationState): ClarificationQuestions {
+  const questions = state.questions;
+  if (!questions) {
+    return {
+      blocking: normalizeGroup(state.blocking_open_questions, "blocking"),
+      open: normalizeGroup([
+        ...(state.accepted_open_questions ?? []),
+        ...(state.legacy_open_questions ?? []),
+      ], "open"),
+      accepted: [],
+      resolved: [],
+    };
+  }
+  return {
+    blocking: normalizeGroup(questions.blocking, "blocking"),
+    open: normalizeGroup(questions.open, "open"),
+    accepted: normalizeGroup(questions.accepted, "accepted"),
+    resolved: normalizeGroup(questions.resolved, "resolved"),
+  };
+}
+
+export function gateCanConfirm(state: ClarificationState): boolean {
+  if (state.gate) return Boolean(state.gate.can_confirm);
+  return Boolean(state.can_confirm);
+}
+
+export function visibleGateReasons(state: ClarificationState): string[] {
+  const reasons = state.gate?.reasons ?? [];
+  const questions = briefQuestions(state);
+  const textById = new Map<string, string>();
+  for (const question of [
+    ...questions.blocking,
+    ...questions.open,
+    ...questions.accepted,
+    ...questions.resolved,
+  ]) {
+    textById.set(question.id, question.text);
+  }
+  return reasons.map((reason) => gateReasonText(reason, textById));
+}
+
+export function gateReasonText(
+  reason: ClarificationGateReason,
+  questionText: Map<string, string> = new Map(),
+): string {
+  if (reason.code === "brief_missing_fields") {
+    const fields = (reason.fields ?? []).map(
+      (field) => FIELD_LABELS[field] ?? field);
+    return fields.length
+      ? `简报缺少必填字段：${fields.join("、")}`
+      : "简报信息尚不完整";
+  }
+  if (reason.code === "blocking_questions") {
+    return describeQuestions("存在阻塞性开放问题，需先解决", reason, questionText);
+  }
+  if (reason.code === "unaccepted_questions") {
+    return describeQuestions("还有待接受的开放问题", reason, questionText);
+  }
+  return reason.code;
+}
+
+function describeQuestions(
+  prefix: string,
+  reason: ClarificationGateReason,
+  questionText: Map<string, string>,
+): string {
+  const ids = reason.question_ids ?? [];
+  if (ids.length === 0) return prefix;
+  const labels = ids.map((id) => questionText.get(id) ?? id);
+  return `${prefix}：${labels.join("；")}`;
+}
+
+const ACTION_HINT_LABELS: Record<string, string> = {
+  start_clarification: "可以开始澄清",
+  resolve_blocking: "请先解决阻塞性开放问题",
+  accept_open: "请接受待处理的开放问题",
+  confirm: "简报已就绪，可以确认规划",
+  complete_brief: "请补全必填简报内容",
+  wait_human: "等待补充信息或 Cindy 继续澄清",
+  confirmed: "简报已确认",
+  skipped: "已选择直接规划",
+};
+
+export function actionHintText(state: ClarificationState): string | null {
+  const kind = state.action_hint?.kind;
+  if (!kind) return null;
+  return ACTION_HINT_LABELS[kind] ?? kind;
+}
+
+export function isJsonObject(raw: string): boolean {
   try {
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { valid: false, blocking: [], acceptable: [] };
-    }
-    const brief = parsed as IntentBrief;
-    return {
-      valid: true,
-      blocking: blockingOpenQuestions(brief),
-      acceptable: acceptableOpenQuestions(brief),
-    };
+    return Boolean(parsed) && typeof parsed === "object" && !Array.isArray(parsed);
   } catch {
-    return { valid: false, blocking: [], acceptable: [] };
+    return false;
   }
+}
+
+export function openQuestions(
+  state: ClarificationState,
+): ClarificationQuestionRecord[] {
+  return briefQuestions(state).open;
 }

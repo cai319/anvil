@@ -2650,6 +2650,54 @@ def _migrate_clarification_brief_deltas_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_clarification_question_lifecycle_v1(conn: sqlite3.Connection) -> None:
+    """#459: task-scoped question lifecycle records for BriefSession (additive).
+
+    A Question record is the authoritative lifecycle state for a clarification
+    question: status in ``blocking|open|accepted|resolved``, the human/cindy
+    decision actor and timestamp, and the brief field it was folded into.
+    Legacy ``brief.open_questions`` strings are materialized into these rows by
+    the read adapter; the ledger tables remain the append-only history. Does
+    not bump SCHEMA_VERSION (v1.8x additive migration convention).
+    """
+    if _setting(conn, "schema.clarification_question_lifecycle_v1"):
+        return
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS clarification_question_records (
+            id               TEXT NOT NULL,
+            task_id          TEXT NOT NULL,
+            source           TEXT NOT NULL,   -- legacy | ledger | command
+            source_key       TEXT NOT NULL,   -- idempotent materialization key
+            question_id      TEXT,
+            round_id         TEXT,
+            ordinal          INTEGER NOT NULL DEFAULT 0,
+            text             TEXT NOT NULL,
+            raw_text         TEXT,
+            dimension        TEXT,
+            options_json     TEXT NOT NULL DEFAULT '[]',
+            recommend        TEXT,
+            why              TEXT,
+            status           TEXT NOT NULL,   -- blocking|open|accepted|resolved
+            blocking         INTEGER NOT NULL DEFAULT 0,
+            proposed_by      TEXT NOT NULL DEFAULT 'cindy',
+            decided_by       TEXT,
+            decided_at       TEXT,
+            folded_into_json TEXT,
+            created_at       TEXT NOT NULL,
+            updated_at       TEXT NOT NULL,
+            PRIMARY KEY (task_id, id),
+            UNIQUE (task_id, source_key)
+        )""")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_question_records_task "
+        "ON clarification_question_records(task_id, created_at, ordinal)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_question_records_status "
+        "ON clarification_question_records(task_id, status)")
+    _set_setting(conn, "schema.clarification_question_lifecycle_v1", "1")
+    conn.commit()
+
+
 def _migrate_clarification_scope_ack_v1(conn: sqlite3.Connection) -> None:
     """#351 确认前假设/风险范围影响勾选：记录是谁、何时接受（幂等）。
 

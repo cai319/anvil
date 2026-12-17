@@ -8,21 +8,20 @@ import {
 } from "../api/client";
 import { confirmDialog } from "./dialogs";
 import { Icon } from "./Icon";
-import { draftQuestionGate, splitOpenQuestions } from "../clarifyBrief";
+import {
+  actionHintText,
+  briefQuestions,
+  clarificationStatusLabel,
+  gateCanConfirm,
+  isJsonObject,
+  visibleGateReasons,
+} from "../clarifyBrief";
 import {
   visibleCoverageWarnings,
   type ClarificationBriefDelta,
   type ClarificationLedgerDeltas,
 } from "../clarifyLedger";
 import { CoverageWarningNotice } from "./ClarificationScopeControls";
-
-const STATUS_LABEL: Record<string, string> = {
-  none: "待澄清",
-  in_progress: "澄清中",
-  confirmed: "简报已确认",
-  skipped: "已直接规划",
-  stale: "简报已过期",
-};
 
 const WEIGHT_LABEL: Record<WorkflowWeight, string> = {
   light: "轻量",
@@ -148,7 +147,7 @@ function BriefSummary({
 
 export function IntentBriefCard({
   taskId, state, planningActive, draftPending, hasWorkflow, pendingQuestions,
-  onChanged,
+  onChanged, onStateUpdated,
 }: {
   taskId: string;
   state: ClarificationState | null;
@@ -158,12 +157,13 @@ export function IntentBriefCard({
   /** Cindy 已发出问题，但问题消息尚未进入时间线：保持沙漏，避免误以为已轮到我方。 */
   pendingQuestions?: boolean;
   onChanged: () => void;
+  /** 命令返回的权威 BriefState：先应用再刷新，避免依赖本地推断。 */
+  onStateUpdated?: (state: ClarificationState) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState("{}");
   const [weight, setWeight] = useState<WorkflowWeight>("standard");
   const [planShape, setPlanShape] = useState<ClarificationPlanShape>("auto");
-  const [ackOpen, setAckOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -196,8 +196,7 @@ export function IntentBriefCard({
 
   useEffect(() => {
     if (!state) return;
-    setDraftText(JSON.stringify(state.brief ?? {}, null, 2));
-    setAckOpen(false);
+    setDraftText(JSON.stringify(state.content ?? state.brief ?? {}, null, 2));
     setEditing(false);
     setError(null);
     setWorkspacePreview(null);
@@ -234,22 +233,18 @@ export function IntentBriefCard({
   const thinking = busy || state.thinking || Boolean(pendingQuestions);
   const thinkingLabel = pendingQuestions ? "Cindy 正在整理澄清问题" : "Cindy 正在思考";
   const active = state.status === "in_progress" || state.status === "stale";
-  const splitQuestions = splitOpenQuestions(state.brief);
-  const blockingQuestions = state.blocking_open_questions ?? splitQuestions.blocking;
-  const acceptableQuestions = [
-    ...(state.accepted_open_questions ?? splitQuestions.accepted),
-    ...(state.legacy_open_questions ?? splitQuestions.legacy),
-  ];
-  // 编辑时以 textarea 草稿为准：删掉 [阻塞] 条目应立即允许确认，无需先保存草稿；
-  // 草稿 JSON 无效时保持禁用，避免把解析失败的确认请求发给后端。
-  const draftGate = editing ? draftQuestionGate(draftText) : null;
-  const draftInvalid = draftGate !== null && !draftGate.valid;
-  const hasBlocking = draftGate?.valid
-    ? draftGate.blocking.length > 0
-    : blockingQuestions.length > 0;
-  const needsAck = draftGate?.valid
-    ? draftGate.acceptable.length > 0
-    : acceptableQuestions.length > 0;
+  const label = clarificationStatusLabel(state);
+  const questions = briefQuestions(state);
+  const blockingQuestions = questions.blocking;
+  const openQuestions = questions.open;
+  const acceptedQuestions = questions.accepted;
+  const currentBrief = state.content ?? state.brief;
+  // 禁用只看服务端门控；编辑时只做 JSON 语法预检（权限与字段仍由后端校验）。
+  const canConfirm = gateCanConfirm(state);
+  const gateReasons = visibleGateReasons(state);
+  const actionHint = actionHintText(state);
+  const draftInvalid = editing && !isJsonObject(draftText);
+  const hasBlocking = blockingQuestions.length > 0;
 
   const parseDraft = (): IntentBrief | null => {
     try {
@@ -268,13 +263,22 @@ export function IntentBriefCard({
     setBusy(true);
     setError(null);
     try {
-      await fn();
+      const result = await fn();
+      if (result && typeof result === "object"
+          && "task_id" in result && "status" in result) {
+        onStateUpdated?.(result as ClarificationState);
+      }
       onChanged();
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy(false);
     }
+  };
+
+  // human 接受开放问题以后端返回的新状态为准；不再维护本地勾选态。
+  const acceptOpenQuestions = (questionIds?: string[]) => {
+    void run(async () => api.acceptClarificationQuestions(taskId, questionIds));
   };
 
   const start = () => run(() => api.startClarification(taskId));
@@ -319,7 +323,6 @@ export function IntentBriefCard({
       brief,
       weight,
       plan_shape: planShape,
-      acknowledge_open_questions: ackOpen,
     }));
   };
 
@@ -349,7 +352,7 @@ export function IntentBriefCard({
         <div className="ibc-bar-main">
           <span className="ibc-bar-heading">
             <strong>任务简报</strong>
-            <span className="badge">{STATUS_LABEL[state.status] ?? state.status}</span>
+            <span className="badge">{label}</span>
             {state.brief_version > 0 && (
               <span className="muted ibc-version">v{state.brief_version}</span>
             )}
@@ -365,11 +368,14 @@ export function IntentBriefCard({
           {state.status === "stale" && (
             <span className="ibc-warn">{state.stale_reason || "任务定义已变更"}</span>
           )}
-          {active && (hasBlocking || (needsAck && !ackOpen)) && (
-            <span className="ibc-warn-dot"
-              title={hasBlocking
-                ? "存在阻塞性开放问题，解决后才能确认"
-                : "有开放问题需展开简报接受"} />
+          {active && !canConfirm && gateReasons.length > 0 && (
+            <span className="ibc-warn-dot" title={gateReasons.join("；")} />
+          )}
+          {actionHint && (
+            <span className="muted ibc-action-hint"
+              data-action-hint={state.action_hint?.kind}>
+              {actionHint}
+            </span>
           )}
           {thinking && (
             <span className="ibc-thinking" title={thinkingLabel}
@@ -443,10 +449,10 @@ export function IntentBriefCard({
                 onClick={() => { setExpanded(true); setEditing((v) => !v); }}>
                 {editing ? "完成编辑" : "编辑"}
               </button>
-              {needsAck && !ackOpen && (
+              {openQuestions.length > 0 && (
                 <button className="small ibc-control" disabled={busy}
-                  title="确认已接受简报中的开放问题（等价于展开并勾选底部复选框）"
-                  onClick={() => setAckOpen(true)}>
+                  title="由后端持久化 human 的接受决定"
+                  onClick={() => acceptOpenQuestions()}>
                   接受开放问题
                 </button>
               )}
@@ -460,18 +466,13 @@ export function IntentBriefCard({
                   保存草稿
                 </button>
               )}
-              <button className="primary ibc-control" disabled={busy
-                || (!state.ready && !editing)
-                || draftInvalid
-                || hasBlocking
-                || (needsAck && !ackOpen)} onClick={confirm}
+              <button className="primary ibc-control"
+                disabled={busy || !canConfirm || draftInvalid} onClick={confirm}
                 title={draftInvalid
                   ? "简报 JSON 无法解析，请修正后再点击「确认规划」"
-                  : hasBlocking
-                    ? "存在阻塞性开放问题，请先解决后再点击「确认规划」"
-                    : needsAck && !ackOpen
-                      ? "请展开简报并接受开放问题后再点击「确认规划」"
-                      : undefined}>
+                  : !canConfirm
+                    ? gateReasons.join("；") || "服务端门控尚未允许确认"
+                    : undefined}>
                 确认规划
               </button>
               <button className="small danger ibc-control" disabled={busy} onClick={skip}
@@ -510,6 +511,19 @@ export function IntentBriefCard({
         </div>
       </div>
 
+      {/* 禁用原因必须直接可见，不只放在 hover title 里。 */}
+      {active && !canConfirm && (gateReasons.length > 0 || draftInvalid) && (
+        <ul className="ibc-gate-reasons" role="status"
+          aria-label="确认规划禁用原因">
+          {draftInvalid && (
+            <li>简报 JSON 无法解析，请修正后再点击「确认规划」</li>
+          )}
+          {gateReasons.map((reason, index) => (
+            <li key={`${reason}-${index}`}>{reason}</li>
+          ))}
+        </ul>
+      )}
+
       {/* 澄清问答在会话里可见；简报卡只保留可操作的 strict 警告与范围确认。 */}
       {active && (
         <CoverageWarningNotice
@@ -519,7 +533,7 @@ export function IntentBriefCard({
       {expanded && (
         <div className="ibc-body">
           <BriefSummary
-            brief={state.brief}
+            brief={currentBrief}
             weight={weight}
             planShape={planShape}
             highlightAssumptions={changedBriefItems(briefDeltas, "assumptions")}
@@ -530,23 +544,36 @@ export function IntentBriefCard({
             <div className="ibc-blocking" role="alert">
               <strong>阻塞性开放问题：确认前必须解决</strong>
               <ul className="ibc-open">
-                {blockingQuestions.map((q, i) => <li key={`blocking-${i}`}>{q}</li>)}
+                {blockingQuestions.map((q) => (
+                  <li key={q.id}>{q.text}</li>
+                ))}
               </ul>
             </div>
           )}
 
-          {acceptableQuestions.length > 0 && (
-            <ul className="ibc-open">
-              {acceptableQuestions.map((q, i) => <li key={`accepted-${i}`}>{q}</li>)}
-            </ul>
+          {openQuestions.length > 0 && (
+            <div className="ibc-open-group">
+              <strong>待接受的开放问题</strong>
+              <ul className="ibc-open">
+                {openQuestions.map((q) => (
+                  <li key={q.id} className="ibc-question-item">
+                    <span>{q.text}</span>
+                    {active && (
+                      <button className="small ibc-control" disabled={busy}
+                        onClick={() => acceptOpenQuestions([q.id])}>
+                        接受
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
-          {active && needsAck && (
-            <label className="checkline ibc-ack">
-              <input type="checkbox" checked={ackOpen} disabled={busy}
-                onChange={(e) => setAckOpen(e.target.checked)} />
-              我已接受这些开放问题
-            </label>
+          {acceptedQuestions.length > 0 && (
+            <p className="muted ibc-accepted-questions">
+              已接受：{acceptedQuestions.map((q) => q.text).join("；")}
+            </p>
           )}
 
           {editing && (active || state.status === "confirmed") && (

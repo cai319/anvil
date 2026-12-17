@@ -33,6 +33,7 @@ class ClarificationBriefOut(ApiModel):
     basis_hash: str | None = None
     confirmed_at: str | None = None
     confirmed_by: str | None = None
+    question_decisions: list[dict] | None = None
 
 
 class ClarificationRecommendedMetricsOut(ApiModel):
@@ -144,15 +145,73 @@ class ClarificationLedgerOut(ApiModel):
     truncated: bool = False
 
 
+class ClarificationQuestionRecordOut(ApiModel):
+    """Server-owned question lifecycle record (BriefSession)."""
+
+    id: str
+    task_id: str | None = None
+    text: str = ""
+    raw_text: str | None = None
+    dimension: str | None = None
+    options: list[dict] = Field(default_factory=list)
+    recommend: str | None = None
+    why: str | None = None
+    status: str = "open"
+    blocking: bool = False
+    proposed_by: str = "cindy"
+    decided_by: str | None = None
+    decided_at: str | None = None
+    folded_into: Any = None
+    source: str | None = None
+    question_id: str | None = None
+    round_id: str | None = None
+    ordinal: int = 0
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class ClarificationQuestionsOut(ApiModel):
+    blocking: list[ClarificationQuestionRecordOut] = Field(default_factory=list)
+    open: list[ClarificationQuestionRecordOut] = Field(default_factory=list)
+    accepted: list[ClarificationQuestionRecordOut] = Field(default_factory=list)
+    resolved: list[ClarificationQuestionRecordOut] = Field(default_factory=list)
+
+
+class ClarificationGateReasonOut(ApiModel):
+    code: str
+    fields: list[str] = Field(default_factory=list)
+    question_ids: list[str] = Field(default_factory=list)
+
+
+class ClarificationGateOut(ApiModel):
+    can_confirm: bool = False
+    reasons: list[ClarificationGateReasonOut] = Field(default_factory=list)
+
+
+class ClarificationActionHintOut(ApiModel):
+    kind: str = ""
+    question_ids: list[str] = Field(default_factory=list)
+
+
 class ClarificationStateOut(ApiModel):
     task_id: str
     status: str
+    version: int = 0
     round: int = 0
     max_rounds: int | None = None
     ledger: ClarificationLedgerSummaryOut | None = None
     brief: ClarificationBriefOut | None = None
+    content: ClarificationBriefOut | None = None
     brief_version: int = 0
     ready: bool = False
+    missing_fields: list[str] = Field(default_factory=list)
+    questions: ClarificationQuestionsOut | None = None
+    gate: ClarificationGateOut | None = None
+    status_label: str = ""
+    action_hint: ClarificationActionHintOut | None = None
+    blocking_open_questions: list[str] = Field(default_factory=list)
+    accepted_open_questions: list[str] = Field(default_factory=list)
+    legacy_open_questions: list[str] = Field(default_factory=list)
     weight: str | None = None
     weight_source: str | None = None
     plan_shape: str | None = None

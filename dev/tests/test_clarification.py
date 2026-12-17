@@ -14,7 +14,8 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.services import (
-    clarification, inbox, ledger as ledger_service, roles, task_workspace, tasks)
+    brief_session, clarification, inbox, ledger as ledger_service, roles,
+    task_workspace, tasks)
 from anvil.util import ConflictError, new_id, now_iso
 
 from tests.mention_test_support import assert_mention_intent, last_mention_payload
@@ -205,7 +206,7 @@ def test_confirm_requires_ready_brief(conn):
         clarification.confirm(conn, "T1", actor="human")
 
 
-def test_confirm_requires_open_question_ack(conn):
+def test_confirm_requires_open_question_accept_intent(conn):
     _task(conn)
     clarification.start(conn, "T1")
     clarification.save_draft(
@@ -213,8 +214,10 @@ def test_confirm_requires_open_question_ack(conn):
     with pytest.raises(ValueError):
         clarification.confirm(conn, "T1", actor="human")
     state = clarification.confirm(
-        conn, "T1", actor="human", acknowledge_open_questions=True)
+        conn, "T1", actor="human", accept_open=True)
     assert state["status"] == "confirmed"
+    assert [q["status"] for q in state["questions"]["accepted"]] == ["accepted"]
+    assert state["questions"]["accepted"][0]["decided_by"] == "human"
 
 
 def test_confirm_sets_weight_version_and_projection(conn):
@@ -711,36 +714,55 @@ def test_blocking_open_question_allows_draft_but_rejects_confirm(conn):
     brief = _brief(open_questions=["[阻塞] 证据不足时任务算完成吗？"])
     clarification.save_draft(conn, "T1", brief, actor="cindy")
     state = clarification.get_state(conn, "T1")
-    assert state["blocking_open_questions"] == [
-        "[阻塞] 证据不足时任务算完成吗？"]
+    assert state["blocking_open_questions"] == ["证据不足时任务算完成吗？"]
+    assert [q["status"] for q in state["questions"]["blocking"]] == ["blocking"]
     assert state["ready"] is True
     assert state["can_confirm"] is False
+    assert state["gate"]["reasons"][0]["code"] == "blocking_questions"
     with pytest.raises(ValueError, match="阻塞性开放问题"):
         clarification.confirm(
-            conn, "T1", actor="human", acknowledge_open_questions=True)
+            conn, "T1", actor="human", accept_open=True)
 
-    # 解决后（从 open_questions 移除）可以确认。
+    # 仅从草稿文本删除不能关闭阻塞项；必须由命令收束。
     clarification.save_draft(
         conn, "T1", _brief(acceptance=["报告区分已有证据与无法判断事项"]),
         actor="cindy")
+    still = clarification.get_state(conn, "T1")
+    assert still["blocking_open_questions"] == ["证据不足时任务算完成吗？"]
+    assert still["can_confirm"] is False
+
+    blocking_id = still["questions"]["blocking"][0]["id"]
+    brief_session.resolve_question(
+        conn, "T1", blocking_id, folded_into="acceptance", actor="human")
     state = clarification.confirm(conn, "T1", actor="human")
     assert state["status"] == "confirmed"
     assert state["blocking_open_questions"] == []
+    assert [q["folded_into"] for q in state["questions"]["resolved"]] == [
+        "acceptance"]
 
 
-def test_accepted_and_legacy_open_questions_confirm_with_ack(conn):
+def test_model_accepted_prefix_is_not_human_acceptance(conn):
     _task(conn)
     clarification.start(conn, "T1")
     clarification.save_draft(
         conn, "T1", _brief(open_questions=[
             "[已接受] 旧浏览器不覆盖", "legacy 未标记"]), actor="cindy")
+    before = clarification.get_state(conn, "T1")
+    assert before["accepted_open_questions"] == []
+    assert [q["text"] for q in before["questions"]["open"]] == [
+        "旧浏览器不覆盖", "legacy 未标记"]
+    assert all(q["decided_by"] is None for q in before["questions"]["open"])
+    assert before["can_confirm"] is False
     with pytest.raises(ValueError):
         clarification.confirm(conn, "T1", actor="human")
     state = clarification.confirm(
-        conn, "T1", actor="human", acknowledge_open_questions=True)
+        conn, "T1", actor="human", accept_open=True)
     assert state["status"] == "confirmed"
-    assert state["accepted_open_questions"] == ["[已接受] 旧浏览器不覆盖"]
-    assert state["legacy_open_questions"] == ["legacy 未标记"]
+    assert state["accepted_open_questions"] == [
+        "旧浏览器不覆盖", "legacy 未标记"]
+    assert state["legacy_open_questions"] == []
+    assert all(q["decided_by"] == "human"
+               for q in state["questions"]["accepted"])
 
 
 def test_update_brief_rejects_blocking_open_question(conn):
@@ -761,7 +783,7 @@ def test_skip_does_not_approve_unresolved_open_questions(conn):
         conn, "T1", _brief(open_questions=["[阻塞] 未决"]), actor="cindy")
     state = clarification.skip(conn, "T1", actor="human")
     assert state["status"] == "skipped"
-    assert state["blocking_open_questions"] == ["[阻塞] 未决"]
+    assert state["blocking_open_questions"] == ["未决"]
     assert clarification.confirmed_brief(conn, "T1") is None
     audit = conn.execute(
         "SELECT payload_json FROM events WHERE task_id='T1' "
@@ -769,7 +791,7 @@ def test_skip_does_not_approve_unresolved_open_questions(conn):
         "ORDER BY id DESC LIMIT 1").fetchone()
     payload = json.loads(audit["payload_json"])
     assert payload["unresolved_not_approved"] is True
-    assert payload["open_questions"] == ["[阻塞] 未决"]
+    assert payload["open_questions"] == ["未决"]
 
 
 def test_skip_without_open_questions_marks_nothing_unresolved(conn):

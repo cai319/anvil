@@ -93,6 +93,32 @@ def save_clarification_draft(tid: str, body: dict, conn=Depends(get_db),
     return state
 
 
+@router.post("/{tid}/clarification/questions/accept")
+def accept_clarification_questions(tid: str, body: dict | None = None,
+                                   conn=Depends(get_db),
+                                   auth: Auth = Depends(require_human)):
+    """human 显式接受非阻塞开放问题；返回最新 BriefState 投影。"""
+    _assert_session_task(conn, auth, tid)
+    payload = body or {}
+    question_ids = payload.get("question_ids")
+    if question_ids is None and payload.get("question_id") is not None:
+        question_ids = [payload.get("question_id")]
+    try:
+        state = services.clarification.accept_open_questions(
+            conn, tid,
+            question_ids=question_ids,
+            actor="human",
+            reason=str(payload.get("reason") or "") or None)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="task not found")
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    events.publish_task(conn, {"id": tid, "kind": "clarification_brief"})
+    return state
+
+
 @router.post("/{tid}/clarification/confirm")
 def confirm_clarification(tid: str, body: dict, request: Request,
                           response: Response,
@@ -103,12 +129,27 @@ def confirm_clarification(tid: str, body: dict, request: Request,
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
     planner = _clarification_planner(conn, task)
+    accept_open = body.get("accept_open")
+    if accept_open is None:
+        # 兼容旧客户端：旧的勾选布尔等价于显式接受全部 open 问题。
+        accept_open = bool(body.get("acknowledge_open_questions")
+                           or body.get("accept_open_questions"))
+    accept_ids = body.get("accept_open_question_ids")
+    if accept_ids is None:
+        accept_ids = body.get("question_ids")
+    if accept_ids is not None and (
+            not isinstance(accept_ids, list)
+            or any(not isinstance(item, str) for item in accept_ids)):
+        raise HTTPException(
+            status_code=422,
+            detail="accept_open_question_ids must be a list of strings")
     try:
         services.clarification.confirm(
             conn, tid, brief=body.get("brief"), weight=body.get("weight"),
             plan_shape=body.get("plan_shape"),
-            acknowledge_open_questions=bool(
-                body.get("acknowledge_open_questions")),
+            accept_open=bool(accept_open),
+            accept_open_question_ids=accept_ids,
+            expected_version=body.get("expected_version"),
             actor="human", reason=body.get("reason"))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

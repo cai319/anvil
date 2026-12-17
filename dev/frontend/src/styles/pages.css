@@ -2143,6 +2143,40 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 .ibc-ack {
   margin: 4px 0 0;
 }
+.ibc-action-hint {
+  font-size: var(--fs-hint);
+}
+.ibc-gate-reasons {
+  margin: 6px 0 0;
+  padding: 6px 10px 6px 24px;
+  border-left: 3px solid var(--amber);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+  color: var(--amber);
+  font-size: var(--fs-hint);
+}
+.ibc-gate-reasons li {
+  margin: 2px 0;
+}
+.ibc-open-group {
+  margin: 8px 0;
+  font-size: var(--fs-hint);
+}
+.ibc-question-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ibc-question-item span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ibc-accepted-questions {
+  margin: 6px 0;
+  font-size: var(--fs-hint);
+}
 .ibc-note {
   font-size: var(--fs-hint);
 }

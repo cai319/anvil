@@ -1009,6 +1009,22 @@
       "include_in_schema": true
     },
     {
+      "path": "/{tid}/clarification/questions/accept",
+      "methods": [
+        "POST"
+      ],
+      "name": "accept_clarification_questions",
+      "endpoint": "accept_clarification_questions",
+      "status_code": null,
+      "response_model": null,
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "include_in_schema": true
+    },
+    {
       "path": "/{tid}/clarification/confirm",
       "methods": [
         "POST"
@@ -1179,7 +1195,7 @@
       "include_in_schema": true
     }
   ],
-  "openapi_path_count": 104,
+  "openapi_path_count": 105,
   "openapi_schema_count": 67,
-  "openapi_task_contract_sha256": "2e83b8abbd3c17526f20d3d037ce62770e5cfd4a1d51f57ce4c304b61a58b708"
+  "openapi_task_contract_sha256": "98016482d7146a71681f88a74ca0386aa14282297bc8845a0b5bf469fc02b71f"
 }

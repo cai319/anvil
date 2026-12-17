@@ -187,7 +187,11 @@ async def test_cindy_question_batches_consume_rounds(client, seeded):
 
 
 @pytest.mark.asyncio
-async def test_blocking_open_question_draft_gate_and_skip(client, seeded):
+async def test_blocking_open_question_draft_gate_and_skip(
+        client, seeded, app):
+    from anvil.db import open_conn
+    from anvil.services import brief_session
+
     tid = await _create_task(client, "T-BLOCK")
     await _dispatch(client, tid)
     blocked = {**_brief(), "open_questions": ["[阻塞] 证据不足时是否算完成？"]}
@@ -197,22 +201,35 @@ async def test_blocking_open_question_draft_gate_and_skip(client, seeded):
     assert draft.status_code == 200, draft.text
     state = (await client.get(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
-    assert state["blocking_open_questions"] == ["[阻塞] 证据不足时是否算完成？"]
+    assert state["blocking_open_questions"] == ["证据不足时是否算完成？"]
+    assert [q["status"] for q in state["questions"]["blocking"]] == ["blocking"]
     assert state["can_confirm"] is False
+    assert [(r["code"], r.get("question_ids")) for r in
+            state["gate"]["reasons"]] == [
+        ("blocking_questions", [state["questions"]["blocking"][0]["id"]])]
 
     rejected = await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})
+        json={"accept_open": True})
     assert rejected.status_code == 422, rejected.text
     assert "阻塞性开放问题" in rejected.text
 
+    # Editing text can no longer close a blocking question; resolve it with a
+    # server command (human edit evidence) instead.
     resolved = {**_brief(), "acceptance": ["报告区分已有证据与无法判断事项"]}
+    conn = open_conn(app.state.db_path)
+    try:
+        qid = state["questions"]["blocking"][0]["id"]
+        brief_session.resolve_question(
+            conn, tid, qid, folded_into="acceptance", actor="human")
+    finally:
+        conn.close()
     assert (await client.put(
         f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
         json={"brief": resolved})).status_code == 200
     confirmed = await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})
+        json={"accept_open": True})
     assert confirmed.status_code == 200, confirmed.text
 
     # 「直接规划」不会把未决项当作批准。
@@ -239,7 +256,7 @@ async def test_confirm_starts_planner_with_brief(client, seeded):
 
     confirm = await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})
+        json={"accept_open": True})
     assert confirm.status_code == 200, confirm.text
     body = confirm.json()
     assert body["clarification"]["status"] == "confirmed"
@@ -404,7 +421,7 @@ async def test_confirm_accepts_loop_shape(client, seeded):
         json={"brief": _brief()})
     resp = await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
-        json={"plan_shape": "loop", "acknowledge_open_questions": True})
+        json={"plan_shape": "loop", "accept_open": True})
     assert resp.status_code == 200, resp.text
     assert resp.json()["clarification"]["plan_shape"] == "loop"
 
@@ -460,7 +477,7 @@ async def test_clarify_flag_only_during_clarification_and_questions_remain_actio
         json={"brief": _brief()})
     confirm = await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})
+        json={"accept_open": True})
     assert confirm.status_code == 200, confirm.text
 
     r = await client.post(
@@ -530,7 +547,7 @@ async def test_human_reply_to_cindy_restarts_planning_with_constraint(
         json={"brief": _brief()})).status_code == 200
     assert (await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})).status_code == 200
+        json={"accept_open": True})).status_code == 200
 
     reply = await client.post(
         f"{API}/tasks/{tid}/mention", headers=human_headers(),
@@ -556,7 +573,7 @@ async def _confirm_brief(client, tid: str) -> None:
         json={"brief": _brief()})).status_code == 200
     confirmed = await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})
+        json={"accept_open": True})
     assert confirmed.status_code == 200, confirmed.text
 
 
@@ -1066,7 +1083,7 @@ async def test_strict_task_coverage_warnings_are_visible_and_non_blocking(
     # 警告只提示：确认仍然成功。
     confirmed = await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})
+        json={"accept_open": True})
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["clarification"]["status"] == "confirmed"
 
@@ -1226,7 +1243,7 @@ async def test_clarification_metrics_exposed_with_known_fixture(client, seeded):
             assumptions=["已有用户表", "支持 SSO"], risks=[])})).status_code == 200
     confirmed = await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
-        json={"acknowledge_open_questions": True})
+        json={"accept_open": True})
     assert confirmed.status_code == 200, confirmed.text
 
     ledger = (await client.get(
@@ -1282,3 +1299,136 @@ async def test_clarification_metrics_are_task_scoped_for_readers(
     denied = await client.get(
         f"{API}/tasks/{tid_b}/clarification/ledger", headers=bound)
     assert denied.status_code == 403, denied.text
+
+
+# ---- #459: BriefSession projection, human accept and atomic confirm --------
+
+
+async def test_clarification_state_exposes_brief_session_projection(
+        client, seeded):
+    tid = await _create_task(client, "T-PROJ")
+    await _dispatch(client, tid)
+    draft = await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(open_questions=[
+            "[阻塞] 证据不足时是否算完成？", "[已接受] 旧浏览器不覆盖",
+            "legacy 未标记"])})
+    assert draft.status_code == 200, draft.text
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["version"] == state["brief_version"] == 1
+    assert state["content"]["goal"] == "实现登录"
+    assert "open_questions" not in state["content"]
+    assert [q["text"] for q in state["questions"]["blocking"]] == [
+        "证据不足时是否算完成？"]
+    assert [q["text"] for q in state["questions"]["open"]] == [
+        "旧浏览器不覆盖", "legacy 未标记"]
+    assert state["questions"]["accepted"] == []
+    assert all(q["decided_by"] is None for q in state["questions"]["open"])
+    assert state["gate"]["can_confirm"] is False
+    assert [r["code"] for r in state["gate"]["reasons"]] == [
+        "blocking_questions", "unaccepted_questions"]
+    assert state["status_label"] == "澄清中"
+    assert state["action_hint"]["kind"] == "resolve_blocking"
+
+
+async def test_accept_questions_endpoint_persists_and_survives_refresh(
+        client, seeded):
+    tid = await _create_task(client, "T-ACCEPT")
+    await _dispatch(client, tid)
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(open_questions=["是否支持 SSO"])})
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    qid = state["questions"]["open"][0]["id"]
+
+    # Non-human actors cannot accept.
+    denied = await client.post(
+        f"{API}/tasks/{tid}/clarification/questions/accept",
+        headers=auth_headers("developer"),
+        json={"question_ids": [qid]})
+    assert denied.status_code in (401, 403)
+
+    accepted = await client.post(
+        f"{API}/tasks/{tid}/clarification/questions/accept",
+        headers=human_headers(), json={"question_ids": [qid]})
+    assert accepted.status_code == 200, accepted.text
+    body = accepted.json()
+    assert body["gate"]["can_confirm"] is True
+    assert body["gate"]["reasons"] == []
+    accepted_q = body["questions"]["accepted"][0]
+    assert accepted_q["id"] == qid
+    assert accepted_q["decided_by"] == "human"
+    assert accepted_q["decided_at"]
+
+    # Refresh/GET returns the same persisted decision and no re-armed gate.
+    refreshed = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert refreshed["gate"] == body["gate"]
+    assert refreshed["questions"]["accepted"][0]["id"] == qid
+    assert refreshed["questions"]["open"] == []
+
+
+async def test_confirm_atomically_accepts_open_questions_via_api(
+        client, seeded):
+    tid = await _create_task(client, "T-ATOMIC")
+    await _dispatch(client, tid)
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(open_questions=[
+            "[已接受] 旧浏览器不覆盖", "legacy 未标记"])})
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert len(state["questions"]["open"]) == 2
+    assert state["questions"]["accepted"] == []
+
+    rejected = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={})
+    assert rejected.status_code == 422, rejected.text
+    unchanged = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert unchanged["status"] == "in_progress"
+    assert unchanged["version"] == state["version"]
+    assert len(unchanged["questions"]["open"]) == 2
+    assert unchanged["questions"]["accepted"] == []
+
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"accept_open": True})
+    assert confirmed.status_code == 200, confirmed.text
+    result = confirmed.json()["clarification"]
+    assert result["status"] == "confirmed"
+    assert [q["status"] for q in result["questions"]["accepted"]] == [
+        "accepted", "accepted"]
+    assert all(q["decided_by"] == "human"
+               for q in result["questions"]["accepted"])
+    assert result["brief"]["open_questions"] == [
+        "旧浏览器不覆盖", "legacy 未标记"]
+    assert result["brief"]["question_decisions"]
+    assert result["gate"]["can_confirm"] is False
+
+    refreshed = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert [q["id"] for q in refreshed["questions"]["accepted"]] == [
+        q["id"] for q in result["questions"]["accepted"]]
+
+
+async def test_confirm_rejects_stale_expected_version_without_writes(
+        client, seeded):
+    tid = await _create_task(client, "T-CONCURRENT")
+    await _dispatch(client, tid)
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    stale = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"expected_version": state["version"] - 1, "accept_open": True})
+    assert stale.status_code == 409, stale.text
+    unchanged = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert unchanged["status"] == "in_progress"
+    assert unchanged["version"] == state["version"]

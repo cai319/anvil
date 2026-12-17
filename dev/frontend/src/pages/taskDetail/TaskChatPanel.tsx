@@ -360,10 +360,14 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     return timeline.slice(lastHuman + 1).some((ev) => ev.kind === "mention"
       && (ev.role === "cindy" || ev.role === planner));
   }, [task?.planner, timeline]);
+  const pendingQuestionCount = clarification?.questions
+    ? clarification.questions.blocking.length + clarification.questions.open.length
+    : (clarification?.blocking_open_questions?.length ?? 0)
+      + (clarification?.legacy_open_questions?.length ?? 0);
   const awaitingQuestionMessage = Boolean(
     clarification?.status === "in_progress"
     && clarification.waiting_for_human
-    && (clarification.brief?.open_questions?.length ?? 0) > 0
+    && pendingQuestionCount > 0
     && !cindyMentionVisible);
   const cindyPending = Boolean(clarification?.thinking) || awaitingQuestionMessage;
 
@@ -374,7 +378,8 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
         draftPending={drafts.some((d) => d.status === "pending")}
         hasWorkflow={Boolean(workflow)}
         pendingQuestions={awaitingQuestionMessage}
-        onChanged={() => { void refresh(); }} />
+        onChanged={() => { void refresh(); }}
+        onStateUpdated={model.setClarification} />
       <div
         className={`task-layout ${panel.collapsed ? "panel-collapsed" : ""}`}
         style={panel.style}

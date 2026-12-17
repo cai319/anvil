@@ -390,3 +390,54 @@ describe("task delete async cleanup handle", () => {
     expect(init.method).toBe("DELETE");
   });
 });
+
+describe("clarification brief session API shapes", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse({ task_id: "T-1", status: "in_progress" }));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("accepts all open questions or explicit question ids via the backend command", async () => {
+    const { tasksApi } = await import("./tasks");
+    await tasksApi.acceptClarificationQuestions("T-1");
+    let [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/clarification/questions/accept");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({});
+
+    await tasksApi.acceptClarificationQuestions("T-1", ["q-1", "q-2"]);
+    [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/clarification/questions/accept");
+    expect(JSON.parse(String(init.body))).toEqual({
+      question_ids: ["q-1", "q-2"],
+    });
+  });
+
+  it("confirms with structured accept intent instead of the legacy ack flag", async () => {
+    const { tasksApi } = await import("./tasks");
+    await tasksApi.confirmClarification("T-1", {
+      accept_open: true,
+      accept_open_question_ids: ["q-1"],
+      weight: "standard",
+      plan_shape: "auto",
+    });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/clarification/confirm");
+    const body = JSON.parse(String(init.body));
+    expect(body).toEqual({
+      accept_open: true,
+      accept_open_question_ids: ["q-1"],
+      weight: "standard",
+      plan_shape: "auto",
+    });
+    expect(body).not.toHaveProperty("acknowledge_open_questions");
+  });
+});

@@ -132,6 +132,7 @@
     "clarification_questions",
     "clarification_answers",
     "clarification_brief_deltas",
+    "clarification_question_records",
     "run_deliveries",
     "background_jobs",
     "lesson_consolidation_shadow"
@@ -272,6 +273,30 @@
         "tests/test_state_writer_map.py"
       ],
       "writer": "anvil.services.clarification_ledger.record_brief_delta"
+    },
+    "clarification_question_records": {
+      "columns": [
+        "status",
+        "blocking",
+        "proposed_by",
+        "decided_by",
+        "decided_at",
+        "folded_into_json"
+      ],
+      "fact": "task-scoped clarification question lifecycle (blocking/open/accepted/resolved), human/cindy decision actor/time and folded-into evidence",
+      "guard": "legacy brief strings materialize idempotently under UNIQUE(task_id, source_key); accepted/resolved are terminal; accept/resolve UPDATEs are CAS-guarded on the prior status; only human commands accept/confirm, confirm accepts open questions and confirms in one transaction",
+      "modules": [
+        "anvil.services.brief_session"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_brief_session.py",
+        "tests/api/test_clarification_api.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.brief_session"
     },
     "clarification_questions": {
       "columns": [

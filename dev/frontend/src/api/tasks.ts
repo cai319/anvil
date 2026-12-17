@@ -161,6 +161,7 @@ export interface IntentBrief {
   constraints?: string[];
   acceptance?: string[];
   assumptions?: string[];
+  /** 只读兼容投影（服务端由问题记录派生；编辑界面只改内容字段）。 */
   open_questions?: string[];
   weight?: WorkflowWeight;
   weight_rationale?: string;
@@ -170,16 +171,75 @@ export interface IntentBrief {
   basis_hash?: string;
   confirmed_at?: string;
   confirmed_by?: string;
+  question_decisions?: Record<string, unknown>[];
+}
+
+export type ClarificationQuestionStatus =
+  | "blocking" | "open" | "accepted" | "resolved";
+
+/** Server-owned question lifecycle record from BriefSession. */
+export interface ClarificationQuestionRecord {
+  id: string;
+  task_id?: string;
+  text: string;
+  raw_text?: string | null;
+  dimension?: string | null;
+  options?: Array<{ key: string; text: string }>;
+  recommend?: string | null;
+  why?: string | null;
+  status: ClarificationQuestionStatus;
+  blocking: boolean;
+  proposed_by?: string;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  folded_into?: unknown;
+  source?: string | null;
+  question_id?: string | null;
+  round_id?: string | null;
+  ordinal?: number;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ClarificationQuestions {
+  blocking: ClarificationQuestionRecord[];
+  open: ClarificationQuestionRecord[];
+  accepted: ClarificationQuestionRecord[];
+  resolved: ClarificationQuestionRecord[];
+}
+
+export interface ClarificationGateReason {
+  code: string;
+  fields?: string[];
+  question_ids?: string[];
+}
+
+export interface ClarificationGate {
+  can_confirm: boolean;
+  reasons: ClarificationGateReason[];
+}
+
+export interface ClarificationActionHint {
+  kind: string;
+  question_ids: string[];
 }
 
 export interface ClarificationState {
   task_id: string;
   status: ClarificationStatus;
+  version?: number;
   round: number;
   max_rounds: number;
   brief: IntentBrief | null;
+  /** BriefContent only (no server-owned question state). */
+  content?: IntentBrief | null;
   brief_version: number;
   ready: boolean;
+  missing_fields?: string[];
+  questions?: ClarificationQuestions;
+  gate?: ClarificationGate;
+  status_label?: string;
+  action_hint?: ClarificationActionHint;
   blocking_open_questions?: string[];
   accepted_open_questions?: string[];
   legacy_open_questions?: string[];
@@ -469,11 +529,21 @@ export const tasksApi = {
   }> => req("POST", `/tasks/${taskId}/clarification/import`, {
     reviewed: true, brief,
   }).then((r) => json(r)),
+  /** human 显式接受非阻塞开放问题；返回后端权威 BriefState。 */
+  acceptClarificationQuestions: (
+    taskId: string,
+    questionIds?: string[],
+  ): Promise<ClarificationState> =>
+    req("POST", `/tasks/${taskId}/clarification/questions/accept`,
+      questionIds ? { question_ids: questionIds } : {})
+      .then((r) => json<ClarificationState>(r)),
   confirmClarification: (taskId: string, body: {
     brief?: IntentBrief;
     weight?: WorkflowWeight;
     plan_shape?: ClarificationPlanShape;
-    acknowledge_open_questions?: boolean;
+    accept_open?: boolean;
+    accept_open_question_ids?: string[];
+    expected_version?: number;
     reason?: string;
   }): Promise<{ clarification: ClarificationState; run: Run }> =>
     req("POST", `/tasks/${taskId}/clarification/confirm`, body).then((r) => json(r)),
