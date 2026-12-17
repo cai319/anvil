@@ -190,7 +190,7 @@ from anvil import api_models
 # response fields were already pinned by #433).
 # Re-captured for #455: additive SystemMetricsOut sections (scheduler/SSE/
 # delivery-queue totals+retries/database+WAL sizes); no route changes.
-OPENAPI_SHA256 = "ff4540cb376effab4e8d835523d5d52b6b6317a61f0fb061421b803458f71b1a"
+OPENAPI_SHA256 = "4ed6bcb87c4dfc21d2f86882c678714ff8b8c964c15c8f33d9b4326b00beecf0"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
