@@ -22,7 +22,9 @@ from ._common import (LEASE_SECONDS, NON_TERMINAL_TASK_STATUSES,
 from . import role_eval_hooks
 # Re-exported for services.tasks consumers; termination paths no longer use it.
 from .role_eval_hooks import run_pending as run_pending_role_evaluations
-from .query import _role_claim, get, planning_conflict
+from .execution_gate import (assert_claim_gate, assert_claimable,
+                             assert_clarification_gate)
+from .query import _role_claim, get
 from .timeline import mention, notify_downstream
 from .delegation_review import (
     _notify_task_rework,
@@ -222,20 +224,8 @@ def claim(conn: sqlite3.Connection, tid: str, role: str,
         t = get(conn, tid)
         if t is None:
             raise LookupError(tid)
-        _assert_clarification_gate(t, "claiming")
-        if (t["status"] == "todo" and t.get("plan_first")
-                and not _legacy_late_enabled_board(conn, t)):
-            status = str(t.get("clarification_status") or "none")
-            if status not in ("confirmed", "skipped"):
-                raise ConflictError(
-                    f"task {tid} is plan_first and still todo (clarification is "
-                    f"{status}); go through clarification/planning first via "
-                    "`/plan` or `/dispatch`, or confirm or skip the intent brief, "
-                    "instead of direct claim")
-        conflict = planning_conflict(conn, t)
-        if conflict:
-            raise ConflictError(conflict)
-        _assert_claimable(conn, t)
+        assert_claim_gate(conn, t, tid)
+        assert_claimable(conn, t)
         resolved_class = governance.resolve_work_class(conn, t, work_class)
         governance.check_claim_allowed(conn, t, role, work_class=resolved_class)
         # #303: manual claim and the scheduler tick share one dispatch decision
@@ -491,7 +481,7 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
     t = get(conn, tid)
     if t is None:
         raise LookupError(tid)
-    _assert_clarification_gate(t, "submitting")
+    assert_clarification_gate(t, "submitting")
     _assert_submittable(conn, t)
     running_workflow = conn.execute(
         "SELECT id FROM workflows WHERE task_id=? AND status='running' "
@@ -1369,57 +1359,6 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
                 logger.exception("task delete inline cleanup failed task=%s", tid)
     return True
 
-#: Marker the removed late-enable planner prompt carried (commit c41b42b6).
-_LEGACY_LATE_BOARD_MARKER = "[anvil:late-board]"
-
-
-def _legacy_late_enabled_board(conn: sqlite3.Connection, t: dict) -> bool:
-    """Pre-upgrade tasks whose ``plan_first=1`` came from the removed late-enable path.
-
-    The old ``findings.enable_board`` set ``issue_board_enabled=1,
-    plan_first=1`` and wrote a ``finding_board.enable`` audit (mirrored as an
-    event) plus a planner run carrying ``[anvil:late-board]``. Creation-time
-    boards never carry these markers, so only genuinely legacy late-enabled
-    rows are exempt from the new plan_first todo claim gate.
-    """
-    if not t.get("issue_board_enabled") or not t.get("plan_first"):
-        return False
-    tid = str(t.get("id") or "")
-    if not tid:
-        return False
-    if conn.execute(
-            "SELECT 1 FROM audit WHERE task_id=? "
-            "AND action='finding_board.enable' LIMIT 1", (tid,)).fetchone():
-        return True
-    if conn.execute(
-            "SELECT 1 FROM events WHERE task_id=? "
-            "AND event_type IN ('finding_board.enable', "
-            "'audit.finding_board.enable') LIMIT 1", (tid,)).fetchone():
-        return True
-    if conn.execute(
-            "SELECT 1 FROM runs WHERE task_id=? AND prompt LIKE ? LIMIT 1",
-            (tid, f"%{_LEGACY_LATE_BOARD_MARKER}%")).fetchone():
-        return True
-    return False
-
-
-def _assert_clarification_gate(t: dict, action: str) -> None:
-    """活跃澄清期间拒绝执行动作（claim/submit），错误信息须可执行。"""
-    from .. import clarification as clarification_service
-    status = str(t.get("clarification_status") or "none")
-    if status in clarification_service.ACTIVE_STATUSES:
-        raise ConflictError(
-            f"task {t['id']} clarification is {status}; "
-            f"confirm or skip the intent brief first before {action}")
-
-
-def _assert_claimable(conn: sqlite3.Connection, t: dict) -> None:
-    """§5.4 认领守卫：depends_on 前置依赖须全部 done。"""
-    for dep in t["depends_on"]:
-        dt = get(conn, dep)
-        if dt is None or dt["status"] != "done":
-            raise ConflictError(f"dependency {dep} not done")
-
 def _current_workflow_id(conn: sqlite3.Connection, tid: str) -> str | None:
     row = conn.execute(
         "SELECT id FROM workflows WHERE task_id=? "
@@ -1432,7 +1371,7 @@ def _assert_submittable(conn: sqlite3.Connection, t: dict) -> None:
     派遣子任务是空闲角色临时抽离的小切片，明确不阻塞父任务提交。
     closed（人工取消）视为已解除；旧 execution 的残留委派不阻塞新执行。
     """
-    _assert_claimable(conn, t)
+    assert_claimable(conn, t)
     latest = _current_workflow_id(conn, t["id"])
     sql = ("SELECT 1 FROM tasks WHERE parent_id=? "
            "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "

@@ -285,11 +285,16 @@ async def test_role_addition_to_existing_roster_creates_proposal(client, tmp_pat
 
     sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
-    titles = [i["title"] for i in inbox["items"] if "角色追加提案" in i["title"]]
-    assert titles
-    assert "M1 冒烟任务" in titles[0]
-    assert "需要 UI 设计能力" in titles[0]
-    assert "不会立即开始执行" in titles[0]
+    # v1.87.7: L4 通知（角色追加提案说明）不再进 /inbox；收件箱只保留草案决策卡。
+    drafts = [i for i in inbox["items"]
+              if i["kind"] == "draft" and i["task_id"] == "T-ADD"]
+    assert len(drafts) == 1
+    item = drafts[0]
+    assert "角色追加授权" in item["title"]
+    assert "需要 UI 设计能力" in item["title"]
+    assert item["task_title"] == "M1 冒烟任务"
+    assert "授权制" in (item.get("detail") or "")
+    assert not any("角色追加提案" in i["title"] for i in inbox["items"])
 
 
 async def test_approved_role_addition_appends_without_replacing(client, tmp_path, monkeypatch):
