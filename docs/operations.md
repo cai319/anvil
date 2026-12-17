@@ -4,7 +4,7 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.8x（当前 v1.87.6，离线 v4→v5 转换）
+## 升级到 v1.8x（当前 v1.87.7，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
 > 后端启动与 `anvil upgrade --migrate` 都会失败关闭。v5 库不能被 1.7x 打开。
@@ -23,17 +23,43 @@
    指向新的 v5 数据目录/库，再启动后端。
 5. 自检：
    ```bash
-   anvil --version                 # 预期 anvil 1.87.6
+   anvil --version                 # 预期 anvil 1.87.7
    anvil upgrade --check           # current_version=5, conversion: up-to-date
    curl -s -H "X-Anvil-Session: <token>" http://127.0.0.1:7317/api/v1/system/meta
    anvil upgrade --doctor
    ```
 6. 回退边界：切换前源 v4 未改动，可直接回退；切换后 v5 接收的新事实不会回写 v4，
    切回会丢失这些新增事实。不要让两个版本指向同一个在线库。详见
-   `docs/migration-v1.8x.md`、`docs/v1.87.6-release.md`、`docs/v1.87.5-release.md`、`docs/v1.87.4-release.md`、`docs/v1.87.3-release.md`、
+   `docs/migration-v1.8x.md`、`docs/v1.87.7-release.md`、`docs/v1.87.6-release.md`、`docs/v1.87.5-release.md`、`docs/v1.87.4-release.md`、`docs/v1.87.3-release.md`、
    `docs/v1.87.2-release.md`、`docs/v1.87.1-release.md`、`docs/v1.87.0-release.md`、
    `docs/v1.86.0-release.md`、`docs/v1.81.0-release.md` 与
    `docs/v1.80.0-release.md`。
+
+## 升级到 v1.87.7（任务执行门控、问题板收口与收件箱收敛）
+
+`SCHEMA_VERSION=5` 不变，**无 DDL/迁移**；OpenAPI 仅 additive 变更
+（`FindingSummaryOut` 新增 gating/auto_pass/human_complete/review_ready/final_summary 等字段，
+`ReviewIn` 新增 `target_slice_id`/`target_step_id`，`info.version` 同步为 `1.87.7`）；
+后端/前端需一起更新，旧 v5 库直接打开：
+
+1. 停止后端并备份 `data/`，更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
+2. 行为要点（详见 `docs/v1.87.7-release.md`）：
+   - 活跃澄清期间 service 层拒绝 `task claim`/`task submit`/planner；`plan_first` 且
+     `todo` 的任务 claim 需简报已 `confirmed`/`skipped`；普通直接任务不受影响。
+   - 移除问题板后启用入口（`POST /tasks/{id}/issue-board/enable` 删除，PATCH 启用返回
+     409）；Web 新建任务问题板默认勾选、可取消；存量已启用任务继续可读可写。
+   - 空问题板（0 有效 finding + 无 reviewer）终审自动放行；无 reviewer 非空板全部已决后
+     可由 human 安全结单；终审只被未决 gating findings 阻断（low/info 可批量确认）。
+   - `/inbox` 只放需要 human 决策的 L1/L2；L4 通知/SLA 保留在 `/human-todos` 与时间线；
+     问题板确认使用独立 `board` 桶且不在「全部」；最终阶段每任务至多一张问题板汇总卡，
+     执行中间无 per-finding/board/review 卡，问题板未就绪不出死路 review 卡。
+   - 终审驳回反馈默认路由到 workflow 最后物理切片会话（可指定 `target_slice_id`/
+     `target_step_id`），不重置 workflow、不走 `task submit` 重交；反馈路由活跃期间
+     非 human `task submit` 409。
+3. 自检：`anvil --version`（预期 1.87.7）、`dev/scripts/verify-acceptance.sh`
+   （含新增验收区域 ㉓）、`dev/scripts/check-contracts.sh`。
+4. 回滚：本版无 schema 变化；回退代码/前端后即可（`SCHEMA_VERSION=5` 兼容）。注意
+   回退后旧行为会重新把 L4 通知带入 `/inbox`，且问题板后启用入口恢复。
 
 ## 升级到 v1.87.6（澄清问题生命周期与简报确认闭环）
 
@@ -116,8 +142,9 @@ OpenAPI 仅新增 WaitFacts additive 等待字段（workflow steps/slices/workfl
 
 ## 升级到 v1.87.2（上下文成本治理 / 自动修复 / 架构深化）
 
-v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移（v1.87.3/v1.87.4/v1.87.5 也保持
-`SCHEMA_VERSION=5`，v1.87.3 仅新增可幂等补上的 additive 列，v1.87.5 新增 additive 表/索引）：
+v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移（v1.87.3/v1.87.4/v1.87.5/v1.87.6/v1.87.7
+也保持 `SCHEMA_VERSION=5`：v1.87.3 仅新增可幂等补上的 additive 列，v1.87.5 新增 additive 表/索引，
+v1.87.6 新增 additive 表/列 `clarification_question_records`，v1.87.7 无 DDL）：
 
 1. 停止后端与所有 Agent 子进程，备份 `data/`。
 2. 更新代码/安装包并重建前端（`cd dev/frontend && npm run rebuild`），重启后端。
@@ -131,8 +158,9 @@ v1.87.0–v1.87.2 均不改变 `SCHEMA_VERSION=5`，无 DDL/迁移（v1.87.3/v1.
    - v1.87.0：200K 有效预算与原生自动压缩、热唤醒增量、JIT 检索/记忆分层、
      后台辅助 Run 独立上下文槽、运行/唤醒预算与观测。
    - v1.87.1：ContextFitRemediation（默认 shadow，可用 `CONTEXT_FIT_REMEDIATION=enforce`
-     开启）；问题板收件箱每 `in_review` 任务一条 `finding_board` 卡；上游证据免
-     24h TTL；429/TPD 配额失败打开运行时熔断并支持收件箱恢复重试。
+     开启）；问题板收件箱每 `in_review` 任务一条 `finding_board` 卡（v1.87.7 起改为
+     独立 board 桶的最终汇总卡）；上游证据免 24h TTL；429/TPD 配额失败打开运行时熔断
+     并支持收件箱恢复重试。
    - v1.87.2：ContextBudget、DecisionPacket、BoardFacts、subagent_hint 单一
      owner，删除 graph 的影子投影；行为、API、schema 保持不变。
 

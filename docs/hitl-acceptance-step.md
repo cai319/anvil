@@ -28,9 +28,14 @@ running，且存在一个需要自然人处理的等待信号（S1–S8）。API
 - 不能在 loop body 内（loop 阶段/切片只承接本轮验收）。
 
 人类批准该步骤即视为任务验收通过：服务端先执行与任务级最终评审相同的就绪
-检查（问题板完成且 findings 已确认、无未完成子任务、无其他 running workflow），
+检查（问题板就绪：completed 或空板无 reviewer 自动放行；未决 gating findings
+为空（H6/5B）；无未完成子任务、无其他 running workflow、交付件完整），
 就绪则任务直接 `done` 并复用共享完成副作用；不就绪返回 409 且不改状态。
 驳回仍走 `on_reject` 返工。`joint` 下 AI 只记录建议。
+
+当 `ACCEPTANCE_STEP_ENABLED` 开启且当前 workflow 只剩该终止 `accepts_task` 步骤
+待处理时，允许 reviewer 提前 complete 问题板（`_only_acceptance_step_open`），
+以便验收步骤的就绪检查通过；其他 running 步骤仍会阻止 `finding complete`（409）。
 
 `accepts_task` 只存在 definition JSON（ADR-0010），不新增 `workflow_steps` 列；
 运行时从定义读取。工作流修订可通过 `patch_steps.fields.accepts_task` 为未来的

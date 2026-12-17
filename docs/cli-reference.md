@@ -169,11 +169,13 @@ anvil task mention <id> --to <role|human> "正文"  # 也可 --message
   [--cycle-id <cycle-id>] [--context-mode auto|reuse|switch|dispatch]
   [--need-reply] [--notify] [--park] [--decision] [--reply-to <decision-id>]
   [--request-id <request-id>]
-  # @human 默认仅通知（进收件箱「通知」区，可手动已阅）；
+  # @human 默认仅通知（L4；不进收件箱，保留在 /human-todos 与时间线，可手动已阅）；
   # 需要人类回复/推进时必须加 --need-reply（普通问答）或 --decision（正式拍板）。
   # --to 可重复：`--to a --to b --to c` 只写一条消息，每个收件人独立投递；
   # 多个收件人时不要用逗号分隔。
 anvil task clarify <id> --file <brief.json>      # 更新规划前澄清简报草稿（不确认/不跳过）
+anvil task clarify <id> --resolve <qid> --folded-into <field> [--reason "..."]
+                                                 # 按问题 id 收束已答复问题（Cindy/人类）
 anvil task dispatch <id> --to <role> "正文" [--cycle-id <cycle-id>] \
   [--acceptance "验收1;验收2"] [--scope-paths src/a,src/b] \
   [--title "..."] [--context-mode auto|reuse|switch|dispatch] [--force]
@@ -205,9 +207,12 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   `depends_on` 后继；agent/system mention 不清除；同一 slice 新决策 supersede 旧决策。
   查询：`GET /api/v1/tasks/{tid}/decisions`；slice/cycle/loop 读模型：
   `GET /api/v1/workflows/{wid}/slices`。
-- **@human 回复语义（v1.82）**：默认仅通知（收件箱「通知」区，可手动已阅）；
-  需要人类回复时加 `--need-reply`，正式拍板用 `--decision`；草案就绪但不需要
-  文字回复时用 `--park` 让 run 继续停住等待审批。
+- **@human 回复语义（v1.82 / v1.87.7）**：默认仅通知；v1.87.7 起 L4 通知（普通
+  `@human` 通知、SLA 提醒等）**不进入 `/inbox` items**，仍保留在 `/human-todos`、
+  时间线与审计中，可通过 `POST /inbox/ack` 或 `/human-todos/{id}/ack` 已阅；
+  `notice_count` 保留兼容值 0。需要人类回复时加 `--need-reply`，正式拍板用
+  `--decision`；草案就绪但不需要文字回复时用 `--park` 让 run 继续停住等待审批。
+  显式 `--decision`/`--need-reply` 是收件箱决策条目（见下方澄清与门控规则）。
 - **@ 请求身份与答复路由（v1.86.1）**：每个收件人的 delivery 行是一个独立请求，
   系统在 @ 提示与 wake note 中给出 `request_id`。答复用
   `anvil task mention <id> --to <请求作者> --request-id <request-id> "答复"`：
@@ -220,7 +225,17 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
 - **规划前澄清**：只有 Cindy 的首次规划阶段会触发。Cindy 用
   `anvil task clarify <id> --file brief.json` 更新简报草稿，再用
   `anvil task mention <id> --to human --need-reply` 通知。`--file` 只接受任务简报 JSON，
-  只更新草稿，不会确认或跳过；确认/跳过是 human-only 的 Web 动作，CLI 不提供。
+  只更新草稿，不会确认或跳过；确认/跳过是 human-only 的 Web 动作（`POST
+  /tasks/{tid}/clarification/confirm|skip|questions/accept`），CLI 不提供。
+  - 结构化问题（#458）：`anvil-questions` 每题必须带固定枚举 `dimension`（不含
+    `other`）与布尔 `blocking`；缺字段/非法在消息解析与入账处产生格式诊断、不计轮且
+    不静默入账。human 在 Web 接受非阻塞开放问题（持久化，`question_ids: []` 表示一个
+    也不接受，省略/`null` 才表示全部）；历史 `[已接受]`/无前缀只经读适配器物化为
+    `open`，绝不视为 human 接受。
+  - Cindy/人类收束已答复问题用 `anvil task clarify <id> --resolve <qid> --folded-into
+    <字段或JSON对象> [--reason "..."]`（`POST /tasks/{tid}/clarification/questions/resolve`）；
+    `--resolve` 不能与 `--file` 同用；`blocking` 问题必须已有 human 回答或 human 编辑依据，
+    否则 409/拒绝。
   任务定义材料性变更（标题/描述/验收/scope/repo/type/base_branch）会把已确认简报
   置为 `stale`。`cindy_clarification` 默认开启。简报 `acceptance` 每条都要求可验证；
   Cindy 在规划时为每个静态步骤与 loop 阶段写 `entry`（入口准则）与 `acceptance`
@@ -229,9 +244,21 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
 - **角色建议门禁**：pending `role_suggestion` 会阻止 workflow / workflow_revision
   审批；`create_bind` 在批准时创建并绑定角色，`authorize` 只授权 planner 创建/绑定，
   完成前审批保持锁定。已有 running workflow 时，绑定未被 workflow 覆盖的角色会被拒绝。
-- **工作流步骤不要调用 `task claim` / `task submit`**；用 `anvil step`。
+- **工作流步骤不要调用 `task claim` / `task submit`**；用 `anvil step`。`task claim` /
+  `task submit` 只用于无 workflow 的直接执行任务。
 - 工作流任务仍有 running workflow 时，`task submit` 默认 409；人类强制收口会在 Web 二次确认后
-  先终止 workflow（abandon 正在跑的 run），再让 task 进入最终评审。
+  先终止 workflow（abandon 正在跑的 run），再让 task 进入最终评审。终审驳回反馈被
+  路由到 workflow 物理切片会话期间，非 human `task submit` 也返回 409，不能绕过步骤
+  状态机（见 §5.2 终审反馈路由）。
+- **任务执行门控（v1.87.7）**：`clarification_status in (in_progress, stale)` 时，
+  service 层拒绝 `task claim`、`task submit` 与 planner 启动（`POST /plan`、`/dispatch`
+  触发的 `start_planner_run` 无条件下拒绝；错误 409、退出码 3，含 task id/状态与
+  「先确认或跳过任务简报」提示）。`plan_first=1` 且任务在 `todo` 时，claim 还要求
+  `clarification_status in (confirmed, skipped)`，否则提示先走澄清/规划（`/plan`、
+  `/dispatch` 或简报确认/跳过）；该限制不追溯拦截已在 `in_progress/in_review/done`
+  的存量任务。`claim` 同时受 `planning_conflict` 约束（活跃 planner run、pending
+  planning draft、running workflow）。普通非 `plan_first`、`clarification_status=none`
+  的直接任务照常 claim/submit。
 - 规划期间（`clarification_status=in_progress|stale`、`plan_first`、planner run 活跃
   或存在待审草案）不接受 human `task assign` 或手动 `POST /runs`；先确认/跳过简报，
   等待草案批准/驳回，或改走 `task dispatch`。
@@ -265,11 +292,14 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   `GET /board/drafts/{id}/participants` 预览；参与者与 workflow 角色以最终评审结果为准。
 - `anvil task delegations <父任务>` 查看父任务下的委派工单与父 step 状态；
   `anvil subagent list` 只读查询运行时子代理观测记录（Anvil 不调度其状态）。
-- `--issue-board` 由 human 在创建任务时启用；创建时任务会强制走 Cindy 计划先行。
-  任务创建后也可在任务档案侧栏后启用（workflow 运行中、`in_review`、`done` 均可，
-  归档任务拒绝）；human 只负责开板，Cindy 用 `task reviewers <id> --assignees <role>`
-  指定审核者（必须是已存在且被 running workflow 覆盖的角色），之后 reviewer 用
-  `anvil finding ...` 填写问题板。审查者必须独立于实现者与发现问题者。
+- `--issue-board` 由 human **在创建任务时**启用（Web 新建任务默认勾选，可取消；
+  前端创建请求始终显式传 `issue_board_enabled: true|false`）；创建时任务会强制走
+  Cindy 计划先行（`plan_first`）。**v1.87.7 移除后启用**：`POST
+  /tasks/{tid}/issue-board/enable` 已删除，`PATCH /tasks/{tid}` 把
+  `issue_board_enabled` 改为 true 返回 409；历史已启用任务继续可读可写。agent 创建
+  子任务不能开启问题板。Cindy 用 `task reviewers <id> --assignees <role>` 指定审核者
+  （必须是已存在且被 running workflow 覆盖的角色），之后 reviewer 用 `anvil finding ...`
+  填写问题板；审查者必须独立于实现者与发现问题者。
 - **交付件页面**：执行角色用 `anvil task deliverable add <任务> --title ... --path|--url`
   登记最终交付件；`list` 查看自动聚合 + 显式登记，`update/remove --id` 维护显式条目。
   页面只读展示，文件经任务鉴权端点打开；自动聚合来自步骤证据、切片 `deliverables`
@@ -295,6 +325,12 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   不能直接写 `active`，仍需任务参与者/human 批准。
 - `submit` 涉及具体交付件时，摘要必须逐项列出交付件的**性质、内容简介与绝对路径**；
   绝对路径须真实存在，不能只写文件名/相对路径。无交付件时明确写「本次提交无具体交付件」。
+- **终审评审**：`anvil` 不提供任务评审 CLI 命令；human 在 Web 评审横幅或调用
+  `POST /tasks/{tid}/review`。请求体 `{approve: bool, feedback?, rework_targets?,
+  acceptance_criteria?, target_slice_id?, target_step_id?}`：approve:false 时
+  workflow 任务的反馈默认路由到最后可执行物理切片，也可传物理 `target_slice_id` /
+  `target_step_id` 指定切片会话（两者冲突、不属于最新 workflow、指向 loop header 或
+  歧义逻辑 id 返回 409）；`rework_targets` 仍兼容角色/直接任务语义。详见 `docs/issue-board.md` §3.1。
 - **面向自然人的沟通**：@human 消息、评审说明与 submit 摘要要让非技术读者只看一条就能
   理解并行动：先写结论与需要人类做什么，再给背景、选项/后果/推荐与下一步；不要用内部代号、
   JSON、日志或「见上文/之前那条」；涉及交付件时按上一条列出绝对路径，没有就写
@@ -453,8 +489,9 @@ anvil workflow revise <wf> --file revision.json             # 创建修订草案
 
 ## 5.2 问题板：`anvil finding`
 
-任务启用问题板（`anvil task create --issue-board`）后，由任务 reviewer 在 agent 会话中
-用以下命令填写安全 finding；human 在 Web 任务详情的「问题板」页签逐条确认真实/误报。
+任务**创建时**启用问题板（`anvil task create --issue-board`）后，由任务 reviewer 在
+agent 会话中用以下命令填写安全 finding；human 在 Web 任务详情的「问题板」页签确认
+高风险/阻断级 finding（低风险可批量确认/已阅）并完成最终评审。
 
 ```bash
 anvil finding template                                  # 输出 finding JSON 模板 + 枚举
@@ -474,13 +511,32 @@ anvil finding delete <fid> [--task <id>]
   前置条件/推理链/风险描述/攻击路径/触发点/PoC 状态/技术证明/修复优先级/修复建议/置信度）。
 - `poc_status=provided` 时 `poc` 填可复现证明；`not_verified` / `not_applicable` 时
   `poc` 必须写明豁免原因。其余 finding 字段一律必填。
-- 所有条目提交后执行 `finding complete --summary`（即使没有问题也要写明范围与结论），
-  任务才会进入 human 最终评审；human 逐条确认前任务 `review` 会被 409 拒绝。
+- **空问题板自动放行（v1.87.7）**：启用问题板且 0 条有效 finding（排除 `withdrawn`）、
+  无 `draft/changes_requested/submitted`、且**未绑定 reviewer** 时，终审/closeout 自动
+  放行，无需 reviewer 显式 `finding complete --summary`，也不生成问题板确认卡；有 reviewer
+  绑定时仍等待 reviewer 完成并提交 `summary`。
+- **无 reviewer 的非空问题板**：全部 finding 已决（无 draft/submitted/changes_requested）
+  时，human 可在页面「人工完成问题板」或调用 `POST /tasks/{id}/findings/complete` 并
+  填写必填 summary 安全结单（写审计与 comment）；reviewer 已绑定时 human 403，非
+  reviewer agent 仍 403。
+- **H6/5B 最终评审口径**：所有非 withdrawn finding 都在最终汇总/问题板展示；只有未决
+  gating findings 阻断最终评审（critical/high 总是 gating；medium 仅核心关联/critical
+  风险时 gating；low/info 不阻断，可批量确认/已阅）。`enter_review` 允许 submitted
+  findings；`final_review` 要求问题板就绪 + 未决 gating findings 为空 + 交付件完整。
 - **workflow 仍在 running 时不要 complete**：工作流步骤 run 只记录本步骤 findings，
-  等所有切片/步骤结束后系统会唤醒收口 run；提前 complete 返回 409。若问题板被提前完成，
-  后续切片写入 finding 会自动重开问题板，不会阻断执行。
+  等所有切片/步骤结束后系统会唤醒收口 run；提前 complete 返回 409。**验收步骤例外**
+  （`ANVIL_ACCEPTANCE_STEP` 开启且只剩终止 `accepts_task` 验收步骤待处理时允许提前
+  complete）。若问题板被提前完成，后续切片写入 finding 会自动重开问题板，不会阻断执行。
+- **终审驳回反馈**：`POST /tasks/{id}/review {approve:false, feedback?, target_slice_id?,
+  target_step_id?}` 不重置 workflow 步骤；feedback 默认路由到最新 workflow 最后物理
+  切片会话（可指定物理 slice/step；loop 需指定具体 cycle 的物理 slice），目标角色按
+  补充/最短路径返工/`task dispatch` 处理后回流；反馈 run 活跃期间非 human `task submit`
+  返回 409。无 workflow/无物理切片时回退 assignee 返工通知。
 - human 在页面「要求重新评估」后，reviewer 会收到 `[anvil:findings]` run：
   用 `finding list/show` 读取意见，`finding update` 补证后 `finding submit`，再 `finding complete`。
+- 收件箱中问题板确认位于独立 `board` 桶（「问题板确认」），不在「全部」主决策列表；
+  执行中间阶段不生成 per-finding/board/review 卡，最终阶段每任务至多一张
+  `finding_board` 最终汇总卡（展示 `board.summary` 与数量/状态）；空板自动放行不出卡。
 - 设计细节见 `docs/issue-board.md`。
 
 ## 6. 知识：`anvil knowledge`
@@ -850,7 +906,8 @@ anvil migrate-stuck-tasks --db data/anvil.db \
   不满足条件的任务保持原样。
 - 修复动作：supersede 已终止 workflow 的遗留决策包；把最新 workflow 已终止且
   无其他 running workflow 的 `in_progress` 任务落 `closed`（可 `task reopen`）；
-  仅在返工于驳回之后完成时清除 `review_rejected_at`。
+  仅在返工于驳回之后完成时清除 `review_rejected_at`（v1.87.7 起包括路由到物理切片
+  的反馈 reply run 完成且无其他活跃返工 run，或既有 workflow/board 在驳回后完成）。
 - 每个变更写 `migration.*` 审计（actor=system，含 before/after 与原因）；
   重跑幂等，不会重复审计或覆盖已修复状态。
 - 该命令不会在启动或后台 tick 自动运行，必须由操作者显式执行。
@@ -875,6 +932,12 @@ anvil migrate-stuck-tasks --db data/anvil.db \
 | `replan_limit_escalated` | 同一片已 replan 过一次 | 第二次必须由 human 批准 |
 | `429` 检查作业 | 任务检查作业队列配额已满 | 等现有作业结束/取消，或减少并发 |
 | `409 clarification ... not confirmed` | 任务简报未确认或已过期 | 在任务简报卡确认/跳过，或重新澄清 |
+| `409 ... clarification is in_progress/stale ... confirm or skip` | 活跃澄清期间 claim/submit/planner 被拒 | 先在任务简报卡确认或跳过简报，再重试；不要绕开规划 |
+| `409 ... plan_first ... still todo` | `plan_first` 任务在 `todo` 且简报未确认/跳过 | 走 `/plan`/`/dispatch` 或确认/跳过简报；不要直接 claim |
+| `409 ... clarification ... before planning` | planner 启动时澄清仍活跃 | 确认或跳过简报后重跑规划 |
+| `409 issue board can only be enabled when creating the task` | 后启用问题板已移除 | 仅创建任务时传 `issue_board_enabled` / `--issue-board`；历史已启用任务无需迁移 |
+| `409 ... feedback target ...` | 终审驳回指定了无效/冲突/歧义的物理 slice/step | 使用最新 workflow 的物理 slice id；loop 选具体 cycle slice |
+| `409 ... final-review feedback is routed to workflow slice sessions` | 反馈路由活跃期间非 human `task submit` 被拒 | 等待反馈 run 完成回到最终评审；不要用 task submit 重交 |
 | `409 workflow approval blocked by role suggestions` | 存在未解决的 `role_suggestion` | 先批准/驳回角色建议；`authorize` 还需 planner 完成创建/绑定 |
 | `409` 其他 | 状态冲突 | 先 show/查询当前状态，再决定是否重试 |
 | `403 this operation requires a human` | 人类专属操作 | 用 `mention --to human` 或 `action prepare` |
@@ -883,7 +946,7 @@ anvil migrate-stuck-tasks --db data/anvil.db \
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.86.1
+anvil --version             # 预期 anvil 1.87.7
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿

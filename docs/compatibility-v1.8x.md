@@ -94,9 +94,12 @@
 
 `GET /inbox` 条目新增 additive 字段 `task_title`、`actor`、`actor_kind`；
 1.81.8 再新增 `notice_count`（通知条数）、mention 条目的 `reply_required` /
-`notification` 语义；聚合口径中 `count` 只统计需要动作的条目。前端采用
-「全部 / 待决策 / 待回复 / 待跟进 / 通知」筛选桶。仅通知条目可通过
-`POST /inbox/ack` 手动已阅。运行时提案的 `meta` 增加 `summary`、
+`notification` 语义；聚合口径中 `count` 只统计需要动作的条目。1.81.8 时期前端采用
+「全部 / 待决策 / 待回复 / 待跟进 / 通知」筛选桶，仅通知条目可通过
+`POST /inbox/ack` 手动已阅。**v1.87.7 起**：`/inbox` items/count 只含需要 human
+决策的 L1/L2；L4 通知不进入 items（`notice_count` 保留兼容值 0；旧 ack 仍可用，
+L4 保留在 `/human-todos`/时间线），前端移除「通知」页签，问题板确认新增独立 `board`
+桶且不在「全部」；运行时提案的 `meta` 增加 `summary`、
 `proposed_change_md` 与证据关联任务字段。
 
 ### 2.3 提及投递与旧数据回填（1.83.3）
