@@ -2524,30 +2524,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/tasks/{tid}/issue-board/enable": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Enable Issue Board
-         * @description 后启用问题板（仅 human）：打开 board，并由 planner（Cindy）选择 reviewer。
-         *
-         *     与创建任务流程一致：human 不选 review role，Cindy 从现有角色中挑选，
-         *     且审查者必须独立于实现者/发现问题者。允许非归档任务，包括 workflow
-         *     运行中、in_review 与 done。已启用且已有 reviewer 时只是幂等打开。
-         */
-        post: operations["enable_issue_board_api_v1_tasks__tid__issue_board_enable_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/tasks/{tid}/reviewers/{role}": {
         parameters: {
             query?: never;
@@ -24023,40 +23999,6 @@ export interface operations {
                 "application/json": components["schemas"]["ReviewersIn"];
             };
         };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FindingSummaryOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    enable_issue_board_api_v1_tasks__tid__issue_board_enable_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "X-Anvil-Session"?: string | null;
-                "X-Anvil-Role"?: string | null;
-            };
-            path: {
-                tid: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

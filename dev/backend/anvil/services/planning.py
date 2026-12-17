@@ -367,11 +367,11 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
     if assignees is None:
         assignees = _assignees(conn, task_id)
     task = tasks_service.get(conn, task_id) or {}
-    if (str(task.get("clarification_status") or "none")
-            in clarification_service.ACTIVE_STATUSES
-            and clarification_service.can_clarify(conn, task_id, planner=planner)):
+    clarification_status = str(task.get("clarification_status") or "none")
+    if clarification_status in clarification_service.ACTIVE_STATUSES:
         raise ConflictError(
-            "clarification is in progress; confirm or skip the intent brief first")
+            f"task {task_id} clarification is {clarification_status}; "
+            "confirm or skip the intent brief first before planning")
 
     if replace_active:
         for row in conn.execute(

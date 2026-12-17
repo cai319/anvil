@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from ... import services
 from ...api_models import ContractRouter
 from ...deps import Auth
-from ...util import now_iso
+from ...util import ConflictError, now_iso
 from .. import access, events
 from .. import jobs as jobs_api
 
@@ -193,16 +193,19 @@ def _start_planner_run(conn, request: Request, tid: str, planner: str,
         owner_task_id=tid, defer_pump=defer_pump)
     if defer_pump:
         _ensure_task_workspace(conn, tid)
-    run = services.planning.start_planner_run(
-        conn,
-        request.app.state.db_path,
-        orchestrator,
-        tid,
-        planner,
-        assignees=assignees,
-        extra_constraint=extra_constraint,
-        replace_active=replace_active,
-    )
+    try:
+        run = services.planning.start_planner_run(
+            conn,
+            request.app.state.db_path,
+            orchestrator,
+            tid,
+            planner,
+            assignees=assignees,
+            extra_constraint=extra_constraint,
+            replace_active=replace_active,
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     jobs_api.set_job_header(response, getattr(orchestrator, "last_job", None))
     events.publish_task(conn, {"id": tid, "kind": "plan", "planner": planner})
     return run

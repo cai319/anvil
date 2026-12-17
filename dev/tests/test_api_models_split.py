@@ -192,7 +192,7 @@ from anvil import api_models
 # delivery-queue totals+retries/database+WAL sizes); no route changes.
 # Re-captured for #462: additive ClarificationCoverageOut on clarification
 # state + ledger summary (measurable coverage read model).
-OPENAPI_SHA256 = "d08840f89befb3b02b2f7a4b9955fbe0e208188579466e5c2f385ed6ff59b399"
+OPENAPI_SHA256 = "ca4da03e8a508ca79292f4b747b9bfcd83aa50dab54debe062f463bf05ea0c9d"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -315,7 +315,8 @@ def test_response_registry_is_unchanged():
     # returns ClarificationStateOut (+1).
     # Recaptured for #461: POST /tasks/{tid}/clarification/questions/resolve
     # returns ClarificationStateOut (+1).
-    assert len(api_models.RESPONSE_MODELS) == 335
+    # Recaptured for v1.87.7: removed POST /tasks/{tid}/issue-board/enable (-1).
+    assert len(api_models.RESPONSE_MODELS) == 334
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

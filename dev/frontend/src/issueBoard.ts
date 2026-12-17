@@ -1,4 +1,4 @@
-/** 问题板后启用（issue #108）的纯函数视图模型。 */
+/** 任务档案问题板区的纯函数视图模型（v1.87.7：仅在创建任务时启用）。 */
 
 export interface IssueBoardTaskFacts {
   issue_board_enabled?: boolean | null;
@@ -10,14 +10,11 @@ export interface IssueBoardSideState {
   archived: boolean;
   /** 所有可读用户都能打开已启用的问题板。 */
   canOpen: boolean;
-  /** 只有 human 能后启用；归档任务永远不能。 */
-  canEnable: boolean;
 }
 
 /** 任务档案侧栏问题板区的可见/可操作状态。 */
 export function issueBoardSideState(
   task: Pick<IssueBoardTaskFacts, "issue_board_enabled" | "archived_at">,
-  isHuman: boolean,
 ): IssueBoardSideState {
   const enabled = Boolean(task.issue_board_enabled);
   const archived = Boolean(task.archived_at);
@@ -25,6 +22,5 @@ export function issueBoardSideState(
     enabled,
     archived,
     canOpen: enabled,
-    canEnable: isHuman && !enabled && !archived,
   };
 }

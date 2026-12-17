@@ -22,7 +22,7 @@ from ._common import (LEASE_SECONDS, NON_TERMINAL_TASK_STATUSES,
 from . import role_eval_hooks
 # Re-exported for services.tasks consumers; termination paths no longer use it.
 from .role_eval_hooks import run_pending as run_pending_role_evaluations
-from .query import _role_claim, get
+from .query import _role_claim, get, planning_conflict
 from .timeline import mention, notify_downstream
 from .delegation_review import (
     _notify_task_rework,
@@ -222,6 +222,18 @@ def claim(conn: sqlite3.Connection, tid: str, role: str,
         t = get(conn, tid)
         if t is None:
             raise LookupError(tid)
+        _assert_clarification_gate(t, "claiming")
+        if t["status"] == "todo" and t.get("plan_first"):
+            status = str(t.get("clarification_status") or "none")
+            if status not in ("confirmed", "skipped"):
+                raise ConflictError(
+                    f"task {tid} is plan_first and still todo (clarification is "
+                    f"{status}); go through clarification/planning first via "
+                    "`/plan` or `/dispatch`, or confirm or skip the intent brief, "
+                    "instead of direct claim")
+        conflict = planning_conflict(conn, t)
+        if conflict:
+            raise ConflictError(conflict)
         _assert_claimable(conn, t)
         resolved_class = governance.resolve_work_class(conn, t, work_class)
         governance.check_claim_allowed(conn, t, role, work_class=resolved_class)
@@ -478,6 +490,7 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
     t = get(conn, tid)
     if t is None:
         raise LookupError(tid)
+    _assert_clarification_gate(t, "submitting")
     _assert_submittable(conn, t)
     running_workflow = conn.execute(
         "SELECT id FROM workflows WHERE task_id=? AND status='running' "
@@ -1320,6 +1333,16 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
             except Exception:  # noqa: BLE001 —— 清理失败不影响删除结果
                 logger.exception("task delete inline cleanup failed task=%s", tid)
     return True
+
+def _assert_clarification_gate(t: dict, action: str) -> None:
+    """活跃澄清期间拒绝执行动作（claim/submit），错误信息须可执行。"""
+    from .. import clarification as clarification_service
+    status = str(t.get("clarification_status") or "none")
+    if status in clarification_service.ACTIVE_STATUSES:
+        raise ConflictError(
+            f"task {t['id']} clarification is {status}; "
+            f"confirm or skip the intent brief first before {action}")
+
 
 def _assert_claimable(conn: sqlite3.Connection, t: dict) -> None:
     """§5.4 认领守卫：depends_on 前置依赖须全部 done。"""
