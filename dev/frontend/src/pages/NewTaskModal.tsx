@@ -24,7 +24,7 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
   const [channelOptions, setChannelOptions] = useState<Channel[]>(channels);
   const [channelId, setChannelId] = useState(defaultChannelId ?? "");
   const [newChannelName, setNewChannelName] = useState("");
-  const [issueBoard, setIssueBoard] = useState(false);
+  const [issueBoard, setIssueBoard] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const composingRef = useRef(false);
@@ -81,7 +81,7 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
           version: seed.published_version,
           name: seed.name,
         } : undefined,
-        issue_board_enabled: issueBoard || undefined,
+        issue_board_enabled: issueBoard,
       });
       onCreated(task);
     } catch (e) {

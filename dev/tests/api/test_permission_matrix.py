@@ -868,10 +868,6 @@ CASES: tuple[Case, ...] = (
          "POST /tasks", 403, "post", f"{API}/tasks",
          body={**task_payload(id_="T-IB-AGENT"), "issue_board_enabled": True},
          note="原 test_issue_board_api 权限段"),
-    Case("issue_board.enable_agent", "agent", "todo",
-         "POST /tasks/{tid}/issue-board/enable", 403, "post",
-         f"{API}/tasks/{{task}}/issue-board/enable",
-         note="原 test_issue_board_enable"),
     Case("reviewers.assign_agent", "agent", "perm",
          "POST /tasks/{tid}/reviewers", 403, "post",
          f"{API}/tasks/{{task}}/reviewers", body={"roles": ["reviewer"]},
@@ -1278,4 +1274,4 @@ def test_v187_review_permission_cases_are_present():
         "workflow_summary.human",
     }
     assert expected <= ids
-    assert len(CASES) >= 161
+    assert len(CASES) >= 160

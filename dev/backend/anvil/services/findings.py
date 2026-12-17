@@ -1525,49 +1525,6 @@ def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
     return board_summary(conn, task_id)
 
 
-# 后启用问题板时交给 planner（Cindy）选择 reviewer 的硬约束。创建任务流程里
-# Cindy 本来就在规划阶段选 reviewer；后启用沿用同一行为，只是这次只做这一步。
-# 该标记用于让 run 图在 submit 后自动结单，不进入人工评审（它没有 workflow 草案）。
-LATE_BOARD_MARKER = "[anvil:late-board]"
-LATE_BOARD_REVIEWER_CONSTRAINT = """\
-本任务由 human 在任务档案中后启用问题板。现在只做一件事：为本任务选择问题板审查角色（reviewer）并落库。
-
-- 从任务现有参与角色与系统角色中挑选审核、审计、安全、测试类角色；不要新建角色，不要提交角色建议。
-- **审查者必须独立于实现者，也必须独立于发现问题/提交 finding 的角色**；不能选负责实现或发现问题的人。
-- 若任务已有 running workflow，reviewer 必须已被该 workflow 的步骤/角色覆盖；没有完全合适的角色时，选择最接近的现有审核角色，并在给 human 的说明里标注风险，不要静默留空。
-- 如果现有角色里没有任何独立于实现者/发现问题者的可用审查角色，**不要强行绑定冲突角色**；用 `anvil task mention $ANVIL_TASK_ID --to human --need-reply "缺少独立审查角色：…；建议补充…"` 说明缺口并结束，等待 human 补充角色。
-- 找到合适角色后执行 `anvil task reviewers $ANVIL_TASK_ID --assignees <slug>[,<slug>]` 落库，然后 `anvil task mention $ANVIL_TASK_ID --to human "已为问题板选择审查角色：…；理由：…"` 并结束。
-- 不要创建或修订 workflow 草案，不要 claim/start 任何步骤，不要实现任务。
-"""
-
-
-def enable_board(conn: sqlite3.Connection, task_id: str,
-                 *, by: str = "human") -> bool:
-    """后启用问题板：只打开 board，reviewer 由 planner 选择。
-
-    允许非归档任务（含 workflow 运行中、in_review、done）。不再由 human
-    指定 reviewer；调用方在同一事务中启动 planner run，失败时 rollback，
-    不会留下“已启用但没人负责选 reviewer”的状态。返回本次是否新启用。
-    """
-    task = conn.execute(
-        "SELECT id, issue_board_enabled, archived_at FROM tasks WHERE id=?",
-        (task_id,),
-    ).fetchone()
-    if task is None:
-        raise LookupError(task_id)
-    if task["archived_at"]:
-        raise ConflictError("archived task cannot enable the issue board")
-    if task["issue_board_enabled"]:
-        return False
-    from .tasks.transition import update_task_fields
-    update_task_fields(
-        conn, task_id,
-        fields={"issue_board_enabled": 1, "plan_first": 1}, now=now_iso())
-    _audit(conn, by, task_id, "finding_board.enable",
-           {"roles": [], "reviewer_source": "planner"})
-    return True
-
-
 def remove_reviewer(conn: sqlite3.Connection, task_id: str, role: str,
                     *, by: str = "human") -> dict:
     _enabled_task(conn, task_id)

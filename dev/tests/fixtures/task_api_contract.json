@@ -1225,7 +1225,7 @@
       "include_in_schema": true
     }
   ],
-  "openapi_path_count": 107,
+  "openapi_path_count": 106,
   "openapi_schema_count": 67,
-  "openapi_task_contract_sha256": "d752bbc986836868e1c4bfd26aa6557cea21f324565d5480e19ce733a634a209"
+  "openapi_task_contract_sha256": "6fb2ddb7d850a35fcc89dd856def535258dbc2f4949ec80794de322d91145b47"
 }
