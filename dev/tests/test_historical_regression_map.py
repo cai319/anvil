@@ -33,6 +33,7 @@ REQUIRED_SPEC_AREAS = {
     "task_delete_and_termination",
     "planning_brief_pin_and_reconcile",
     "recent_recovery_hitl_and_loop",
+    "clarification_brief_lifecycle",
 }
 
 # Areas ①-⑥ are the pre-#443 deterministic baseline and must not shrink.
@@ -156,6 +157,9 @@ def test_verify_acceptance_list_prints_mapping_and_new_area(capsys):
     out = capsys.readouterr().out
     assert "Historical regression map (#443)" in out
     assert "projected-mcp-json-managed-path" in out
+    assert "clarify-accepted-prefix-and-persisted-gate" in out
+    assert "clarification brief lifecycle & interaction (#458)" in out
     assert "historical regression & performance prerequisites (#443)" in out
     assert "⑦" in out
+    assert "㉒" in out
     assert "Performance baseline prerequisites (#443)" in out
