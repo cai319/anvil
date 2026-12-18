@@ -200,6 +200,9 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
         "depends_on": jloads(row["depends_on_json"], []),
         "cycle_blocked_by": jloads(row["cycle_blocked_by_json"], []),
     } for row in rows]
+    from . import readiness
+    verdicts = readiness.workflow_slice_readiness(conn, workflow_id, slices)
+    readiness.annotate_steps(slices, verdicts)
     return {
         "workflow_id": workflow_id,
         "slices": slices,
