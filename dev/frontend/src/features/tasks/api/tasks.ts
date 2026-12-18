@@ -410,8 +410,11 @@ export const tasksApi = {
       next_cursor: page.next_cursor ?? null,
     };
   },
-  getTask: (id: string): Promise<Task> =>
-    callOperation("get_task_api_v1_tasks__tid__get", { path: { tid: id } }) as Promise<Task>,
+  getTask: async (id: string, opts?: { signal?: AbortSignal }): Promise<Task> =>
+    await callOperation("get_task_api_v1_tasks__tid__get", {
+      path: { tid: id },
+      signal: opts?.signal,
+    }) as Task,
   getTaskRoleStates: async (
     id: string, opts?: { signal?: AbortSignal },
   ): Promise<{ task_id: string; roles: TaskRoleState[] }> => {
@@ -422,8 +425,10 @@ export const tasksApi = {
     return { task_id: state.task_id, roles: state.roles ?? [] };
   },
   /** 只读系统执行评分（REE-READ-1）；closed 任务也可读。 */
-  getTaskEvaluations: (id: string): Promise<TaskEvaluations> =>
-    authFetch(`${BASE}/tasks/${id}/evaluations`)
+  getTaskEvaluations: (
+    id: string, opts?: { signal?: AbortSignal },
+  ): Promise<TaskEvaluations> =>
+    authFetch(`${BASE}/tasks/${id}/evaluations`, { signal: opts?.signal })
       .then((r) => json<TaskEvaluations>(r)),
   /** 可选人工校准（REE-HUMAN / ticket 08）；不覆盖系统分、不改任务状态。 */
   createEvaluationAnnotation: (
@@ -452,11 +457,11 @@ export const tasksApi = {
     req("PATCH", `/tasks/${id}`, patch).then((r) => json<Task>(r)),
   listTaskChildren: (parentId: string): Promise<Task[]> =>
     authFetch(`${BASE}/tasks?parent_id=${encodeURIComponent(parentId)}`).then((r) => json<Task[]>(r)),
-  listTaskDelegations: (taskId: string): Promise<Delegation[]> =>
-    authFetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/delegations`)
+  listTaskDelegations: (taskId: string, opts?: { signal?: AbortSignal }): Promise<Delegation[]> =>
+    authFetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/delegations`, { signal: opts?.signal })
       .then((r) => json<Delegation[]>(r)),
-  listTaskChildrenUnified: (taskId: string): Promise<TaskChildren> =>
-    authFetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/children`)
+  listTaskChildrenUnified: (taskId: string, opts?: { signal?: AbortSignal }): Promise<TaskChildren> =>
+    authFetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/children`, { signal: opts?.signal })
       .then((r) => json<TaskChildren>(r)),
   acceptDelegation: (id: string): Promise<Task> =>
     req("POST", `/tasks/${id}/delegation/accept`, {}).then((r) => json<Task>(r)),
@@ -480,14 +485,19 @@ export const tasksApi = {
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   },
-  getTaskDeliverables: (taskId: string): Promise<TaskDeliverables> =>
-    authFetch(`${BASE}/tasks/${taskId}/deliverables`)
+  getTaskDeliverables: (taskId: string, opts?: { signal?: AbortSignal }): Promise<TaskDeliverables> =>
+    authFetch(`${BASE}/tasks/${taskId}/deliverables`, { signal: opts?.signal })
       .then((r) => json<TaskDeliverables>(r)),
-  getDeliverableCompleteness: (taskId: string): Promise<DeliverableCompleteness> =>
-    authFetch(`${BASE}/tasks/${taskId}/deliverables/completeness`)
+  getDeliverableCompleteness: (
+    taskId: string, opts?: { signal?: AbortSignal },
+  ): Promise<DeliverableCompleteness> =>
+    authFetch(`${BASE}/tasks/${taskId}/deliverables/completeness`, { signal: opts?.signal })
       .then((r) => json<DeliverableCompleteness>(r)),
-  listDeliverableEntries: (taskId: string, deliverableId: string): Promise<DeliverableEntries> =>
-    authFetch(`${BASE}/tasks/${taskId}/deliverables/${encodeURIComponent(deliverableId)}/entries`)
+  listDeliverableEntries: (
+    taskId: string, deliverableId: string, opts?: { signal?: AbortSignal },
+  ): Promise<DeliverableEntries> =>
+    authFetch(`${BASE}/tasks/${taskId}/deliverables/${encodeURIComponent(deliverableId)}/entries`,
+      { signal: opts?.signal })
       .then((r) => json<DeliverableEntries>(r)),
   downloadDeliverableArchive: async (taskId: string, deliverableId: string): Promise<Blob> => {
     const res = await authFetch(
@@ -501,8 +511,9 @@ export const tasksApi = {
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   },
-  listTaskLeases: (taskId: string): Promise<TaskLeases> =>
-    authFetch(`${BASE}/tasks/${taskId}/leases`).then((r) => json<TaskLeases>(r)),
+  listTaskLeases: (taskId: string, opts?: { signal?: AbortSignal }): Promise<TaskLeases> =>
+    authFetch(`${BASE}/tasks/${taskId}/leases`, { signal: opts?.signal })
+      .then((r) => json<TaskLeases>(r)),
   reserveTaskPaths: (taskId: string, paths: string[], holder?: string): Promise<TaskLeases> =>
     req("POST", `/tasks/${taskId}/reservations`, { paths, holder }).then((r) => json<TaskLeases>(r)),
   releaseTaskPaths: (taskId: string, paths: string[], holder?: string): Promise<{ released: number }> =>
@@ -515,11 +526,14 @@ export const tasksApi = {
     draft_kind?: "tasks" | "workflow" | "role_suggestion";
     clarification?: ClarificationState;
   }> => req("POST", `/tasks/${id}/dispatch`).then((r) => json(r)),
-  getClarification: (taskId: string): Promise<ClarificationState> =>
-    authFetch(`${BASE}/tasks/${taskId}/clarification`).then((r) => json<ClarificationState>(r)),
+  getClarification: (taskId: string, opts?: { signal?: AbortSignal }): Promise<ClarificationState> =>
+    authFetch(`${BASE}/tasks/${taskId}/clarification`, { signal: opts?.signal })
+      .then((r) => json<ClarificationState>(r)),
   /** 只取简报字段 diff，用于简报内高亮；完整记录仍由后端保留。 */
-  getClarificationLedger: (taskId: string): Promise<ClarificationLedgerDeltas> =>
-    authFetch(`${BASE}/tasks/${taskId}/clarification/ledger`)
+  getClarificationLedger: (
+    taskId: string, opts?: { signal?: AbortSignal },
+  ): Promise<ClarificationLedgerDeltas> =>
+    authFetch(`${BASE}/tasks/${taskId}/clarification/ledger`, { signal: opts?.signal })
       .then((r) => json<ClarificationLedgerDeltas>(r)),
   startClarification: (taskId: string, reason?: string): Promise<{
     clarification: ClarificationState; run: Run;
@@ -539,13 +553,16 @@ export const tasksApi = {
   validateClarificationDraft: (
     taskId: string,
     brief: IntentBrief,
-    opts?: { weight?: WorkflowWeight; plan_shape?: ClarificationPlanShape },
+    opts?: {
+      weight?: WorkflowWeight; plan_shape?: ClarificationPlanShape;
+      signal?: AbortSignal;
+    },
   ): Promise<ClarificationState> =>
     req("POST", `/tasks/${taskId}/clarification/draft/validate`, {
       brief: briefContentOnly(brief),
       weight: opts?.weight,
       plan_shape: opts?.plan_shape,
-    }).then((r) => json<ClarificationState>(r)),
+    }, undefined, { signal: opts?.signal }).then((r) => json<ClarificationState>(r)),
   /** human 只读查看工作区 brief.json；不会自动导入。 */
   previewWorkspaceBrief: (taskId: string): Promise<{
     exists: boolean;
@@ -723,8 +740,9 @@ export const tasksApi = {
     return req("POST", `/tasks/${id}/mention`, body, role)
       .then((r) => json<Task>(r));
   },
-  listTaskDecisions: (id: string): Promise<TaskDecision[]> =>
-    authFetch(`${BASE}/tasks/${id}/decisions`).then((r) => json<TaskDecision[]>(r)),
+  listTaskDecisions: (id: string, opts?: { signal?: AbortSignal }): Promise<TaskDecision[]> =>
+    authFetch(`${BASE}/tasks/${id}/decisions`, { signal: opts?.signal })
+      .then((r) => json<TaskDecision[]>(r)),
   answerDecision: (
     id: string,
     target: string,
@@ -752,8 +770,9 @@ export const tasksApi = {
   ): Promise<{ task: Task; run: Run; dispatch: TaskDispatch; reused: boolean }> =>
     req("POST", `/tasks/${id}/dispatches`, payload, role)
       .then((r) => json<{ task: Task; run: Run; dispatch: TaskDispatch; reused: boolean }>(r)),
-  listDispatches: (id: string): Promise<TaskDispatch[]> =>
-    authFetch(`${BASE}/tasks/${id}/dispatches`).then((r) => json<TaskDispatch[]>(r)),
+  listDispatches: (id: string, opts?: { signal?: AbortSignal }): Promise<TaskDispatch[]> =>
+    authFetch(`${BASE}/tasks/${id}/dispatches`, { signal: opts?.signal })
+      .then((r) => json<TaskDispatch[]>(r)),
 
   // tasks（补齐 cancel/reopen）
   cancelTask: (id: string): Promise<Task> => req("POST", `/tasks/${id}/cancel`, {}).then((r) => json<Task>(r)),

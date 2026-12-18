@@ -150,8 +150,10 @@ export const boardApi = {
 
   listBoardTemplates: (): Promise<Schemas["BoardTemplateOut"][]> =>
     authFetch(`${BASE}/board/templates`).then((r) => json(r)),
-  listDrafts: (sourceTask?: string): Promise<BoardDraft[]> =>
-    req("GET", `/board/drafts${sourceTask ? `?source_task=${sourceTask}` : ""}`).then((r) => json<BoardDraft[]>(r)),
+  listDrafts: (sourceTask?: string, opts?: { signal?: AbortSignal }): Promise<BoardDraft[]> =>
+    authFetch(`${BASE}/board/drafts${sourceTask ? `?source_task=${sourceTask}` : ""}`, {
+      signal: opts?.signal,
+    }).then((r) => json<BoardDraft[]>(r)),
   approveDrafts: (ids: string[], options: {
     restart_running?: boolean; restart_reason?: string; restart_note?: string;
   } = {}): Promise<Record<string, unknown>> =>
@@ -160,8 +162,11 @@ export const boardApi = {
     req("POST", "/board/drafts/reject", { draft_id: id }).then((r) => json(r)),
   getDraft: (id: string): Promise<BoardDraft> =>
     authFetch(`${BASE}/board/drafts/${id}`).then((r) => json<BoardDraft>(r)),
-  getDraftParticipants: (id: string): Promise<Schemas["BoardParticipantsOut"]> =>
-    authFetch(`${BASE}/board/drafts/${id}/participants`).then((r) => json(r)),
+  getDraftParticipants: (
+    id: string, opts?: { signal?: AbortSignal },
+  ): Promise<Schemas["BoardParticipantsOut"]> =>
+    authFetch(`${BASE}/board/drafts/${id}/participants`, { signal: opts?.signal })
+      .then((r) => json(r)),
   updateDraft: (id: string, body: Record<string, unknown>): Promise<BoardDraft> =>
     req("PATCH", `/board/drafts/${id}`, body).then((r) => json<BoardDraft>(r)),
 };

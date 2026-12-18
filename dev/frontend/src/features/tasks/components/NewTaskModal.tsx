@@ -5,6 +5,8 @@ import { Hint } from "../../../shared/ui/Hint";
 import { Icon } from "../../../shared/ui/Icon";
 import { useModalA11y } from "../../../shared/ui/useModalA11y";
 import type { StatusTone } from "../../../shared/domain/roleStatus";
+import { createRequestScope } from "../../../shared/data/requestScope";
+import { isAbortError } from "../../../shared/api/requestControl";
 
 /** 新建任务弹窗（参考 multica/raft：名称 + 描述 + 可滚动角色多选）。 */
 export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelId, onClose, onCreated }: {
@@ -20,6 +22,8 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
   const [description, setDescription] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [seeds, setSeeds] = useState<WorkflowTemplate[]>([]);
+  const [seedsError, setSeedsError] = useState<string | null>(null);
+  const seedsScope = useRef(createRequestScope());
   const [seedId, setSeedId] = useState("");
   const [channelOptions, setChannelOptions] = useState<Channel[]>(channels);
   const [channelId, setChannelId] = useState(defaultChannelId ?? "");
@@ -41,10 +45,17 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
   }, [channels]);
 
   useEffect(() => {
+    const request = seedsScope.current.begin();
+    setSeedsError(null);
     api.listWorkflowTemplates(undefined, "active").then((list) => {
+      if (!request.isCurrent()) return;
       setSeeds(list.filter((item) => item.published_version
         && (item.use_mode === "seed" || item.use_mode === "both")));
-    }).catch(() => setSeeds([]));
+    }).catch((error) => {
+      if (!request.isCurrent() || isAbortError(error)) return;
+      setSeedsError(String(error));
+    });
+    return () => { seedsScope.current.cancel(); };
   }, []);
 
   const toggle = (slug: string) =>
@@ -174,6 +185,7 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
         </label>
 
         {error && <p className="error">{error}</p>}
+      {seedsError && <p className="error">模板加载失败：{seedsError}</p>}
         </div>
 
         <aside className="new-task-side new-task-members">

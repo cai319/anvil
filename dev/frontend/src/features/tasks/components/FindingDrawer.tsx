@@ -8,6 +8,10 @@ import { useLiveRefresh } from "../../../shared/live/useLiveRefresh";
 import { confirmDialog, promptDialog } from "../../../shared/ui/dialogs";
 import { Icon, type IconName } from "../../../shared/ui/Icon";
 import { formatDateTime } from "../../../shared/ui/time";
+import { isAbortError } from "../../../shared/api/requestControl";
+import { createRequestScope } from "../../../shared/data/requestScope";
+import { useMutationGuard } from "../../../shared/data/useMutationGuard";
+import { classifyActionFailure } from "../../../shared/domain/actionOutcomes";
 
 export const FINDING_STATUS_LABEL: Record<string, string> = {
   draft: "草稿",
@@ -172,8 +176,9 @@ export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = f
   const openedAtRef = useRef(Date.now());
   const loadedKeyRef = useRef<string | null>(null);
 
+  const findScopeRef = useRef(createRequestScope());
+  const mutation = useMutationGuard();
   useEffect(() => {
-    let alive = true;
     const key = `${taskId}:${findingId}`;
     const isNewTarget = loadedKeyRef.current !== key;
     loadedKeyRef.current = key;
@@ -181,18 +186,20 @@ export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = f
       setFinding(null);
       setError(null);
     }
-    api.getFinding(taskId, findingId)
+    const request = findScopeRef.current.begin();
+    api.getFinding(taskId, findingId, { signal: request.signal })
       .then((next) => {
-        if (!alive) return;
+        if (!request.isCurrent()) return;
         setFinding((prev) => (
           prev && findingUnchanged(prev, next) ? prev : next
         ));
         setError(null);
       })
-      .catch((e) => {
-        if (alive) setError(String(e));
+      .catch((error) => {
+        if (!request.isCurrent() || isAbortError(error)) return;
+        setError(String(error));
       });
-    return () => { alive = false; };
+    return () => { findScopeRef.current.cancel(); };
   }, [taskId, findingId, reloadKey]);
 
   useLiveRefresh(() => setReloadKey((n) => n + 1), {
@@ -212,34 +219,32 @@ export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = f
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const decision = async (fn: () => Promise<Finding>) => {
+  const runMutation = async (key: string, fn: () => Promise<Finding>) => {
+    if (mutation.isBusy(key)) return;
     setBusy(true);
     setError(null);
     try {
-      const updated = await fn();
-      setFinding(updated);
+      const result = await mutation.run(key, fn);
+      if (result.status === "skipped") return;
+      if (result.status === "failed") {
+        const failure = classifyActionFailure(result.error);
+        if (failure.severity !== "silent") setError(failure.message);
+        return;
+      }
+      setFinding(result.value);
       setReloadKey((n) => n + 1);
       onChanged();
-    } catch (e) {
-      setError(String(e));
     } finally {
       setBusy(false);
     }
   };
 
+  const decision = async (fn: () => Promise<Finding>) => {
+    await runMutation("decision", fn);
+  };
+
   const exportFinding = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const updated = await api.exportFinding(taskId, findingId);
-      setFinding(updated);
-      setReloadKey((n) => n + 1);
-      onChanged();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
+    await runMutation("export", () => api.exportFinding(taskId, findingId));
   };
 
   const confirm = async () => {

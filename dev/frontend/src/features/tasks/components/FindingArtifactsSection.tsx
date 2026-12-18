@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type FindingArtifacts } from "../../../app/api";
 import { Icon } from "../../../shared/ui/Icon";
 import { copyText, openDeliverableFile, openSafeUrl } from "../model/deliverableActions";
@@ -8,6 +8,8 @@ import {
   type FindingArtifactDeliverable,
 } from "../model/findingArtifactsView";
 import { sandboxJobStatusLabel } from "../../roles-runtime/model/sandboxJobStatus";
+import { isAbortError } from "../../../shared/api/requestControl";
+import { createRequestScope } from "../../../shared/data/requestScope";
 
 /**
  * finding 详情「关联产物」区。
@@ -26,24 +28,25 @@ export function FindingArtifactsSection({ taskId, findingId }: {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
 
+  const loadScope = useRef(createRequestScope());
   useEffect(() => {
-    let alive = true;
     setLoading(true);
     setError(null);
     setActionError(null);
     setPayload(null);
-    api.getFindingArtifacts(taskId, findingId)
+    const request = loadScope.current.begin();
+    api.getFindingArtifacts(taskId, findingId, { signal: request.signal })
       .then((next) => {
-        if (!alive) return;
+        if (!request.isCurrent()) return;
         setPayload(next);
         setLoading(false);
       })
-      .catch((e) => {
-        if (!alive) return;
-        setError(String(e));
+      .catch((error) => {
+        if (!request.isCurrent() || isAbortError(error)) return;
+        setError(String(error));
         setLoading(false);
       });
-    return () => { alive = false; };
+    return () => { loadScope.current.cancel(); };
   }, [taskId, findingId]);
 
   const view = toFindingArtifactsView(payload, taskId);

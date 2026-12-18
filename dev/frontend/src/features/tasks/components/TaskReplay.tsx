@@ -19,6 +19,8 @@ import { STATUS_META, isLoopHeader } from "../../workflow/model/workflowViewMode
 import { METRIC_TIPS } from "../../../shared/domain/metricsHelp";
 import { runStatusShortLabel } from "../../../shared/domain/statusPresentation";
 import { isDoneStatus } from "../../../shared/domain/stepProgress";
+import { isAbortError } from "../../../shared/api/requestControl";
+import { createRequestScope } from "../../../shared/data/requestScope";
 import {
   DEFAULT_LIST_LIMIT,
   DEFAULT_LIST_STEP,
@@ -128,6 +130,7 @@ export function TaskReplay({ id }: { id: string }) {
   const [history, setHistory] = useState<WorkflowHistoryItem[]>([]);
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
   const [metrics, setMetrics] = useState<WorkflowMetrics | null>(null);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
   const [eventLimit, setEventLimit] = useState(DEFAULT_LIST_LIMIT);
   const [playing, setPlaying] = useState(false);
@@ -136,15 +139,18 @@ export function TaskReplay({ id }: { id: string }) {
   const [exporting, setExporting] = useState(false);
   const streamRef = useRef<HTMLDivElement>(null);
 
+  const loadScope = useRef(createRequestScope());
   useEffect(() => {
-    let alive = true;
+    const request = loadScope.current.begin();
+    setError(null);
+    setMetricsError(null);
     Promise.all([
-      api.getTask(id),
+      api.getTask(id, { signal: request.signal }),
       api.getAllTaskTimeline(id),
-      queries.roles({ includeDeleted: true }),
-      api.listTaskWorkflows(id),
+      queries.roles({ includeDeleted: true, signal: request.signal }),
+      api.listTaskWorkflows(id, { signal: request.signal }),
     ]).then(async ([t, tl, rs, hs]) => {
-      if (!alive) return;
+      if (!request.isCurrent()) return;
       const events = [...tl].sort((a, b) => a.ts.localeCompare(b.ts));
       setTask(t);
       setTimeline(events);
@@ -153,12 +159,24 @@ export function TaskReplay({ id }: { id: string }) {
       const latest = hs[0];
       if (latest) {
         const wf = await api.getWorkflow(latest.id);
-        if (!alive) return;
+        if (!request.isCurrent()) return;
         setWorkflow(wf);
-        api.getWorkflowMetrics(latest.id).then(setMetrics).catch(() => setMetrics(null));
+        api.getWorkflowMetrics(latest.id, { signal: request.signal })
+          .then((value) => {
+            if (!request.isCurrent()) return;
+            setMetrics(value);
+            setMetricsError(null);
+          })
+          .catch((metricsFailure) => {
+            if (!request.isCurrent() || isAbortError(metricsFailure)) return;
+            setMetricsError(String(metricsFailure));
+          });
       }
-    }).catch((e) => alive && setError(String(e)));
-    return () => { alive = false; };
+    }).catch((e) => {
+      if (!request.isCurrent() || isAbortError(e)) return;
+      setError(String(e));
+    });
+    return () => { loadScope.current.cancel(); };
   }, [id]);
 
   const roleNames = useMemo(
@@ -402,6 +420,9 @@ export function TaskReplay({ id }: { id: string }) {
             </div>
           )}
 
+          {metricsError && (
+            <p className="error">指标加载失败：{metricsError}</p>
+          )}
           {metrics && (
             <div className="replay-side-block replay-metrics">
               <span className="page-kicker">FINAL METRICS</span>

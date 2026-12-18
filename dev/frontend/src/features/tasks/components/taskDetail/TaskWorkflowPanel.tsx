@@ -32,7 +32,9 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     workflowViewModel, executionLoading, executionError, refreshExecution,
     reserveInput, setReserveInput,
     wfView, setWfView, roles, children, runs, setReviewStep,
-    setRuntimeFocus, selectTab, refreshWorkflow,
+    setRuntimeFocus, selectTab, refreshWorkflow, refreshWorkflowAux,
+    refreshWorkflowHistory, workflowHistoryError, taskLeasesError,
+    workflowMetricsError, graphDiffError, workflowSlicesError,
   } = model;
 
   // 历史执行也要显示挂起状态：suspended 由 ViewModel 的 slice 与 runs 对照得出。
@@ -260,6 +262,25 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         <div className="wf-refresh-error">
           <p className="error">工作流刷新失败：{workflowError}（当前显示上次成功加载的数据）</p>
           <button className="small" onClick={() => void refreshWorkflow()}>重试</button>
+        </div>
+      )}
+      {(workflowHistoryError || taskLeasesError || workflowMetricsError
+        || graphDiffError || workflowSlicesError) && (
+        <div className="wf-refresh-error" role="alert">
+          <p className="error">
+            {[
+              workflowHistoryError && `执行历史加载失败：${workflowHistoryError}`,
+              taskLeasesError && `租约加载失败：${taskLeasesError}`,
+              workflowMetricsError && `指标加载失败：${workflowMetricsError}`,
+              graphDiffError && `图谱差异加载失败：${graphDiffError}`,
+              workflowSlicesError && `切片读模型加载失败：${workflowSlicesError}`,
+            ].filter(Boolean).join("；")}
+          </p>
+          <button className="small" onClick={() => {
+            void refreshWorkflow();
+            void refreshWorkflowHistory();
+            refreshWorkflowAux();
+          }}>重试</button>
         </div>
       )}
       {displayWorkflow && workflowViewModel && (
