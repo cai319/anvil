@@ -18035,6 +18035,26 @@ export interface components {
              */
             done_count: number;
             /**
+             * Ever Done Count
+             * @default 0
+             */
+            ever_done_count: number;
+            /**
+             * Rework In Progress Count
+             * @default 0
+             */
+            rework_in_progress_count: number;
+            /**
+             * Rework Round
+             * @default 0
+             */
+            rework_round: number;
+            /**
+             * Rework In Progress
+             * @default false
+             */
+            rework_in_progress: boolean;
+            /**
              * Pending Decision Count
              * @default 0
              */
@@ -18226,6 +18246,21 @@ export interface components {
              * @default 0
              */
             done_count: number;
+            /**
+             * Ever Done Count
+             * @default 0
+             */
+            ever_done_count: number;
+            /**
+             * Rework In Progress Count
+             * @default 0
+             */
+            rework_in_progress_count: number;
+            /**
+             * Rework Round
+             * @default 0
+             */
+            rework_round: number;
             /**
              * Pending Decision Count
              * @default 0
@@ -18771,6 +18806,30 @@ export interface components {
             blocked?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Rework In Progress
+             * @default false
+             */
+            rework_in_progress: boolean;
+            /**
+             * Rework Round
+             * @default 0
+             */
+            rework_round: number;
+            /** Last Cause */
+            last_cause?: string | null;
+            /**
+             * Rework Count
+             * @default 0
+             */
+            rework_count: number;
+            /** Feedback */
+            feedback?: string | null;
+            /**
+             * Ever Done
+             * @default false
+             */
+            ever_done: boolean;
         };
         /** WorkflowSlicesOut */
         WorkflowSlicesOut: {
@@ -18790,10 +18849,20 @@ export interface components {
              */
             done_count: number;
             /**
+             * Ever Done Count
+             * @default 0
+             */
+            ever_done_count: number;
+            /**
              * Total Count
              * @default 0
              */
             total_count: number;
+            /**
+             * Rework In Progress Count
+             * @default 0
+             */
+            rework_in_progress_count: number;
             /**
              * Aggregate Status
              * @default pending

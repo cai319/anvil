@@ -25,7 +25,7 @@ import sqlite3
 from typing import Iterable
 
 from ..util import jloads
-from . import slice_criteria
+from . import rework_observability, slice_criteria
 from . import slice_decisions
 from .slice_state import DONE_STATUSES as STEP_DONE, aggregate_status, progress
 
@@ -341,16 +341,36 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     loop_ids = list(loop_nodes)
     parents, depths = _loop_hierarchy(loop_ids)
 
-    rows = [
-        dict(row) for row in conn.execute(
-            "SELECT rowid AS ordinal, slice_id, step_id, logical_step_id, "
-            "cycle_id, cycle_key, loop_item_id, slice_kind, slice_index, "
-            "is_entry_slice, title, role_slug, status, run_id, updated_at, "
-            "entry_json, acceptance_json, cycle_blocked_by_json, "
-            "depends_on_json "
+    obs_columns = ("rework_count, last_cause, rework_round, ever_done, "
+                   "feedback")
+    base_columns = (
+        "rowid AS ordinal, slice_id, step_id, logical_step_id, "
+        "cycle_id, cycle_key, loop_item_id, slice_kind, slice_index, "
+        "is_entry_slice, title, role_slug, status, run_id, updated_at, "
+        "entry_json, acceptance_json, cycle_blocked_by_json, "
+        "depends_on_json"
+    )
+    try:
+        raw_rows = conn.execute(
+            f"SELECT {base_columns}, {obs_columns} "
             "FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
-            (wid,))
-    ]
+            (wid,)).fetchall()
+        has_obs_columns = True
+    except sqlite3.OperationalError:
+        raw_rows = conn.execute(
+            f"SELECT {base_columns} "
+            "FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
+            (wid,)).fetchall()
+        has_obs_columns = False
+    rows = []
+    for raw in raw_rows:
+        row = dict(raw)
+        if not has_obs_columns:
+            row.update({
+                "rework_count": 0, "last_cause": None, "rework_round": 0,
+                "ever_done": 0, "feedback": None,
+            })
+        rows.append(row)
     fallback_order = len(def_order) + 1_000_000
     # Definition order is authoritative for logical presentation; rowid keeps
     # insertion order for runtime-generated Slices not present in the definition.
@@ -387,6 +407,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     grouped: dict[tuple, list[dict]] = {}
     group_order: list[tuple] = []
     fallback_index: dict[tuple, int] = {}
+    progress_items: list[dict] = []
     for row in rows:
         slice_id = str(row["slice_id"])
         cid = str(row["cycle_id"]) if row["cycle_id"] else None
@@ -440,6 +461,9 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                 "phase": (_slice_phase(row) if loop_id else None)
                 or entry.get("phase"),
             }
+        status = str(row["status"] or "pending")
+        ever_done = bool(row.get("ever_done")) or status in STEP_DONE
+        last_cause = row.get("last_cause")
         item = {
             "step_id": slice_id,
             "slice_id": slice_id,
@@ -451,11 +475,20 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "parent_slice_id": parent_slice_id,
             "slice_kind": public_kind,
             "slice_index": index,
-            "status": str(row["status"] or "pending"),
+            "status": status,
             "run_id": row["run_id"],
             "context_key": _context_key(task_id, slice_id),
             "pending_decision_id": pending.get(slice_id),
             "updated_at": row["updated_at"],
+            # #496 rework observability + monotonic history.
+            "rework_in_progress": rework_observability.rework_in_progress(
+                status, last_cause),
+            "rework_round": int(row.get("rework_round") or 0),
+            "last_cause": last_cause,
+            "rework_count": int(row.get("rework_count") or 0),
+            "feedback": rework_observability.feedback_summary(
+                row.get("feedback")),
+            "ever_done": ever_done,
             # T15：loop body 行保存的所属 cycle 规格（含迭代准则/阶段/阻塞）。
             "cycle_spec": cycle_spec,
             # T16：slice 首轮结构化 comment 里细化后的 entry/acceptance；缺失只提醒。
@@ -467,6 +500,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                 or wait_catalog.NOT_WAITING_FACT).as_fields()),
         }
         slices.append(item)
+        if str(row["slice_kind"] or "") != "loop_header":
+            progress_items.append(item)
         if group_key not in grouped:
             grouped[group_key] = []
             group_order.append(group_key)
@@ -494,6 +529,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         entry = _cycle_fields(loop_id, cycle_key, crow or None, loop_specs,
                               cycle_key_by_id)
         statuses = [item["status"] for item in items]
+        rework_count = sum(
+            1 for item in items if item["rework_in_progress"])
         cycles.append({
             "cycle_key": cycle_key,
             "title": entry.get("title")
@@ -502,6 +539,11 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "status": aggregate_status(statuses),
             "slice_count": len(items),
             "done_count": sum(1 for status in statuses if status in STEP_DONE),
+            "ever_done_count": sum(1 for item in items if item["ever_done"]),
+            "rework_in_progress_count": rework_count,
+            "rework_round": max(
+                (item["rework_round"] for item in items), default=0),
+            "rework_in_progress": rework_count > 0,
             "pending_decision_count": sum(
                 1 for item in items if item["pending_decision_id"]),
             "delivers": list(entry.get("delivers") or []),
@@ -558,6 +600,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                 logical = item["logical_step_id"]
                 if logical and logical not in body:
                     body.append(logical)
+        rework_count = sum(
+            1 for item in members if item["rework_in_progress"])
         loops.append({
             "loop_item_id": loop_id,
             "kind": spec.get("kind"),
@@ -569,6 +613,10 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "concurrency": spec.get("concurrency", "serial"),
             "slice_count": len(members),
             "done_count": sum(1 for status in statuses if status in STEP_DONE),
+            "ever_done_count": sum(1 for item in members if item["ever_done"]),
+            "rework_in_progress_count": rework_count,
+            "rework_round": max(
+                (item["rework_round"] for item in members), default=0),
             "pending_decision_count": sum(
                 1 for item in members if item["pending_decision_id"]),
         })
@@ -579,9 +627,11 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         "loops": loops,
         "cycles": cycles,
         "slices": slices,
-        **progress([
-            row["status"] for row in rows
-            if str(row["slice_kind"] or "") != "loop_header"
-        ]),
+        **progress(
+            [item["status"] for item in progress_items],
+            ever_done=[item["ever_done"] for item in progress_items],
+            rework_flags=[
+                item["rework_in_progress"] for item in progress_items],
+        ),
         **workflow_wait.as_fields(),
     }

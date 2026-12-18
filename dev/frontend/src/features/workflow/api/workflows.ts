@@ -181,6 +181,10 @@ export interface ExecutionCycle {
   status: string;
   slice_count: number;
   done_count: number;
+  ever_done_count?: number | null;
+  rework_in_progress_count?: number | null;
+  rework_round?: number | null;
+  rework_in_progress?: boolean | null;
   entry_slice_id: string | null;
   entry_logical_step_id: string | null;
   /** 本 Cycle 的交付物（sub-issue 卡）。 */
@@ -205,12 +209,17 @@ export interface ExecutionLoopSummary {
   status: string;
   slice_count: number;
   done_count: number;
+  ever_done_count?: number | null;
+  rework_in_progress_count?: number | null;
+  rework_round?: number | null;
   cycle_count: number;
 }
 
 export interface ExecutionSummary {
   done_count: number;
+  ever_done_count?: number | null;
   total_count: number;
+  rework_in_progress_count?: number | null;
   aggregate_status: string;
 }
 
@@ -257,6 +266,13 @@ export interface ExecutionSlice {
   recovery_count?: number;
   failure_reason?: string | null;
   next_retry_at?: string | null;
+  /** #496: rework observability + monotonic history. */
+  rework_in_progress?: boolean | null;
+  rework_round?: number | null;
+  last_cause?: string | null;
+  rework_count?: number | null;
+  feedback?: string | null;
+  ever_done?: boolean | null;
   /** #223/#226: 可用时展示，缺省为占位。 */
   working_set_id?: string | null;
   working_set_version?: number | null;

@@ -326,8 +326,9 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         # H9: reset the full affected upstream closure synchronously. The
         # decision step itself is excluded and settled below (pending for the
         # next round, or failed when the escalation threshold is reached).
-        reset_ids = _reset_rework_steps(
-            conn, wf, by_id, targets, note, now, exclude={step_id})
+        reset_ids, rework_round = _reset_rework_steps(
+            conn, wf, by_id, targets, note, now, exclude={step_id},
+            round_scope_ids={step_id})
         for tid in targets:
             target = by_id.get(tid) or {}
             slice_decisions.cancel_for_slice(
@@ -354,14 +355,17 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                         "summary": None, "feedback": note,
                         "failure_reason": "rework_escalated",
                         "rework_count": count, "lease_id": None,
-                        "fence_token": 0}, now=now)
+                        "fence_token": 0,
+                        "last_cause": step_recovery.REWORK_DECISION,
+                        "rework_round": rework_round}, now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "rework_escalated", note,
                            extra={"rework_count": count})
         else:
             step_recovery.requeue_step(
                 conn, wid, step_id, cause=step_recovery.REWORK_DECISION,
-                feedback=note, rework_count=count, now=now)
+                feedback=note, rework_count=count,
+                rework_round=rework_round, now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "rework", note, extra={"rework_count": count})
         if escalate:
@@ -505,15 +509,24 @@ def _upstream_ids(steps: list[dict], step: dict) -> set[str]:
 
 def _reset_rework_steps(conn: sqlite3.Connection, wf: dict, by_id: dict,
                         targets: list[str] | set[str], feedback: str | None,
-                        now: str, *, exclude: set[str] | None = None) -> set[str]:
+                        now: str, *, exclude: set[str] | None = None,
+                        round_scope_ids: set[str] | list[str] | tuple[str, ...] = ()
+                        ) -> tuple[set[str], int]:
     """复用 reject-to-ancestor 重置：目标与其下游闭包回到 pending。
 
     replan 与人工驳回共用这套语义，避免出现第二套状态族。``exclude`` 用于
     排除正在做决策、需要由调用方单独收口的步骤（decision 步骤本身）。
+    Returns ``(reset_ids, rework_round)``; every affected Slice (including
+    targets that were already pending) records the shared round/cause.
     """
+    from .rework_observability import (
+        REWORK_RESET_CAUSE, next_rework_round,
+    )
+
     reset_ids = set(targets) | _transitive_downstream(wf["steps"], set(targets))
     reset_ids -= set(exclude or ())
-    for sid in reset_ids:
+    eligible: list[str] = []
+    for sid in sorted(reset_ids):
         target_step = by_id.get(sid) or {}
         status = target_step.get("status") or "unknown"
         if status == "running" or (
@@ -525,12 +538,26 @@ def _reset_rework_steps(conn: sqlite3.Connection, wf: dict, by_id: dict,
         if status not in ("pending", "submitted", "approved", "failed",
                           "rejected"):
             continue
+        eligible.append(sid)
+    rework_round = next_rework_round(
+        conn, wf["id"], set(eligible) | set(round_scope_ids or ()))
+    for sid in eligible:
+        target_step = by_id.get(sid) or {}
+        status = target_step.get("status") or "unknown"
         if status == "pending":
+            fields: dict[str, object] = {
+                "last_cause": REWORK_RESET_CAUSE,
+                "rework_round": rework_round,
+            }
+            if feedback:
+                fields["feedback"] = feedback
+            workflow_state.update_step_fields(
+                conn, wf["id"], sid, fields, now=now)
             continue
         step_recovery.requeue_step(
             conn, wf["id"], sid, cause=step_recovery.REWORK_RESET,
-            feedback=feedback, now=now)
-    return reset_ids
+            feedback=feedback, rework_round=rework_round, now=now)
+    return reset_ids, rework_round
 
 
 def review_step(conn: sqlite3.Connection, wid: str, step_id: str, approve: bool,
@@ -689,7 +716,7 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 note="gate approved", now=now)
         else:
             count += 1
-            reset_ids = _reset_rework_steps(
+            reset_ids, _rework_round = _reset_rework_steps(
                 conn, wf, by_id, targets, feedback, now)
             workflow_state.update_step_fields(
                 conn, wid, step_id, {"rework_count": count}, now=now)
@@ -1019,7 +1046,7 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 f"{code}: {detail}; a human must approve this replan")
 
         by_id = {s["step_id"]: s for s in wf["steps"]}
-        reset_ids = _reset_rework_steps(
+        reset_ids, _rework_round = _reset_rework_steps(
             conn, wf, by_id, {scope["step_id"]}, reason, now)
         # H9 adjust-scope path: the human replanned the affected slices.
         rework_closure.resolve_step_escalations(

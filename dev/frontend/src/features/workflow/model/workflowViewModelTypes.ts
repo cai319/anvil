@@ -64,6 +64,13 @@ export interface WorkflowViewModelSlice extends WorkflowViewModelWait {
     objectId?: string | null;
     detail?: string | null;
   } | null;
+  /** #496: rework observability + monotonic history; never infer from feedback. */
+  rework_in_progress: boolean;
+  rework_round: number;
+  last_cause: string | null;
+  rework_count: number;
+  feedback: string | null;
+  ever_done: boolean;
   pending_decision_id: string | null;
   criteria: SliceCriteriaView | null;
   run_id: string | null;
@@ -92,6 +99,11 @@ export interface WorkflowViewModelCycle extends WorkflowViewModelWait {
   status_meta: WorkflowStatusMeta;
   slice_count: number;
   done_count: number;
+  /** #496: historical monotonic count + rework observability. */
+  ever_done_count: number;
+  rework_in_progress_count: number;
+  rework_round: number;
+  rework_in_progress: boolean;
   pending_decision_count: number;
   phase: CyclePhase | null;
   delivers: string[];
@@ -121,6 +133,10 @@ export interface WorkflowViewModelLoop extends WorkflowViewModelWait {
   parallel: boolean;
   slice_count: number;
   done_count: number;
+  /** #496: historical monotonic count + rework observability. */
+  ever_done_count: number;
+  rework_in_progress_count: number;
+  rework_round: number;
   pending_decision_count: number;
   cycles: WorkflowViewModelCycle[];
   slices: WorkflowViewModelSlice[];
@@ -148,7 +164,9 @@ export interface WorkflowViewModel extends WorkflowViewModelWait {
   status: string;
   status_meta: WorkflowStatusMeta;
   done_count: number;
+  ever_done_count: number;
   total_count: number;
+  rework_in_progress_count: number;
   pending_decision_count: number;
   loops: WorkflowViewModelLoop[];
   cycles: WorkflowViewModelCycle[];
@@ -201,6 +219,12 @@ export interface WorkflowSlicesSliceInput {
     object_id?: string | null;
     detail?: string | null;
   } | null;
+  rework_in_progress?: boolean | null;
+  rework_round?: number | null;
+  last_cause?: string | null;
+  rework_count?: number | null;
+  feedback?: string | null;
+  ever_done?: boolean | null;
 }
 
 export interface WorkflowSlicesCycleInput {
@@ -211,6 +235,10 @@ export interface WorkflowSlicesCycleInput {
   status?: string | null;
   slice_count?: number | null;
   done_count?: number | null;
+  ever_done_count?: number | null;
+  rework_in_progress_count?: number | null;
+  rework_round?: number | null;
+  rework_in_progress?: boolean | null;
   pending_decision_count?: number | null;
   delivers?: string[] | null;
   acceptance?: string[] | null;
@@ -235,6 +263,9 @@ export interface WorkflowSlicesLoopInput {
   concurrency?: string | null;
   slice_count?: number | null;
   done_count?: number | null;
+  ever_done_count?: number | null;
+  rework_in_progress_count?: number | null;
+  rework_round?: number | null;
   pending_decision_count?: number | null;
   waiting_for_human?: boolean | null;
   waiting_reason?: string | null;
@@ -248,6 +279,8 @@ export interface WorkflowSlicesModelInput {
   cycles?: ReadonlyArray<WorkflowSlicesCycleInput> | null;
   slices?: ReadonlyArray<WorkflowSlicesSliceInput> | null;
   done_count?: number | null;
+  ever_done_count?: number | null;
+  rework_in_progress_count?: number | null;
   total_count?: number | null;
   aggregate_status?: string | null;
   pending_decision_count?: number | null;
@@ -286,6 +319,12 @@ export interface WorkflowStepInput {
     objectId?: string | null;
     detail?: string | null;
   } | null;
+  rework_in_progress?: boolean | null;
+  rework_round?: number | null;
+  last_cause?: string | null;
+  rework_count?: number | null;
+  feedback?: string | null;
+  ever_done?: boolean | null;
 }
 
 export interface WorkflowFallbackInput {
@@ -294,6 +333,7 @@ export interface WorkflowFallbackInput {
   steps?: ReadonlyArray<WorkflowStepInput> | null;
   aggregate_status?: string | null;
   done_count?: number | null;
+  ever_done_count?: number | null;
   total_count?: number | null;
   waiting_for_human?: boolean | null;
   waiting_reason?: string | null;
@@ -355,6 +395,13 @@ export interface ExecutionSliceView {
     detail?: string | null;
   } | null;
   runId: string | null;
+  /** #496: rework observability + monotonic history. */
+  reworkInProgress: boolean;
+  reworkRound: number;
+  lastCause: string | null;
+  reworkCount: number;
+  feedback: string | null;
+  everDone: boolean;
   workingSet: WorkingSetView;
   evidence: EvidenceView;
   candidate: CandidateView;
@@ -374,6 +421,10 @@ export interface ExecutionCycleView {
   status: string;
   sliceCount: number;
   doneCount: number;
+  everDoneCount: number;
+  reworkInProgressCount: number;
+  reworkRound: number;
+  reworkInProgress: boolean;
   entrySliceId: string | null;
   entryLogicalStepId: string | null;
   delivers: string[];
@@ -398,6 +449,9 @@ export interface ExecutionLoopView {
   status: string;
   sliceCount: number;
   doneCount: number;
+  everDoneCount: number;
+  reworkInProgressCount: number;
+  reworkRound: number;
   cycleCount: number;
 }
 

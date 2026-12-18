@@ -164,6 +164,17 @@ def _canonical_status_guard(
         allow_terminal_source=allow_terminal_source)
 
 
+def _with_ever_done(
+    target: str,
+    expressions: Sequence[tuple[str, Sequence[object]]] | None,
+) -> list[tuple[str, Sequence[object]]]:
+    """Terminal transitions (approved/skipped) mark monotonic ``ever_done``."""
+    items = list(expressions or ())
+    if target in TERMINAL_STEP_STATUSES:
+        items.append(("ever_done=1", ()))
+    return items
+
+
 def transition_step(
     conn: sqlite3.Connection,
     workflow_id: str,
@@ -190,7 +201,8 @@ def transition_step(
         allow_any_status=allow_any_status,
         allow_terminal_source=allow_terminal_source)
     sets, values = _assignment_sets(
-        status=target, fields=fields, expressions=expressions,
+        status=target, fields=fields,
+        expressions=_with_ever_done(target, expressions),
         forbidden=_FORBIDDEN_STEP_COLUMNS, now=now, touch_updated_at=True)
     if not _ensure_canonical_slice(conn, workflow_id, [step_id]):
         exists = conn.execute(
@@ -250,7 +262,8 @@ def transition_steps(
         allow_any_status=allow_any_status,
         allow_terminal_source=allow_terminal_source)
     sets, values = _assignment_sets(
-        status=target, fields=fields, expressions=expressions,
+        status=target, fields=fields,
+        expressions=_with_ever_done(target, expressions),
         forbidden=_FORBIDDEN_STEP_COLUMNS, now=now, touch_updated_at=True)
     matched = [
         str(row[0]) for row in conn.execute(

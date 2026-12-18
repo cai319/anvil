@@ -152,7 +152,7 @@ from .v18x_inbox import ensure_inbox_ack, ensure_inbox_expand
 from .v18x_visibility import ensure_visibility_expand
 from .v18x_revision import ensure_revision_expand
 from .v18x_evidence import ensure_evidence_expand
-from .v18x_rework import ensure_rework_expand
+from .v18x_rework import ensure_rework_expand, ensure_rework_observability
 from .v18x_split_plan import ensure_split_plan_expand
 from .v18x_working_set import ensure_working_set_expand
 from .v18x_sandbox import ensure_sandbox_expand
@@ -730,6 +730,7 @@ MIGRATION_REGISTRY = MigrationRegistry([
     Migration('ensure_sandbox_expand', ensure_sandbox_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_sandbox_expand'),
     Migration('ensure_reply_expand', ensure_reply_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_reply_expand'),
     Migration('ensure_event_coords', ensure_event_coords, phase='expand', marker=None, skip_if_applied=False, description='ensure_event_coords'),
+    Migration('ensure_rework_observability', ensure_rework_observability, phase='expand', marker='schema.v18x_rework_observability_v1', skip_if_applied=False, description='ensure_rework_observability'),
     Migration(
         "queries.warn_missing_cycle_keys", _warn_missing_cycle_keys,
         phase="migrate", marker=None, skip_if_applied=False,

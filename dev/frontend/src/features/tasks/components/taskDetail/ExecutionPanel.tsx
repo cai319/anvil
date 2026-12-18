@@ -7,6 +7,7 @@ import {
   cycleCardTitle,
   entrySliceLabel,
   isEntrySlice,
+  reworkProgressLabel,
   shortRef,
   sliceCardTitle,
   sliceProgress,
@@ -75,6 +76,12 @@ const SliceRow = memo(function SliceRow(
         <span className="exec-slice-name mono">{sliceCardTitle(slice)}</span>
         {entry && <span className="badge exec-entry-badge">入口 Slice</span>}
         <StatusChip status={slice.status} />
+        {slice.reworkInProgress && (
+          <span className="badge wf-rework"
+            title={`rework_round: ${slice.reworkRound} · last_cause: ${slice.lastCause ?? "-"}`}>
+            {reworkProgressLabel(slice.reworkRound)}
+          </span>
+        )}
         {slice.ready && slice.status === "pending" && (
           <span className="badge exec-ready" title="readiness: ready">
             可执行
@@ -136,6 +143,11 @@ const CycleCard = memo(function CycleCard(
         </span>
         <IdChip label="cycle_id" value={cycle.cycleId} />
         <span className={`status tone-${meta.tone}`}>{meta.label}</span>
+        {cycle.reworkInProgressCount > 0 && (
+          <span className="badge wf-rework">
+            {reworkProgressLabel(cycle.reworkRound)}
+          </span>
+        )}
         <WaitBadge wait={cycle} />
         <span className="muted exec-progress">{sliceProgress(cycle)}</span>
         {cycle.phase && (

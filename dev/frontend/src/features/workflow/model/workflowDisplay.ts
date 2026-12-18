@@ -132,12 +132,32 @@ export const WAITING_HUMAN_META: WorkflowDisplayStatusMeta = {
   bg: TONE_BG.yellow,
 };
 
+/** #496: 派生返工中展示元数据（不新增持久化状态）。 */
+export const REWORK_IN_PROGRESS_META: WorkflowDisplayStatusMeta = {
+  label: "返工中",
+  tone: "yellow",
+  color: TONE_COLOR.yellow,
+  bg: TONE_BG.yellow,
+};
+
+export function reworkProgressLabel(round: unknown): string {
+  const value = typeof round === "number" && Number.isFinite(round)
+    ? Math.trunc(round) : 0;
+  return value > 0 ? `返工中 · 第 ${value} 轮` : REWORK_IN_PROGRESS_META.label;
+}
+
+export function reworkDisplayMeta(round: unknown): WorkflowDisplayStatusMeta {
+  return { ...REWORK_IN_PROGRESS_META, label: reworkProgressLabel(round) };
+}
+
 interface DisplayStepLike {
   step_id?: string | null;
   status?: string | null;
   waiting_for_human?: boolean | null;
   waiting_reason?: string | null;
   waiting_since?: string | null;
+  rework_in_progress?: boolean | null;
+  rework_round?: number | null;
 }
 
 /** 步骤/slice 是否正在等待人工：只消费 read model 的 WaitFacts 字段。 */
@@ -167,6 +187,9 @@ export function displayStepMeta(
   if (stepWaitingWake(step, suspendedStepIds)) {
     return WAITING_WAKE_META;
   }
+  if ((step?.status ?? "pending") === "pending" && step?.rework_in_progress) {
+    return reworkDisplayMeta(step.rework_round);
+  }
   return workflowStatusDisplayMeta(step?.status ?? "pending");
 }
 
@@ -192,22 +215,47 @@ export function waitingFactTitle(
 }
 
 export function cycleDisplayMeta(
-  cycle: Pick<WorkflowViewModelCycle, "status" | "active_slice" | "waiting_for_human">,
+  cycle: Pick<WorkflowViewModelCycle,
+    "status" | "active_slice" | "waiting_for_human"> & {
+    rework_in_progress?: boolean | null;
+    rework_in_progress_count?: number | null;
+    rework_round?: number | null;
+  },
   suspendedStepIds?: Set<string>,
 ): WorkflowDisplayStatusMeta {
   const active = cycle.active_slice;
   if (cycle.waiting_for_human || stepWaitingHuman(active)) return WAITING_HUMAN_META;
   if (stepWaitingWake(active, suspendedStepIds)) return WAITING_WAKE_META;
+  if (stepWaitingHuman(active)
+    || (active?.status === "pending" && active?.rework_in_progress)) {
+    return reworkDisplayMeta(active?.rework_round);
+  }
+  if (cycle.status === "pending"
+    && (cycle.rework_in_progress
+      || (cycle.rework_in_progress_count ?? 0) > 0
+      || active?.rework_in_progress)) {
+    return reworkDisplayMeta(cycle.rework_round ?? active?.rework_round);
+  }
   return workflowStatusDisplayMeta(cycle.status);
 }
 
 export function loopDisplayMeta(
-  loop: Pick<WorkflowViewModelLoop, "status" | "current_slice" | "waiting_for_human">,
+  loop: Pick<WorkflowViewModelLoop,
+    "status" | "current_slice" | "waiting_for_human"> & {
+    rework_in_progress_count?: number | null;
+    rework_round?: number | null;
+  },
   suspendedStepIds?: Set<string>,
 ): WorkflowDisplayStatusMeta {
   const current = loop.current_slice;
   if (loop.waiting_for_human || stepWaitingHuman(current)) return WAITING_HUMAN_META;
   if (stepWaitingWake(current, suspendedStepIds)) return WAITING_WAKE_META;
+  if (current?.status === "pending" && current?.rework_in_progress) {
+    return reworkDisplayMeta(current.rework_round);
+  }
+  if (loop.status === "pending" && (loop.rework_in_progress_count ?? 0) > 0) {
+    return reworkDisplayMeta(loop.rework_round);
+  }
   return workflowStatusDisplayMeta(loop.status);
 }
 

@@ -8,7 +8,8 @@ import {
 } from "../../../shared/domain/decisions";
 import { isFailedSliceStatus } from "../../../shared/domain/transitions";
 import {
-  cycleDisplayMeta, displayStepMeta, phaseDisplayMeta, waitingFactTitle,
+  cycleDisplayMeta, displayStepMeta, phaseDisplayMeta, reworkProgressLabel,
+  waitingFactTitle,
   type WorkflowDisplayStatusMeta,
   type WorkflowViewModelCycle,
   type WorkflowViewModelLoop,
@@ -73,10 +74,19 @@ export function WorkflowGraphDetail({
                 待决策 {activeCycle.pending_decision_count}
               </span>
             )}
+            {activeCycle.rework_in_progress_count > 0 && (
+              <span className="badge wf-rework"
+                title={`该${CYCLE_TERM}有 ${activeCycle.rework_in_progress_count} 个返工中 ${SLICE_TERM}`}>
+                {reworkProgressLabel(activeCycle.rework_round)}
+              </span>
+            )}
           </div>
           <div className="muted">
             整体进度：{selectedLoop.done_cycles}/{selectedLoop.total_cycles} 个{CYCLE_TERM}，
             {" "}{selectedLoop.done_steps}/{selectedLoop.total_steps} 个{SLICE_TERM}
+            {selectedLoop.ever_done_count > selectedLoop.done_steps
+              ? ` · 历史已执行 ${selectedLoop.ever_done_count}/${selectedLoop.total_steps}`
+              : ""}
           </div>
           {selectedLoop.current_cycle
             && selectedLoop.current_cycle.cycle_key !== activeCycle.cycle_key && (

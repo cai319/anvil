@@ -118,7 +118,8 @@ def test_progress_does_not_fall_back_to_steps_when_slices_exist(conn):
 
     progress = slice_state.progress_for(conn, wf["id"], ["approved"])
     assert progress == {
-        "done_count": 1, "total_count": 1, "aggregate_status": "approved",
+        "done_count": 1, "ever_done_count": 1, "total_count": 1,
+        "rework_in_progress_count": 0, "aggregate_status": "approved",
     }
     conn.execute("DELETE FROM workflow_steps WHERE workflow_id=?", (wf["id"],))
     conn.commit()

@@ -131,6 +131,23 @@ function countDone(items: ReadonlyArray<{ status?: unknown }>): number {
   return items.filter((item) => isDoneStatus(item.status)).length;
 }
 
+function maxReworkRound(
+  items: ReadonlyArray<{ rework_round?: number | null }>,
+): number {
+  return items.reduce(
+    (top, item) => Math.max(top, numberOr(item.rework_round, 0)), 0);
+}
+
+function countEverDone(items: ReadonlyArray<{ ever_done?: boolean | null }>): number {
+  return items.filter((item) => item.ever_done === true).length;
+}
+
+function countReworkInProgress(
+  items: ReadonlyArray<{ rework_in_progress?: boolean | null }>,
+): number {
+  return items.filter((item) => item.rework_in_progress === true).length;
+}
+
 function pendingDecisionCount(
   items: ReadonlyArray<Pick<WorkflowViewModelSlice, "pending_decision_id">>,
 ): number {
@@ -163,6 +180,9 @@ function toSliceFromSlicesInput(
   }
   const status = text(raw.status) || "pending";
   const sliceKind = sliceKindOf({ slice_kind: raw.slice_kind, loop_id: loopId });
+  const everDone = typeof raw.ever_done === "boolean"
+    ? raw.ever_done || isDoneStatus(status)
+    : isDoneStatus(status);
   return {
     slice_id: text(raw.slice_id) || stepId,
     step_id: stepId,
@@ -185,6 +205,13 @@ function toSliceFromSlicesInput(
       objectId: textOrNull(raw.blocked.object_id),
       detail: textOrNull(raw.blocked.detail),
     } : null,
+    // Never infer rework from historical feedback / rework_count.
+    rework_in_progress: status === "pending" && raw.rework_in_progress === true,
+    rework_round: numberOr(raw.rework_round, 0),
+    last_cause: textOrNull(raw.last_cause),
+    rework_count: numberOr(raw.rework_count, 0),
+    feedback: textOrNull(raw.feedback),
+    ever_done: everDone,
     subagent_hint: Boolean(raw.subagent_hint ?? rawStep?.subagent_hint),
     step: rawStep,
     ...normalizeWait({
@@ -483,6 +510,9 @@ function toCycleFromSlicesInput(
   const status = text(raw.status)
     || aggregateWorkflowStatus(cycleSlices.map((slice) => slice.status));
   const loopId = textOrNull(raw.loop_item_id ?? raw.loop_id);
+  const reworkCount = numberOr(
+    raw.rework_in_progress_count, countReworkInProgress(cycleSlices));
+  const reworkRound = numberOr(raw.rework_round, maxReworkRound(cycleSlices));
   return finalizeCycle({
     cycle_key: text(raw.cycle_key),
     title: textOrNull(raw.title),
@@ -490,6 +520,11 @@ function toCycleFromSlicesInput(
     ...withStatus(status),
     slice_count: numberOr(raw.slice_count, cycleSlices.length),
     done_count: numberOr(raw.done_count, countDone(cycleSlices)),
+    ever_done_count: numberOr(
+      raw.ever_done_count, countEverDone(cycleSlices)),
+    rework_in_progress_count: reworkCount,
+    rework_round: reworkRound,
+    rework_in_progress: reworkCount > 0 || raw.rework_in_progress === true,
     pending_decision_count: numberOr(
       raw.pending_decision_count,
       pendingDecisionCount(cycleSlices),
@@ -530,6 +565,11 @@ function toLoopFromSlicesInput(
     parallel: concurrency === "parallel",
     slice_count: numberOr(raw.slice_count, loopSlices.length),
     done_count: numberOr(raw.done_count, countDone(loopSlices)),
+    ever_done_count: numberOr(
+      raw.ever_done_count, countEverDone(loopSlices)),
+    rework_in_progress_count: numberOr(
+      raw.rework_in_progress_count, countReworkInProgress(loopSlices)),
+    rework_round: numberOr(raw.rework_round, maxReworkRound(loopSlices)),
     pending_decision_count: numberOr(
       raw.pending_decision_count,
       pendingDecisionCount(loopSlices),
@@ -639,7 +679,11 @@ function viewModelFromSlices(
     source: "slices",
     ...withStatus(status),
     done_count: numberOr(input.done_count, countDone(executableSlices)),
+    ever_done_count: numberOr(
+      input.ever_done_count, countEverDone(executableSlices)),
     total_count: numberOr(input.total_count, executableSlices.length),
+    rework_in_progress_count: numberOr(
+      input.rework_in_progress_count, countReworkInProgress(slices)),
     pending_decision_count: numberOr(
       input.pending_decision_count,
       pendingDecisionCount(slices),
@@ -702,6 +746,12 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
       objectId: textOrNull(step.blocked.object_id ?? step.blocked.objectId),
       detail: textOrNull(step.blocked.detail),
     } : null,
+    rework_in_progress: false,
+    rework_round: 0,
+    last_cause: null,
+    rework_count: numberOr(step.rework_count, 0),
+    feedback: textOrNull(step.feedback),
+    ever_done: isDoneStatus(status),
     subagent_hint: Boolean(step.subagent_hint),
     // Legacy fallback steps are full WorkflowStep objects from the API; only the
     // legacy row aliases differ, so the structural cast is confined here.
@@ -737,6 +787,10 @@ function toFallbackCycle(
     ...withStatus(status),
     slice_count: cycleSlices.length,
     done_count: countDone(cycleSlices),
+    ever_done_count: countEverDone(cycleSlices),
+    rework_in_progress_count: countReworkInProgress(cycleSlices),
+    rework_round: maxReworkRound(cycleSlices),
+    rework_in_progress: countReworkInProgress(cycleSlices) > 0,
     pending_decision_count: pendingDecisionCount(cycleSlices),
     phase: null,
     delivers: [],
@@ -834,6 +888,9 @@ function viewModelFromSteps(
         parallel: false,
         slice_count: loopSlices.length,
         done_count: countDone(loopSlices),
+        ever_done_count: countEverDone(loopSlices),
+        rework_in_progress_count: countReworkInProgress(loopSlices),
+        rework_round: maxReworkRound(loopSlices),
         pending_decision_count: pendingDecisionCount(loopSlices),
         cycles,
         slices: loopSlices,
@@ -857,7 +914,10 @@ function viewModelFromSteps(
     source: "steps",
     ...withStatus(status),
     done_count: numberOr(workflow?.done_count, countDone(allSlices)),
+    ever_done_count: numberOr(
+      workflow?.ever_done_count, countEverDone(allSlices)),
     total_count: numberOr(workflow?.total_count, allSlices.length),
+    rework_in_progress_count: countReworkInProgress(allSlices),
     pending_decision_count: pendingDecisionCount(allSlices),
     loops,
     cycles,

@@ -35,41 +35,93 @@ def aggregate_status(statuses) -> str:
     return "pending"
 
 
-def progress(statuses) -> dict:
+def progress(statuses, *, ever_done=None, rework_flags=None) -> dict:
     values = [str(status or "pending") for status in statuses]
+    done = sum(1 for value in values if value in DONE_STATUSES)
+    if ever_done is None:
+        ever = done
+    else:
+        flags = list(ever_done)
+        ever = sum(
+            1 for index, value in enumerate(values)
+            if value in DONE_STATUSES
+            or (index < len(flags) and bool(flags[index]))
+        )
+    rework = 0 if rework_flags is None else sum(
+        1 for flag in rework_flags if flag)
     return {
-        "done_count": sum(1 for value in values if value in DONE_STATUSES),
+        "done_count": done,
+        "ever_done_count": ever,
         "total_count": len(values),
+        "rework_in_progress_count": rework,
         "aggregate_status": aggregate_status(values),
     }
 
 
+def _obs_columns_available(conn: sqlite3.Connection) -> bool:
+    try:
+        columns = {
+            str(row[1]) for row in conn.execute(
+                "PRAGMA table_info(workflow_slices)").fetchall()
+        }
+    except sqlite3.OperationalError:
+        return False
+    return {"ever_done", "last_cause"}.issubset(columns)
+
+
 def summary(conn: sqlite3.Connection, workflow_id: str) -> dict:
-    """Done/total/aggregate for every Slice in one execution."""
+    """Done/total/aggregate (+ historical/rework) for one execution."""
+    from .rework_observability import rework_in_progress
+
+    has_obs = _obs_columns_available(conn)
+    cols = "status, ever_done, last_cause" if has_obs else "status"
     rows = conn.execute(
-        "SELECT status FROM workflow_slices WHERE workflow_id=? "
+        f"SELECT {cols} FROM workflow_slices WHERE workflow_id=? "
         "AND COALESCE(slice_kind,'')!='loop_header'",
         (workflow_id,)).fetchall()
-    return progress([row["status"] for row in rows])
+    statuses = [row["status"] for row in rows]
+    ever = [bool(row["ever_done"]) for row in rows] if has_obs else None
+    rework = [
+        rework_in_progress(row["status"], row["last_cause"])
+        for row in rows
+    ] if has_obs else None
+    return progress(statuses, ever_done=ever, rework_flags=rework)
 
 
 def summaries(conn: sqlite3.Connection,
               workflow_ids: list[str] | tuple[str, ...]) -> dict[str, dict]:
     """Batched :func:`summary`: one grouped query for many workflows."""
+    from .rework_observability import rework_in_progress
+
     ids = [str(wid) for wid in workflow_ids if wid]
     if not ids:
         return {}
+    has_obs = _obs_columns_available(conn)
     statuses: dict[str, list[str]] = {wid: [] for wid in ids}
+    ever: dict[str, list[bool]] = {wid: [] for wid in ids}
+    rework: dict[str, list[bool]] = {wid: [] for wid in ids}
+    cols = ("status, ever_done, last_cause" if has_obs else "status")
     for start in range(0, len(ids), 500):
         chunk = ids[start:start + 500]
         marks = ",".join("?" for _ in chunk)
         for row in conn.execute(
-                "SELECT workflow_id, status FROM workflow_slices "
+                f"SELECT workflow_id, {cols} FROM workflow_slices "
                 f"WHERE workflow_id IN ({marks}) "
                 "AND COALESCE(slice_kind,'')!='loop_header'", chunk).fetchall():
-            statuses.setdefault(str(row["workflow_id"]), []).append(
-                row["status"])
-    return {wid: progress(values) for wid, values in statuses.items()}
+            wid = str(row["workflow_id"])
+            statuses.setdefault(wid, []).append(row["status"])
+            if has_obs:
+                ever.setdefault(wid, []).append(bool(row["ever_done"]))
+                rework.setdefault(wid, []).append(
+                    rework_in_progress(row["status"], row["last_cause"]))
+    return {
+        wid: progress(
+            values,
+            ever_done=ever.get(wid) if has_obs else None,
+            rework_flags=rework.get(wid) if has_obs else None,
+        )
+        for wid, values in statuses.items()
+    }
 
 
 def progress_for(conn: sqlite3.Connection, workflow_id: str,

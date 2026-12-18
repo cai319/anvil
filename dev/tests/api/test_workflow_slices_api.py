@@ -335,6 +335,9 @@ async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app)
         "concurrency": "serial",
         "slice_count": 3,
         "done_count": 1,
+        "ever_done_count": 1,
+        "rework_in_progress_count": 0,
+        "rework_round": 0,
         "pending_decision_count": 0,
     }]
 
@@ -402,6 +405,9 @@ async def test_loop_read_model_exposes_kind_cycles_and_concurrency(client, app):
         "concurrency": "parallel",
         "slice_count": 3,
         "done_count": 0,
+        "ever_done_count": 0,
+        "rework_in_progress_count": 0,
+        "rework_round": 0,
         "pending_decision_count": 0,
     }]
     assert [c["cycle_key"] for c in body["cycles"]] == ["c1", "c2"]

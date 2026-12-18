@@ -1483,6 +1483,16 @@ def requeue_targets(
         reopened = workflow_state.reopen_workflow(conn, wid, now=stamp)
     handoff = render_packet_text(packet)
     requeued: list[dict] = []
+    target_slice_ids = [
+        str(target.get("slice_id") or target.get("step_id") or "")
+        for target in targets
+    ]
+    from .rework_observability import (
+        REWORK_TARGET_CAUSE, next_rework_round,
+    )
+    rework_round = next_rework_round(
+        conn, wid, target_slice_ids,
+        floor=max(0, int(packet.get("round") or 1) - 1))
     for target in targets:
         sid = str(target.get("slice_id") or target.get("step_id") or "")
         if not sid:
@@ -1512,6 +1522,8 @@ def requeue_targets(
             "recovery_count": 0,
             "feedback": handoff,
             "rework_count": prev_rework + 1,
+            "last_cause": REWORK_TARGET_CAUSE,
+            "rework_round": rework_round,
         }
         changed = workflow_state.transition_step(
             conn, wid, sid, "pending", status_exclude=("running",),

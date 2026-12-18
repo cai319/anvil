@@ -5,7 +5,7 @@ import {
   decisionAuthorityLabel, resolveDecisionAuthority,
 } from "../../../shared/domain/decisions";
 import {
-  displayStepMeta, loopDisplayMeta, waitingFactTitle,
+  displayStepMeta, loopDisplayMeta, reworkProgressLabel, waitingFactTitle,
 } from "../model/workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../model/sliceModel";
 import {
@@ -104,6 +104,11 @@ export function WorkflowGraphCanvas({
                 : "全部完成";
               const pendingNote = loop.pending_decision_count > 0
                 ? ` · 待决策 ${loop.pending_decision_count}` : "";
+              const reworkNote = currentCycle && currentCycle.rework_in_progress_count > 0
+                ? ` · ${reworkProgressLabel(currentCycle.rework_round)}`
+                : loop.rework_in_progress_count > 0
+                  ? ` · ${reworkProgressLabel(loop.rework_round)}`
+                  : "";
               return (
                 <button
                   key={node.id}
@@ -111,7 +116,7 @@ export function WorkflowGraphCanvas({
                   style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
                     borderColor: meta.color, background: meta.bg }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
-                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.total_cycles} 个${CYCLE_TERM} / ${loop.total_steps} 个${SLICE_TERM}${pendingNote}${waitTitle ? ` · ${waitTitle}` : ""}`}
+                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.total_cycles} 个${CYCLE_TERM} / ${loop.total_steps} 个${SLICE_TERM}${pendingNote}${reworkNote}${waitTitle ? ` · ${waitTitle}` : ""}`}
                 >
                   <span className="wf-node-top">
                     <span className="wf-node-id mono"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
@@ -133,7 +138,7 @@ export function WorkflowGraphCanvas({
                     {loop.total_cycles} 个{CYCLE_TERM} · {loop.total_steps} 个{SLICE_TERM}
                     {" "}· 完成 {loop.done_cycles}/{loop.total_cycles}{pendingNote}
                   </span>
-                  <span className="wf-node-role wf-loop-current" title={current}>{current}</span>
+                  <span className="wf-node-role wf-loop-current" title={current}>{current}{reworkNote}</span>
                   <span className="wf-loop-progress"
                     title={currentCycle
                       ? `本${CYCLE_TERM}进度 ${currentCycle.done_count}/${currentCycle.slice_count} · 总计 ${loop.done_steps}/${loop.total_steps}`

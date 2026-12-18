@@ -546,6 +546,13 @@ class WorkflowSliceOut(BaseModel):
     ready: bool = False
     blocked_reason: str | None = None
     blocked: dict | None = None
+    # #496: rework observability + monotonic history (never infer from feedback).
+    rework_in_progress: bool = False
+    rework_round: int = 0
+    last_cause: str | None = None
+    rework_count: int = 0
+    feedback: str | None = None
+    ever_done: bool = False
 
 
 class WorkflowCycleOut(BaseModel):
@@ -555,6 +562,11 @@ class WorkflowCycleOut(BaseModel):
     status: str = "pending"
     slice_count: int = 0
     done_count: int = 0
+    # #496: historical monotonic count + rework observability.
+    ever_done_count: int = 0
+    rework_in_progress_count: int = 0
+    rework_round: int = 0
+    rework_in_progress: bool = False
     pending_decision_count: int = 0
     # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
     delivers: list[str] = Field(default_factory=list)
@@ -579,6 +591,10 @@ class WorkflowLoopOut(BaseModel):
     # 嵌套 loop：外层 loop 的计数覆盖整棵子树。
     slice_count: int = 0
     done_count: int = 0
+    # #496: historical monotonic count + rework observability.
+    ever_done_count: int = 0
+    rework_in_progress_count: int = 0
+    rework_round: int = 0
     pending_decision_count: int = 0
 
 
@@ -590,7 +606,9 @@ class WorkflowSlicesOut(BaseModel):
     slices: list[WorkflowSliceOut] = Field(default_factory=list)
     # Canonical progress computed once by the read model.
     done_count: int = 0
+    ever_done_count: int = 0
     total_count: int = 0
+    rework_in_progress_count: int = 0
     aggregate_status: str = "pending"
     # WaitFacts (#433): workflow-level human wait fact.
     waiting_for_human: bool = False
