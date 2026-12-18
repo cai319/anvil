@@ -702,7 +702,10 @@ anvil runtime export <RTP-id>
 | `ANVIL_ONBOARDING` | `1` | 多角色任务是否启用 Cindy 规划 |
 | `ANVIL_CINDY_CLARIFICATION` | `1` | Cindy 首次规划前是否进入澄清；关闭后直接规划 |
 | `ANVIL_AUTO_DISPATCH` | `0` | 是否自动派发 todo 任务 |
-| `ANVIL_ROLE_RSI` | `0` | 角色 RSI 总开关；开启后仍需角色 `definition.rsi.enabled=true` |
+| `ANVIL_ROLE_RSI` | `1` | 角色 RSI 总开关（v1.88.0 默认开启）；仍需角色 `definition.rsi.enabled=true` |
+| `ANVIL_ROLE_SNAPSHOT_PINNING` | `1` | 发布快照 pinning（v1.88.0 默认开启）；默认拒绝缺失/漂移快照，`unpinned` 仅迁移记录 |
+| `ANVIL_LESSON_RETRIEVAL_MODE` | `relevance` | 共享经验相关性检索（v1.88.0 默认开启）；设为 `shadow`/`legacy` 可回滚 |
+| `ANVIL_LESSON_CONSOLIDATION_MODE` | `enforce` | 共享经验整合执行合并/替换/自动批准（v1.88.0 默认开启）；设为 `shadow` 可回滚 |
 | `ANVIL_ROLE_RSI_EVAL_AUTO` | `1` | 候选自动入队隐藏回放评估；需先准备 ≥8+8 真实任务 suite |
 | `ANVIL_ROLE_RSI_LOCK_STRATEGY` | `0` | 禁止 Agent 直写 instruction/principles，转为人工候选 |
 | `ANVIL_RUNTIME_PROPOSALS` | `1` | 运行时改进提案（只生成文档，不自动应用） |
@@ -725,6 +728,8 @@ anvil runtime export <RTP-id>
 | 开关 | 默认 | 作用 |
 |---|---|---|
 | 自动经验捕获 | 开 | 任务完成/实质失败/返工/评审驳回时生成 `proposed` 草稿；不自动批准 |
+| 共享经验整合 enforce | 开 | 质量门通过时自动合并/替换相似经验并自动批准无歧义新卡；关闭回到 shadow 审计 |
+| 角色 RSI（总开关） | 开 | 反省、观测与候选闭环；仍需角色 `definition.rsi.enabled=true` 且晋级由人工批准 |
 | 主题知识库自动绑定 | 开 | 建任务时自动匹配主题知识库；低相关时创建任务级知识库 |
 | 任务知识注入 | 开 | 当前任务的任务共享知识进入 CIC / one-shot 上下文 |
 | 频道知识注入 | 关 | 绑定频道的任务在 CIC/规划中读取频道知识（关闭只影响注入） |

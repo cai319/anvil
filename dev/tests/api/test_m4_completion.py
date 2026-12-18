@@ -601,6 +601,9 @@ async def test_submit_checks_real_git_diff(client):
         workspace={"home": "agents/qa-role/", "repos": [{"name": "main", "access": "write"}]},
     ), headers=human_headers())
     assert role_resp.status_code == 200, role_resp.text
+    republished = await client.post(f"{API}/roles/qa-role/publish",
+                                    headers=human_headers())
+    assert republished.status_code == 200, republished.text
     role_check = await client.get(f"{API}/roles/qa-role", headers=auth_headers())
     assert role_check.status_code == 200, role_check.text
     task_resp = await client.post(f"{API}/tasks", json={

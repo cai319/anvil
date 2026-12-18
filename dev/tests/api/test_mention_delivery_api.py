@@ -32,6 +32,9 @@ async def seeded(client, app):
     await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
     for slug in ("pm", "qa", "dev"):
         await client.post(f"{API}/roles", json=role_payload(slug), headers=auth_headers())
+        published = await client.post(f"{API}/roles/{slug}/publish",
+                                      headers=human_headers())
+        assert published.status_code == 200, published.text
     app.state.orchestrator = _Orch()
     return app.state.orchestrator
 
