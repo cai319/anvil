@@ -536,6 +536,48 @@ def active_busy_roles(conn: sqlite3.Connection,
     return {str(row["role_slug"]) for row in rows}
 
 
+_SLICE_UNIT_COLUMNS = (
+    "slice_id, step_id, logical_step_id, cycle_id, cycle_key, loop_item_id, "
+    "slice_kind, slice_index, is_entry_slice, title, role_slug, status, "
+    "kind, gate, decision_authority, depends_on_json, "
+    "cycle_blocked_by_json, recovery_count, failure_reason, next_retry_at"
+)
+
+
+def load_slice_units(conn: sqlite3.Connection,
+                     workflow_id: str) -> list[dict]:
+    """Load canonical Slice rows as normalized readiness units.
+
+    ``workflow_slices`` is the single execution fact table (#474); readiness
+    derives from this snapshot whenever Slice rows exist.
+    """
+    try:
+        rows = conn.execute(
+            f"SELECT {_SLICE_UNIT_COLUMNS} FROM workflow_slices "
+            "WHERE workflow_id=? ORDER BY rowid", (workflow_id,)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    units: list[dict] = []
+    for row in rows:
+        data = dict(row)
+        if str(data.get("slice_kind") or "") == "loop_header":
+            continue
+        units.append(data)
+    return units
+
+
+def _busy_role_occupancy(conn: sqlite3.Connection, units: list[dict], *,
+                         include_active_runs: bool) -> set[str]:
+    role_busy: set[str] = set()
+    for unit in units:
+        if unit["status"] in ("running", "submitted") and unit["role"]:
+            role_busy.add(unit["role"])
+    if include_active_runs:
+        role_busy |= active_busy_roles(
+            conn, {unit["role"] for unit in units})
+    return role_busy
+
+
 def awaiting_human_ids(conn: sqlite3.Connection, workflow_id: str,
                        units: Iterable[Mapping]) -> set[str]:
     """Pending unit ids blocked by a human wait (unit authority + Wait Catalog)."""
@@ -555,24 +597,21 @@ def workflow_readiness(conn: sqlite3.Connection, workflow_id: str, *,
                        now: datetime | str | None = None,
                        include_active_runs: bool = True
                        ) -> dict[str, Readiness]:
-    """Evaluate readiness for every pending step of a workflow.
+    """Evaluate readiness for every pending work unit of a workflow.
 
-    Loads activity occupancy in bounded queries: one for executing runs of the
-    workflow's roles and (when ``steps`` is not supplied) one for the step
-    snapshot. ``steps`` may be the already-loaded ``wf["steps"]`` payload.
+    Canonical ``workflow_slices`` rows are the single execution fact source.
+    Only legacy databases with no Slice rows fall back to ``workflow_steps``.
     """
+    canonical = load_slice_units(conn, workflow_id)
+    if canonical:
+        return slice_readiness(
+            conn, workflow_id, canonical, now=now,
+            include_active_runs=include_active_runs)
     source = list(steps) if steps is not None else load_step_units(
         conn, workflow_id)
     normalized = [normalize_unit(step) for step in source]
-    # Same-role serialization inside the workflow: another running/submitted
-    # unit occupying the role blocks this pending one.
-    role_busy: set[str] = set()
-    for unit in normalized:
-        if unit["status"] in ("running", "submitted") and unit["role"]:
-            role_busy.add(unit["role"])
-    if include_active_runs:
-        role_busy |= active_busy_roles(
-            conn, {unit["role"] for unit in normalized})
+    role_busy = _busy_role_occupancy(
+        conn, normalized, include_active_runs=include_active_runs)
     return evaluate(
         normalized, now=now, role_busy=role_busy,
         awaiting_human=awaiting_human_ids(conn, workflow_id, normalized))
@@ -609,13 +648,8 @@ def slice_readiness(conn: sqlite3.Connection, workflow_id: str,
     """Evaluate readiness for canonical Slice read-model rows."""
     rows = [dict(row) for row in slices]
     units = [normalize_unit(row) for row in rows]
-    role_busy: set[str] = set()
-    for unit in units:
-        if unit["status"] in ("running", "submitted") and unit["role"]:
-            role_busy.add(unit["role"])
-    if include_active_runs:
-        role_busy |= active_busy_roles(
-            conn, {unit["role"] for unit in units})
+    role_busy = _busy_role_occupancy(
+        conn, units, include_active_runs=include_active_runs)
     return evaluate(
         units, now=now, cycle_order=load_cycle_order(conn, workflow_id),
         role_busy=role_busy,
@@ -626,23 +660,22 @@ def workflow_slice_readiness(
         conn: sqlite3.Connection, workflow_id: str,
         slices: Iterable[Mapping], *, now: datetime | str | None = None
 ) -> dict[str, Readiness]:
-    """Readiness for Slice rows, preferring the authoritative step snapshot.
+    """Readiness for Slice rows, derived from the full canonical Slice graph.
 
-    ``workflow_steps`` carries retry/failure fields that canonical Slice rows
-    do not store, so when both exist the step verdict wins; canonical-only
-    Slices (split-plan instantiation) fall back to Slice-derived readiness.
+    ``workflow_steps`` is only a fallback for legacy databases without any
+    canonical Slice rows. A caller passing a paginated subset still gets
+    dependency/Lane-accurate verdicts because the oracle loads the whole
+    workflow Slice snapshot.
     """
     rows = [dict(row) for row in slices]
-    from_steps = workflow_readiness(conn, workflow_id, now=now)
-    from_slices = slice_readiness(conn, workflow_id, rows, now=now)
+    full = load_slice_units(conn, workflow_id)
+    verdicts = (slice_readiness(conn, workflow_id, full, now=now)
+                if full else workflow_readiness(conn, workflow_id, now=now))
     return {
-        str(row.get("slice_id") or row.get("step_id")): (
-            from_steps.get(str(row.get("slice_id") or row.get("step_id")))
-            or from_slices.get(str(row.get("slice_id") or row.get("step_id")))
-        )
+        str(row.get("slice_id") or row.get("step_id")): verdicts[key]
         for row in rows
-        if (str(row.get("slice_id") or row.get("step_id")) in from_steps
-            or str(row.get("slice_id") or row.get("step_id")) in from_slices)
+        for key in (str(row.get("slice_id") or row.get("step_id")),)
+        if key in verdicts
     }
 
 
@@ -705,8 +738,8 @@ __all__ = [
     "CYCLE_GATE", "DEPENDENCY", "FAILED_DEPENDENCY", "FAILED_STATUSES",
     "LANE_BARRIER", "RETRY_BACKOFF", "ROLE_BUSY", "RUNTIME_BUSY", "Ready",
     "Readiness", "active_busy_roles", "annotate_steps", "awaiting_human_ids",
-    "downstream_ids",
-    "evaluate", "lane_predecessors", "load_cycle_order", "load_step_units",
+    "downstream_ids", "evaluate", "lane_predecessors", "load_cycle_order",
+    "load_slice_units", "load_step_units",
     "normalize_unit", "readiness", "slice_readiness", "workflow_readiness",
     "workflow_slice_readiness",
 ]

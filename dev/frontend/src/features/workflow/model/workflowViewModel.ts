@@ -177,6 +177,14 @@ function toSliceFromSlicesInput(
     pending_decision_id: textOrNull(raw.pending_decision_id),
     criteria: criteriaOf(raw.criteria),
     run_id: textOrNull(raw.run_id ?? rawStep?.run_id),
+    ready: raw.ready === true,
+    blocked_reason: textOrNull(raw.blocked_reason),
+    blocked: isRecord(raw.blocked) ? {
+      state: textOrNull(raw.blocked.state),
+      reason: textOrNull(raw.blocked.reason),
+      objectId: textOrNull(raw.blocked.object_id),
+      detail: textOrNull(raw.blocked.detail),
+    } : null,
     subagent_hint: Boolean(raw.subagent_hint ?? rawStep?.subagent_hint),
     step: rawStep,
     ...normalizeWait({
@@ -686,6 +694,14 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
     pending_decision_id: textOrNull(step.pending_decision_id),
     criteria: criteriaOf(step.criteria),
     run_id: textOrNull(step.run_id),
+    ready: step.ready === true,
+    blocked_reason: textOrNull(step.blocked_reason),
+    blocked: isRecord(step.blocked) ? {
+      state: textOrNull(step.blocked.state),
+      reason: textOrNull(step.blocked.reason),
+      objectId: textOrNull(step.blocked.object_id ?? step.blocked.objectId),
+      detail: textOrNull(step.blocked.detail),
+    } : null,
     subagent_hint: Boolean(step.subagent_hint),
     // Legacy fallback steps are full WorkflowStep objects from the API; only the
     // legacy row aliases differ, so the structural cast is confined here.

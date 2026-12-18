@@ -178,7 +178,10 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
         "COALESCE(c.cycle_key, ws.cycle_key) AS cycle_key, "
         "ws.loop_item_id, ws.is_entry_slice, ws.status, "
         "ws.role_slug, ws.title, ws.slice_kind, ws.slice_index, "
-        "ws.depends_on_json, ws.cycle_blocked_by_json "
+        "ws.kind, ws.gate, ws.decision_authority, ws.run_id, ws.lease_id, "
+        "ws.fence_token, ws.recovery_count, ws.failure_reason, "
+        "ws.next_retry_at, ws.summary, ws.started_at, ws.ended_at, "
+        "ws.updated_at, ws.depends_on_json, ws.cycle_blocked_by_json "
         "FROM workflow_slices ws LEFT JOIN cycles c ON c.cycle_id=ws.cycle_id"
         + where
         + " ORDER BY (ws.cycle_id IS NOT NULL), c.cycle_key, "
@@ -197,6 +200,19 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
         "title": row["title"],
         "slice_kind": row["slice_kind"],
         "slice_index": row["slice_index"],
+        "kind": row["kind"],
+        "gate": bool(row["gate"]),
+        "decision_authority": row["decision_authority"],
+        "run_id": row["run_id"],
+        "lease_id": row["lease_id"],
+        "fence_token": row["fence_token"],
+        "recovery_count": int(row["recovery_count"] or 0),
+        "failure_reason": row["failure_reason"],
+        "next_retry_at": row["next_retry_at"],
+        "summary": row["summary"],
+        "started_at": row["started_at"],
+        "ended_at": row["ended_at"],
+        "updated_at": row["updated_at"],
         "depends_on": jloads(row["depends_on_json"], []),
         "cycle_blocked_by": jloads(row["cycle_blocked_by_json"], []),
     } for row in rows]

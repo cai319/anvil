@@ -43,6 +43,7 @@ INVARIANTS: tuple[str, ...] = (
     "dangling_pending",
     "wait_human_todo_mismatch",
     "failed_loop_aggregated_done",
+    "slice_projection_drift",
 )
 
 FAILED_STATUSES = frozenset({"failed", "rejected"})
@@ -825,6 +826,77 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
                 }))
 
 
+
+# ---------------------------------------------------------------------------
+# Invariant: canonical Slice and compatibility step projection agree (#474)
+# ---------------------------------------------------------------------------
+
+_PROJECTION_PARITY_FIELDS: tuple[str, ...] = (
+    "status", "run_id", "lease_id", "fence_token", "recovery_count",
+    "failure_reason", "next_retry_at", "failure_note", "decision_authority",
+    "submitted_at", "started_at", "ended_at", "kind", "slice_index",
+    "parent_slice_id",
+)
+
+
+def _audit_slice_projection_drift(conn: sqlite3.Connection,
+                                  workflows: list[dict],
+                                  violations: list[dict]) -> None:
+    wids = [str(wf["id"]) for wf in workflows]
+    task_by_wf = {str(wf["id"]): wf.get("task_id") for wf in workflows}
+    if not wids:
+        return
+    for chunk in _chunks(wids):
+        marks = ",".join("?" for _ in chunk)
+        try:
+            rows = conn.execute(
+                f"SELECT ws.workflow_id, ws.slice_id, "
+                f"ws.slice_kind AS canon_slice_kind, "
+                f"ws.logical_step_id, ws.cycle_key, "
+                + ", ".join(f"ws.{col} AS canal_{col}"
+                            for col in _PROJECTION_PARITY_FIELDS)
+                + ", " + ", ".join(f"w.{col} AS proj_{col}"
+                                   for col in _PROJECTION_PARITY_FIELDS)
+                + ", w.body_step_id, w.cycle_key AS step_cycle_key, "
+                  "w.slice_kind AS step_slice_kind "
+                "FROM workflow_slices ws JOIN workflow_steps w "
+                "  ON w.workflow_id=ws.workflow_id AND w.step_id=ws.slice_id "
+                f"WHERE ws.workflow_id IN ({marks})",
+                chunk).fetchall()
+        except sqlite3.OperationalError:
+            # Pre-#474 schema without the new canonical columns (read-only DB).
+            return
+        for row in rows:
+            wid = str(row["workflow_id"])
+            sid = str(row["slice_id"])
+            diffs = [
+                col for col in _PROJECTION_PARITY_FIELDS
+                if row[f"canal_{col}"] != row[f"proj_{col}"]
+            ]
+            if str(row["step_slice_kind"] or "") == "loop_body":
+                if str(row["logical_step_id"] or "") != str(
+                        row["body_step_id"] or ""):
+                    diffs.append("logical_step_id")
+                if str(row["cycle_key"] or "") != str(
+                        row["step_cycle_key"] or ""):
+                    diffs.append("cycle_key")
+            if not diffs:
+                continue
+            violations.append(_violation(
+                "slice_projection_drift",
+                object_type="slice",
+                object_id=sid,
+                workflow_id=wid,
+                task_id=task_by_wf.get(wid),
+                reason="projection_drift:" + ",".join(diffs),
+                evidence={
+                    "slice_id": sid,
+                    "fields": diffs,
+                    "slice": {col: row[f"canal_{col}"] for col in diffs},
+                    "step": {col: row[f"proj_{col}"] for col in diffs},
+                }))
+
+
 # ---------------------------------------------------------------------------
 # Public seam
 # ---------------------------------------------------------------------------
@@ -859,6 +931,7 @@ def audit(conn: sqlite3.Connection, *, now: str | None = None,
     _audit_failed_closure(workflows, units_by_wf, violations)
     _audit_failed_loop_aggregation(
         conn, workflows, units_by_wf, violations)
+    _audit_slice_projection_drift(conn, workflows, violations)
     _audit_wait_todo_mismatch(
         conn, workflows, workflow_id=workflow_id, task_id=task_id,
         violations=violations, audited=audited)

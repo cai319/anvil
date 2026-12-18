@@ -9,10 +9,10 @@ starts writing state rows directly instead of going through a service.
 
 Scope note (keep this honest):
 
-* **Slice / Cycle / Loop are not tables.** A Slice is a ``workflow_steps`` row
-  (``slice_id``/``slice_key``); a Cycle is a ``slice_key`` iteration; a Loop is
-  a planning mode (``loop_id``/``loop_phase``) on the same row. Their writers are
-  therefore the ``workflow_steps`` writers below.
+* **Slice is a canonical execution fact (#474).** Flat Step Slices live in
+  ``workflow_slices`` (no ``cycle_id``); ``workflow_steps`` is a same-transaction
+  compatibility projection. Cycle is an iteration of a Loop planning item; Loop
+  is a planning mode, not an execution table.
 * The map names the **canonical** writer for each table's lifecycle/status
   facts. Some modules still contain direct SQL writes for legacy or
   transactional reasons (recorded in ``DIRECT_WRITE_EXCEPTIONS``). This module
@@ -154,8 +154,11 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "workflow_steps": {
         "writer": "anvil.services.workflow_state.transition_step",
-        "fact": "step status/slice/cycle/loop fields",
-        "guard": "status-scoped CAS via transition_step; lease fence for running steps",
+        "fact": "compatibility projection of canonical Slice execution state "
+                "(flat/loop step view)",
+        "guard": "written in the same transaction as workflow_slices by "
+                 "workflow_state; legacy raw writes are mirrored by SQLite "
+                 "compatibility triggers; status-scoped CAS via transition_step",
         "tests": (
             "tests/test_workflow_state.py",
             "tests/test_workflow.py",
@@ -371,14 +374,20 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     # ---- v1.8x execution / plan / workset / evidence (#237) ----------------
     "workflow_slices": {
-        "writer": "anvil.services.loop_slices.instantiate_cycle_slices",
-        "modules": ("anvil.services.loop_slices",),
-        "columns": ("status", "run_id", "lease_id", "fence_token"),
+        "writer": "anvil.services.workflow_state.transition_step",
+        "modules": ("anvil.services.workflow_state",),
+        "columns": ("status", "run_id", "lease_id", "fence_token",
+                    "recovery_count", "failure_reason", "next_retry_at",
+                    "decision_authority"),
         "state_columns": ("status",),
-        "fact": "Slice lifecycle fields (status/run/lease/fence)",
-        "guard": "creation via instantiate_cycle_slices; flat-step mirror only "
-                 "through anvil.db.v18x_expand.sync_flat_slice (db bootstrap owned)",
+        "fact": "canonical Slice execution state (status/run/lease/fence/"
+                "readiness inputs); Flat Step Slices have no cycle_id",
+        "guard": "status-scoped CAS via transition_step/update_step_fields/"
+                 "update_steps_where; same-transaction projection to legacy "
+                 "workflow_steps; db bootstrap creates/backfills Slice rows",
         "tests": (
+            "tests/test_v18x_canonical_slice_ssot.py",
+            "tests/test_v18x_flat_slice.py",
             "tests/test_v18x_loop_slices.py",
             "tests/test_plan_slices_consumer.py",
         ),
@@ -847,6 +856,7 @@ ADAPTER_FORBIDDEN_WRITES: dict[str, tuple[str, ...]] = {
     "runs": ("status",),
     "workflows": ("status",),
     "workflow_steps": ("status",),
+    "workflow_slices": ("status",),
 }
 
 
