@@ -891,9 +891,9 @@ MEMORY_L2_ITEM_TOKEN_BUDGET = int(
 LOOP_CARRY_SUMMARY = _env("ANVIL_LOOP_CARRY_SUMMARY", "0") == "1"
 LOOP_CARRY_SUMMARY_MAX_TOKENS = int(
     _env("ANVIL_LOOP_CARRY_SUMMARY_MAX_TOKENS", "500"))
-# v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。
-# 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。
-CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
+# v1.8x Context Packet 自 v1.88.0 起是默认且唯一上下文收集路径（无 legacy 回退）。
+# 保留变量仅为兼容旧环境配置；值为 0 也不会恢复旧路径。
+CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "1") != "0"
 # 恢复会话 handoff 预算：按最新事件反向选取，条目与总字符双上限。
 CONTEXT_HANDOFF_MAX_ITEMS = max(
     1, int(_env("ANVIL_CONTEXT_HANDOFF_MAX_ITEMS", "10")))

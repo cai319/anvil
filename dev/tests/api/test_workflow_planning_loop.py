@@ -283,7 +283,8 @@ async def test_planner_draft_validates_delivery_loop_with_loop_shape(client, app
         # 任务级验收必须落在循环后的静态 decision，而不是只挂在 loop body。
         delivery["steps"].append({
             "id": "final", "title": "最终裁决", "role": "pm",
-            "kind": "decision", "depends_on": ["deliver"],
+            "kind": "decision", "verifier_role": "tester",
+            "depends_on": ["deliver"],
             "on_reject": ["deliver"],
             "acceptance": ["每个子 issue 有实现与验证"],
         })

@@ -1325,8 +1325,8 @@ class DeliveryQueueMixin:
             task_prefix += (f"当前切片：{item.slice_key}\n"
                             "（本切片的会话上下文与其他切片隔离）\n\n")
         rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
-        # 三条 builder 路径（legacy CIC / context_assembler / context_packet）、
-        # handoff 注入与单条 manifest 写入统一由 ContextDelivery facade 负责。
+        # Canonical Context Packet path (#482): handoff embedding and the
+        # single manifest write live in the ContextDelivery facade.
         delivery = context_delivery.ContextDelivery().build(
             conn,
             context_delivery.ContextDeliveryRequest(
@@ -1336,6 +1336,7 @@ class DeliveryQueueMixin:
                 cycle_key=item.slice_key,
                 slice_id=item.slice_id,
                 stage=item.stage or None,
+                native_session_id=r.session_id,
                 cic_pending=r.cic_pending,
                 wake_note=rendered_note,
                 handoff=r.handoff_pending,
@@ -1348,7 +1349,7 @@ class DeliveryQueueMixin:
                     r, item.task_id, item.slice_key,
                     slice_id=item.slice_id),
                 task_prefix=task_prefix,
-                body="",
+                body=item.text,
             ),
         )
         if not delivery.warm:
@@ -1356,7 +1357,8 @@ class DeliveryQueueMixin:
         # 入队时的 text 只是快照；真正写 stdin 前重算一遍，纳入排队期间新增的
         # wake_note / 未读 / continuation 头。渲染失败退回快照（快照已含入队时的
         # wake_note，投递后即消费）；排队期间追加的新 note 仍保留给下一次投递。
-        # 只有 legacy 路径回传未拼接 body 的前缀；packet/assembler 路径替换 body。
+        # Canonical Context Packet always replaces the queued body; keep the
+        # legacy prefix branch only for externally mocked non-replacing results.
         plan_body = bool(getattr(item, "resolved", False))
         expected_wake_note = None
         consume_wake_note = False

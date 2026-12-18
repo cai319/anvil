@@ -28,6 +28,10 @@ def _collect_loop_roles(loop: dict, roles: set[str]) -> None:
                         or body_step.get("role_slug") or "").strip()
         if body_role:
             roles.add(body_role)
+        verifier = str(body_step.get("verifier_role")
+                       or body_step.get("reviewer") or "").strip()
+        if verifier:
+            roles.add(verifier)
 
 
 def _workflow_roles(definition: dict) -> set[str]:
@@ -38,6 +42,10 @@ def _workflow_roles(definition: dict) -> set[str]:
             role = str(step.get("role") or step.get("role_slug") or "").strip()
             if role:
                 roles.add(role)
+            verifier = str(step.get("verifier_role")
+                           or step.get("reviewer") or "").strip()
+            if verifier:
+                roles.add(verifier)
             # step 级 loop：body（含嵌套）的逻辑步骤角色也参与（header 本身不执行）。
             loop = step.get("loop")
             if isinstance(loop, dict):

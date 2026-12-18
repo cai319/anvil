@@ -180,3 +180,28 @@ def test_failed_initialization_removes_half_created_database(tmp_path, monkeypat
     # A brand-new database that failed to initialize is discarded, so a retry
     # does not see a half-built pre-v5 file.
     assert not path.exists() or path.stat().st_size == 0
+
+
+def test_connect_logs_schema_version_and_migration_state(tmp_path, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="anvil.db")
+    db.connect(str(tmp_path / "logged.db")).close()
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any(
+        "schema" in msg and "version=5" in msg and "migration_state=up_to_date" in msg
+        for msg in messages), messages
+
+
+def test_db_migration_state_helpers(tmp_path):
+    path = tmp_path / "state.db"
+    conn = db.connect(str(path))
+    try:
+        assert db.migration_state(conn) == "up_to_date"
+        report = db.migration_report(conn)
+        assert report["schema_version"] == db.SCHEMA_VERSION
+        assert db.migration_state(path) == "up_to_date"
+        assert db.pending_migrations(conn) == []
+        assert "schema.base" in db.applied_migrations(conn)
+    finally:
+        conn.close()

@@ -357,12 +357,13 @@ def test_persisted_recovery_human_wait_workflow_and_queue_metrics(tmp_path):
 
 
 def test_context_delivery_records_packet_size_tokens_and_duration(tmp_path, monkeypatch):
+    import json
+
     from anvil.db import connect as db_connect
     data = tmp_path / "ctx-data"
     (data / "agents").mkdir(parents=True)
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "DATA_DIR", data)
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", False)
     monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", False)
     monkeypatch.setattr(config, "CONTEXT_MANIFEST_ENABLED", True)
     conn = db_connect(str(tmp_path / "ctx.db"))
@@ -371,6 +372,12 @@ def test_context_delivery_records_packet_size_tokens_and_duration(tmp_path, monk
             "runtime": {"id": "claude-code"}, "workspace": {"repos": []}})
         task = tasks_service.create(conn, title="Packet metrics",
                                     description="sizes", acceptance=["ok"])
+        conn.execute(
+            "UPDATE tasks SET clarification_status='confirmed', "
+            "intent_brief_json=? WHERE id=?",
+            (json.dumps({"goal": "packet metrics", "acceptance": ["ok"]}),
+             task["id"]))
+        conn.commit()
         result = context_delivery.ContextDelivery().build(
             conn,
             context_delivery.ContextDeliveryRequest(

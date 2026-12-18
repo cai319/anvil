@@ -19,11 +19,18 @@ import sqlite3
 from dataclasses import dataclass
 
 from .. import config
+from .context_packet import (
+    STAGE_CLARIFY,
+    STAGE_PLANNING,
+    STAGE_REPLY,
+    STAGE_STEP,
+    clarify_state_context,
+    stage_from_prompt,
+    stage_protocol as canonical_stage_protocol,
+    warm_state_block,
+    warm_unread_block,
+)
 
-STAGE_PLANNING = "planning"
-STAGE_CLARIFY = "clarify"
-STAGE_STEP = "step"
-STAGE_REPLY = "reply"
 # #373：非阶段 run 的热唤醒同样只发增量；冷唤醒仍只对 PACKET_STAGES 建包。
 STAGE_TASK = "task"
 STAGE_FINDINGS = "findings"
@@ -122,34 +129,13 @@ def warm_packet_stage_for_run(conn: sqlite3.Connection,
     return kind if kind in WARM_PACKET_STAGES else None
 
 
-def stage_from_prompt(prompt: str) -> str | None:
-    """按 run prompt 标记识别规划/澄清阶段（兼容未写 stage 列的 run）。"""
-    if prompt.startswith("[anvil:plan]"):
-        return STAGE_PLANNING
-    if prompt.startswith("[anvil:clarify]"):
-        return STAGE_CLARIFY
-    return None
-
-
 def stage_protocol(stage: str, *, conn: sqlite3.Connection | None = None,
                    run: dict | None = None, task: dict | None = None) -> str:
-    """阶段协议（来自 T03 模板加载器；与投影/提示词同一来源）。
-
-    步骤/回复协议复用 ``graph.nodes._protocols_for_run``，保证与 CLAUDE.md
-    投影逐字节一致（例如问题板 reviewer 步骤会额外带上填写协议）。
-    """
-    from ..graph import render
-
-    if stage == STAGE_PLANNING:
-        return render.PLANNING_PROTOCOL + "\n\n" + render.REVISION_PROTOCOL
-    if stage == STAGE_CLARIFY:
-        return render.CLARIFY_PROTOCOL
-    if stage in (STAGE_STEP, STAGE_REPLY):
-        if conn is not None and run is not None:
-            from ..graph import nodes
-            return nodes._protocols_for_run(conn, run, task, stage)
-        return render.STEP_PROTOCOL if stage == STAGE_STEP else render.REPLY_PROTOCOL
-    raise ValueError(f"unknown packet stage: {stage!r}")
+    """阶段协议（步骤/回复沿用 graph 投影的精确协议，含问题板 reviewer 扩展）。"""
+    if stage in (STAGE_STEP, STAGE_REPLY) and conn is not None and run is not None:
+        from ..graph import nodes
+        return nodes._protocols_for_run(conn, run, task, stage)
+    return canonical_stage_protocol(stage, conn=conn, run=run, task=task)
 
 
 # ---- 区块构建 -------------------------------------------------------------
@@ -206,17 +192,7 @@ def _brief_block(conn: sqlite3.Connection, task: dict | None, stage: str) -> str
 def _clarify_state_injection(conn: sqlite3.Connection,
                              task_id: str | None) -> str:
     """Single clarify-state injection seam for cold and warm wake packets."""
-    if not task_id:
-        return ""
-    from . import brief_session
-
-    try:
-        state = brief_session.readonly_state(conn, task_id)
-    except Exception:  # noqa: BLE001 —— 状态注入失败不阻断唤醒
-        return ""
-    if str(state.get("status") or "none") not in ("in_progress", "stale"):
-        return ""
-    return brief_session.render_clarify_state_context(state)
+    return clarify_state_context(conn, task_id)
 
 
 def _clarify_state_block(conn: sqlite3.Connection, task: dict | None) -> str:
@@ -502,66 +478,13 @@ def _warm_unread_block(conn: sqlite3.Connection, role: str,
                        task_id: str | None, slice_key: str | None,
                        *, slice_id: str | None = None) -> str:
     """warm 唤醒只带**新未读**（拉模式指针），不带完整时间线 transcript。"""
-    if not task_id:
-        return ""
-    from . import agent_inbox
-
-    count = agent_inbox.unread_count(
-        conn, role, task_id, cycle_key=slice_key, slice_id=slice_id)
-    if not count:
-        return ""
-    items = agent_inbox.items(
-        conn, role, task_id, limit=3, cycle_key=slice_key, slice_id=slice_id)
-    lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
-    return (
-        f"## 未读会话（{count} 条，最近 {len(items)} 条）\n{lines}\n\n"
-        f"处理完反馈后执行 `anvil inbox commit --task {task_id} --up-to <最大消息 id>`；"
-        f"完整未读用 `anvil inbox check --task {task_id}` 按需拉取（拉模式）。")
+    return warm_unread_block(conn, role, task_id, slice_key, slice_id=slice_id)
 
 
 def _warm_state_block(conn: sqlite3.Connection, task: dict | None,
                       task_id: str | None) -> str:
     """warm 唤醒的简报/workflow **状态摘要**：只给变化与进度，不给正文。"""
-    if not task:
-        return ""
-    lines = ["## 任务状态（增量）"]
-    status = str(task.get("clarification_status") or "").strip()
-    if status:
-        lines.append(f"- 澄清状态：{status}")
-    brief = task.get("intent_brief")
-    if isinstance(brief, dict):
-        shape = str(brief.get("plan_shape") or "").strip()
-        if shape:
-            lines.append(f"- 计划形态：{shape}")
-        weight = str(brief.get("weight") or "").strip()
-        if weight:
-            lines.append(f"- 流程强度：{weight}")
-    if task_id:
-        try:
-            from . import workflow as workflow_service
-            wf = workflow_service.get_for_task(conn, task_id)
-        except Exception:  # noqa: BLE001 —— 状态摘要失败不阻断增量唤醒
-            wf = None
-        if wf:
-            steps = wf.get("steps") or []
-            approved = sum(1 for s in steps if s.get("status") == "approved")
-            lines.append(
-                f"- workflow：{wf.get('id')} 状态={wf.get('status')} "
-                f"（{approved}/{len(steps)} 步已通过）")
-            active = [
-                s for s in steps
-                if s.get("status") in ("running", "pending", "todo")]
-            for step in active[:3]:
-                lines.append(
-                    f"  - 当前/下一步：{step.get('step_id')} {step.get('title')}"
-                    f"（{step.get('role_slug')}，{step.get('status')}）")
-        if status in ("in_progress", "stale"):
-            context = _clarify_state_injection(conn, task_id)
-            if context:
-                lines.append("")
-                lines.append(context)
-    # 只有状态本身：没有实际状态行时不要产出空块。
-    return "\n".join(lines) if len(lines) > 1 else ""
+    return warm_state_block(conn, task, task_id)
 
 
 def _build_warm_sections(conn: sqlite3.Connection, *, role: str,

@@ -55,9 +55,12 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
   不会在线迁移**，启动与 `--migrate` 都失败关闭，并提示
   `anvil migrate-1.8x --from <v4.db> --to <v5.db>`。源库保持只读不动。
 - `--check` 的 `conversion_status`：v4/更早为 `requires-1.8x-conversion`，v5 为
-  `up-to-date`；转换后必须用新目标库启动，不要把 1.7x 指向 v5 库。
+  `up-to-date`；同时报告 `migration_state`（`up_to_date` / `pending` / `failed` /
+  `requires_conversion` / `newer`）与 `migration` 摘要（applied/pending/failed）。
+  转换后必须用新目标库启动，不要把 1.7x 指向 v5 库。
 - 数据库版本高于当前构建时，`--check`/`--migrate` 返回 3，后端也会拒绝启动。
-- `--doctor` 默认只报告，不改运行态；v5 的 `--migrate` 只做幂等 schema 初始化。
+- `--doctor` 默认只报告，不改运行态，包含 `migrations` 检查项；v5 的 `--migrate`
+  只做幂等 schema 初始化并报告迁移状态。
 
 ## 1. 身份与环境
 
@@ -933,8 +936,12 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
   [--import-native-sessions [--verify-native-sessions]]
 ```
 
-- 只接受 v4（`schema.version<=4`）源库；目标必须是新的 v5 文件，源库只读不动。
-- 重跑幂等，可从中断处继续；歧义行进入 quarantine，不猜测地址。
+- 只接受 v4（`schema.version<=4`）源库；目标必须是新的 v5 文件或本源库的中断
+  恢复目标，源库只读不动；无效/异源目标 fail-closed 且不修改。
+- 重跑幂等，可从中断处继续；歧义行进入 quarantine，不猜测地址；新目标在单事务
+  内完成写入与对账，失败回滚并清理新建目标。
+- `--json`/报告包含 `migration_state`（`applied`/`planned`/`reconcile_failed`）
+  与对账中的 `target_schema_version`/`migration_state`。
 - v5 目标库不能被 1.7x 打开；不要让两个版本指向同一个在线库。
 - 默认执行行数/关系/逻辑摘要对账；`reconciliation.mismatches` 非空时非零退出。
 - native session 默认不导入；导入活跃会话必须显式 `--verify-native-sessions`，

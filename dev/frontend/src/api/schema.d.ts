@@ -15404,6 +15404,63 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * SchemaMigrationFailureOut
+         * @description One failed schema migration entry reported by the registry.
+         */
+        SchemaMigrationFailureOut: {
+            /** Id */
+            id: string;
+            /**
+             * Phase
+             * @default expand
+             */
+            phase: string;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+        };
+        /**
+         * SchemaMigrationOut
+         * @description #475: schema/migration registry state probe.
+         */
+        SchemaMigrationOut: {
+            /** State */
+            state: string;
+            /** Schema Version */
+            schema_version: number;
+            /** Current Version */
+            current_version?: number | null;
+            /** Target Version */
+            target_version: number;
+            /**
+             * Conversion Required
+             * @default false
+             */
+            conversion_required: boolean;
+            /**
+             * Conversion Status
+             * @default up-to-date
+             */
+            conversion_status: string;
+            /**
+             * Applied
+             * @default []
+             */
+            applied: string[];
+            /**
+             * Pending
+             * @default []
+             */
+            pending: string[];
+            /**
+             * Failed
+             * @default []
+             */
+            failed: components["schemas"]["SchemaMigrationFailureOut"][];
+        };
         /** SessionResetOut */
         SessionResetOut: {
             /** Role */
@@ -16049,6 +16106,12 @@ export interface components {
              * @default up-to-date
              */
             conversion_status: string;
+            /**
+             * Migration State
+             * @default up_to_date
+             */
+            migration_state: string;
+            migration?: components["schemas"]["SchemaMigrationOut"] | null;
         };
         /**
          * SystemMetricsOut

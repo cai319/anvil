@@ -2065,6 +2065,28 @@ class InvariantAuditOut(BaseModel):
     violations: list[InvariantViolationOut] = Field(default_factory=list)
 
 
+class SchemaMigrationFailureOut(BaseModel):
+    """One failed schema migration entry reported by the registry."""
+
+    id: str
+    phase: str = "expand"
+    error: str = ""
+
+
+class SchemaMigrationOut(BaseModel):
+    """#475: schema/migration registry state probe."""
+
+    state: str
+    schema_version: int
+    current_version: int | None = None
+    target_version: int
+    conversion_required: bool = False
+    conversion_status: str = "up-to-date"
+    applied: list[str] = []
+    pending: list[str] = []
+    failed: list[SchemaMigrationFailureOut] = []
+
+
 class SystemMetaOut(BaseModel):
     """v1.8x #227: compatibility probe for schema/definition/API/event versions."""
 
@@ -2077,6 +2099,8 @@ class SystemMetaOut(BaseModel):
     build_version: str
     conversion_required: bool = False
     conversion_status: str = "up-to-date"
+    migration_state: str = "up_to_date"
+    migration: SchemaMigrationOut | None = None
 
 
 class SystemDbPoolOut(BaseModel):

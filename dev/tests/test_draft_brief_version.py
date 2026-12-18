@@ -42,7 +42,8 @@ def _tree(value: str = "登录可用") -> dict:
             {"id": "S1", "title": "实现登录", "role": "dev",
              "acceptance": ["实现登录"]},
             {"id": "D1", "title": "最终裁决", "role": "lead", "kind": "decision",
-             "depends_on": ["S1"], "on_reject": ["S1"], "brief_refs": ["1"]},
+             "verifier_role": "qa", "depends_on": ["S1"],
+             "on_reject": ["S1"], "brief_refs": ["1"]},
         ],
     }
 
@@ -56,7 +57,7 @@ def _draft(conn, tree=None, *, tid: str = "T1", created_by: str = "agent:cindy")
 @pytest.fixture
 def conn(tmp_path):
     c = connect(str(tmp_path / "draft-brief-version.db"))
-    for slug in ("dev", "lead"):
+    for slug in ("dev", "lead", "qa"):
         roles.create(c, slug=slug, display_name=slug, definition={})
     _task(c)
     yield c

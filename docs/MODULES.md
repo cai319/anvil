@@ -13,7 +13,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 | Module | Title | Owner | Files | Dependencies |
 |---|---|---|---:|---|
 | [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 27 | `cli`, `services`, `storage` |
-| [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 23 | `core_contracts` |
+| [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 25 | `core_contracts` |
 | [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
 | [`api`](MODULES.md#api) | HTTP API routers | API surface | 56 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
 | [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 228 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
@@ -48,7 +48,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
   - Pool timeouts surface as retryable errors; WAL/connection PRAGMAs stay centralized.
 - **Dependencies**: `core_contracts`
 - **Dependents**: `api`, `cli`, `compose`, `core_contracts`, `graph`, `scheduler`, `services`
-- **Source files**: `backend/anvil/db` (23 Python files)
+- **Source files**: `backend/anvil/db` (25 Python files)
 - **Description**: SQLite connection, pool and schema migration layer.
 
 ## `api_models` — API request/response models
