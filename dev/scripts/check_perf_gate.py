@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -433,8 +434,6 @@ def evaluate_gate(reports: dict, baseline: dict, manifest: dict) -> dict:
 
 
 def _python_bin() -> str:
-    import os
-
     configured = os.environ.get("PYTHON")
     if configured:
         return configured
@@ -444,14 +443,50 @@ def _python_bin() -> str:
     return sys.executable
 
 
-def _subprocess_env() -> dict[str, str]:
-    import os
+# Benchmark subprocesses must never read the developer's live runtime data
+# (for example untracked role MEMORY.md under ``data/agents/<role>/``), which
+# changes deterministic packet size/token metrics between machines.
+_ISOLATED_ENV_PATHS: tuple[tuple[str, str], ...] = (
+    ("ANVIL_DATA_DIR", ""),
+    ("ANVIL_AGENTS_DIR", "agents"),
+    ("ANVIL_REPOS_DIR", "repos"),
+    ("ANVIL_TASK_WORKSPACES_DIR", "task-workspaces"),
+    ("ANVIL_KNOWLEDGE_REPOS_DIR", "knowledge-repos"),
+    ("ANVIL_CHANNELS_DIR", "channels"),
+    ("ANVIL_ROLE_EVAL_DIR", "eval"),
+    ("ANVIL_RUNTIME_PROPOSALS_DIR", "runtime-proposals"),
+    ("ANVIL_ROLE_IMPORTS_DIR", "imports"),
+    ("ANVIL_SQLITE_PATH", "anvil.db"),
+    ("ANVIL_GRAPH_DB_PATH", "anvil-graph.db"),
+)
 
+
+def _prepare_isolated_data_dir(data_root: Path) -> Path:
+    root = Path(data_root)
+    root.mkdir(parents=True, exist_ok=True)
+    for _env_name, rel in _ISOLATED_ENV_PATHS:
+        if not rel:
+            continue
+        target = root / rel
+        if rel.endswith(".db"):
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _subprocess_env(data_root: Path | str | None = None) -> dict[str, str]:
     env = os.environ.copy()
     pythonpath = f"{DEV_ROOT / 'backend'}:{DEV_ROOT / 'agentcli'}"
     if env.get("PYTHONPATH"):
         pythonpath += ":" + env["PYTHONPATH"]
     env["PYTHONPATH"] = pythonpath
+    if data_root is None:
+        data_root = tempfile.mkdtemp(prefix="anvil-perf-data-")
+    root = _prepare_isolated_data_dir(Path(data_root))
+    for env_name, rel in _ISOLATED_ENV_PATHS:
+        target = root / rel if rel else root
+        env[env_name] = str(target)
     return env
 
 
@@ -459,8 +494,9 @@ def _run_benchmark_module(python_bin: str, module: str, args: list[str],
                           output: Path, *, timeout: int = 300,
                           label: str = "benchmark") -> dict:
     cmd = [python_bin, "-m", module, *args, "--output", str(output)]
+    data_root = output.parent / f"{module.rsplit('.', 1)[-1]}-data"
     proc = subprocess.run(
-        cmd, cwd=str(DEV_ROOT), env=_subprocess_env(),
+        cmd, cwd=str(DEV_ROOT), env=_subprocess_env(data_root),
         capture_output=True, text=True, timeout=timeout)
     if output.is_file():
         # A gate failure still writes its report; let evaluate_gate explain it.
@@ -521,7 +557,7 @@ def _default_soak_runner(*, workdir: Path, manifest: dict,
         "--output", str(output),
     ]
     proc = subprocess.run(
-        cmd, cwd=str(DEV_ROOT), env=_subprocess_env(),
+        cmd, cwd=str(DEV_ROOT), env=_subprocess_env(workdir / "soak-data"),
         capture_output=True, text=True, timeout=180)
     if output.is_file():
         return json.loads(output.read_text(encoding="utf-8"))

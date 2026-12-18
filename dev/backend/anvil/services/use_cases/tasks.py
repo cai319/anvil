@@ -78,21 +78,27 @@ def _delegation_create_command(step: dict, body) -> str:
 
 def _record_delegation_block(conn, step, actor: str | None, reason: str,
                              body) -> None:
-    """Record a denied delegation create attempt (observability only)."""
+    """Record a denied delegation create attempt (observability only).
+
+    The caller raises a rejection error, so this observability write must live
+    in its own Unit-of-Work transaction to survive the request-level rollback
+    (it used to ``conn.commit()`` before #486 moved commits to use cases).
+    """
     try:
-        ledger.emit(
-            conn, "delegation.create_blocked",
-            task_id=body.parent_id, workflow_id=step["workflow_id"],
-            step_id=step["step_id"],
-            actor_type=("human" if actor == "human"
-                        else "role" if actor else "system"),
-            actor=actor or "anonymous",
-            payload={
-                "reason": reason,
-                "artifact_step_id": body.artifact_step_id,
-                "blocking_step_id": body.blocking_step_id,
-                "assignee": body.assignee,
-            })
+        with UnitOfWork(conn).transaction():
+            ledger.emit(
+                conn, "delegation.create_blocked",
+                task_id=body.parent_id, workflow_id=step["workflow_id"],
+                step_id=step["step_id"],
+                actor_type=("human" if actor == "human"
+                            else "role" if actor else "system"),
+                actor=actor or "anonymous",
+                payload={
+                    "reason": reason,
+                    "artifact_step_id": body.artifact_step_id,
+                    "blocking_step_id": body.blocking_step_id,
+                    "assignee": body.assignee,
+                })
     except Exception:  # noqa: BLE001 —— observability failure keeps rejection result
         pass
 

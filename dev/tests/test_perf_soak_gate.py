@@ -193,3 +193,25 @@ def test_cli_validate_only_and_list(capsys):
     assert gate.main(["--list"]) == 0
     listed = capsys.readouterr().out
     assert "quality-gate.json" in listed
+
+
+def test_subprocess_env_isolates_runtime_data_from_workspace(
+        tmp_path, monkeypatch):
+    live = tmp_path / "live-data"
+    live.mkdir()
+    monkeypatch.setenv("ANVIL_DATA_DIR", str(live))
+    monkeypatch.setenv("ANVIL_AGENTS_DIR", str(live / "agents"))
+    root = tmp_path / "isolated-data"
+    env = gate._subprocess_env(root)
+    rels = dict(gate._ISOLATED_ENV_PATHS)
+    assert Path(env["ANVIL_DATA_DIR"]) == root
+    for key in ("ANVIL_AGENTS_DIR", "ANVIL_REPOS_DIR",
+                "ANVIL_TASK_WORKSPACES_DIR", "ANVIL_KNOWLEDGE_REPOS_DIR",
+                "ANVIL_CHANNELS_DIR", "ANVIL_ROLE_EVAL_DIR",
+                "ANVIL_RUNTIME_PROPOSALS_DIR", "ANVIL_ROLE_IMPORTS_DIR"):
+        value = Path(env[key])
+        assert value == root / rels[key], (key, value)
+        assert value.is_dir()
+        assert not str(value).startswith(str(live))
+    assert Path(env["ANVIL_SQLITE_PATH"]) == root / "anvil.db"
+    assert Path(env["ANVIL_GRAPH_DB_PATH"]) == root / "anvil-graph.db"

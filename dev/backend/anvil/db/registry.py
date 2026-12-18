@@ -427,11 +427,30 @@ class MigrationRegistry:
             started_tx = False
             if not conn.in_transaction:
                 try:
-                    conn.execute("BEGIN")
+                    # Acquire the write lock up front. A deferred BEGIN that
+                    # reads and then writes can fail immediately with
+                    # "database is locked" on lock upgrade instead of waiting
+                    # on busy_timeout, which broke concurrent connect() /
+                    # init_schema() runs.
+                    conn.execute("BEGIN IMMEDIATE")
                     started_tx = True
-                except sqlite3.Error:
+                except sqlite3.OperationalError as exc:
+                    if "within a transaction" not in str(exc).lower():
+                        raise
                     started_tx = False
             try:
+                if migration.skip_if_applied:
+                    # Re-read under the write lock so a concurrent bootstrap
+                    # that already applied this migration is observed.
+                    row = self._state_rows(conn).get(migration.id)
+                    if self._is_applied(conn, migration, row, checksum):
+                        if row is None or str(row["checksum"]) != checksum:
+                            self._record_applied(
+                                conn, migration, checksum,
+                                sequence=sequence, ran=False)
+                        elif started_tx:
+                            conn.commit()
+                        continue
                 migration.apply(conn)
             except BaseException as exc:
                 self._rollback(conn)
@@ -443,6 +462,8 @@ class MigrationRegistry:
                     and str(row["checksum"]) == checksum):
                 # Built-ins re-run for repair semantics; do not churn the state
                 # table when the migration was already recorded as applied.
+                if started_tx:
+                    conn.commit()
                 continue
             self._record_applied(
                 conn, migration, checksum, sequence=sequence, ran=True)

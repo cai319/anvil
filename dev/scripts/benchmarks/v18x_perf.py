@@ -43,13 +43,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import sqlite3
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
+from anvil import config
 from anvil.db import connect
 from anvil.db.v18x_evidence import (
     shadow_agent_evidence,
@@ -84,6 +87,57 @@ ROLE = "developer"
 VERIFY_EXECUTOR_ROLE = "tester"
 VERIFIER_ROLE = "reviewer"
 MARKER_ROLE = "pm"
+
+# Runtime data paths that must point at an isolated, empty temp directory.
+# The Context Packet reads role principles/memory from ``AGENTS_DIR``; a real
+# workspace with untracked ``data/agents/<role>/MEMORY.md`` would otherwise
+# change packet size/token metrics between machines.
+_ISOLATED_RUNTIME_PATHS: tuple[tuple[str, str, str], ...] = (
+    ("DATA_DIR", "ANVIL_DATA_DIR", ""),
+    ("AGENTS_DIR", "ANVIL_AGENTS_DIR", "agents"),
+    ("REPOS_DIR", "ANVIL_REPOS_DIR", "repos"),
+    ("TASK_WORKSPACES_DIR", "ANVIL_TASK_WORKSPACES_DIR", "task-workspaces"),
+    ("KNOWLEDGE_REPOS_DIR", "ANVIL_KNOWLEDGE_REPOS_DIR", "knowledge-repos"),
+    ("CHANNELS_DIR", "ANVIL_CHANNELS_DIR", "channels"),
+    ("ROLE_EVAL_DIR", "ANVIL_ROLE_EVAL_DIR", "eval"),
+    ("RUNTIME_PROPOSALS_DIR", "ANVIL_RUNTIME_PROPOSALS_DIR",
+     "runtime-proposals"),
+    ("ROLE_IMPORTS_DIR", "ANVIL_ROLE_IMPORTS_DIR", "imports"),
+    ("SQLITE_PATH", "ANVIL_SQLITE_PATH", "anvil.db"),
+    ("GRAPH_DB_PATH", "ANVIL_GRAPH_DB_PATH", "anvil-graph.db"),
+)
+
+
+@contextmanager
+def _isolated_runtime_data():
+    """Redirect runtime data/agent paths to a fresh temp dir for the fixture."""
+    saved_attrs = {
+        attr: getattr(config, attr) for attr, _env, _rel in _ISOLATED_RUNTIME_PATHS
+    }
+    saved_env = {
+        env_name: os.environ.get(env_name)
+        for _attr, env_name, _rel in _ISOLATED_RUNTIME_PATHS
+    }
+    with tempfile.TemporaryDirectory(prefix="anvil-v18x-data-") as tmp:
+        root = Path(tmp)
+        for attr, env_name, rel in _ISOLATED_RUNTIME_PATHS:
+            path = root / rel if rel else root
+            if rel.endswith(".db"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+            else:
+                path.mkdir(parents=True, exist_ok=True)
+            setattr(config, attr, path)
+            os.environ[env_name] = str(path)
+        try:
+            yield root
+        finally:
+            for attr, path in saved_attrs.items():
+                setattr(config, attr, path)
+            for env_name, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(env_name, None)
+                else:
+                    os.environ[env_name] = value
 
 # ---------------------------------------------------------------------------
 # Budgets (milliseconds, p95)
@@ -656,7 +710,22 @@ def run_benchmarks(db_path: str | Path | None = None, *,
                    repeats: int = REPEAT_ROUNDS,
                    warmup: int = WARMUP_ROUNDS,
                    workdir: str | Path | None = None) -> dict:
-    """Build the fixture, run every metric, and return the JSON report."""
+    """Build the fixture, run every metric, and return the JSON report.
+
+    Runtime role memory/agent paths are always redirected to an isolated temp
+    directory so metrics do not depend on untracked workspace data.
+    """
+    with _isolated_runtime_data():
+        return _run_benchmarks(
+            db_path, cycles=cycles, repeats=repeats, warmup=warmup,
+            workdir=workdir)
+
+
+def _run_benchmarks(db_path: str | Path | None = None, *,
+                    cycles: int = CYCLES,
+                    repeats: int = REPEAT_ROUNDS,
+                    warmup: int = WARMUP_ROUNDS,
+                    workdir: str | Path | None = None) -> dict:
     owned = False
     if db_path is None or workdir is not None:
         if workdir is None:
@@ -729,6 +798,7 @@ def run_benchmarks(db_path: str | Path | None = None, *,
                 "repeat_rounds": repeats,
                 "warmup_rounds": warmup,
                 "cache_state": "single warm connection; one warm-up round",
+                "runtime_data_isolated": True,
                 "samples_per_metric": {
                     name: data["count"] for name, data in metrics.items()},
             },
