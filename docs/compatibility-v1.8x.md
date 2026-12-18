@@ -217,9 +217,19 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 ## 5. Context Manifest / CIC
 
 - `manifest_schema_version=2`。
-- Manifest 100% 带：canonical 地址、实际交付块、会话模式（resume/fresh）、恢复信息、
-  候选版本/验收证据引用。
+- v1.88.0（#482）：v1.8x Context Packet 是默认且唯一的上下文收集路径；
+  `ANVIL_CONTEXT_PACKET_V18X` 默认 `true`（兼容变量设为 `0` 也不会恢复 legacy
+  CIC/WakePacket 回退）。
+- 非法/跨 Workflow/Task 地址（`InvalidContextAddress`）、禁止块
+  （`ForbiddenBlockIncluded`）与缺失必选块（`MissingRequiredInput`）均 fail-closed，
+  返回可操作原因并写入 `context_manifests(kind=context_packet, delivery_status=blocked)`
+  与 `context_packet.blocked` 审计，不回退 legacy。
+- Manifest 精确记录：实际交付块（`blocks`）、未交付块（`omitted`）、裁剪记录
+  （`trims`）、来源/版本/digest、会话模式（resume/fresh）、恢复位置与
+  `degrade_reason`（含 `session_mode_downgraded` / `missing_required` 等）。
 - 必需块不裁剪；可选块裁剪必须记录原因。
+- 地址类型在原有 6 类之外补充 `task_wake`（任务级普通唤醒）与 `global`
+  （无任务全局/辅助唤醒），后者携带 `stage_input` 中的队列输入。
 - 同一 Slice 的后续轮次绑定已发布 Working Set，不自动追随最新版本。
 
 ## 6. 离线转换器（`anvil migrate-1.8x`）

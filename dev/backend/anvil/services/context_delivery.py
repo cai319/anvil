@@ -1,16 +1,15 @@
-"""``ContextDelivery`` facade: build one delivery context package.
+"""``ContextDelivery`` facade: build one canonical Context Packet delivery.
 
-The facade owns the "build for delivery" seam that previously lived as
-flag-driven branches in ``delivery_queue``:
+The v1.8x Context Packet is the only context collection path (ticket #482):
 
-* select and invoke one of the three existing builders (v1.8x
-  ``context_packet``, ``context_assembler``, legacy ``_build_cic``) with the
-  current flags/defaults unchanged;
-* inject the bounded ``handoff_pending`` text exactly once;
-* write exactly one manifest row via ``context_manifest.record`` and return
-  its id/status;
-* return a unified result object (rendered text + manifest result + handoff
-  acknowledgement).
+* every cold and warm wake is built through ``context_packet`` by address;
+* there is no legacy CIC / assembler fallback: illegal or cross-workflow
+  addresses, forbidden blocks and missing required inputs fail closed with an
+  actionable error and a blocked manifest/audit row (never a degraded text
+  fallback);
+* pending ``handoff_pending`` is embedded once by the packet builder and
+  recorded as a manifest block;
+* exactly one manifest row is written per successful delivery.
 
 Queue/send state and the final handoff acknowledgement (clearing
 ``handoff_pending`` only after the target accepted the write and the cursor
@@ -27,20 +26,11 @@ import time
 
 from .. import config, slo_metrics
 from ..util import jdumps, now_iso
-from . import (
-    context_assembler,
-    context_manifest,
-    context_packet,
-    context_window_policy,
-    ledger,
-)
-from .context_engine import build_cic_payload
+from . import context_packet, context_window_policy, ledger
 
 
 PATH_CONTEXT_PACKET = "context_packet"
-PATH_CONTEXT_ASSEMBLER = "context_assembler"
-PATH_LEGACY = "legacy"
-DELIVERY_PATHS = (PATH_CONTEXT_PACKET, PATH_CONTEXT_ASSEMBLER, PATH_LEGACY)
+DELIVERY_PATHS = (PATH_CONTEXT_PACKET,)
 
 
 @dataclass(frozen=True)
@@ -76,22 +66,27 @@ class ContextDeliveryRequest:
 
     ``cic_pending`` keeps the existing cold/warm selection rule (see
     :func:`context_window_policy.is_cold_delivery`). ``context_hint`` and
-    ``task_prefix`` are the legacy prefix pieces computed by the queue; the
-    facade owns handoff injection and text composition so callers do not
-    concatenate ``handoff_pending`` themselves. ``body`` is the rendered
-    queued prompt/body appended for legacy paths (packet/assembler paths
-    replace it, matching ``ContextDeliveryResult.replaces_body``).
+    ``task_prefix`` are retained for caller compatibility; the canonical
+    Context Packet renders its own text and records every delivered block.
+    ``body`` is the queued prompt/input: it is delivered as ``stage_input``
+    only for task-wake/global addresses that have no structured slice/planning
+    blocks (never for slice/planning/reply packets).
+
+    Optional session fields let callers pass a session decision; when omitted
+    the facade derives it from the warm/cold mode and the run's native session
+    so the manifest records the actual mode and any downgrade reason.
     """
 
     role: str
     run_id: str | None = None
     task_id: str | None = None
-    # Canonical coordinates: ``cycle_key`` is legacy cycle scope (passed to
-    # legacy builders and recorded in the legacy manifest ``slice_key``
-    # column); ``slice_id`` is the Slice identity.
+    # Canonical coordinates: ``cycle_key`` is a display label; ``slice_id`` is
+    # the Slice identity. ``workflow_id`` is optional (resolved from run/slice).
     cycle_key: str | None = None
     slice_id: str | None = None
+    workflow_id: str | None = None
     stage: str | None = None
+    native_session_id: str | None = None
     cic_pending: bool = False
     wake_note: str | None = None
     handoff: str | None = None
@@ -103,6 +98,11 @@ class ContextDeliveryRequest:
     task_prefix: str = ""
     body: str = ""
     commit: bool = True
+    requested_session_mode: str | None = None
+    actual_session_mode: str | None = None
+    recovery_point_verified: bool | None = None
+    recovery_location: str | None = None
+    degrade_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +117,7 @@ class ContextDeliveryResult:
     blocked: bool = False
     missing_required: tuple[str, ...] = ()
     fallback_from: str | None = None
+    degrade_reason: str | None = None
 
     @property
     def manifest_id(self) -> int | None:
@@ -128,21 +129,17 @@ class ContextDeliveryResult:
 
     @property
     def replaces_body(self) -> bool:
-        """Whether ``rendered_text`` already replaced the queued prompt body."""
-        return self.path in (PATH_CONTEXT_PACKET, PATH_CONTEXT_ASSEMBLER)
+        """The canonical packet always replaces the queued prompt body."""
+        return True
 
 
-@dataclass
-class _Candidate:
-    path: str
-    text: str
-    packet: Any = None
-    legacy_manifest: dict | None = None
-    handoff_embedded: bool = False
-    replaces_body: bool = False
-    blocked: bool = False
-    missing_required: tuple[str, ...] = ()
-    fallback_from: str | None = None
+@dataclass(frozen=True)
+class _SessionInfo:
+    requested_mode: str
+    actual_mode: str
+    recovery_point_verified: bool
+    recovery_location: str | None
+    degrade_reason: str | None
 
 
 def _cic_budget() -> int:
@@ -153,20 +150,8 @@ def _cold(cic_pending: bool) -> bool:
     return context_window_policy.is_cold_delivery(cic_pending)
 
 
-def _legacy_packet_manifest(
-        request: ContextDeliveryRequest,
-        kind: str = "legacy") -> dict:
-    return {
-        "kind": kind,
-        "budget_chars": _cic_budget(),
-        "total_chars": None,  # filled from the final context text
-        "blocks": [],
-        "slice_key": request.cycle_key,
-    }
-
-
 class ContextDelivery:
-    """Deep facade over the three context builders for delivery."""
+    """Deep facade over the canonical Context Packet builder for delivery."""
 
     def build(
             self,
@@ -178,19 +163,19 @@ class ContextDelivery:
         has_handoff = bool(raw_handoff)
         handoff_active = bool(raw_handoff.strip())
         cold = _cold(request.cic_pending)
-        if cold:
-            candidate = self._build_cold(conn, request, handoff_active)
-        else:
-            candidate = self._build_warm(conn, request, handoff_active)
+        warm = not cold
+        session = self._session_info(conn, request, warm=warm)
+        try:
+            packet = self._build_packet(
+                conn, request, warm=warm, handoff_active=handoff_active,
+                session=session)
+        except context_packet.ContextPacketError as exc:
+            self._record_blocked(
+                conn, request, exc, warm=warm, session=session)
+            raise
 
-        if handoff_active and not candidate.handoff_embedded:
-            candidate.text = self._inject_handoff(candidate, raw_handoff)
-
-        rendered = (
-            candidate.text
-            if candidate.replaces_body else candidate.text + request.body)
-
-        manifest = self._write_manifest(conn, request, candidate)
+        rendered = packet.render()
+        manifest = self._write_manifest(conn, request, packet)
         handoff = HandoffAcknowledgement(
             injected=bool(handoff_active),
             pending=bool(has_handoff),
@@ -198,14 +183,15 @@ class ContextDelivery:
                 int(i) for i in (request.handoff_selected_ids or ())),
         )
         result = ContextDeliveryResult(
-            path=candidate.path,
+            path=PATH_CONTEXT_PACKET,
             rendered_text=rendered,
             manifest=manifest,
             handoff=handoff,
-            warm=not cold,
-            blocked=candidate.blocked,
-            missing_required=candidate.missing_required,
-            fallback_from=candidate.fallback_from,
+            warm=warm,
+            blocked=False,
+            missing_required=(),
+            fallback_from=None,
+            degrade_reason=packet.degrade_reason,
         )
         try:
             from .memory_tiers import estimate_tokens
@@ -223,214 +209,93 @@ class ContextDelivery:
             pass
         return result
 
-    # ---- selection + internal adapters -----------------------------------
-
-    def _build_cold(
-            self,
-            conn: sqlite3.Connection,
-            request: ContextDeliveryRequest,
-            handoff_active: bool,
-    ) -> _Candidate:
-        blocked = False
-        missing: tuple[str, ...] = ()
-        fallback_from: str | None = None
-
-        if getattr(config, "CONTEXT_PACKET_V18X", False) and request.slice_id:
-            try:
-                return self._adapter_context_packet(
-                    conn, request, warm=False, handoff_active=handoff_active)
-            except context_packet.MissingRequiredInput as exc:
-                # Preserve the blocked audit trail, but record only the final
-                # delivered path's manifest (one row per delivery).
-                missing = tuple(exc.missing or ())
-                blocked = True
-                fallback_from = PATH_CONTEXT_PACKET
-                self._audit_blocked(conn, request, missing)
-
-        stage = self._assembler_stage(conn, request, warm=False)
-        if stage:
-            candidate = self._adapter_context_assembler(
-                conn, request, warm=False, stage=stage,
-                handoff_active=handoff_active)
-        else:
-            candidate = self._adapter_legacy_cold(conn, request)
-        candidate.blocked = blocked
-        candidate.missing_required = missing
-        candidate.fallback_from = fallback_from
-        return candidate
-
-    def _build_warm(
-            self,
-            conn: sqlite3.Connection,
-            request: ContextDeliveryRequest,
-            handoff_active: bool,
-    ) -> _Candidate:
-        if not request.run_id:
-            return self._adapter_legacy_warm(conn, request)
-
-        has_native_session = self._has_native_session(
-            conn, request.run_id)
-
-        if (getattr(config, "CONTEXT_PACKET_V18X", False)
-                and request.slice_id and has_native_session):
-            try:
-                return self._adapter_context_packet(
-                    conn, request, warm=True,
-                    handoff_active=handoff_active)
-            except Exception:  # noqa: BLE001 —— 回退旧增量包
-                pass
-
-        stage = self._assembler_stage(conn, request, warm=True)
-        if (stage and context_window_policy.delivery_mode(
-                cic_pending=False,
-                has_native_session=has_native_session)
-                == context_window_policy.WARM):
-            return self._adapter_context_assembler(
-                conn, request, warm=True, stage=stage,
-                handoff_active=handoff_active)
-        return self._adapter_legacy_warm(conn, request)
+    # ---- session / builder -------------------------------------------------
 
     @staticmethod
-    def _assembler_stage(
-            conn: sqlite3.Connection,
-            request: ContextDeliveryRequest,
-            *,
-            warm: bool,
-    ) -> str | None:
-        if not (request.run_id
-                and getattr(config, "CONTEXT_ASSEMBLER_V2", True)):
-            return None
-        stage = context_assembler.packet_stage_for_run(
-            conn, request.run_id)
-        if (warm and stage is None and request.task_id
-                and getattr(config, "WARM_DELTA_GENERIC", False)):
-            stage = context_assembler.warm_packet_stage_for_run(
-                conn, request.run_id)
-        return stage
-
-    @staticmethod
-    def _has_native_session(
-            conn: sqlite3.Connection, run_id: str | None) -> bool:
+    def _run_native_session(
+            conn: sqlite3.Connection, run_id: str | None) -> str | None:
         if not run_id:
-            return False
+            return None
         row = conn.execute(
             "SELECT native_session_id FROM runs WHERE id=?",
             (run_id,)).fetchone()
-        return row is not None and bool(row["native_session_id"])
+        if row is None:
+            return None
+        value = str(row["native_session_id"] or "").strip()
+        return value or None
 
-    # ---- adapters --------------------------------------------------------
-
-    @staticmethod
-    def _adapter_context_packet(
+    def _session_info(
+            self,
             conn: sqlite3.Connection,
             request: ContextDeliveryRequest,
             *,
             warm: bool,
-            handoff_active: bool,
-    ) -> _Candidate:
-        packet = context_packet.build_context_packet(
-            conn, run_id=request.run_id, task_id=request.task_id,
-            role_slug=request.role, slice_id=request.slice_id,
-            stage=request.stage or None, warm=warm,
-            wake_note=request.wake_note,
-            handoff=(request.handoff if (warm and handoff_active) else None),
-            budget_chars=request.budget_chars)
-        if not warm and request.memo is not None:
-            request.memo.flush(conn, commit=False)
-        return _Candidate(
-            path=PATH_CONTEXT_PACKET,
-            text=packet.render(),
-            packet=packet,
-            handoff_embedded=bool(warm and handoff_active),
-            replaces_body=True,
-            blocked=bool(getattr(packet, "blocked", False)),
-            missing_required=tuple(getattr(packet, "missing_required", ()) or ()),
-        )
-
-    @staticmethod
-    def _adapter_context_assembler(
-            conn: sqlite3.Connection,
-            request: ContextDeliveryRequest,
-            *,
-            warm: bool,
-            stage: str,
-            handoff_active: bool,
-    ) -> _Candidate:
-        dedupe = bool(
-            (not warm) and request.projection_written
-            and getattr(config, "CONTEXT_PACKET_DEDUPE", False))
-        kwargs = dict(
-            run_id=request.run_id, role=request.role,
-            task_id=request.task_id, stage=stage, warm=warm,
-            slice_key=request.cycle_key,
-            wake_note=request.wake_note, memo=request.memo,
-            handoff=(request.handoff if (warm and handoff_active) else None),
-            budget_chars=request.budget_chars)
-        if warm:
-            kwargs["slice_id"] = request.slice_id
+    ) -> _SessionInfo:
+        native = (str(request.native_session_id or "").strip()
+                  or self._run_native_session(conn, request.run_id))
+        requested = request.requested_session_mode or (
+            "resume" if warm else "fresh")
+        if request.actual_session_mode is not None:
+            actual = request.actual_session_mode
+        elif warm and native:
+            actual = "resume"
         else:
-            kwargs["dedupe_projection"] = dedupe
-        packet = context_assembler.build_wake_packet(conn, **kwargs)
+            actual = "fresh"
+        if request.recovery_point_verified is not None:
+            verified = bool(request.recovery_point_verified)
+        else:
+            verified = bool(actual == "resume" and native)
+        location = request.recovery_location
+        if location is None and verified:
+            location = native
+        degrade = request.degrade_reason
+        if degrade is None:
+            if requested != actual:
+                degrade = (
+                    f"session_mode_downgraded:{requested}->{actual}")
+            elif requested == "resume" and not verified:
+                degrade = "recovery_point_unverified"
+        return _SessionInfo(
+            requested_mode=requested,
+            actual_mode=actual,
+            recovery_point_verified=verified,
+            recovery_location=location,
+            degrade_reason=degrade,
+        )
+
+    def _build_packet(
+            self,
+            conn: sqlite3.Connection,
+            request: ContextDeliveryRequest,
+            *,
+            warm: bool,
+            handoff_active: bool,
+            session: _SessionInfo,
+    ):
+        packet = context_packet.build_context_packet(
+            conn,
+            run_id=request.run_id,
+            task_id=request.task_id,
+            workflow_id=request.workflow_id,
+            slice_id=request.slice_id,
+            stage=request.stage or None,
+            role_slug=request.role,
+            warm=warm,
+            wake_note=request.wake_note,
+            handoff=(request.handoff if handoff_active else None),
+            budget_chars=request.budget_chars,
+            requested_session_mode=session.requested_mode,
+            actual_session_mode=session.actual_mode,
+            recovery_point_verified=session.recovery_point_verified,
+            recovery_location=session.recovery_location,
+            degrade_reason=session.degrade_reason,
+            delivery_input=request.body or None,
+        )
         if not warm and request.memo is not None:
             request.memo.flush(conn, commit=False)
-        return _Candidate(
-            path=PATH_CONTEXT_ASSEMBLER,
-            text=packet.render(),
-            packet=packet,
-            handoff_embedded=bool(warm and handoff_active),
-            replaces_body=True,
-        )
+        return packet
 
-    @staticmethod
-    def _adapter_legacy_cold(
-            conn: sqlite3.Connection,
-            request: ContextDeliveryRequest,
-    ) -> _Candidate:
-        cic_text, budget_chars, blocks = build_cic_payload(
-            conn, request.role, request.task_id,
-            run_id=request.run_id, slice_key=request.cycle_key,
-            memo=request.memo, slice_id=request.slice_id)
-        text = cic_text + "\n\n" + request.task_prefix
-        return _Candidate(
-            path=PATH_LEGACY,
-            text=text,
-            legacy_manifest={
-                "kind": "cic",
-                "budget_chars": budget_chars,
-                "total_chars": len(cic_text),
-                "blocks": blocks,
-                "slice_key": request.cycle_key,
-            },
-            replaces_body=False,
-        )
-
-    @staticmethod
-    def _adapter_legacy_warm(
-            conn: sqlite3.Connection,
-            request: ContextDeliveryRequest,
-    ) -> _Candidate:
-        return _Candidate(
-            path=PATH_LEGACY,
-            text=request.context_hint + request.task_prefix,
-            legacy_manifest=_legacy_packet_manifest(request),
-            replaces_body=False,
-        )
-
-    # ---- shared post-processing ------------------------------------------
-
-    @staticmethod
-    def _inject_handoff(
-            candidate: _Candidate,
-            handoff: str,
-    ) -> str:
-        """Inject pending handoff exactly once for paths without native support."""
-        if candidate.path == PATH_LEGACY:
-            # Legacy prefix already concatenated handoff + context hint +
-            # task prefix before this facade existed; preserve that layout.
-            return handoff + candidate.text
-        if not candidate.text:
-            return handoff.strip()
-        return handoff.strip() + "\n\n" + candidate.text
+    # ---- manifest ----------------------------------------------------------
 
     def _finish_manifest(
             self,
@@ -438,7 +303,6 @@ class ContextDelivery:
             request: ContextDeliveryRequest,
             *,
             manifest_id: int | None,
-            kind: str,
             delivery_status: str,
     ) -> ManifestResult:
         if request.commit:
@@ -446,7 +310,7 @@ class ContextDelivery:
         return ManifestResult(
             id=manifest_id,
             status="recorded" if manifest_id is not None else "disabled",
-            kind=kind,
+            kind=PATH_CONTEXT_PACKET,
             delivery_status=delivery_status,
         )
 
@@ -454,49 +318,50 @@ class ContextDelivery:
             self,
             conn: sqlite3.Connection,
             request: ContextDeliveryRequest,
-            candidate: _Candidate,
+            packet,
     ) -> ManifestResult:
-        if candidate.path == PATH_CONTEXT_PACKET:
-            return self._finish_manifest(
-                conn, request,
-                manifest_id=context_packet.record(conn, candidate.packet),
-                kind="context_packet",
-                delivery_status=(
-                    "blocked" if candidate.blocked else "delivered"))
-        if candidate.path == PATH_CONTEXT_ASSEMBLER:
-            return self._finish_manifest(
-                conn, request,
-                manifest_id=context_assembler.record_packet(
-                    conn, candidate.packet),
-                kind="packet",
-                delivery_status="delivered")
-        info = candidate.legacy_manifest or _legacy_packet_manifest(request)
-        kind = str(info.get("kind") or "legacy")
-        total_chars = info.get("total_chars")
-        if total_chars is None:
-            total_chars = len(candidate.text)
-        try:
-            manifest_id = context_manifest.record(
-                conn, run_id=request.run_id, role_slug=request.role,
-                task_id=request.task_id, slice_key=request.cycle_key,
-                kind=kind, budget_chars=int(info.get("budget_chars")
-                                            or _cic_budget()),
-                total_chars=int(total_chars),
-                blocks=list(info.get("blocks") or []))
-            return self._finish_manifest(
-                conn, request, manifest_id=manifest_id, kind=kind,
-                delivery_status="delivered")
-        except Exception:  # noqa: BLE001 —— legacy manifest 失败不影响投递
-            return ManifestResult(
-                id=None, status="failed", kind=kind,
-                delivery_status="delivered")
+        return self._finish_manifest(
+            conn, request,
+            manifest_id=context_packet.record(conn, packet),
+            delivery_status="delivered")
 
-    def _audit_blocked(
+    def _record_blocked(
             self,
             conn: sqlite3.Connection,
             request: ContextDeliveryRequest,
-            missing: tuple[str, ...],
+            exc: context_packet.ContextPacketError,
+            *,
+            warm: bool,
+            session: _SessionInfo,
     ) -> None:
+        """Persist a blocked manifest + audit row, then re-raise (fail-closed)."""
+        address = getattr(exc, "address", None)
+        missing = tuple(getattr(exc, "missing", ()) or ())
+        forbidden = tuple(getattr(exc, "blocks", ()) or ())
+        manifest_id: int | None = None
+        if address is not None:
+            try:
+                blocked_packet = context_packet.ContextPacket(
+                    address=address,
+                    role_slug=request.role,
+                    text="",
+                    blocks=(),
+                    budget_chars=int(
+                        request.budget_chars
+                        if request.budget_chars is not None
+                        else _cic_budget()),
+                    warm=warm,
+                    blocked=True,
+                    missing_required=missing,
+                    requested_session_mode=session.requested_mode,
+                    actual_session_mode=session.actual_mode,
+                    recovery_point_verified=session.recovery_point_verified,
+                    recovery_location=session.recovery_location,
+                    degrade_reason=session.degrade_reason or str(exc),
+                )
+                manifest_id = context_packet.record(conn, blocked_packet)
+            except Exception:  # noqa: BLE001 —— 阻断审计失败不掩盖原错误
+                manifest_id = None
         try:
             ledger.emit_audit(
                 conn, role_slug=request.role, task_id=request.task_id,
@@ -504,12 +369,20 @@ class ContextDelivery:
                 payload=jdumps({
                     "run_id": request.run_id,
                     "missing": list(missing),
+                    "forbidden": list(forbidden),
+                    "address_type": getattr(
+                        address, "address_type", None),
+                    "reason": str(exc),
+                    "manifest_id": manifest_id,
                 }),
                 now=now_iso())
-            if request.commit:
-                conn.commit()
-        except Exception:  # noqa: BLE001 —— 审计失败不阻断投递
+        except Exception:  # noqa: BLE001 —— 审计失败不掩盖原错误
             pass
+        if request.commit:
+            try:
+                conn.commit()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 __all__ = [
@@ -519,7 +392,5 @@ __all__ = [
     "DELIVERY_PATHS",
     "HandoffAcknowledgement",
     "ManifestResult",
-    "PATH_CONTEXT_ASSEMBLER",
     "PATH_CONTEXT_PACKET",
-    "PATH_LEGACY",
 ]

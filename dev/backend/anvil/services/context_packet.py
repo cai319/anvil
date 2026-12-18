@@ -28,7 +28,9 @@ ADDRESS_LOOP_FIRST_SLICE = "loop_first_slice"
 ADDRESS_LOOP_SUBSEQUENT_SLICE = "loop_subsequent_slice"
 ADDRESS_VERIFY_SLICE = "verify_slice"
 ADDRESS_TASK_CLARIFY = "task_clarify"
+ADDRESS_TASK_WAKE = "task_wake"
 ADDRESS_REPLY_RUN = "reply_run"
+ADDRESS_GLOBAL = "global"
 
 #: Version of the public manifest/explain document delivered to agents.
 #: Bump when the documented keys change (see contracts/context_manifest_schema.json).
@@ -55,7 +57,9 @@ ADDRESS_TYPES = (
     ADDRESS_LOOP_SUBSEQUENT_SLICE,
     ADDRESS_VERIFY_SLICE,
     ADDRESS_TASK_CLARIFY,
+    ADDRESS_TASK_WAKE,
     ADDRESS_REPLY_RUN,
+    ADDRESS_GLOBAL,
 )
 
 # 每种地址必须交付的区块名。缺失即阻塞（spec §4.8 “必须注入”）。
@@ -72,8 +76,11 @@ REQUIRED_BLOCKS: dict[str, tuple[str, ...]] = {
         "prior_findings"),
     ADDRESS_TASK_CLARIFY: (
         "intent_brief", "understanding_contract", "roster", "plan_shape"),
+    ADDRESS_TASK_WAKE: (
+        "task_shared", "understanding_contract"),
     ADDRESS_REPLY_RUN: (
         "reply_addresses", "message", "authorized_candidate", "reply_scope"),
+    ADDRESS_GLOBAL: (),
 }
 
 # 禁止注入（spec §4.8）。命中说明组装逻辑越界。
@@ -82,21 +89,201 @@ FORBIDDEN_BLOCKS: dict[str, tuple[str, ...]] = {
     ADDRESS_LOOP_FIRST_SLICE: ("sibling_conversation",),
     ADDRESS_LOOP_SUBSEQUENT_SLICE: ("entry_materials", "sibling_conversation"),
     ADDRESS_VERIFY_SLICE: ("implementer_conversation",),
+    ADDRESS_TASK_CLARIFY: ("sibling_conversation",),
+    ADDRESS_TASK_WAKE: (
+        "cycle_spec", "entry_materials", "sibling_conversation"),
     ADDRESS_REPLY_RUN: ("work_slot_takeover",),
+    ADDRESS_GLOBAL: ("sibling_conversation", "work_slot_takeover"),
 }
 
 _VERIFY_WORDS = ("verify", "verification", "repair", "fix", "验证", "修复")
 
+# 公开阶段名（原先由 legacy assembler 拥有；canonical packet 现在
+# 自行拥有这些共享 helper，避免反向依赖 legacy 私有函数）。
+STAGE_PLANNING = "planning"
+STAGE_CLARIFY = "clarify"
+STAGE_STEP = "step"
+STAGE_REPLY = "reply"
+STAGE_TASK = "task"
+STAGE_FINDINGS = "findings"
+_STAGE_MARKERS = {
+    STAGE_PLANNING: "[anvil:plan]",
+    STAGE_CLARIFY: "[anvil:clarify]",
+    STAGE_REPLY: "[anvil:reply]",
+}
 
-class MissingRequiredInput(Exception):
+
+def stage_from_prompt(prompt: str) -> str | None:
+    """按 run prompt 标记识别规划/澄清阶段（兼容未写 stage 列的 run）。"""
+    if prompt.startswith("[anvil:plan]"):
+        return STAGE_PLANNING
+    if prompt.startswith("[anvil:clarify]"):
+        return STAGE_CLARIFY
+    if prompt.startswith("[anvil:reply]"):
+        return STAGE_REPLY
+    return None
+
+
+def stage_protocol(stage: str, *, conn: sqlite3.Connection | None = None,
+                   run: dict | None = None, task: dict | None = None) -> str:
+    """阶段协议（与投影/提示词同一来源，不反向依赖 graph 私有 helper）。"""
+    from ..graph import render
+
+    if stage == STAGE_PLANNING:
+        return render.PLANNING_PROTOCOL + "\n\n" + render.REVISION_PROTOCOL
+    if stage == STAGE_CLARIFY:
+        return render.CLARIFY_PROTOCOL
+    if stage == STAGE_STEP:
+        return render.STEP_PROTOCOL
+    if stage == STAGE_REPLY:
+        return render.REPLY_PROTOCOL
+    raise ValueError(f"unknown packet stage: {stage!r}")
+
+
+def _strip_stage_input(run_prompt: str, stage: str,
+                       protocol: str = "") -> str:
+    """从冻结的 run prompt 中取出最小阶段输入（去掉标记与协议）。"""
+    text = str(run_prompt or "")
+    marker = _STAGE_MARKERS.get(stage)
+    if marker and text.startswith(marker):
+        text = text[len(marker):]
+    text = text.lstrip("\n")
+    if protocol and text.startswith(protocol):
+        text = text[len(protocol):]
+    return text.strip()
+
+
+def clarify_state_context(conn: sqlite3.Connection,
+                          task_id: str | None) -> str:
+    """Server-injected remaining blocking/open questions + state summary."""
+    if not task_id:
+        return ""
+    from . import brief_session
+
+    try:
+        state = brief_session.readonly_state(conn, task_id)
+    except Exception:  # noqa: BLE001 —— 状态注入失败不阻断唤醒
+        return ""
+    if str(state.get("status") or "none") not in ("in_progress", "stale"):
+        return ""
+    return brief_session.render_clarify_state_context(state)
+
+
+def warm_unread_block(conn: sqlite3.Connection, role: str,
+                      task_id: str | None, slice_key: str | None,
+                      *, slice_id: str | None = None) -> str:
+    """warm 唤醒只带**新未读**（拉模式指针），不带完整时间线 transcript。"""
+    if not task_id:
+        return ""
+    from . import agent_inbox
+
+    count = agent_inbox.unread_count(
+        conn, role, task_id, cycle_key=slice_key, slice_id=slice_id)
+    if not count:
+        return ""
+    items = agent_inbox.items(
+        conn, role, task_id, limit=3, cycle_key=slice_key, slice_id=slice_id)
+    lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
+    return (
+        f"## 未读会话（{count} 条，最近 {len(items)} 条）\n{lines}\n\n"
+        f"处理完反馈后执行 `anvil inbox commit --task {task_id} --up-to <最大消息 id>`；"
+        f"完整未读用 `anvil inbox check --task {task_id}` 按需拉取（拉模式）。")
+
+
+def warm_state_block(conn: sqlite3.Connection, task: dict | None,
+                     task_id: str | None) -> str:
+    """warm 唤醒的简报/workflow **状态摘要**：只给变化与进度，不给正文。"""
+    if not task:
+        return ""
+    lines = ["## 任务状态（增量）"]
+    if task_id:
+        lines.append(f"- 当前任务 ID：{task_id}")
+    status = str(task.get("clarification_status") or "").strip()
+    if status:
+        lines.append(f"- 澄清状态：{status}")
+    brief = task.get("intent_brief")
+    if isinstance(brief, dict):
+        shape = str(brief.get("plan_shape") or "").strip()
+        if shape:
+            lines.append(f"- 计划形态：{shape}")
+        weight = str(brief.get("weight") or "").strip()
+        if weight:
+            lines.append(f"- 流程强度：{weight}")
+    if task_id:
+        try:
+            from . import workflow as workflow_service
+            wf = workflow_service.get_for_task(conn, task_id)
+        except Exception:  # noqa: BLE001 —— 状态摘要失败不阻断增量唤醒
+            wf = None
+        if wf:
+            steps = wf.get("steps") or []
+            approved = sum(1 for s in steps if s.get("status") == "approved")
+            lines.append(
+                f"- workflow：{wf.get('id')} 状态={wf.get('status')} "
+                f"（{approved}/{len(steps)} 步已通过）")
+            active = [
+                s for s in steps
+                if s.get("status") in ("running", "pending", "todo")]
+            for step in active[:3]:
+                lines.append(
+                    f"  - 当前/下一步：{step.get('step_id')} {step.get('title')}"
+                    f"（{step.get('role_slug')}，{step.get('status')}）")
+        if status in ("in_progress", "stale"):
+            context = clarify_state_context(conn, task_id)
+            if context:
+                lines.append("")
+                lines.append(context)
+    # 只有状态本身：没有实际状态行时不要产出空块。
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+class ContextPacketError(Exception):
+    """Base class for fail-closed context packet errors."""
+
+    def __init__(self, address: "ContextAddress", reason: str):
+        self.address = address
+        self.reason = reason
+        super().__init__(reason)
+
+
+class MissingRequiredInput(ContextPacketError):
     """必选输入缺失，阻断本次上下文包交付。"""
 
     def __init__(self, address: "ContextAddress", missing: list[str]):
         self.address = address
-        self.missing = list(missing)
-        super().__init__(
+        self.missing = list(dict.fromkeys(str(m) for m in missing))
+        reason = (
             f"context packet for {address.address_type} is missing required "
-            f"blocks: {', '.join(self.missing)}")
+            f"blocks: {', '.join(self.missing)}; required blocks are never "
+            "trimmed and no legacy fallback is used. Provide the missing "
+            f"inputs for address {address.as_dict()} and retry.")
+        super().__init__(address, reason)
+
+
+class InvalidContextAddress(ContextPacketError):
+    """非法或跨 Workflow/Task 的 Context Address，必须拒绝。"""
+
+    def __init__(self, address: "ContextAddress", errors: list[str]):
+        self.errors = list(errors)
+        reason = (
+            f"context address rejected for {address.address_type}: "
+            f"{'; '.join(self.errors)}. Fix the address coordinates "
+            f"({address.as_dict()}) so they belong to one task/workflow/slice "
+            "and retry.")
+        super().__init__(address, reason)
+
+
+class ForbiddenBlockIncluded(ContextPacketError):
+    """组装结果包含地址禁止注入的区块，必须拒绝（越权）。"""
+
+    def __init__(self, address: "ContextAddress", blocks: list[str]):
+        self.blocks = list(blocks)
+        reason = (
+            f"context packet for {address.address_type} attempted to include "
+            f"forbidden blocks: {', '.join(self.blocks)}; cross-address or "
+            f"out-of-scope content is rejected. Remove it from address "
+            f"{address.as_dict()} and retry.")
+        super().__init__(address, reason)
 
 
 @dataclass(frozen=True)
@@ -129,6 +316,7 @@ class ContextAddress:
             "slice_id": self.slice_id,
             "logical_step_id": self.logical_step_id,
             "stage": self.stage,
+            "cycle_key": self.cycle_key,
             "role_slug": self.role_slug,
             "run_id": self.run_id,
             "attempt_id": self.attempt_id,
@@ -136,9 +324,18 @@ class ContextAddress:
             "is_entry_slice": self.is_entry_slice,
         }
 
-    def validate(self) -> list[str]:
-        """完整地址 = 必填齐全 + 禁用坐标不存在。返回错误列表。"""
+    def validate(self, conn: sqlite3.Connection | None = None) -> list[str]:
+        """完整地址 = 必填齐全 + 禁用坐标不存在 + 持久化归属一致。
+
+        Pure address-shape checks always run. When ``conn`` is supplied the
+        resolved task/workflow/slice/cycle ownership is also verified so a
+        cross-workflow or cross-task coordinate is rejected fail-closed.
+        Returns a list of actionable errors (empty = valid).
+        """
         errors: list[str] = []
+        if self.address_type not in ADDRESS_TYPES:
+            errors.append(f"unknown address type {self.address_type!r}")
+            return errors
         if self.address_type == ADDRESS_FLAT_SLICE:
             if not self.task_id:
                 errors.append("flat_slice requires task_id")
@@ -146,8 +343,10 @@ class ContextAddress:
                 errors.append("flat_slice requires workflow_id")
             if not self.slice_id:
                 errors.append("flat_slice requires slice_id")
-            if self.cycle_id or self.loop_item_id:
-                errors.append("flat_slice must not carry cycle/loop coordinates")
+            for key in ("cycle_id", "loop_item_id", "logical_step_id"):
+                if getattr(self, key):
+                    errors.append(
+                        f"flat_slice must not carry {key} coordinate")
         elif self.address_type in (ADDRESS_LOOP_FIRST_SLICE,
                                    ADDRESS_LOOP_SUBSEQUENT_SLICE):
             for key in ("task_id", "workflow_id", "loop_item_id", "cycle_id",
@@ -155,19 +354,124 @@ class ContextAddress:
                 if not getattr(self, key):
                     errors.append(f"{self.address_type} requires {key}")
         elif self.address_type == ADDRESS_VERIFY_SLICE:
-            if not self.slice_id:
-                errors.append("verify_slice requires slice_id")
+            for key in ("task_id", "workflow_id", "slice_id"):
+                if not getattr(self, key):
+                    errors.append(f"verify_slice requires {key}")
         elif self.address_type == ADDRESS_TASK_CLARIFY:
             if not self.task_id:
                 errors.append("task_clarify requires task_id")
-            if self.slice_id or self.cycle_id:
-                errors.append("task_clarify must not carry slice/cycle")
+            for key in ("slice_id", "cycle_id", "loop_item_id",
+                        "logical_step_id"):
+                if getattr(self, key):
+                    errors.append(f"task_clarify must not carry {key}")
+        elif self.address_type == ADDRESS_TASK_WAKE:
+            if not self.task_id:
+                errors.append("task_wake requires task_id")
+            for key in ("slice_id", "cycle_id", "loop_item_id",
+                        "logical_step_id"):
+                if getattr(self, key):
+                    errors.append(f"task_wake must not carry {key}")
         elif self.address_type == ADDRESS_REPLY_RUN:
             if not self.task_id:
                 errors.append("reply_run requires task_id")
-        if self.address_type not in ADDRESS_TYPES:
-            errors.append(f"unknown address type {self.address_type!r}")
+        elif self.address_type == ADDRESS_GLOBAL:
+            if not self.role_slug:
+                errors.append("global requires role_slug")
+            for key in ("task_id", "workflow_id", "slice_id", "cycle_id",
+                        "loop_item_id", "logical_step_id"):
+                if getattr(self, key):
+                    errors.append(f"global must not carry {key}")
+        if conn is not None:
+            errors.extend(self._binding_errors(conn))
         return errors
+
+    def _binding_errors(self, conn: sqlite3.Connection) -> list[str]:
+        """Cross-task / cross-workflow / coordinate drift checks against DB."""
+        errors: list[str] = []
+        if self.task_id:
+            row = conn.execute(
+                "SELECT id FROM tasks WHERE id=?", (self.task_id,)).fetchone()
+            if row is None:
+                errors.append(f"task {self.task_id} not found")
+        workflow_task = None
+        if self.workflow_id:
+            row = conn.execute(
+                "SELECT task_id FROM workflows WHERE id=?",
+                (self.workflow_id,)).fetchone()
+            if row is None:
+                errors.append(f"workflow {self.workflow_id} not found")
+            else:
+                workflow_task = row["task_id"]
+                if self.task_id and workflow_task != self.task_id:
+                    errors.append(
+                        f"workflow {self.workflow_id} belongs to task "
+                        f"{workflow_task}, not {self.task_id}")
+        if self.slice_id:
+            row = _slice_row(conn, workflow_id=self.workflow_id,
+                             slice_id=self.slice_id)
+            if row is None:
+                other = conn.execute(
+                    "SELECT workflow_id FROM workflow_slices WHERE slice_id=? "
+                    "ORDER BY updated_at DESC LIMIT 1",
+                    (self.slice_id,)).fetchone()
+                if other is not None and self.workflow_id:
+                    other_id = str(other["workflow_id"])
+                    errors.append(
+                        f"slice {self.slice_id} belongs to workflow "
+                        f"{other_id}, not {self.workflow_id}")
+                elif other is not None and self.task_id:
+                    other_id = str(other["workflow_id"])
+                    other_task = _task_id_for_workflow(conn, other_id)
+                    if other_task and other_task != self.task_id:
+                        errors.append(
+                            f"slice {self.slice_id} belongs to task "
+                            f"{other_task}, not {self.task_id}")
+            else:
+                row_workflow = str(row.get("workflow_id") or "")
+                if self.workflow_id and row_workflow != self.workflow_id:
+                    errors.append(
+                        f"slice {self.slice_id} belongs to workflow "
+                        f"{row_workflow}, not {self.workflow_id}")
+                for key in ("loop_item_id", "cycle_id", "logical_step_id"):
+                    value = row.get(key) or None
+                    requested = getattr(self, key) or None
+                    if requested and value != requested:
+                        errors.append(
+                            f"slice {self.slice_id} has {key} {value!r}, "
+                            f"not {requested!r}")
+                if self.address_type == ADDRESS_FLAT_SLICE and (
+                        row.get("loop_item_id") or row.get("cycle_id")
+                        or row.get("logical_step_id")):
+                    errors.append(
+                        f"flat_slice {self.slice_id} resolves to a loop slice "
+                        "with loop/cycle/logical coordinates")
+        if self.cycle_id:
+            row = conn.execute(
+                "SELECT workflow_id, loop_item_id FROM cycles WHERE cycle_id=?",
+                (self.cycle_id,)).fetchone()
+            if row is not None:
+                if self.workflow_id and row["workflow_id"] != self.workflow_id:
+                    errors.append(
+                        f"cycle {self.cycle_id} belongs to workflow "
+                        f"{row['workflow_id']}, not {self.workflow_id}")
+                if (self.loop_item_id
+                        and row["loop_item_id"] != self.loop_item_id):
+                    errors.append(
+                        f"cycle {self.cycle_id} belongs to loop "
+                        f"{row['loop_item_id']}, not {self.loop_item_id}")
+        return errors
+
+
+def _forbidden_present(address_type: str, blocks) -> list[str]:
+    forbidden = FORBIDDEN_BLOCKS.get(address_type, ())
+    if not forbidden:
+        return []
+    names = {
+        str(block.get("name"))
+        for block in blocks
+        if isinstance(block, dict) and block.get("name")
+    }
+    return [name for name in forbidden if name in names]
 
 
 @dataclass
@@ -188,6 +492,13 @@ class ContextPacket:
     recovery_location: str | None = None
     candidate_version: str | None = None
     overrun_chars: int = 0
+    omitted: tuple[dict, ...] = ()
+    degrade_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        forbidden = _forbidden_present(self.address.address_type, self.blocks)
+        if forbidden:
+            raise ForbiddenBlockIncluded(self.address, forbidden)
 
     @property
     def total_chars(self) -> int:
@@ -195,8 +506,16 @@ class ContextPacket:
 
     @property
     def trims(self) -> list[dict]:
-        return [dict(b) for b in self.blocks if b.get("reason") in
-                ("budget", "truncated")]
+        out: list[dict] = []
+        seen: set[str] = set()
+        for block in (*self.blocks, *self.omitted):
+            if (block.get("reason") in ("budget", "truncated")
+                    or block.get("truncated")):
+                key = str(block.get("name"))
+                if key not in seen:
+                    seen.add(key)
+                    out.append(dict(block))
+        return out
 
     def render(self) -> str:
         return self.text
@@ -236,14 +555,16 @@ class ContextPacket:
             "required_blocks": list(REQUIRED_BLOCKS.get(
                 self.address.address_type, ())),
             "blocks": [dict(b) for b in self.blocks],
-            "omitted": [],
+            "omitted": [dict(b) for b in self.omitted],
             "trims": self.trims,
             "delivery_status": "blocked" if self.blocked else "delivered",
+            "degrade_reason": self.degrade_reason,
             "session": {
                 "requested_mode": self.requested_session_mode,
                 "actual_mode": self.actual_session_mode,
                 "recovery_point_verified": self.recovery_point_verified,
                 "recovery_location": self.recovery_location,
+                "reason": self.degrade_reason,
             },
             "candidate_version": self.candidate_version,
         }
@@ -257,18 +578,21 @@ class _Block:
     kind: str | None = None
     scope: str | None = None
     source: str | None = None
+    source_ids: tuple = ()
     version: str | None = None
     digest: str | None = None
     read_only: bool = False
 
     def manifest(self, *, injected: bool, chars: int, reason: str,
                  truncated: bool = False) -> dict:
+        ids = list(self.source_ids) if self.source_ids else (
+            [self.source] if self.source is not None else [])
         return {
             "name": self.name,
             "kind": self.kind,
             "scope": self.scope,
             "source": self.source,
-            "source_ids": [self.source] if self.source is not None else [],
+            "source_ids": ids,
             "version": self.version,
             "digest": self.digest,
             "required": self.required,
@@ -297,8 +621,7 @@ def _slice_row(conn: sqlite3.Connection, *, workflow_id: str | None,
         row = conn.execute(
             "SELECT * FROM workflow_slices WHERE workflow_id=? AND slice_id=? "
             "LIMIT 1", (workflow_id, slice_id)).fetchone()
-        if row is not None:
-            return dict(row)
+        return dict(row) if row is not None else None
     row = conn.execute(
         "SELECT * FROM workflow_slices WHERE slice_id=? "
         "ORDER BY updated_at DESC LIMIT 1", (slice_id,)).fetchone()
@@ -352,11 +675,8 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
         role_slug = role_slug or run.get("role_slug")
         if not stage and not slice_id:
             # 兼容未写 stage 列的规划/澄清/回复 run：沿用 prompt 标记判定。
-            from .context_assembler import stage_from_prompt
             prompt = run.get("prompt") or ""
             marker_stage = stage_from_prompt(prompt)
-            if not marker_stage and prompt.startswith("[anvil:reply]"):
-                marker_stage = "reply"
             if marker_stage:
                 stage = marker_stage
     stage = str(stage or ("work" if slice_id else "")).strip()
@@ -370,25 +690,30 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
 
     if stage == "reply" or reply_run_id:
         kind = ADDRESS_REPLY_RUN
-    elif not slice_id and stage in ("planning", "clarify", ""):
+    elif address_type:
+        kind = address_type
+    elif not slice_id and not task_id and not workflow_id:
+        kind = ADDRESS_GLOBAL
+    elif not slice_id and stage in ("planning", "clarify"):
         # Task planning/clarify 共用 task 地址；stage 区分。
         kind = ADDRESS_TASK_CLARIFY
-    elif not slice_id and not address_type:
-        kind = ADDRESS_TASK_CLARIFY
+    elif not slice_id:
+        kind = ADDRESS_TASK_WAKE if task_id else ADDRESS_GLOBAL
     else:
         kind = _classify_slice(row, stage=stage)
-    if address_type:
-        kind = address_type
 
     loop_item_id = (row or {}).get("loop_item_id")
     cycle_id = (row or {}).get("cycle_id")
     logical_step_id = (row or {}).get("logical_step_id")
-    cycle_key = None
+    cycle_key = (row or {}).get("cycle_key")
+    if not cycle_key and run:
+        cycle_key = run.get("cycle_key") or run.get("slice_key")
     if cycle_id:
         cycle_row = conn.execute(
             "SELECT cycle_key FROM cycles WHERE cycle_id=?",
             (cycle_id,)).fetchone()
-        cycle_key = cycle_row["cycle_key"] if cycle_row is not None else None
+        if cycle_row is not None:
+            cycle_key = cycle_row["cycle_key"]
     return ContextAddress(
         address_type=kind,
         task_id=task_id,
@@ -475,7 +800,7 @@ def _prior_findings(conn: sqlite3.Connection, *, task_id: str | None,
                     workflow_id: str | None,
                     slice_id: str | None) -> list[dict]:
     rows = conn.execute(
-        "SELECT id, title, severity, status FROM task_findings "
+        "SELECT id, title, severity, status, created_at FROM task_findings "
         "WHERE task_id=? AND (step_id=? OR workflow_id=?) "
         "ORDER BY created_at DESC LIMIT 10",
         (task_id, slice_id, workflow_id)).fetchall()
@@ -519,6 +844,7 @@ def _render_task_shared(task: dict | None, conn: sqlite3.Connection,
     if not task:
         return ""
     lines = ["## 任务契约（共享）", f"- 任务 ID：{task['id']}",
+             f"- 当前任务 ID：{task['id']}",
              f"- 标题：{task.get('title')}", f"- 状态：{task.get('status')}"]
     if task.get("description"):
         lines.append("- 描述（截断）：" + str(task["description"])[:1200])
@@ -786,16 +1112,19 @@ def _workflow_status_block(conn: sqlite3.Connection,
 
 def _optional_context(conn: sqlite3.Connection, role: str,
                       task_id: str | None, slice_key: str | None,
-                      *, slice_id: str | None = None) -> tuple[str, str]:
-    """知识/时间线可选块：复用 CIC 的块构建逻辑。"""
+                      *, slice_id: str | None = None
+                      ) -> tuple[str, str, tuple, tuple]:
+    """知识/时间线可选块：复用 CIC 的块构建逻辑并保留来源 ids。"""
     from .context_engine import build_context_blocks
     try:
         raw = build_context_blocks(conn, role, task_id, slice_key=slice_key,
                                    slice_id=slice_id)
     except Exception:  # noqa: BLE001 —— 可选块失败不阻断包
-        return "", ""
+        return "", "", (), ()
     knowledge: list[str] = []
     timeline: list[str] = []
+    knowledge_ids: list = []
+    timeline_ids: list = []
     timeline_kinds = {"dispatch", "workflow", "inbox", "messages", "actions"}
     for block in raw:
         if block.get("name") == "current_task":
@@ -803,11 +1132,16 @@ def _optional_context(conn: sqlite3.Connection, role: str,
         text = str(block.get("text") or "").strip()
         if not text:
             continue
+        ids = list(block.get("source_ids") or ())
         if block.get("kind") in timeline_kinds:
             timeline.append(text)
+            timeline_ids.extend(ids)
         else:
             knowledge.append(text)
-    return "\n\n".join(knowledge), "\n\n".join(timeline)
+            knowledge_ids.extend(ids)
+    return ("\n\n".join(knowledge), "\n\n".join(timeline),
+            tuple(dict.fromkeys(knowledge_ids)),
+            tuple(dict.fromkeys(timeline_ids)))
 
 
 # ---- 组装 -----------------------------------------------------------------
@@ -891,22 +1225,36 @@ def build_context_packet(
         actual_session_mode: str | None = None,
         recovery_point_verified: bool = False,
         recovery_location: str | None = None,
+        degrade_reason: str | None = None,
+        delivery_input: str | None = None,
         allow_blocked: bool = False) -> ContextPacket:
     """按地址组装公开 ``context_packet``。
 
     必选区块永不裁剪；可选区块按预算裁剪并记录原因。缺少必选输入时默认
     抛 ``MissingRequiredInput``，``allow_blocked=True`` 返回 blocked 包。
+    非法/跨 Workflow 地址抛 ``InvalidContextAddress``；命中
+    ``FORBIDDEN_BLOCKS`` 抛 ``ForbiddenBlockIncluded``（不可用 allow_blocked
+    绕过）。
     """
     address = resolve_address(
         conn, run_id=run_id, task_id=task_id, workflow_id=workflow_id,
         slice_id=slice_id, stage=stage, role_slug=role_slug,
         reply_run_id=reply_run_id, address_type=address_type)
+    address_errors = address.validate(conn)
+    if address_errors:
+        raise InvalidContextAddress(address, address_errors)
     role = address.role_slug or role_slug or ""
     budget = int(
         budget_chars if budget_chars is not None
         else max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000)))
     requested_mode, actual_mode = _session_defaults(
         warm, requested_session_mode, actual_session_mode)
+    if degrade_reason is None:
+        if requested_mode != actual_mode:
+            degrade_reason = (
+                f"session_mode_downgraded:{requested_mode}->{actual_mode}")
+        elif requested_mode == "resume" and not recovery_point_verified:
+            degrade_reason = "recovery_point_unverified"
 
     blocks: list[_Block] = []
     missing: list[str] = []
@@ -919,23 +1267,34 @@ def build_context_packet(
     optional_slice_key = address.cycle_key or address.cycle_id
 
     if warm:
-        from . import context_assembler
-        if handoff and str(handoff).strip():
+        handoff_text = str(handoff or "").strip()
+        if handoff_text:
+            if address.task_id:
+                handoff_text = (
+                    handoff_text.rstrip()
+                    + f"\n当前任务 ID：{address.task_id}")
             blocks.append(_Block(
-                "handoff", str(handoff).strip(), kind="timeline"))
+                "handoff", handoff_text, kind="timeline"))
         if wake_note and str(wake_note).strip():
             blocks.append(_Block(
                 "wake_note", "## 回到原切片上下文\n" + str(wake_note).strip(),
                 kind="stage"))
-        unread = context_assembler._warm_unread_block(
-            conn, role, address.task_id, optional_slice_key,
-            slice_id=address.slice_id)
-        if unread:
-            blocks.append(_Block("unread", unread, kind="unread"))
-        state = context_assembler._warm_state_block(
-            conn, task, address.task_id)
+        # Handoff already carries the bounded newest progress; don't also dump
+        # the cursor-based unread list (it may include older events).
+        if not handoff_text:
+            unread = warm_unread_block(
+                conn, role, address.task_id, optional_slice_key,
+                slice_id=address.slice_id)
+            if unread:
+                blocks.append(_Block(
+                    "unread", unread, kind="unread",
+                    source=address.task_id or "inbox"))
+        state = warm_state_block(conn, task, address.task_id)
         if state:
-            blocks.append(_Block("task_state", state, kind="state"))
+            blocks.append(_Block(
+                "task_state", state, kind="state",
+                source=address.task_id or role,
+                version=str((task or {}).get("updated_at") or "") or None))
         text = "\n\n".join(b.text for b in blocks if b.text)
         manifests = tuple(
             b.manifest(injected=True, chars=len(b.text), reason="included")
@@ -945,16 +1304,63 @@ def build_context_packet(
             budget_chars=budget, warm=True,
             requested_session_mode=requested_mode,
             actual_session_mode=actual_mode,
+            recovery_point_verified=bool(recovery_point_verified),
+            recovery_location=recovery_location,
             overrun_chars=max(0, len(text) - budget),
+            degrade_reason=degrade_reason,
         )
 
-    if address.address_type == ADDRESS_FLAT_SLICE:
+    # Cold wake: pending handoff / wake note are delivered as recorded blocks
+    # (never silently prefixed outside the manifest).
+    if handoff and str(handoff).strip():
+        blocks.append(_Block("handoff", str(handoff).strip(), kind="timeline",
+                             source="delivery"))
+    if wake_note and str(wake_note).strip():
+        blocks.append(_Block(
+            "wake_note", "## 回到原切片上下文\n" + str(wake_note).strip(),
+            kind="stage", source="delivery"))
+
+    if address.address_type == ADDRESS_TASK_WAKE:
         if task:
             blocks.append(_Block(
                 "task_shared",
                 _render_task_shared(task, conn, address.task_id),
                 required=True, kind="task_shared", scope="task",
+                source=address.task_id,
+                version=str(task.get("updated_at") or "") or None))
+            blocks.append(_Block(
+                "understanding_contract",
+                _render_understanding(task, None), required=True,
+                kind="understanding_contract", scope="task",
                 source=address.task_id))
+        else:
+            missing.extend(("task_shared", "understanding_contract"))
+        run_row = _fetch_run(conn, address.run_id) if address.run_id else None
+        prompt_text = str(
+            delivery_input or (run_row or {}).get("prompt") or "").strip()
+        if prompt_text:
+            blocks.append(_Block(
+                "stage_input", prompt_text, required=False, kind="stage",
+                scope="task",
+                source=address.run_id or address.task_id))
+
+    elif address.address_type == ADDRESS_GLOBAL:
+        run_row = _fetch_run(conn, address.run_id) if address.run_id else None
+        prompt_text = str(
+            delivery_input or (run_row or {}).get("prompt") or "").strip()
+        if prompt_text:
+            blocks.append(_Block(
+                "stage_input", prompt_text, required=False, kind="stage",
+                scope="global", source=address.run_id or "delivery"))
+
+    elif address.address_type == ADDRESS_FLAT_SLICE:
+        if task:
+            blocks.append(_Block(
+                "task_shared",
+                _render_task_shared(task, conn, address.task_id),
+                required=True, kind="task_shared", scope="task",
+                source=address.task_id,
+                version=str(task.get("updated_at") or "") or None))
         else:
             missing.append("task_shared")
         if slice_row:
@@ -967,11 +1373,10 @@ def build_context_packet(
                 "step_entry_acceptance",
                 _render_entry_acceptance(slice_row),
                 required=True, kind="entry_acceptance", scope="slice",
-                source=address.slice_id))
+                source=address.slice_id,
+                version=str(slice_row.get("updated_at") or "") or None))
         else:
             missing.extend(["slice_contract", "step_entry_acceptance"])
-        if deps and not all(_dependency_satisfied(d) for d in deps):
-            missing.append("dependency_evidence")
         blocks.append(_Block(
             "dependency_evidence", _render_dependencies(deps),
             required=True, kind="dependency_evidence", scope="slice",
@@ -983,7 +1388,8 @@ def build_context_packet(
                 "task_shared",
                 _render_task_shared(task, conn, address.task_id),
                 required=True, kind="task_shared", scope="task",
-                source=address.task_id))
+                source=address.task_id,
+                version=str(task.get("updated_at") or "") or None))
         else:
             missing.append("task_shared")
         if cycle:
@@ -999,7 +1405,8 @@ def build_context_packet(
             blocks.append(_Block(
                 "entry_materials", entry_text, required=True,
                 kind="entry_materials", scope="cycle",
-                source=address.cycle_id))
+                source=address.cycle_id,
+                version=str((cycle or {}).get("split_plan_id") or "") or None))
         else:
             missing.append("entry_materials")
         plan = _split_plan(conn, cycle)
@@ -1031,11 +1438,10 @@ def build_context_packet(
             blocks.append(_Block(
                 "step_entry_acceptance", _render_entry_acceptance(slice_row),
                 required=False, kind="entry_acceptance", scope="slice",
-                source=address.slice_id))
+                source=address.slice_id,
+                version=str(slice_row.get("updated_at") or "") or None))
         else:
             missing.append("logical_step_contract")
-        if deps and not all(_dependency_satisfied(d) for d in deps):
-            missing.append("dependency_outputs")
         blocks.append(_Block(
             "dependency_outputs", _render_dependencies(deps),
             required=True, kind="dependency_outputs", scope="slice",
@@ -1060,14 +1466,16 @@ def build_context_packet(
         blocks.append(_Block(
             "acceptance_rules", _render_acceptance_rules(slice_row, cycle),
             required=True, kind="acceptance_rules", scope="slice",
-            source=address.slice_id))
+            source=address.slice_id,
+            version=str((slice_row or {}).get("updated_at") or "") or None))
         evidence = _agent_evidence(
             conn, workflow_id=address.workflow_id, slice_id=address.slice_id)
         if evidence:
             blocks.append(_Block(
                 "agent_evidence", _render_agent_evidence(evidence),
                 required=True, kind="agent_evidence", scope="slice",
-                source=address.slice_id))
+                source=address.slice_id,
+                version=str(evidence[0].get("submitted_at") or "") or None))
         else:
             missing.append("agent_evidence")
         findings = _prior_findings(
@@ -1075,19 +1483,20 @@ def build_context_packet(
             slice_id=address.slice_id)
         blocks.append(_Block(
             "prior_findings", _render_findings(findings), required=True,
-            kind="prior_findings", scope="task", source=address.task_id))
+            kind="prior_findings", scope="task", source=address.task_id,
+            version=str(findings[0].get("created_at") or "")
+            if findings and findings[0].get("created_at") else None))
         if candidate:
             candidate_ref = candidate_ref or candidate.get("candidate_version_id")
 
     elif address.address_type == ADDRESS_TASK_CLARIFY:
         from . import clarification, planning
         # v1.81 #282: keep this shared planning/clarify branch consistent with
-        # the wake packet. Normal planning delivery goes through the assembler,
-        # but a pinned planning run must never render a stale brief here either.
-        if address.stage == "planning" and address.run_id:
-            run = _fetch_run(conn, address.run_id)
-            if run is not None:
-                clarification.require_current_brief(conn, run)
+        # the wake packet. A pinned planning run must never render a stale
+        # brief here either.
+        run_row = _fetch_run(conn, address.run_id) if address.run_id else None
+        if address.stage == "planning" and run_row is not None:
+            clarification.require_current_brief(conn, run_row)
         brief = None
         status = "none"
         if task:
@@ -1099,7 +1508,8 @@ def build_context_packet(
         if isinstance(brief, dict):
             blocks.append(_Block(
                 "intent_brief", _render_brief(brief, status), required=True,
-                kind="brief", scope="task", source=address.task_id))
+                kind="brief", scope="task", source=address.task_id,
+                version=f"v{int((task or {}).get('intent_brief_version') or 0)}"))
         else:
             missing.append("intent_brief")
         blocks.append(_Block(
@@ -1127,18 +1537,51 @@ def build_context_packet(
             "clarification", clarification_text, required=False,
             kind="clarification", scope="task", source=address.task_id))
         if status in ("in_progress", "stale"):
-            try:
-                from . import brief_session
-                state = brief_session.readonly_state(conn, address.task_id)
-                question_state = brief_session.render_clarify_state_context(
-                    state)
-            except Exception:  # noqa: BLE001 —— 状态注入失败不阻断唤醒
-                question_state = ""
+            question_state = clarify_state_context(conn, address.task_id)
             if question_state:
                 blocks.append(_Block(
                     "clarification_questions", question_state,
                     required=False, kind="state", scope="task",
                     source=address.task_id))
+        stage_name = "clarify" if address.stage == "clarify" else "planning"
+        try:
+            protocol = stage_protocol(
+                stage_name, conn=conn, run=run_row, task=task)
+        except Exception:  # noqa: BLE001
+            protocol = ""
+        if protocol:
+            blocks.append(_Block(
+                "protocol", protocol, required=False, kind="protocol",
+                source=address.task_id))
+        prompt = str((run_row or {}).get("prompt") or "")
+        stage_input = _strip_stage_input(prompt, stage_name, protocol)
+        if stage_input:
+            blocks.append(_Block(
+                "stage_input", stage_input, required=False, kind="stage",
+                scope="task", source=address.run_id or address.task_id))
+        if stage_name == "planning" and address.task_id:
+            try:
+                from . import planning_feedback
+                feedback = planning_feedback.render_block(conn, address.task_id)
+            except Exception:  # noqa: BLE001
+                feedback = ""
+            if feedback:
+                blocks.append(_Block(
+                    "planning_feedback", feedback, required=False,
+                    kind="planning_feedback", scope="task",
+                    source=address.task_id))
+        if getattr(config, "RECITATION_ENABLED", False) and address.task_id:
+            try:
+                from . import recitation
+                note = recitation.render_for_wake(
+                    conn, role=role, task_id=address.task_id,
+                    run_id=address.run_id)
+            except Exception:  # noqa: BLE001
+                note = ""
+            if note:
+                blocks.append(_Block(
+                    "recitation", note, required=False, kind="state",
+                    scope="task", source=address.task_id))
         try:
             from . import task_knowledge
             shared = task_knowledge.render_for_task(
@@ -1149,16 +1592,6 @@ def build_context_packet(
             blocks.append(_Block(
                 "task_knowledge", shared, required=False,
                 kind="task_knowledge", scope="task", source=address.task_id))
-        from . import context_assembler
-        try:
-            protocol = context_assembler.stage_protocol(
-                "clarify" if address.stage == "clarify" else "planning",
-                conn=conn, task=task)
-        except Exception:  # noqa: BLE001
-            protocol = ""
-        if protocol:
-            blocks.append(_Block(
-                "protocol", protocol, required=False, kind="protocol"))
 
     elif address.address_type == ADDRESS_REPLY_RUN:
         reply = dict(reply or {})
@@ -1228,40 +1661,57 @@ def build_context_packet(
             "workflow_status", status_text, required=False,
             kind="status", scope="workflow", source=address.workflow_id))
     if address.address_type != ADDRESS_REPLY_RUN:
-        knowledge_text, timeline_text = _optional_context(
-            conn, role, address.task_id, optional_slice_key,
-            slice_id=address.slice_id)
+        knowledge_text, timeline_text, knowledge_ids, timeline_ids = (
+            _optional_context(
+                conn, role, address.task_id, optional_slice_key,
+                slice_id=address.slice_id))
         # Verify/loop 片禁止注入兄弟/实现者原始对话；只保留结构化知识。
         if address.address_type in (
                 ADDRESS_LOOP_FIRST_SLICE, ADDRESS_LOOP_SUBSEQUENT_SLICE,
                 ADDRESS_VERIFY_SLICE):
             timeline_text = ""
+            timeline_ids = ()
         if knowledge_text:
             blocks.append(_Block(
                 "knowledge", knowledge_text, required=False,
-                kind="knowledge", scope="task"))
+                kind="knowledge", scope="task", source="knowledge",
+                source_ids=knowledge_ids))
         if timeline_text:
             blocks.append(_Block(
                 "timeline", timeline_text, required=False,
-                kind="timeline", scope="slice"))
+                kind="timeline", scope="slice", source="timeline",
+                source_ids=timeline_ids))
 
-    # Required blocks always delivered whole; optional blocks use the rest.
-    required_met = {b.name for b in blocks if b.required}
-    missing = [name for name in missing if name not in required_met]
+    # Forbidden-block policy is a hard fail-closed boundary: never allow
+    # cross-address content into the packet, even with allow_blocked=True.
+    forbidden = _forbidden_present(address.address_type, blocks)
+    if forbidden:
+        raise ForbiddenBlockIncluded(address, forbidden)
+
+    # Required blocks must be actually present with non-empty text. Explicit
+    # `missing` items (e.g. unsatisfied dependencies) are preserved too.
+    required_names = REQUIRED_BLOCKS.get(address.address_type, ())
+    delivered_required = {
+        b.name for b in blocks if b.required and str(b.text or "").strip()
+    }
+    missing = list(missing) + [
+        name for name in required_names if name not in delivered_required
+    ]
     # De-duplicate while preserving order.
     missing = list(dict.fromkeys(missing))
     if missing and not allow_blocked:
         raise MissingRequiredInput(address, missing)
 
     parts: list[str] = []
-    manifests: list[dict] = []
+    delivered: list[dict] = []
+    omitted: list[dict] = []
     required_chars = 0
     for block in blocks:
         if not block.text:
             continue
         if block.required:
             parts.append(block.text)
-            manifests.append(block.manifest(
+            delivered.append(block.manifest(
                 injected=True, chars=len(block.text), reason="included"))
             required_chars += len(block.text) + 2
     remaining = max(0, budget - required_chars)
@@ -1269,25 +1719,29 @@ def build_context_packet(
         if block.required or not block.text:
             continue
         entry, used = _fit_optional(block, remaining)
-        manifests.append(entry)
         if entry["injected"]:
+            delivered.append(entry)
             parts.append(block.text[:entry["chars"]])
             remaining = max(0, remaining - used)
+        else:
+            omitted.append(entry)
     if missing:
         note = "## 缺失的必选输入\n" + "\n".join(f"- {m}" for m in missing)
         parts.append(note)
-        manifests.append({
+        delivered.append({
             "name": "missing_required", "kind": "missing_required",
             "scope": "address", "source": None, "source_ids": [],
             "version": None, "digest": None, "required": False,
             "chars": len(note), "injected": True, "reason": "missing",
             "truncated": False, "delivery": "inline",
         })
+        if degrade_reason is None:
+            degrade_reason = "missing_required"
 
     text = "\n\n".join(parts)
     return ContextPacket(
         address=address, role_slug=role, text=text,
-        blocks=tuple(manifests), budget_chars=budget,
+        blocks=tuple(delivered), budget_chars=budget,
         blocked=bool(missing), missing_required=tuple(missing),
         requested_session_mode=requested_mode,
         actual_session_mode=actual_mode,
@@ -1295,6 +1749,8 @@ def build_context_packet(
         recovery_location=recovery_location,
         candidate_version=candidate_ref,
         overrun_chars=max(0, len(text) - budget),
+        omitted=tuple(omitted),
+        degrade_reason=degrade_reason,
     )
 
 
@@ -1312,6 +1768,7 @@ def record(conn: sqlite3.Connection, packet: ContextPacket) -> int | None:
         budget_chars=packet.budget_chars,
         total_chars=packet.total_chars,
         blocks=list(packet.blocks),
+        omitted=list(packet.omitted),
         overrun_chars=packet.overrun_chars,
         stage=address.stage,
         workflow_id=address.workflow_id,
@@ -1359,16 +1816,24 @@ def explain_manifest(row: dict) -> dict:
     coordinates.setdefault("role_slug", row.get("role_slug"))
     coordinates.setdefault("address_type", row.get("address_type"))
     blocks = list(packet.get("blocks") or row.get("blocks") or [])
-    omitted = list(packet.get("omitted") or row.get("omitted") or [])
+    omitted = packet.get("omitted")
+    if omitted is None:
+        omitted = row.get("omitted")
+    if omitted is None:
+        omitted = [b for b in blocks if b.get("injected") is False]
+    omitted = list(omitted or [])
     trims = packet.get("trims")
     if trims is None:
-        trims = [dict(b) for b in blocks
-                 if b.get("reason") in ("budget", "truncated")]
+        trims = [dict(b) for b in (*blocks, *omitted)
+                 if b.get("reason") in ("budget", "truncated")
+                 or b.get("truncated")]
+    degrade_reason = packet.get("degrade_reason")
     session = packet.get("session") or {
         "requested_mode": row.get("requested_session_mode"),
         "actual_mode": row.get("actual_session_mode"),
         "recovery_point_verified": bool(row.get("recovery_point_verified")),
         "recovery_location": row.get("recovery_location"),
+        "reason": degrade_reason,
     }
     return {
         "schema_version": MANIFEST_SCHEMA_VERSION,
@@ -1379,6 +1844,7 @@ def explain_manifest(row: dict) -> dict:
         "blocks": blocks,
         "omitted": omitted,
         "trims": trims,
+        "degrade_reason": degrade_reason,
         "session": session,
         "candidate_version": packet.get("candidate_version")
         or row.get("candidate_version_id"),
@@ -1408,15 +1874,20 @@ record_context_packet = record
 
 __all__ = [
     "ADDRESS_FLAT_SLICE",
+    "ADDRESS_GLOBAL",
     "ADDRESS_LOOP_FIRST_SLICE",
     "ADDRESS_LOOP_SUBSEQUENT_SLICE",
     "ADDRESS_REPLY_RUN",
     "ADDRESS_TASK_CLARIFY",
+    "ADDRESS_TASK_WAKE",
     "ADDRESS_TYPES",
     "ADDRESS_VERIFY_SLICE",
     "ContextAddress",
     "ContextPacket",
+    "ContextPacketError",
     "FORBIDDEN_BLOCKS",
+    "ForbiddenBlockIncluded",
+    "InvalidContextAddress",
     "MANIFEST_COORDINATES",
     "MANIFEST_SCHEMA_VERSION",
     "MissingRequiredInput",

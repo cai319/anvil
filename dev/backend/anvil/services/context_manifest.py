@@ -17,7 +17,7 @@ _ALLOWED = {
     "name", "layer", "tier", "kind", "source_id", "source_ids", "path", "scope",
     "tags", "score", "chars", "injected", "reason", "priority", "order",
     "truncated", "required", "source", "version", "digest", "delivery",
-    "address_type",
+    "read_only", "address_type",
 }
 
 
@@ -101,6 +101,11 @@ def list_for_run(conn: sqlite3.Connection, run_id: str, *,
         d["omitted"] = jloads(d.pop("omitted_json", "[]"), [])
         d["context_packet"] = jloads(d.pop("context_packet_json", "{}"), {})
         d["missing_required"] = jloads(d.pop("missing_required_json", "[]"), [])
+        packet = d["context_packet"] if isinstance(d["context_packet"], dict) else {}
+        # Additive convenience mirrors of manifest-only metadata for readers
+        # (the public API model may expose only a subset).
+        d["degrade_reason"] = packet.get("degrade_reason") or d.get("degrade_reason")
+        d["trims"] = list(packet.get("trims") or [])
         d["manifest_schema_version"] = MANIFEST_SCHEMA_VERSION
         out.append(d)
     return out
