@@ -68,10 +68,16 @@ def get_metrics(request: Request, conn=Depends(get_db),
     persisted SLO sections on the request connection.
     """
     state = request.app.state
+    from ..services import work_queue as work_queue_service
+
+    try:
+        work_queue_stats = work_queue_service.stats_all(conn)
+    except Exception:  # noqa: BLE001 —— diagnostics must not break metrics
+        work_queue_stats = {}
     return perf_metrics.snapshot(
         db_path=getattr(state, "db_path", None),
         graph_db_path=getattr(state, "graph_db_path", None),
-        conn=conn)
+        conn=conn, work_queue=work_queue_stats)
 
 
 @router.post("/system/frontend-metrics", response_model=FrontendChainReportOut)

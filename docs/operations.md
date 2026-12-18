@@ -38,6 +38,33 @@
   超出容差或出现 critical 告警时退出码非零。基线快照位于
   `dev/scripts/benchmarks/results/slo-baseline.json`。
 
+## Durable work queue / worker 契约（v1.88.0 / #487）
+
+后台作业（`background_jobs`）、持久化 run 投递（`run_deliveries`）与跨进程唤醒
+（`wake_requests`）各自保留权威表与状态词表，但共享同一套 durable work-queue
+契约（`anvil.services.work_queue`）：
+
+- **claim token + fence**：worker 领取时写入一次性 `claim_token` 并递增每行单调
+  `fence`；`heartbeat`/完成/失败/重新排队都校验 token + fence + 未过期 lease，旧
+  owner 在 lease 过期或行被重新领取后无法覆盖结果（`ConflictError` / 领域 wrapper
+  返回 `False`）。
+- **heartbeat + lease**：领取写入 `heartbeat_at` 与 `lease_expires_at`（默认 TTL 来自
+  `ANVIL_WORK_QUEUE_LEASE_SECONDS=60`；投递/唤醒仍可用各自既有配置覆盖）。后台作业
+  worker 在 handler 运行期间周期续租；崩溃/重启后过期 claim 由统一 reconcile 回收。
+- **重试**：失败经共享指数退避（`attempt < max_attempts` 时回到 queued 并写
+  `next_available_at`；否则进入终态）记录原因，不再由各后台机制自建重试循环。
+- **幂等键**：`idempotency_key` 在非空时唯一；后台作业按 `(kind, key)`，投递/唤醒
+  按 `key` 去重，重复提交/投递返回同一记录而不重复生效。
+- **队列溢出**：后台作业超过 `ANVIL_BACKGROUND_JOB_MAX_PENDING` 时返回 429
+  （不插入半成品行）；run 投递超内存深度仍保留在权威表排队并由 reconcile 恢复，不丢任务。
+- **scheduler 只做周期 reconcile**：每 tick 统一回收三个队列的过期 claim，再恢复
+  到期的后台作业；唤醒/投递/后台作业自身不再各自实现 lease 过期恢复。
+  `GET /api/v1/system/metrics` 顶层 `work_queue` 暴露各队列计数/过期 lease；
+  后台作业 API additive 暴露 `fence`/`heartbeat_at`/`lease_expires_at`/
+  `next_available_at`（内部 `claim_token` 不返回给 API 客户端）。
+- 故障注入与幂等回归：`dev/tests/test_work_queue.py`、
+  `dev/tests/test_work_queue_consumers.py`、`dev/tests/test_work_queue_faults.py`。
+
 ## 升级到 v1.8x（当前 v1.87.7，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时

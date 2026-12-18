@@ -324,9 +324,10 @@ class DeliveryQueueMixin:
         from ..util import parse_utc
         stamp = now or now_iso()
         now_dt = parse_utc(stamp) or datetime.now(timezone.utc)
-        stale_before = (now_dt - timedelta(seconds=float(
-            getattr(config, "DELIVERY_CLAIM_TTL_SECONDS", 60) or 60))).isoformat()
-        run_delivery.reset_delivering(conn, before=stale_before)
+        from . import work_queue
+        lease = work_queue.default_lease_seconds(work_queue.QUEUE_DELIVERY)
+        stale_before = (now_dt - timedelta(seconds=lease)).isoformat()
+        run_delivery.reset_delivering(conn, before=stale_before, now=stamp)
         roles = sorted({row["role_slug"] for row in run_delivery.all_queued(conn)})
         for role in roles:
             r = self._role(role)
@@ -386,10 +387,14 @@ class DeliveryQueueMixin:
                                    "suspended")):
                 return False
         retry_at = run_delivery.next_retry_at(attempts)
-        if not run_delivery.release(
-                conn, item.run_id, retry_at=retry_at, reason=reason,
-                commit=False):
-            return False
+        claim = getattr(item, "delivery_claim", None)
+        released = run_delivery.release(
+            conn, item.run_id, retry_at=retry_at, reason=reason,
+            claim=claim, commit=False)
+        if not released:
+            # A fenced stale owner must not overwrite the new owner's row or
+            # continue into terminal failure handling.
+            return claim is not None
         payload = {
             "run_id": item.run_id,
             "role": r.role,
@@ -424,10 +429,16 @@ class DeliveryQueueMixin:
                 and before.get("status") == run_delivery.QUEUED
                 and int(before.get("attempts") or 0) >= 1
                 and before.get("dropped_reason"))
-            attempt = run_delivery.claim_delivering(
-                conn, item.run_id, commit=True)
-            if attempt is None:
+            claim = run_delivery.claim_delivery(
+                conn, item.run_id, worker_id=f"daemon:{r.role}",
+                commit=True)
+            if claim is None:
                 return False
+            attempt = claim.attempt
+            item.delivery_claim = claim
+            item.claim_token = claim.claim_token
+            item.fence = claim.fence
+            item.claim_lease_expires_at = claim.lease_expires_at
             item.delivery_attempt = attempt
             perf_metrics.note_delivery_attempt(
                 r.role, attempt=attempt, run_id=item.run_id,
@@ -453,7 +464,9 @@ class DeliveryQueueMixin:
                     failure_class="spawn_error",
                     from_statuses=("created", "projecting", "suspended"))
                 if item.persistent:
-                    run_delivery.mark_dropped(conn, item.run_id, "spawn_error")
+                    run_delivery.mark_dropped(
+                        conn, item.run_id, "spawn_error",
+                        claim=getattr(item, "delivery_claim", None))
             return False
         if plan is None:
             return False
@@ -575,7 +588,9 @@ class DeliveryQueueMixin:
                     for item in removed:
                         if item.persistent and item.run_id:
                             run_delivery.mark_dropped(
-                                conn, item.run_id, "task_cancelled", commit=False)
+                                conn, item.run_id, "task_cancelled",
+                                claim=getattr(item, "delivery_claim", None),
+                                commit=False)
                     run_delivery.drop_for_task(
                         conn, task_id, "task_cancelled", commit=False)
                     if task_id_of(r.context_key) == task_id:
@@ -855,6 +870,22 @@ class DeliveryQueueMixin:
             r.role,
             f"[anvil] delivery failed run={item.run_id} task={item.task_id}: {error}",
         )
+        claim = getattr(item, "delivery_claim", None)
+        if claim is not None and not run_delivery.claim_still_active(
+                conn, item.run_id, claim):
+            self._log(
+                r.role,
+                f"[anvil] stale delivery claim fenced run={item.run_id}; "
+                "leaving state to the new owner")
+            self._clear_current_locked(r)
+            if r.proc is not None and r.proc.poll() is None:
+                r.suppress_exit = True
+                try:
+                    self._kill_locked(r, graceful=True)
+                finally:
+                    r.suppress_exit = False
+            self._db_upsert(conn, r, status="dead", error=str(error)[:500])
+            return
         self._clear_current_locked(r)
         brief_error = isinstance(
             error, clarification_service.BriefExpiredError)
@@ -914,7 +945,8 @@ class DeliveryQueueMixin:
                 r.suppress_exit = False
         if item.persistent and item.run_id:
             run_delivery.mark_dropped(
-                conn, item.run_id, "delivery_error", commit=False)
+                conn, item.run_id, "delivery_error",
+                claim=getattr(item, "delivery_claim", None), commit=False)
         self._db_upsert(conn, r, status="dead", error=str(error)[:500])
 
     def _flush_next_locked(self, conn, r: _Role) -> None:
@@ -939,7 +971,9 @@ class DeliveryQueueMixin:
             if drop_reason:
                 self._queue_drop(conn, r, item, drop_reason)
                 if item.persistent and item.run_id:
-                    run_delivery.mark_dropped(conn, item.run_id, drop_reason)
+                    run_delivery.mark_dropped(
+                        conn, item.run_id, drop_reason,
+                        claim=getattr(item, "delivery_claim", None))
                 continue
             if item.lazy and item.run_id:
                 if not self._resolve_lazy_item(conn, r, item):
@@ -962,7 +996,8 @@ class DeliveryQueueMixin:
                             or self._DROP_NON_DISPATCHABLE)
                         if item.persistent and item.run_id:
                             run_delivery.mark_dropped(
-                                conn, item.run_id, drop_reason)
+                                conn, item.run_id, drop_reason,
+                                claim=getattr(item, "delivery_claim", None))
                     self._queue_drop(conn, r, item, drop_reason)
                     continue
             if item.spec is None:
@@ -971,7 +1006,9 @@ class DeliveryQueueMixin:
                 drop_reason = self._DROP_NON_DISPATCHABLE
                 self._queue_drop(conn, r, item, drop_reason)
                 if item.persistent and item.run_id:
-                    run_delivery.mark_dropped(conn, item.run_id, drop_reason)
+                    run_delivery.mark_dropped(
+                        conn, item.run_id, drop_reason,
+                        claim=getattr(item, "delivery_claim", None))
                 continue
             target_key = context_key(item.task_id, item.slice_key,
                                      stage=item.stage, slice_id=item.slice_id)
@@ -988,21 +1025,33 @@ class DeliveryQueueMixin:
                     delivered = self._switch_context_locked(conn, r, item)
             except Exception as exc:  # noqa: BLE001 —— 单条消息失败不能阻塞队列
                 self._delivery_failed(conn, r, item, exc)
-                if (item.persistent and item.run_id
+                claim_lost = (
+                    getattr(item, "delivery_claim", None) is not None
+                    and not run_delivery.claim_still_active(
+                        conn, item.run_id, item.delivery_claim))
+                if (not claim_lost and item.persistent and item.run_id
                         and not run_delivery.is_queued(conn, item.run_id)):
                     run_delivery.mark_dropped(
                         conn, item.run_id, "delivery_error")
                 continue
             if delivered:
                 if item.persistent and item.run_id:
-                    run_delivery.mark_delivered(conn, item.run_id)
+                    marked = run_delivery.mark_delivered(
+                        conn, item.run_id,
+                        claim=getattr(item, "delivery_claim", None))
+                    if not marked:
+                        self._log(
+                            r.role,
+                            f"[anvil] delivery claim lost after send run={item.run_id}")
                 self._observe_queue_after_change_locked(conn, r)
                 return
             # run 在投递前变成不可投递（并发失败/取消/等待人工）：继续下一条。
             reason = item.drop_reason or self._DROP_NON_DISPATCHABLE
             self._queue_drop(conn, r, item, reason)
             if item.persistent and item.run_id:
-                run_delivery.mark_dropped(conn, item.run_id, reason)
+                run_delivery.mark_dropped(
+                    conn, item.run_id, reason,
+                    claim=getattr(item, "delivery_claim", None))
         self._observe_queue_after_change_locked(conn, r)
         self._mark_idle_locked(conn, r)
 

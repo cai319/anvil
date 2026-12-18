@@ -127,6 +127,7 @@ from .migrations import (
     _migrate_task_workspace_v1,
     _migrate_wake_requests_v1,
     _migrate_wake_requests_v2,
+    _migrate_work_queue_contract_v1,
     _reset_legacy_token_usage_once,
 )
 from . import queries
@@ -584,6 +585,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # #491: additive request_id trace columns (runs/workflows/wake_requests).
     _migrate_request_trace_v1(conn)
     _migrate_background_jobs_v1(conn)
+    # #487: unified durable queue columns on jobs/deliveries/wake (additive).
+    _migrate_work_queue_contract_v1(conn)
     _migrate_sandbox_v160(conn)
     _migrate_sandbox_jobs_v160(conn)
     _migrate_slice_spec_v1(conn)
