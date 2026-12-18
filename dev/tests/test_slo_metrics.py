@@ -364,7 +364,6 @@ def test_context_delivery_records_packet_size_tokens_and_duration(tmp_path, monk
     (data / "agents").mkdir(parents=True)
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "DATA_DIR", data)
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", False)
     monkeypatch.setattr(config, "CONTEXT_MANIFEST_ENABLED", True)
     conn = db_connect(str(tmp_path / "ctx.db"))
     try:

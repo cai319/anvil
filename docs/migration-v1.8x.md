@@ -162,3 +162,19 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db --dry-run \
 anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
   --import-native-sessions --verify-native-sessions
 ```
+
+## 7. 遗留清理与回滚边界（#494）
+
+- #494 removed in v1.88.0: 三个兼容空开关与死配置已删除
+  （`ANVIL_CONTEXT_PACKET_V18X`、`ANVIL_CONTEXT_ASSEMBLER_V2`、
+  `ANVIL_WARM_DELTA_GENERIC`、`ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS`），并加强了
+  legacy 名称/旧路径/未登记环境变量的 CI 门禁及移除 ticket 到期校验；
+  默认迁移路径不包含任何破坏性 contract 步骤。
+- `workflow_steps` 兼容投影、`slice_key` 等镜像列、legacy v1 模板字段/别名与
+  offline 迁移读取层仍保留为只读/兼容面，待迁移对账完成后再按
+  `bootstrap → expand → migrate → contract` 的 `contract` 阶段删除；当前由
+  `#467` 跟踪，截止版本 `1.89.0`。
+- 删除前必须先做离线备份并确认 `reconcile_execution_expand`（或迁移报告中的
+  `logical_digest`/relationships）无漂移；contract 步骤是单向不可逆的，不能与
+  回退到 1.7x/v4 混用。回滚到 #494 之前的构建时，已被拒绝的旧环境变量会被旧
+  构建重新接受，但升级后的库仍保持 v5 兼容。

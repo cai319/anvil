@@ -179,12 +179,14 @@ def test_warm_task_delivery_uses_delta_only(tmp_path, monkeypatch):
         mgr.shutdown()
 
 
-def test_warm_task_delivery_generic_flag_off_stays_canonical_delta(
+def test_warm_task_delivery_removed_generic_flag_stays_canonical_delta(
         tmp_path, monkeypatch):
-    """#482: legacy rollback flag no longer revives full-prompt delivery."""
+    """#482/#494: removed rollback flags are rejected and delivery stays delta."""
+    from anvil import config_registry
     from anvil.services.daemon_common import _Queued
 
-    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", False)
+    with pytest.raises(config_registry.ConfigValidationError):
+        config_registry.validate_env({"ANVIL_WARM_DELTA_GENERIC": "0"})
     conn, mgr, run, r, spec = _warm_task_env(tmp_path, monkeypatch)
     try:
         item = _Queued(
@@ -555,7 +557,6 @@ def test_queue_builds_via_context_delivery_facade_and_applies_ack(
     pytest.param(
         dict(
             id="cold-planning",
-            flags={"CONTEXT_ASSEMBLER_V2": False},
             cic_pending=True, stage="planning", with_workflow=False,
             run_wake="WAKENOTE-PATH",
             markers=["WAKENOTE-PATH"], absent=["QUEUEDBODY-UNIQUE"],
@@ -563,7 +564,6 @@ def test_queue_builds_via_context_delivery_facade_and_applies_ack(
     pytest.param(
         dict(
             id="cold-slice",
-            flags={"CONTEXT_ASSEMBLER_V2": True},
             cic_pending=True, stage="work", with_workflow=True,
             run_wake="WAKENOTE-PCKT",
             markers=["flat slice"], absent=["QUEUEDBODY-UNIQUE"],
@@ -571,7 +571,6 @@ def test_queue_builds_via_context_delivery_facade_and_applies_ack(
     pytest.param(
         dict(
             id="warm-generic-task",
-            flags={"WARM_DELTA_GENERIC": False},
             cic_pending=False, native="sess-warm", stage="task",
             with_workflow=False, run_wake="WAKENOTE-WARM",
             markers=["WAKENOTE-WARM"], absent=["QUEUEDBODY-UNIQUE"],
@@ -579,7 +578,6 @@ def test_queue_builds_via_context_delivery_facade_and_applies_ack(
     pytest.param(
         dict(
             id="warm-slice",
-            flags={"WARM_DELTA_GENERIC": True},
             cic_pending=False, native="sess-warm", stage="work",
             with_workflow=True, run_wake="WAKENOTE-PWARM",
             markers=["WAKENOTE-PWARM"], absent=["QUEUEDBODY-UNIQUE"],
@@ -587,8 +585,6 @@ def test_queue_builds_via_context_delivery_facade_and_applies_ack(
 ])
 def test_queue_canonical_context_paths_ignore_legacy_flags(
         tmp_path, monkeypatch, case):
-    for key, value in case.get("flags", {}).items():
-        monkeypatch.setattr(config, key, value)
     conn, mgr, run_id, r, spec, task_id, slice_id = _context_send_env(
         tmp_path, monkeypatch, run_id="R-PATH",
         cic_pending=case["cic_pending"],
@@ -681,8 +677,6 @@ def _comment_ids(conn, task_id):
 
 def test_queue_ack_advances_cursor_and_clears_pending_after_accept(
         tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", True)
-    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", True)
     conn, mgr, run_id, r, spec, task_id, _slice_id = _context_send_env(
         tmp_path, monkeypatch, run_id="R-ACK-OK", cic_pending=False,
         native_session_id="sess-warm", stage="task", with_workflow=False,
@@ -719,8 +713,6 @@ def test_queue_failed_delivery_keeps_handoff_pending_and_cursor(
         tmp_path, monkeypatch):
     from anvil.services.daemon_common import _DeliveryError
 
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", True)
-    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", True)
     conn, mgr, run_id, r, spec, task_id, _slice_id = _context_send_env(
         tmp_path, monkeypatch, run_id="R-ACK-FAIL", cic_pending=False,
         native_session_id="sess-warm", stage="task", with_workflow=False,

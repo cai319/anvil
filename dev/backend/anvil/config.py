@@ -844,8 +844,6 @@ AUX_FRESH_CONTEXT = _env("ANVIL_AUX_FRESH_CONTEXT", "1") != "0"
 # v1.30 频道/任务知识作用域。频道知识默认关闭，先按试点指标验证。
 CHANNEL_KNOWLEDGE_ENABLED = _env("ANVIL_CHANNEL_KNOWLEDGE", "0") == "1"
 CHANNEL_KNOWLEDGE_CIC_CHARS = int(_env("ANVIL_CHANNEL_KNOWLEDGE_CIC_CHARS", "1200"))
-CHANNEL_KNOWLEDGE_PLANNING_CHARS = int(
-    _env("ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS", "2200"))
 TASK_KNOWLEDGE_ENABLED = _env("ANVIL_TASK_KNOWLEDGE", "1") != "0"
 
 # Phase 0：任务工作空间 / 延迟投影 / 上下文清单 / 角色准则。
@@ -860,13 +858,6 @@ CONTEXT_MANIFEST_ENABLED = _env("ANVIL_CONTEXT_MANIFEST", "1") != "0"
 # 易变的任务/频道/主题知识、笔记、经验与任务正文改由 Context Packet 与唤醒增量投递，
 # 保证 prompt cache 前缀在会话内字节稳定。默认关闭（保守上线），关闭即恢复旧投影。
 PROJECTION_STABLE_ONLY = _env("ANVIL_PROJECTION_STABLE_ONLY", "0") == "1"
-# 单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。
-CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
-    "ANVIL_CONTEXT_ASSEMBLER_V2", "1") != "0"
-# #373：已有 Native Session 的非阶段 run（task/findings）热唤醒只发增量
-# （wake note / 未读 / 状态），不再重发通用协议、任务正文与时间线。默认开启，
-# 设为 0 可回退到旧的完整 prompt 路径。
-WARM_DELTA_GENERIC = _env("ANVIL_WARM_DELTA_GENERIC", "1") != "0"
 # #377：每次唤醒在上下文末尾注入 5 行进度便签（目标/已完成/下一步/阻塞/文件），
 # 并从任务状态重建后写入 notes 存储，使轮换/换会话后仍可恢复。默认关闭（先
 # shadow）；设 ANVIL_RECITATION=1 开启，设为 0 即回退到 v1.86 的唤醒布局。
@@ -891,9 +882,6 @@ MEMORY_L2_ITEM_TOKEN_BUDGET = int(
 LOOP_CARRY_SUMMARY = _env("ANVIL_LOOP_CARRY_SUMMARY", "0") == "1"
 LOOP_CARRY_SUMMARY_MAX_TOKENS = int(
     _env("ANVIL_LOOP_CARRY_SUMMARY_MAX_TOKENS", "500"))
-# v1.8x Context Packet 自 v1.88.0 起是默认且唯一上下文收集路径（无 legacy 回退）。
-# 保留变量仅为兼容旧环境配置；值为 0 也不会恢复旧路径。
-CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "1") != "0"
 # 恢复会话 handoff 预算：按最新事件反向选取，条目与总字符双上限。
 CONTEXT_HANDOFF_MAX_ITEMS = max(
     1, int(_env("ANVIL_CONTEXT_HANDOFF_MAX_ITEMS", "10")))
