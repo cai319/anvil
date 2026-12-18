@@ -234,6 +234,56 @@ def _render_summary_table(registry: dict[str, Any], files: dict[str, list[Path]]
     return lines
 
 
+def _render_layering() -> list[str]:
+    """Document the import_lint layer boundaries and sanctioned legacy edges."""
+    layer_prefixes: dict[int, list[str]] = {}
+    for prefix, layer in import_lint.LAYER_BY_PREFIX.items():
+        layer_prefixes.setdefault(layer, []).append(prefix)
+    lines = [
+        "## Layering and import boundaries",
+        "",
+        "Layers low → high are enforced by `dev/scripts/import_lint.py`: a module may",
+        "import only from the same or a lower layer, whether eager or lazy. Unlisted",
+        "upward/lazy imports, star imports and bulk package `__init__` imports fail",
+        "the drift check.",
+        "",
+        "| Layer | Name | Module prefixes |",
+        "|---:|---|---|",
+    ]
+    for layer in sorted(layer_prefixes):
+        prefixes = " · ".join(
+            f"`{prefix}`" for prefix in sorted(layer_prefixes[layer]))
+        name = import_lint.LAYER_NAMES.get(layer, f"layer-{layer}")
+        lines.append(f"| {layer} | {name} | {prefixes} |")
+    overrides = import_lint.LAYER_OVERRIDES
+    if overrides:
+        override_text = ", ".join(
+            f"`{name}` → layer {layer}"
+            for name, layer in sorted(overrides.items()))
+        lines.extend(["", f"Module overrides: {override_text}."])
+    lines.extend([
+        "",
+        "Sanctioned legacy lazy imports (each must stay narrow; new entries need a",
+        "removal plan):",
+        "",
+    ])
+    legacy = import_lint.LEGACY_IMPORTS
+    if legacy:
+        lines.extend([
+            "| Importer | Target | Lazy | Reason |",
+            "|---|---|---|---|",
+        ])
+        for rule in legacy:
+            lazy = "yes" if rule.lazy else ("no" if rule.lazy is False else "any")
+            lines.append(
+                f"| `{rule.importer_prefix}` | `{rule.target_prefix}` | {lazy} "
+                f"| {rule.reason} |")
+    else:
+        lines.append("None.")
+    lines.append("")
+    return lines
+
+
 def _render_architecture(registry: dict[str, Any], files: dict[str, list[Path]],
                          deps: dict[str, list[str]]) -> str:
     lines: list[str] = [
@@ -245,17 +295,21 @@ def _render_architecture(registry: dict[str, Any], files: dict[str, list[Path]],
         "imports. Do not edit by hand.",
         "",
         "Related generated docs: [Modules](MODULES.md) · "
-        "[Configuration](CONFIG.md) · [API reference](api-reference.md)",
+        "[Configuration](CONFIG.md) · [API reference](api-reference.md) · "
+        "[State machine](state-machine.md)",
         "",
         "## Module map",
         "",
     ]
     lines.extend(_render_summary_table(registry, files, deps))
+    lines.append("")
+    lines.extend(_render_layering())
     lines.extend([
         "",
         "## Dependency edges",
         "",
-        "Dependencies below are direct imports observed in source (eager and lazy).",
+        "Dependencies below are direct imports observed in source (eager and lazy),",
+        "including the sanctioned legacy lazy imports listed above.",
         "",
         "| Module | Depends on | Depended on by |",
         "|---|---|---|",
@@ -309,7 +363,8 @@ def _render_modules(registry: dict[str, Any], files: dict[str, list[Path]],
         "imports. Do not edit by hand.",
         "",
         "Related generated docs: [Architecture](ARCHITECTURE.md) · "
-        "[Configuration](CONFIG.md) · [API reference](api-reference.md)",
+        "[Configuration](CONFIG.md) · [API reference](api-reference.md) · "
+        "[State machine](state-machine.md)",
         "",
         "## Summary",
         "",

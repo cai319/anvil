@@ -710,8 +710,8 @@
       "writer": "anvil.services.role_space"
     },
     "role_task_sessions": {
-      "fact": "per-task/slice/stage context slots (slice_id/slice_key/cycle_key/loop_id)",
-      "guard": "slot upsert/clear keyed by role+task+slice+stage",
+      "fact": "legacy per-task/slice/stage context slot mirror (canonical v1.8x binding lives in context_slots; slice_key/cycle_key columns remain read-compatible)",
+      "guard": "slot upsert/clear keyed by role+task+slice+stage; v1.8x canonical writes go through services/session_slots; context_engine keeps the compatibility mirror",
       "tests": [
         "tests/test_slice_context.py",
         "tests/test_daemon.py"
@@ -814,8 +814,17 @@
       "writer": "anvil.services.subagent_tracker"
     },
     "runs": {
+      "columns": [
+        "status"
+      ],
       "fact": "runs.status / terminal timestamps",
       "guard": "CAS via from_statuses; terminal states irreversible",
+      "modules": [
+        "anvil.services.runs"
+      ],
+      "state_columns": [
+        "status"
+      ],
       "tests": [
         "tests/test_runs_lifecycle.py",
         "tests/graph/test_state_cas.py",
@@ -982,8 +991,23 @@
       "writer": "anvil.services.workflow_state.transition_step"
     },
     "workflow_steps": {
+      "columns": [
+        "status",
+        "run_id",
+        "lease_id",
+        "fence_token",
+        "recovery_count",
+        "failure_reason",
+        "next_retry_at"
+      ],
       "fact": "compatibility projection of canonical Slice execution state (flat/loop step view)",
       "guard": "written in the same transaction as workflow_slices by workflow_state; legacy raw writes are mirrored by SQLite compatibility triggers; status-scoped CAS via transition_step",
+      "modules": [
+        "anvil.services.workflow_state"
+      ],
+      "state_columns": [
+        "status"
+      ],
       "tests": [
         "tests/test_workflow_state.py",
         "tests/test_workflow.py",
@@ -994,8 +1018,17 @@
       "writer": "anvil.services.workflow_state.transition_step"
     },
     "workflows": {
+      "columns": [
+        "status"
+      ],
       "fact": "workflows.status (running/done/terminated) and lifecycle metadata",
       "guard": "status-scoped CAS via transition_workflow; terminal irreversibility",
+      "modules": [
+        "anvil.services.workflow_state"
+      ],
+      "state_columns": [
+        "status"
+      ],
       "tests": [
         "tests/test_workflow_state.py",
         "tests/test_workflow.py",

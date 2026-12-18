@@ -172,6 +172,34 @@
           ]
         }
       ]
+    },
+    "docs": {
+      "description": "Documentation drift: README defaults/flag counts, env references/removed switches, CLI reference coverage, frozen release notes, deprecated docs, local docs digest and generated state-machine/API/module/config docs freshness.",
+      "checks": [
+        {
+          "kind": "command",
+          "cmd": [
+            "scripts/check_docs_drift.py"
+          ],
+          "cwd": "dev"
+        },
+        {
+          "kind": "command",
+          "cmd": [
+            "scripts/gen_state_machine_docs.py",
+            "--check"
+          ],
+          "cwd": "dev"
+        },
+        {
+          "kind": "pytest",
+          "targets": [
+            "tests/test_docs_drift.py",
+            "tests/test_local_docs_digest.py",
+            "tests/test_state_machine_docs_generation.py"
+          ]
+        }
+      ]
     }
   }
 }

@@ -41,7 +41,7 @@ jobs:
           else
             python dev/scripts/check_openapi_breaking.py
           fi
-      - name: Drift checks (contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer)
+      - name: Drift checks (contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer/docs)
         env:
           ANVIL_BIN: anvil
         run: python dev/scripts/check_drift.py

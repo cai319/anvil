@@ -76,6 +76,8 @@ def _vocab_table() -> dict[str, tuple[str, ...]]:
         "RUN_STATUSES": status_vocab.RUN_STATUSES,
         "WORKFLOW_STATUSES": status_vocab.WORKFLOW_STATUSES,
         "WORKFLOW_STEP_STATUSES": status_vocab.WORKFLOW_STEP_STATUSES,
+        "CYCLE_STATUSES": status_vocab.CYCLE_STATUSES,
+        "SPLIT_PLAN_STATUSES": status_vocab.SPLIT_PLAN_STATUSES,
         "CLAIM_STATUSES": status_vocab.CLAIM_STATUSES,
         "ROLE_RUNTIME_STATUSES": status_vocab.ROLE_RUNTIME_STATUSES,
         "TASK_ROLE_STATES": status_vocab.TASK_ROLE_STATES,

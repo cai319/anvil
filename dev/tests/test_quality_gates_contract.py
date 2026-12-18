@@ -1,9 +1,9 @@
 """#492: drift-check manifest, CI wiring and quality-gate governance.
 
 The manifest is the single machine-readable list of drift categories required
-by ticket #492 (contract / schema / vocab / SSE / CLI / canonical-name /
-dependency / state-writer). These checks fail when a category disappears, a
-target stops existing, or CI/local gates stop invoking the runners.
+by tickets #492/#493 (contract / schema / vocab / SSE / CLI / canonical-name /
+dependency / state-writer / docs). These checks fail when a category disappears,
+a target stops existing, or CI/local gates stop invoking the runners.
 """
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ REQUIRED_CATEGORIES = (
     "canonical-name",
     "dependency",
     "state-writer",
+    "docs",
 )
 
 

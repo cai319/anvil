@@ -273,7 +273,7 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
    （见 Q29）；
 2. 退避：`ANVIL_AUTO_RECOVER_BACKOFF_SECONDS` 起，逐次 ×2，封顶
    `ANVIL_AUTO_RECOVER_MAX_BACKOFF_SECONDS`；
-3. 默认最多 `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS`（10）次；耗尽后步骤标记失败，
+3. 默认最多 `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS`（3）次；耗尽后步骤标记失败，
    只写一条**非阻塞 comment**，不产生待回复的 `@human`；
 4. 重跑时步骤提示会带“上次失败原因”，帮助 agent 避免重复踩坑；
 5. 人工确认点（评审、gate、审批、决策僵局）不受影响，仍走 HITL；
@@ -311,17 +311,22 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
 
 **工作流停在 approved 之后，下一步不激活**
 
-先运行 `anvil step show <workflow-id>`；每个 `pending` 步骤下方会列出未激活原因：
+先运行 `anvil workflow explain <workflow-id>`（或 `anvil step show <workflow-id>` / `anvil slice list <workflow-id>`）；
+每个 `pending` Slice 下方会列出派生的 `blocked_reason`（固定词表，不落库；完整模型见
+[docs/state-machine.md](state-machine.md)）：
 
-| 原因 | 处理 |
+| Blocked(reason) | 含义与处理 |
 |---|---|
-| `dependency=<step>:<status>` | 上游未 approved/skipped；先完成或修复上游 |
-| `retry_backoff_until=...` | 自动恢复退避中；等到时间或人工重试该步骤 |
-| `role_busy_step=<step>:<status>` | 同角色还有 running/submitted 步骤；等其结束/审批 |
-| `active_run=<run>:created/projecting/running` | 该角色有其它活跃 run（可能僵尸）；等 run 结束或清理 |
-| `lease_held=...` | 旧步骤 lease 未释放；等 TTL 到期或人工释放 |
-| `governance=...` | 全场冻结、Token 预算或并发闸门；先解除限制 |
-| `ready` | 依赖与闸门都满足；检查 scheduler 是否在运行（5s 内应派发） |
+| `dependency` | 上游依赖尚未 approved/skipped（含缺失依赖）；先完成或修复上游 |
+| `failed_dependency` | 直接或传递依赖处于 failed/rejected；先恢复失败 Slice 或重新规划 |
+| `lane_barrier` | 同 Lane 前序 Cycle 的 Slice 未完成或失败恢复中；等待恢复/重试完成 |
+| `cycle_gate` | Cycle 级 `blocked_by` 上游 Cycle 尚有未完成 Slice；等待上游 Cycle |
+| `retry_backoff` | `next_retry_at` 退避未到期；等到时间或人工重试 |
+| `awaiting_human` | 等待 human 决策/门禁（Wait Catalog 单一来源）；到收件箱处理 |
+| `role_busy` | 同一角色已有活跃执行（容量默认 1）；等待或调整角色并发容量 |
+| `runtime_busy` | 运行时/系统容量或熔断占用；等待或恢复运行时熔断 |
+| `budget` | 运行/步骤/唤醒预算耗尽；提高预算或拆分 Slice |
+| `ready`（非枚举值，`blocked=false`） | 依赖与闸门都满足；检查 scheduler 是否在运行（进入容量分配后派发） |
 
 **`request too large (max 32mb)`**
 
@@ -361,7 +366,7 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
 | `ANVIL_CIC_RESET_RATIO` | 轮次结束时换会话的阈值比例 |
 | `ANVIL_CONTEXT_RESET_MAX_RETRIES` | 单 run 上下文溢出的自动重投次数上限 |
 | `ANVIL_AUTO_RECOVER` | `1` 时技术性失败自动退避重试；`0` 关闭 |
-| `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS` | 单步骤自动恢复次数上限（默认 10） |
+| `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS` | 单步骤自动恢复次数上限（默认 3） |
 | `ANVIL_AUTO_RECOVER_BACKOFF_SECONDS` | 首次退避秒数（默认 120，之后指数增长） |
 | `ANVIL_AUTO_RECOVER_MAX_BACKOFF_SECONDS` | 退避上限（默认 1800 秒） |
 | `ANVIL_RUN_PHASE_STALL_SECONDS` | run 卡在 `projecting` 的重投宽限期 |
