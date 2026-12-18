@@ -54,7 +54,7 @@ Success status: `200`, content type `application/json`, schema `FeatureFlagsOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `PUT /api/v1/features/{key}` — Update Feature Flag
 
@@ -104,7 +104,7 @@ Success status: `200`, content type `application/json`, schema `FeatureFlagOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/features/{key}` — Reset Feature Flag
 
@@ -146,4 +146,4 @@ Success status: `200`, content type `application/json`, schema `FeatureFlagOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |

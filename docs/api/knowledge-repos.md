@@ -49,7 +49,7 @@ Success status: `200`, content type `application/json`, schema `CardTemplateOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/card/validate` — Card Validate
 
@@ -95,7 +95,7 @@ Success status: `200`, content type `application/json`, schema `CardValidateOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/cards` — List Knowledge Cards
 
@@ -155,7 +155,7 @@ Success status: `200`, content type `application/json`, schema `WorkspaceKnowled
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/quality/summary` — Knowledge Quality Summary
 
@@ -198,7 +198,7 @@ Success status: `200`, content type `application/json`, schema `KnowledgeQuality
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/repo-cards` — Repo Card Queue
 
@@ -245,7 +245,7 @@ Success status: `200`, content type `application/json`, schema `RepoCardsOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `PATCH /api/v1/knowledge/repo-cards/{card_id}` — Repo Card Update
 
@@ -292,7 +292,7 @@ Success status: `200`, content type `application/json`, schema `KnowledgeCardOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repo-cards/{card_id}/approve` — Repo Card Approve
 
@@ -337,7 +337,7 @@ Success status: `200`, content type `application/json`, schema `KnowledgeCardOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repo-cards/{card_id}/clean` — Repo Card Clean
 
@@ -383,7 +383,7 @@ Success status: `200`, content type `application/json`, schema `CleanPreviewOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repo-cards/{card_id}/feedback` — Repo Card Feedback
 
@@ -421,7 +421,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repo-cards/{card_id}/reject` — Repo Card Reject
 
@@ -460,7 +460,7 @@ Success status: `200`, content type `application/json`, schema `KnowledgeCardOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repo-cards/{card_id}/review` — Repo Card Review
 
@@ -502,7 +502,7 @@ Success status: `200`, content type `application/json`, schema `ReviewActionOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repo-cards/{card_id}/to-channel` — Repo Card To Channel
 
@@ -545,7 +545,7 @@ Success status: `200`, content type `application/json`, schema `CardTransferOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repo-cards/{card_id}/to-shared` — Repo Card To Shared
 
@@ -582,7 +582,7 @@ Success status: `200`, content type `application/json`, schema `CardTransferOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/repos` — Repo List
 
@@ -624,7 +624,7 @@ Success status: `200`, content type `application/json`, schema `RepoCatalogOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repos` — Repo Create
 
@@ -669,7 +669,7 @@ Success status: `201`, content type `application/json`, schema `TopicRepoOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repos/refresh` — Repo Refresh
 
@@ -701,7 +701,7 @@ Success status: `200`, content type `application/json`, schema `RepoRefreshOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/repos/stats` — Repo Stats
 
@@ -738,7 +738,7 @@ Success status: `200`, content type `application/json`, schema `RepoStatsOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repos/suggest` — Repo Suggest
 
@@ -789,7 +789,7 @@ Success status: `200`, content type `application/json`, schema `RepoSuggestOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/repos/{repo}` — Repo Profile
 
@@ -827,7 +827,7 @@ Success status: `200`, content type `application/json`, schema `RepoProfileOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/repos/{repo}/cards` — Repo Cards
 
@@ -871,7 +871,7 @@ Success status: `200`, content type `application/json`, schema `KnowledgeCardOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repos/{repo}/cards` — Repo Card Create
 
@@ -918,7 +918,7 @@ Success status: `201`, content type `application/json`, schema `KnowledgeCardOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repos/{repo}/lock` — Repo Lock
 
@@ -963,7 +963,7 @@ Success status: `200`, content type `application/json`, schema `TopicRepoOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repos/{repo}/merge` — Repo Merge
 
@@ -1008,7 +1008,7 @@ Success status: `200`, content type `application/json`, schema `TopicRepoOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/knowledge/repos/{repo}/rename` — Repo Rename
 
@@ -1053,7 +1053,7 @@ Success status: `200`, content type `application/json`, schema `TopicRepoOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/review-candidates` — Knowledge Review Candidates
 
@@ -1097,7 +1097,7 @@ Success status: `200`, content type `application/json`, schema `ReviewCandidates
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/stats` — Knowledge Library Stats
 
@@ -1134,7 +1134,7 @@ Success status: `200`, content type `application/json`, schema `KnowledgeLibrary
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/task-cards` — List Task Knowledge Cards
 
@@ -1193,7 +1193,7 @@ Success status: `200`, content type `application/json`, schema `TaskKnowledgePag
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/knowledge/topic-repos` — Topic Repo List
 
@@ -1238,4 +1238,4 @@ Success status: `200`, content type `application/json`, schema `TopicReposOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |

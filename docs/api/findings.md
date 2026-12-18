@@ -87,7 +87,7 @@ Success status: `200`, content type `application/json`, schema `FindingSummaryOu
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings` — Create Finding
 
@@ -158,7 +158,7 @@ Success status: `201`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/batch/confirm` — Confirm Finding Batch
 
@@ -205,7 +205,7 @@ Success status: `200`, content type `application/json`, schema `FindingBatchOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/batch/preview` — Preview Finding Batch
 
@@ -252,7 +252,7 @@ Success status: `200`, content type `application/json`, schema `FindingBatchOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/complete` — Complete Finding Board
 
@@ -300,7 +300,7 @@ Success status: `200`, content type `application/json`, schema `FindingBoardOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/external-submit` — External Submit Findings
 
@@ -351,7 +351,7 @@ Success status: `200`, content type `application/json`, schema `FindingExternalR
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/reopen` — Reopen Finding Board
 
@@ -399,7 +399,7 @@ Success status: `200`, content type `application/json`, schema `FindingBoardOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/findings/schema` — Finding Schema
 
@@ -461,7 +461,7 @@ Success status: `200`, content type `application/json`, schema `FindingSchemaOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/findings/summary` — Finding Summary
 
@@ -514,7 +514,7 @@ Success status: `200`, content type `application/json`, schema `FindingSummaryOu
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/findings/{fid}` — Get Finding
 
@@ -573,7 +573,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `PATCH /api/v1/tasks/{tid}/findings/{fid}` — Update Finding
 
@@ -645,7 +645,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/tasks/{tid}/findings/{fid}` — Delete Finding
 
@@ -672,7 +672,7 @@ Success status: `204`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/findings/{fid}/artifacts` — Get Finding Artifacts
 
@@ -726,7 +726,7 @@ Success status: `200`, content type `application/json`, schema `FindingArtifacts
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/{fid}/confirm` — Confirm Finding
 
@@ -793,7 +793,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/{fid}/contest` — Contest Finding
 
@@ -862,7 +862,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/{fid}/external-submit` — External Submit Finding
 
@@ -923,7 +923,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/{fid}/false-positive` — False Positive Finding
 
@@ -990,7 +990,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/{fid}/reopen` — Reopen Finding
 
@@ -1057,7 +1057,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/{fid}/request-changes` — Request Finding Changes
 
@@ -1124,7 +1124,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/{fid}/resubmit` — Resubmit Finding
 
@@ -1185,7 +1185,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/{fid}/submit` — Submit Finding
 
@@ -1244,7 +1244,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/findings/{fid}/withdraw` — Withdraw Finding
 
@@ -1313,7 +1313,7 @@ Success status: `200`, content type `application/json`, schema `FindingOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/reviewers` — Set Reviewers
 
@@ -1376,7 +1376,7 @@ Success status: `200`, content type `application/json`, schema `FindingSummaryOu
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/tasks/{tid}/reviewers/{role}` — Remove Reviewer
 
@@ -1430,4 +1430,4 @@ Success status: `200`, content type `application/json`, schema `FindingSummaryOu
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |

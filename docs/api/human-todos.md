@@ -59,7 +59,7 @@ Success status: `200`, content type `application/json`, schema `HumanTodosOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/human-todos/{todo_id}` — Get Human Todo
 
@@ -98,7 +98,7 @@ Success status: `200`, content type `application/json`, schema `HumanTodoOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/human-todos/{todo_id}/ack` — Ack Human Todo
 
@@ -136,7 +136,7 @@ Success status: `200`, content type `application/json`, schema `HumanTodoAckOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/human-todos/{todo_id}/dismiss` — Dismiss Human Todo
 
@@ -146,8 +146,6 @@ Success status: `200`, content type `application/json`, schema `HumanTodoAckOut`
 
 Dismiss an open blocker-escalation todo (L2/L3 ``blocker:escalate``).
 
-Other L1/L2/L4 todos still require their own business action.
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -156,12 +154,12 @@ Other L1/L2/L4 todos still require their own business action.
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `HumanTodoDismissIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -185,7 +183,7 @@ Success status: `200`, content type `application/json`, schema `HumanTodoOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/human-todos/{todo_id}/resolve` — Resolve Human Todo
 
@@ -193,7 +191,7 @@ Success status: `200`, content type `application/json`, schema `HumanTodoOut`
 - Tags: `human-todos`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-Resolve an L3 platform-ops todo; L1/L2/L4 must use their own action.
+Resolve an L3 platform-ops todo; L1/L2/L4 use their own action.
 
 #### Parameters
 
@@ -203,12 +201,12 @@ Resolve an L3 platform-ops todo; L1/L2/L4 must use their own action.
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `HumanTodoResolveIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -232,4 +230,4 @@ Success status: `200`, content type `application/json`, schema `HumanTodoOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |

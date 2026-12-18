@@ -1,111 +1,69 @@
-"""#343: operator kill switches — four distinct, individually callable operations.
-
-All writes require a human identity. Every operation emits its own audit event;
-the two global switches never terminate workflows, and workflow pause/terminate
-and snapshot rollback never affect other workflows or roles.
-"""
+"""#343: operator kill switches (thin adapters, #486)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
-
-from ..deps import Auth, get_auth, get_db, require_human
-from ..services import operations, role_space
+from fastapi import APIRouter, Depends
 
 from ..api_models import ContractRouter
+from ..deps import Auth, get_auth, get_db, require_human
+from ..schemas import OperationActionIn
+from ..services.use_cases import operations as operations_use_cases
+from .use_case_adapter import principal_of
 
 router = ContractRouter()
 
 
-def _actor(auth: Auth) -> str:
-    if auth.test_bypass or auth.role in (None, "", "human"):
-        return "human"
-    return str(auth.role)
-
-
-def _reason(body: dict | None) -> str | None:
-    if not isinstance(body, dict):
-        return None
-    reason = body.get("reason")
-    return str(reason) if reason else None
-
-
 @router.get("/operations/status")
 def get_operations_status(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """Current state of the two global switches (workflow ops are per-id)."""
-    return operations.status(conn)
+    return operations_use_cases.status(conn, principal_of(auth))
 
 
 @router.post("/operations/cycles/stop")
-def stop_cycles(body: dict | None = None, conn=Depends(get_db),
-                auth: Auth = Depends(require_human)):
-    """Stop new RSI cycles/evaluation; publishing and workflows keep working."""
-    return operations.stop_cycles(
-        conn, actor=_actor(auth), reason=_reason(body))
+def stop_cycles(body: OperationActionIn | None = None,
+                conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    return operations_use_cases.switch(
+        conn, principal_of(auth), "cycles.stop", body)
 
 
 @router.post("/operations/cycles/resume")
-def resume_cycles(body: dict | None = None, conn=Depends(get_db),
-                  auth: Auth = Depends(require_human)):
-    return operations.resume_cycles(
-        conn, actor=_actor(auth), reason=_reason(body))
+def resume_cycles(body: OperationActionIn | None = None,
+                  conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    return operations_use_cases.switch(
+        conn, principal_of(auth), "cycles.resume", body)
 
 
 @router.post("/operations/publishing/stop")
-def stop_publishing(body: dict | None = None, conn=Depends(get_db),
-                    auth: Auth = Depends(require_human)):
-    """Stop new snapshot publishes; in-flight workflows are not terminated."""
-    return operations.stop_publishing(
-        conn, actor=_actor(auth), reason=_reason(body))
+def stop_publishing(body: OperationActionIn | None = None,
+                    conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    return operations_use_cases.switch(
+        conn, principal_of(auth), "publishing.stop", body)
 
 
 @router.post("/operations/publishing/resume")
-def resume_publishing(body: dict | None = None, conn=Depends(get_db),
-                      auth: Auth = Depends(require_human)):
-    return operations.resume_publishing(
-        conn, actor=_actor(auth), reason=_reason(body))
+def resume_publishing(body: OperationActionIn | None = None,
+                      conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    return operations_use_cases.switch(
+        conn, principal_of(auth), "publishing.resume", body)
 
 
 @router.post("/operations/workflows/{wid}/pause")
-def pause_workflow(wid: str, body: dict | None = None, conn=Depends(get_db),
-                   auth: Auth = Depends(require_human)):
-    """Pause one workflow; its role->snapshot map is never switched."""
-    try:
-        return operations.pause_workflow(
-            conn, wid, reason=_reason(body) or "operator_requested",
-            actor=_actor(auth))
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+def pause_workflow(wid: str, body: OperationActionIn | None = None,
+                   conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    return operations_use_cases.pause_workflow(
+        conn, principal_of(auth), wid, body)
 
 
 @router.post("/operations/workflows/{wid}/terminate")
-def terminate_workflow(wid: str, body: dict | None = None,
+def terminate_workflow(wid: str, body: OperationActionIn | None = None,
                        conn=Depends(get_db),
                        auth: Auth = Depends(require_human)):
-    """Terminate one workflow; other workflows and versions are untouched."""
-    try:
-        return operations.terminate_workflow(
-            conn, wid, reason=_reason(body) or "operator_requested",
-            actor=_actor(auth))
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return operations_use_cases.terminate_workflow(
+        conn, principal_of(auth), wid, body)
 
 
 @router.post("/operations/roles/{slug}/rollback/{version}")
-def rollback_role(slug: str, version: int, body: dict | None = None,
+def rollback_role(slug: str, version: int,
+                  body: OperationActionIn | None = None,
                   conn=Depends(get_db),
                   auth: Auth = Depends(require_human)):
-    """Roll new-workflow defaults back to a prior published snapshot."""
-    data = body if isinstance(body, dict) else {}
-    kwargs: dict = {}
-    if "expected_version" in data:
-        kwargs["expected_version"] = data["expected_version"]
-    try:
-        return operations.rollback_role(
-            conn, slug, version, actor=_actor(auth),
-            reason=_reason(data), **kwargs)
-    except role_space.PublishConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return operations_use_cases.rollback_role(
+        conn, principal_of(auth), slug, version, body)

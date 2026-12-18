@@ -768,10 +768,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Assign Roles
-         * @description 绑定任务参与角色（团队协作，多角色）。body: {roles: [slug, ...]}
-         */
+        /** Assign Roles */
         post: operations["assign_roles_api_v1_tasks__tid__assign_post"];
         delete?: never;
         options?: never;
@@ -788,15 +785,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Assign Existing Roles
-         * @description 规划者追加**现有角色**；已有 Roster 时先提交角色追加提案给 human。
-         *
-         *     - 空 Roster：planner/onboarding 可直接绑定，不需要 HITL。
-         *     - 已有 Roster：只追加新角色（不替换、不移除）；新增项必须来自 human 已批准的
-         *       `role_suggestion`（apply_mode=authorize）提案。没有批准时自动创建/更新提案并
-         *       @human，返回 202；human 反馈/批准后 planner 重试本接口即可。
-         */
+        /** Assign Existing Roles */
         post: operations["assign_existing_roles_api_v1_tasks__tid__assign_existing_post"];
         delete?: never;
         options?: never;
@@ -813,11 +802,7 @@ export interface paths {
         };
         /**
          * List Tasks Page
-         * @description 任务列表紧凑投影 + 游标分页 (#449)。
-         *
-         *     默认只返回活跃窗口（未归档的 todo/in_progress/in_review），历史
-         *     done/closed 用 ``scope=history`` 或 ``status=`` 查看，归档用
-         *     ``scope=archived``。旧的 ``GET /tasks`` 保留给 CLI/旧调用方兼容。
+         * @description 任务列表紧凑投影 + 游标分页 (#449).
          */
         get: operations["list_tasks_page_api_v1_tasks_page_get"];
         put?: never;
@@ -835,13 +820,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Task Status Summary
-         * @description 大厅/任务卡用的批量角色状态源：当前 workflow + 每角色最近一次 run。
-         *
-         *     只返回展示所需字段；前端 taskRoleState 需要 workflow（失败/返工/等待人工）和
-         *     最近 run（包括 completed/failed 等终态），不能只依赖 active runs。
-         */
+        /** Task Status Summary */
         get: operations["task_status_summary_api_v1_tasks_status_summary_get"];
         put?: never;
         post?: never;
@@ -858,10 +837,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Task Role States Batch
-         * @description 批量角色状态（Lobby/列表页）；按任务读取权限过滤。
-         */
+        /** Task Role States Batch */
         get: operations["task_role_states_batch_api_v1_tasks_role_states_get"];
         put?: never;
         post?: never;
@@ -878,10 +854,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Task Role States
-         * @description 任务内角色状态（服务端单一推导）；前端只做标签/颜色映射。
-         */
+        /** Task Role States */
         get: operations["task_role_states_api_v1_tasks__tid__role_states_get"];
         put?: never;
         post?: never;
@@ -905,9 +878,6 @@ export interface paths {
         /**
          * Delete Task
          * @description 物理删除任务（含 runs/评论/依赖）。有活跃 run 或子任务时需 force=true。
-         *
-         *     数据库状态迁移同步完成并立即返回；大 workspace/worktree/日志清理在后台
-         *     job 中异步执行（可在响应头 ``X-Anvil-Job-Id`` 或 ``GET /jobs`` 查询/重试）。
          */
         delete: operations["delete_task_api_v1_tasks__tid__delete"];
         options?: never;
@@ -1051,10 +1021,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Explain Task Knowledge
-         * @description 解释该任务起始上下文会带哪些知识（检索 scope/绑定/主题卡片）。
-         */
+        /** Explain Task Knowledge */
         get: operations["explain_task_knowledge_api_v1_tasks__tid__knowledge_explain_get"];
         put?: never;
         post?: never;
@@ -1091,10 +1058,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Approve Task Knowledge
-         * @description 人工批准任务级知识草稿（proposed → active）。
-         */
+        /** Approve Task Knowledge */
         post: operations["approve_task_knowledge_api_v1_tasks__tid__knowledge__kid__approve_post"];
         delete?: never;
         options?: never;
@@ -1116,10 +1080,7 @@ export interface paths {
         delete: operations["delete_task_knowledge_api_v1_tasks__tid__knowledge__kid__delete"];
         options?: never;
         head?: never;
-        /**
-         * Update Task Knowledge
-         * @description 人工补全 proposed 任务知识，用于批准或晋升前修订。
-         */
+        /** Update Task Knowledge */
         patch: operations["update_task_knowledge_api_v1_tasks__tid__knowledge__kid__patch"];
         trace?: never;
     };
@@ -1132,10 +1093,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Promote Task Knowledge
-         * @description 任务级知识卡 → 主题知识库草稿（人工/角色都可 propose，人工批准生效）。
-         */
+        /** Promote Task Knowledge */
         post: operations["promote_task_knowledge_api_v1_tasks__tid__knowledge__kid__promote_post"];
         delete?: never;
         options?: never;
@@ -1351,10 +1309,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Reauto Task Knowledge Repos
-         * @description 人工重新识别：解除锁定并重跑 deterministic 匹配；保留 human/cindy 行。
-         */
+        /** Reauto Task Knowledge Repos */
         post: operations["reauto_task_knowledge_repos_api_v1_tasks__tid__knowledge_repos_auto_post"];
         delete?: never;
         options?: never;
@@ -1488,10 +1443,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Task Subagents
-         * @description 该任务相关 run 的运行时子代理观测记录（只读，不参与调度）。
-         */
+        /** List Task Subagents */
         get: operations["list_task_subagents_api_v1_tasks__tid__subagents_get"];
         put?: never;
         post?: never;
@@ -1508,10 +1460,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Children
-         * @description 委派/派遣子任务的统一投影（relation_type 区分行为，字段归一）。
-         */
+        /** List Children */
         get: operations["list_children_api_v1_tasks__tid__children_get"];
         put?: never;
         post?: never;
@@ -1528,10 +1477,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Delegations
-         * @description 父任务下的委派工单（含旧子任务），供「委派」页签/step 详情使用。
-         */
+        /** List Delegations */
         get: operations["list_delegations_api_v1_tasks__tid__delegations_get"];
         put?: never;
         post?: never;
@@ -1548,16 +1494,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Delegation Requests
-         * @description 结构化委派请求列表：PM 发起的 pending 请求对任务参与者可见。
-         */
+        /** List Delegation Requests */
         get: operations["list_delegation_requests_api_v1_tasks__tid__delegation_requests_get"];
         put?: never;
-        /**
-         * Create Delegation Request
-         * @description PM/协调者登记结构化委派请求：不创建 tasks 行，只唤醒父 step 角色。
-         */
+        /** Create Delegation Request */
         post: operations["create_delegation_request_api_v1_tasks__tid__delegation_requests_post"];
         delete?: never;
         options?: never;
@@ -1608,10 +1548,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Withdraw Delegation
-         * @description 发布者在负责人提交前撤回未开始的委派；子任务 closed，父步骤门释放。
-         */
+        /** Withdraw Delegation */
         post: operations["withdraw_delegation_api_v1_tasks__tid__delegation_withdraw_post"];
         delete?: never;
         options?: never;
@@ -1628,10 +1565,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Accept Covered Delegation
-         * @description 发布者把尚未提交的委派按「已被覆盖」验收；子任务 done，父步骤继续。
-         */
+        /** Accept Covered Delegation */
         post: operations["accept_covered_delegation_api_v1_tasks__tid__delegation_accept_covered_post"];
         delete?: never;
         options?: never;
@@ -1648,10 +1582,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Context Note Task
-         * @description 写 task-wide 系统备注，供未来 slice/step 带入上下文；不唤醒任何角色。
-         */
+        /** Context Note Task */
         post: operations["context_note_task_api_v1_tasks__tid__note_post"];
         delete?: never;
         options?: never;
@@ -1685,10 +1616,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Mention Task
-         * @description @提及某角色，注入注意事项/上下文；@的是角色时唤醒该角色（raft inbox：@ 即拉入）。
-         */
+        /** Mention Task */
         post: operations["mention_task_api_v1_tasks__tid__mention_post"];
         delete?: never;
         options?: never;
@@ -1711,7 +1639,7 @@ export interface paths {
         head?: never;
         /**
          * Edit Task Mention
-         * @description 作者编辑自己仍 live 的整条提及消息（保留 activity id，多收件人一起更新）。
+         * @description Author edits their still-live mention (keeps activity id).
          */
         patch: operations["edit_task_mention_api_v1_tasks__tid__mentions__mention_id__patch"];
         trace?: never;
@@ -1727,7 +1655,7 @@ export interface paths {
         put?: never;
         /**
          * Withdraw Task Mention
-         * @description 作者撤回自己仍 live 的整条提及消息；抑制所有未响应投递并解除待办。
+         * @description Author withdraws their still-live mention.
          */
         post: operations["withdraw_task_mention_api_v1_tasks__tid__mentions__mention_id__withdraw_post"];
         delete?: never;
@@ -1745,7 +1673,7 @@ export interface paths {
         };
         /**
          * List Decisions
-         * @description Slice 级决策请求：pending / answered / superseded / cancelled。
+         * @description Slice-level decision requests.
          */
         get: operations["list_decisions_api_v1_tasks__tid__decisions_get"];
         put?: never;
@@ -1765,10 +1693,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Plan Task
-         * @description P1-0 计划先行：唤醒 planner 角色生成工作流草案（只拉起 planner，其余角色等批准后按依赖自动派发）。
-         */
+        /** Plan Task */
         post: operations["plan_task_api_v1_tasks__tid__plan_post"];
         delete?: never;
         options?: never;
@@ -1785,15 +1710,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Dispatch Task
-         * @description 派发任务（owner 2026-10-19 计划先行默认化）。
-         *
-         *     - 多角色任务 → 先唤醒 onboarding 助理（Cindy）分析任务并设计工作流；
-         *       草案进入人工审批（收件箱），批准后子任务按依赖自动派发。
-         *     - 单角色 / 关闭 onboarding → 直接唤醒参与角色。
-         *     - 已有待审草案 → 返回 pending_review（不重复规划）。
-         */
+        /** Dispatch Task */
         post: operations["dispatch_task_api_v1_tasks__tid__dispatch_post"];
         delete?: never;
         options?: never;
@@ -1808,10 +1725,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Clarification
-         * @description 读取任务简报与澄清状态。
-         */
+        /** Get Clarification */
         get: operations["get_clarification_api_v1_tasks__tid__clarification_get"];
         put?: never;
         post?: never;
@@ -1828,10 +1742,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Clarification Ledger
-         * @description 读取任务的澄清记录（轮次 + 题目）；权限与任务时间线一致。
-         */
+        /** Get Clarification Ledger */
         get: operations["get_clarification_ledger_api_v1_tasks__tid__clarification_ledger_get"];
         put?: never;
         post?: never;
@@ -1850,10 +1761,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Start Clarification
-         * @description human 主动开始/重新开始首次规划前的澄清。
-         */
+        /** Start Clarification */
         post: operations["start_clarification_api_v1_tasks__tid__clarification_start_post"];
         delete?: never;
         options?: never;
@@ -1869,10 +1777,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /**
-         * Save Clarification Draft
-         * @description Cindy 通过 CLI 更新简报草稿；human 也可代写。
-         */
+        /** Save Clarification Draft */
         put: operations["save_clarification_draft_api_v1_tasks__tid__clarification_draft_put"];
         post?: never;
         delete?: never;
@@ -1890,10 +1795,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Validate Clarification Draft
-         * @description 只读校验简报草稿：返回与保存/确认一致的后端权威门控结果。
-         */
+        /** Validate Clarification Draft */
         post: operations["validate_clarification_draft_api_v1_tasks__tid__clarification_draft_validate_post"];
         delete?: never;
         options?: never;
@@ -1910,14 +1812,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Accept Clarification Questions
-         * @description human 显式接受非阻塞开放问题；返回最新 BriefState 投影。
-         *
-         *     ``question_ids`` omitted/null accepts every open question; explicit empty
-         *     ``[]`` accepts none. Optional ``expected_version`` rejects concurrent
-         *     changes with 409.
-         */
+        /** Accept Clarification Questions */
         post: operations["accept_clarification_questions_api_v1_tasks__tid__clarification_questions_accept_post"];
         delete?: never;
         options?: never;
@@ -1934,13 +1829,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Resolve Clarification Question
-         * @description Cindy（任务 planner）按 id 收束已答复问题；human 也可显式收束。
-         *
-         *     必须提供指向简报内容字段的 ``folded_into``；blocking 问题在无 human
-         *     回答或 human 编辑依据时拒绝 Cindy 单方面收束。
-         */
+        /** Resolve Clarification Question */
         post: operations["resolve_clarification_question_api_v1_tasks__tid__clarification_questions_resolve_post"];
         delete?: never;
         options?: never;
@@ -1957,14 +1846,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Confirm Clarification
-         * @description human 确认简报：写版本/强度，自动启动 planner run。
-         *
-         *     规范接受意图为 ``accept_open`` / ``accept_open_question_ids``；旧客户端
-         *     的 ``acknowledge_open_questions=true`` 作为兼容别名映射为 ``accept_open``。
-         *     可选 ``expected_version`` 与当前版本不一致时返回 409。
-         */
+        /** Confirm Clarification */
         post: operations["confirm_clarification_api_v1_tasks__tid__clarification_confirm_post"];
         delete?: never;
         options?: never;
@@ -1981,10 +1863,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Skip Clarification
-         * @description human 跳过澄清：按今天的行为启动 planner（无简报）。
-         */
+        /** Skip Clarification */
         post: operations["skip_clarification_api_v1_tasks__tid__clarification_skip_post"];
         delete?: never;
         options?: never;
@@ -2000,14 +1879,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /**
-         * Edit Clarification Brief
-         * @description human 编辑已确认简报；有活跃 planner run / pending 草案时拒绝。
-         *
-         *     编辑成功后做源头处理：失败且待恢复的 planner run 会被取代（自动恢复不再
-         *     按旧简报规划）；任务仍没有 workflow 时直接新起规划，避免「报错了但没有
-         *     出路」。已有 workflow 时只更新简报，重排由 human 显式触发。
-         */
+        /** Edit Clarification Brief */
         put: operations["edit_clarification_brief_api_v1_tasks__tid__clarification_brief_put"];
         post?: never;
         delete?: never;
@@ -2023,10 +1895,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Preview Workspace Brief
-         * @description human 只读查看工作区 brief.json；不写 DB、不自动导入。
-         */
+        /** Preview Workspace Brief */
         get: operations["preview_workspace_brief_api_v1_tasks__tid__clarification_workspace_brief_get"];
         put?: never;
         post?: never;
@@ -2045,10 +1914,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Import Workspace Brief
-         * @description human 查看后导入为草稿；必须显式 reviewed=true，导入后仍需结构化确认。
-         */
+        /** Import Workspace Brief */
         post: operations["import_workspace_brief_api_v1_tasks__tid__clarification_import_post"];
         delete?: never;
         options?: never;
@@ -2102,10 +1968,7 @@ export interface paths {
         put?: never;
         /**
          * Create Dispatch
-         * @description 创建一张来源 task 下的**派遣子任务**（不是 delegation，也不是顶层任务）。
-         *
-         *     与现有 `POST /{tid}/dispatch`（启动/规划）区分：这里的目标角色在全新上下文
-         *     工作，来源 task 只保留软关联，不阻塞、不共享对话。
+         * @description Create a dispatch child task under the source task.
          */
         post: operations["create_dispatch_api_v1_tasks__tid__dispatches_post"];
         delete?: never;
@@ -2143,10 +2006,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Consume Delegation Request
-         * @description 父 step 角色消费请求并创建 delegation（谁委派谁创建）。
-         */
+        /** Consume Delegation Request */
         post: operations["consume_delegation_request_api_v1_delegation_requests__rid__consume_post"];
         delete?: never;
         options?: never;
@@ -2551,10 +2411,6 @@ export interface paths {
         /**
          * Get Inbox
          * @description 聚合人类决策点（L1/L2）；L4 仅通知不进入收件箱。
-         *
-         *     ``count`` 只统计需要人类动作的条目；``notice_count`` 保留兼容值 0。
-         *     L4 记录仍在 ``/human-todos``、时间线与审计中；旧通知的已阅仍可通过
-         *     ``POST /inbox/ack`` 完成。
          */
         get: operations["get_inbox_api_v1_inbox_get"];
         put?: never;
@@ -2633,7 +2489,7 @@ export interface paths {
         put?: never;
         /**
          * Resolve Human Todo
-         * @description Resolve an L3 platform-ops todo; L1/L2/L4 must use their own action.
+         * @description Resolve an L3 platform-ops todo; L1/L2/L4 use their own action.
          */
         post: operations["resolve_human_todo_api_v1_human_todos__todo_id__resolve_post"];
         delete?: never;
@@ -2654,8 +2510,6 @@ export interface paths {
         /**
          * Dismiss Human Todo
          * @description Dismiss an open blocker-escalation todo (L2/L3 ``blocker:escalate``).
-         *
-         *     Other L1/L2/L4 todos still require their own business action.
          */
         post: operations["dismiss_human_todo_api_v1_human_todos__todo_id__dismiss_post"];
         delete?: never;
@@ -2811,10 +2665,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Task Workflow Summary
-         * @description Compact workflow polling payload (#448): no definition or heavy detail.
-         */
+        /** Get Task Workflow Summary */
         get: operations["get_task_workflow_summary_api_v1_tasks__tid__workflow_summary_get"];
         put?: never;
         post?: never;
@@ -2848,10 +2699,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Task Workflows
-         * @description 任务的执行历史；旧执行保留为 terminated，不覆盖。
-         */
+        /** List Task Workflows */
         get: operations["list_task_workflows_api_v1_tasks__tid__workflows_get"];
         put?: never;
         post?: never;
@@ -2885,12 +2733,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Slices
-         * @description Slice/cycle 只读模型：每行 step 一个 slice，cycle_key 分组为 cycle。
-         *
-         *     契约保持可扩展；loop、cycle 规格与 pending 决策字段由 read_model 填充。
-         */
+        /** Get Slices */
         get: operations["get_slices_api_v1_workflows__wid__slices_get"];
         put?: never;
         post?: never;
@@ -2907,13 +2750,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Execution Cycles
-         * @description Canonical execution Cycles with status aggregated from Slice statuses.
-         *
-         *     v1.8x #227: address cycles by ``cycle_id``; ``cycle_key`` is a response
-         *     label only and is rejected as a request filter.
-         */
+        /** Get Execution Cycles */
         get: operations["get_execution_cycles_api_v1_workflows__wid__cycles_get"];
         put?: never;
         post?: never;
@@ -2930,10 +2767,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Execution Slices
-         * @description Canonical execution Slices; flat Slices have a null Cycle.
-         */
+        /** Get Execution Slices */
         get: operations["get_execution_slices_api_v1_workflows__wid__execution_slices_get"];
         put?: never;
         post?: never;
@@ -2967,10 +2801,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Check Ledger
-         * @description 结构化检查台账与 GLOSSARY 指标报告（N_total / 有效红 / 可机械化等）。
-         */
+        /** Get Check Ledger */
         get: operations["get_check_ledger_api_v1_workflows__wid__check_ledger_get"];
         put?: never;
         post?: never;
@@ -3072,10 +2903,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Download Replay Log
-         * @description Export the complete task replay (metadata + workflow + event stream) as .log.
-         */
+        /** Download Replay Log */
         get: operations["download_replay_log_api_v1_tasks__tid__replay_log_get"];
         put?: never;
         post?: never;
@@ -3129,10 +2957,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Restart Workflow
-         * @description Terminate the current execution and start a new one with the same definition.
-         */
+        /** Restart Workflow */
         post: operations["restart_workflow_api_v1_tasks__tid__workflow_restart_post"];
         delete?: never;
         options?: never;
@@ -3147,10 +2972,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Workflow Weight
-         * @description Requested (task) vs effective (workflow) weight — one authority each.
-         */
+        /** Get Workflow Weight */
         get: operations["get_workflow_weight_api_v1_tasks__tid__workflow_weight_get"];
         put?: never;
         /** Set Workflow Weight */
@@ -3203,10 +3025,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Packet
-         * @description Gate/decision review packet + immutable decisions.
-         */
+        /** Get Packet */
         get: operations["get_packet_api_v1_workflows__wid__steps__sid__packet_get"];
         put?: never;
         post?: never;
@@ -3225,10 +3044,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Refresh Packet
-         * @description Rebuild the packet from the latest step evidence (human action).
-         */
+        /** Refresh Packet */
         post: operations["refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post"];
         delete?: never;
         options?: never;
@@ -3245,10 +3061,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Submit Step
-         * @description 角色提交当前步骤（anvil step submit）。
-         */
+        /** Submit Step */
         post: operations["submit_step_api_v1_workflows__wid__steps__sid__submit_post"];
         delete?: never;
         options?: never;
@@ -3265,10 +3078,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Decide Step
-         * @description decision 步骤由决策角色 approve/reject（anvil step decide）。
-         */
+        /** Decide Step */
         post: operations["decide_step_api_v1_workflows__wid__steps__sid__decide_post"];
         delete?: never;
         options?: never;
@@ -3285,10 +3095,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Escalate Step
-         * @description AI decider escalates a decision to a human with a reason/triggers.
-         */
+        /** Escalate Step */
         post: operations["escalate_step_api_v1_workflows__wid__steps__sid__escalate_post"];
         delete?: never;
         options?: never;
@@ -3305,12 +3112,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Replan Step
-         * @description 显式 replan：重开切片 scope，记录原因与新旧 spec 哈希。
-         *
-         *     弱化 diff 或第二次 replan 需要由 human 身份批准；旧红/绿证据作废。
-         */
+        /** Replan Step */
         post: operations["replan_step_api_v1_workflows__wid__steps__sid__replan_post"];
         delete?: never;
         options?: never;
@@ -3327,10 +3129,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Plan Step
-         * @description plan_slices 步骤由执行角色提交切片计划（anvil step plan）。
-         */
+        /** Plan Step */
         post: operations["plan_step_api_v1_workflows__wid__steps__sid__plan_post"];
         delete?: never;
         options?: never;
@@ -3347,10 +3146,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Review Step
-         * @description 人工审核 gate 步骤（通过/驳回）。
-         */
+        /** Review Step */
         post: operations["review_step_api_v1_workflows__wid__steps__sid__review_post"];
         delete?: never;
         options?: never;
@@ -3367,10 +3163,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Retry Step
-         * @description 人工重试失败/驳回的步骤。
-         */
+        /** Retry Step */
         post: operations["retry_step_api_v1_workflows__wid__steps__sid__retry_post"];
         delete?: never;
         options?: never;
@@ -3385,10 +3178,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Flat Slices
-         * @description v1.8x flat execution read model; flat Slices have no cycle.
-         */
+        /** List Flat Slices */
         get: operations["list_flat_slices_api_v1_workflows__wid__flat_slices_get"];
         put?: never;
         post?: never;
@@ -3405,10 +3195,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Workflow Contract
-         * @description Contract-layer read model: Logical Step + Role, no cycles.
-         */
+        /** Get Workflow Contract */
         get: operations["get_workflow_contract_api_v1_workflows__wid__contract_get"];
         put?: never;
         post?: never;
@@ -3427,10 +3214,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Bind Workflow Roles
-         * @description Write the single canonical Meeple->Role binding for the workflow.
-         */
+        /** Bind Workflow Roles */
         post: operations["bind_workflow_roles_api_v1_workflows__wid__bind_roles_post"];
         delete?: never;
         options?: never;
@@ -3471,10 +3255,7 @@ export interface paths {
          */
         get: operations["list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get"];
         put?: never;
-        /**
-         * Submit Cycle Split Plan
-         * @description Producer submits a Cycle Split Plan (validated, not yet published).
-         */
+        /** Submit Cycle Split Plan */
         post: operations["submit_cycle_split_plan_api_v1_workflows__wid__cycle_split_plans_post"];
         delete?: never;
         options?: never;
@@ -3491,10 +3272,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Publish Cycle Split Plan
-         * @description Publish a validated plan; cycles + materials become visible together.
-         */
+        /** Publish Cycle Split Plan */
         post: operations["publish_cycle_split_plan_api_v1_cycle_split_plans__plan_id__publish_post"];
         delete?: never;
         options?: never;
@@ -3560,10 +3338,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Entry Materials
-         * @description Entry materials with this Slice/attempt's delivery and read facts.
-         */
+        /** Get Entry Materials */
         get: operations["get_entry_materials_api_v1_slices__sid__entry_materials_get"];
         put?: never;
         post?: never;
@@ -3582,10 +3357,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Record Entry Material Delivery
-         * @description Record the engine's inline/reference delivery of one entry material.
-         */
+        /** Record Entry Material Delivery */
         post: operations["record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post"];
         delete?: never;
         options?: never;
@@ -3602,10 +3374,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Record Entry Material Read
-         * @description Record an actual read; a listed reference alone is not a read.
-         */
+        /** Record Entry Material Read */
         post: operations["record_entry_material_read_api_v1_slices__sid__entry_material_reads_post"];
         delete?: never;
         options?: never;
@@ -3622,10 +3391,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Submit Working Set
-         * @description First-Slice completion gate: reads required, then structural publish.
-         */
+        /** Submit Working Set */
         post: operations["submit_working_set_api_v1_slices__sid__working_set_post"];
         delete?: never;
         options?: never;
@@ -3642,10 +3408,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Bind Working Set
-         * @description Bind one published Working Set version for a subsequent Slice.
-         */
+        /** Bind Working Set */
         post: operations["bind_working_set_api_v1_slices__sid__working_set_binding_post"];
         delete?: never;
         options?: never;
@@ -3679,10 +3442,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Approve Workflow Revision
-         * @description Human-only approval of the latest workflow revision.
-         */
+        /** Approve Workflow Revision */
         post: operations["approve_workflow_revision_api_v1_workflows__wid__approve_post"];
         delete?: never;
         options?: never;
@@ -3699,10 +3459,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Reject Workflow Revision
-         * @description Human-only rejection of the latest draft workflow revision.
-         */
+        /** Reject Workflow Revision */
         post: operations["reject_workflow_revision_api_v1_workflows__wid__reject_post"];
         delete?: never;
         options?: never;
@@ -5501,10 +5258,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Operations Status
-         * @description Current state of the two global switches (workflow ops are per-id).
-         */
+        /** Get Operations Status */
         get: operations["get_operations_status_api_v1_operations_status_get"];
         put?: never;
         post?: never;
@@ -5523,10 +5277,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Stop Cycles
-         * @description Stop new RSI cycles/evaluation; publishing and workflows keep working.
-         */
+        /** Stop Cycles */
         post: operations["stop_cycles_api_v1_operations_cycles_stop_post"];
         delete?: never;
         options?: never;
@@ -5560,10 +5311,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Stop Publishing
-         * @description Stop new snapshot publishes; in-flight workflows are not terminated.
-         */
+        /** Stop Publishing */
         post: operations["stop_publishing_api_v1_operations_publishing_stop_post"];
         delete?: never;
         options?: never;
@@ -5597,10 +5345,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Pause Workflow
-         * @description Pause one workflow; its role->snapshot map is never switched.
-         */
+        /** Pause Workflow */
         post: operations["pause_workflow_api_v1_operations_workflows__wid__pause_post"];
         delete?: never;
         options?: never;
@@ -5617,10 +5362,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Terminate Workflow
-         * @description Terminate one workflow; other workflows and versions are untouched.
-         */
+        /** Terminate Workflow */
         post: operations["terminate_workflow_api_v1_operations_workflows__wid__terminate_post"];
         delete?: never;
         options?: never;
@@ -5637,10 +5379,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Rollback Role
-         * @description Roll new-workflow defaults back to a prior published snapshot.
-         */
+        /** Rollback Role */
         post: operations["rollback_role_api_v1_operations_roles__slug__rollback__version__post"];
         delete?: never;
         options?: never;
@@ -7316,13 +7055,7 @@ export interface paths {
         /** List Drafts */
         get: operations["list_drafts_api_v1_board_drafts_get"];
         put?: never;
-        /**
-         * Create Draft
-         * @description agent（planner）或人提交工作流草案（P1-0 计划先行）。
-         *
-         *     source_task 关联发起任务；approve 后子任务落其下并按依赖自动派发。
-         *     agent 会话只能为自身绑定任务创建草案（防跨任务写入）。
-         */
+        /** Create Draft */
         post: operations["create_draft_api_v1_board_drafts_post"];
         delete?: never;
         options?: never;
@@ -7357,13 +7090,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Validate Draft
-         * @description Dry-run the exact draft-creation constraints without writing.
-         *
-         *     A planner must get ``ok`` here before creating the draft and asking a human
-         *     to review it, so validation errors do not surface as approval-time 409s.
-         */
+        /** Validate Draft */
         post: operations["validate_draft_api_v1_board_drafts_validate_post"];
         delete?: never;
         options?: never;
@@ -7378,10 +7105,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Draft Participants
-         * @description 审批前预览：workflow 角色与任务参与者的差异（add/missing/invalid）。
-         */
+        /** Draft Participants */
         get: operations["draft_participants_api_v1_board_drafts__did__participants_get"];
         put?: never;
         post?: never;
@@ -8073,6 +7797,21 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActionCardCreateIn */
+        ActionCardCreateIn: {
+            /** Task Id */
+            task_id?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            } | null;
+            /** Reason */
+            reason?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ActionCardOut */
         ActionCardOut: {
             /** Id */
@@ -8118,6 +7857,21 @@ export interface components {
             } | unknown[] | null;
             /** Created At */
             created_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** AgentInboxCommitIn */
+        AgentInboxCommitIn: {
+            /** Task Id */
+            task_id?: string | null;
+            /** Task Wide */
+            task_wide?: boolean | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Up To */
+            up_to?: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -8233,6 +7987,28 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** BindRolesIn */
+        BindRolesIn: {
+            /** Meeple Role Binding */
+            meeple_role_binding?: {
+                [key: string]: unknown;
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BoardApproveIn */
+        BoardApproveIn: {
+            /** Draft Ids */
+            draft_ids?: string[] | null;
+            /** Restart Running */
+            restart_running?: boolean | null;
+            /** Restart Reason */
+            restart_reason?: string | null;
+            /** Restart Note */
+            restart_note?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** BoardApproveOut */
         BoardApproveOut: {
             /** Landed */
@@ -8247,6 +8023,36 @@ export interface components {
             role_suggestions?: {
                 [key: string]: unknown;
             } | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BoardDecomposeIn */
+        BoardDecomposeIn: {
+            /** Goal */
+            goal?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
+            /** Created By */
+            created_by?: string | null;
+            /** Template */
+            template?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BoardDraftCreateIn */
+        BoardDraftCreateIn: {
+            /** Goal */
+            goal?: string | null;
+            /** Tree */
+            tree?: {
+                [key: string]: unknown;
+            } | null;
+            /** Source Task */
+            source_task?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
+            /** Kind */
+            kind?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -8281,6 +8087,36 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** BoardDraftUpdateIn */
+        BoardDraftUpdateIn: {
+            /** Tree */
+            tree?: {
+                [key: string]: unknown;
+            } | null;
+            /** Goal */
+            goal?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BoardDraftValidateIn */
+        BoardDraftValidateIn: {
+            /** Tree */
+            tree?: {
+                [key: string]: unknown;
+            } | null;
+            /** Source Task */
+            source_task?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Goal */
+            goal?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** BoardParticipantsOut */
         BoardParticipantsOut: {
             /** Roles */
@@ -8295,6 +8131,15 @@ export interface components {
             invalid?: string[];
             /** Uncovered */
             uncovered?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** BoardRejectIn */
+        BoardRejectIn: {
+            /** Draft Id */
+            draft_id?: string | null;
+            /** Feedback */
+            feedback?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -8570,6 +8415,19 @@ export interface components {
             /** Work Class */
             work_class?: ("execution" | "closeout" | "verification") | null;
         };
+        /** ClarificationAcceptQuestionsIn */
+        ClarificationAcceptQuestionsIn: {
+            /** Question Ids */
+            question_ids?: string[] | null;
+            /** Question Id */
+            question_id?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Expected Version */
+            expected_version?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationActionHintOut */
         ClarificationActionHintOut: {
             /**
@@ -8629,6 +8487,19 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ClarificationBriefEditIn */
+        ClarificationBriefEditIn: {
+            /** Brief */
+            brief?: {
+                [key: string]: unknown;
+            } | null;
+            /** Reason */
+            reason?: string | null;
+            /** Expected Version */
+            expected_version?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationBriefOut */
         ClarificationBriefOut: {
             /** Goal */
@@ -8683,6 +8554,29 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ClarificationConfirmIn */
+        ClarificationConfirmIn: {
+            /** Brief */
+            brief?: {
+                [key: string]: unknown;
+            } | null;
+            /** Weight */
+            weight?: unknown;
+            /** Plan Shape */
+            plan_shape?: unknown;
+            /** Accept Open */
+            accept_open?: boolean | null;
+            /** Acknowledge Open Questions */
+            acknowledge_open_questions?: boolean | null;
+            /** Accept Open Question Ids */
+            accept_open_question_ids?: string[] | null;
+            /** Expected Version */
+            expected_version?: number | null;
+            /** Reason */
+            reason?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationCoverageGapOut */
         ClarificationCoverageGapOut: {
             /** Dimension */
@@ -8714,6 +8608,21 @@ export interface components {
              * @default 0
              */
             unclassified_questions: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationDraftIn */
+        ClarificationDraftIn: {
+            /** Brief */
+            brief?: {
+                [key: string]: unknown;
+            } | null;
+            /** Expected Version */
+            expected_version?: number | null;
+            /** Weight */
+            weight?: unknown;
+            /** Plan Shape */
+            plan_shape?: unknown;
         } & {
             [key: string]: unknown;
         };
@@ -8753,6 +8662,19 @@ export interface components {
             fields?: string[];
             /** Question Ids */
             question_ids?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationImportIn */
+        ClarificationImportIn: {
+            /** Reviewed */
+            reviewed?: boolean | null;
+            /** Brief */
+            brief?: {
+                [key: string]: unknown;
+            } | null;
+            /** Reason */
+            reason?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -9077,6 +8999,19 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ClarificationResolveQuestionIn */
+        ClarificationResolveQuestionIn: {
+            /** Question Id */
+            question_id?: string | null;
+            /** Id */
+            id?: string | null;
+            /** Folded Into */
+            folded_into?: unknown;
+            /** Reason */
+            reason?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ClarificationRoundOut */
         ClarificationRoundOut: {
             /** Round */
@@ -9100,6 +9035,22 @@ export interface components {
             unlinked_answers?: components["schemas"]["ClarificationAnswerOut"][];
             /** Brief Changes */
             brief_changes?: components["schemas"]["ClarificationBriefDeltaOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationSkipIn */
+        ClarificationSkipIn: {
+            /** Reason */
+            reason?: string | null;
+            /** Expected Version */
+            expected_version?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ClarificationStartIn */
+        ClarificationStartIn: {
+            /** Reason */
+            reason?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -9427,6 +9378,17 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** ContextNoteIn */
+        ContextNoteIn: {
+            /** Body */
+            body?: string | null;
+            /** Message */
+            message?: string | null;
+            /** For Step */
+            for_step?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ContextSlotBindIn */
         ContextSlotBindIn: {
             /** Role Slug */
@@ -9633,6 +9595,19 @@ export interface components {
             /** Event Id */
             event_id?: number | null;
         };
+        /** CycleSplitPlanIn */
+        CycleSplitPlanIn: {
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Producer Slice Id */
+            producer_slice_id?: string | null;
+            /** Plan */
+            plan?: {
+                [key: string]: unknown;
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** DecisionOptionOut */
         DecisionOptionOut: {
             /** Id */
@@ -9801,6 +9776,13 @@ export interface components {
             created_at: string;
             /** Updated At */
             updated_at: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** DelegationRejectIn */
+        DelegationRejectIn: {
+            /** Feedback */
+            feedback?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -10056,6 +10038,43 @@ export interface components {
             /** Depends On */
             depends_on: string[];
         };
+        /** DispatchCreateIn */
+        DispatchCreateIn: {
+            /** Target Role */
+            target_role?: string | null;
+            /** Message */
+            message?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Acceptance */
+            acceptance?: string[] | null;
+            /** Scope Paths */
+            scope_paths?: string[] | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Source Step Id */
+            source_step_id?: string | null;
+            /** Logical Step Id */
+            logical_step_id?: string | null;
+            /** Source Run Id */
+            source_run_id?: string | null;
+            /** Force */
+            force?: boolean | null;
+            /** Context Mode */
+            context_mode?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Repo */
+            repo?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
+            /** Base Branch */
+            base_branch?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * DispatchDecisionOut
          * @description #303: current dispatch decision + circuit state for a (task, role).
@@ -10144,6 +10163,44 @@ export interface components {
              * @default 1
              */
             execution_no: number;
+        };
+        /** EntryMaterialDeliveryIn */
+        EntryMaterialDeliveryIn: {
+            /** Material Id */
+            material_id?: string | null;
+            /** Attempt Id */
+            attempt_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Mode */
+            mode?: string | null;
+            /** Delivery Mode */
+            delivery_mode?: string | null;
+            /** Content */
+            content?: unknown;
+            /** Ref */
+            ref?: string | null;
+            /** Digest */
+            digest?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EntryMaterialReadIn */
+        EntryMaterialReadIn: {
+            /** Material Id */
+            material_id?: string | null;
+            /** Attempt Id */
+            attempt_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Mode */
+            mode?: string | null;
+            /** Version */
+            version?: unknown;
+            /** Digest */
+            digest?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /** EvalIn */
         EvalIn: {
@@ -11171,6 +11228,13 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** HumanTodoDismissIn */
+        HumanTodoDismissIn: {
+            /** Note */
+            note?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * HumanTodoOut
          * @description One human-action todo, keyed by (object_type, object_id, action).
@@ -11233,6 +11297,13 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** HumanTodoResolveIn */
+        HumanTodoResolveIn: {
+            /** Note */
+            note?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** HumanTodosOut */
         HumanTodosOut: {
             /**
@@ -11242,6 +11313,15 @@ export interface components {
             count: number;
             /** Items */
             items?: components["schemas"]["HumanTodoOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** InboxAckIn */
+        InboxAckIn: {
+            /** Item Id */
+            item_id?: string | null;
+            /** Todo Id */
+            todo_id?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -12235,6 +12315,66 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** MentionEditIn */
+        MentionEditIn: {
+            /** Message */
+            message?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** MentionIn */
+        MentionIn: {
+            /** Message */
+            message?: string | null;
+            /** Target */
+            target?: string | null;
+            /** Mentions */
+            mentions?: unknown;
+            /** Need Reply */
+            need_reply?: boolean | null;
+            /** Reply Required */
+            reply_required?: boolean | null;
+            /** Notify */
+            notify?: boolean | null;
+            /** Decision */
+            decision?: boolean | null;
+            /** Answers */
+            answers?: unknown;
+            /** Free Text */
+            free_text?: unknown;
+            /** Answer */
+            answer?: unknown;
+            /** Evidence */
+            evidence?: unknown;
+            /** Reply To */
+            reply_to?: unknown;
+            /** Request Id */
+            request_id?: string | null;
+            /** Thread Id */
+            thread_id?: unknown;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Park */
+            park?: boolean | null;
+            /** Blocker */
+            blocker?: unknown;
+            /** Blocker Escalation */
+            blocker_escalation?: unknown;
+            /** Escalation */
+            escalation?: unknown;
+            /** Interrupt Hints */
+            interrupt_hints?: unknown;
+            /** Context Mode */
+            context_mode?: string | null;
+            /** Force */
+            force?: boolean | null;
+            /** Expect Activity Id */
+            expect_activity_id?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** MentionReplyIn */
         MentionReplyIn: {
             /** Target */
@@ -12422,6 +12562,15 @@ export interface components {
             fields?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** OperationActionIn */
+        OperationActionIn: {
+            /** Reason */
+            reason?: string | null;
+            /** Expected Version */
+            expected_version?: number | null;
+        } & {
+            [key: string]: unknown;
         };
         /** OperationSwitchOut */
         OperationSwitchOut: {
@@ -15341,6 +15490,31 @@ export interface components {
             /** Warning */
             warning?: string | null;
         };
+        /** StepDecideIn */
+        StepDecideIn: {
+            /** Approve */
+            approve?: boolean | null;
+            /** Feedback */
+            feedback?: string | null;
+            /** Packet Id */
+            packet_id?: string | null;
+            /** Rework Targets */
+            rework_targets?: string[] | null;
+            /** Reasons */
+            reasons?: string[] | null;
+            /** Override Reason */
+            override_reason?: string | null;
+            /** Acknowledge Stale */
+            acknowledge_stale?: boolean | null;
+            /** Verdicts */
+            verdicts?: unknown[] | null;
+            /** Evidence */
+            evidence?: unknown[] | null;
+            /** Acceptance Criteria */
+            acceptance_criteria?: string[] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * StepDelegationBlockOut
          * @description 父 step 卡片上的阻塞委派：谁在修哪个产物、阻塞哪个步骤（#37）。
@@ -15363,6 +15537,21 @@ export interface components {
             /** Lineage */
             lineage?: string | null;
         };
+        /** StepEscalateIn */
+        StepEscalateIn: {
+            /** Reason */
+            reason?: string | null;
+            /** Triggers */
+            triggers?: unknown[] | null;
+            /** Proposed Decision */
+            proposed_decision?: unknown;
+            /** Proposed Feedback */
+            proposed_feedback?: string | null;
+            /** Evidence */
+            evidence?: unknown[] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** StepPacketOut */
         StepPacketOut: {
             /** Step */
@@ -15376,6 +15565,72 @@ export interface components {
             can_decide?: {
                 [key: string]: unknown;
             };
+        } & {
+            [key: string]: unknown;
+        };
+        /** StepPlanIn */
+        StepPlanIn: {
+            /** Slices */
+            slices?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Cycles */
+            cycles?: {
+                [key: string]: unknown;
+            }[] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** StepReplanIn */
+        StepReplanIn: {
+            /** Reason */
+            reason?: string | null;
+            /** Slice Spec */
+            slice_spec?: {
+                [key: string]: unknown;
+            } | null;
+            /** Red Evidence */
+            red_evidence?: unknown;
+            /** Approve */
+            approve?: boolean | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** StepReviewIn */
+        StepReviewIn: {
+            /** Approve */
+            approve?: boolean | null;
+            /** Feedback */
+            feedback?: string | null;
+            /** Reasons */
+            reasons?: string[] | null;
+            /** Rework Targets */
+            rework_targets?: string[] | null;
+            /** Packet Id */
+            packet_id?: string | null;
+            /** Override Reason */
+            override_reason?: string | null;
+            /** Acknowledge Stale */
+            acknowledge_stale?: boolean | null;
+            /** Acceptance Criteria */
+            acceptance_criteria?: string[] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** StepSubmitIn */
+        StepSubmitIn: {
+            /** Summary */
+            summary?: string | null;
+            /** Evidence */
+            evidence?: unknown[] | null;
+            /** Changed Paths */
+            changed_paths?: string[] | null;
+            /** Slice Spec */
+            slice_spec?: {
+                [key: string]: unknown;
+            } | null;
+            /** Candidate Version Ref */
+            candidate_version_ref?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -16032,6 +16287,22 @@ export interface components {
              */
             published: number;
         };
+        /** TaskAssignExistingIn */
+        TaskAssignExistingIn: {
+            /** Roles */
+            roles?: string[] | null;
+            /** Reason */
+            reason?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TaskAssignIn */
+        TaskAssignIn: {
+            /** Roles */
+            roles?: string[] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** TaskChildOut */
         TaskChildOut: {
             /**
@@ -16355,6 +16626,25 @@ export interface components {
              */
             issue_board_enabled: boolean;
         };
+        /** TaskKnowledgeCreateIn */
+        TaskKnowledgeCreateIn: {
+            /** Title */
+            title?: string | null;
+            /** Tldr */
+            tldr?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Fields */
+            fields?: {
+                [key: string]: unknown;
+            } | null;
+            /** Tags */
+            tags?: string[] | null;
+            /** Status */
+            status?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** TaskKnowledgeOut */
         TaskKnowledgeOut: {
             /** Id */
@@ -16473,6 +16763,13 @@ export interface components {
              */
             has_more: boolean;
         };
+        /** TaskKnowledgePromoteIn */
+        TaskKnowledgePromoteIn: {
+            /** Repo */
+            repo?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** TaskKnowledgeReposOut */
         TaskKnowledgeReposOut: {
             /** Task Id */
@@ -16492,6 +16789,25 @@ export interface components {
             scope?: {
                 [key: string]: unknown;
             } | unknown[] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TaskKnowledgeUpdateIn */
+        TaskKnowledgeUpdateIn: {
+            /** Title */
+            title?: string | null;
+            /** Tldr */
+            tldr?: string | null;
+            /** Fields */
+            fields?: {
+                [key: string]: unknown;
+            } | null;
+            /** Tags */
+            tags?: string[] | null;
+            /** Review At */
+            review_at?: string | null;
+            /** Expected Version */
+            expected_version?: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -18025,6 +18341,46 @@ export interface components {
             /** Waiting Since */
             waiting_since?: string | null;
         };
+        /** WorkflowRejectIn */
+        WorkflowRejectIn: {
+            /** Reason */
+            reason?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** WorkflowReservationsIn */
+        WorkflowReservationsIn: {
+            /** Paths */
+            paths?: string[] | null;
+            /** Holder */
+            holder?: string | null;
+            /** Ttl Seconds */
+            ttl_seconds?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** WorkflowRestartIn */
+        WorkflowRestartIn: {
+            /** Reason */
+            reason?: string | null;
+            /** Note */
+            note?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** WorkflowRevisionIn */
+        WorkflowRevisionIn: {
+            /** Intent */
+            intent?: {
+                [key: string]: unknown;
+            } | null;
+            /** Rationale */
+            rationale?: string | null;
+            /** Goal */
+            goal?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * WorkflowSliceOut
          * @description 一个 slice（workflow_steps 行）；不含多个逻辑 step。
@@ -18549,6 +18905,37 @@ export interface components {
             published?: components["schemas"]["TemplateVersionOut"] | null;
             /** Versions */
             versions?: components["schemas"]["TemplateVersionOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** WorkflowWeightIn */
+        WorkflowWeightIn: {
+            /** Weight */
+            weight?: unknown;
+            /** Reason */
+            reason?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** WorkingSetBindingIn */
+        WorkingSetBindingIn: {
+            /** Working Set Id */
+            working_set_id?: string | null;
+            /** Version */
+            version?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** WorkingSetSubmitIn */
+        WorkingSetSubmitIn: {
+            /** Content */
+            content?: unknown;
+            /** Attempt Id */
+            attempt_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Submitter */
+            submitter?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -20664,9 +21051,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["TaskAssignIn"];
             };
         };
         responses: {
@@ -20704,9 +21089,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["TaskAssignExistingIn"];
             };
         };
         responses: {
@@ -21360,9 +21743,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["TaskKnowledgeCreateIn"];
             };
         };
         responses: {
@@ -21469,9 +21850,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["TaskKnowledgeUpdateIn"];
             };
         };
         responses: {
@@ -21510,9 +21889,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["TaskKnowledgePromoteIn"];
             };
         };
         responses: {
@@ -22430,9 +22807,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["DelegationRejectIn"];
             };
         };
         responses: {
@@ -22546,9 +22921,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["ContextNoteIn"];
             };
         };
         responses: {
@@ -22624,9 +22997,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["MentionIn"];
             };
         };
         responses: {
@@ -22665,9 +23036,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["MentionEditIn"];
             };
         };
         responses: {
@@ -22912,9 +23281,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["ClarificationStartIn"] | null;
             };
         };
         responses: {
@@ -22952,9 +23319,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["ClarificationDraftIn"];
             };
         };
         responses: {
@@ -22992,9 +23357,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["ClarificationDraftIn"];
             };
         };
         responses: {
@@ -23032,9 +23395,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["ClarificationAcceptQuestionsIn"] | null;
             };
         };
         responses: {
@@ -23072,9 +23433,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["ClarificationResolveQuestionIn"];
             };
         };
         responses: {
@@ -23112,9 +23471,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["ClarificationConfirmIn"];
             };
         };
         responses: {
@@ -23152,9 +23509,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["ClarificationSkipIn"] | null;
             };
         };
         responses: {
@@ -23192,9 +23547,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["ClarificationBriefEditIn"];
             };
         };
         responses: {
@@ -23266,9 +23619,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["ClarificationImportIn"];
             };
         };
         responses: {
@@ -23414,9 +23765,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["DispatchCreateIn"];
             };
         };
         responses: {
@@ -24444,9 +24793,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["InboxAckIn"];
             };
         };
         responses: {
@@ -24555,9 +24902,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["HumanTodoResolveIn"] | null;
             };
         };
         responses: {
@@ -24595,9 +24940,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["HumanTodoDismissIn"] | null;
             };
         };
         responses: {
@@ -24745,9 +25088,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["AgentInboxCommitIn"];
             };
         };
         responses: {
@@ -24817,9 +25158,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["ActionCardCreateIn"];
             };
         };
         responses: {
@@ -25528,9 +25867,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WorkflowReservationsIn"];
             };
         };
         responses: {
@@ -25568,9 +25905,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WorkflowReservationsIn"];
             };
         };
         responses: {
@@ -25608,9 +25943,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WorkflowRestartIn"];
             };
         };
         responses: {
@@ -25682,9 +26015,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WorkflowWeightIn"];
             };
         };
         responses: {
@@ -25756,9 +26087,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WorkflowRevisionIn"];
             };
         };
         responses: {
@@ -25798,9 +26127,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WorkflowRevisionIn"];
             };
         };
         responses: {
@@ -25909,9 +26236,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["StepSubmitIn"];
             };
         };
         responses: {
@@ -25950,9 +26275,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["StepDecideIn"];
             };
         };
         responses: {
@@ -25991,9 +26314,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["StepEscalateIn"];
             };
         };
         responses: {
@@ -26032,9 +26353,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["StepReplanIn"];
             };
         };
         responses: {
@@ -26073,9 +26392,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["StepPlanIn"];
             };
         };
         responses: {
@@ -26114,9 +26431,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["StepReviewIn"];
             };
         };
         responses: {
@@ -26261,9 +26576,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["BindRolesIn"];
             };
         };
         responses: {
@@ -26377,9 +26690,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["CycleSplitPlanIn"];
             };
         };
         responses: {
@@ -26602,9 +26913,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["EntryMaterialDeliveryIn"];
             };
         };
         responses: {
@@ -26644,9 +26953,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["EntryMaterialReadIn"];
             };
         };
         responses: {
@@ -26686,9 +26993,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WorkingSetSubmitIn"];
             };
         };
         responses: {
@@ -26728,9 +27033,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WorkingSetBindingIn"];
             };
         };
         responses: {
@@ -26842,9 +27145,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["WorkflowRejectIn"] | null;
             };
         };
         responses: {
@@ -31095,9 +31396,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["OperationActionIn"] | null;
             };
         };
         responses: {
@@ -31133,9 +31432,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["OperationActionIn"] | null;
             };
         };
         responses: {
@@ -31171,9 +31468,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["OperationActionIn"] | null;
             };
         };
         responses: {
@@ -31209,9 +31504,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["OperationActionIn"] | null;
             };
         };
         responses: {
@@ -31249,9 +31542,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["OperationActionIn"] | null;
             };
         };
         responses: {
@@ -31289,9 +31580,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["OperationActionIn"] | null;
             };
         };
         responses: {
@@ -31330,9 +31619,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["OperationActionIn"] | null;
             };
         };
         responses: {
@@ -34814,9 +35101,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["BoardDecomposeIn"];
             };
         };
         responses: {
@@ -34887,9 +35172,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["BoardDraftCreateIn"];
             };
         };
         responses: {
@@ -34961,9 +35244,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["BoardDraftUpdateIn"];
             };
         };
         responses: {
@@ -34999,9 +35280,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["BoardDraftValidateIn"];
             };
         };
         responses: {
@@ -35073,9 +35352,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["BoardApproveIn"];
             };
         };
         responses: {
@@ -35111,9 +35388,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["BoardRejectIn"];
             };
         };
         responses: {

@@ -1,20 +1,21 @@
-"""PlanningFeedback read/ack endpoints (#391).
-
-Advisory only: these endpoints expose and label anomalies; they never mutate
-a workflow, Slice, Step, acceptance item or HITL gate.
-"""
+"""PlanningFeedback read/ack endpoints (#391, thin adapters #486)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from ..api_models.context_fit import (
     PlanningFeedbackListOut, PlanningFeedbackOut,
 )
 from ..deps import Auth, get_auth, get_db
-from ..services import planning_feedback
+from ..services.use_cases import feedback as feedback_use_cases
+from .use_case_adapter import principal_of
 
 router = APIRouter()
+
+
+class PlanningFeedbackStatusIn(BaseModel):
+    status: str
 
 
 @router.get("/tasks/{task_id}/planning-feedback",
@@ -22,26 +23,14 @@ router = APIRouter()
 def list_task_planning_feedback(task_id: str, limit: int = 10,
                                 conn=Depends(get_db),
                                 auth: Auth = Depends(get_auth)):
-    items = planning_feedback.list_open(conn, task_id=task_id, limit=limit)
-    return {"count": len(items), "items": items}
-
-
-class PlanningFeedbackStatusIn(BaseModel):
-    status: str
+    return feedback_use_cases.list_open(conn, task_id, limit=limit)
 
 
 @router.post("/planning-feedback/{anomaly_id}/status",
              response_model=PlanningFeedbackOut)
-def update_planning_feedback_status(anomaly_id: int,
-                                    body: PlanningFeedbackStatusIn,
+def update_planning_feedback_status(anomaly_id: int, body: PlanningFeedbackStatusIn,
                                     conn=Depends(get_db),
                                     auth: Auth = Depends(get_auth)):
-    try:
-        item = planning_feedback.acknowledge(
-            conn, anomaly_id, body.status, actor=auth.role or "human")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if item is None:
-        raise HTTPException(status_code=404, detail="planning feedback not found")
-    conn.commit()
-    return item
+    return feedback_use_cases.update_status(
+        conn, anomaly_id, body.status,
+        actor=(principal_of(auth).role if auth else None) or "human")

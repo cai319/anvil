@@ -54,7 +54,7 @@ Success status: `200`, content type `application/json`, schema `AgentInboxOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/me/inbox/commit` — Commit Inbox
 
@@ -68,12 +68,18 @@ No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `AgentInboxCommitIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "task_id": "task-1",
+  "task_wide": true,
+  "cycle_id": "cycle-1",
+  "slice_id": "slice-1",
+  "up_to": 1
+}
 ```
 
 #### Response
@@ -94,4 +100,4 @@ Success status: `200`, content type `application/json`, schema `AgentInboxCommit
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
