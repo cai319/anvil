@@ -55,14 +55,17 @@ export const toolingApi = {
     req("POST", `/mcp/servers/${id}/test`, {}).then((r) => json(r)),
   listToolPresets: (): Promise<Record<string, { max_tool_tokens: number; allowlist: unknown[] }>> =>
     authFetch(`${BASE}/tools/presets`).then((r) => json(r)),
-  listFeatureFlags: (): Promise<Schemas["FeatureFlagsOut"]> =>
-    authFetch(`${BASE}/features`).then((r) => json(r)),
+  listFeatureFlags: (opts?: { signal?: AbortSignal }): Promise<Schemas["FeatureFlagsOut"]> =>
+    authFetch(`${BASE}/features`, { signal: opts?.signal }).then((r) => json(r)),
   setFeatureFlag: (key: string, value: boolean): Promise<FeatureFlag> =>
     req("PUT", `/features/${encodeURIComponent(key)}`, { value }).then((r) => json<FeatureFlag>(r)),
   resetFeatureFlag: (key: string): Promise<FeatureFlag> =>
     req("DELETE", `/features/${encodeURIComponent(key)}`).then((r) => json<FeatureFlag>(r)),
-  getIssueTrackerSettings: (): Promise<IssueTrackerSettings> =>
-    authFetch(`${BASE}/tooling/issue-tracker`).then((r) => json<IssueTrackerSettings>(r)),
+  getIssueTrackerSettings: (
+    opts?: { signal?: AbortSignal },
+  ): Promise<IssueTrackerSettings> =>
+    authFetch(`${BASE}/tooling/issue-tracker`, { signal: opts?.signal })
+      .then((r) => json<IssueTrackerSettings>(r)),
   saveIssueTrackerSettings: (
     serverUrl: string, fieldMaxChars?: number,
   ): Promise<IssueTrackerSettings> =>

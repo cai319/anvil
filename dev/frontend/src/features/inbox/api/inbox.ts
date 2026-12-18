@@ -177,8 +177,12 @@ export const inboxApi = {
     req("POST", `/action-cards/${id}/approve`, {}).then((r) => json(r)),
   rejectActionCard: (id: string): Promise<unknown> =>
     req("POST", `/action-cards/${id}/reject`, {}).then((r) => json(r)),
-  getInbox: async (): Promise<{ count: number; notice_count: number; items: InboxItem[] }> => {
-    const inbox = await callOperation("get_inbox_api_v1_inbox_get");
+  getInbox: async (opts?: { signal?: AbortSignal }): Promise<{
+    count: number; notice_count: number; items: InboxItem[];
+  }> => {
+    const inbox = await callOperation("get_inbox_api_v1_inbox_get", {
+      signal: opts?.signal,
+    });
     return {
       count: inbox.count,
       notice_count: inbox.notice_count,

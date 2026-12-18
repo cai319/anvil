@@ -923,6 +923,20 @@
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
           "remove_in": "#242",
           "path": "frontend/src/features/tasks/components/taskDetail/TaskWorkflowPanel.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
+          "remove_in": "#242",
+          "path": "frontend/src/features/workflow/components/WorkflowGraphDetail.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
+          "remove_in": "#242",
+          "path": "frontend/src/features/workflow/model/workflowGraphModel.ts"
         }
       ]
     },

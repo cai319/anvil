@@ -28,14 +28,18 @@ export const runsApi = {
   listRoleRuns: (roleSlug: string): Promise<RunSummary[]> =>
     authFetch(`${BASE}/runs?role_slug=${encodeURIComponent(roleSlug)}`).then((r) => json<RunSummary[]>(r)),
   getRun: (id: string): Promise<Run> => authFetch(`${BASE}/runs/${id}`).then((r) => json<Run>(r)),
-  getRunTimeline: (id: string): Promise<TimelineEvent[]> =>
-    authFetch(`${BASE}/runs/${id}/timeline`).then((r) => json<TimelineEvent[]>(r)),
-  getRunLog: (id: string): Promise<Schemas["RunLogOut"]> =>
-    authFetch(`${BASE}/runs/${id}/log`).then((r) => json(r)),
+  getRunTimeline: (id: string, opts?: { signal?: AbortSignal }): Promise<TimelineEvent[]> =>
+    authFetch(`${BASE}/runs/${id}/timeline`, { signal: opts?.signal })
+      .then((r) => json<TimelineEvent[]>(r)),
+  getRunLog: (id: string, opts?: { signal?: AbortSignal }): Promise<Schemas["RunLogOut"]> =>
+    authFetch(`${BASE}/runs/${id}/log`, { signal: opts?.signal }).then((r) => json(r)),
   getRunSnapshot: (id: string): Promise<Record<string, unknown>> =>
     authFetch(`${BASE}/runs/${id}/snapshot`).then((r) => json(r)),
-  getRunContextManifest: (id: string, kind?: string): Promise<ContextManifest[]> =>
-    authFetch(`${BASE}/runs/${id}/context-manifest${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`)
+  getRunContextManifest: (
+    id: string, kind?: string, opts?: { signal?: AbortSignal },
+  ): Promise<ContextManifest[]> =>
+    authFetch(`${BASE}/runs/${id}/context-manifest${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`,
+      { signal: opts?.signal })
       .then((r) => json<ContextManifest[]>(r)),
   restartRun: (id: string): Promise<Schemas["RunResetOut"]> =>
     req("POST", `/runs/${id}/restart`, {}).then((r) => json(r)),
