@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from .. import config, run_status
+from .. import config, run_status, slo_metrics
 from ..services import clarification
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
@@ -27,6 +27,10 @@ class RestartRecoveryPhases:
     def _exhaust_restart_recovery(self, conn, run: dict) -> None:
         """连续重启自动恢复超限：转 environment 并写系统通知，不标 failed。"""
         max_attempts = max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS))
+        slo_metrics.note_recovery_failed(
+            kind="restart", cause="system_restart_exhausted", key=run.get("id"))
+        slo_metrics.note_recovery_exhausted(
+            kind="restart", cause="system_restart_exhausted", key=run.get("id"))
         runs_service.mark_recovery_exhausted(
             conn, run["id"], suspend_kind=runs_service.SUSPEND_ENVIRONMENT,
             from_statuses=("suspended",))
@@ -239,6 +243,10 @@ class RestartRecoveryPhases:
             if not self._pump(
                     run_id, "resume",
                     {"recovery_reason": "restart_recovery"}):
+                slo_metrics.note_retry(
+                    "restart_recovery",
+                    backoff_seconds=self._run_recovery_backoff(attempts),
+                    task_id=run.get("task_id"))
                 # 失败尝试也计入恢复预算与退避：持久 pump 失败不能每 5 秒无限重试。
                 # 用 ended_at 记录本次失败时间，下一 tick 的指数退避以它为起点；
                 # 达到上限转 environment 并写通知（不标 failed）。
@@ -250,6 +258,8 @@ class RestartRecoveryPhases:
                         conn, {**run, "recovery_count": attempts})
                 continue
             runs_service.increment_recovery_count(conn, run_id)
+            slo_metrics.note_recovery_attempt(
+                kind="restart", cause="system_restart", key=run_id)
             ledger.emit(
                 conn, "run.restart_recovery",
                 task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),

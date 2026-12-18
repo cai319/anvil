@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from .. import event_catalog
+from .. import event_catalog, request_context
 from ..event_catalog import EVENT_SCHEMA_VERSION
 from ..util import jdumps, jloads, now_iso
 
@@ -133,6 +133,8 @@ def emit(conn: sqlite3.Connection, event_type: str, *,
     compatibility columns. ``strict=True`` (or :func:`publish_event`) runs the
     full catalog validation (required coordinates + payload schema).
     """
+    if correlation_id is None:
+        correlation_id = request_context.get_request_id()
     coords = _resolve_event_coords(
         conn, workflow_id=workflow_id, step_id=step_id, slice_id=slice_id,
         cycle_id=cycle_id, loop_item_id=loop_item_id, run_id=run_id,

@@ -8,6 +8,7 @@ import {
   markFirstLoadStarted,
   setRequestTimingEnabled,
 } from "./api/requestTiming";
+import { startFrontendChainReporting } from "./api/frontendMetrics";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/pages.css";
@@ -29,6 +30,9 @@ if (devEnv?.DEV) {
   setRequestTimingEnabled(true);
   markFirstLoadStarted();
 }
+
+// #491: periodically report frontend request-chain deltas to /system/metrics.
+startFrontendChainReporting();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

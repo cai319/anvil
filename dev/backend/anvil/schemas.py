@@ -319,6 +319,8 @@ class RunOut(BaseModel):
     recovered_by: str | None = None
     recovery_of_run_id: str | None = None
     recovery_exhausted: int = 0
+    # #491: API request correlation propagated into this Run and its log.
+    request_id: str | None = None
     context_return_attempts: int = 0
     context_return_last_attempt_at: str | None = None
     context_return_armed_at: str | None = None
@@ -2182,6 +2184,74 @@ class SystemDbFileOut(BaseModel):
     wal_mib: float = 0.0
 
 
+class SystemSloAlertOut(BaseModel):
+    """One threshold alert evaluated from the SLO snapshot (#491)."""
+
+    code: str
+    severity: str = "warning"
+    metric: str
+    value: float = 0.0
+    threshold: float = 0.0
+    message: str = ""
+
+
+class SystemSloOut(BaseModel):
+    """Observability/SLO readings (#491): scheduler, recovery, lease, human
+    wait, Context Packet, workflow/queue histograms, frontend chain, alerts.
+
+    Process counters reset on restart (``reset_semantics`` states this
+    explicitly); persisted sections are derived from SQLite and survive
+    restarts.
+    """
+
+    captured_at: str = ""
+    process_started_at: str = ""
+    since: str = ""
+    reset_at: str | None = None
+    reset_semantics: dict[str, Any] = Field(default_factory=dict)
+    scheduler: dict[str, Any] = Field(default_factory=dict)
+    recovery: dict[str, Any] = Field(default_factory=dict)
+    retry_backoff: dict[str, Any] = Field(default_factory=dict)
+    lease: dict[str, Any] = Field(default_factory=dict)
+    human_wait: dict[str, Any] = Field(default_factory=dict)
+    context_packet: dict[str, Any] = Field(default_factory=dict)
+    workflow: dict[str, Any] = Field(default_factory=dict)
+    queue: dict[str, Any] = Field(default_factory=dict)
+    frontend_chain: dict[str, Any] = Field(default_factory=dict)
+    thresholds: dict[str, float] = Field(default_factory=dict)
+    alerts: list[SystemSloAlertOut] = Field(default_factory=list)
+
+
+class FrontendChainSampleIn(BaseModel):
+    """One frontend request sample for request_id chain correlation (#491)."""
+
+    request_id: str | None = None
+    method: str = "GET"
+    path: str = ""
+    status: int | None = None
+    duration_ms: float = 0.0
+    ok: bool = True
+
+
+class FrontendChainMetricsIn(BaseModel):
+    """Frontend request-chain delta batch posted by the UI (#491)."""
+
+    client_id: str | None = None
+    captured_at: str | None = None
+    requests_total: int = Field(default=0, ge=0, le=1_000_000)
+    errors_total: int = Field(default=0, ge=0, le=1_000_000)
+    latencies_ms: list[float] = Field(default_factory=list, max_length=1000)
+    first_load_ms: float | None = Field(default=None, ge=0)
+    by_path: dict[str, int] = Field(default_factory=dict)
+    samples: list[FrontendChainSampleIn] = Field(
+        default_factory=list, max_length=100)
+
+
+class FrontendChainReportOut(BaseModel):
+    ok: bool = True
+    reports: int = 0
+
+
 class SystemMetricsOut(BaseModel):
     """Human-visible system performance metrics (#446, extended #455).
 
@@ -2199,6 +2269,7 @@ class SystemMetricsOut(BaseModel):
     sse: SystemSseOut = Field(default_factory=SystemSseOut)
     delivery_queue: SystemDeliveryQueueOut = Field(
         default_factory=SystemDeliveryQueueOut)
+    slo: SystemSloOut = Field(default_factory=SystemSloOut)
     database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)
     graph_database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)
     pool_limit: int

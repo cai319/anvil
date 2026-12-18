@@ -134,6 +134,42 @@ def workflow_bind_roles(
         _emit(out, True)
     else:
         typer.echo(f"绑定已写入：{workflow_id}")
+        for key in sorted(mapping):
+            typer.echo(f"  {key} → {mapping[key]}")
+
+
+@workflow_app.command("contract")
+def workflow_contract(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """显示 workflow 契约层：Meeple→Role 绑定与 Logical Step 角色投影。"""
+    out = _call("GET", f"/api/v1/workflows/{workflow_id}/contract")
+    if json_out:
+        _emit(out, True)
+        return
+    typer.echo(
+        f"workflow {workflow_id}  revision={out.get('revision_no')}  "
+        f"status={out.get('revision_status')}")
+    mapping = out.get("meeple_role_binding") or {}
+    typer.echo("Meeple→Role 绑定：")
+    if mapping:
+        for key in sorted(mapping):
+            typer.echo(f"  {key} → {mapping[key]}")
+    else:
+        typer.echo("  （无）")
+    for step in out.get("steps") or []:
+        sid = step.get("step_id") or "?"
+        slot = step.get("meeple_slot")
+        role = step.get("role_slug") or "-"
+        suffix = f" · Meeple {slot}" if slot else ""
+        typer.echo(f"- {sid} {step.get('title') or ''} → {role}{suffix}")
+        for logical in step.get("logical_steps") or []:
+            lid = logical.get("logical_step_id") or "?"
+            lslot = logical.get("meeple_slot")
+            lrole = logical.get("role_slug") or "-"
+            lsuffix = f" · Meeple {lslot}" if lslot else ""
+            typer.echo(f"    · {lid} {logical.get('title') or ''} → {lrole}{lsuffix}")
 
 
 @workflow_app.command("split-plan")

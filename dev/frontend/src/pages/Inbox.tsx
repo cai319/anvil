@@ -807,6 +807,15 @@ export function Inbox() {
           {it.meta.assessment ? ` · ${it.meta.assessment}` : ""}
         </div>
       )}
+      {it.meta?.draft_kind === "workflow" && it.meta.template_mode && (
+        <div className="muted" style={{ marginBottom: 8 }} data-testid="inbox-meeple-binding">
+          Meeple→Role 绑定：
+          {(it.meta.meeple_slots || []).map((slot) => {
+            const role = it.meta?.meeple_role_binding?.[slot.meeple_key];
+            return `${slot.label || slot.meeple_key}（${slot.meeple_key} → ${role || "未绑定"}）`;
+          }).join("、") || "（无 Meeple）"}
+        </div>
+      )}
       {(it.kind === "gate" || it.kind === "decision") && (
         <div className="repo-draft-meta gate-inbox-meta">
           <span className={`gate-authority is-${it.meta?.authority || "human"}`}>

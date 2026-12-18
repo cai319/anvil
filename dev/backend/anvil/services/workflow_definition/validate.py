@@ -699,6 +699,13 @@ def validate_definition(conn: sqlite3.Connection, definition: dict, *,
     require_subagent_decisions=True 时（agent 提交的 workflow 草案），每个写出的
     loop 阶段都必须显式带 subagent_hint，禁止静默省略。
     """
+    from .. import template_workflow
+    if template_workflow.is_template_draft(definition):
+        template_workflow.compile_workflow_draft(
+            conn, definition, source_task=task_id, created_by="system",
+            require_subagent_decisions=require_subagent_decisions,
+            enforce_role_coverage=False)
+        return
     definition = normalize_definition(conn, definition)
     validate_accepts_task_definition(definition)
     reject_legacy_top_level_loop(conn, task_id, definition)

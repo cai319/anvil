@@ -12,6 +12,8 @@ import platform as _platform
 import sys
 from pathlib import Path
 
+from . import config_registry as _registry
+
 # Source tree root: .../dev (backend/cli/frontend live here).
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -33,8 +35,23 @@ def _default_log_dir() -> Path:
     return ROOT_DIR.parent / "log"
 
 
+ACTIVE_PROFILE = _registry.active_profile()
+PROFILE = ACTIVE_PROFILE
+
+
 def _env(name: str, default: str) -> str:
-    return os.environ.get(name, default)
+    """Read an env override, else the active profile override, else ``default``."""
+    if name in os.environ:
+        return os.environ[name]
+    override = _registry.profile_override(ACTIVE_PROFILE, name)
+    if override is not None:
+        return override
+    return default
+
+
+def validate_config(environ=None) -> str:
+    """Validate the process environment against the typed config registry."""
+    return _registry.validate_env(environ)
 
 
 # Runtime data root. Defaults to <aliceAgent>/data (sibling of dev/ and design.md).
@@ -108,6 +125,32 @@ SCHEDULER_PHASE_WARN_MS = float(
 # #451: 总 tick 超过该毫秒数时写 warning；0 关闭告警（总耗时仍记录在 last_tick_ms）。
 SCHEDULER_TICK_WARN_MS = float(
     _env("ANVIL_SCHEDULER_TICK_WARN_MS", "0"))
+
+# #491 observability/SLO thresholds; evaluated in slo_metrics.snapshot() alerts.
+SLO_SCHEDULER_PHASE_P95_MS = float(
+    _env("ANVIL_SLO_SCHEDULER_PHASE_P95_MS", "500"))
+SLO_SCHEDULER_PHASE_FAILURES_MAX = int(
+    _env("ANVIL_SLO_SCHEDULER_PHASE_FAILURES_MAX", "0"))
+SLO_SCHEDULER_TICK_P95_MS = float(
+    _env("ANVIL_SLO_SCHEDULER_TICK_P95_MS", "5000"))
+SLO_RECOVERY_SUCCESS_RATE_MIN = float(
+    _env("ANVIL_SLO_RECOVERY_SUCCESS_RATE_MIN", "0.5"))
+SLO_RECOVERY_MTTR_SECONDS_MAX = float(
+    _env("ANVIL_SLO_RECOVERY_MTTR_SECONDS_MAX", "1800"))
+SLO_LEASE_FENCE_VIOLATIONS_MAX = int(
+    _env("ANVIL_SLO_LEASE_FENCE_VIOLATIONS_MAX", "0"))
+SLO_HUMAN_WAIT_MAX_HOURS = float(
+    _env("ANVIL_SLO_HUMAN_WAIT_MAX_HOURS", "24"))
+SLO_CONTEXT_PACKET_P95_MS = float(
+    _env("ANVIL_SLO_CONTEXT_PACKET_P95_MS", "500"))
+SLO_CONTEXT_PACKET_MAX_TOKENS = int(
+    _env("ANVIL_SLO_CONTEXT_PACKET_MAX_TOKENS", "32000"))
+SLO_QUEUE_MAX_DEPTH = int(_env("ANVIL_SLO_QUEUE_MAX_DEPTH", "100"))
+SLO_QUEUE_MAX_WAIT_SECONDS = float(
+    _env("ANVIL_SLO_QUEUE_MAX_WAIT_SECONDS", "300"))
+SLO_FRONTEND_ERROR_RATE_MAX = float(
+    _env("ANVIL_SLO_FRONTEND_ERROR_RATE_MAX", "0.05"))
+SLO_FRONTEND_P95_MS = float(_env("ANVIL_SLO_FRONTEND_P95_MS", "1000"))
 # 低频治理/对账 phase 的节奏（秒）；monitor 与 created-run pump 不受限，仍每 tick 运行。
 SCHEDULER_SLOW_PHASE_INTERVAL = float(
     _env("ANVIL_SCHEDULER_SLOW_PHASE_INTERVAL", "15.0"))
@@ -173,12 +216,6 @@ WORKFLOW_LOCK_SCOPE = normalize_workflow_lock_scope(
 # 修订草案无主/过期清理（小时）；0 表示只清理 base workflow 失效的草案。
 REVISION_DRAFT_TTL_HOURS = float(
     _env("ANVIL_REVISION_DRAFT_TTL_HOURS", "168"))
-# v1.82 打断必要性：创建 workflow 修订草案前先咨询策略。默认关闭（shadow）：
-# 只写 interrupt.decision 审计；开启后本地 replan 可恢复的追加式修订不再产生草案。
-# v1.83 H12：REVISION 是可选窄收益，不改变正式 L1 门禁；flag 保持默认关闭。
-INTERRUPT_POLICY_REVISION_ENFORCE = (
-    _env("ANVIL_INTERRUPT_POLICY_REVISION_ENFORCE", "0") == "1")
-
 # Utility LLM 调用（AI 生成画像/角色）经默认 CLI 运行时执行；同步请求的超时（秒）。
 UTILITY_TIMEOUT_SECONDS = float(_env("ANVIL_UTILITY_TIMEOUT", "120"))
 # 一次性辅助调用的思考强度 / 模型 / 单次预算（美元）。保守默认：low effort，
@@ -446,25 +483,6 @@ AUTO_RECOVER_ENABLED = _env("ANVIL_AUTO_RECOVER", "1") != "0"
 # #370：10 次自动恢复会在同一 Slice 上反复重读上下文；收紧到 3 次。
 AUTO_RECOVER_MAX_ATTEMPTS = int(_env("ANVIL_AUTO_RECOVER_MAX_ATTEMPTS", "3"))
 
-# v1.82 P2a：replan 升级人工前咨询打断必要性。默认关闭（shadow，只记录
-# interrupt.decision 审计）；置 1 后，可逆且 retry 预算未耗尽时以本地 retry
-# 取代人工 replan。弱化 replan 永远保持人工审批（正式 L1 门禁不降级）。
-# v1.83 H12：REPLAN 是可选窄收益，flag 保持默认关闭。
-INTERRUPT_POLICY_REPLAN_ENFORCE = (
-    _env("ANVIL_INTERRUPT_POLICY_REPLAN_ENFORCE", "0") == "1")
-
-# v1.82 P3a：角色 @human 前咨询打断必要性。默认关闭（shadow，只记录
-# interrupt.decision 审计）。v1.83 H12 / 硬切换后 HumanTodo adapter 是人类
-# 收件箱的唯一入口，因此该 flag 开启即生效。
-INTERRUPT_POLICY_MENTION_ENFORCE = (
-    _env("ANVIL_INTERRUPT_POLICY_MENTION_ENFORCE", "0") == "1")
-
-# v1.82 P3b 已废弃（v1.83 H12）。正式 slice 决策是 L1 门禁：``--decision``
-# 只要校验通过就必须创建 pending decision，永不降级为 ask/local recovery/
-# notify。保留 flag 兼容旧配置，但不再影响行为；policy 只做 shadow 审计。
-INTERRUPT_POLICY_SLICE_DECISION_ENFORCE = (
-    _env("ANVIL_INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", "0") == "1")
-
 # v1.84 mention delivery outbox：调度器按退避唤醒未被请求内消费的投递。
 # 最多尝试次数与每次失败后的等待秒数（逗号分隔，缺省 30s/2m/10m）。
 MENTION_DELIVERY_MAX_ATTEMPTS = int(
@@ -534,11 +552,6 @@ DISPATCH_RETURN_MAX_ATTEMPTS = int(
     _env("ANVIL_DISPATCH_RETURN_MAX_ATTEMPTS", "5"))
 DISPATCH_RETURN_WAIT_SECONDS = float(
     _env("ANVIL_DISPATCH_RETURN_WAIT_SECONDS", "900"))
-# #303 派遣决策接缝（影子优先）。关闭时只审计/展示决策，不改变派遣与认领行为；
-# 打开后才按决策拒绝新的派遣/认领。
-DISPATCH_CIRCUIT_BREAKER = _env(
-    "ANVIL_DISPATCH_CIRCUIT_BREAKER", "0").strip().lower() in (
-        "1", "true", "yes", "on")
 # 连续瞬态失败的退避曲线（秒）：2m / 5m / 10m / 30m；达到阈值后按曲线打开熔断。
 DISPATCH_TRANSIENT_BACKOFF_SECONDS = tuple(
     float(x) for x in _env(
@@ -757,7 +770,6 @@ ROLE_EVALUATION_RSI_EVIDENCE = _env(
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
     "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "0") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"
-ROLE_RSI_EVALUATION = _env("ANVIL_ROLE_RSI_EVALUATION", "0") == "1"
 # v1.85: every human-approval RSI candidate must carry a promote verdict from
 # the automatic evaluator. Auto-enqueue is on by default; the suite is the
 # hidden replay set used for the comparison.
@@ -777,7 +789,6 @@ ROLE_RSI_LOCK_STRATEGY = _env("ANVIL_ROLE_RSI_LOCK_STRATEGY", "0") == "1"
 # entries refuse Strategy edits until a human explicitly enables it (#333).
 ROLE_RSI_STRATEGY_PUBLISHING = _env(
     "ANVIL_ROLE_RSI_STRATEGY_PUBLISHING", "0") == "1"
-ROLE_RSI_REPLAY_L2 = _env("ANVIL_ROLE_RSI_REPLAY_L2", "0") == "1"
 ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS = int(
     _env("ANVIL_ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS", "2"))
 # v1.85.1 #336: completion-path RSI overhead budget (p95, milliseconds).

@@ -33,6 +33,22 @@ jobs:
           pip install -e dev/agentcli
       - name: OpenAPI contract check
         run: python dev/scripts/sync_openapi.py --check
+      - name: OpenAPI breaking-change classification
+        env:
+          OPENAPI_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$OPENAPI_BASE_REF" ] && [ "$OPENAPI_BASE_REF" != "0000000000000000000000000000000000000000" ]; then
+            git fetch --depth=1 origin "$OPENAPI_BASE_REF" || true
+            python dev/scripts/check_openapi_breaking.py --base-ref "$OPENAPI_BASE_REF"
+          else
+            python dev/scripts/check_openapi_breaking.py
+          fi
+      - name: Generated docs and client drift checks
+        run: |
+          python dev/scripts/gen_api_docs.py --check
+          python dev/scripts/gen_module_docs.py --check
+          python dev/scripts/gen_config_docs.py --check
+          python dev/scripts/gen_api_client.py --check
       - name: Backend tests
         run: dev/scripts/test.sh -q
       - name: Offline clarify replay
@@ -58,6 +74,11 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Generated API types drift check
+        working-directory: dev/frontend
+        run: |
+          ./node_modules/.bin/openapi-typescript ../../dev/contracts/openapi_baseline.json -o /tmp/anvil-schema.d.ts
+          diff -u src/api/schema.d.ts /tmp/anvil-schema.d.ts
       - name: Frontend tests
         working-directory: dev/frontend
         run: npm test

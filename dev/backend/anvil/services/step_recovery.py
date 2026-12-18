@@ -15,6 +15,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from .. import slo_metrics
 from . import leases, workflow_state
 
 # Cause constants (all recovery paths clustered by #422).
@@ -293,6 +294,23 @@ def requeue_step(
         _apply_side_effects(
             conn, cause, workflow_id=workflow_id, step_id=step_id, row=row,
             now=now, details=details)
+    try:
+        slo_metrics.note_recovery_attempt(
+            kind="step", cause=cause, key=f"{workflow_id}:{step_id}")
+        next_retry_at = getattr(retry, "next_retry_at", None) if retry else None
+        if next_retry_at:
+            from ..util import parse_utc, now_utc
+            base = parse_utc(now) if now is not None else now_utc()
+            target = parse_utc(next_retry_at)
+            if base is None:
+                base = now_utc()
+            delay = (max(0.0, (target - base).total_seconds())
+                     if target is not None else None)
+            slo_metrics.note_retry(
+                cause, backoff_seconds=delay, workflow_id=workflow_id,
+                step_id=step_id)
+    except Exception:  # noqa: BLE001 —— telemetry must not break recovery
+        pass
     return True
 
 

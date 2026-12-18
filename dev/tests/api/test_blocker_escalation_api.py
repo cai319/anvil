@@ -105,7 +105,7 @@ async def test_plain_mention_without_blocker_keeps_existing_shape(client, app):
     _seed_task(app)
     r = await client.post(
         f"{API}/tasks/T-BLK/mention",
-        json={"target": "human", "message": "请确认规则", "need_reply": True},
+        json={"target": "human", "message": "请确认规则", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
     assert r.status_code == 200, r.text
 

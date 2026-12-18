@@ -147,6 +147,12 @@ class ScenarioHarness:
         if auto_recover:
             monkeypatch.setattr(config, "AUTO_RECOVER_ENABLED", True)
             monkeypatch.setattr(config, "AUTO_RECOVER_BACKOFF_SECONDS", 1.0)
+            # #471 enforces the independent task-role transient backoff; keep
+            # this harness focused on Slice-level durable recovery timing.
+            monkeypatch.setattr(
+                config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
+            monkeypatch.setattr(
+                config, "DISPATCH_TRANSIENT_CIRCUIT_THRESHOLD", 100)
         for name, value in (config_overrides or {}).items():
             monkeypatch.setattr(config, name, value, raising=False)
         _import_runtime_modules()

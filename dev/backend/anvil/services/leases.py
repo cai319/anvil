@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config
+from .. import config, slo_metrics
 from ..util import ConflictError, jdumps, new_id, now_iso
 
 RESOURCE_TYPES = ("step", "slice", "path", "task", "workflow")
@@ -40,6 +40,9 @@ def active(conn: sqlite3.Connection, resource_type: str,
         # lock 的异常回滚不能把已过期的 lease 改回 active 再次发放。
         if commit:
             conn.commit()
+        slo_metrics.note_lease(
+            "expired", resource_type=resource_type, resource_key=resource_key,
+            kind="active_detected")
         return None
     return d
 
@@ -54,6 +57,9 @@ def acquire(conn: sqlite3.Connection, resource_type: str, resource_key: str, *,
     seconds = _ttl(ttl_seconds)
     existing = active(conn, resource_type, resource_key)
     if existing is not None:
+        slo_metrics.note_lease(
+            "conflict", resource_type=resource_type, resource_key=resource_key,
+            kind="held")
         raise ConflictError(
             f"lease_held: {resource_type} {resource_key} is held by "
             f"{existing.get('holder') or existing.get('holder_type')} "
@@ -71,10 +77,15 @@ def acquire(conn: sqlite3.Connection, resource_type: str, resource_key: str, *,
             (lease_id, resource_type, resource_key, holder_type, holder, run_id,
              fence, now, now, _expiry(seconds), jdumps(meta or {})))
     except sqlite3.IntegrityError:
+        slo_metrics.note_lease(
+            "conflict", resource_type=resource_type, resource_key=resource_key,
+            kind="integrity")
         raise ConflictError(
             f"lease_held: {resource_type} {resource_key} was acquired concurrently")
     if commit:
         conn.commit()
+    slo_metrics.note_lease(
+        "acquired", resource_type=resource_type, resource_key=resource_key)
     return _row(conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()) or {}
 
 
@@ -83,12 +94,19 @@ def renew(conn: sqlite3.Connection, lease_id: str,
     now = now_iso()
     row = conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
     if row is None or row["status"] != "active":
+        slo_metrics.note_lease(
+            "renew_rejected", resource_type=(row["resource_type"] if row else None),
+            resource_key=(row["resource_key"] if row else None),
+            kind="not_active")
         raise ConflictError(f"lease_not_active: {lease_id}")
     conn.execute(
         "UPDATE leases SET renewed_at=?, expires_at=? WHERE id=?",
         (now, _expiry(_ttl(ttl_seconds)), lease_id))
     if commit:
         conn.commit()
+    slo_metrics.note_lease(
+        "renewed", resource_type=row["resource_type"],
+        resource_key=row["resource_key"])
     return _row(conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()) or {}
 
 
@@ -96,10 +114,19 @@ def release(conn: sqlite3.Connection, lease_id: str | None,
             status: str = "released", *, commit: bool = True) -> None:
     if not lease_id:
         return
-    conn.execute(
+    row = conn.execute(
+        "SELECT resource_type, resource_key FROM leases WHERE id=?",
+        (lease_id,)).fetchone()
+    cur = conn.execute(
         "UPDATE leases SET status=? WHERE id=? AND status='active'", (status, lease_id))
     if commit:
         conn.commit()
+    if cur.rowcount:
+        slo_metrics.note_lease(
+            "released" if status == "released" else "expired",
+            resource_type=(row["resource_type"] if row else None),
+            resource_key=(row["resource_key"] if row else None),
+            kind=status)
 
 
 def assert_step(conn: sqlite3.Connection, step: dict,
@@ -109,16 +136,33 @@ def assert_step(conn: sqlite3.Connection, step: dict,
     if not lease_id:
         return
     row = conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+    resource_key = str(step.get("step_id") or "")
     if row is None or row["status"] != "active":
+        slo_metrics.note_lease(
+            "expired", resource_type="step", resource_key=resource_key,
+            kind="step_inactive",
+            detail=f"lease {lease_id} not active")
         raise ConflictError(f"lease_expired: step {step.get('step_id')} lease is not active")
     if row["expires_at"] and row["expires_at"] <= now_iso():
         conn.execute("UPDATE leases SET status='expired' WHERE id=?", (lease_id,))
         # 过期标记必须持久化：外层 lifecycle lock 的异常回滚不应把 expired 改回 active。
         conn.commit()
+        slo_metrics.note_lease(
+            "expired", resource_type="step", resource_key=resource_key,
+            kind="step_expired",
+            detail=f"lease {lease_id} expired at {row['expires_at']}")
         raise ConflictError(f"lease_expired: step {step.get('step_id')} lease expired")
     if int(step.get("fence_token") or 0) != int(row["fence"]):
+        slo_metrics.note_lease(
+            "fence_violation", resource_type="step", resource_key=resource_key,
+            kind="fence_mismatch",
+            detail=f"token {step.get('fence_token')} != {row['fence']}")
         raise ConflictError(f"lease_fenced: step {step.get('step_id')} fence mismatch")
     if run_id and row["run_id"] and str(run_id) != str(row["run_id"]):
+        slo_metrics.note_lease(
+            "owner_mismatch", resource_type="step", resource_key=resource_key,
+            kind="owner_mismatch",
+            detail=f"run {run_id} != {row['run_id']}")
         raise ConflictError(f"lease_fenced: step {step.get('step_id')} run changed")
 
 
@@ -138,7 +182,10 @@ def reap_expired(conn: sqlite3.Connection, *, commit: bool = True) -> int:
         "AND expires_at IS NOT NULL AND expires_at <= ?", (now_iso(),))
     if commit:
         conn.commit()
-    return cur.rowcount or 0
+    count = int(cur.rowcount or 0)
+    if count:
+        slo_metrics.note_lease("reaped", kind="reap_expired", detail=str(count))
+    return count
 
 
 def for_workflow(conn: sqlite3.Connection, workflow_id: str) -> list[dict]:

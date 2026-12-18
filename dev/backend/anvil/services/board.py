@@ -135,6 +135,24 @@ def decompose(conn: sqlite3.Connection, goal: str, workspace_id: str | None = No
     return get_draft(conn, did)  # type: ignore[return-value]
 
 
+def _attach_template_seed(conn: sqlite3.Connection, source_task: str | None,
+                          tree: dict) -> dict:
+    """把任务的规划种子附着到草案，批准后写进 workflow provenance。"""
+    if not source_task:
+        return tree
+    try:
+        seed_row = conn.execute(
+            "SELECT plan_seed_json FROM tasks WHERE id=?", (source_task,)).fetchone()
+        seed = jloads(seed_row["plan_seed_json"]) if seed_row else None
+        if (isinstance(seed, dict) and seed.get("template_id")
+                and "template_seed" not in tree):
+            tree = dict(tree)
+            tree["template_seed"] = seed
+    except (sqlite3.Error, TypeError):
+        pass
+    return tree
+
+
 def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
                    created_by: str, source_task: str | None,
                    enforce_role_coverage: bool = True) -> dict:
@@ -179,10 +197,18 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
     knowledge_binding.normalize_draft_tree(
         conn, tree, strict=not str(created_by).startswith("human"))
     if kind == "workflow":
+        from . import clarification
+        from . import template_workflow
+        from . import workflow as workflow_service
+        if template_workflow.is_template_draft(tree):
+            tree = template_workflow.prepare_workflow_draft(
+                conn, tree, source_task=source_task, created_by=created_by,
+                require_subagent_decisions=(
+                    not str(created_by).startswith("human")),
+                enforce_role_coverage=enforce_role_coverage)
+            return _attach_template_seed(conn, source_task, tree)
         # 把 Cindy 的 slices 确定性展开成每片闭环，并在草案阶段就拦下
         # 「大型多角色但无决策点」的串行工作流，让 planner 当场修正。
-        from . import clarification
-        from . import workflow as workflow_service
         if source_task:
             tree = clarification.apply_confirmed_weight(conn, source_task, tree)
         tree = workflow_service.normalize_definition(conn, tree)
@@ -199,17 +225,7 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
             require_subagent_decisions=not str(created_by).startswith("human"))
         if enforce_role_coverage:
             workflow_service.validate_role_coverage(conn, source_task, tree)
-        # 把任务的规划种子附着到草案，批准后写进 workflow provenance。
-        if source_task:
-            try:
-                seed_row = conn.execute(
-                    "SELECT plan_seed_json FROM tasks WHERE id=?", (source_task,)).fetchone()
-                seed = jloads(seed_row["plan_seed_json"]) if seed_row else None
-                if isinstance(seed, dict) and seed.get("template_id") and "template_seed" not in tree:
-                    tree = dict(tree)
-                    tree["template_seed"] = seed
-            except (sqlite3.Error, TypeError):
-                pass
+        tree = _attach_template_seed(conn, source_task, tree)
     return tree
 
 
@@ -511,15 +527,14 @@ def _consult_revision_interrupt(conn: sqlite3.Connection, wf: dict, wid: str,
     )
     decision = interrupt_policy.evaluate_interrupt(conn, request)
     interrupt_policy.record_interrupt_decision(conn, request, decision)
-    if config.INTERRUPT_POLICY_REVISION_ENFORCE:
-        error = interrupt_policy.local_recovery_error(
-            decision, prefix="revision_local_recovery",
-            suffix=f"{step_id} instead of a workflow revision draft")
-        if error is not None:
-            # The caller's transaction owns the audit; commit before handing
-            # the role an actionable local-recovery error instead of a draft.
-            conn.commit()
-            raise error
+    error = interrupt_policy.local_recovery_error(
+        decision, prefix="revision_local_recovery",
+        suffix=f"{step_id} instead of a workflow revision draft")
+    if error is not None:
+        # The caller's transaction owns the audit; commit before handing
+        # the role an actionable local-recovery error instead of a draft.
+        conn.commit()
+        raise error
 
 
 def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
@@ -692,21 +707,34 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
     source_task = draft.get("source_task")
     if not source_task:
         raise ConflictError("workflow draft missing source_task")
+    from . import template_workflow
     from . import workflow as workflow_service
     if str(by).startswith("agent:") and tree.get("brief_coverage_acknowledged"):
         raise ConflictError(
             "brief coverage acknowledgment is human-only; remove the marker")
-    tree = workflow_service.normalize_definition(conn, tree)
-    # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
-    workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
-    # 人工编辑同样受已确认 plan_shape 约束（创建/更新/审批三处一致）。
-    from . import clarification as clarification_service
-    clarification_service.enforce_plan_shape(conn, source_task, tree)
-    tree = workflow_service.expand_brief_refs(conn, source_task, tree)
-    workflow_service.enforce_brief_coverage(conn, source_task, tree)
-    workflow_service.enforce_brief_verification(conn, source_task, tree)
-    workflow_service.validate_definition(conn, tree, task_id=source_task)
-    workflow_service.validate_role_coverage(conn, source_task, tree)
+    if (template_workflow.is_template_draft(draft.get("tree") or {})
+            and not template_workflow.is_template_draft(tree)):
+        raise ConflictError(
+            "this pending draft uses the Template/Meeple layer; "
+            "keep schema_version=2 with meeple_slots and meeple_role_binding")
+    if template_workflow.is_template_draft(tree):
+        tree = template_workflow.prepare_workflow_draft(
+            conn, tree, source_task=source_task, created_by=by,
+            require_subagent_decisions=(
+                str(draft.get("created_by") or "").startswith("agent:")),
+            enforce_role_coverage=True)
+    else:
+        tree = workflow_service.normalize_definition(conn, tree)
+        # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
+        workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
+        # 人工编辑同样受已确认 plan_shape 约束（创建/更新/审批三处一致）。
+        from . import clarification as clarification_service
+        clarification_service.enforce_plan_shape(conn, source_task, tree)
+        tree = workflow_service.expand_brief_refs(conn, source_task, tree)
+        workflow_service.enforce_brief_coverage(conn, source_task, tree)
+        workflow_service.enforce_brief_verification(conn, source_task, tree)
+        workflow_service.validate_definition(conn, tree, task_id=source_task)
+        workflow_service.validate_role_coverage(conn, source_task, tree)
     conn.execute(
         "UPDATE board_drafts SET goal=COALESCE(?, goal), workspace_id=COALESCE(?, workspace_id), "
         "tree_json=?, tree_schema_version=? WHERE id=?",
@@ -722,13 +750,27 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
     return get_draft(conn, did)  # type: ignore[return-value]
 
 
+def _decorate_draft(d: dict) -> dict:
+    """Expose read-only Template/Meeple fields for template-layer drafts."""
+    from . import template_workflow
+    tree = d.get("tree") or {}
+    if template_workflow.is_template_draft(tree):
+        d["template_mode"] = True
+        d["meeple_role_binding"] = dict(tree.get("meeple_role_binding") or {})
+        d["meeple_slots"] = [
+            dict(slot) for slot in (tree.get("meeple_slots") or [])
+            if isinstance(slot, dict)
+        ]
+    return d
+
+
 def get_draft(conn: sqlite3.Connection, did: str) -> dict | None:
     r = conn.execute("SELECT * FROM board_drafts WHERE id=?", (did,)).fetchone()
     if not r:
         return None
     d = dict(r)
     d["tree"] = jloads(d.get("tree_json"), {})  # 保留 tree_json（契约），另附解析后 tree
-    return d
+    return _decorate_draft(d)
 
 
 def list_drafts(conn: sqlite3.Connection, workspace_id: str | None = None,
@@ -748,6 +790,7 @@ def list_drafts(conn: sqlite3.Connection, workspace_id: str | None = None,
     for r in conn.execute(q, params):
         d = dict(r)
         d["tree"] = jloads(d.get("tree_json"), {})
+        _decorate_draft(d)
         kind = d.get("kind") or "tasks"
         if kind in ("workflow", "workflow_revision") and d.get("source_task"):
             d["role_suggestion_blockers"] = role_suggestion_blockers(
@@ -1175,6 +1218,7 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
     warnings: list[str] = []
     participants_added: dict[str, list[str]] = {}
     role_suggestions: dict[str, dict] = {}
+    template_bindings: dict[str, dict] = {}
     # 批量审批先 preflight：任一 draft 已失效就整批拒绝，避免部分落地后
     # 后面的 draft 再报 409。
     drafts: list[dict] = []
@@ -1260,10 +1304,29 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                 raise ConflictError(
                     "task already has a running workflow; workflow replacement is not allowed. "
                     "Confirm restart_running to terminate the current execution and restart.")
+            from . import template_workflow
+            template_layer = template_workflow.is_template_draft(
+                draft.get("tree") or {})
+            if template_layer:
+                approval_tree = template_workflow.compile_workflow_draft(
+                    conn, draft["tree"], source_task=draft["source_task"],
+                    created_by=draft.get("created_by") or by,
+                    require_subagent_decisions=(
+                        str(draft.get("created_by") or "").startswith("agent:")),
+                    enforce_role_coverage=True)
+                template_bindings[did] = {
+                    "meeple_role_binding": dict(
+                        approval_tree.get("meeple_role_binding") or {}),
+                    "meeple_slots": list(
+                        (approval_tree.get("template") or {}).get("meeple_slots")
+                        or []),
+                }
+            else:
+                approval_tree = draft["tree"]
             # 审批是最后一道门：重新校验已确认 plan_shape，防止创建后人工改坏结构。
             from . import clarification as clarification_service
             clarification_service.enforce_plan_shape(
-                conn, draft["source_task"], draft["tree"])
+                conn, draft["source_task"], approval_tree)
             blockers = role_suggestion_blockers(
                 conn, draft["source_task"], include_unconsumed=True)
             if blockers:
@@ -1275,7 +1338,7 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             if str(draft.get("created_by") or "").startswith("agent:"):
                 try:
                     workflow_service.validate_definition(
-                        conn, draft["tree"], task_id=draft.get("source_task"),
+                        conn, approval_tree, task_id=draft.get("source_task"),
                         require_subagent_decisions=True)
                 except ConflictError as exc:
                     raise ConflictError(
@@ -1284,31 +1347,38 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                         "subagent_hint: true/false。") from exc
             # 审批是最后一道门：确认草案的出口准则仍覆盖已确认简报（人工可编辑草案）。
             # 放在任何副作用之前，避免门禁失败时留下半套绑定。
-            draft["tree"] = workflow_service.expand_brief_refs(
-                conn, draft["source_task"], draft["tree"])
+            approval_tree = workflow_service.expand_brief_refs(
+                conn, draft["source_task"], approval_tree)
             workflow_service.enforce_brief_coverage(
-                conn, draft["source_task"], draft["tree"])
+                conn, draft["source_task"], approval_tree)
             workflow_service.enforce_brief_verification(
-                conn, draft["source_task"], draft["tree"])
+                conn, draft["source_task"], approval_tree)
+            if template_layer:
+                template_workflow.register_board_reviewers(
+                    conn, draft["source_task"], approval_tree, actor=by)
             try:
-                knowledge_binding.apply_cindy_draft(conn, draft["source_task"], draft["tree"])
+                knowledge_binding.apply_cindy_draft(
+                    conn, draft["source_task"], approval_tree)
             except Exception as exc:  # noqa: BLE001 —— 绑定失败不阻断审批
                 warnings.append(f"{did}: knowledge repos not applied ({exc})")
             # 最终审批 = 参与者与 workflow 角色一致的确认点：workflow 中出现但尚未
             # 绑定的现有角色自动加入任务参与者；human 指定但未安排的角色会阻止审批。
             added = workflow_service.sync_workflow_participants(
-                conn, draft["source_task"], draft["tree"])
+                conn, draft["source_task"], approval_tree)
             if added:
                 participants_added[did] = added
             # create_workflow 会申请 task 生命周期 lease（需要 commit），先提交本批
             # 已有的 DML，避免被锁内部提交带出意外的半状态。
             conn.commit()
-            workflow_service.create_workflow(
-                conn, draft["source_task"], draft["tree"], created_by=draft["created_by"],
+            created_wf = workflow_service.create_workflow(
+                conn, draft["source_task"], approval_tree,
+                created_by=draft["created_by"],
                 approved_by=by,
                 restart_running=restart_running, restart_reason=restart_reason,
                 restart_note=restart_note, draft_id=did, sync_participants=True)
-            n = len((draft.get("tree") or {}).get("steps") or []) or 1
+            if template_layer and created_wf:
+                template_bindings[did]["workflow_id"] = created_wf.get("id")
+            n = len((approval_tree or {}).get("steps") or []) or 1
             action = "终止旧执行并重新开始" if running else "开始执行"
             ledger.emit_activity(
                 conn, task_id=draft["source_task"],
@@ -1363,7 +1433,8 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
         pass
     return {"landed": landed, "replans": replans, "warnings": warnings,
             "participants_added": participants_added,
-            "role_suggestions": role_suggestions}
+            "role_suggestions": role_suggestions,
+            "template_bindings": template_bindings}
 
 
 def reject(conn: sqlite3.Connection, draft_id: str, by: str = "human",

@@ -95,14 +95,7 @@ def test_append_slices_in_place_without_restart(revision_env):
 def test_revision_draft_ready_mention_is_a_parked_notification(revision_env):
     """E4a: draft-ready notice is a notification that keeps the planner parked."""
     conn, wid = revision_env
-    intent = {
-        "add_slices": [{
-            "id": "auth2", "title": "认证补充",
-            "scope_paths": ["src/auth/**"],
-            "execute_steps": [{"id": "static", "title": "补充审计"}],
-        }],
-        "rationale": "认证还需要一轮",
-    }
+    intent = _append_slice_intent()
     board_service.create_revision_draft(conn, wid, intent, "补一轮", "cindy")
 
     payload = last_mention_payload(conn, "T1")
@@ -124,11 +117,15 @@ def test_new_revision_draft_supersedes_prior_pending_and_todo(
     assert old_todo.state is HumanTodoState.OPEN
 
     second = board_service.create_revision_draft(
-        conn, wid, {"add_slices": [{
-            "id": "auth3", "title": "认证再补充",
-            "scope_paths": ["src/auth/**"],
-            "execute_steps": [{"id": "static", "title": "再审计"}],
-        }], "rationale": "再来一轮"}, "再来一轮", "cindy")
+        conn, wid, {
+            "add_slices": [{
+                "id": "auth3", "title": "认证再补充",
+                "scope_paths": ["src/auth/**"],
+                "execute_steps": [{"id": "static", "title": "再审计"}],
+            }],
+            "patch_steps": [{"step_id": "F1", "fields": {"title": "最终报告"}}],
+            "rationale": "再来一轮",
+        }, "再来一轮", "cindy")
 
     assert board_service.get_draft(conn, first["id"])["status"] == "superseded"
     assert board_service.get_draft(conn, second["id"])["status"] == "pending"
@@ -820,11 +817,15 @@ def test_revision_terminal_decisions_resolve_open_todos(revision_env, monkeypatc
         is HumanTodoState.RESOLVED
 
     approved = board_service.create_revision_draft(
-        conn, wid, {"add_slices": [{
-            "id": "auth3", "title": "认证再补充",
-            "scope_paths": ["src/auth/**"],
-            "execute_steps": [{"id": "static", "title": "再审计"}],
-        }], "rationale": "再来一轮"}, "再来一轮", "cindy")
+        conn, wid, {
+            "add_slices": [{
+                "id": "auth3", "title": "认证再补充",
+                "scope_paths": ["src/auth/**"],
+                "execute_steps": [{"id": "static", "title": "再审计"}],
+            }],
+            "patch_steps": [{"step_id": "F1", "fields": {"title": "最终报告"}}],
+            "rationale": "再来一轮",
+        }, "再来一轮", "cindy")
     board_service.approve(conn, [approved["id"]], by="human")
     assert ht.get(conn, ("board_draft", approved["id"], "approve")).state \
         is HumanTodoState.RESOLVED
@@ -1051,12 +1052,23 @@ def _set_confirmed_brief(conn, version: int, tid: str = "T1") -> None:
     conn.commit()
 
 
-def _append_slice_intent() -> dict:
+def _pure_append_intent() -> dict:
     return {"add_slices": [{
         "id": "auth2", "title": "认证补充",
         "scope_paths": ["src/auth/**"],
         "execute_steps": [{"id": "static", "title": "补充审计"}],
     }], "rationale": "认证还需要一轮"}
+
+
+def _append_slice_intent() -> dict:
+    # Include a benign future static patch so the draft path is exercised
+    # rather than the pure-append local replan shortcut.
+    return {"add_slices": [{
+        "id": "auth2", "title": "认证补充",
+        "scope_paths": ["src/auth/**"],
+        "execute_steps": [{"id": "static", "title": "补充审计"}],
+    }], "patch_steps": [{"step_id": "F1", "fields": {"title": "最终报告"}}],
+        "rationale": "认证还需要一轮"}
 
 
 def test_revision_draft_stamps_current_confirmed_brief_version(revision_env):
@@ -1294,30 +1306,9 @@ def _revision_drafts(conn) -> list[dict]:
 
 
 
-def test_revision_policy_flag_off_keeps_draft_and_audits(revision_env, monkeypatch):
+def test_revision_requires_restart_escalates_without_commit(
+        revision_env):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", False)
-
-    draft = board_service.create_revision_draft(
-        conn, wid, _append_slice_intent(), "认证补充", "cindy")
-
-    assert draft["kind"] == "workflow_revision"
-    assert [d["id"] for d in _revision_drafts(conn)] == [draft["id"]]
-    audits = interrupt_audits(conn)
-    assert len(audits) == 1
-    payload = audits[0]
-    assert payload["producer"] == "board.create_revision_draft"
-    assert payload["kind"] == "workflow_revision"
-    assert payload["requested_strength"] == "ask"
-    assert payload["disposition"] == "local_recovery"
-    assert payload["recovery_action"] == "replan"
-    assert payload["evidence"]["step_id"] == "P1.pay.decide"
-
-
-def test_revision_policy_flag_off_requires_restart_escalates_without_commit(
-        revision_env, monkeypatch):
-    conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", False)
     conn.execute(
         "UPDATE workflow_steps SET status='approved' "
         "WHERE workflow_id=? AND step_id='F1'", (wid,))
@@ -1328,10 +1319,9 @@ def test_revision_policy_flag_off_requires_restart_escalates_without_commit(
             conn, wid, _append_slice_intent(), "认证补充", "cindy")
 
     assert exc.value.impact["classification"] == "requires_restart"
-    # Shadow only: the audit is written in the caller's transaction but is not
-    # committed on the escalation path (fix 4); the lifecycle lock rolls the
-    # transaction back as the exception unwinds. With the old premature commit
-    # the audit would survive here.
+    # The audit is written in the caller's transaction but is not committed on
+    # the escalation path; the lifecycle lock rolls the transaction back as the
+    # exception unwinds.
     assert interrupt_audits(conn) == []
     assert _revision_drafts(conn) == []
 
@@ -1340,7 +1330,6 @@ def test_revision_requires_restart_pure_append_uses_local_recovery(
         revision_env, monkeypatch):
     """A pure append that only needs a restart is not destructive (fix 1)."""
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
     conn.execute(
         "UPDATE workflow_steps SET status='approved' "
         "WHERE workflow_id=? AND step_id='F1'", (wid,))
@@ -1348,7 +1337,7 @@ def test_revision_requires_restart_pure_append_uses_local_recovery(
 
     with pytest.raises(ConflictError) as exc:
         board_service.create_revision_draft(
-            conn, wid, _append_slice_intent(), "认证补充", "cindy")
+            conn, wid, _pure_append_intent(), "认证补充", "cindy")
 
     assert str(exc.value) == (
         "revision_local_recovery: replan P1.pay.decide instead of a "
@@ -1363,11 +1352,10 @@ def test_revision_requires_restart_pure_append_uses_local_recovery(
 
 def test_revision_policy_flag_on_local_replan_skips_draft(revision_env, monkeypatch):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
 
     with pytest.raises(ConflictError) as exc:
         board_service.create_revision_draft(
-            conn, wid, _append_slice_intent(), "认证补充", "cindy")
+            conn, wid, _pure_append_intent(), "认证补充", "cindy")
     assert str(exc.value) == (
         "revision_local_recovery: replan P1.pay.decide instead of a "
         "workflow revision draft")
@@ -1382,7 +1370,6 @@ def test_revision_policy_flag_on_local_replan_skips_draft(revision_env, monkeypa
 def test_revision_policy_flag_on_destructive_restart_keeps_escalation(
         revision_env, monkeypatch):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
     conn.execute(
         "UPDATE workflow_steps SET status='approved' "
         "WHERE workflow_id=? AND step_id='F1'", (wid,))
@@ -1405,7 +1392,6 @@ def test_revision_policy_flag_on_destructive_restart_keeps_escalation(
 def test_revision_policy_flag_on_without_recovery_keeps_draft(
         revision_env, monkeypatch):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
     intent = {"patch_steps": [{
         "step_id": "F1",
         "fields": {"instructions": "补一段最终报告"},
@@ -1427,7 +1413,6 @@ def test_revision_policy_flag_on_without_recovery_keeps_draft(
 def test_revision_policy_flag_on_non_append_change_keeps_draft(
         revision_env, monkeypatch):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
     intent = {"remove_slices": ["pay"], "rationale": "支付先不做"}
 
     draft = board_service.create_revision_draft(

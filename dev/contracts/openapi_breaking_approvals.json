@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "description": "Approved breaking OpenAPI changes (#485). Each entry must match a change fingerprint emitted by dev/scripts/check_openapi_breaking.py and carry the approving ticket and reason.",
+  "approved": []
+}
