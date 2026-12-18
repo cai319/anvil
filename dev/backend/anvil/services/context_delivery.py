@@ -23,7 +23,9 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
-from .. import config
+import time
+
+from .. import config, slo_metrics
 from ..util import jdumps, now_iso
 from . import (
     context_assembler,
@@ -171,6 +173,7 @@ class ContextDelivery:
             conn: sqlite3.Connection,
             request: ContextDeliveryRequest,
     ) -> ContextDeliveryResult:
+        started = time.perf_counter()
         raw_handoff = str(request.handoff or "")
         has_handoff = bool(raw_handoff)
         handoff_active = bool(raw_handoff.strip())
@@ -194,7 +197,7 @@ class ContextDelivery:
             selected_ids=tuple(
                 int(i) for i in (request.handoff_selected_ids or ())),
         )
-        return ContextDeliveryResult(
+        result = ContextDeliveryResult(
             path=candidate.path,
             rendered_text=rendered,
             manifest=manifest,
@@ -204,6 +207,21 @@ class ContextDelivery:
             missing_required=candidate.missing_required,
             fallback_from=candidate.fallback_from,
         )
+        try:
+            from .memory_tiers import estimate_tokens
+            slo_metrics.note_context_packet(
+                path=result.path,
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+                chars=len(result.rendered_text),
+                tokens=estimate_tokens(result.rendered_text),
+                blocked=result.blocked,
+                missing_required=len(result.missing_required or ()),
+                warm=result.warm,
+                fallback_from=result.fallback_from,
+            )
+        except Exception:  # noqa: BLE001 —— telemetry must not break delivery
+            pass
+        return result
 
     # ---- selection + internal adapters -----------------------------------
 

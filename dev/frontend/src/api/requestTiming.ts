@@ -15,6 +15,7 @@ export interface RequestTimingRecord {
   endedAt: number;
   status?: number;
   ok?: boolean;
+  requestId?: string | null;
 }
 
 export interface RequestTimingStats {
@@ -50,6 +51,12 @@ const state: RequestTimingState = {
   firstLoadStartedAt: null,
   firstLoadReadyAt: null,
 };
+
+export function newRequestId(): string {
+  const cryptoObj = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (cryptoObj?.randomUUID) return cryptoObj.randomUUID().replace(/-/g, "").slice(0, 12);
+  return Math.random().toString(16).slice(2, 14).padEnd(12, "0");
+}
 
 export function nowMs(): number {
   if (typeof performance !== "undefined" && typeof performance.now === "function") {

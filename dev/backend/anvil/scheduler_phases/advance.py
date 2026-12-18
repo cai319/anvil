@@ -9,7 +9,7 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config, run_status
+from .. import config, request_context, run_status
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
 from ..services import failure_taxonomy
@@ -45,23 +45,36 @@ class AdvancePhases:
                 "lease_expired", "environment", failure_class="lease_expired",
                 daemon=self._get_daemon())
         for wf in conn.execute(
-                "SELECT w.id FROM workflows w JOIN tasks t ON t.id=w.task_id "
+                "SELECT w.id, w.request_id FROM workflows w "
+                "JOIN tasks t ON t.id=w.task_id "
                 "WHERE w.status='running' "
                 "AND t.status NOT IN ('done','closed','in_review') "
                 "AND t.archived_at IS NULL").fetchall():
             wid = wf["id"]
+            wf_request_id = wf["request_id"]
 
-            def starter(role, task_id, prompt, step, _wid=wid):
+            def starter(role, task_id, prompt, step, _wid=wid,
+                        _request_id=wf_request_id):
                 return runs_service.create_run(
                     conn, role, task_id, prompt=prompt,
                     step_id=step["step_id"], workflow_id=_wid,
                     slice_key=step.get("cycle_key"),
-                    stage=step.get("stage"), origin="step")
+                    stage=step.get("stage"), origin="step",
+                    request_id=_request_id)
 
             try:
-                workflow_service.advance(conn, wid, starter=starter)
+                with request_context.request_scope(wf_request_id):
+                    result = workflow_service.advance(conn, wid, starter=starter)
+                    started = (result or {}).get("started") or []
+                    if started:
+                        logger.info(
+                            "advance workflow=%s started=%s request_id=%s",
+                            wid, started,
+                            request_context.get_request_id() or "-")
             except Exception:  # noqa: BLE001 —— 单个 workflow 异常不阻断其它 workflow
-                logger.exception("advance workflow failed workflow=%s", wid)
+                logger.exception(
+                    "advance workflow failed workflow=%s request_id=%s",
+                    wid, wf_request_id or "-")
                 try:
                     conn.rollback()
                 except sqlite3.Error:

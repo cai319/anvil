@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
-from .. import config, run_status
+from .. import config, run_status, slo_metrics
 from ..services import ledger
 from ..services import run_delivery
 from ..services import runs as runs_service
@@ -80,6 +80,10 @@ class RecoveryPhases:
                     continue
             if fc in self._RUN_NON_RETRYABLE:
                 runs_service.mark_recovery_exhausted(conn, run["id"])
+                slo_metrics.note_recovery_failed(
+                    kind="run", cause=fc or "non_retryable", key=run["id"])
+                slo_metrics.note_recovery_exhausted(
+                    kind="run", cause=fc or "non_retryable", key=run["id"])
                 ledger.emit(
                     conn, "run.recovery_exhausted", task_id=task_id,
                     slice_key=slice_key, run_id=run["id"],
@@ -112,6 +116,10 @@ class RecoveryPhases:
                     continue
             if attempts > max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS)):
                 runs_service.mark_recovery_exhausted(conn, run["id"])
+                slo_metrics.note_recovery_failed(
+                    kind="run", cause=fc or "max_attempts", key=run["id"])
+                slo_metrics.note_recovery_exhausted(
+                    kind="run", cause=fc or "max_attempts", key=run["id"])
                 ledger.emit(
                     conn, "run.recovery_exhausted", task_id=task_id,
                     slice_key=slice_key, run_id=run["id"],
@@ -153,6 +161,12 @@ class RecoveryPhases:
                 payload={"recovered_run_id": run["id"], "attempt": attempts,
                          "failure_class": fc},
                 mirror_activity=True, activity_kind="run", activity_role=role)
+            slo_metrics.note_recovery_attempt(
+                kind="run", cause=fc or "failed", key=run["id"])
+            slo_metrics.note_retry(
+                "run_auto_recovery",
+                backoff_seconds=self._run_recovery_backoff(attempts),
+                task_id=task_id)
             conn.commit()
 
     def _reap_idle_suspended_runs(self, conn, *, now: str | None = None) -> int:

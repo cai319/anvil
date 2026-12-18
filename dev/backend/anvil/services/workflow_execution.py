@@ -1746,6 +1746,13 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         return
     _step_activity(conn, wf["task_id"], step["role_slug"], step, "failed", reason,
                    extra={"failure_reason": fc, "attempt": recovery})
+    try:
+        from .. import slo_metrics
+        slo_metrics.note_recovery_exhausted(
+            kind="step", cause=fc or "failed",
+            key=f"{wid}:{step_id}")
+    except Exception:  # noqa: BLE001 —— telemetry must not break failure path
+        pass
     # P3: a terminal ``step_stalled`` or provider-limit failure would otherwise
     # be invisible to the per-step inbox card (provider cards are runtime-wide
     # and may lack the workflow/step ids needed by "resume and retry"). One

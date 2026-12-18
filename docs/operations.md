@@ -4,6 +4,40 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
+## 可观测性、SLO 与 request_id 链路（v1.88.0 / #491）
+
+- **系统指标**：`GET /api/v1/system/metrics`（仅人类令牌可读）在原有 RSS/连接池/
+  调度最后 tick/SSE/投递队列/DB 大小之外，新增 `slo` 段：
+  - `scheduler`：每个 phase 的累计耗时直方图（p50/p95/p99）与失败数/最后错误；
+  - `recovery`：进程累计 + `persisted`（从 SQLite 推导，重启不丢）的恢复成功数/失败数/
+    耗尽数/成功率/MTTR（Run 与 Slice）；
+  - `retry_backoff`：按 cause 的重试次数与退避秒数直方图；
+  - `lease`：获得/冲突/续租/释放/过期/回收/fence 与 owner 违规计数及当前活跃租约；
+  - `human_wait`：开放 `human_todos` 数量/按 kind/阻塞数/年龄/SLA 超期/待决策包/等待 run；
+  - `context_packet`：Context Packet 耗时、字符数、估算 token 数与 blocked/缺失必选；
+  - `workflow`：workflow/Slice/Run 状态计数与按 stage 的耗时直方图；
+  - `queue`：Run 投递队列深度/等待直方图、pending wake request、待重试退避步骤；
+  - `frontend_chain`：前端请求链路计数/错误率/延迟直方图/最近 request_id；
+  - `thresholds` 与 `alerts`：阈值来自 `ANVIL_SLO_*` 环境变量（见 `config.py`）。
+- **重置语义**：`reset_semantics` 明确标注进程计数/直方图从进程启动累计、重启归零，
+  `slo_metrics.reset()` 可显式清零并记录 `reset_at`；`recovery.persisted`、`human_wait`、
+  `workflow`、`queue`、`lease.active` 由 SQLite 只读推导，重启后保持。
+- **request_id 贯穿**：客户端可传 `X-Request-Id`（或由访问中间件生成），响应头回显，
+  访问日志 `id=...`、调度/运行日志 `[request_id=...]` 与 Run 日志首行
+  `request_id=...` 使用同一值；`runs`/`workflows`/`wake_requests` 持久化该列
+  （additive 迁移 `schema.request_trace_v1`），调度器处理工作流/唤醒请求时恢复该上下文。
+  前端 `authFetch` 自动发送 `X-Request-Id`，并按批次上报到
+  `POST /api/v1/system/frontend-metrics`（仅人类）。
+- **基线对比**：
+  ```bash
+  cd dev
+  python -m scripts.benchmarks.slo_baseline \
+    --compare-baseline scripts/benchmarks/results/slo-baseline.json
+  ```
+  比较调度 tick/Context Packet 延迟与大小、恢复成功率/MTTR、队列/等待/前端链路；
+  超出容差或出现 critical 告警时退出码非零。基线快照位于
+  `dev/scripts/benchmarks/results/slo-baseline.json`。
+
 ## 升级到 v1.8x（当前 v1.87.7，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时

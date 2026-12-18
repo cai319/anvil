@@ -10,6 +10,7 @@ from ...db.v18x_revision import (
 from ...definition_schema import (
     definition_schema_version,
 )
+from ... import request_context
 from ...util import (
     ConflictError, jdumps, new_id, now_iso,
 )
@@ -354,17 +355,18 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         "SELECT COALESCE(MAX(execution_no), 0) + 1 AS n FROM workflows WHERE task_id=?",
         (task_id,),
     ).fetchone()["n"]
+    trace_id = request_context.get_request_id()
     conn.execute(
         "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
         "created_at, approved_at, updated_at, template_id, template_version, "
         "previous_workflow_id, execution_no, weight, weight_source, weight_reason, "
         "definition_hash, definition_schema_version, role_snapshot_map, "
-        "role_snapshot_status) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "role_snapshot_status, request_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (wid, task_id, jdumps(definition), "running", created_by, now, now, now,
          template_id, template_version, previous_workflow_id, execution_no,
          weight, weight_source, weight_reason, wf_hash, definition_version,
-         jdumps(snapshot_map), snapshot_status),
+         jdumps(snapshot_map), snapshot_status, trace_id),
     )
     ledger.emit(
         conn, "execution.started", task_id=task_id, workflow_id=wid,

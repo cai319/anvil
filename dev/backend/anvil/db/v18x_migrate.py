@@ -210,8 +210,12 @@ def _ensure_target_schema(conn: sqlite3.Connection) -> None:
     # Explicit execution coordinates for runs (Appendix F.1).
     if "runs" in existing:
         for column in ("slice_id TEXT", "cycle_id TEXT", "loop_item_id TEXT",
-                       "brief_version INTEGER"):
+                       "brief_version INTEGER", "request_id TEXT"):
             _add_column(conn, "runs", column)
+    if "workflows" in existing:
+        _add_column(conn, "workflows", "request_id TEXT")
+    if "wake_requests" in existing:
+        _add_column(conn, "wake_requests", "request_id TEXT")
     # v1.81 #281: draft brief version for approval compare (additive).
     if "board_drafts" in existing:
         _add_column(conn, "board_drafts", "brief_version INTEGER")

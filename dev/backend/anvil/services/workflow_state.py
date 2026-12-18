@@ -28,6 +28,7 @@ from collections.abc import Iterable, Mapping, Sequence
 
 from ..status_vocab import WORKFLOW_STATUSES, WORKFLOW_STEP_STATUSES
 from ..util import now_iso
+from .. import slo_metrics
 
 TERMINAL_STEP_STATUSES: tuple[str, ...] = ("approved", "skipped")
 TERMINAL_WORKFLOW_STATUSES: tuple[str, ...] = ("done", "terminated")
@@ -155,6 +156,22 @@ def transition_step(
         # v1.8x #218: flat Slice shadow follows the authoritative step row.
         from ..db.v18x_expand import sync_flat_slice
         sync_flat_slice(conn, workflow_id, step_id)
+        if target in ("approved", "failed"):
+            try:
+                row = conn.execute(
+                    "SELECT recovery_count FROM workflow_steps "
+                    "WHERE workflow_id=? AND step_id=?",
+                    (workflow_id, step_id)).fetchone()
+                if row is not None and int(row["recovery_count"] or 0) > 0:
+                    key = f"{workflow_id}:{step_id}"
+                    if target == "approved":
+                        slo_metrics.note_recovery_success(
+                            kind="step", cause="recovered", key=key)
+                    else:
+                        slo_metrics.note_recovery_failed(
+                            kind="step", cause="step_failed", key=key)
+            except Exception:  # noqa: BLE001 —— telemetry must not break writes
+                pass
     return changed
 
 

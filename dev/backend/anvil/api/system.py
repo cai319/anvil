@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from .. import db, perf_metrics
+from .. import db, perf_metrics, slo_metrics
 from ..definition_schema import DEFINITION_SCHEMA_V2
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import (
+    FrontendChainMetricsIn,
+    FrontendChainReportOut,
     InvariantAuditOut,
     ReconcileRepairOut,
     ReconcileReportOut,
@@ -50,20 +52,38 @@ def get_meta(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
 
 
 @router.get("/system/metrics", response_model=SystemMetricsOut)
-def get_metrics(request: Request, auth: Auth = Depends(require_human)):
+def get_metrics(request: Request, conn=Depends(get_db),
+                auth: Auth = Depends(require_human)):
     """Human-visible process/database performance readings (#446/#455).
 
     Exposes RSS, SQLite connection pool state (limit/open/active/idle/waiters),
     request concurrency, scheduler last-tick timings/counts, SSE subscriber and
     backpressure counters, role delivery queue depth/retries, and main/graph
-    database + WAL sizes. Agent tokens are rejected (403): these process-level
-    readings are not task-scoped. The handler reads the in-process snapshot and
-    file metadata only; it never opens a database connection.
+    database + WAL sizes. The additive ``slo`` section (#491) exposes
+    scheduler phase failures/durations, recovery success rate/MTTR, retry/
+    backoff, lease, human-wait, Context Packet, workflow/queue histograms,
+    frontend chain metrics, thresholds and alerts. Agent tokens are rejected
+    (403): these process-level readings are not task-scoped. The handler reads
+    the in-process snapshot, file metadata and read-only DB aggregates for the
+    persisted SLO sections on the request connection.
     """
     state = request.app.state
     return perf_metrics.snapshot(
         db_path=getattr(state, "db_path", None),
-        graph_db_path=getattr(state, "graph_db_path", None))
+        graph_db_path=getattr(state, "graph_db_path", None),
+        conn=conn)
+
+
+@router.post("/system/frontend-metrics", response_model=FrontendChainReportOut)
+def post_frontend_metrics(body: FrontendChainMetricsIn,
+                          request: Request,
+                          auth: Auth = Depends(require_human)):
+    """Ingest a frontend request-chain batch for ``/system/metrics`` (#491).
+
+    Human-only like the rest of the system metrics surface; bounded by the
+    typed request model (max 1000 latency samples / 100 samples per batch).
+    """
+    return slo_metrics.note_frontend_chain(body.model_dump())
 
 
 @router.get("/system/invariants", response_model=InvariantAuditOut)

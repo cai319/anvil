@@ -14,6 +14,7 @@ import sys
 import threading
 from pathlib import Path
 
+from . import slo_metrics
 from .util import now_iso
 
 _lock = threading.Lock()
@@ -470,7 +471,8 @@ def current_rss_bytes() -> int:
 
 
 def snapshot(*, db_path: str | Path | None = None,
-             graph_db_path: str | Path | None = None) -> dict:
+             graph_db_path: str | Path | None = None,
+             conn=None) -> dict:
     """Human-visible system performance snapshot.
 
     ``db_path``/``graph_db_path`` come from the serving app; when omitted the
@@ -493,6 +495,7 @@ def snapshot(*, db_path: str | Path | None = None,
         "scheduler": scheduler_stats(),
         "sse": sse_stats(),
         "delivery_queue": delivery_queue_stats(),
+        "slo": slo_metrics.snapshot(conn=conn),
         "database": database,
         "graph_database": graph_database,
         # Flat aliases for quick reads / older consumers.
