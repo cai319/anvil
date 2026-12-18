@@ -95,7 +95,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/cycle-split-plans/{plan_id}/instantiate` — Instantiate Cycle Slices
 
@@ -127,15 +127,13 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/cycle-split-plans/{plan_id}/publish` — Publish Cycle Split Plan
 
 - Operation ID: `publish_cycle_split_plan_api_v1_cycle_split_plans__plan_id__publish_post`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
-
-Publish a validated plan; cycles + materials become visible together.
 
 #### Parameters
 
@@ -161,7 +159,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/cycles/{cid}/working-sets` — List Cycle Working Sets
 
@@ -193,7 +191,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/slices/{sid}/entry-material-deliveries` — Record Entry Material Delivery
 
@@ -201,8 +199,6 @@ Success status: `200`, content type `application/json`, schema `object`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-Record the engine's inline/reference delivery of one entry material.
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -211,12 +207,19 @@ Record the engine's inline/reference delivery of one entry material.
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `EntryMaterialDeliveryIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "material_id": "material-1",
+  "attempt_id": "attempt-1",
+  "run_id": "run-1",
+  "mode": "string",
+  "delivery_mode": "string",
+  "content": "string"
+}
 ```
 
 #### Response
@@ -233,7 +236,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/slices/{sid}/entry-material-reads` — Record Entry Material Read
 
@@ -241,8 +244,6 @@ Success status: `200`, content type `application/json`, schema `object`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-Record an actual read; a listed reference alone is not a read.
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -251,12 +252,19 @@ Record an actual read; a listed reference alone is not a read.
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `EntryMaterialReadIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "material_id": "material-1",
+  "attempt_id": "attempt-1",
+  "run_id": "run-1",
+  "mode": "string",
+  "version": "string",
+  "digest": "string"
+}
 ```
 
 #### Response
@@ -273,15 +281,13 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/slices/{sid}/entry-materials` — Get Entry Materials
 
 - Operation ID: `get_entry_materials_api_v1_slices__sid__entry_materials_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Entry materials with this Slice/attempt's delivery and read facts.
 
 #### Parameters
 
@@ -308,7 +314,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/slices/{sid}/working-set` — Submit Working Set
 
@@ -316,8 +322,6 @@ Success status: `200`, content type `application/json`, schema `object`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-First-Slice completion gate: reads required, then structural publish.
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -326,12 +330,17 @@ First-Slice completion gate: reads required, then structural publish.
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `WorkingSetSubmitIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "content": "string",
+  "attempt_id": "attempt-1",
+  "run_id": "run-1",
+  "submitter": "string"
+}
 ```
 
 #### Response
@@ -348,7 +357,7 @@ Success status: `201`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/slices/{sid}/working-set-binding` — Bind Working Set
 
@@ -356,8 +365,6 @@ Success status: `201`, content type `application/json`, schema `object`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-Bind one published Working Set version for a subsequent Slice.
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -366,12 +373,15 @@ Bind one published Working Set version for a subsequent Slice.
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `WorkingSetBindingIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "working_set_id": "working_set-1",
+  "version": 1
+}
 ```
 
 #### Response
@@ -388,7 +398,7 @@ Success status: `201`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/dossier` — Get Task Dossier
 
@@ -432,7 +442,7 @@ Success status: `200`, content type `application/json`, schema `DossierOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/leases` — List Leases
 
@@ -487,15 +497,13 @@ Success status: `200`, content type `application/json`, schema `TaskLeasesOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/replay/log` — Download Replay Log
 
 - Operation ID: `download_replay_log_api_v1_tasks__tid__replay_log_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Export the complete task replay (metadata + workflow + event stream) as .log.
 
 #### Parameters
 
@@ -521,7 +529,7 @@ Success status: `200`, content type `text/plain`, schema `string`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/reservations` — Reserve Paths
 
@@ -537,12 +545,18 @@ Success status: `200`, content type `text/plain`, schema `string`
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `WorkflowReservationsIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "paths": [
+    "string"
+  ],
+  "holder": "string",
+  "ttl_seconds": 1
+}
 ```
 
 #### Response
@@ -563,7 +577,7 @@ Success status: `200`, content type `application/json`, schema `ReservationsOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/tasks/{tid}/reservations` — Release Reservations
 
@@ -579,12 +593,18 @@ Success status: `200`, content type `application/json`, schema `ReservationsOut`
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `WorkflowReservationsIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "paths": [
+    "string"
+  ],
+  "holder": "string",
+  "ttl_seconds": 1
+}
 ```
 
 #### Response
@@ -603,7 +623,7 @@ Success status: `200`, content type `application/json`, schema `ReleasedReservat
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/workflow` — Get Task Workflow
 
@@ -643,15 +663,13 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/workflow-weight` — Get Workflow Weight
 
 - Operation ID: `get_workflow_weight_api_v1_tasks__tid__workflow_weight_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Requested (task) vs effective (workflow) weight — one authority each.
 
 #### Parameters
 
@@ -688,7 +706,7 @@ Success status: `200`, content type `application/json`, schema `WeightAuthoritie
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/workflow-weight` — Set Workflow Weight
 
@@ -704,12 +722,15 @@ Success status: `200`, content type `application/json`, schema `WeightAuthoritie
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `WorkflowWeightIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "weight": "string",
+  "reason": "string"
+}
 ```
 
 #### Response
@@ -733,7 +754,7 @@ Success status: `200`, content type `application/json`, schema `TaskWeightOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/tasks/{tid}/workflow-weight` — Clear Workflow Weight
 
@@ -772,15 +793,13 @@ Success status: `200`, content type `application/json`, schema `TaskWeightOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{tid}/workflow/restart` — Restart Workflow
 
 - Operation ID: `restart_workflow_api_v1_tasks__tid__workflow_restart_post`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
-
-Terminate the current execution and start a new one with the same definition.
 
 #### Parameters
 
@@ -790,12 +809,15 @@ Terminate the current execution and start a new one with the same definition.
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `WorkflowRestartIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "reason": "string",
+  "note": "string"
+}
 ```
 
 #### Response
@@ -820,15 +842,13 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/workflow/summary` — Get Task Workflow Summary
 
 - Operation ID: `get_task_workflow_summary_api_v1_tasks__tid__workflow_summary_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Compact workflow polling payload (#448): no definition or heavy detail.
 
 #### Parameters
 
@@ -862,15 +882,13 @@ Success status: `200`, content type `application/json`, schema `WorkflowSummaryO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/tasks/{tid}/workflows` — List Task Workflows
 
 - Operation ID: `list_task_workflows_api_v1_tasks__tid__workflows_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-任务的执行历史；旧执行保留为 terminated，不覆盖。
 
 #### Parameters
 
@@ -905,7 +923,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowHistoryO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}` — Get Workflow
 
@@ -945,15 +963,13 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/approve` — Approve Workflow Revision
 
 - Operation ID: `approve_workflow_revision_api_v1_workflows__wid__approve_post`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
-
-Human-only approval of the latest workflow revision.
 
 #### Parameters
 
@@ -979,15 +995,13 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/bind-roles` — Bind Workflow Roles
 
 - Operation ID: `bind_workflow_roles_api_v1_workflows__wid__bind_roles_post`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
-
-Write the single canonical Meeple->Role binding for the workflow.
 
 #### Parameters
 
@@ -997,12 +1011,14 @@ Write the single canonical Meeple->Role binding for the workflow.
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `BindRolesIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "meeple_role_binding": {}
+}
 ```
 
 #### Response
@@ -1019,15 +1035,13 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/check-ledger` — Get Check Ledger
 
 - Operation ID: `get_check_ledger_api_v1_workflows__wid__check_ledger_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-结构化检查台账与 GLOSSARY 指标报告（N_total / 有效红 / 可机械化等）。
 
 #### Parameters
 
@@ -1060,7 +1074,7 @@ Success status: `200`, content type `application/json`, schema `CheckLedgerRepor
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/check-ledger/rows` — Get Check Ledger Rows
 
@@ -1102,15 +1116,13 @@ Success status: `200`, content type `application/json`, schema `CheckLedgerRowOu
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/contract` — Get Workflow Contract
 
 - Operation ID: `get_workflow_contract_api_v1_workflows__wid__contract_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Contract-layer read model: Logical Step + Role, no cycles.
 
 #### Parameters
 
@@ -1136,15 +1148,13 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/cycle-split-plans` — Submit Cycle Split Plan
 
 - Operation ID: `submit_cycle_split_plan_api_v1_workflows__wid__cycle_split_plans_post`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
-
-Producer submits a Cycle Split Plan (validated, not yet published).
 
 #### Parameters
 
@@ -1154,12 +1164,16 @@ Producer submits a Cycle Split Plan (validated, not yet published).
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `CycleSplitPlanIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "loop_item_id": "loop_item-1",
+  "producer_slice_id": "producer_slice-1",
+  "plan": {}
+}
 ```
 
 #### Response
@@ -1176,18 +1190,13 @@ Success status: `201`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/cycles` — Get Execution Cycles
 
 - Operation ID: `get_execution_cycles_api_v1_workflows__wid__cycles_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Canonical execution Cycles with status aggregated from Slice statuses.
-
-v1.8x #227: address cycles by ``cycle_id``; ``cycle_key`` is a response
-label only and is rejected as a request filter.
 
 #### Parameters
 
@@ -1217,7 +1226,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/cycles/{cid}/slices` — Get Cycle Slices
 
@@ -1250,7 +1259,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/dossier` — Get Dossier
 
@@ -1293,7 +1302,7 @@ Success status: `200`, content type `application/json`, schema `DossierOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/dossier/rebuild` — Rebuild Dossier
 
@@ -1335,15 +1344,13 @@ Success status: `200`, content type `application/json`, schema `DossierOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/execution-slices` — Get Execution Slices
 
 - Operation ID: `get_execution_slices_api_v1_workflows__wid__execution_slices_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Canonical execution Slices; flat Slices have a null Cycle.
 
 #### Parameters
 
@@ -1375,15 +1382,13 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/flat-slices` — List Flat Slices
 
 - Operation ID: `list_flat_slices_api_v1_workflows__wid__flat_slices_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-v1.8x flat execution read model; flat Slices have no cycle.
 
 #### Parameters
 
@@ -1409,7 +1414,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/graph` — Get Graph
 
@@ -1492,7 +1497,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowGraphOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/metrics` — Get Metrics
 
@@ -1531,15 +1536,13 @@ Success status: `200`, content type `application/json`, schema `WorkflowMetricsO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/reject` — Reject Workflow Revision
 
 - Operation ID: `reject_workflow_revision_api_v1_workflows__wid__reject_post`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
-
-Human-only rejection of the latest draft workflow revision.
 
 #### Parameters
 
@@ -1549,12 +1552,12 @@ Human-only rejection of the latest draft workflow revision.
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `WorkflowRejectIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -1571,7 +1574,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/revisions` — Create Workflow Revision
 
@@ -1587,12 +1590,16 @@ Success status: `200`, content type `application/json`, schema `object`
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `WorkflowRevisionIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "intent": {},
+  "rationale": "string",
+  "goal": "string"
+}
 ```
 
 #### Response
@@ -1616,7 +1623,7 @@ Success status: `201`, content type `application/json`, schema `BoardDraftOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/revisions/preview` — Preview Workflow Revision
 
@@ -1632,12 +1639,16 @@ Success status: `201`, content type `application/json`, schema `BoardDraftOut`
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `WorkflowRevisionIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "intent": {},
+  "rationale": "string",
+  "goal": "string"
+}
 ```
 
 #### Response
@@ -1654,17 +1665,13 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/slices` — Get Slices
 
 - Operation ID: `get_slices_api_v1_workflows__wid__slices_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Slice/cycle 只读模型：每行 step 一个 slice，cycle_key 分组为 cycle。
-
-契约保持可扩展；loop、cycle 规格与 pending 决策字段由 read_model 填充。
 
 #### Parameters
 
@@ -1726,7 +1733,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowSlicesOu
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/steps/{sid}/decide` — Decide Step
 
@@ -1734,8 +1741,6 @@ Success status: `200`, content type `application/json`, schema `WorkflowSlicesOu
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-decision 步骤由决策角色 approve/reject（anvil step decide）。
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -1745,12 +1750,23 @@ decision 步骤由决策角色 approve/reject（anvil step decide）。
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `StepDecideIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "approve": true,
+  "feedback": "string",
+  "packet_id": "packet-1",
+  "rework_targets": [
+    "string"
+  ],
+  "reasons": [
+    "string"
+  ],
+  "override_reason": "string"
+}
 ```
 
 #### Response
@@ -1775,7 +1791,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/steps/{sid}/escalate` — Escalate Step
 
@@ -1783,8 +1799,6 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-AI decider escalates a decision to a human with a reason/triggers.
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -1794,12 +1808,22 @@ AI decider escalates a decision to a human with a reason/triggers.
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `StepEscalateIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "reason": "string",
+  "triggers": [
+    "string"
+  ],
+  "proposed_decision": "string",
+  "proposed_feedback": "string",
+  "evidence": [
+    "string"
+  ]
+}
 ```
 
 #### Response
@@ -1824,15 +1848,13 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/steps/{sid}/packet` — Get Packet
 
 - Operation ID: `get_packet_api_v1_workflows__wid__steps__sid__packet_get`
 - Tags: `workflow`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Gate/decision review packet + immutable decisions.
 
 #### Parameters
 
@@ -1873,15 +1895,13 @@ Success status: `200`, content type `application/json`, schema `StepPacketOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/steps/{sid}/packet/refresh` — Refresh Packet
 
 - Operation ID: `refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
-
-Rebuild the packet from the latest step evidence (human action).
 
 #### Parameters
 
@@ -1920,7 +1940,7 @@ Success status: `200`, content type `application/json`, schema `PacketRefreshOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/steps/{sid}/plan` — Plan Step
 
@@ -1928,8 +1948,6 @@ Success status: `200`, content type `application/json`, schema `PacketRefreshOut
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-plan_slices 步骤由执行角色提交切片计划（anvil step plan）。
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -1939,12 +1957,19 @@ plan_slices 步骤由执行角色提交切片计划（anvil step plan）。
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `StepPlanIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "slices": [
+    {}
+  ],
+  "cycles": [
+    {}
+  ]
+}
 ```
 
 #### Response
@@ -1969,7 +1994,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/steps/{sid}/replan` — Replan Step
 
@@ -1977,10 +2002,6 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-显式 replan：重开切片 scope，记录原因与新旧 spec 哈希。
-
-弱化 diff 或第二次 replan 需要由 human 身份批准；旧红/绿证据作废。
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -1990,12 +2011,17 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `StepReplanIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "reason": "string",
+  "slice_spec": {},
+  "red_evidence": "string",
+  "approve": true
+}
 ```
 
 #### Response
@@ -2020,15 +2046,13 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/steps/{sid}/retry` — Retry Step
 
 - Operation ID: `retry_step_api_v1_workflows__wid__steps__sid__retry_post`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
-
-人工重试失败/驳回的步骤。
 
 #### Parameters
 
@@ -2063,7 +2087,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/steps/{sid}/review` — Review Step
 
@@ -2071,8 +2095,6 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-人工审核 gate 步骤（通过/驳回）。
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -2082,12 +2104,23 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `StepReviewIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "approve": true,
+  "feedback": "string",
+  "reasons": [
+    "string"
+  ],
+  "rework_targets": [
+    "string"
+  ],
+  "packet_id": "packet-1",
+  "override_reason": "string"
+}
 ```
 
 #### Response
@@ -2112,7 +2145,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflows/{wid}/steps/{sid}/submit` — Submit Step
 
@@ -2120,8 +2153,6 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 - Tags: `workflow`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-角色提交当前步骤（anvil step submit）。
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -2131,12 +2162,22 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `StepSubmitIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "summary": "string",
+  "evidence": [
+    "string"
+  ],
+  "changed_paths": [
+    "string"
+  ],
+  "slice_spec": {},
+  "candidate_version_ref": "string"
+}
 ```
 
 #### Response
@@ -2161,7 +2202,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflows/{wid}/summary` — Get Workflow Summary
 
@@ -2201,4 +2242,4 @@ Success status: `200`, content type `application/json`, schema `WorkflowSummaryO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |

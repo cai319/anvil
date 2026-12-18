@@ -799,11 +799,19 @@ def _render_index(spec: dict[str, Any], metadata: dict[str, Any],
     lines.extend([
         "## Error Schema",
         "",
-        "Non-2xx JSON responses use FastAPI's unified error envelope:",
+        "Non-2xx JSON responses use the unified error envelope (#486). "
+        "The legacy `detail` payload is preserved and an `error` object is added:",
         "",
-        "- `HTTPException` errors: `{\"detail\": \"<message>\"}`",
-        "- structured errors: `{\"detail\": {\"code\": \"<stable_code>\", \"message\": \"...\"}}`",
-        "- request validation errors (`422`): `{\"detail\": [ValidationError, ...]}`",
+        "- `error.code`: stable category (`bad_request`, `unauthorized`, "
+        "`forbidden`, `not_found`, `conflict`, `validation_error`, "
+        "`rate_limited`, `service_unavailable`)",
+        "- `error.message` / `error.action`: human-readable reason and "
+        "actionable next step",
+        "- `error.details` / `error.domain_code`: structured details when the "
+        "legacy `detail` is an object (e.g. evidence/claim facts)",
+        "- `HTTPException` errors: `{\"detail\": \"<message>\", \"error\": {...}}`",
+        "- structured errors: `{\"detail\": {\"code\": \"...\", \"message\": \"...\"}, \"error\": {...}}`",
+        "- request validation errors (`422`): `{\"detail\": [ValidationError, ...], \"error\": {...}}`",
         "",
         "### Status codes",
         "",

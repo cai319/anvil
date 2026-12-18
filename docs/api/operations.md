@@ -24,12 +24,12 @@ No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `OperationActionIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -52,7 +52,7 @@ Success status: `200`, content type `application/json`, schema `OperationSwitchO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/operations/cycles/stop` — Stop Cycles
 
@@ -60,20 +60,18 @@ Success status: `200`, content type `application/json`, schema `OperationSwitchO
 - Tags: `operations`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-Stop new RSI cycles/evaluation; publishing and workflows keep working.
-
 #### Parameters
 
 No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `OperationActionIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -96,7 +94,7 @@ Success status: `200`, content type `application/json`, schema `OperationSwitchO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/operations/publishing/resume` — Resume Publishing
 
@@ -110,12 +108,12 @@ No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `OperationActionIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -138,7 +136,7 @@ Success status: `200`, content type `application/json`, schema `OperationSwitchO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/operations/publishing/stop` — Stop Publishing
 
@@ -146,20 +144,18 @@ Success status: `200`, content type `application/json`, schema `OperationSwitchO
 - Tags: `operations`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-Stop new snapshot publishes; in-flight workflows are not terminated.
-
 #### Parameters
 
 No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `OperationActionIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -182,15 +178,13 @@ Success status: `200`, content type `application/json`, schema `OperationSwitchO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/operations/roles/{slug}/rollback/{version}` — Rollback Role
 
 - Operation ID: `rollback_role_api_v1_operations_roles__slug__rollback__version__post`
 - Tags: `operations`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
-
-Roll new-workflow defaults back to a prior published snapshot.
 
 #### Parameters
 
@@ -201,12 +195,12 @@ Roll new-workflow defaults back to a prior published snapshot.
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `OperationActionIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -230,15 +224,13 @@ Success status: `200`, content type `application/json`, schema `RollbackOperatio
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/operations/status` — Get Operations Status
 
 - Operation ID: `get_operations_status_api_v1_operations_status_get`
 - Tags: `operations`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-Current state of the two global switches (workflow ops are per-id).
 
 #### Parameters
 
@@ -265,7 +257,7 @@ Success status: `200`, content type `application/json`, schema `OperationsStatus
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/operations/workflows/{wid}/pause` — Pause Workflow
 
@@ -273,8 +265,6 @@ Success status: `200`, content type `application/json`, schema `OperationsStatus
 - Tags: `operations`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-Pause one workflow; its role->snapshot map is never switched.
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -283,12 +273,12 @@ Pause one workflow; its role->snapshot map is never switched.
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `OperationActionIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -314,7 +304,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowOperatio
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/operations/workflows/{wid}/terminate` — Terminate Workflow
 
@@ -322,8 +312,6 @@ Success status: `200`, content type `application/json`, schema `WorkflowOperatio
 - Tags: `operations`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-Terminate one workflow; other workflows and versions are untouched.
-
 #### Parameters
 
 | Name | In | Required | Type | Description |
@@ -332,12 +320,12 @@ Terminate one workflow; other workflows and versions are untouched.
 
 #### Request
 
-Request body: **optional**, content type `application/json`, schema `object | null`
+Request body: **optional**, content type `application/json`, schema `OperationActionIn | null`
 
 **Request example**
 
 ```json
-{}
+"string"
 ```
 
 #### Response
@@ -363,4 +351,4 @@ Success status: `200`, content type `application/json`, schema `WorkflowOperatio
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
