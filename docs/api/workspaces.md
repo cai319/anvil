@@ -51,7 +51,7 @@ Success status: `200`, content type `application/json`, schema `ChannelOut[]`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workspaces` — Create Workspace
 
@@ -96,7 +96,7 @@ Success status: `201`, content type `application/json`, schema `ChannelOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workspaces/{ws_id}` — Get Workspace
 
@@ -137,7 +137,7 @@ Success status: `200`, content type `application/json`, schema `ChannelOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `PATCH /api/v1/workspaces/{ws_id}` — Update Workspace
 
@@ -184,7 +184,7 @@ Success status: `200`, content type `application/json`, schema `ChannelOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/workspaces/{ws_id}` — Delete Workspace
 
@@ -210,7 +210,7 @@ Success status: `204`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workspaces/{ws_id}/diff` — Workspace Diff
 
@@ -247,7 +247,7 @@ Success status: `200`, content type `application/json`, schema `WorkspaceDiffOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workspaces/{ws_id}/knowledge` — List Workspace Knowledge
 
@@ -299,7 +299,7 @@ Success status: `200`, content type `application/json`, schema `WorkspaceKnowled
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workspaces/{ws_id}/knowledge` — Create Workspace Knowledge
 
@@ -352,7 +352,7 @@ Success status: `201`, content type `application/json`, schema `WorkspaceKnowled
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workspaces/{ws_id}/knowledge/harvest` — Harvest Workspace Knowledge
 
@@ -411,7 +411,7 @@ Success status: `201`, content type `application/json`, schema `HarvestOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workspaces/{ws_id}/knowledge/review` — Review Workspace Knowledge
 
@@ -462,7 +462,7 @@ Success status: `200`, content type `application/json`, schema `WorkspaceKnowled
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `PATCH /api/v1/workspaces/{ws_id}/knowledge/{kid}` — Update Workspace Knowledge
 
@@ -516,7 +516,7 @@ Success status: `200`, content type `application/json`, schema `WorkspaceKnowled
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/workspaces/{ws_id}/knowledge/{kid}` — Delete Workspace Knowledge
 
@@ -543,7 +543,7 @@ Success status: `204`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workspaces/{ws_id}/knowledge/{kid}/approve` — Approve Workspace Knowledge
 
@@ -597,7 +597,7 @@ Success status: `200`, content type `application/json`, schema `WorkspaceKnowled
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workspaces/{ws_id}/knowledge/{kid}/reject` — Reject Workspace Knowledge
 
@@ -651,7 +651,7 @@ Success status: `200`, content type `application/json`, schema `WorkspaceKnowled
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workspaces/{ws_id}/knowledge/{kid}/resolve-conflicts` — Resolve Workspace Knowledge Conflicts
 
@@ -699,7 +699,7 @@ Success status: `200`, content type `application/json`, schema `WorkspaceKnowled
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workspaces/{ws_id}/members` — List Members
 
@@ -738,7 +738,7 @@ Success status: `200`, content type `application/json`, schema `MemberOut[]`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workspaces/{ws_id}/members` — Add Member
 
@@ -783,7 +783,7 @@ Success status: `201`, content type `application/json`, schema `MemberOut[]`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `PATCH /api/v1/workspaces/{ws_id}/members/{role_slug}` — Update Member
 
@@ -829,7 +829,7 @@ Success status: `200`, content type `application/json`, schema `MemberOut[]`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/workspaces/{ws_id}/members/{role_slug}` — Remove Member
 
@@ -856,7 +856,7 @@ Success status: `204`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workspaces/{ws_id}/merge` — Merge Workspace
 
@@ -904,7 +904,7 @@ Success status: `200`, content type `application/json`, schema `WorkspaceMergeOu
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workspaces/{ws_id}/participants` — List Participants
 
@@ -942,7 +942,7 @@ Success status: `200`, content type `application/json`, schema `ParticipantOut[]
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workspaces/{ws_id}/participants` — Add Participant
 
@@ -986,7 +986,7 @@ Success status: `201`, content type `application/json`, schema `ParticipantOut[]
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/workspaces/{ws_id}/participants/{role_slug}` — Remove Participant
 
@@ -1013,7 +1013,7 @@ Success status: `204`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workspaces/{ws_id}/tree` — Workspace Tree
 
@@ -1054,4 +1054,4 @@ Success status: `200`, content type `application/json`, schema `WorkspaceTreeOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |

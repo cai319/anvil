@@ -1,19 +1,26 @@
-"""Cycle Split Plan submit/validate/publish (#216).
+"""Cycle Split Plan submit/validate/publish (#216, #473).
 
-The plan is produced by a plain split_plan Slice before a loop. Publishing is a
-single transaction: cycles and materials appear together, or nothing changes.
-Slice instantiation is handled by #218/#219.
+The plan is produced by a task-specific Split Planner (a plain ``split_plan``
+Slice) before a loop. New workflows declare the Loop Body's Logical Steps as the
+single source of truth: publishing validates exact Logical Step coverage,
+dependencies, materials, the first slice, limits and role overrides. Publishing
+is a single transaction: cycles, materials and Slices appear together, or
+nothing changes. Legacy static/artifact loops remain read-compatible with the
+historical loose validation.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import re
 import sqlite3
 
 from ..util import ConflictError, now_iso
 
 MAX_CYCLES = 50
 MAX_SLICES = 200
+_CYCLE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 def _hid(prefix: str, *parts: object) -> str:
@@ -26,15 +33,70 @@ def _plan_hash(plan: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _workflow_definition(conn: sqlite3.Connection, workflow_id: str) -> dict:
+    try:
+        row = conn.execute(
+            "SELECT definition_json FROM workflows WHERE id=?",
+            (workflow_id,)).fetchone()
+    except sqlite3.Error:
+        return {}
+    if row is None:
+        return {}
+    try:
+        value = json.loads(row["definition_json"] or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _definition_loops(conn: sqlite3.Connection,
+                      workflow_id: str) -> list[dict]:
+    """Loop steps from the approved workflow definition (execution layer)."""
+    definition = _workflow_definition(conn, workflow_id)
+    steps = definition.get("steps") or definition.get("children") or []
+    loops: list[dict] = []
+    for step in steps if isinstance(steps, list) else []:
+        if not isinstance(step, dict):
+            continue
+        loop = step.get("loop")
+        if not isinstance(loop, dict):
+            continue
+        step_id = str(step.get("id") or step.get("step_id") or "").strip()
+        if not step_id:
+            continue
+        loops.append({
+            "step_id": step_id,
+            "loop_key": str(loop.get("loop_key") or "").strip(),
+            "loop": loop,
+            "depends_on": [str(dep).strip() for dep in
+                           (step.get("depends_on") or []) if str(dep).strip()],
+        })
+    return loops
+
+
+def _match_loop(loops: list[dict], workflow_id: str,
+                raw: str) -> dict | None:
+    for item in loops:
+        canonical = _hid("loop_", workflow_id, item["step_id"])
+        aliases = {item["step_id"], canonical}
+        if item["loop_key"]:
+            aliases.add(item["loop_key"])
+            aliases.add(_hid("loop_", workflow_id, item["loop_key"]))
+        if raw in aliases:
+            return item
+    return None
+
+
 def canonical_loop_item_id(conn: sqlite3.Connection, workflow_id: str,
                            value: object) -> str:
-    """Resolve a loop step id or canonical loop id to the read model id.
+    """Resolve a loop step id, loop key or canonical loop id to the read model id.
 
     The execution read model identifies a loop as
     ``_hid("loop_", workflow_id, loop_id)``. Producers and the UI may know the
-    readable step id (``deliver``); publishing with that raw value would orphan
-    the cycles/slices from the loop read model, so normalize at the boundary.
-    Unknown ids are rejected when the workflow actually declares loops.
+    readable step id (``deliver``) or template loop key (``L1``); publishing with
+    that raw value would orphan the cycles/slices from the loop read model, so
+    normalize at the boundary. Unknown ids are rejected when the workflow
+    actually declares loops.
     """
     raw = str(value or "").strip()
     if not raw:
@@ -48,6 +110,10 @@ def canonical_loop_item_id(conn: sqlite3.Connection, workflow_id: str,
             return raw
     except sqlite3.Error:
         pass
+    loops = _definition_loops(conn, workflow_id)
+    matched = _match_loop(loops, workflow_id, raw)
+    if matched is not None:
+        return _hid("loop_", workflow_id, matched["step_id"])
     headers: list[str] = []
     try:
         headers = [
@@ -71,12 +137,155 @@ def canonical_loop_item_id(conn: sqlite3.Connection, workflow_id: str,
             return raw
     except sqlite3.Error:
         pass
-    if headers:
+    if loops or headers:
         raise ConflictError(
             f"unknown loop_item_id {raw!r} for workflow {workflow_id}; "
-            "use a loop header step id or its canonical loop_item_id")
+            "use a loop step id, loop key or its canonical loop_item_id")
     # Legacy workflows without a loop header keep the producer-provided id.
     return raw
+
+
+def _loop_body_specs(loop: dict) -> tuple[list[str], dict[str, dict]]:
+    order: list[str] = []
+    by_id: dict[str, dict] = {}
+    raw_body = loop.get("body")
+    for raw in raw_body if isinstance(raw_body, list) else []:
+        if not isinstance(raw, dict):
+            continue
+        lid = str(raw.get("logical_step_id") or raw.get("id") or "").strip()
+        if not lid or lid in by_id:
+            continue
+        order.append(lid)
+        by_id[lid] = raw
+    return order, by_id
+
+
+def _body_deps(spec: dict) -> list[str]:
+    raw = spec.get("depends_on")
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        dep = str(item).strip()
+        if dep and dep not in out:
+            out.append(dep)
+    return out
+
+
+def _body_verifier(spec: dict) -> str:
+    for key in ("verifier_role", "reviewer", "verifier"):
+        value = str(spec.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _strict_loop_context(conn: sqlite3.Connection, workflow_id: str,
+                         loop_item_id: str) -> dict | None:
+    """Return the approved Loop Body contract for a Split Plan target (#473).
+
+    Any loop that declares a Loop Body is the source of truth for exact
+    coverage. ``from_step`` additionally pins the task-specific Split Planner
+    producer; legacy static/artifact loops without a declared body keep the
+    historical loose validation.
+    """
+    loops = _definition_loops(conn, workflow_id)
+    for item in loops:
+        if _hid("loop_", workflow_id, item["step_id"]) != loop_item_id:
+            continue
+        raw_cycles = item["loop"].get("cycles")
+        from_step = (str(raw_cycles.get("from_step") or "").strip()
+                     if isinstance(raw_cycles, dict) else "")
+        order, by_id = _loop_body_specs(item["loop"])
+        if not order:
+            return None
+        return {
+            "step_id": item["step_id"],
+            "from_step": from_step,
+            "body_order": order,
+            "body_by_id": by_id,
+            "depends_on": item["depends_on"],
+        }
+    return None
+
+
+def _authorized_roles(conn: sqlite3.Connection, workflow_id: str) -> set[str]:
+    """Roles already approved by the workflow (plus the task roster)."""
+    definition = _workflow_definition(conn, workflow_id)
+    roles: set[str] = set()
+
+    def add(role: object) -> None:
+        value = str(role or "").strip()
+        if value:
+            roles.add(value)
+
+    steps = definition.get("steps") or definition.get("children") or []
+    for step in steps if isinstance(steps, list) else []:
+        if not isinstance(step, dict):
+            continue
+        add(step.get("role") or step.get("role_slug"))
+        add(step.get("reviewer") or step.get("verifier_role"))
+        loop = step.get("loop")
+        if isinstance(loop, dict):
+            for role in (loop.get("roles") or {}).values():
+                add(role)
+            for spec in loop.get("body") or []:
+                if not isinstance(spec, dict):
+                    continue
+                add(spec.get("role") or spec.get("role_slug"))
+                add(_body_verifier(spec))
+    loop = definition.get("loop")
+    if isinstance(loop, dict):
+        for phase in ("scope", "execute", "verify", "fix", "verify2", "decide"):
+            spec = loop.get(phase)
+            if isinstance(spec, dict):
+                add(spec.get("role"))
+    try:
+        row = conn.execute(
+            "SELECT task_id FROM workflows WHERE id=?",
+            (workflow_id,)).fetchone()
+        if row is not None:
+            from . import tasks as tasks_service
+            for role in tasks_service.roster_roles(conn, str(row["task_id"])):
+                add(role)
+    except Exception:  # noqa: BLE001 - roster is best effort
+        pass
+    return roles
+
+
+def _normalize_order(raw_order: object) -> list[str]:
+    if not isinstance(raw_order, list):
+        return []
+    out: list[str] = []
+    for entry in raw_order:
+        if isinstance(entry, dict):
+            lid = str(entry.get("logical_step_id") or entry.get("id")
+                      or entry.get("step_id") or "").strip()
+        else:
+            lid = str(entry).strip()
+        out.append(lid)
+    return out
+
+
+def _plan_logical_entries(cycle: dict) -> dict[str, dict]:
+    raw = cycle.get("logical_steps")
+    entries: dict[str, dict] = {}
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        lid = str(item.get("logical_step_id") or item.get("id") or "").strip()
+        if lid:
+            entries.setdefault(lid, item)
+    return entries
+
+
+def _plan_verifier(entries: dict[str, dict], lid: str) -> str:
+    item = entries.get(lid) or {}
+    for key in ("verifier_role", "verifier"):
+        value = str(item.get(key) or "").strip()
+        if value:
+            return value
+    return ""
 
 
 def _producer(conn: sqlite3.Connection, workflow_id: str,
@@ -97,6 +306,42 @@ def _producer(conn: sqlite3.Connection, workflow_id: str,
         raise ConflictError("producer Slice not found or not a split_plan step")
 
 
+def _validate_role_override(conn: sqlite3.Connection, *, where: str,
+                            logical_id: str, role: str,
+                            approved_ids: set[str], body_by_id: dict[str, dict],
+                            plan_verifier: str,
+                            authorized: set[str]) -> str:
+    from . import roles as roles_service
+
+    if logical_id not in approved_ids:
+        return (f"{where}.role_overrides {logical_id!r} is not an approved "
+                "Loop Body Logical Step")
+    value = str(role or "").strip()
+    if not value:
+        return f"{where}.role_overrides.{logical_id} must be a non-empty role slug"
+    if value == "human":
+        return f"{where}.role_overrides.{logical_id}: human is not a role_slug"
+    if value.startswith("meeple_"):
+        return (f"{where}.role_overrides.{logical_id}: {value!r} must not use "
+                "meeple_ prefix")
+    row = roles_service.get(conn, value)
+    if row is None:
+        return f"{where}.role_overrides.{logical_id}: role does not exist: {value}"
+    if not row.get("enabled", True):
+        return f"{where}.role_overrides.{logical_id}: role is disabled: {value}"
+    if roles_service.is_onboarding(conn, value):
+        return (f"{where}.role_overrides.{logical_id}: onboarding assistant "
+                f"cannot execute work: {value}")
+    verifier = plan_verifier or _body_verifier(body_by_id.get(logical_id) or {})
+    if verifier and value == verifier:
+        return (f"{where}.role_overrides.{logical_id}: role {value!r} must differ "
+                f"from verifier_role {verifier!r}")
+    if authorized and value not in authorized:
+        return (f"{where}.role_overrides.{logical_id}: role {value!r} is not "
+                "authorized by the approved workflow or task roster")
+    return ""
+
+
 def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
                         loop_item_id: str, producer_slice_id: str,
                         plan: dict) -> list[str]:
@@ -104,11 +349,27 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
     if not loop_item_id:
         errors.append("loop_item_id is required")
     _producer(conn, workflow_id, producer_slice_id)
+    strict = _strict_loop_context(conn, workflow_id, loop_item_id)
+    if strict is not None and strict.get("from_step"):
+        if producer_slice_id != strict["from_step"]:
+            errors.append(
+                f"producer_slice_id {producer_slice_id!r} must match the "
+                f"approved Split Planner {strict['from_step']!r} declared by "
+                f"loop {strict['step_id']} (cycles.from_step)")
     cycles = plan.get("cycles") if isinstance(plan, dict) else None
     if not isinstance(cycles, list) or not cycles:
         return errors + ["plan.cycles must be a non-empty list"]
     if len(cycles) > MAX_CYCLES:
         errors.append(f"plan has {len(cycles)} cycles; max is {MAX_CYCLES}")
+
+    approved_order = strict["body_order"] if strict is not None else []
+    approved_ids = set(approved_order)
+    body_by_id = strict["body_by_id"] if strict is not None else {}
+    body_deps = {lid: _body_deps(body_by_id.get(lid) or {})
+                 for lid in approved_order}
+    authorized = (_authorized_roles(conn, workflow_id)
+                  if strict is not None else set())
+
     key_index: dict[str, int] = {}
     total = 0
     for index, cycle in enumerate(cycles):
@@ -123,6 +384,10 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
             errors.append(f"{where} duplicate cycle_key {key}")
         else:
             key_index[key] = index
+            if strict is not None and not _CYCLE_KEY_RE.match(key):
+                errors.append(
+                    f"{where} invalid cycle_key {key!r}: use letters/digits/_/-, "
+                    "max 64 chars")
         materials = cycle.get("materials")
         if not isinstance(materials, list) or not materials:
             errors.append(f"{where} must declare at least one material")
@@ -133,15 +398,26 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
                     continue
                 if not str(material.get("ref") or "").strip():
                     errors.append(f"{where}.materials ref is required")
-                if material.get("must_read") and not (
-                        material.get("ref") or material.get("digest")
-                        or material.get("archived_path")):
-                    errors.append(f"{where}.materials must_read needs ref/digest/archive")
-        raw_order = cycle.get("slice_order") or cycle.get("logical_steps")
+                if material.get("must_read"):
+                    if strict is not None:
+                        archived = (material.get("digest")
+                                    or material.get("archived_path"))
+                    else:
+                        archived = (material.get("ref")
+                                    or material.get("digest")
+                                    or material.get("archived_path"))
+                    if not archived:
+                        errors.append(
+                            f"{where}.materials must_read needs digest or "
+                            "archived_path")
+
+        raw_order = cycle.get("slice_order")
+        if raw_order is None:
+            raw_order = cycle.get("logical_steps")
+        logical_ids: list[str] = []
         if not isinstance(raw_order, list) or not raw_order:
             errors.append(f"{where}.slice_order must be non-empty")
         else:
-            logical_ids: list[str] = []
             for entry in raw_order:
                 if isinstance(entry, dict):
                     logical_id = str(
@@ -160,12 +436,125 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
             if entry_id and entry_id not in logical_ids:
                 errors.append(
                     f"{where}.entry_logical_step_id {entry_id} is not in slice_order")
+
         overrides = cycle.get("role_overrides")
         if overrides is not None and not isinstance(overrides, dict):
             errors.append(f"{where}.role_overrides must be an object")
+            overrides = None
         blocked = cycle.get("blocked_by") or []
         if not isinstance(blocked, list):
             errors.append(f"{where}.blocked_by must be a list")
+
+        if strict is None:
+            continue
+
+        entries = _plan_logical_entries(cycle)
+        for item in cycle.get("logical_steps") or []:
+            if not isinstance(item, dict):
+                continue
+            lid = str(item.get("logical_step_id") or item.get("id") or "").strip()
+            for field in ("role", "role_slug", "execute_role", "verify_role",
+                          "decision_role", "lead_role", "roles"):
+                if field not in item:
+                    continue
+                body_role = str(
+                    (body_by_id.get(lid) or {}).get("role")
+                    or (body_by_id.get(lid) or {}).get("role_slug") or "").strip()
+                if field == "role_slug" and str(item.get(field) or "").strip() == body_role:
+                    continue
+                errors.append(
+                    f"{where}.logical_steps {lid or '?'}.{field} is not "
+                    "allowed; assign roles only via role_overrides")
+        if logical_ids:
+            missing = [lid for lid in approved_order if lid not in logical_ids]
+            extra = [lid for lid in logical_ids if lid not in approved_ids]
+            if missing:
+                errors.append(
+                    f"{where}.slice_order missing approved Logical Step(s): "
+                    + ", ".join(missing))
+            if extra:
+                errors.append(
+                    f"{where}.slice_order has extra Logical Step(s) not in the "
+                    "approved Loop Body: " + ", ".join(extra))
+            order_pos = {lid: pos for pos, lid in enumerate(logical_ids)}
+            for lid in logical_ids:
+                if lid not in approved_ids:
+                    continue
+                for dep in body_deps.get(lid, []):
+                    if dep not in approved_ids:
+                        errors.append(
+                            f"{where}: approved dependency {dep!r} of {lid!r} "
+                            "is not in the Loop Body")
+                    elif dep in order_pos and order_pos[dep] > order_pos[lid]:
+                        errors.append(
+                            f"{where}.slice_order dependency {dep!r} must "
+                            f"precede {lid!r}")
+            first = logical_ids[0]
+            if first in approved_ids and body_deps.get(first):
+                errors.append(
+                    f"{where}: first slice {first!r} must not depend on another "
+                    "Logical Step")
+            entry_id = str(cycle.get("entry_logical_step_id") or "").strip()
+            if entry_id:
+                if entry_id not in approved_ids:
+                    errors.append(
+                        f"{where}.entry_logical_step_id {entry_id!r} is not an "
+                        "approved Loop Body Logical Step")
+                elif entry_id != first:
+                    errors.append(
+                        f"{where}.entry_logical_step_id {entry_id!r} must be "
+                        f"the first slice {first!r}")
+        for lid, item in entries.items():
+            if lid not in approved_ids:
+                continue
+            if "depends_on" in item:
+                raw_deps = item.get("depends_on")
+                if not isinstance(raw_deps, list):
+                    errors.append(
+                        f"{where}.logical_steps {lid}.depends_on must be a list")
+                    continue
+                declared = []
+                for dep in raw_deps:
+                    text = str(dep).strip()
+                    if not text:
+                        errors.append(
+                            f"{where}.logical_steps {lid}.depends_on has an "
+                            "empty dependency")
+                    elif text == lid:
+                        errors.append(
+                            f"{where}.logical_steps {lid}.depends_on cannot "
+                            "reference itself")
+                    elif text not in declared:
+                        declared.append(text)
+                expected = body_deps.get(lid, [])
+                if sorted(declared) != sorted(expected):
+                    errors.append(
+                        f"{where}.logical_steps {lid}.depends_on must match "
+                        f"approved Loop Body dependencies {expected}; "
+                        f"got {declared}")
+        if isinstance(overrides, dict):
+            for lid, role in overrides.items():
+                message = _validate_role_override(
+                    conn, where=where, logical_id=str(lid), role=str(role),
+                    approved_ids=approved_ids, body_by_id=body_by_id,
+                    plan_verifier=_plan_verifier(entries, str(lid)),
+                    authorized=authorized)
+                if message:
+                    errors.append(message)
+        for lid, item in entries.items():
+            verifier = str(item.get("verifier_role") or "").strip()
+            if verifier:
+                from . import roles as roles_service
+                row = roles_service.get(conn, verifier)
+                if row is None or not row.get("enabled", True):
+                    errors.append(
+                        f"{where}.logical_steps {lid}.verifier_role is unknown "
+                        f"or disabled: {verifier}")
+                elif roles_service.is_onboarding(conn, verifier):
+                    errors.append(
+                        f"{where}.logical_steps {lid}.verifier_role cannot be "
+                        f"onboarding assistant: {verifier}")
+
     if total > MAX_SLICES:
         errors.append(f"plan expands to {total} slices; max is {MAX_SLICES}")
     for index, cycle in enumerate(cycles):
@@ -186,6 +575,74 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
     return errors
 
 
+def _normalize_plan(conn: sqlite3.Connection, workflow_id: str,
+                    loop_item_id: str, plan: dict) -> dict:
+    """Enrich a validated Split Plan with approved Loop Body metadata.
+
+    Strict plans inherit title/entry/acceptance/role/dependencies from the
+    approved Loop Body, so the Split Planner only chooses Cycle boundaries,
+    materials and explicit role overrides. Legacy plans are stored untouched.
+    """
+    stored = copy.deepcopy(plan)
+    strict = _strict_loop_context(conn, workflow_id, loop_item_id)
+    if strict is None or not isinstance(stored, dict):
+        return stored
+    order_by_body = strict["body_order"]
+    by_id = strict["body_by_id"]
+    for cycle in stored.get("cycles") or []:
+        if not isinstance(cycle, dict):
+            continue
+        raw_order = cycle.get("slice_order")
+        if raw_order is None:
+            raw_order = cycle.get("logical_steps")
+        order = _normalize_order(raw_order)
+        if not order:
+            continue
+        if isinstance(cycle.get("slice_order"), list):
+            cycle["slice_order"] = order
+        elif "slice_order" in cycle or "logical_steps" in cycle:
+            cycle["slice_order"] = order
+        cycle.setdefault("entry_logical_step_id", order[0])
+        entries = _plan_logical_entries(cycle)
+        normalized: list[dict] = []
+        for lid in order:
+            body = by_id.get(lid) or {}
+            source = entries.get(lid) or {}
+            item: dict = {
+                "logical_step_id": lid,
+                "title": str(source.get("title") or body.get("title") or lid),
+                "depends_on": _body_deps(body),
+            }
+            for field in ("kind", "instructions", "contract", "entry",
+                          "acceptance", "deliverables", "scope_paths",
+                          "gate", "subagent_hint", "decision_authority",
+                          "risk_level", "reversible", "escalate",
+                          "decision_question", "decision_options",
+                          "evidence_required", "artifact"):
+                value = source.get(field)
+                if value is None:
+                    value = body.get(field)
+                if value is not None:
+                    item[field] = copy.deepcopy(value)
+            role = str(body.get("role") or body.get("role_slug") or "").strip()
+            if role:
+                item["role_slug"] = role
+            verifier = (_plan_verifier(entries, lid)
+                        or _body_verifier(body))
+            if verifier:
+                item["verifier_role"] = verifier
+            normalized.append(item)
+        cycle["logical_steps"] = normalized
+        # Keep only approved body ids in role overrides in deterministic order.
+        overrides = cycle.get("role_overrides")
+        if isinstance(overrides, dict):
+            cycle["role_overrides"] = {
+                lid: str(overrides[lid]).strip()
+                for lid in order if lid in overrides
+            }
+    return stored
+
+
 def submit_split_plan(conn: sqlite3.Connection, workflow_id: str,
                       loop_item_id: str, producer_slice_id: str,
                       plan: dict, *, created_by: str = "role") -> dict:
@@ -194,7 +651,8 @@ def submit_split_plan(conn: sqlite3.Connection, workflow_id: str,
         conn, workflow_id, loop_item_id, producer_slice_id, plan)
     if errors:
         raise ConflictError("; ".join(errors[:3]))
-    plan_hash = _plan_hash(plan)
+    stored_plan = _normalize_plan(conn, workflow_id, loop_item_id, plan)
+    plan_hash = _plan_hash(stored_plan)
     existing = conn.execute(
         "SELECT * FROM cycle_split_plans WHERE workflow_id=? AND loop_item_id=? "
         "AND plan_hash=?", (workflow_id, loop_item_id, plan_hash)).fetchone()
@@ -208,7 +666,7 @@ def submit_split_plan(conn: sqlite3.Connection, workflow_id: str,
             "(plan_id, workflow_id, loop_item_id, producer_slice_id, plan_hash, state, "
             "plan_json, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (plan_id, workflow_id, loop_item_id, producer_slice_id, plan_hash,
-             "planned", json.dumps(plan, ensure_ascii=False), created_by, now),
+             "planned", json.dumps(stored_plan, ensure_ascii=False), created_by, now),
         )
         conn.commit()
     except BaseException:
@@ -216,6 +674,74 @@ def submit_split_plan(conn: sqlite3.Connection, workflow_id: str,
         raise
     return dict(conn.execute(
         "SELECT * FROM cycle_split_plans WHERE plan_id=?", (plan_id,)).fetchone())
+
+
+def list_split_plans(conn: sqlite3.Connection, workflow_id: str,
+                     *, loop_item_id: str | None = None) -> list[dict]:
+    clauses = ["workflow_id=?"]
+    params: list = [workflow_id]
+    if loop_item_id:
+        canonical = canonical_loop_item_id(conn, workflow_id, loop_item_id)
+        clauses.append("loop_item_id=?")
+        params.append(canonical)
+    rows = conn.execute(
+        "SELECT * FROM cycle_split_plans WHERE " + " AND ".join(clauses)
+        + " ORDER BY created_at DESC, rowid DESC", params).fetchall()
+    out: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        item["cycles"] = [
+            dict(cycle) for cycle in conn.execute(
+                "SELECT * FROM cycles WHERE split_plan_id=? ORDER BY cycle_key",
+                (item["plan_id"],))]
+        item["materials"] = [
+            dict(material) for material in conn.execute(
+                "SELECT * FROM cycle_materials WHERE plan_id=? ORDER BY material_id",
+                (item["plan_id"],))]
+        out.append(item)
+    return out
+
+
+def split_plan_context(conn: sqlite3.Connection, workflow_id: str) -> dict:
+    """Read-only contract for Split Planners/UI: approved Loop Body steps."""
+    wf = conn.execute(
+        "SELECT id, task_id FROM workflows WHERE id=?", (workflow_id,)).fetchone()
+    if wf is None:
+        raise LookupError(workflow_id)
+    loops: list[dict] = []
+    for item in _definition_loops(conn, workflow_id):
+        raw_cycles = item["loop"].get("cycles")
+        from_step = (str(raw_cycles.get("from_step") or "").strip()
+                     if isinstance(raw_cycles, dict) else "")
+        source_kind = (
+            "from_step" if from_step else
+            "artifact" if isinstance(raw_cycles, dict) and raw_cycles.get("artifact")
+            else "literal" if isinstance(raw_cycles, list) else "none")
+        order, by_id = _loop_body_specs(item["loop"])
+        loops.append({
+            "loop_item_id": _hid("loop_", workflow_id, item["step_id"]),
+            "step_id": item["step_id"],
+            "loop_key": item["loop_key"] or None,
+            "loop_kind": str(item["loop"].get("kind") or "") or None,
+            "cycles_source": {"kind": source_kind, "from_step": from_step or None},
+            "split_plan_producer_step_id": from_step or None,
+            "legacy_cycle_source": source_kind in ("artifact", "literal"),
+            "logical_steps": [{
+                "logical_step_id": lid,
+                "title": str((by_id.get(lid) or {}).get("title") or lid),
+                "depends_on": _body_deps(by_id.get(lid) or {}),
+                "role_slug": str((by_id.get(lid) or {}).get("role")
+                                 or (by_id.get(lid) or {}).get("role_slug") or "")
+                or None,
+                "verifier_role": _body_verifier(by_id.get(lid) or {}) or None,
+            } for lid in order],
+        })
+    return {
+        "workflow_id": workflow_id,
+        "task_id": str(wf["task_id"]),
+        "loops": loops,
+        "limits": {"max_cycles": MAX_CYCLES, "max_slices": MAX_SLICES},
+    }
 
 
 def _advanced_reason(conn: sqlite3.Connection, cycle_id: str) -> str:
@@ -263,6 +789,11 @@ def _loop_item_aliases(conn: sqlite3.Connection, workflow_id: str,
         step_id = str(row["step_id"] or "")
         if step_id and _hid("loop_", workflow_id, step_id) == loop_item_id:
             aliases.add(step_id)
+    for item in _definition_loops(conn, workflow_id):
+        if _hid("loop_", workflow_id, item["step_id"]) == loop_item_id:
+            aliases.add(item["step_id"])
+            if item["loop_key"]:
+                aliases.add(item["loop_key"])
     return sorted(aliases)
 
 
@@ -313,6 +844,12 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
             conn.execute(
                 "UPDATE cycle_split_plans SET loop_item_id=? WHERE plan_id=?",
                 (loop_item_id, plan_id))
+        # Revalidate against the current approved Loop Body before any write.
+        errors = validate_split_plan(
+            conn, row["workflow_id"], loop_item_id,
+            str(row["producer_slice_id"] or ""), plan)
+        if errors:
+            raise ConflictError("; ".join(errors[:3]))
         # A revised plan for the same loop replaces its Cycles atomically.
         # Advanced Cycles are never discarded; the conflict names the blocker.
         loop_aliases = _loop_item_aliases(

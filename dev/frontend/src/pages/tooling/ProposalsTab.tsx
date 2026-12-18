@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLiveRefresh } from "../../useLiveRefresh";
-import { EmptyState } from "../../components/ui";
-import { formatDateTime } from "../../time";
+import { useLiveRefresh } from "../../shared/live/useLiveRefresh";
+import { EmptyState } from "../../shared/ui/ui";
+import { formatDateTime } from "../../shared/ui/time";
 import { ProposalDetail } from "./ProposalDetail";
 import {
   PROPOSAL_ACTIVE_STATUSES,
@@ -13,7 +13,7 @@ import {
   proposalStatusLabel,
   severityRank,
 } from "./proposalMeta";
-import { toolingHref } from "./toolingRoute";
+import { toolingHref } from "../../shared/domain/toolingRoute";
 import { useRuntimeProposals } from "./useRuntimeProposals";
 
 export function ProposalsTab({

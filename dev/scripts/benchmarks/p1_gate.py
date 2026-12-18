@@ -258,7 +258,7 @@ def frontend_evidence() -> dict:
                 "dev build; in the browser console after first render run "
                 "__anvilPerf.markFirstLoadReady(); __anvilPerf.stats() -> "
                 "firstLoadMs"),
-            "seam": "frontend/src/api/requestTiming.ts",
+            "seam": "frontend/src/shared/api/requestTiming.ts",
         },
         "sse_to_ui": {
             "threshold_ms": FRONTEND_SSE_TO_UI_MS,
@@ -279,7 +279,7 @@ def frontend_evidence() -> dict:
                 "data sources refresh per tab; terminal tasks stop polling "
                 "(refreshCadence). Counts are covered by vitest pure tests, "
                 "not a browser run"),
-            "seam": "frontend/src/pages/taskDetail/taskRefreshPlan.ts",
+            "seam": "frontend/src/features/tasks/model/taskRefreshPlan.ts",
         },
     }
 

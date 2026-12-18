@@ -6,7 +6,7 @@
 
 > Generated from the live FastAPI OpenAPI document. Do not edit by hand.
 >
-> OpenAPI `3.1.0` · `Anvil` `1.87.7` · 496 operations / 425 paths / 34 tags.
+> OpenAPI `3.1.0` · `Anvil` `1.87.7` · 498 operations / 426 paths / 34 tags.
 
 Related generated docs: [Architecture](ARCHITECTURE.md) · [Modules](MODULES.md) · [Configuration](CONFIG.md)
 
@@ -49,17 +49,20 @@ All `/api/v1` endpoints accept the human session header `X-Anvil-Session` and op
 | `system` | System（系统元信息） | 6 | [api/system.md](api/system.md) |
 | `tasks` | Tasks（任务） | 80 | [api/tasks.md](api/tasks.md) |
 | `tooling` | Tooling（工具治理） | 20 | [api/tooling.md](api/tooling.md) |
-| `workflow` | Workflow（工作流） | 50 | [api/workflow.md](api/workflow.md) |
+| `workflow` | Workflow（工作流） | 52 | [api/workflow.md](api/workflow.md) |
 | `workflow-templates` | Workflow Templates（工作流模板） | 19 | [api/workflow-templates.md](api/workflow-templates.md) |
 | `workspaces` | Workspaces（工作空间） | 24 | [api/workspaces.md](api/workspaces.md) |
 
 ## Error Schema
 
-Non-2xx JSON responses use FastAPI's unified error envelope:
+Non-2xx JSON responses use the unified error envelope (#486). The legacy `detail` payload is preserved and an `error` object is added:
 
-- `HTTPException` errors: `{"detail": "<message>"}`
-- structured errors: `{"detail": {"code": "<stable_code>", "message": "..."}}`
-- request validation errors (`422`): `{"detail": [ValidationError, ...]}`
+- `error.code`: stable category (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `validation_error`, `rate_limited`, `service_unavailable`)
+- `error.message` / `error.action`: human-readable reason and actionable next step
+- `error.details` / `error.domain_code`: structured details when the legacy `detail` is an object (e.g. evidence/claim facts)
+- `HTTPException` errors: `{"detail": "<message>", "error": {...}}`
+- structured errors: `{"detail": {"code": "...", "message": "..."}, "error": {...}}`
+- request validation errors (`422`): `{"detail": [ValidationError, ...], "error": {...}}`
 
 ### Status codes
 
@@ -69,34 +72,51 @@ Non-2xx JSON responses use FastAPI's unified error envelope:
 | `401` | 缺少或无效的 `X-Anvil-Session` 人类会话令牌。 |
 | `403` | 身份无权执行该操作（例如 Agent token 调用人类专属端点）。 |
 | `404` | 目标对象不存在或对调用者不可见。 |
-| `409` | 状态冲突：对象当前状态不符合迁移前提（重复提交、已终态或门禁未满足）。 |
-| `422` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `409` | 状态冲突：对象当前状态不符合迁移前提（重复提交、已终态或门禁未满足）。错误信封 `error.code=conflict`，`error.action` 给出重试提示。 |
+| `422` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 | `429` | 队列/配额或速率受限，可稍后重试。 |
 | `500` | 未处理的服务端错误。 |
 | `503` | 数据库繁忙或依赖暂不可用，响应可能带 `Retry-After`。 |
 
 ### Error examples
 
-**标准错误（HTTPException detail 字符串）** (`404`)
+**统一错误信封（404：保留 detail，新增 error）** (`404`)
 
 ```json
 {
-  "detail": "task not found"
+  "detail": "task not found",
+  "error": {
+    "code": "not_found",
+    "message": "task not found",
+    "status": 404,
+    "action": "Verify the resource id and that the resource exists."
+  }
 }
 ```
 
-**结构化错误 detail（带稳定 error code）** (`409`)
+**结构化错误 detail（带稳定 error code 与 domain_code）** (`409`)
 
 ```json
 {
   "detail": {
     "code": "strict_sandbox_unavailable",
     "message": "strict sandbox is unavailable"
+  },
+  "error": {
+    "code": "conflict",
+    "message": "strict sandbox is unavailable",
+    "status": 409,
+    "action": "Refresh the resource state and retry the operation.",
+    "details": {
+      "code": "strict_sandbox_unavailable",
+      "message": "strict sandbox is unavailable"
+    },
+    "domain_code": "strict_sandbox_unavailable"
   }
 }
 ```
 
-**请求校验错误（422）** (`422`)
+**请求校验错误（422：typed 请求模型）** (`422`)
 
 ```json
 {
@@ -104,12 +124,28 @@ Non-2xx JSON responses use FastAPI's unified error envelope:
     {
       "loc": [
         "body",
-        "value"
+        "draft_ids"
       ],
-      "msg": "Field required",
-      "type": "missing"
+      "msg": "Input should be a valid list",
+      "type": "list_type"
     }
-  ]
+  ],
+  "error": {
+    "code": "validation_error",
+    "message": "request validation failed",
+    "status": 422,
+    "action": "Correct the request fields and retry.",
+    "details": [
+      {
+        "loc": [
+          "body",
+          "draft_ids"
+        ],
+        "msg": "Input should be a valid list",
+        "type": "list_type"
+      }
+    ]
+  }
 }
 ```
 

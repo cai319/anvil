@@ -15,8 +15,8 @@ from .failure_taxonomy import (
     NON_RETRYABLE_FAILURE_CLASSES, PROVIDER_LIMIT_FAILURE_CLASSES,
 )
 from . import (
-    context_window_policy, leases, ledger, reviews, slice_decisions,
-    step_recovery, step_wake_budget, workflow_state,
+    context_window_policy, durable_recovery, leases, ledger, readiness,
+    reviews, slice_decisions, step_recovery, step_wake_budget, workflow_state,
 )
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done,
@@ -190,22 +190,73 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
         if not isinstance(loop, dict):
             # 新模型（T21）：盘点步骤产出运行时 cycles，供后续 step-level loop
             # 通过 `cycles.from_step` 消费；不再套用顶层 loop 模板。
+            definition = workflow.get("definition") or {}
+            consumers: list[tuple[str, list[dict]]] = []
+            for wf_step in definition.get("steps") or definition.get("children") or []:
+                if not isinstance(wf_step, dict):
+                    continue
+                candidate = wf_step.get("loop")
+                if not isinstance(candidate, dict):
+                    continue
+                src = candidate.get("cycles")
+                if isinstance(src, dict) and str(
+                        src.get("from_step") or "").strip() == step["step_id"]:
+                    body = [
+                        item for item in (candidate.get("body") or [])
+                        if isinstance(item, dict)
+                    ]
+                    consumers.append((
+                        str(wf_step.get("id") or wf_step.get("step_id") or "loop"),
+                        body,
+                    ))
+            body_lines: list[str] = []
+            for loop_id, body in consumers:
+                ids = [
+                    str(item.get("logical_step_id") or item.get("id") or "")
+                    for item in body if str(item.get("logical_step_id")
+                                           or item.get("id") or "").strip()
+                ]
+                deps = [
+                    f"{item.get('logical_step_id') or item.get('id')}"
+                    f"<-{','.join(str(d) for d in (item.get('depends_on') or []))}"
+                    for item in body
+                    if item.get("depends_on")
+                ]
+                body_lines.append(
+                    f"- loop `{loop_id}` 获批 Logical Steps（必须精确覆盖）："
+                    + " → ".join(ids)
+                    + (("；依赖：" + "；".join(deps)) if deps else ""))
+            consumer_block = (
+                "\n".join(body_lines) + "\n" if body_lines else "")
             producer_block = (
-                "\n## 盘点与 cycles 职责\n"
-                "你负责基于对项目的实际理解（目录结构、模块边界、依赖关系、风险面）"
-                "把工作拆成若干可独立验收的 cycles（迭代单元）。先盘点项目并用 "
+                "\n## 盘点与 Cycle Split Plan 职责\n"
+                "你是本任务专属的 Split Planner。你负责基于对项目的实际理解"
+                "（目录结构、模块边界、依赖关系、风险面）把工作拆成若干可独立验收的 "
+                "cycles（迭代单元），并产出 Cycle Split Plan。先盘点项目并用 "
                 "`anvil task comment` 发布盘点结论；本步骤只做盘点与拆分，不执行"
                 "具体工作。\n"
-                "写好后执行：\n"
-                f"`anvil step plan {workflow['id']} {step['step_id']} --file <cycles.json>`\n"
-                "JSON 格式：{\"rationale\":\"盘点依据\",\"cycles\":[{\"key\":\"auth\","
+                + consumer_block
+                + "写好后执行：\n"
+                f"`anvil step plan {workflow['id']} {step['step_id']} --file <cycles.json>`"
+                "（或完整 Split Plan："
+                f"`anvil workflow split-plan {workflow['id']} --file <plan.json> --publish`）\n"
+                "cycles JSON 格式：{\"rationale\":\"盘点依据\",\"cycles\":[{\"key\":\"auth\","
                 "\"title\":\"认证模块\",\"delivers\":[\"用户可完成登录\"],"
                 "\"acceptance\":[\"认证用例通过\"],\"entry\":[\"依赖已就绪\"],"
                 "\"blocked_by\":[]}]}。\n"
-                "规则：\n"
-                "- 每个 cycle 必须写非空 `delivers` 与 `acceptance`；\n"
+                "完整 Cycle Split Plan 可为每个 cycle 声明 `slice_order`、"
+                "`logical_steps`、`materials`（至少一个，`must_read` 需 digest 或 "
+                "archived_path）、`entry_logical_step_id` 与 `role_overrides`。\n"
+                "规则（发布前精确校验；失败无部分写入；重复提交/发布幂等）：\n"
+                "- 每个 cycle 必须精确覆盖获批 Loop Body 的全部 Logical Step 各一次，"
+                "不得缺失、多出或重复；\n"
+                "- 依赖必须与获批 Loop Body 的 `depends_on` 一致，`slice_order` 必须"
+                "依赖在前；首片 `entry_logical_step_id` 必须是第一个 slice 且无未满足依赖；\n"
+                "- 每个 cycle 必须写非空 `delivers`、`acceptance` 与至少一个物料；"
+                "最多 50 个 cycles、展开最多 200 个 slices；\n"
+                "- `role_overrides` 只能引用获批 Logical Step，角色必须在获批 "
+                "workflow/roster 授权内且不得与 verifier 相同；\n"
                 "- `blocked_by` 只能引用更早的 cycle key，未阻塞的 cycle 可并行；\n"
-                "- 最多 50 个 cycles；\n"
                 "- cycles 只描述迭代单元，**不得指定角色或 loop 阶段**（不要写 "
                 "role/execute_role/verify_role/decide 等），角色与阶段来自 workflow 中"
                 "消费这些 cycles 的 step-level loop 的 `body`；该 body 由规划者为"
@@ -442,6 +493,8 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
                 "note": "workflow is not running; advance will not dispatch"}
     task = conn.execute("SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
     now = now_iso()
+    readiness_map = readiness.workflow_readiness(
+        conn, wf["id"], steps=steps, now=now)
     for s in steps:
         if s.get("status") != "pending":
             continue
@@ -499,9 +552,43 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
                 reasons.append(
                     f"lease_held={lease['id']}:holder={lease['holder'] or '-'}"
                     f":expires={lease['expires_at']}")
+        verdict = readiness_map.get(s["step_id"])
+        blocked_reason = None
+        blocked_payload = None
+        if isinstance(verdict, readiness.Blocked):
+            blocked_reason = verdict.reason
+            blocked_payload = verdict.as_dict()
+            if verdict.reason in (
+                    readiness.LANE_BARRIER, readiness.CYCLE_GATE,
+                    readiness.FAILED_DEPENDENCY, readiness.RETRY_BACKOFF):
+                if not any(reason.startswith(verdict.reason)
+                           for reason in reasons):
+                    reasons.append(f"{verdict.reason}={verdict.object_id or ''}")
+        elif reasons:
+            # Readiness is the single oracle; a guard outside it (governance,
+            # dispatch policy, lease) still yields an explicit blocked reason.
+            joined = " ".join(reasons)
+            if "governance=" in joined or "dispatch_policy=" in joined \
+                    or "active_run=" in joined or "lease_held=" in joined:
+                blocked_reason = readiness.RUNTIME_BUSY
+            elif "role_busy_step=" in joined or "active_run=" in joined:
+                blocked_reason = readiness.ROLE_BUSY
+            elif "retry_backoff_until=" in joined:
+                blocked_reason = readiness.RETRY_BACKOFF
+            elif "dependency" in joined:
+                blocked_reason = readiness.DEPENDENCY
+            elif "human_authority_decision" in joined:
+                blocked_reason = readiness.AWAITING_HUMAN
+            if blocked_reason:
+                blocked_payload = readiness.Blocked(
+                    blocked_reason, object_id=s["step_id"],
+                    detail="; ".join(reasons)).as_dict()
         pending.append({
             "step_id": s["step_id"], "role_slug": role,
             "reasons": reasons or ["ready"],
+            "ready": blocked_reason is None and not reasons,
+            "blocked_reason": blocked_reason,
+            "blocked": blocked_payload,
         })
     return {"workflow_status": wf.get("status"), "pending": pending}
 
@@ -572,7 +659,30 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
     started: list[str] = []
     waiting_human: list[str] = []
     now_dt = datetime.now(timezone.utc)
-    for s in steps:
+    # #469: one readiness oracle drives the Lane failure barrier and the
+    # dependency/backoff gates; retrying slices dispatch before fresh pending.
+    readiness_map = readiness.evaluate(
+        steps, now=now_dt,
+        awaiting_human={
+            s["step_id"] for s in steps
+            if s.get("kind") == "decision"
+            and reviews.authority_of(s) == "human"},
+    )
+    structural_reasons = {
+        readiness.DEPENDENCY, readiness.FAILED_DEPENDENCY,
+        readiness.LANE_BARRIER, readiness.CYCLE_GATE,
+        readiness.RETRY_BACKOFF,
+    }
+
+    def _retrying(step: dict) -> bool:
+        return bool(
+            int(step.get("recovery_count") or 0) > 0
+            or (step.get("failure_reason") and step.get("next_retry_at")))
+
+    ordered_steps = sorted(
+        enumerate(steps),
+        key=lambda pair: (0 if _retrying(pair[1]) else 1, pair[0]))
+    for _original_index, s in ordered_steps:
         if s["status"] != "pending":
             continue
         # 自动恢复的指数退避：未到 next_retry_at 前不重新拉起。
@@ -586,6 +696,10 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                     continue
             except (ValueError, TypeError):
                 pass
+        decision = readiness_map.get(s["step_id"])
+        if isinstance(decision, readiness.Blocked) \
+                and decision.reason in structural_reasons:
+            continue
         if any(by_id.get(d, {}).get("status") not in STEP_DONE for d in s["depends_on"]):
             continue
         # 绿跑尚未终态时先不派发 decide（含 human authority 的开包）：等到
@@ -638,6 +752,14 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                                  f"{role} 已禁用，步骤已标记 failed；"
                                  "请启用角色后在任务详情重试。"}),
                 now=fail_now)
+            try:
+                durable_recovery.record_terminal_failure(
+                    conn, wf, {**s, "status": "failed",
+                               "failure_reason": "role_unavailable"},
+                    reason=f"角色 {role} 已禁用，无法派发",
+                    failure_class="role_unavailable", now=fail_now)
+            except Exception:  # noqa: BLE001 — escalation must not block advance
+                pass
             continue
         if conn.execute(
             "SELECT 1 FROM workflow_steps WHERE workflow_id=? AND role_slug=? "
@@ -1362,6 +1484,8 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
             conn, wid, step_id, cause=step_recovery.HUMAN_RETRY, now=now)
         if not requeued:
             raise ConflictError(f"step {step_id} is no longer retryable")
+        # #469: reopen the skipped failure closure + close the aggregate card.
+        durable_recovery.on_manual_retry(conn, wf, step, now=now)
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -1577,6 +1701,10 @@ def _escalate_step_failure_card(conn: sqlite3.Connection, wf: dict,
                                 step: dict, wid: str, step_id: str,
                                 fc: str, reason: str, now: str) -> None:
     """One non-blocking inbox card for a stalled/provider-limited step."""
+    if str(step.get("slice_kind") or "") in ("loop_body", "loop_slice"):
+        # Loop Slices use the Cycle/Loop aggregate escalation below so a
+        # multi-Slice failure never multiplies per-Slice cards.
+        return
     try:
         from . import runtime_quota, step_failure
         step_failure.escalate(
@@ -1764,12 +1892,15 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # #370: the step's total wake budget is exhausted — escalate exactly once
     # and never nudge or auto-recover this step again (it is terminal).
     if fc == step_wake_budget.FAILURE_CLASS and config.STEP_WAKE_BUDGET_ENFORCE:
-        step_wake_budget.escalate(
-            conn, workflow_id=wid, step_id=step_id,
-            task_id=wf["task_id"], role_slug=step["role_slug"],
-            nudge_count=step_nudges, recovery_count=step_recoveries,
-            used=step_wake_budget.units(step_nudges, step_recoveries),
-            budget=config.STEP_WAKE_BUDGET, now=now)
+        # Loop Slices use the Cycle/Loop aggregate escalation created by
+        # durable_recovery below; flat steps keep the dedicated wake-budget card.
+        if str(step.get("slice_kind") or "") not in ("loop_body", "loop_slice"):
+            step_wake_budget.escalate(
+                conn, workflow_id=wid, step_id=step_id,
+                task_id=wf["task_id"], role_slug=step["role_slug"],
+                nudge_count=step_nudges, recovery_count=step_recoveries,
+                used=step_wake_budget.units(step_nudges, step_recoveries),
+                budget=config.STEP_WAKE_BUDGET, now=now)
         try:
             from . import context_fit
             if run_row is not None:
@@ -1803,6 +1934,13 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # 最终失败：关闭该 step 的 open 委派，避免自动恢复/后续评审被永久阻塞。
     close_step_delegations(conn, wid, step_id, reason="step_failed")
     leases.release(conn, step.get("lease_id"), commit=False)
+    # #469: aggregate one actionable escalation per Cycle/Loop and clean the
+    # unreachable pending failure closure (retry/skip reopens it later).
+    try:
+        durable_recovery.record_terminal_failure(
+            conn, wf, step, reason=reason, failure_class=fc, now=now)
+    except Exception:  # noqa: BLE001 — escalation must not lose the failure
+        pass
     conn.commit()
     try:
         from . import experience_capture

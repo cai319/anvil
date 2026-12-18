@@ -75,6 +75,10 @@ def _stub_config(monkeypatch, data: Path, db_path: Path) -> None:
         "STEP_NUDGE_SECONDS": 3600.0,
         "STEP_MAX_NUDGES": 100,
         "STEP_WAKE_BUDGET": 1000,
+        # #471 enforces the independent task-role transient backoff; keep the
+        # execution-core harness focused on Slice-level timing.
+        "DISPATCH_TRANSIENT_BACKOFF_SECONDS": (0.0,),
+        "DISPATCH_TRANSIENT_CIRCUIT_THRESHOLD": 100,
     }.items():
         monkeypatch.setattr(config, attr, value, raising=False)
     monkeypatch.setenv("ANVIL_KNOWLEDGE_BINDING_MODE", "off")
@@ -100,6 +104,9 @@ def _import_runtime_modules() -> None:
         "anvil.services.slice_decisions",
         "anvil.services.ledger",
         "anvil.services.step_recovery",
+        "anvil.services.durable_recovery",
+        "anvil.services.readiness",
+        "anvil.services.step_failure",
         "anvil.scheduler",
         "anvil.scheduler_phases.advance",
     )
@@ -135,13 +142,20 @@ class ScenarioHarness:
                  clock_start: str = DEFAULT_CLOCK,
                  faults: FaultInjector | None = None,
                  roles: tuple[str, ...] = DEFAULT_ROLES,
-                 runtime_id: str = "fake-runtime") -> None:
+                 runtime_id: str = "fake-runtime",
+                 auto_recover: bool = False,
+                 config_overrides: dict | None = None) -> None:
         self.root = Path(tmp_path)
         self.root.mkdir(parents=True, exist_ok=True)
         self.monkeypatch = monkeypatch
         self.data_dir = self.root / "data"
         self.db_path = self.root / "runtime-model.db"
         _stub_config(monkeypatch, self.data_dir, self.db_path)
+        if auto_recover:
+            monkeypatch.setattr(config, "AUTO_RECOVER_ENABLED", True)
+            monkeypatch.setattr(config, "AUTO_RECOVER_BACKOFF_SECONDS", 1.0)
+        for name, value in (config_overrides or {}).items():
+            monkeypatch.setattr(config, name, value, raising=False)
         _import_runtime_modules()
 
         self.clock = FakeClock(clock_start)
@@ -224,19 +238,20 @@ class ScenarioHarness:
 
 
 def loop_failure_definition(*, concurrency: str = "serial",
-                            blocked_by: bool | None = None) -> dict:
-    """Two-cycle Loop definition used by Loop/Cycle failure replays.
+                            blocked_by: bool | None = None,
+                            cycle_keys: tuple[str, ...] | None = None) -> dict:
+    """Loop definition used by Loop/Cycle failure replays.
 
-    ``blocked_by=True`` makes C2 wait on C1 (serial failure barrier);
-    ``blocked_by=False`` explicitly removes the cycle edge so both cycles run
-    independently (the bug shape where same-lane continuation is visible).
+    ``blocked_by=True`` makes each cycle wait on the previous one (serial
+    failure barrier); ``blocked_by=False`` explicitly removes the cycle edge
+    so cycles could run independently unless the Lane barrier holds them.
     """
+    keys = tuple(cycle_keys or LOOP_CYCLES)
     cycles: list[dict] = []
-    for key in LOOP_CYCLES:
+    for index, key in enumerate(keys):
         cycle: dict = {"key": key, "title": key}
         if blocked_by is True:
-            cycle["blocked_by"] = [] if key == LOOP_CYCLES[0] else [
-                LOOP_CYCLES[0]]
+            cycle["blocked_by"] = [] if index == 0 else [keys[index - 1]]
         elif blocked_by is False or concurrency == "parallel":
             cycle["blocked_by"] = []
         cycles.append(cycle)
@@ -256,13 +271,18 @@ def loop_failure_definition(*, concurrency: str = "serial",
 def replay_loop_failure(base_path, monkeypatch, *,
                         blocked_by: bool = True,
                         fail_steps: tuple[str, ...] = (),
-                        clock_start: str = DEFAULT_CLOCK) -> dict:
-    """Replay a deterministic two-cycle Loop/Cycle failure scenario."""
-    harness = ScenarioHarness(base_path, monkeypatch, clock_start=clock_start)
+                        clock_start: str = DEFAULT_CLOCK,
+                        cycle_keys: tuple[str, ...] | None = None,
+                        auto_recover: bool = False,
+                        config_overrides: dict | None = None) -> dict:
+    """Replay a deterministic Loop/Cycle failure scenario."""
+    harness = ScenarioHarness(
+        base_path, monkeypatch, clock_start=clock_start,
+        auto_recover=auto_recover, config_overrides=config_overrides)
     task_id = harness.create_task("T-1")
     definition = loop_failure_definition(
         concurrency="serial" if blocked_by else "parallel",
-        blocked_by=blocked_by)
+        blocked_by=blocked_by, cycle_keys=cycle_keys)
     wf = harness.create_workflow(task_id, definition)
     workflow_id = wf["id"]
     for step_name in fail_steps:

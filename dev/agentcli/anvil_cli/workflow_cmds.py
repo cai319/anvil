@@ -176,23 +176,96 @@ def workflow_contract(
 def workflow_split_plan(
     workflow_id: str = typer.Argument(..., help="工作流 ID"),
     file: str = typer.Option(..., "--file", help="Split Plan JSON 文件"),
+    loop_item_id: str = typer.Option(
+        None, "--loop-item-id",
+        help="Loop Step id / loop_key / canonical loop_item_id（可省略自动解析）"),
+    producer_slice_id: str = typer.Option(
+        None, "--producer-slice-id",
+        help="Split Planner 生产步骤 id（可省略自动解析）"),
     publish: bool = typer.Option(False, "--publish", help="提交后立即发布"),
     json_out: bool = typer.Option(False, "--json"),
 ):
-    """提交 Cycle Split Plan；可选立即发布。"""
+    """提交 Cycle Split Plan；可选立即发布。
+
+    计划必须精确覆盖获批 Loop Body 的全部 Logical Step，声明每个 Cycle 的
+    物料、依赖顺序与首片；role_overrides 只允许授权角色。提交/发布幂等。
+    """
     try:
         payload = json.loads(_read_text_file(file))
     except (OSError, json.JSONDecodeError) as exc:
         _usage_error(f"无法读取计划文件: {exc}", "检查 --file 路径与 JSON 语法。")
     if not isinstance(payload, dict):
         _usage_error("计划文件必须是 JSON 对象")
+    if loop_item_id:
+        payload = {**payload, "loop_item_id": loop_item_id}
+    if producer_slice_id:
+        payload = {**payload, "producer_slice_id": producer_slice_id}
     out = _call("POST", f"/api/v1/workflows/{workflow_id}/cycle-split-plans", payload)
     if publish:
         out = _call("POST", f"/api/v1/cycle-split-plans/{out.get('plan_id')}/publish", {})
     if json_out:
         _emit(out, True)
     else:
-        typer.echo(f"plan {out.get('plan_id')} state={out.get('state')}")
+        typer.echo(
+            f"plan {out.get('plan_id')} state={out.get('state')} "
+            f"loop={out.get('loop_item_id') or '-'} "
+            f"cycles={len(out.get('cycles') or [])}")
+        if out.get("state") == "published":
+            for cycle in out.get("cycles") or []:
+                typer.echo(
+                    f"  - {cycle.get('cycle_key')} entry="
+                    f"{cycle.get('entry_logical_step_id') or '-'}")
+
+
+@workflow_app.command("split-context")
+def workflow_split_context(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """只读查看 Split Planner 契约：获批 Loop Body Logical Steps 与生产步骤。"""
+    out = _call("GET", f"/api/v1/workflows/{workflow_id}/split-plan-context")
+    if json_out:
+        _emit(out, True)
+        return
+    limits = out.get("limits") or {}
+    typer.echo(
+        f"workflow {workflow_id}  "
+        f"limits cycles={limits.get('max_cycles')} slices={limits.get('max_slices')}")
+    for loop in out.get("loops") or []:
+        source = loop.get("cycles_source") or {}
+        typer.echo(
+            f"- loop {loop.get('step_id')} (key={loop.get('loop_key') or '-'}) "
+            f"source={source.get('kind')} producer="
+            f"{loop.get('split_plan_producer_step_id') or '-'}")
+        if loop.get("legacy_cycle_source"):
+            typer.echo("  legacy Cycle source is read-only; new plans require Split Plan")
+        for step in loop.get("logical_steps") or []:
+            deps = ",".join(step.get("depends_on") or [])
+            typer.echo(
+                f"  · {step.get('logical_step_id')} {step.get('title') or ''} "
+                f"role={step.get('role_slug') or '-'}"
+                + (f" depends_on={deps}" if deps else ""))
+
+
+@workflow_app.command("split-plans")
+def workflow_split_plans(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    loop_item_id: str = typer.Option(None, "--loop-item-id"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """只读列出 workflow 的 Cycle Split Plan。"""
+    params = f"?loop_item_id={loop_item_id}" if loop_item_id else ""
+    out = _call("GET", f"/api/v1/workflows/{workflow_id}/cycle-split-plans{params}")
+    if json_out:
+        _emit(out, True)
+        return
+    plans = out.get("plans") or []
+    typer.echo(f"workflow {workflow_id}: {len(plans)} plan(s)")
+    for plan in plans:
+        typer.echo(
+            f"- {plan.get('plan_id')} state={plan.get('state')} "
+            f"loop={plan.get('loop_item_id') or '-'} "
+            f"cycles={len(plan.get('cycles') or [])}")
 
 
 @workflow_app.command("approve")

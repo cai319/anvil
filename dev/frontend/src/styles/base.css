@@ -109,9 +109,7 @@ h6 {
   font-family: var(--font-mono);
 }
 
-.error {
-  color: var(--red);
-}
+
 
 /* 可恢复错误条：保留页面外壳，提供 Retry 而不是整页错误。 */
 .panel-error {
@@ -148,9 +146,7 @@ h6 {
   color: var(--green);
 }
 
-.faint {
-  color: var(--text-on-ink-faint);
-}
+
 
 ::-webkit-scrollbar {
   width: 10px;

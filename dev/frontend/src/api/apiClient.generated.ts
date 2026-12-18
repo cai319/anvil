@@ -195,6 +195,7 @@ export type ApiOperationId =
   | "get_runtime_definition_api_v1_runtimes__rid__definition_get"
   | "get_skill_api_v1_skills__sid__get"
   | "get_slices_api_v1_workflows__wid__slices_get"
+  | "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get"
   | "get_task_api_v1_tasks__tid__get"
   | "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get"
   | "get_task_deliverables_api_v1_tasks__tid__deliverables_get"
@@ -238,6 +239,7 @@ export type ApiOperationId =
   | "list_check_jobs_api_v1_check_jobs_get"
   | "list_children_api_v1_tasks__tid__children_get"
   | "list_context_slots_api_v1_context_slots_get"
+  | "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get"
   | "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get"
   | "list_decisions_api_v1_tasks__tid__decisions_get"
   | "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get"
@@ -516,12 +518,12 @@ export interface ApiOperationMeta {
 }
 
 export interface OperationRequestBodies {
-  "accept_clarification_questions_api_v1_tasks__tid__clarification_questions_accept_post": Record<string, unknown> | null;
+  "accept_clarification_questions_api_v1_tasks__tid__clarification_questions_accept_post": components["schemas"]["ClarificationAcceptQuestionsIn"] | null;
   "accept_covered_delegation_api_v1_tasks__tid__delegation_accept_covered_post": components["schemas"]["DelegationCloseoutIn"] | null;
   "accept_delegation_api_v1_tasks__tid__delegation_accept_post": never;
   "accept_suggested_repo_api_v1_tasks__tid__knowledge_repos__repo__accept_post": never;
   "ack_human_todo_api_v1_human_todos__todo_id__ack_post": never;
-  "ack_inbox_item_api_v1_inbox_ack_post": Record<string, unknown>;
+  "ack_inbox_item_api_v1_inbox_ack_post": components["schemas"]["InboxAckIn"];
   "add_deps_api_v1_tasks__tid__deps_post": components["schemas"]["DepIn"];
   "add_evidence_api_v1_runtime_proposals__proposal_id__evidence_post": components["schemas"]["EvidenceIn"];
   "add_member_api_v1_workspaces__ws_id__members_post": Record<string, unknown>;
@@ -533,7 +535,7 @@ export interface OperationRequestBodies {
   "approve_action_api_v1_action_cards__cid__approve_post": never;
   "approve_candidate_api_v1_rsi_candidates__candidate_id__approve_post": never;
   "approve_check_job_api_v1_check_jobs__job_id__approve_post": Record<string, unknown> | null;
-  "approve_drafts_api_v1_board_drafts_approve_post": Record<string, unknown>;
+  "approve_drafts_api_v1_board_drafts_approve_post": components["schemas"]["BoardApproveIn"];
   "approve_lesson_api_v1_lessons__lid__approve_post": components["schemas"]["LessonApproveIn"] | null;
   "approve_poc_job_api_v1_poc_jobs__job_id__approve_post": Record<string, unknown> | null;
   "approve_proposal_api_v1_proposals__pid__approve_post": never;
@@ -544,12 +546,12 @@ export interface OperationRequestBodies {
   "archive_completed_tasks_api_v1_tasks_archive_completed_post": never;
   "archive_lesson_api_v1_lessons__lid__archive_post": Record<string, unknown> | null;
   "archive_task_api_v1_tasks__tid__archive_post": never;
-  "assign_existing_roles_api_v1_tasks__tid__assign_existing_post": Record<string, unknown>;
-  "assign_roles_api_v1_tasks__tid__assign_post": Record<string, unknown>;
+  "assign_existing_roles_api_v1_tasks__tid__assign_existing_post": components["schemas"]["TaskAssignExistingIn"];
+  "assign_roles_api_v1_tasks__tid__assign_post": components["schemas"]["TaskAssignIn"];
   "auto_create_role_api_v1_roles_auto_post": Record<string, unknown>;
   "bind_context_slot_api_v1_context_slots_bind_post": components["schemas"]["ContextSlotBindIn"];
-  "bind_workflow_roles_api_v1_workflows__wid__bind_roles_post": Record<string, unknown>;
-  "bind_working_set_api_v1_slices__sid__working_set_binding_post": Record<string, unknown>;
+  "bind_workflow_roles_api_v1_workflows__wid__bind_roles_post": components["schemas"]["BindRolesIn"];
+  "bind_working_set_api_v1_slices__sid__working_set_binding_post": components["schemas"]["WorkingSetBindingIn"];
   "cancel_check_job_api_v1_check_jobs__job_id__cancel_post": never;
   "cancel_poc_job_api_v1_poc_jobs__job_id__cancel_post": never;
   "cancel_task_api_v1_tasks__tid__cancel_post": never;
@@ -562,10 +564,10 @@ export interface OperationRequestBodies {
   "clear_workflow_weight_api_v1_tasks__tid__workflow_weight_delete": never;
   "clone_role_api_v1_roles__slug__clone_post": never;
   "comment_task_api_v1_tasks__tid__comment_post": components["schemas"]["CommentIn"];
-  "commit_inbox_api_v1_me_inbox_commit_post": Record<string, unknown>;
+  "commit_inbox_api_v1_me_inbox_commit_post": components["schemas"]["AgentInboxCommitIn"];
   "compact_memory_api_v1_me_memory_compact_post": Record<string, unknown> | null;
   "complete_finding_board_api_v1_tasks__tid__findings_complete_post": components["schemas"]["FindingCompleteIn"];
-  "confirm_clarification_api_v1_tasks__tid__clarification_confirm_post": Record<string, unknown>;
+  "confirm_clarification_api_v1_tasks__tid__clarification_confirm_post": components["schemas"]["ClarificationConfirmIn"];
   "confirm_finding_api_v1_tasks__tid__findings__fid__confirm_post": components["schemas"]["FindingDecisionIn"];
   "confirm_finding_batch_api_v1_tasks__tid__findings_batch_confirm_post": components["schemas"]["FindingBatchIn"] | null;
   "consume_delegation_request_api_v1_delegation_requests__rid__consume_post": never;
@@ -573,14 +575,14 @@ export interface OperationRequestBodies {
   "context_fit_metrics_summary_api_v1_context_fit_metrics_get": never;
   "context_fit_replay_api_v1_context_fit_replay__run_id__get": never;
   "context_manifest_api_v1_runs__rid__context_manifest_get": never;
-  "context_note_task_api_v1_tasks__tid__note_post": Record<string, unknown>;
+  "context_note_task_api_v1_tasks__tid__note_post": components["schemas"]["ContextNoteIn"];
   "context_packet_api_v1_runs__rid__context_packet_get": never;
   "control_tick_api_v1_control_tick_post": never;
-  "create_action_api_v1_action_cards_post": Record<string, unknown>;
+  "create_action_api_v1_action_cards_post": components["schemas"]["ActionCardCreateIn"];
   "create_check_job_api_v1_check_jobs_post": Record<string, unknown>;
   "create_delegation_request_api_v1_tasks__tid__delegation_requests_post": components["schemas"]["DelegationRequestIn"];
-  "create_dispatch_api_v1_tasks__tid__dispatches_post": Record<string, unknown>;
-  "create_draft_api_v1_board_drafts_post": Record<string, unknown>;
+  "create_dispatch_api_v1_tasks__tid__dispatches_post": components["schemas"]["DispatchCreateIn"];
+  "create_draft_api_v1_board_drafts_post": components["schemas"]["BoardDraftCreateIn"];
   "create_evaluation_annotation_api_v1_evaluations__evaluation_id__annotations_post": Record<string, unknown>;
   "create_finding_api_v1_tasks__tid__findings_post": components["schemas"]["FindingIn"];
   "create_mcp_server_api_v1_mcp_servers_post": Record<string, unknown>;
@@ -591,15 +593,15 @@ export interface OperationRequestBodies {
   "create_skill_api_v1_skills_post": Record<string, unknown>;
   "create_task_api_v1_tasks_post": components["schemas"]["TaskIn"];
   "create_task_deliverable_api_v1_tasks__tid__deliverables_post": components["schemas"]["DeliverableIn"];
-  "create_task_knowledge_api_v1_tasks__tid__knowledge_post": Record<string, unknown>;
+  "create_task_knowledge_api_v1_tasks__tid__knowledge_post": components["schemas"]["TaskKnowledgeCreateIn"];
   "create_task_reply_api_v1_tasks__tid__replies_post": components["schemas"]["MentionReplyIn"];
   "create_template_api_v1_workflow_templates_post": Record<string, unknown>;
-  "create_workflow_revision_api_v1_workflows__wid__revisions_post": Record<string, unknown>;
+  "create_workflow_revision_api_v1_workflows__wid__revisions_post": components["schemas"]["WorkflowRevisionIn"];
   "create_workspace_api_v1_workspaces_post": Record<string, unknown>;
   "create_workspace_knowledge_api_v1_workspaces__ws_id__knowledge_post": Record<string, unknown>;
   "decide_context_slot_api_v1_context_slots_decision_post": components["schemas"]["ContextSlotDecisionIn"];
-  "decide_step_api_v1_workflows__wid__steps__sid__decide_post": Record<string, unknown>;
-  "decompose_api_v1_board_decompose_post": Record<string, unknown>;
+  "decide_step_api_v1_workflows__wid__steps__sid__decide_post": components["schemas"]["StepDecideIn"];
+  "decompose_api_v1_board_decompose_post": components["schemas"]["BoardDecomposeIn"];
   "dedupe_config_versions_api_v1_roles__slug__versions_dedupe_config_post": never;
   "delete_finding_api_v1_tasks__tid__findings__fid__delete": never;
   "delete_knowledge_api_v1_me_knowledge__note_id__delete": never;
@@ -616,7 +618,7 @@ export interface OperationRequestBodies {
   "delete_workspace_api_v1_workspaces__ws_id__delete": never;
   "delete_workspace_knowledge_api_v1_workspaces__ws_id__knowledge__kid__delete": never;
   "discover_runtimes_api_v1_runtimes_discover_post": never;
-  "dismiss_human_todo_api_v1_human_todos__todo_id__dismiss_post": Record<string, unknown> | null;
+  "dismiss_human_todo_api_v1_human_todos__todo_id__dismiss_post": components["schemas"]["HumanTodoDismissIn"] | null;
   "dismiss_suggested_repo_api_v1_tasks__tid__knowledge_repos__repo__dismiss_post": never;
   "dispatch_task_api_v1_tasks__tid__dispatch_post": never;
   "download_check_job_artifact_api_v1_check_jobs__job_id__artifacts__rel_path__get": never;
@@ -625,13 +627,13 @@ export interface OperationRequestBodies {
   "download_replay_log_api_v1_tasks__tid__replay_log_get": never;
   "draft_participants_api_v1_board_drafts__did__participants_get": never;
   "duplicate_api_v1_workflow_templates__tid__duplicate_post": Record<string, unknown>;
-  "edit_clarification_brief_api_v1_tasks__tid__clarification_brief_put": Record<string, unknown>;
-  "edit_task_mention_api_v1_tasks__tid__mentions__mention_id__patch": Record<string, unknown>;
+  "edit_clarification_brief_api_v1_tasks__tid__clarification_brief_put": components["schemas"]["ClarificationBriefEditIn"];
+  "edit_task_mention_api_v1_tasks__tid__mentions__mention_id__patch": components["schemas"]["MentionEditIn"];
   "effective_config_api_v1_roles__slug__effective_config_get": never;
   "enqueue_evaluation_api_v1_rsi_roles__slug__evaluations_post": components["schemas"]["EvalIn"];
   "ensure_baseline_api_v1_roles__slug__versions_baseline_post": never;
   "ensure_onboarding_role_api_v1_roles_onboarding_ensure_post": never;
-  "escalate_step_api_v1_workflows__wid__steps__sid__escalate_post": Record<string, unknown>;
+  "escalate_step_api_v1_workflows__wid__steps__sid__escalate_post": components["schemas"]["StepEscalateIn"];
   "estimate_tools_api_v1_tools_estimate_post": Record<string, unknown>;
   "event_log_api_v1_event_log_get": never;
   "events_api_v1_events_get": never;
@@ -706,6 +708,7 @@ export interface OperationRequestBodies {
   "get_runtime_definition_api_v1_runtimes__rid__definition_get": never;
   "get_skill_api_v1_skills__sid__get": never;
   "get_slices_api_v1_workflows__wid__slices_get": never;
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": never;
   "get_task_api_v1_tasks__tid__get": never;
   "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get": never;
   "get_task_deliverables_api_v1_tasks__tid__deliverables_get": never;
@@ -731,7 +734,7 @@ export interface OperationRequestBodies {
   "import_skills_api_v1_tooling_import_skills_post": FormData;
   "import_sources_api_v1_workflow_templates_import_sources_get": never;
   "import_template_api_v1_workflow_templates_import_post": Record<string, unknown>;
-  "import_workspace_brief_api_v1_tasks__tid__clarification_import_post": Record<string, unknown>;
+  "import_workspace_brief_api_v1_tasks__tid__clarification_import_post": components["schemas"]["ClarificationImportIn"];
   "instantiate_cycle_slices_api_v1_cycle_split_plans__plan_id__instantiate_post": never;
   "knowledge_index_api_v1_me_knowledge_index_get": never;
   "knowledge_library_stats_api_v1_knowledge_stats_get": never;
@@ -749,6 +752,7 @@ export interface OperationRequestBodies {
   "list_check_jobs_api_v1_check_jobs_get": never;
   "list_children_api_v1_tasks__tid__children_get": never;
   "list_context_slots_api_v1_context_slots_get": never;
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": never;
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": never;
   "list_decisions_api_v1_tasks__tid__decisions_get": never;
   "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get": never;
@@ -795,22 +799,22 @@ export interface OperationRequestBodies {
   "list_workspace_knowledge_api_v1_workspaces__ws_id__knowledge_get": never;
   "list_workspaces_api_v1_workspaces_get": never;
   "mcp_server_tools_api_v1_mcp_servers__mid__tools_get": never;
-  "mention_task_api_v1_tasks__tid__mention_post": Record<string, unknown>;
+  "mention_task_api_v1_tasks__tid__mention_post": components["schemas"]["MentionIn"];
   "merge_workspace_api_v1_workspaces__ws_id__merge_post": Record<string, unknown>;
   "message_role_api_v1_roles__slug__message_post": Record<string, unknown>;
   "migrate_v2_api_v1_workflow_templates__tid__migrate_v2_post": Record<string, unknown>;
   "observations_api_v1_rsi_roles__slug__observations_get": never;
   "patch_task_api_v1_tasks__tid__patch": components["schemas"]["TaskPatch"];
-  "pause_workflow_api_v1_operations_workflows__wid__pause_post": Record<string, unknown> | null;
-  "plan_step_api_v1_workflows__wid__steps__sid__plan_post": Record<string, unknown>;
+  "pause_workflow_api_v1_operations_workflows__wid__pause_post": components["schemas"]["OperationActionIn"] | null;
+  "plan_step_api_v1_workflows__wid__steps__sid__plan_post": components["schemas"]["StepPlanIn"];
   "plan_task_api_v1_tasks__tid__plan_post": never;
   "post_frontend_metrics_api_v1_system_frontend_metrics_post": components["schemas"]["FrontendChainMetricsIn"];
   "preview_apply_api_v1_workflow_templates__tid__preview_apply_post": Record<string, unknown>;
   "preview_finding_batch_api_v1_tasks__tid__findings_batch_preview_post": components["schemas"]["FindingBatchIn"] | null;
-  "preview_workflow_revision_api_v1_workflows__wid__revisions_preview_post": Record<string, unknown>;
+  "preview_workflow_revision_api_v1_workflows__wid__revisions_preview_post": components["schemas"]["WorkflowRevisionIn"];
   "preview_workspace_brief_api_v1_tasks__tid__clarification_workspace_brief_get": never;
   "probe_runtime_api_v1_runtimes__rid__probe_post": never;
-  "promote_task_knowledge_api_v1_tasks__tid__knowledge__kid__promote_post": Record<string, unknown>;
+  "promote_task_knowledge_api_v1_tasks__tid__knowledge__kid__promote_post": components["schemas"]["TaskKnowledgePromoteIn"];
   "propose_lesson_api_v1_lessons_pending_post": components["schemas"]["LessonIn"];
   "publish_api_v1_workflow_templates__tid__publish_post": Record<string, unknown>;
   "publish_cycle_split_plan_api_v1_cycle_split_plans__plan_id__publish_post": never;
@@ -823,8 +827,8 @@ export interface OperationRequestBodies {
   "rebuild_dossier_api_v1_workflows__wid__dossier_rebuild_post": never;
   "record_acceptance_evidence_api_v1_workflows__wid__evidence_acceptance_post": Record<string, unknown>;
   "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post": Record<string, unknown>;
-  "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": Record<string, unknown>;
-  "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": Record<string, unknown>;
+  "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": components["schemas"]["EntryMaterialDeliveryIn"];
+  "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": components["schemas"]["EntryMaterialReadIn"];
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": never;
   "register_candidate_api_v1_workflows__wid__candidates_post": Record<string, unknown>;
   "register_runtime_api_v1_runtimes_post": components["schemas"]["RuntimeIn"];
@@ -833,15 +837,15 @@ export interface OperationRequestBodies {
   "reject_action_api_v1_action_cards__cid__reject_post": never;
   "reject_candidate_api_v1_rsi_candidates__candidate_id__reject_post": never;
   "reject_check_job_api_v1_check_jobs__job_id__reject_post": Record<string, unknown> | null;
-  "reject_delegation_api_v1_tasks__tid__delegation_reject_post": Record<string, unknown>;
-  "reject_draft_api_v1_board_drafts_reject_post": Record<string, unknown>;
+  "reject_delegation_api_v1_tasks__tid__delegation_reject_post": components["schemas"]["DelegationRejectIn"];
+  "reject_draft_api_v1_board_drafts_reject_post": components["schemas"]["BoardRejectIn"];
   "reject_lesson_api_v1_lessons__lid__reject_post": never;
   "reject_poc_job_api_v1_poc_jobs__job_id__reject_post": Record<string, unknown> | null;
   "reject_proposal_api_v1_proposals__pid__reject_post": never;
-  "reject_workflow_revision_api_v1_workflows__wid__reject_post": Record<string, unknown> | null;
+  "reject_workflow_revision_api_v1_workflows__wid__reject_post": components["schemas"]["WorkflowRejectIn"] | null;
   "reject_workspace_knowledge_api_v1_workspaces__ws_id__knowledge__kid__reject_post": Record<string, unknown> | null;
   "release_candidate_api_v1_workflows__wid__releases_post": Record<string, unknown>;
-  "release_reservations_api_v1_tasks__tid__reservations_delete": Record<string, unknown>;
+  "release_reservations_api_v1_tasks__tid__reservations_delete": components["schemas"]["WorkflowReservationsIn"];
   "release_run_api_v1_runs__rid__delete": never;
   "remove_member_api_v1_workspaces__ws_id__members__role_slug__delete": never;
   "remove_participant_api_v1_workspaces__ws_id__participants__role_slug__delete": never;
@@ -850,7 +854,7 @@ export interface OperationRequestBodies {
   "reopen_finding_board_api_v1_tasks__tid__findings_reopen_post": components["schemas"]["FindingDecisionIn"];
   "reopen_task_api_v1_tasks__tid__reopen_post": never;
   "repair_reconcile_api_v1_system_reconcile_repair_post": Record<string, unknown>;
-  "replan_step_api_v1_workflows__wid__steps__sid__replan_post": Record<string, unknown>;
+  "replan_step_api_v1_workflows__wid__steps__sid__replan_post": components["schemas"]["StepReplanIn"];
   "reply_to_mention_api_v1_mentions__mention_id__reply_post": components["schemas"]["MentionReplyIn"];
   "repo_card_approve_api_v1_knowledge_repo_cards__card_id__approve_post": Record<string, unknown> | null;
   "repo_card_clean_api_v1_knowledge_repo_cards__card_id__clean_post": Record<string, unknown> | null;
@@ -875,27 +879,27 @@ export interface OperationRequestBodies {
   "request_finding_changes_api_v1_tasks__tid__findings__fid__request_changes_post": components["schemas"]["FindingDecisionIn"];
   "request_lesson_completion_api_v1_lessons__lid__request_completion_post": never;
   "request_role_knowledge_completion_api_v1_me_knowledge__note_id__request_completion_post": never;
-  "reserve_paths_api_v1_tasks__tid__reservations_post": Record<string, unknown>;
+  "reserve_paths_api_v1_tasks__tid__reservations_post": components["schemas"]["WorkflowReservationsIn"];
   "reset_feature_flag_api_v1_features__key__delete": never;
   "reset_my_session_api_v1_me_session_reset_post": Record<string, unknown>;
   "reset_role_session_api_v1_roles__slug__session_reset_post": never;
   "reset_tokens_api_v1_tokens_reset_post": never;
-  "resolve_clarification_question_api_v1_tasks__tid__clarification_questions_resolve_post": Record<string, unknown>;
-  "resolve_human_todo_api_v1_human_todos__todo_id__resolve_post": Record<string, unknown> | null;
+  "resolve_clarification_question_api_v1_tasks__tid__clarification_questions_resolve_post": components["schemas"]["ClarificationResolveQuestionIn"];
+  "resolve_human_todo_api_v1_human_todos__todo_id__resolve_post": components["schemas"]["HumanTodoResolveIn"] | null;
   "resolve_workspace_knowledge_conflicts_api_v1_workspaces__ws_id__knowledge__kid__resolve_conflicts_post": never;
   "restart_run_api_v1_runs__rid__restart_post": never;
-  "restart_workflow_api_v1_tasks__tid__workflow_restart_post": Record<string, unknown>;
+  "restart_workflow_api_v1_tasks__tid__workflow_restart_post": components["schemas"]["WorkflowRestartIn"];
   "restore_config_api_v1_roles__slug__versions__version__restore_config_post": never;
   "restore_lesson_api_v1_lessons__lid__restore_post": never;
   "resubmit_finding_api_v1_tasks__tid__findings__fid__resubmit_post": never;
   "resume_all_api_v1_control_resume_all_post": never;
-  "resume_cycles_api_v1_operations_cycles_resume_post": Record<string, unknown> | null;
-  "resume_publishing_api_v1_operations_publishing_resume_post": Record<string, unknown> | null;
+  "resume_cycles_api_v1_operations_cycles_resume_post": components["schemas"]["OperationActionIn"] | null;
+  "resume_publishing_api_v1_operations_publishing_resume_post": components["schemas"]["OperationActionIn"] | null;
   "resume_runtime_circuit_api_v1_control_runtime_circuits__runtime_id__resume_post": Record<string, unknown> | null;
   "retro_api_v1_rsi_roles__slug__retro_post": components["schemas"]["RetroIn"];
   "retry_job_api_v1_jobs__job_id__retry_post": never;
   "retry_step_api_v1_workflows__wid__steps__sid__retry_post": never;
-  "review_step_api_v1_workflows__wid__steps__sid__review_post": Record<string, unknown>;
+  "review_step_api_v1_workflows__wid__steps__sid__review_post": components["schemas"]["StepReviewIn"];
   "review_task_api_v1_tasks__tid__review_post": components["schemas"]["ReviewIn"];
   "review_workspace_knowledge_api_v1_workspaces__ws_id__knowledge_review_get": never;
   "role_catalog_api_v1_roles__slug__catalog_get": never;
@@ -910,7 +914,7 @@ export interface OperationRequestBodies {
   "role_tools_api_v1_roles__slug__tools_get": never;
   "role_versions_api_v1_roles__slug__versions_get": never;
   "rollback_api_v1_workflow_templates__tid__rollback_post": Record<string, unknown>;
-  "rollback_role_api_v1_operations_roles__slug__rollback__version__post": Record<string, unknown> | null;
+  "rollback_role_api_v1_operations_roles__slug__rollback__version__post": components["schemas"]["OperationActionIn"] | null;
   "rollback_role_api_v1_roles__slug__rollback__version__post": never;
   "rsi_backfill_api_v1_rsi_roles__slug__backfill_post": never;
   "rsi_status_api_v1_rsi_roles__slug__status_get": never;
@@ -926,7 +930,7 @@ export interface OperationRequestBodies {
   "sandbox_provision_api_v1_sandbox_provision_post": Record<string, unknown> | null;
   "sandbox_self_check_api_v1_sandbox_self_check_post": Record<string, unknown> | null;
   "sandbox_status_api_v1_sandbox_status_get": never;
-  "save_clarification_draft_api_v1_tasks__tid__clarification_draft_put": Record<string, unknown>;
+  "save_clarification_draft_api_v1_tasks__tid__clarification_draft_put": components["schemas"]["ClarificationDraftIn"];
   "save_draft_api_v1_workflow_templates__tid__draft_put": Record<string, unknown>;
   "save_issue_tracker_api_v1_tooling_issue_tracker_put": Record<string, unknown>;
   "search_knowledge_api_v1_me_knowledge_search_get": never;
@@ -937,22 +941,22 @@ export interface OperationRequestBodies {
   "set_plan_seed_api_v1_tasks__task_id__plan_seed_post": Record<string, unknown>;
   "set_reviewers_api_v1_tasks__tid__reviewers_post": components["schemas"]["ReviewersIn"];
   "set_role_rsi_api_v1_roles__slug__rsi_put": components["schemas"]["RoleRsiIn"];
-  "set_workflow_weight_api_v1_tasks__tid__workflow_weight_post": Record<string, unknown>;
+  "set_workflow_weight_api_v1_tasks__tid__workflow_weight_post": components["schemas"]["WorkflowWeightIn"];
   "similar_lessons_api_v1_lessons__lid__similar_get": never;
   "skill_compat_api_v1_skills__sid__compat_get": never;
   "skill_versions_api_v1_skills__sid__versions_get": never;
-  "skip_clarification_api_v1_tasks__tid__clarification_skip_post": Record<string, unknown> | null;
+  "skip_clarification_api_v1_tasks__tid__clarification_skip_post": components["schemas"]["ClarificationSkipIn"] | null;
   "snapshot_gc_api_v1_roles__slug__versions_gc_post": components["schemas"]["GcIn"] | null;
-  "start_clarification_api_v1_tasks__tid__clarification_start_post": Record<string, unknown> | null;
+  "start_clarification_api_v1_tasks__tid__clarification_start_post": components["schemas"]["ClarificationStartIn"] | null;
   "start_run_api_v1_runs_post": Record<string, unknown>;
-  "stop_cycles_api_v1_operations_cycles_stop_post": Record<string, unknown> | null;
-  "stop_publishing_api_v1_operations_publishing_stop_post": Record<string, unknown> | null;
-  "submit_cycle_split_plan_api_v1_workflows__wid__cycle_split_plans_post": Record<string, unknown>;
+  "stop_cycles_api_v1_operations_cycles_stop_post": components["schemas"]["OperationActionIn"] | null;
+  "stop_publishing_api_v1_operations_publishing_stop_post": components["schemas"]["OperationActionIn"] | null;
+  "submit_cycle_split_plan_api_v1_workflows__wid__cycle_split_plans_post": components["schemas"]["CycleSplitPlanIn"];
   "submit_finding_api_v1_tasks__tid__findings__fid__submit_post": never;
   "submit_job_route_api_v1_jobs_post": Record<string, unknown>;
-  "submit_step_api_v1_workflows__wid__steps__sid__submit_post": Record<string, unknown>;
+  "submit_step_api_v1_workflows__wid__steps__sid__submit_post": components["schemas"]["StepSubmitIn"];
   "submit_task_api_v1_tasks__tid__submit_post": components["schemas"]["SubmitIn"];
-  "submit_working_set_api_v1_slices__sid__working_set_post": Record<string, unknown>;
+  "submit_working_set_api_v1_slices__sid__working_set_post": components["schemas"]["WorkingSetSubmitIn"];
   "suite_status_api_v1_rsi_suite_status_get": never;
   "switch_version_api_v1_roles__slug__versions__version__switch_post": never;
   "task_activities_api_v1_tasks__tid__activities_get": never;
@@ -964,7 +968,7 @@ export interface OperationRequestBodies {
   "task_role_states_batch_api_v1_tasks_role_states_get": never;
   "task_status_summary_api_v1_tasks_status_summary_get": never;
   "task_timeline_api_v1_tasks__tid__timeline_get": never;
-  "terminate_workflow_api_v1_operations_workflows__wid__terminate_post": Record<string, unknown> | null;
+  "terminate_workflow_api_v1_operations_workflows__wid__terminate_post": components["schemas"]["OperationActionIn"] | null;
   "test_issue_tracker_api_v1_tooling_issue_tracker_test_post": Record<string, unknown> | null;
   "test_mcp_server_api_v1_mcp_servers__mid__test_post": never;
   "token_summary_api_v1_tokens_get": never;
@@ -975,7 +979,7 @@ export interface OperationRequestBodies {
   "unclaim_task_api_v1_tasks__tid__unclaim_post": never;
   "undo_supersede_api_v1_lessons__lid__undo_supersede_post": never;
   "update_budget_api_v1_budget_put": Record<string, unknown>;
-  "update_draft_api_v1_board_drafts__did__patch": Record<string, unknown>;
+  "update_draft_api_v1_board_drafts__did__patch": components["schemas"]["BoardDraftUpdateIn"];
   "update_feature_flag_api_v1_features__key__put": components["schemas"]["FlagUpdate"];
   "update_finding_api_v1_tasks__tid__findings__fid__patch": components["schemas"]["FindingPatch"];
   "update_lesson_api_v1_lessons__lid__put": Record<string, unknown>;
@@ -992,11 +996,11 @@ export interface OperationRequestBodies {
   "update_runtime_api_v1_runtimes__rid__put": components["schemas"]["RuntimeIn"];
   "update_skill_api_v1_skills__sid__put": Record<string, unknown>;
   "update_task_deliverable_api_v1_tasks__tid__deliverables__did__patch": components["schemas"]["DeliverablePatch"];
-  "update_task_knowledge_api_v1_tasks__tid__knowledge__kid__patch": Record<string, unknown>;
+  "update_task_knowledge_api_v1_tasks__tid__knowledge__kid__patch": components["schemas"]["TaskKnowledgeUpdateIn"];
   "update_workspace_api_v1_workspaces__ws_id__patch": Record<string, unknown>;
   "update_workspace_knowledge_api_v1_workspaces__ws_id__knowledge__kid__patch": Record<string, unknown>;
-  "validate_clarification_draft_api_v1_tasks__tid__clarification_draft_validate_post": Record<string, unknown>;
-  "validate_draft_api_v1_board_drafts_validate_post": Record<string, unknown>;
+  "validate_clarification_draft_api_v1_tasks__tid__clarification_draft_validate_post": components["schemas"]["ClarificationDraftIn"];
+  "validate_draft_api_v1_board_drafts_validate_post": components["schemas"]["BoardDraftValidateIn"];
   "validate_template_api_v1_workflow_templates__tid__validate_post": Record<string, unknown>;
   "verify_release_api_v1_workflows__wid__releases__release_id__verify_post": never;
   "version_diff_api_v1_roles__slug__versions__version__diff_get": never;
@@ -1205,6 +1209,7 @@ export interface OperationResponses {
   "get_runtime_definition_api_v1_runtimes__rid__definition_get": components["schemas"]["RuntimeDefinitionOut"];
   "get_skill_api_v1_skills__sid__get": components["schemas"]["SkillOut"];
   "get_slices_api_v1_workflows__wid__slices_get": components["schemas"]["WorkflowSlicesOut"];
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": Record<string, unknown>;
   "get_task_api_v1_tasks__tid__get": components["schemas"]["TaskOut"];
   "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get": Blob;
   "get_task_deliverables_api_v1_tasks__tid__deliverables_get": components["schemas"]["TaskDeliverablesOut"];
@@ -1248,6 +1253,7 @@ export interface OperationResponses {
   "list_check_jobs_api_v1_check_jobs_get": Array<components["schemas"]["SandboxJobOut"]>;
   "list_children_api_v1_tasks__tid__children_get": components["schemas"]["TaskChildrenOut"];
   "list_context_slots_api_v1_context_slots_get": components["schemas"]["ContextSlotListOut"];
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": Record<string, unknown>;
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": Record<string, unknown>;
   "list_decisions_api_v1_tasks__tid__decisions_get": Array<components["schemas"]["DecisionRequestOut"]>;
   "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get": Array<components["schemas"]["DelegationRequestOut"]>;
@@ -1704,6 +1710,7 @@ export interface OperationPathParams {
   "get_runtime_definition_api_v1_runtimes__rid__definition_get": { "rid": string; };
   "get_skill_api_v1_skills__sid__get": { "sid": string; };
   "get_slices_api_v1_workflows__wid__slices_get": { "wid": string; };
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": { "wid": string; };
   "get_task_api_v1_tasks__tid__get": { "tid": string; };
   "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get": { "tid": string; "did": string; };
   "get_task_deliverables_api_v1_tasks__tid__deliverables_get": { "tid": string; };
@@ -1747,6 +1754,7 @@ export interface OperationPathParams {
   "list_check_jobs_api_v1_check_jobs_get": Record<string, never>;
   "list_children_api_v1_tasks__tid__children_get": { "tid": string; };
   "list_context_slots_api_v1_context_slots_get": Record<string, never>;
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": { "wid": string; };
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": { "cid": string; };
   "list_decisions_api_v1_tasks__tid__decisions_get": { "tid": string; };
   "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get": { "tid": string; };
@@ -2203,6 +2211,7 @@ export interface OperationQueryParams {
   "get_runtime_definition_api_v1_runtimes__rid__definition_get": Record<string, never>;
   "get_skill_api_v1_skills__sid__get": Record<string, never>;
   "get_slices_api_v1_workflows__wid__slices_get": Record<string, never>;
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": Record<string, never>;
   "get_task_api_v1_tasks__tid__get": Record<string, never>;
   "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get": Record<string, never>;
   "get_task_deliverables_api_v1_tasks__tid__deliverables_get": Record<string, never>;
@@ -2246,6 +2255,7 @@ export interface OperationQueryParams {
   "list_check_jobs_api_v1_check_jobs_get": { "task_id"?: string | null; "status"?: string | null; "limit"?: number; };
   "list_children_api_v1_tasks__tid__children_get": Record<string, never>;
   "list_context_slots_api_v1_context_slots_get": { "role_slug"?: string | null; "scope"?: string | null; };
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": { "loop_item_id"?: string | null; };
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": Record<string, never>;
   "list_decisions_api_v1_tasks__tid__decisions_get": { "state"?: string | null; };
   "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get": { "status"?: string | null; };
@@ -3842,6 +3852,13 @@ export const API_OPERATIONS = {
     summary: "Get Slices",
     idempotency: "idempotent",
   },
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": {
+    method: "get",
+    path: "/api/v1/workflows/{wid}/split-plan-context",
+    tags: ["workflow"],
+    summary: "Get Split Plan Context",
+    idempotency: "idempotent",
+  },
   "get_task_api_v1_tasks__tid__get": {
     method: "get",
     path: "/api/v1/tasks/{tid}",
@@ -4141,6 +4158,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/context-slots",
     tags: ["context-slots"],
     summary: "List Context Slots",
+    idempotency: "idempotent",
+  },
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": {
+    method: "get",
+    path: "/api/v1/workflows/{wid}/cycle-split-plans",
+    tags: ["workflow"],
+    summary: "List Cycle Split Plans",
     idempotency: "idempotent",
   },
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": {

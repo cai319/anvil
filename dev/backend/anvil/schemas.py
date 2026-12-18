@@ -483,6 +483,10 @@ class WorkflowStepOut(BaseModel):
     # #33 设计步骤产物门禁：artifact spec 与最近一次共享分支校验结果。
     artifact: dict | None = None
     artifact_verification: dict | None = None
+    # #469: derived readiness for pending Slices (never persisted).
+    ready: bool = False
+    blocked_reason: str | None = None
+    blocked: dict | None = None
     # #37 可观测性：仍阻塞本 step 的委派（含 artifact 血缘）。
     blocked_by: list[StepDelegationBlockOut] = Field(default_factory=list)
     diff_stats: dict = Field(default_factory=dict)
@@ -540,6 +544,10 @@ class WorkflowSliceOut(BaseModel):
     waiting_for_human: bool = False
     waiting_reason: str | None = None
     waiting_since: str | None = None
+    # #469: derived readiness for pending Slices (Blocked(reason) oracle).
+    ready: bool = False
+    blocked_reason: str | None = None
+    blocked: dict | None = None
 
 
 class WorkflowCycleOut(BaseModel):
@@ -672,6 +680,10 @@ class WorkflowStepSummaryOut(BaseModel):
     waiting_for_human: bool = False
     waiting_reason: str | None = None
     waiting_since: str | None = None
+    # #469: derived readiness for pending Slices (never persisted).
+    ready: bool = False
+    blocked_reason: str | None = None
+    blocked: dict | None = None
 
 
 class WorkflowSummaryOut(BaseModel):
@@ -2468,3 +2480,352 @@ class RunVisibilityOut(BaseModel):
     visibility_values: list[str] = Field(default_factory=list)
     subagent_output_reusable: bool = False
     file: FileAccessOut | None = None
+
+
+# ---- Typed request models for core task/workflow/HITL endpoints (#486) ----
+#
+# Fields are optional where the legacy untyped dict accepted partial payloads;
+# use-case services validate required combinations and return the unified
+# error envelope. ``extra="allow"`` keeps older/newer additive fields working.
+
+
+class ApiRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class TaskAssignIn(ApiRequest):
+    roles: list[str] | None = None
+
+
+class TaskAssignExistingIn(ApiRequest):
+    roles: list[str] | None = None
+    reason: str | None = None
+
+
+class ContextNoteIn(ApiRequest):
+    body: str | None = None
+    message: str | None = None
+    for_step: str | None = None
+
+
+class DispatchCreateIn(ApiRequest):
+    target_role: str | None = None
+    message: str | None = None
+    title: str | None = None
+    acceptance: list[str] | None = None
+    scope_paths: list[str] | None = None
+    cycle_id: str | None = None
+    slice_id: str | None = None
+    source_step_id: str | None = None
+    logical_step_id: str | None = None
+    source_run_id: str | None = None
+    force: bool | None = None
+    context_mode: str | None = None
+    reason: str | None = None
+    repo: str | None = None
+    workspace_id: str | None = None
+    base_branch: str | None = None
+
+
+class DelegationRejectIn(ApiRequest):
+    feedback: str | None = None
+
+
+class MentionIn(ApiRequest):
+    message: str | None = None
+    target: str | None = None
+    mentions: Any = None
+    need_reply: bool | None = None
+    reply_required: bool | None = None
+    notify: bool | None = None
+    decision: bool | None = None
+    answers: Any = None
+    free_text: Any = None
+    answer: Any = None
+    evidence: Any = None
+    reply_to: Any = None
+    request_id: str | None = None
+    thread_id: Any = None
+    cycle_id: str | None = None
+    slice_id: str | None = None
+    park: bool | None = None
+    blocker: Any = None
+    blocker_escalation: Any = None
+    escalation: Any = None
+    interrupt_hints: Any = None
+    context_mode: str | None = None
+    force: bool | None = None
+    expect_activity_id: int | None = None
+
+
+class MentionEditIn(ApiRequest):
+    message: str | None = None
+
+
+class BoardDecomposeIn(ApiRequest):
+    goal: str | None = None
+    workspace_id: str | None = None
+    created_by: str | None = None
+    template: str | None = None
+
+
+class BoardDraftUpdateIn(ApiRequest):
+    tree: dict[str, Any] | None = None
+    goal: str | None = None
+    workspace_id: str | None = None
+
+
+class BoardDraftCreateIn(ApiRequest):
+    goal: str | None = None
+    tree: dict[str, Any] | None = None
+    source_task: str | None = None
+    workspace_id: str | None = None
+    kind: str | None = None
+
+
+class BoardDraftValidateIn(ApiRequest):
+    tree: dict[str, Any] | None = None
+    source_task: str | None = None
+    workspace_id: str | None = None
+    kind: str | None = None
+    goal: str | None = None
+
+
+class BoardApproveIn(ApiRequest):
+    draft_ids: list[str] | None = None
+    restart_running: bool | None = None
+    restart_reason: str | None = None
+    restart_note: str | None = None
+
+
+class BoardRejectIn(ApiRequest):
+    draft_id: str | None = None
+    feedback: str | None = None
+
+
+class ClarificationStartIn(ApiRequest):
+    reason: str | None = None
+
+
+class ClarificationDraftIn(ApiRequest):
+    brief: dict[str, Any] | None = None
+    expected_version: int | None = None
+    weight: Any = None
+    plan_shape: Any = None
+
+
+class ClarificationAcceptQuestionsIn(ApiRequest):
+    question_ids: list[str] | None = None
+    question_id: str | None = None
+    reason: str | None = None
+    expected_version: int | None = None
+
+
+class ClarificationResolveQuestionIn(ApiRequest):
+    question_id: str | None = None
+    id: str | None = None
+    folded_into: Any = None
+    reason: str | None = None
+
+
+class ClarificationConfirmIn(ApiRequest):
+    brief: dict[str, Any] | None = None
+    weight: Any = None
+    plan_shape: Any = None
+    accept_open: bool | None = None
+    acknowledge_open_questions: bool | None = None
+    accept_open_question_ids: list[str] | None = None
+    expected_version: int | None = None
+    reason: str | None = None
+
+
+class ClarificationSkipIn(ApiRequest):
+    reason: str | None = None
+    expected_version: int | None = None
+
+
+class ClarificationBriefEditIn(ApiRequest):
+    brief: dict[str, Any] | None = None
+    reason: str | None = None
+    expected_version: int | None = None
+
+
+class ClarificationImportIn(ApiRequest):
+    reviewed: bool | None = None
+    brief: dict[str, Any] | None = None
+    reason: str | None = None
+
+
+class WorkflowReservationsIn(ApiRequest):
+    paths: list[str] | None = None
+    holder: str | None = None
+    ttl_seconds: int | None = None
+
+
+class WorkflowRestartIn(ApiRequest):
+    reason: str | None = None
+    note: str | None = None
+
+
+class WorkflowWeightIn(ApiRequest):
+    weight: Any = None
+    reason: str | None = None
+
+
+class WorkflowRevisionIn(ApiRequest):
+    intent: dict[str, Any] | None = None
+    rationale: str | None = None
+    goal: str | None = None
+
+
+class StepSubmitIn(ApiRequest):
+    summary: str | None = None
+    evidence: list[Any] | None = None
+    changed_paths: list[str] | None = None
+    slice_spec: dict[str, Any] | None = None
+    candidate_version_ref: str | None = None
+
+
+class StepDecideIn(ApiRequest):
+    approve: bool | None = None
+    feedback: str | None = None
+    packet_id: str | None = None
+    rework_targets: list[str] | None = None
+    reasons: list[str] | None = None
+    override_reason: str | None = None
+    acknowledge_stale: bool | None = None
+    verdicts: list[Any] | None = None
+    evidence: list[Any] | None = None
+    acceptance_criteria: list[str] | None = None
+
+
+class StepEscalateIn(ApiRequest):
+    reason: str | None = None
+    triggers: list[Any] | None = None
+    proposed_decision: Any = None
+    proposed_feedback: str | None = None
+    evidence: list[Any] | None = None
+
+
+class StepReplanIn(ApiRequest):
+    reason: str | None = None
+    slice_spec: dict[str, Any] | None = None
+    red_evidence: Any = None
+    approve: bool | None = None
+
+
+class StepPlanIn(ApiRequest):
+    slices: list[dict[str, Any]] | None = None
+    cycles: list[dict[str, Any]] | None = None
+
+
+class StepReviewIn(ApiRequest):
+    approve: bool | None = None
+    feedback: str | None = None
+    reasons: list[str] | None = None
+    rework_targets: list[str] | None = None
+    packet_id: str | None = None
+    override_reason: str | None = None
+    acknowledge_stale: bool | None = None
+    acceptance_criteria: list[str] | None = None
+
+
+class BindRolesIn(ApiRequest):
+    meeple_role_binding: dict[str, Any] | None = None
+
+
+class CycleSplitPlanIn(ApiRequest):
+    loop_item_id: str | None = None
+    producer_slice_id: str | None = None
+    plan: dict[str, Any] | None = None
+
+
+class EntryMaterialDeliveryIn(ApiRequest):
+    material_id: str | None = None
+    attempt_id: str | None = None
+    run_id: str | None = None
+    mode: str | None = None
+    delivery_mode: str | None = None
+    content: Any = None
+    ref: str | None = None
+    digest: str | None = None
+
+
+class EntryMaterialReadIn(ApiRequest):
+    material_id: str | None = None
+    attempt_id: str | None = None
+    run_id: str | None = None
+    mode: str | None = None
+    version: Any = None
+    digest: str | None = None
+
+
+class WorkingSetSubmitIn(ApiRequest):
+    content: Any = None
+    attempt_id: str | None = None
+    run_id: str | None = None
+    submitter: str | None = None
+
+
+class WorkingSetBindingIn(ApiRequest):
+    working_set_id: str | None = None
+    version: int | None = None
+
+
+class WorkflowRejectIn(ApiRequest):
+    reason: str | None = None
+
+
+class HumanTodoResolveIn(ApiRequest):
+    note: str | None = None
+
+
+class HumanTodoDismissIn(ApiRequest):
+    note: str | None = None
+
+
+class InboxAckIn(ApiRequest):
+    item_id: str | None = None
+    todo_id: str | None = None
+
+
+class OperationActionIn(ApiRequest):
+    reason: str | None = None
+    expected_version: int | None = None
+
+
+class TaskKnowledgeCreateIn(ApiRequest):
+    title: str | None = None
+    tldr: str | None = None
+    kind: str | None = None
+    fields: dict[str, Any] | None = None
+    tags: list[str] | None = None
+    status: str | None = None
+
+
+class TaskKnowledgeUpdateIn(ApiRequest):
+    title: str | None = None
+    tldr: str | None = None
+    fields: dict[str, Any] | None = None
+    tags: list[str] | None = None
+    review_at: str | None = None
+    expected_version: int | None = None
+
+
+class TaskKnowledgePromoteIn(ApiRequest):
+    repo: str | None = None
+
+
+class AgentInboxCommitIn(ApiRequest):
+    task_id: str | None = None
+    task_wide: bool | None = None
+    cycle_id: str | None = None
+    slice_id: str | None = None
+    up_to: int | None = None
+
+
+class ActionCardCreateIn(ApiRequest):
+    task_id: str | None = None
+    kind: str | None = None
+    payload: dict[str, Any] | None = None
+    reason: str | None = None

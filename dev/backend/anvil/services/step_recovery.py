@@ -22,6 +22,7 @@ from . import leases, workflow_state
 DISPATCH_ABORTED = "dispatch_aborted"
 ORPHANED_RUN = "orphaned_run"
 AUTO_RETRY = "auto_retry"
+FAILED_AUTO_RETRY = "failed_auto_retry"
 CONTEXT_REMEDIATION = "context_remediation"
 PROVIDER_AUTOHEAL = "provider_autoheal"
 HUMAN_RETRY = "human_retry"
@@ -88,6 +89,10 @@ CAUSE_POLICIES: dict[str, CausePolicy] = {
     ORPHANED_RUN: CausePolicy(kind=RELEASE, from_statuses=("running",)),
     AUTO_RETRY: CausePolicy(
         kind=REQUEUE, from_statuses=("running",), requires_retry=True),
+    # #469: a failed Slice picked up by durable recovery (e.g. after restart)
+    # schedules the same backoff retry without a live running Attempt.
+    FAILED_AUTO_RETRY: CausePolicy(
+        kind=REQUEUE, from_statuses=("failed",), requires_retry=True),
     CONTEXT_REMEDIATION: CausePolicy(
         kind=REQUEUE, from_statuses=("running",), requires_retry=True),
     PROVIDER_AUTOHEAL: CausePolicy(kind=REQUEUE, from_statuses=("failed",)),
