@@ -3,6 +3,7 @@ import { Icon } from "../../../../shared/ui/Icon";
 import {
   EXECUTION_PHASE_META,
   WAITING_HUMAN_META,
+  blockedReasonPresentation,
   executionStatusBadge,
   cycleCardTitle,
   entrySliceLabel,
@@ -69,6 +70,9 @@ function OptionChips({ slice }: { slice: ExecutionSliceView }) {
 const SliceRow = memo(function SliceRow(
   { slice, entry }: { slice: ExecutionSliceView; entry: boolean },
 ) {
+  const blocked = slice.blockedReason
+    ? blockedReasonPresentation(slice.blockedReason, slice.blocked)
+    : null;
   return (
     <li className="exec-slice" data-testid="exec-slice"
       data-slice-id={slice.sliceId}>
@@ -87,13 +91,13 @@ const SliceRow = memo(function SliceRow(
             可执行
           </span>
         )}
-        {slice.blockedReason && (
+        {blocked && slice.blockedReason && (
           <span
             className="badge exec-blocked"
-            title={slice.blocked?.detail || slice.blockedReason}
+            title={blocked.tooltip}
             data-blocked-reason={slice.blockedReason}
           >
-            阻塞 {slice.blockedReason}
+            阻塞 {blocked.label}
           </span>
         )}
         <WaitBadge wait={slice} />

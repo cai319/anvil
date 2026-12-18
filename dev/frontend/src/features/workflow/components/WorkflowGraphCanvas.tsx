@@ -6,8 +6,8 @@ import {
 } from "../../../shared/domain/decisions";
 import {
   cycleAttentionLabel, cycleAttentionTitle, displayStepMeta,
-  loopConcurrencyTitle, loopDisplayMeta, reworkProgressLabel,
-  waitingFactTitle,
+  loopBlockedSummary, loopConcurrencyTitle, loopDisplayMeta,
+  reworkProgressLabel, stepStatusTitle, waitingFactTitle,
 } from "../model/workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../model/sliceModel";
 import {
@@ -109,6 +109,7 @@ export function WorkflowGraphCanvas({
                 : "全部完成";
               const pendingNote = loop.pending_decision_count > 0
                 ? ` · 待决策 ${loop.pending_decision_count}` : "";
+              const blocked = loopBlockedSummary(loop);
               const currentKind = currentCycle?.attention_kind ?? null;
               const reworkNote = currentKind === "rework"
                 ? ` · ${reworkProgressLabel(currentCycle?.rework_round)}`
@@ -127,7 +128,7 @@ export function WorkflowGraphCanvas({
                   style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
                     borderColor: meta.color, background: meta.bg }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
-                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.total_cycles} 个${CYCLE_TERM} / ${loop.total_steps} 个${SLICE_TERM}${pendingNote}${reworkNote}${attentionNote}${waitTitle ? ` · ${waitTitle}` : ""}${attentionTitle ? `\n${attentionTitle}` : ""}`}
+                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.total_cycles} 个${CYCLE_TERM} / ${loop.total_steps} 个${SLICE_TERM}${pendingNote}${reworkNote}${attentionNote}${blocked ? ` · ${blocked.label}` : ""}${waitTitle ? ` · ${waitTitle}` : ""}${attentionTitle ? `\n${attentionTitle}` : ""}${blocked ? `\n${blocked.tooltip}` : ""}`}
                 >
                   <span className="wf-node-top">
                     <span className="wf-node-id mono"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
@@ -163,6 +164,12 @@ export function WorkflowGraphCanvas({
                       )}
                     </span>
                   )}
+                  {blocked && (
+                    <span className="wf-node-role wf-loop-blocked"
+                      title={blocked.tooltip}>
+                      {blocked.label}
+                    </span>
+                  )}
                   <span className="wf-node-role wf-loop-current" title={current}>{current}{reworkNote}</span>
                   <span className="wf-loop-progress"
                     title={currentCycle
@@ -179,6 +186,7 @@ export function WorkflowGraphCanvas({
             const title = slice.title ?? s?.title ?? stepId;
             const roleSlug = slice.role_slug ?? s?.role_slug ?? "";
             const meta = displayStepMeta(slice, suspendedStepIds);
+            const statusTitle = stepStatusTitle(slice, suspendedStepIds);
             const nodeTags = [
               s?.gate ? "审核门" : "",
               s?.kind === "decision"
@@ -198,7 +206,7 @@ export function WorkflowGraphCanvas({
                   borderColor: meta.color, background: meta.bg }}
                 onClick={() => setSelected(selected === node.id ? null : node.id)}
                 aria-label={`${stepId} ${title} · ${meta.label}`}
-                title={`${stepId} ${title} · ${meta.label}${s?.gate ? " · 审核门" : ""}${s?.kind === "decision" ? " · 决策" : ""}${s?.kind === "external" ? " · 旁路验证" : ""}`}
+                title={`${stepId} ${title} · ${statusTitle ?? meta.label}${s?.gate ? " · 审核门" : ""}${s?.kind === "decision" ? " · 决策" : ""}${s?.kind === "external" ? " · 旁路验证" : ""}`}
               >
                 <span className="wf-node-top">
                   <span className="wf-node-id mono">{stepId}</span>
@@ -208,7 +216,7 @@ export function WorkflowGraphCanvas({
                     </span>
                   )}
                   <span className="wf-node-status" style={{ color: meta.color }}
-                    title={waitingFactTitle(slice)}>{meta.label}</span>
+                    title={stepStatusTitle(slice, suspendedStepIds)}>{meta.label}</span>
                 </span>
                 <span className={`wf-node-title ${nodeTitleClass(title)}`} title={title}>
                   {fitNodeTitle(title)}

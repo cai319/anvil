@@ -10,11 +10,14 @@ import {
   cycleAttentionDetail,
   cycleAttentionLabel,
   cycleAttentionTitle,
+  cycleBlockedSummary,
   cycleDisplayMeta,
   displayStepMeta,
+  loopBlockedSummary,
   loopConcurrencyTitle,
   loopDisplayMeta,
   reworkProgressLabel,
+  stepStatusTitle,
   waitingFactTitle,
   type WorkflowViewModelLoop,
   type WorkflowViewModelSlice,
@@ -130,9 +133,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               </span>
             )}
             <span className={`status tone-${tone}`}
-              title={slice.rework_in_progress
-                ? reworkProgressLabel(slice.rework_round)
-                : waitingFactTitle(slice)}>{label}</span>
+              title={stepStatusTitle(slice, suspendedStepIds)}>{label}</span>
           </div>
           {slice.waiting_for_human && slice.waiting_reason && (
             <div className="muted wf-deps">
@@ -212,6 +213,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
   const renderLoopList = (loop: WorkflowViewModelLoop) => {
     const meta = loopDisplayMeta(loop, suspendedStepIds);
     const currentCycle = loop.current_cycle;
+    const blockedSummary = loopBlockedSummary(loop);
     const focusedCycle = focusedCycleKey
       && focusedCycleKey.startsWith(`${loop.loop_id}::`)
       ? focusedCycleKey.slice(loop.loop_id.length + 2)
@@ -222,7 +224,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         <summary className="wf-loop-summary">
           <span className="wf-loop-mark"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
           <span className={`status tone-${meta.tone}`}
-            title={waitingFactTitle(loop)}>{meta.label}</span>
+            title={waitingFactTitle(loop) ?? blockedSummary?.tooltip}>{meta.label}</span>
           <span
             className={`chip wf-loop-concurrency is-${loop.concurrency}`}
             title={loopConcurrencyTitle(loop)}
@@ -254,6 +256,13 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                 ? ` +${loop.attention_cycles.length - 2}` : ""}
             </span>
           )}
+          {blockedSummary && (
+            <span className="muted wf-loop-blocked"
+              data-blocked-reason={blockedSummary.primaryReason}
+              title={blockedSummary.tooltip}>
+              {blockedSummary.label}
+            </span>
+          )}
           {currentCycle && (
             <span className="muted">
               当前{CYCLE_TERM} {currentCycle.title ?? currentCycle.cycle_key} · {loop.current_phase}（{loop.current_progress}）
@@ -277,7 +286,9 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
           </div>
         )}
         <div className="wf-slice-list">
-          {loop.cycles.map((g, index) => (
+          {loop.cycles.map((g, index) => {
+            const cycleBlocked = cycleBlockedSummary(g);
+            return (
             <details
               key={`${loop.loop_id}::${g.cycle_key}`}
               className="wf-slice-item"
@@ -289,7 +300,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               }}
             >
               <summary className="wf-slice-item-summary"
-                title={waitingFactTitle(g)}>
+                title={waitingFactTitle(g) ?? cycleBlocked?.tooltip}>
                 <i className="wf-slice-dot" style={{
                   background: cycleDisplayMeta(g, suspendedStepIds).color,
                 }} />
@@ -302,6 +313,13 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                   {g.pending_decision_count > 0
                     ? ` · 待决策 ${g.pending_decision_count}` : ""}
                 </span>
+                {cycleBlocked && (
+                  <span className="muted wf-cycle-blocked"
+                    data-blocked-reason={cycleBlocked.primaryReason}
+                    title={cycleBlocked.tooltip}>
+                    {cycleBlocked.label}
+                  </span>
+                )}
                 {g.attention && (
                   <span className="wf-cycle-attention"
                     style={{ color: cycleDisplayMeta(g, suspendedStepIds).color }}
@@ -312,7 +330,8 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               </summary>
               <div className="wf-steps">{g.slices.map(renderStepRow)}</div>
             </details>
-          ))}
+            );
+          })}
         </div>
       </details>
     );
