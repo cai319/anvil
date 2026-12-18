@@ -78,7 +78,9 @@ class RecoveryPhases:
                     ready = False
                 if not ready:
                     continue
-            if fc in self._RUN_NON_RETRYABLE:
+            if (fc in self._RUN_NON_RETRYABLE
+                    or fc.startswith("semantic")
+                    or fc.startswith("human_")):
                 runs_service.mark_recovery_exhausted(conn, run["id"])
                 slo_metrics.note_recovery_failed(
                     kind="run", cause=fc or "non_retryable", key=run["id"])

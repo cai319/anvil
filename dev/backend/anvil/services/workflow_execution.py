@@ -11,9 +11,7 @@ from ..util import ConflictError, jdumps, jloads, now_iso
 from ..workflow_limits import (
     REWORK_CEILING_CLAMPED_EVENT, UNLIMITED_REWORK, rework_ceiling,
 )
-from .failure_taxonomy import (
-    NON_RETRYABLE_FAILURE_CLASSES, PROVIDER_LIMIT_FAILURE_CLASSES,
-)
+from .failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
 from . import (
     context_window_policy, durable_recovery, leases, ledger, readiness,
     reviews, slice_decisions, step_recovery, step_wake_budget, workflow_state,
@@ -861,7 +859,9 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
             raise
         if run_id:
             workflow_state.bind_step_run(conn, wid, s["step_id"], run_id)
-            leases.bind_run(conn, lease["id"], run_id)
+            leases.bind_run(
+                conn, lease["id"], run_id, owner=role,
+                fence=int(lease["fence"]))
         # #368: the technical-failure note was rendered into this run's cold CIC
         # by ``step_prompt``; consume it so later retries do not replay it.
         if str(s.get("failure_note") or "").strip():
@@ -911,14 +911,17 @@ def renew_step_lease_for_run(conn: sqlite3.Connection, run_id: str | None,
     if row is None or not row["workflow_id"] or not row["step_id"]:
         return False
     step = conn.execute(
-        "SELECT status, run_id, lease_id FROM workflow_steps "
-        "WHERE workflow_id=? AND step_id=?",
+        "SELECT status, run_id, lease_id, role_slug, fence_token "
+        "FROM workflow_steps WHERE workflow_id=? AND step_id=?",
         (row["workflow_id"], row["step_id"])).fetchone()
     if step is None or step["status"] != "running" \
             or str(step["run_id"] or "") != str(run_id):
         return False
     try:
-        leases.renew(conn, step["lease_id"], ttl_seconds=ttl_seconds)
+        leases.renew(
+            conn, step["lease_id"], ttl_seconds=ttl_seconds,
+            owner=step["role_slug"], run_id=run_id,
+            fence=step["fence_token"])
     except ConflictError:
         return False
     return True
@@ -1387,7 +1390,10 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     # 运行上限超限：升级人工（收件箱 + 评审包 risk），不硬失败、不阻塞推进。
     cap_report = run_caps.evaluate(conn, wf, {**step, "diff_stats": diff_stats})
     run_caps.escalate(conn, wf, {**step, "diff_stats": diff_stats}, cap_report)
-    leases.release(conn, step.get("lease_id"), commit=False)
+    leases.release(
+        conn, step.get("lease_id"), commit=False,
+        owner=role, run_id=effective_run_id,
+        fence=step.get("fence_token"))
     # 提交与随之产生的检查作业必须在同一事务里：配额不足等失败时整体回滚，
     # 不留下「步骤已提交、作业只建了一半」的状态。作业创建使用 commit=False。
     if parsed_spec is not None:
@@ -1420,26 +1426,29 @@ def retry_step(conn: sqlite3.Connection, wid: str, step_id: str) -> dict:
     """人工重试失败/驳回的步骤：重置为 pending，等待调度。"""
     wf = get_workflow(conn, wid)
     task_id = wf["task_id"] if wf else None
+    state: dict = {"changed": False}
     with workflow_lifecycle_lock(
             conn, task_id, required=True, wait_seconds=2.0):
-        result = _retry_step_locked(conn, wid, step_id)
+        result = _retry_step_locked(conn, wid, step_id, state=state)
     # A human retry is a manual override: clear the (task, role) transient
     # circuit for the retried step so the requeued step can actually dispatch
     # instead of staying blocked behind old consecutive failures.
-    try:
-        step = next((s for s in (get_workflow(conn, wid) or {}).get("steps") or []
-                     if s["step_id"] == step_id), None)
-        role = (step or {}).get("role_slug")
-        if task_id and role:
-            step_recovery.clear_dispatch_circuit(
-                conn, task_id=str(task_id), role=str(role), actor="human",
-                reason="step_retry", now=now_iso())
-    except Exception:  # noqa: BLE001 — retry must not fail because audit did
-        pass
+    if state.get("changed"):
+        try:
+            step = next((s for s in (get_workflow(conn, wid) or {}).get("steps") or []
+                         if s["step_id"] == step_id), None)
+            role = (step or {}).get("role_slug")
+            if task_id and role:
+                step_recovery.clear_dispatch_circuit(
+                    conn, task_id=str(task_id), role=str(role), actor="human",
+                    reason="step_retry", now=now_iso())
+        except Exception:  # noqa: BLE001 — retry must not fail because audit did
+            pass
     return result
 
 
-def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict:
+def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
+                       *, state: dict | None = None) -> dict:
     conn.execute("BEGIN IMMEDIATE")
     try:
         now = now_iso()
@@ -1454,6 +1463,16 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
             and (bool(step.get("next_retry_at"))
                  or str(step.get("failure_reason") or "")
                  in PROVIDER_LIMIT_FAILURE_CLASSES))
+        already_clean_pending = (
+            step["status"] == "pending"
+            and bool(step.get("failure_reason"))
+            and not step.get("next_retry_at")
+            and int(step.get("recovery_count") or 0) == 0)
+        if already_clean_pending:
+            # Duplicate/concurrent human retry after the step was already
+            # requeued is idempotent: no second event, lease or budget reset.
+            conn.commit()
+            return get_workflow(conn, wid)  # type: ignore[return-value]
         if step["status"] not in ("failed", "rejected") and not pending_scheduled:
             raise ConflictError(
                 f"step {step_id} is {step['status']}; "
@@ -1486,6 +1505,8 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
             raise ConflictError(f"step {step_id} is no longer retryable")
         # #469: reopen the skipped failure closure + close the aggregate card.
         durable_recovery.on_manual_retry(conn, wf, step, now=now)
+        if state is not None:
+            state["changed"] = True
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -1771,26 +1792,19 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     run_row = _run_row_for_step(conn, step)
     fc = str(failure_class or category or "")
     suspend_kind = (run_row or {}).get("suspend_kind")
-    technical = bool(getattr(
-        config, "TECHNICAL_FAILURE_FRESH_CONTEXT", True)) and (
-        context_window_policy.is_technical_failure(fc, suspend_kind=suspend_kind))
-    restart = context_window_policy.is_system_restart(
-        fc, suspend_kind=suspend_kind)
     base_recovery = int(step.get("recovery_count") or 0)
-    provider_limit = fc in PROVIDER_LIMIT_FAILURE_CLASSES
-    # A6: provider quota/rate-limit failures schedule an automatic retry once
-    # the runtime circuit cools down; they do not consume recovery_count.
-    provider_auto_retry = bool(
-        provider_limit
-        and getattr(config, "PROVIDER_STEP_AUTO_RETRY_ENABLED", True))
-    # ADR-0007: a backend restart is not agent failure and consumes no budget.
-    recovery = (base_recovery
-                if (restart or provider_limit) else base_recovery + 1)
+    policy = durable_recovery.recovery_policy(
+        fc, suspend_kind=suspend_kind, attempt=base_recovery + 1)
+    # ADR-0007: restart is not agent failure; provider/context-fit cold retry
+    # and terminal semantic/budget stops all come from the same policy table.
+    restart = policy.category == durable_recovery.CATEGORY_RESTART
+    provider_limit = policy.category == durable_recovery.CATEGORY_PROVIDER
+    technical = bool(getattr(
+        config, "TECHNICAL_FAILURE_FRESH_CONTEXT", True)) and policy.cold_session
+    recovery = (base_recovery + 1 if policy.consume_budget
+                else base_recovery)
     max_attempts = max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
-    # #369: a Run that exhausted its token budget must not be retried
-    # automatically; a human raises the cap or splits the Slice first.
-    retryable = (fc not in NON_RETRYABLE_FAILURE_CLASSES
-                 and (not provider_limit or provider_auto_retry))
+    retryable = policy.retryable
     step_nudges = int(step.get("nudge_count") or 0)
     step_recoveries = int(step.get("recovery_count") or 0)
     # #370: an automatic recovery costs STEP_MAX_NUDGES wake units. If the
@@ -1803,7 +1817,10 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
                 step_nudges, step_recoveries)):
         fc = step_wake_budget.FAILURE_CLASS
         category = fc
+        policy = durable_recovery.recovery_policy(fc, attempt=base_recovery + 1)
+        technical = False
         retryable = False
+        recovery = base_recovery + 1
     # 先结束旧 run 再清 run_id：否则旧 run 仍是活跃态，advance 会一直跳过该角色。
     _end_run_for_step(conn, wf, step, now=now,
                       failure_class=fc,
@@ -1824,16 +1841,11 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     if remediation == "exhausted":
         retryable = False
     retry_allowed = (config.AUTO_RECOVER_ENABLED and retryable
-                     and (provider_limit or restart
+                     and policy.retryable
+                     and (not policy.consume_budget
                           or recovery <= max_attempts))
     if retry_allowed:
-        if provider_limit:
-            delay = float(
-                getattr(config, "PROVIDER_STEP_AUTO_RETRY_SECONDS", 0)
-                or config.DISPATCH_QUOTA_COOLDOWN_SECONDS)
-        else:
-            delay = _retry_backoff_seconds(recovery if not restart
-                                           else max(1, base_recovery + 1))
+        delay = policy.delay_seconds
         next_at = (datetime.now(timezone.utc)
                    + timedelta(seconds=delay)).isoformat()
         failure_note = (
@@ -1855,6 +1867,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         _step_activity(conn, wf["task_id"], step["role_slug"], step, "retrying", reason,
                        extra={"failure_reason": fc, "attempt": recovery,
                               "retry_at": next_at, "backoff_seconds": int(delay),
+                              "category": policy.category,
                               "context_cleared": bool(failure_note)})
         if provider_limit:
             _escalate_step_failure_card(
