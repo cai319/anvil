@@ -1,5 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, type PocArtifact, type PocJob } from "../../../app/api";
+import { queries } from "../../../app/queries";
+import { isAbortError } from "../../../shared/api/requestControl";
+import { matchesTaskEvent } from "../../../shared/live/refreshCoordinator";
+import { isPageVisible, useLiveRefresh } from "../../../shared/live/useLiveRefresh";
 import { sandboxJobStatusLabel } from "../../roles-runtime/model/sandboxJobStatus";
 import {
   sandboxJobCoordinates,
@@ -29,6 +33,9 @@ const TEMPLATE = {
 
 type Shown = "log" | "evidence" | "artifacts" | null;
 
+const ACTIVE_JOB_STATUSES = new Set(["queued", "running", "waiting_approval"]);
+const POC_JOBS_POLL_MS = 5_000;
+
 export function PocJobsPanel({ taskId, findingId }: {
   taskId: string;
   findingId: string;
@@ -46,22 +53,33 @@ export function PocJobsPanel({ taskId, findingId }: {
   const [evidence, setEvidence] = useState<Record<string, Record<string, unknown>>>({});
   const [artifacts, setArtifacts] = useState<Record<string, PocArtifact[]>>({});
 
-  const refresh = () =>
-    api.listPocJobs({ task_id: taskId, finding_id: findingId })
-      .then(setJobs)
-      .catch((e) => setError(String(e)));
+  const refresh = useCallback((signal?: AbortSignal) =>
+    queries.pocJobs(taskId, findingId, { signal })
+      .then((rows) => {
+        setJobs(rows);
+        setError(null);
+      })
+      .catch((e) => {
+        if (!isAbortError(e)) setError(String(e));
+      }), [taskId, findingId]);
 
+  // 切换 finding 时立即刷新（隐藏页签跳过，由协调器可见性恢复补拉）。
   useEffect(() => {
-    void refresh();
-  }, [taskId, findingId]);
+    if (isPageVisible()) void refresh();
+  }, [findingId, refresh]);
 
-  useEffect(() => {
-    if (!jobs.some((j) => ["queued", "running", "waiting_approval"].includes(j.status))) {
-      return;
-    }
-    const timer = setInterval(() => { void refresh(); }, 5000);
-    return () => clearInterval(timer);
-  }, [jobs]);
+  const hasActiveJobs = jobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status));
+  // PoC 作业轮询同上：统一经协调器做可见性门控、合并与中断。
+  useLiveRefresh(({ signal }) => refresh(signal), {
+    scope: `task:${taskId}`,
+    resetKey: taskId,
+    pollMs: hasActiveJobs ? POC_JOBS_POLL_MS : null,
+    match: (ev) => ev.topic === "task"
+      && matchesTaskEvent(
+        { topic: ev.topic, payload: ev.payload as Record<string, unknown> },
+        { taskId },
+      ),
+  });
 
   const load = async (id: string) => {
     try {

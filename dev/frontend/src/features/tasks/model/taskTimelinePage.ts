@@ -9,6 +9,8 @@
 import type { TimelineEvent, TimelinePage } from "../../../app/api";
 
 export const TIMELINE_PAGE_SIZE = 50;
+/** 聊天时间线一次渲染的最大条数；更早的行按需展开，避免长会话节点爆炸。 */
+export const TIMELINE_RENDER_WINDOW = 120;
 
 export interface TimelinePageState {
   events: TimelineEvent[];
@@ -134,4 +136,32 @@ export function applyTimelineDeltaPage(
     hasMore: state.hasMore,
     loadedEarlier: state.loadedEarlier,
   };
+}
+
+export interface TimelineRenderWindow {
+  visible: TimelineEvent[];
+  /** Number of earlier loaded rows not currently rendered. */
+  hiddenBefore: number;
+}
+
+/**
+ * Bound the rendered chat timeline to the latest window (#490).
+ *
+ * A deep-linked `anchorKey` older than the window expands the window to
+ * include it, so `?highlight=` targeting an older row still mounts that row.
+ */
+export function timelineRenderWindow(
+  events: ReadonlyArray<TimelineEvent>,
+  limit: number = TIMELINE_RENDER_WINDOW,
+  anchorKey?: string | null,
+): TimelineRenderWindow {
+  const total = events.length;
+  const normalized = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  let start = Math.max(0, total - normalized);
+  if (anchorKey) {
+    const index = events.findIndex((event) => event.key === anchorKey);
+    if (index >= 0 && index < start) start = index;
+  }
+  if (start >= total) return { visible: [], hiddenBefore: total };
+  return { visible: events.slice(start), hiddenBefore: start };
 }

@@ -36,8 +36,9 @@ export async function waitForBackgroundJob(
 }
 
 export const jobsApi = {
-  getJob: (jobId: string): Promise<BackgroundJob> =>
-    authFetch(`${BASE}/jobs/${encodeURIComponent(jobId)}`).then((r) => json<BackgroundJob>(r)),
+  getJob: (jobId: string, opts?: { signal?: AbortSignal }): Promise<BackgroundJob> =>
+    authFetch(`${BASE}/jobs/${encodeURIComponent(jobId)}`, { signal: opts?.signal })
+      .then((r) => json<BackgroundJob>(r)),
 
   listJobs: (params?: {
     kind?: string;

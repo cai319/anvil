@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -208,7 +209,7 @@ function renderAction(
   }
 }
 
-export function TaskCard({
+function TaskCardImpl({
   task,
   context,
   busy,
@@ -411,3 +412,6 @@ export function TaskCard({
     </article>
   );
 }
+
+/** 列表行 memo：任务卡只在自身任务/上下文/忙碌状态变化时重渲染。 */
+export const TaskCard = memo(TaskCardImpl);
