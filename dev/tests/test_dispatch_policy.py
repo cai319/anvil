@@ -1,9 +1,8 @@
 """#303 dispatch decision seam.
 
 Tests exercise the module interface (``dispatch_policy.evaluate``) with
-injected time and seeded run histories. The shadow guarantee is checked at the
-scheduler/claim seams: the decision is audited but never changes behavior while
-``DISPATCH_CIRCUIT_BREAKER`` is off.
+injected time and seeded run histories. Since v1.88.0 every non-allow decision
+is enforced at the scheduler/claim seams; the former shadow switch was removed.
 """
 from __future__ import annotations
 
@@ -189,13 +188,13 @@ def test_unexpired_external_circuit_is_honoured():
     assert decision.scope == policy.SCOPE_RUNTIME
 
 
-def test_shadow_and_enforced_flags_reflect_config(monkeypatch):
-    assert _decide([]).shadow is True
-    assert _decide([]).enforced is False
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
-    enforced = _decide([])
-    assert enforced.shadow is False
-    assert enforced.enforced is True
+def test_decisions_are_always_enforced():
+    decision = _decide([])
+    assert decision.shadow is False
+    assert decision.enforced is True
+    blocked = _decide([_run("R1", minutes_ago=1)])
+    assert blocked.outcome == policy.OUTCOME_BACKOFF
+    assert policy.should_block(blocked) is True
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +209,6 @@ def env(tmp_path, monkeypatch):
             monkeypatch.setattr(config, name, data / name.lower())
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", False)
     from anvil.services import daemon as daemon_service
     monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
     conn = connect(str(tmp_path / "policy.db"))
@@ -255,18 +253,15 @@ def test_evaluate_loads_run_history_from_the_database(env):
     assert decision.evidence["consecutive_transient_failures"] == 3
 
 
-def test_shadow_claim_is_unchanged_and_audited(env):
+def test_claim_is_blocked_and_audited(env):
     conn = env
     task = tasks_service.create(conn, title="t", assignee="qa")
     _seed_failed_runs(conn, task["id"], "qa", count=3)
-    assert config.DISPATCH_CIRCUIT_BREAKER is False  # shadow fixture
-
-    result = tasks_service.claim(conn, task["id"], "qa")
-
-    assert result["status"] == "in_progress"
+    with pytest.raises(ConflictError):
+        tasks_service.claim(conn, task["id"], "qa")
     row = conn.execute(
         "SELECT action, payload_json FROM audit WHERE task_id=? "
-        "AND action='dispatch.decision' ORDER BY id DESC LIMIT 1",
+        "AND action='dispatch.enforced' ORDER BY id DESC LIMIT 1",
         (task["id"],)).fetchone()
     assert row is not None
     assert '"outcome": "circuit_open"' in row["payload_json"]
@@ -276,7 +271,6 @@ def test_enforced_claim_is_blocked_by_the_shared_decision(env, monkeypatch):
     conn = env
     task = tasks_service.create(conn, title="t", assignee="qa")
     _seed_failed_runs(conn, task["id"], "qa", count=3)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     with pytest.raises(ConflictError) as exc:
         tasks_service.claim(conn, task["id"], "qa")
@@ -305,21 +299,18 @@ def test_scheduler_and_claim_share_one_decision_surface(env, monkeypatch):
     assert (claim_task["id"], "qa") in calls
 
 
-def test_shadow_tick_still_wakes_and_audits(env):
+def test_tick_skips_wake_and_audits_enforced_decision(env):
     conn = env
     task = tasks_service.create(conn, title="tick", assignee="qa")
     _seed_failed_runs(conn, task["id"], "qa", count=3)
 
     result = governance.tick(conn, dispatch=True)
 
-    assert result["woken"] == 1
-    run = conn.execute(
-        "SELECT status FROM runs WHERE task_id=? AND role_slug='qa' "
-        "AND status='created'", (task["id"],)).fetchone()
-    assert run is not None
+    assert result["woken"] == 0
+    assert _created_runs(conn, task["id"]) == 0
     row = conn.execute(
         "SELECT payload_json FROM audit WHERE task_id=? "
-        "AND action='dispatch.decision' ORDER BY id DESC LIMIT 1",
+        "AND action='dispatch.enforced' ORDER BY id DESC LIMIT 1",
         (task["id"],)).fetchone()
     assert row is not None
     assert '"outcome": "circuit_open"' in row["payload_json"]
@@ -339,7 +330,6 @@ def test_enforced_backoff_claim_denial_is_structured(env, monkeypatch):
     conn = env
     task = tasks_service.create(conn, title="t", assignee="qa")
     _seed_failed_runs(conn, task["id"], "qa", count=1)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     with pytest.raises(policy.DispatchBlockedError) as exc:
         tasks_service.claim(conn, task["id"], "qa")
@@ -367,7 +357,6 @@ def test_enforced_circuit_claim_denial_carries_threshold_evidence(env, monkeypat
     conn = env
     task = tasks_service.create(conn, title="t", assignee="qa")
     _seed_failed_runs(conn, task["id"], "qa", count=3)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     with pytest.raises(policy.DispatchBlockedError) as exc:
         tasks_service.claim(conn, task["id"], "qa")
@@ -384,7 +373,6 @@ def test_enforced_tick_skips_wake_and_audits_the_decision(env, monkeypatch):
     conn = env
     task = tasks_service.create(conn, title="tick", assignee="qa")
     _seed_failed_runs(conn, task["id"], "qa", count=3)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     result = governance.tick(conn, dispatch=True)
 
@@ -399,21 +387,13 @@ def test_enforced_tick_skips_wake_and_audits_the_decision(env, monkeypatch):
     assert '"outcome": "circuit_open"' in row["payload_json"]
 
 
-def test_recovery_exhausted_blocks_the_next_tick(env, monkeypatch):
+def test_recovery_exhausted_blocks_the_next_tick(env):
     conn = env
     task = tasks_service.create(conn, title="tick", assignee="qa")
     _seed_failed_runs(
         conn, task["id"], "qa", count=3,
         failure_class="transient_exit", recovery_exhausted=1)
 
-    # Shadow still wakes (behaviour unchanged) ...
-    assert governance.tick(conn, dispatch=True)["woken"] == 1
-    conn.execute("DELETE FROM runs WHERE task_id=? AND status='created'",
-                 (task["id"],))
-    conn.commit()
-
-    # ... enforcement must not create a fresh run on the next tick.
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
     result = governance.tick(conn, dispatch=True)
     assert result["woken"] == 0
     assert _created_runs(conn, task["id"]) == 0
@@ -426,7 +406,6 @@ def test_manual_clear_resets_the_task_role_circuit(env, monkeypatch):
     conn = env
     task = tasks_service.create(conn, title="tick", assignee="qa")
     _seed_failed_runs(conn, task["id"], "qa", count=3)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
     assert governance.tick(conn, dispatch=True)["woken"] == 0
 
     result = policy.clear(
@@ -473,7 +452,6 @@ def test_successful_run_resets_the_enforced_circuit(env, monkeypatch):
         "VALUES (?,?,?,'completed',?,?)",
         (f"{task['id']}-OK", "qa", task["id"], stamp, stamp))
     conn.commit()
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     decision = policy.evaluate(conn, task, "qa", audit=False)
     assert decision.outcome == policy.OUTCOME_ALLOW

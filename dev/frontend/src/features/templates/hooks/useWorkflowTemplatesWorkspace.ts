@@ -39,6 +39,7 @@ import {
   type FlowNode,
   type Snap,
 } from "../model/workflowView";
+import { isTemplateDraftTree } from "../model/draftView";
 
 /**
  * 工作流模板页的数据与动作状态。
@@ -139,6 +140,24 @@ export function useWorkflowTemplatesWorkspace() {
     const draft = await api.getDraft(draftId);
     if ((draft.kind || "tasks") !== "workflow") {
       throw new Error("该草案不是 workflow 草案");
+    }
+    if (isTemplateDraftTree(draft.tree)) {
+      // v2 Template 草案只读展示 Meeple/Logical Step 与绑定，避免 v1 编辑器改写。
+      setTemplate(null);
+      setDraftSource(draft);
+      setDraftOrigin(null);
+      setDraftMapping({ ...(draft.tree.meeple_role_binding ?? {}) });
+      setDefinition(blankDefinition());
+      setLayout({});
+      setIssues([]);
+      setMeta({ name: draft.goal || "工作流草案", description: "", use_mode: "both" });
+      setSelectedNodeId(null);
+      setPast([]);
+      setFuture([]);
+      setDirty(false);
+      setError(null);
+      setNotice("Template v2 草案以只读方式展示 Meeple 与绑定关系；请在任务审批页批准或驳回。");
+      return;
     }
     const converted = definitionFromConcrete(draft.tree);
     setTemplate(null);

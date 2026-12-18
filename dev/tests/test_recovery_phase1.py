@@ -59,7 +59,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
     monkeypatch.setattr(config, "AUTO_DISPATCH", False)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", False)
     from anvil.services import daemon as daemon_service
     monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
     conn = connect(str(tmp_path / "recovery.db"))
@@ -257,12 +256,11 @@ def test_replies_create_reuses_existing_reply_run_and_blocks_governance(env):
 # Provider runtime quota circuit constrains dispatch
 # ---------------------------------------------------------------------------
 
-def test_provider_circuit_blocks_workflow_step_even_in_shadow(env, monkeypatch):
+def test_provider_circuit_blocks_workflow_step(env, monkeypatch):
     conn = env
     _fail_provider_run(conn)
     _task(conn, "T-WF", assignee="dev")
     wf = _wf(conn, "T-WF")
-    assert config.DISPATCH_CIRCUIT_BREAKER is False
     decision = policy.evaluate(conn, _task_row(conn, "T-WF"), "dev", audit=False)
     assert decision.outcome == policy.OUTCOME_PAUSED_BY_QUOTA
 
@@ -340,7 +338,7 @@ def test_provider_circuit_blocks_suspended_mention_resume(env):
     assert _nonterminal_runs(conn, "T-RESUME")[0]["status"] == "suspended"
 
 
-def test_transient_task_role_circuit_still_shadowed_without_flag(env):
+def test_transient_task_role_circuit_is_enforced(env):
     conn = env
     _task(conn, "T-TRANSIENT", assignee="dev")
     stamp = datetime.now(timezone.utc)
@@ -351,14 +349,15 @@ def test_transient_task_role_circuit_still_shadowed_without_flag(env):
             "started_at, ended_at) VALUES (?,?,?,'failed','agent_exit_1',?,?)",
             (f"R-T{i}", "dev", "T-TRANSIENT", at, at))
     conn.commit()
-    assert config.DISPATCH_CIRCUIT_BREAKER is False
     decision = policy.evaluate(
         conn, _task_row(conn, "T-TRANSIENT"), "dev", audit=False)
     assert decision.outcome == policy.OUTCOME_CIRCUIT_OPEN
-    assert policy.should_block(decision) is False
-    assert governance._wake(conn, "dev", "T-TRANSIENT") is True
+    assert decision.enforced is True
+    assert decision.shadow is False
+    assert policy.should_block(decision) is True
+    assert governance._wake(conn, "dev", "T-TRANSIENT") is False
     conn.commit()
-    assert len(_nonterminal_runs(conn, "T-TRANSIENT")) == 1
+    assert len(_nonterminal_runs(conn, "T-TRANSIENT")) == 0
 
 
 # ---------------------------------------------------------------------------

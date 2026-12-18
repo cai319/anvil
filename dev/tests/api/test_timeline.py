@@ -164,7 +164,7 @@ async def test_timeline_mention_payload_exposes_lifecycle_state(client):
                       headers=auth_headers())
     await client.post(
         "/api/v1/tasks/T-LC/mention",
-        json={"target": "human", "message": "请确认规则", "need_reply": True},
+        json={"target": "human", "message": "请确认规则", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
     # 自然人评论回复：该条 mention 变为 answered。
     await client.post(
@@ -174,7 +174,7 @@ async def test_timeline_mention_payload_exposes_lifecycle_state(client):
     # 回复之后的新提醒仍无人回应，保持 live。
     await client.post(
         "/api/v1/tasks/T-LC/mention",
-        json={"target": "human", "message": "这条还没人回", "need_reply": True},
+        json={"target": "human", "message": "这条还没人回", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
 
     resp = await client.get("/api/v1/tasks/T-LC/timeline",
@@ -214,7 +214,7 @@ async def test_timeline_decision_mention_has_no_lifecycle_state(client, app):
     assert decision.status_code == 200, decision.text
     plain = await client.post(
         f"{API}/tasks/{setup['task_id']}/mention",
-        json={"target": "human", "message": "普通提醒", "need_reply": True},
+        json={"target": "human", "message": "普通提醒", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers())
     assert plain.status_code == 200, plain.text
 

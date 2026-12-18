@@ -13,6 +13,7 @@ overrides; ``gen_config_docs.py --check`` verifies registry validity and that
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -187,12 +188,57 @@ def parse_feature_flags_source(source: str) -> list[dict[str, str]]:
     return flags
 
 
+def _load_typed_registry(root: Path | str = ROOT):
+    """Load the #471 typed registry module if present under ``root``."""
+    path = Path(root) / "dev" / "backend" / "anvil" / "config_registry.py"
+    if not path.exists():
+        return None
+    name = f"_anvil_config_registry_{abs(hash(str(path.resolve())))}"
+    if name in sys.modules:
+        return sys.modules[name]
+    try:
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+    except Exception:  # noqa: BLE001 — fall back to static source parsing
+        sys.modules.pop(name, None)
+        return None
+
+
+def _typed_flag_rows(registry_mod) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for entry in registry_mod.feature_entries():
+        meta = entry.feature
+        if meta is None:
+            continue
+        rows.append({
+            "key": meta.key,
+            "attr": entry.attr,
+            "title": meta.title,
+            "summary": meta.summary,
+            "description": meta.description,
+            "category": meta.category,
+        })
+    return rows
+
+
 def load_sources(root: Path | str = ROOT) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     base = Path(root)
     config_source = (base / "dev" / CONFIG_REL).read_text(encoding="utf-8")
     features_source = (base / "dev" / FEATURES_REL).read_text(encoding="utf-8")
-    return (parse_config_source(config_source),
-            parse_feature_flags_source(features_source))
+    env_entries = parse_config_source(config_source)
+    flags = parse_feature_flags_source(features_source)
+    if not flags:
+        # #471: features derive from the typed registry instead of a literal
+        # FeatureFlag tuple in features.py.
+        typed = _load_typed_registry(root)
+        if typed is not None and hasattr(typed, "feature_entries"):
+            flags = _typed_flag_rows(typed)
+    return env_entries, flags
 
 
 def load_registry(root: Path | str = ROOT,
@@ -424,6 +470,11 @@ def render_document(env_entries: list[dict[str, Any]],
 
 def render_documents(root: Path | str = ROOT,
                      registry: dict[str, Any] | None = None) -> dict[str, str]:
+    # #471: when the typed registry is present it is the single source for
+    # CONFIG.md (owner/scope/default/consumer/test, profiles, removed keys).
+    typed = _load_typed_registry(root)
+    if typed is not None and hasattr(typed, "render_config_doc"):
+        return {DOC_REL: typed.render_config_doc()}
     env_entries, flags = load_sources(root)
     registry = registry if registry is not None else load_registry(root)
     return {DOC_REL: render_document(env_entries, flags, registry)}

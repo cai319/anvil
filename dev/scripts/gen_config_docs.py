@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Generate or drift-check CONFIG.md (#485)."""
+"""Generate or drift-check CONFIG.md (#485/#471).
+
+The document is rendered from the typed registry in
+``dev/backend/anvil/config_registry.py`` (with #485's JSON owner registry
+kept for validation and fallback on synthetic sources).
+"""
 from __future__ import annotations
 
 import sys

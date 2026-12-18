@@ -81,13 +81,28 @@ def _hid(prefix: str, *parts: object) -> str:
 
 
 def _required_meeple_keys(definition: dict) -> list[str]:
+    """Every Meeple key the workflow/template layer requires to be bound."""
+    if not isinstance(definition, dict):
+        return []
     template = definition.get("template")
     if not isinstance(template, dict):
+        template = {}
+    keys: list[str] = []
+    declared = template.get("meeple_keys")
+    if isinstance(declared, list):
+        keys.extend(str(key) for key in declared if str(key).strip())
+    for source in (
+            definition, template, definition.get("logical_definition")):
+        if not isinstance(source, dict):
+            continue
+        for slot in source.get("meeple_slots") or []:
+            if isinstance(slot, dict) and str(slot.get("meeple_key") or "").strip():
+                keys.append(str(slot["meeple_key"]))
+    if not keys:
+        # Legacy concrete workflows without a template block have no required
+        # Meeple bindings; only explicit template references count.
         return []
-    keys = template.get("meeple_keys")
-    if not isinstance(keys, list):
-        return []
-    return [str(key) for key in dict.fromkeys(keys) if str(key).strip()]
+    return list(dict.fromkeys(keys))
 
 
 def _binding_map(definition: dict) -> dict[str, str]:

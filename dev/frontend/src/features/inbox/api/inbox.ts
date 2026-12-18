@@ -68,6 +68,9 @@ export interface InboxDraftMeta {
   covered_by_running_workflow?: boolean | null;
   role_suggestion_blockers?: RoleSuggestionBlocker[];
   step_count?: number;
+  template_mode?: boolean;
+  meeple_slots?: { meeple_key: string; label?: string; description?: string }[];
+  meeple_role_binding?: Record<string, string>;
   tags?: string[];
   knowledge_repos?: { repo: string; reason?: string | null }[];
   binding_locked?: boolean;

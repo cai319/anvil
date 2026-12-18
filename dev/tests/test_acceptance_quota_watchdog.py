@@ -46,7 +46,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "STEP_WAKE_BUDGET", 6)
     monkeypatch.setattr(config, "AUTO_RECOVER_ENABLED", True)
     monkeypatch.setattr(config, "AUTO_RECOVER_MAX_ATTEMPTS", 2)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     db_path = str(tmp_path / "accept-watchdog.db")
     conn = connect(db_path)

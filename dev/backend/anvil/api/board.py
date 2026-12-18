@@ -203,8 +203,18 @@ def draft_participants(did: str, conn=Depends(get_db),
     source_task = draft.get("source_task")
     if not source_task:
         raise HTTPException(status_code=422, detail="draft has no source_task")
-    return workflow_service.preview_participant_sync(
-        conn, source_task, draft.get("tree") or {})
+    tree = draft.get("tree") or {}
+    from ..services import template_workflow
+    if template_workflow.is_template_draft(tree):
+        try:
+            tree = template_workflow.compile_workflow_draft(
+                conn, tree, source_task=source_task,
+                created_by=draft.get("created_by") or "human",
+                require_subagent_decisions=False,
+                enforce_role_coverage=True)
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_service.preview_participant_sync(conn, source_task, tree)
 
 
 @router.post("/board/drafts/approve")

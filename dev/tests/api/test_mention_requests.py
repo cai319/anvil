@@ -74,7 +74,7 @@ async def test_reply_request_settles_exactly_one_of_two_open_requests(
         client, app, seeded):
     await _task(client)
     await _ask(client, "T-REQ", {"target": "human", "message": "问题一",
-                                 "need_reply": True})
+                                 "need_reply": True, "interrupt_hints": {"irreversible": True}})
     conn = open_conn(app.state.db_path)
     try:
         first = _activity(conn, "T-REQ")
@@ -82,7 +82,7 @@ async def test_reply_request_settles_exactly_one_of_two_open_requests(
     finally:
         conn.close()
     await _ask(client, "T-REQ", {"target": "human", "message": "问题二",
-                                 "need_reply": True})
+                                 "need_reply": True, "interrupt_hints": {"irreversible": True}})
 
     r = await client.post(
         f"{API}/tasks/T-REQ/mention", headers=human_headers(),
@@ -111,9 +111,9 @@ async def test_reply_without_request_id_does_not_guess_between_open_requests(
         client, app, seeded):
     await _task(client)
     await _ask(client, "T-REQ", {"target": "human", "message": "问题一",
-                                 "need_reply": True})
+                                 "need_reply": True, "interrupt_hints": {"irreversible": True}})
     await _ask(client, "T-REQ", {"target": "human", "message": "问题二",
-                                 "need_reply": True})
+                                 "need_reply": True, "interrupt_hints": {"irreversible": True}})
 
     r = await client.post(
         f"{API}/tasks/T-REQ/mention", headers=human_headers(),
@@ -138,7 +138,7 @@ async def test_reply_without_request_id_does_not_guess_between_open_requests(
 async def test_request_reply_returns_to_the_asking_slice(client, app, seeded):
     await _task(client)
     await _ask(client, "T-REQ", {
-        "target": "human", "message": "S1 的问题", "need_reply": True,
+        "target": "human", "message": "S1 的问题", "need_reply": True, "interrupt_hints": {"irreversible": True},
         "slice_id": "S1", "workflow_id": "W1"})
     conn = open_conn(app.state.db_path)
     try:
@@ -170,7 +170,7 @@ async def test_request_reply_returns_to_the_asking_slice(client, app, seeded):
 async def test_role_reply_settles_the_role_delivery(client, app, seeded):
     await _task(client)
     await _ask(client, "T-REQ", {"target": "qa", "message": "请确认接口",
-                                 "need_reply": True}, sender="pm")
+                                 "need_reply": True, "interrupt_hints": {"irreversible": True}}, sender="pm")
     conn = open_conn(app.state.db_path)
     try:
         asked = _activity(conn, "T-REQ")
@@ -197,7 +197,7 @@ async def test_pending_decision_blocks_a_request_reply_before_writing(
         client, app, seeded):
     await _task(client)
     await _ask(client, "T-REQ", {
-        "target": "human", "message": "S1 的问题", "need_reply": True,
+        "target": "human", "message": "S1 的问题", "need_reply": True, "interrupt_hints": {"irreversible": True},
         "slice_id": "S1"})
     conn = open_conn(app.state.db_path)
     try:
@@ -233,7 +233,7 @@ async def test_pending_decision_blocks_a_request_reply_before_writing(
 async def test_only_the_request_recipient_can_answer(client, app, seeded):
     await _task(client)
     await _ask(client, "T-REQ", {"target": "qa", "message": "请确认接口",
-                                 "need_reply": True}, sender="pm")
+                                 "need_reply": True, "interrupt_hints": {"irreversible": True}}, sender="pm")
     conn = open_conn(app.state.db_path)
     try:
         request = _request(conn, _activity(conn, "T-REQ")["id"], role_slug="qa")
@@ -257,7 +257,7 @@ async def test_only_the_request_recipient_can_answer(client, app, seeded):
 async def test_reply_must_address_the_request_author(client, app, seeded):
     await _task(client)
     await _ask(client, "T-REQ", {"target": "qa", "message": "请确认接口",
-                                 "need_reply": True}, sender="pm")
+                                 "need_reply": True, "interrupt_hints": {"irreversible": True}}, sender="pm")
     conn = open_conn(app.state.db_path)
     try:
         request = _request(conn, _activity(conn, "T-REQ")["id"], role_slug="qa")
@@ -281,7 +281,7 @@ async def test_unique_legacy_reply_settles_the_only_open_request(
         client, app, seeded):
     await _task(client)
     await _ask(client, "T-REQ", {"target": "human", "message": "只有一个问题",
-                                 "need_reply": True})
+                                 "need_reply": True, "interrupt_hints": {"irreversible": True}})
     conn = open_conn(app.state.db_path)
     try:
         request = _request(conn, _activity(conn, "T-REQ")["id"])
@@ -305,7 +305,7 @@ async def test_multi_at_role_reply_keeps_the_human_request_open(
         client, app, seeded):
     await _task(client)
     await _ask(client, "T-REQ", {
-        "mentions": ["human", "qa"], "message": "请会签", "need_reply": True})
+        "mentions": ["human", "qa"], "message": "请会签", "need_reply": True, "interrupt_hints": {"irreversible": True}})
     conn = open_conn(app.state.db_path)
     try:
         asked = _activity(conn, "T-REQ")

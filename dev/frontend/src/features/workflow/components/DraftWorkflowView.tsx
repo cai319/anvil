@@ -1,9 +1,10 @@
-import type { BoardDraft } from "../../tasks/api/board";
 import { CYCLE_TERM } from "../model/sliceModel";
 import { cyclePhaseOf } from "../model/workflowViewModel";
 import {
   draftStepViews,
   draftSummaryNote,
+  isTemplateDraftTree,
+  meepleBindingRows,
   type DraftLoopView,
 } from "../../templates/model/draftView";
 
@@ -80,17 +81,39 @@ function LoopBody({ loop }: { loop: DraftLoopView }) {
 }
 
 /** 待审 workflow 草案的只读视图：任务审批页和模板工作台共用。 */
-export function DraftWorkflowView({ tree }: { tree: BoardDraft["tree"] }) {
+export function DraftWorkflowView({ tree }: { tree: unknown }) {
   const steps = draftStepViews(tree);
   const note = draftSummaryNote(tree);
+  const templateMode = isTemplateDraftTree(tree);
+  const meepleRows = meepleBindingRows(tree);
   return (
     <div className="draft-workflow-view">
       {note && <div className="muted" style={{ margin: "4px 0" }}>{note}</div>}
+      {templateMode && (
+        <div className="draft-meeple-binding" data-testid="draft-meeple-binding"
+          style={{ margin: "4px 0 8px" }}>
+          <div className="muted" style={{ marginBottom: 2 }}>
+            模板层 · Meeple → Role 绑定（唯一可写映射；步骤中的角色是只读投影）
+          </div>
+          {meepleRows.length > 0 ? (
+            <ul style={{ margin: 0, paddingLeft: 16 }}>
+              {meepleRows.map((row) => (
+                <li key={row.meepleKey}>
+                  <code>{row.meepleKey}</code> · {row.label} →{" "}
+                  <strong>{row.roleSlug || "未绑定"}</strong>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="muted">该 Template 还没有声明 Meeple。</div>
+          )}
+        </div>
+      )}
       {steps.length > 0 ? (
         <ul className="draft-step-list">
           {steps.map((step) => {
             const tags = [
-              step.kind === "plan_slices" ? "切片计划" : "",
+              step.kind === "plan_slices" || step.kind === "split_plan" ? "切片计划" : "",
               step.kind === "decision" ? "决策" : "",
               step.dependsOn.length > 0 ? `依赖 ${step.dependsOn.join("、")}` : "",
             ].filter(Boolean);

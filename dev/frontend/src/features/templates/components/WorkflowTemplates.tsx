@@ -3,15 +3,18 @@ import type { WorkflowTemplate } from "../../../app/api";
 import { PageHeader } from "../../../shared/ui/ui";
 import { Icon } from "../../../shared/ui/Icon";
 import { DraftDiffDialog, ImportDialog, VersionDialog } from "./workflowTemplates/WorkflowDialogs";
+import { DraftWorkflowView } from "../../workflow/components/DraftWorkflowView";
 import { WorkflowEditor } from "./workflowTemplates/WorkflowEditor";
 import { WorkflowInspector } from "./workflowTemplates/WorkflowInspector";
 import { useWorkflowTemplatesWorkspace } from "../hooks/useWorkflowTemplatesWorkspace";
+import { isTemplateDraftTree } from "../model/draftView";
 
 export function WorkflowTemplates() {
   const ws = useWorkflowTemplatesWorkspace();
   // v2 模板实现已移除；遇到历史/外部 v2 数据时明确拒绝，不静默降级。
-  const unsupportedV2 = (ws.definition as { schema_version?: number }).schema_version === 2
-    || ws.template?.schema_version === 2;
+  const unsupportedV2 = ws.definition.schema_version === 2
+    || ws.template?.schema_version === 2
+    || isTemplateDraftTree(ws.draftSource?.tree);
   const inspectorRef = useRef<HTMLDivElement>(null);
   // 只读模板：除了降低视觉权重，还要把整块 inspector 移出键盘 Tab 顺序。
   useEffect(() => {
@@ -84,11 +87,14 @@ export function WorkflowTemplates() {
           <section className="wft-canvas-wrap">
             <div className="wft-canvas" style={{ padding: 24 }}>
               <p className="error">
-                该模板使用 schema_version=2（Meeple / Logical Step），当前前端已不再支持 v2 模板。
+                该模板使用 schema_version=2（Meeple / Logical Step）；v2 模板在此页只读展示。
               </p>
               <p className="muted">
-                请改用图形模板（v1）重新导入；现有 v1 模板不受影响。v2 数据不会被自动改写。
+                请在任务审批页审阅并批准/驳回 Template 草案；v2 数据不会被自动改写。
               </p>
+              <div className="card" style={{ marginTop: 12 }}>
+                <DraftWorkflowView tree={ws.draftSource?.tree ?? ws.definition} />
+              </div>
             </div>
           </section>
         ) : <WorkflowEditor ws={ws} />}

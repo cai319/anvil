@@ -721,8 +721,8 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   步骤缺收件箱升级卡、resume 后等待态异常释放。
 - v1.87.3 起：
   - 无步骤 run 创建统一走准入（并发/角色/runtime guard + 配额熔断；
-    provider 限流熔断即使 `ANVIL_DISPATCH_CIRCUIT_BREAKER=0` 也会阻止 workflow /
-    mention / reply 派发，transient 策略仍保持 shadow 兼容）；
+    provider 限流熔断与 transient 退避/熔断都会阻止 workflow / mention / reply 派发；
+    v1.88.0 起 shadow 开关已移除，全部非 allow 决策强制生效）；
   - queued run 只有真正投递后才标记 `running`；active task 上的
     `suspended/idle` 无步骤 run 超过 `ANVIL_SUSPENDED_IDLE_RUN_TTL_SECONDS`
     （默认 24h）会被终态化为 `abandoned`，不碰 `waiting_human`/step/clarify；

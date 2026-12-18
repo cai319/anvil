@@ -254,6 +254,15 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         raise ConflictError(
             "task is terminal; reopen it before creating a new workflow")
 
+    # #472: a raw v2 Template (Meeple + one writable meeple_role_binding) can
+    # be compiled into the workflow at the creation seam too, not only through
+    # the board draft path.
+    from .. import template_workflow
+    if template_workflow.is_template_draft(definition):
+        definition = template_workflow.compile_workflow_draft(
+            conn, definition, source_task=task_id, created_by=created_by,
+            require_subagent_decisions=False,
+            enforce_role_coverage=enforce_role_coverage)
     source_definition = copy.deepcopy(definition)
     definition = normalize_definition(conn, definition)
     # #251: keep the logical layer before cycle/slice expansion. Template applies
