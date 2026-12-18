@@ -7,10 +7,18 @@ Usage (from the repo root or dev/):
 
 The script:
 1. builds the FastAPI app in a temporary data directory;
-2. writes dev/frontend/openapi.json;
-3. recomputes the canonical SHA256 used by tests/test_api_models_split.py;
-4. updates OPENAPI_SHA256 in place (unless --check);
-5. regenerates dev/frontend/src/api/schema.d.ts when node_modules are present.
+2. classifies changes vs the committed baseline (additive passes; unapproved
+   breaking fails unless recorded in dev/contracts/openapi_breaking_approvals.json);
+3. writes dev/frontend/openapi.json;
+4. recomputes the canonical SHA256 used by tests/test_api_models_split.py;
+5. updates OPENAPI_SHA256 in place (unless --check);
+6. updates dev/contracts/openapi_baseline.json;
+7. regenerates dev/frontend/src/api/apiClient.generated.ts (#485);
+8. regenerates dev/frontend/src/api/schema.d.ts when node_modules are present.
+
+Generated API reference/module/config docs are refreshed by their own scripts
+(gen_api_docs.py, gen_module_docs.py, gen_config_docs.py); see
+dev/scripts/check-contracts.sh.
 """
 from __future__ import annotations
 
@@ -31,7 +39,17 @@ BACKEND = DEV / "backend"
 TEST_FILE = DEV / "tests" / "test_api_models_split.py"
 OPENAPI_JSON = DEV / "frontend" / "openapi.json"
 FRONTEND = DEV / "frontend"
+SCHEMA_TS = FRONTEND / "src" / "api" / "schema.d.ts"
 DIGEST_RE = re.compile(r'OPENAPI_SHA256\s*=\s*"([0-9a-f]{64})"')
+
+try:  # pragma: no cover - import style depends on how tests load the script
+    from . import gen_api_client, openapi_compat
+except ImportError:  # direct script execution
+    SCRIPT_DIR = Path(__file__).resolve().parent
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    import gen_api_client  # type: ignore[no-redef]
+    import openapi_compat  # type: ignore[no-redef]
 
 
 def build_spec() -> dict:
@@ -63,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         help="verify the digest without writing files (CI mode)")
     parser.add_argument(
         "--no-types", action="store_true",
-        help="skip frontend type generation")
+        help="skip frontend type/client generation")
     args = parser.parse_args(argv)
 
     spec = build_spec()
@@ -79,34 +97,75 @@ def main(argv: list[str] | None = None) -> int:
     print(f"paths={paths} schemas={schemas}")
     print(f"digest current={current}")
     print(f"digest actual ={digest}")
-    if current == digest:
+    if args.check:
+        if current != digest:
+            print(
+                "OpenAPI contract digest is stale. Run: "
+                "dev/.venv/bin/python dev/scripts/sync_openapi.py",
+                file=sys.stderr)
+            return 1
         print("OpenAPI contract digest is up to date.")
         return 0
-    if args.check:
-        print(
-            "OpenAPI contract digest is stale. Run: "
-            "dev/.venv/bin/python dev/scripts/sync_openapi.py",
-            file=sys.stderr)
-        return 1
 
-    TEST_FILE.write_text(
-        DIGEST_RE.sub(f'OPENAPI_SHA256 = "{digest}"', text, count=1),
-        encoding="utf-8")
+    # Additive/breaking gate: compare against the committed baseline (or HEAD
+    # baseline on a fresh checkout) before updating any artifacts.
+    base_spec, base_source = openapi_compat.resolve_base_spec()
+    if base_spec is not None:
+        changes = openapi_compat.classify_spec_changes(base_spec, spec)
+        report = openapi_compat.evaluate_changes(
+            changes, openapi_compat.load_approvals())
+        print(
+            f"openapi compatibility vs {base_source}: "
+            f"classification={report['classification']} "
+            f"additive={report['additive_count']} "
+            f"breaking={report['breaking_count']} "
+            f"approved_breaking={report['approved_breaking_count']} "
+            f"unapproved_breaking={report['unapproved_breaking_count']}")
+        if not report["ok"]:
+            for change in report["unapproved_breaking"]:
+                print(
+                    f"unapproved breaking change [{change.code}] "
+                    f"{change.location}: {change.detail} "
+                    f"(fingerprint {change.fingerprint})",
+                    file=sys.stderr)
+            print(
+                "Refusing to update OpenAPI artifacts: approve breaking "
+                "changes in dev/contracts/openapi_breaking_approvals.json "
+                "or make the change additive.",
+                file=sys.stderr)
+            return 1
+
+    changed = current != digest
+    if changed:
+        TEST_FILE.write_text(
+            DIGEST_RE.sub(f'OPENAPI_SHA256 = "{digest}"', text, count=1),
+            encoding="utf-8")
+        print(
+            f"updated {TEST_FILE.relative_to(ROOT)} and "
+            f"{OPENAPI_JSON.relative_to(ROOT)}")
+    else:
+        print("OpenAPI contract digest is up to date.")
     OPENAPI_JSON.write_text(
         json.dumps(spec, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8")
-    print(
-        f"updated {TEST_FILE.relative_to(ROOT)} and "
-        f"{OPENAPI_JSON.relative_to(ROOT)}")
 
-    types_bin = FRONTEND / "node_modules" / ".bin" / "openapi-typescript"
+    baseline_target = openapi_compat.write_baseline(spec)
+    print(f"updated {baseline_target.relative_to(ROOT)}")
+
     if args.no_types:
-        print("skipped frontend type generation (--no-types)")
-    elif types_bin.exists():
-        subprocess.run(["npm", "run", "gen:api"], cwd=FRONTEND, check=True)
-        print("regenerated dev/frontend/src/api/schema.d.ts")
+        print("skipped frontend type/client generation (--no-types)")
     else:
-        print("node_modules not found; skipped frontend type generation")
+        client_target = gen_api_client.write_generated_client(spec)
+        print(f"wrote {client_target.relative_to(ROOT)}")
+        types_bin = FRONTEND / "node_modules" / ".bin" / "openapi-typescript"
+        if types_bin.exists():
+            if changed or not SCHEMA_TS.exists():
+                subprocess.run(["npm", "run", "gen:api"], cwd=FRONTEND, check=True)
+                print("regenerated dev/frontend/src/api/schema.d.ts")
+            else:
+                print("dev/frontend/src/api/schema.d.ts unchanged")
+        else:
+            print("node_modules not found; skipped frontend type generation")
     return 0
 
 
