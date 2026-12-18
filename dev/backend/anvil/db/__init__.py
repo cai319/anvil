@@ -37,6 +37,7 @@ from .constants import (
     _set_setting,
     _setting,
     logger,
+    set_setting,
 )
 from .ddl import (
     FTS_SCHEMA,
@@ -330,5 +331,6 @@ __all__ = [
     "open_conn",
     "pool_stats",
     "schema_version",
+    "set_setting",
     "warn_missing_cycle_keys",
 ]

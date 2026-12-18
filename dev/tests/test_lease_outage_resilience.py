@@ -379,3 +379,112 @@ def test_fresh_scheduler_instance_detects_stall_from_persisted_heartbeat(
         assert daemon.cleared == []
     finally:
         harness.close()
+
+
+def test_restarted_scheduler_refreshes_heartbeat_without_phantom_stall(
+        tmp_path, monkeypatch):
+    """Three scheduler instances each below threshold must not add up to a stall."""
+    harness, wid, run_id, step = _running_harness_step(
+        tmp_path, monkeypatch, native_session_id="rs:developer")
+    daemon = _FakeDaemon(alive=True, current_run_id=run_id)
+    try:
+        threshold = max(1.0, float(config.LEASE_TTL_SECONDS) * 0.5)
+        first = Scheduler(harness.db_path, harness.orchestrator, daemon=daemon)
+        first._advance_workflows(harness.conn)
+        started_at = harness.conn.execute(
+            "SELECT started_at FROM runs WHERE id=?", (run_id,)).fetchone()[
+            "started_at"]
+
+        harness.clock.advance(seconds=threshold * 0.6)
+        second = Scheduler(harness.db_path, harness.orchestrator, daemon=daemon)
+        second._advance_workflows(harness.conn)
+        heartbeat = harness.conn.execute(
+            "SELECT value FROM settings WHERE key='scheduler.heartbeat_at'"
+        ).fetchone()["value"]
+        assert heartbeat == harness.clock.now_iso()
+
+        harness.clock.advance(seconds=threshold * 0.6)
+        third = Scheduler(harness.db_path, harness.orchestrator, daemon=daemon)
+        third._advance_workflows(harness.conn)
+
+        rebased = harness.conn.execute(
+            "SELECT started_at FROM runs WHERE id=?", (run_id,)).fetchone()[
+            "started_at"]
+        assert rebased == started_at
+        row = harness.conn.execute(
+            "SELECT status, recovery_count FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id='S1'", (wid,)).fetchone()
+        assert row["status"] == "running", dict(row)
+        assert row["recovery_count"] == 0
+        assert daemon.cleared == []
+        heartbeat = harness.conn.execute(
+            "SELECT value FROM settings WHERE key='scheduler.heartbeat_at'"
+        ).fetchone()["value"]
+        assert heartbeat == harness.clock.now_iso()
+    finally:
+        harness.close()
+
+
+def _assert_stall_expires_step_without_liveness(harness, wid, step, run_id):
+    row = harness.conn.execute(
+        "SELECT status, failure_reason, recovery_count FROM workflow_steps "
+        "WHERE workflow_id=? AND step_id='S1'", (wid,)).fetchone()
+    assert row["status"] != "running", dict(row)
+    assert row["failure_reason"] == "lease_expired", dict(row)
+    lease = harness.conn.execute(
+        "SELECT status FROM leases WHERE id=?", (step["lease_id"],)).fetchone()
+    assert lease["status"] != "active"
+
+
+def test_stall_does_not_renew_lease_without_native_session_id(
+        tmp_path, monkeypatch):
+    harness, wid, run_id, step = _running_harness_step(
+        tmp_path, monkeypatch, native_session_id=None)
+    try:
+        sched = Scheduler(harness.db_path, harness.orchestrator, daemon=None)
+        sched._advance_workflows(harness.conn)
+        harness.clock.advance(seconds=config.LEASE_TTL_SECONDS + 30)
+        sched._advance_workflows(harness.conn)
+
+        _assert_stall_expires_step_without_liveness(
+            harness, wid, step, run_id)
+    finally:
+        harness.close()
+
+
+def test_stall_does_not_renew_lease_when_daemon_is_missing(
+        tmp_path, monkeypatch):
+    harness, wid, run_id, step = _running_harness_step(
+        tmp_path, monkeypatch, native_session_id="rs:developer")
+    try:
+        sched = Scheduler(harness.db_path, harness.orchestrator, daemon=None)
+        sched._advance_workflows(harness.conn)
+        harness.clock.advance(seconds=config.LEASE_TTL_SECONDS + 30)
+        sched._advance_workflows(harness.conn)
+
+        _assert_stall_expires_step_without_liveness(
+            harness, wid, step, run_id)
+    finally:
+        harness.close()
+
+
+def test_stall_does_not_renew_lease_when_non_rs_probe_fails(
+        tmp_path, monkeypatch):
+    harness, wid, run_id, step = _running_harness_step(
+        tmp_path, monkeypatch, native_session_id="pg:4242")
+
+    def _probe_unavailable():
+        raise RuntimeError("probe unavailable")
+
+    monkeypatch.setattr(
+        "anvil.platform.factory.get_platform", _probe_unavailable)
+    try:
+        sched = Scheduler(harness.db_path, harness.orchestrator, daemon=None)
+        sched._advance_workflows(harness.conn)
+        harness.clock.advance(seconds=config.LEASE_TTL_SECONDS + 30)
+        sched._advance_workflows(harness.conn)
+
+        _assert_stall_expires_step_without_liveness(
+            harness, wid, step, run_id)
+    finally:
+        harness.close()

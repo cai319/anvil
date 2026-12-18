@@ -141,6 +141,46 @@ def test_gate_reject_updates_reset_closure_including_already_pending_target(conn
     assert body["rework_in_progress_count"] == 2
 
 
+def test_rework_reset_pending_target_clears_retry_backoff_state(conn):
+    """Pending retry-backoff targets become 返工中, not retrying/retry_backoff."""
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "S2", "title": "审核", "role": "qa", "gate": True,
+         "depends_on": ["S1"]},
+    ]})
+    wid = wf["id"]
+    retry_at = "2099-01-01T00:00:00+00:00"
+    _set(conn, wid, "S1", status="pending",
+         failure_reason="environment", failure_note="retry note",
+         recovery_count=2, next_retry_at=retry_at, last_cause="auto_retry")
+    _set(conn, wid, "S2", status="submitted")
+    before, by_id = _slices(conn, wid)
+    assert by_id["S1"]["failure_state"] == "retrying"
+    assert by_id["S1"]["blocked_reason"] == "retry_backoff"
+
+    wf_service.review_step(
+        conn, wid, "S2", approve=False, feedback="重做",
+        rework_targets=["S1"])
+
+    body, by_id = _slices(conn, wid)
+    row = by_id["S1"]
+    assert row["status"] == "pending"
+    assert row["rework_in_progress"] is True
+    assert row["last_cause"] == "rework_reset"
+    assert row["rework_round"] == 1
+    assert row["failure_state"] is None
+    assert row["attention_kind"] is None
+    assert row["failure_reason"] is None
+    assert row["recovery_count"] == 0
+    assert row["next_retry_at"] is None
+    assert row["blocked_reason"] != "retry_backoff"
+    db_row = conn.execute(
+        "SELECT failure_note FROM workflow_slices WHERE workflow_id=? "
+        "AND slice_id='S1'", (wid,)).fetchone()
+    assert db_row["failure_note"] is None
+    assert body["rework_in_progress_count"] == 2
+
+
 def test_rework_packet_targets_share_incremented_round_only_for_targets(conn):
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},

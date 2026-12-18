@@ -9,9 +9,10 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config, request_context, run_status
+from .. import config, db, request_context, run_status
 from ..services import canonical_steps
 from ..services import daemon as daemon_service
+from ..services import daemon_common
 from ..services import dispatch as dispatch_service
 from ..services import durable_recovery
 from ..services import failure_taxonomy
@@ -450,7 +451,8 @@ class AdvancePhases:
         stale_previous = (
             previous is not None and last_persisted is not None
             and (now_dt - last_persisted).total_seconds() >= 60.0)
-        if previous is not None and not stale_previous:
+        if previous is not None and last_persisted is not None \
+                and not stale_previous:
             self._last_advance_wall = now_dt
             return self._positive_gap(previous, now_dt)
         heartbeat = None
@@ -464,7 +466,10 @@ class AdvancePhases:
         if previous is None:
             previous = heartbeat
         self._last_advance_wall = now_dt
-        if previous is None or stale_previous:
+        # Persist on the first sample of every Scheduler instance (even when a
+        # DB heartbeat was loaded) so a restarted worker refreshes its liveness
+        # instead of leaving the old timestamp behind for the next restart.
+        if last_persisted is None or stale_previous:
             self._persist_heartbeat(conn, now_dt)
         return self._positive_gap(previous, now_dt) if previous else None
 
@@ -476,12 +481,9 @@ class AdvancePhases:
     def _persist_heartbeat(self, conn, now_dt) -> None:
         before = conn.total_changes
         try:
-            conn.execute(
-                "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
-                "updated_at=excluded.updated_at",
-                ("scheduler.heartbeat_at", now_dt.isoformat(),
-                 now_dt.isoformat()))
+            db.set_setting(
+                conn, "scheduler.heartbeat_at", now_dt.isoformat(),
+                updated_at=now_dt.isoformat())
             self._heartbeat_persisted_at = now_dt
             self._heartbeat_changes = int(
                 getattr(self, "_heartbeat_changes", 0)
@@ -528,12 +530,12 @@ class AdvancePhases:
                 row["busy_since"], gap, now_dt) if row["busy_since"] else None
             updated_at = self._shift_iso_timestamp(
                 row["updated_at"], gap, now_dt) if row["updated_at"] else None
-            conn.execute(
-                "UPDATE role_sessions SET busy_since=?, updated_at=? "
-                "WHERE role_slug=?",
-                (busy_since if busy_since else row["busy_since"],
-                 updated_at if updated_at else row["updated_at"],
-                 row["role_slug"]))
+            daemon_common.rebase_role_session_after_stall(
+                conn, str(row["role_slug"]),
+                busy_since=(busy_since if busy_since
+                            else row["busy_since"]),
+                updated_at=(updated_at if updated_at
+                            else row["updated_at"]))
         mgr = self._get_daemon()
         rebase = getattr(mgr, "rebase_after_stall", None) if mgr else None
         if callable(rebase):
@@ -544,20 +546,20 @@ class AdvancePhases:
 
     def _run_process_alive_for_renew(self, run, *, run_id: str,
                                      daemon) -> bool:
-        """Whether evidence still supports renewing this run's expired lease."""
-        run_status_value = str(run.get("status") or "")
-        if run_status_value == "suspended":
-            # Suspended runs intentionally have no active turn; renewing keeps
-            # their step/lease valid across a stall so resume can continue.
-            return True
-        sid = str(run.get("native_session_id") or "")
+        """Whether real liveness evidence supports renewing an expired lease.
+
+        Missing/unknown evidence (no native session, no daemon, probe errors)
+        must fail closed: the lease expires and the normal fail_step path runs
+        instead of resurrecting an unverified run.
+        """
+        sid = str(run.get("native_session_id") or "").strip()
         if not sid:
-            return True
+            return False
         if sid.startswith("rs:"):
             role = str(run.get("role_slug") or sid[3:])
             mgr = daemon if daemon is not None else self._get_daemon()
             if mgr is None:
-                return True
+                return False
             try:
                 status = mgr.status(role)
             except Exception:  # noqa: BLE001 — unknown probe cannot authorize
@@ -572,8 +574,8 @@ class AdvancePhases:
             from ..platform import factory
             probe = factory.get_platform()[0].probe(sid)
             return bool(getattr(probe, "alive", False))
-        except Exception:  # noqa: BLE001 — unknown evidence falls back to stall
-            return True
+        except Exception:  # noqa: BLE001 — unknown probe cannot authorize
+            return False
 
     def _renew_step_leases(self, conn, stall_gap=_UNSET) -> None:
         """步骤仍在执行（run running/suspended）时续租，避免长步骤 lease_expired。

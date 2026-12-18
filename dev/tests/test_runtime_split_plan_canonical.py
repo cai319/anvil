@@ -172,15 +172,27 @@ def test_gated_runtime_split_plan_persists_after_human_approval(conn):
 
 
 def test_repair_heals_existing_runtime_cycles_without_plan_rows(conn):
-    """Pre-fix runtime workflows have cycles with synthetic per-cycle plan ids."""
+    """Real pre-fix rows: synthetic plan ids and plan_json stripped of materials."""
     wf = wf_service.create_workflow(conn, "T1", _definition())
     assert _advance(conn, wf) == ["S1"]
     wf_service.apply_slice_plan(
         conn, wf["id"], "S1", "lead",
         {"rationale": "按模块盘点", "cycles": _cycles()})
 
-    # Simulate rows written before the canonical persistence fix: drop the
-    # plan/material/loop records and give each cycle a distinct synthetic id.
+    # Simulate rows written before the canonical persistence fix: the old
+    # _validate_runtime_cycles stripped materials/slice-order metadata from
+    # stored plan_json, and expansion gave each cycle a synthetic plan id.
+    pre_fix_cycles = [
+        {key: value for key, value in cycle.items()
+         if key in ("key", "title", "delivers", "acceptance", "entry",
+                    "blocked_by")}
+        for cycle in _cycles()
+    ]
+    conn.execute(
+        "UPDATE workflow_steps SET plan_json=? WHERE workflow_id=? AND step_id='S1'",
+        (json.dumps({"schema_version": 2, "rationale": "按模块盘点",
+                     "cycles": pre_fix_cycles}, ensure_ascii=False),
+         wf["id"]))
     conn.execute(
         "DELETE FROM cycle_materials WHERE cycle_id IN "
         "(SELECT cycle_id FROM cycles WHERE workflow_id=?)", (wf["id"],))
@@ -200,11 +212,114 @@ def test_repair_heals_existing_runtime_cycles_without_plan_rows(conn):
     assert repaired >= 1
     plans = plan_service.list_split_plans(conn, wf["id"])
     assert len(plans) == 1 and plans[0]["state"] == "published"
+    plan = plans[0]
     cycles = execution_read_model.list_cycles(conn, wf["id"])["cycles"]
-    assert {c["split_plan_id"] for c in cycles} == {plans[0]["plan_id"]}
+    assert {c["split_plan_id"] for c in cycles} == {plan["plan_id"]}
+    # Pre-fix materials are gone from plan_json; recovery derives entry
+    # materials from the cycle's retained entry criteria so the canonical
+    # cycle_materials table and context packet entry_materials block exist.
+    assert plan["materials"]
+    material_cycles = {row["cycle_id"] for row in plan["materials"]}
+    assert material_cycles == {cycle["cycle_id"] for cycle in cycles}
     for entry in _entry_slices(conn, wf["id"]):
         packet = context_packet.build_context_packet(
             conn, task_id="T1", workflow_id=wf["id"],
             slice_id=entry["slice_id"], role_slug=entry["role_slug"])
-        assert "split_plan" in {
+        names = {block.get("name") for block in packet.blocks}
+        assert {"entry_materials", "split_plan"} <= names
+        assert plan["plan_id"] in packet.render()
+        assert f"{entry['cycle_key']} 基线快照可读" in packet.render()
+    assert plan_service.repair_runtime_split_plans(conn, wf["id"]) == 0
+
+
+def test_repair_recovers_materials_for_already_published_pre_fix_plan(conn):
+    """A pre-fix plan already published with empty materials must be healed."""
+    wf = wf_service.create_workflow(conn, "T1", _definition())
+    assert _advance(conn, wf) == ["S1"]
+    wf_service.apply_slice_plan(
+        conn, wf["id"], "S1", "lead",
+        {"rationale": "按模块盘点", "cycles": _cycles()})
+    plans = plan_service.list_split_plans(conn, wf["id"])
+    assert len(plans) == 1
+    old_plan = plans[0]
+    published_payload = json.loads(old_plan["plan_json"])
+    for cycle in published_payload.get("cycles") or []:
+        for field in ("materials", "slice_order", "logical_steps",
+                      "entry_logical_step_id", "role_overrides"):
+            cycle.pop(field, None)
+    conn.execute(
+        "UPDATE cycle_split_plans SET plan_json=? WHERE plan_id=?",
+        (json.dumps(published_payload, ensure_ascii=False),
+         old_plan["plan_id"]))
+    pre_fix_cycles = [
+        {key: value for key, value in cycle.items()
+         if key in ("key", "title", "delivers", "acceptance", "entry",
+                    "blocked_by")}
+        for cycle in _cycles()
+    ]
+    conn.execute(
+        "UPDATE workflow_steps SET plan_json=? WHERE workflow_id=? AND step_id='S1'",
+        (json.dumps({"schema_version": 2, "rationale": "按模块盘点",
+                     "cycles": pre_fix_cycles}, ensure_ascii=False),
+         wf["id"]))
+    conn.execute(
+        "DELETE FROM cycle_materials WHERE cycle_id IN "
+        "(SELECT cycle_id FROM cycles WHERE workflow_id=?)", (wf["id"],))
+    conn.commit()
+
+    repaired = plan_service.repair_runtime_split_plans(conn, wf["id"])
+    conn.commit()
+    assert repaired >= 1
+    plans_after = plan_service.list_split_plans(conn, wf["id"])
+    active = [plan for plan in plans_after if plan["state"] == "published"]
+    assert len(active) == 1
+    active_plan = active[0]
+    assert active_plan["materials"]
+    assert old_plan["plan_id"] != active_plan["plan_id"]
+    old_state = conn.execute(
+        "SELECT state FROM cycle_split_plans WHERE plan_id=?",
+        (old_plan["plan_id"],)).fetchone()["state"]
+    assert old_state == "rejected"
+    cycles = execution_read_model.list_cycles(conn, wf["id"])["cycles"]
+    assert {cycle["split_plan_id"] for cycle in cycles} == {
+        active_plan["plan_id"]}
+    for entry in _entry_slices(conn, wf["id"]):
+        packet = context_packet.build_context_packet(
+            conn, task_id="T1", workflow_id=wf["id"],
+            slice_id=entry["slice_id"], role_slug=entry["role_slug"])
+        assert "entry_materials" in {
             block.get("name") for block in packet.blocks}
+    assert plan_service.repair_runtime_split_plans(conn, wf["id"]) == 0
+
+
+def test_split_plan_persistence_lives_in_service_layer_not_db():
+    from anvil.db import v18x_split_plan as db_split_plan
+
+    assert hasattr(db_split_plan, "ensure_split_plan_expand")
+    assert not hasattr(db_split_plan, "repair_runtime_split_plans")
+    assert not hasattr(db_split_plan, "ensure_runtime_split_plans")
+    assert hasattr(plan_service, "repair_runtime_split_plans")
+    assert hasattr(plan_service, "ensure_runtime_split_plans")
+
+
+def test_loop_item_writer_is_idempotent_and_marker_gated(conn):
+    wf = wf_service.create_workflow(conn, "T1", _definition())
+    loop_item_id = plan_service._hid("loop_", wf["id"], "S2")
+    plan_service.ensure_loop_item(
+        conn, wf["id"], loop_item_id, "S2", now=now_iso())
+    plan_service.ensure_loop_item(
+        conn, wf["id"], loop_item_id, "S2", now=now_iso())
+    rows = conn.execute(
+        "SELECT loop_item_id, loop_kind, status FROM loop_items "
+        "WHERE workflow_id=?", (wf["id"],)).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["loop_item_id"] == loop_item_id
+    assert rows[0]["loop_kind"] == "delivery"
+    assert rows[0]["status"] == "pending"
+
+    assert plan_service.ensure_runtime_split_plans(conn) >= 0
+    conn.commit()
+    assert conn.execute(
+        "SELECT value FROM settings WHERE key=?",
+        (plan_service.RUNTIME_SPLIT_PLAN_REPAIR_MARKER,)).fetchone() is not None
+    assert plan_service.ensure_runtime_split_plans(conn) == 0

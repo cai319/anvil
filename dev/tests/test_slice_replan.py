@@ -227,6 +227,41 @@ def test_replan_resets_scope_and_downstream_and_audits_hashes(replan_env):
     assert payload["new_spec_hash"] == slice_spec.spec_hash(expected_new)
 
 
+def test_replan_is_distinct_from_rework_observability(replan_env):
+    """Human adjust-scope replan must not be labelled as a rework round."""
+    conn, _db_path, wid, _ws = replan_env
+    _scope(conn, wid, _slice_spec())
+    _run_checks(conn, _db_path)
+    conn.execute(
+        "UPDATE workflow_slices SET rework_round=2 WHERE workflow_id=? "
+        "AND slice_id='P1.auth.decide'", (wid,))
+    conn.commit()
+
+    wf_service.replan_slice(
+        conn, wid, "P1.auth.scope", "lead", "adjust the slice scope")
+
+    rows = {
+        row["slice_id"]: dict(row) for row in conn.execute(
+            "SELECT slice_id, status, last_cause, rework_round "
+            "FROM workflow_slices WHERE workflow_id=?", (wid,)).fetchall()
+    }
+    for sid in ("P1.auth.scope", "P1.auth.impl", "P1.auth.verify",
+                "P1.auth.fix", "P1.auth.verify2", "P1.auth.decide"):
+        row = rows[sid]
+        assert row["status"] == "pending", sid
+        assert row["last_cause"] != "rework_reset", sid
+        assert row["last_cause"] == "replan_reset", sid
+    # Normal replan starts from 0; existing rounds are preserved, never bumped.
+    assert rows["P1.auth.scope"]["rework_round"] == 0
+    assert rows["P1.auth.decide"]["rework_round"] == 2
+    from anvil.services import slices as slices_service
+    body = slices_service.read_model(conn, wid)
+    by_id = {item["slice_id"]: item for item in body["slices"]}
+    assert by_id["P1.auth.scope"]["rework_in_progress"] is False
+    assert by_id["P1.auth.decide"]["rework_in_progress"] is False
+    assert body["rework_in_progress_count"] == 0
+
+
 def test_replan_resolves_rework_escalation_for_reset_steps(replan_env):
     """H9 adjust-scope path: replanning the slice clears pending escalations."""
     conn, _db_path, wid, _ws = replan_env

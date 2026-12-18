@@ -510,19 +510,20 @@ def _upstream_ids(steps: list[dict], step: dict) -> set[str]:
 def _reset_rework_steps(conn: sqlite3.Connection, wf: dict, by_id: dict,
                         targets: list[str] | set[str], feedback: str | None,
                         now: str, *, exclude: set[str] | None = None,
-                        round_scope_ids: set[str] | list[str] | tuple[str, ...] = ()
+                        round_scope_ids: set[str] | list[str] | tuple[str, ...] = (),
+                        cause: str = step_recovery.REWORK_RESET
                         ) -> tuple[set[str], int]:
     """复用 reject-to-ancestor 重置：目标与其下游闭包回到 pending。
 
     replan 与人工驳回共用这套语义，避免出现第二套状态族。``exclude`` 用于
     排除正在做决策、需要由调用方单独收口的步骤（decision 步骤本身）。
+    ``cause`` distinguishes rework resets (shared round) from human replan.
     Returns ``(reset_ids, rework_round)``; every affected Slice (including
     targets that were already pending) records the shared round/cause.
     """
-    from .rework_observability import (
-        REWORK_RESET_CAUSE, next_rework_round,
-    )
+    from .rework_observability import next_rework_round
 
+    is_rework = cause == step_recovery.REWORK_RESET
     reset_ids = set(targets) | _transitive_downstream(wf["steps"], set(targets))
     reset_ids -= set(exclude or ())
     eligible: list[str] = []
@@ -539,24 +540,24 @@ def _reset_rework_steps(conn: sqlite3.Connection, wf: dict, by_id: dict,
                           "rejected"):
             continue
         eligible.append(sid)
-    rework_round = next_rework_round(
-        conn, wf["id"], set(eligible) | set(round_scope_ids or ()))
+    rework_round = 0
+    if is_rework:
+        rework_round = next_rework_round(
+            conn, wf["id"], set(eligible) | set(round_scope_ids or ()))
     for sid in eligible:
         target_step = by_id.get(sid) or {}
         status = target_step.get("status") or "unknown"
         if status == "pending":
-            fields: dict[str, object] = {
-                "last_cause": REWORK_RESET_CAUSE,
-                "rework_round": rework_round,
-            }
-            if feedback:
-                fields["feedback"] = feedback
+            fields = step_recovery.pending_reset_fields(
+                cause, feedback=feedback,
+                rework_round=rework_round if is_rework else None)
             workflow_state.update_step_fields(
                 conn, wf["id"], sid, fields, now=now)
             continue
         step_recovery.requeue_step(
-            conn, wf["id"], sid, cause=step_recovery.REWORK_RESET,
-            feedback=feedback, rework_round=rework_round, now=now)
+            conn, wf["id"], sid, cause=cause,
+            feedback=feedback,
+            rework_round=rework_round if is_rework else None, now=now)
     return reset_ids, rework_round
 
 
@@ -1047,7 +1048,8 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
 
         by_id = {s["step_id"]: s for s in wf["steps"]}
         reset_ids, _rework_round = _reset_rework_steps(
-            conn, wf, by_id, {scope["step_id"]}, reason, now)
+            conn, wf, by_id, {scope["step_id"]}, reason, now,
+            cause=step_recovery.REPLAN_RESET)
         # H9 adjust-scope path: the human replanned the affected slices.
         rework_closure.resolve_step_escalations(
             conn, wid, reset_ids, by="human", note="slice_replanned", now=now)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from .base import ApiModel
 from .shared import DecisionOut, GatePacketOut
@@ -140,3 +140,27 @@ class InstantiateCycleSlicesOut(ApiModel):
     """#473 instantiate response."""
 
     created: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class WorkflowBlockedPredecessorOut(BaseModel):
+    """#497: queued Slice and the predecessor chain blocking it.
+
+    ``direct_*`` is the readiness predecessor (same Lane or failed
+    dependency); ``failed_*`` is the upstream failed/retrying Slice that
+    ultimately holds the Lane.
+    """
+
+    slice_id: str
+    logical_step_id: str | None = None
+    reason: str
+    direct_slice_id: str | None = None
+    direct_cycle_key: str | None = None
+    direct_logical_step_id: str | None = None
+    direct_status: str | None = None
+    failed_slice_id: str | None = None
+    failed_cycle_key: str | None = None
+    failed_logical_step_id: str | None = None
+    failed_status: str | None = None
+    failed_failure_reason: str | None = None
+    failed_next_retry_at: str | None = None
+    failed_retrying: bool = False

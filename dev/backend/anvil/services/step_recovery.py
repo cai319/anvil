@@ -33,6 +33,8 @@ HUMAN_RETRY = "human_retry"
 REWORK_DECISION = REWORK_DECISION_CAUSE
 REWORK_RESET = REWORK_RESET_CAUSE
 REWORK_TARGET = REWORK_TARGET_CAUSE
+# Human adjust-scope replan: resets the closure without entering rework round.
+REPLAN_RESET = "replan_reset"
 REVISION_RESTART = "revision_restart"
 # Non-rework: reopening skipped failure-closure Slices after a manual retry.
 CLOSURE_REOPEN = "closure_reopen"
@@ -110,6 +112,10 @@ CAUSE_POLICIES: dict[str, CausePolicy] = {
         kind=REQUEUE,
         from_statuses=("submitted", "approved", "failed", "rejected"),
         allow_terminal_source=True),
+    REPLAN_RESET: CausePolicy(
+        kind=REQUEUE,
+        from_statuses=("submitted", "approved", "failed", "rejected"),
+        allow_terminal_source=True),
     REWORK_TARGET: CausePolicy(
         kind=REQUEUE, status_exclude=("running",),
         allow_terminal_source=True),
@@ -157,11 +163,35 @@ def _fields_for_cause(
         fields["feedback"] = feedback
         if rework_count is not None:
             fields["rework_count"] = rework_count
-    elif cause in (REWORK_RESET, REWORK_TARGET):
+    elif cause in (REWORK_RESET, REWORK_TARGET, REPLAN_RESET):
         fields["failure_reason"] = None
     elif cause == REVISION_RESTART:
         # Revision restart historically preserved the diagnostic failure note.
         fields.pop("failure_note", None)
+    return fields
+
+
+def pending_reset_fields(
+    cause: str,
+    *,
+    feedback: str | None = None,
+    rework_round: int | None = None,
+) -> dict[str, object]:
+    """Fields for resetting a Slice that is already ``pending``.
+
+    No status transition happens, so ``requeue_step`` cannot be used; reuse the
+    same field-clearing policy so stale retry/backoff state is always removed
+    and ``last_cause``/``rework_round`` stay consistent with CAS requeues.
+    """
+    policy = _policy_for(cause)
+    if policy.kind != REQUEUE:
+        raise ValueError(f"pending reset requires a requeue cause: {cause!r}")
+    fields = _fields_for_cause(
+        cause, policy, retry=None, feedback=feedback,
+        rework_count=None, rework_round=rework_round)
+    fields["failure_reason"] = None
+    if feedback:
+        fields["feedback"] = feedback
     return fields
 
 
@@ -233,7 +263,7 @@ def _apply_side_effects(
 
         slice_decisions.cancel_for_slice(
             conn, workflow_id, step_id, reason="slice_rework")
-    elif cause == REWORK_RESET:
+    elif cause in (REWORK_RESET, REPLAN_RESET):
         from . import reviews
 
         reviews.supersede_step_packets(conn, workflow_id, step_id)
@@ -301,7 +331,7 @@ def requeue_step(
         }
     lease_id = str(row["lease_id"]) if row is not None and row["lease_id"] else None
     expressions = None
-    if cause == REWORK_RESET:
+    if cause in (REWORK_RESET, REPLAN_RESET):
         expressions = (("feedback=COALESCE(?, feedback)", (feedback,)),)
     elif cause == REVISION_RESTART:
         expressions = (

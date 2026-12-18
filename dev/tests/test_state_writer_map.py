@@ -423,6 +423,59 @@ def test_status_table_guard_scanner_catches_second_writer_for_new_family(
         "(canonical module ('anvil.services.background_jobs',))"]
 
 
+def test_v188_rework_observability_columns_and_loop_items_are_registered():
+    for table in ("workflow_slices", "workflow_steps"):
+        entry = state_writers.STATE_TABLE_WRITERS[table]
+        for column in ("last_cause", "rework_round", "ever_done"):
+            assert column in entry["columns"], (table, column)
+            assert column in entry["state_columns"], (table, column)
+        assert "tests/test_rework_observability.py" in entry["tests"], table
+    assert "loop_items" in state_writers.REQUIRED_STATE_TABLES
+    entry = state_writers.STATE_TABLE_WRITERS["loop_items"]
+    assert entry["writer"] == (
+        "anvil.services.cycle_split_plan.ensure_loop_item")
+    assert _resolve(str(entry["writer"])) is not None
+    assert entry["guard"] and entry["tests"]
+    assert state_writers.STATE_TABLE_WRITERS["settings"]["writer"] == (
+        "anvil.db.set_setting")
+    assert _resolve("anvil.db.set_setting") is not None
+
+
+def test_rework_observability_and_loop_items_guard_catches_second_writer(
+        tmp_path):
+    (tmp_path / "services").mkdir()
+    (tmp_path / "db").mkdir()
+    (tmp_path / "services" / "workflow_state.py").write_text(
+        "SQL = \"UPDATE workflow_slices SET ever_done=1 WHERE slice_id=?\"\n"
+        "SQL2 = \"UPDATE workflow_steps SET last_cause='x' WHERE step_id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "services" / "cycle_split_plan.py").write_text(
+        "SQL = \"UPDATE cycle_split_plans SET state='published' WHERE plan_id=?\"\n"
+        "SQL2 = \"UPDATE loop_items SET status='done' WHERE loop_item_id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "services" / "other.py").write_text(
+        "SQL = \"UPDATE workflow_slices SET ever_done=1 WHERE slice_id=?\"\n"
+        "SQL2 = \"UPDATE workflow_steps SET rework_round=2 WHERE step_id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "services" / "other_loop.py").write_text(
+        "SQL = \"UPDATE loop_items SET status='done' WHERE loop_item_id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "db" / "migrations.py").write_text(
+        "SQL = \"UPDATE workflow_slices SET ever_done=1\"\n"
+        "SQL2 = \"UPDATE loop_items SET status='done'\"\n",
+        encoding="utf-8")
+    assert _state_stmt_offenders(tmp_path) == [
+        "services/other.py:1: UPDATE workflow_slices writes "
+        "('status', 'last_cause', 'rework_round', 'ever_done') "
+        "(canonical module ('anvil.services.workflow_state',))",
+        "services/other.py:2: UPDATE workflow_steps writes "
+        "('status', 'last_cause', 'rework_round', 'ever_done') "
+        "(canonical module ('anvil.services.workflow_state',))",
+        "services/other_loop.py:1: UPDATE loop_items writes ('status',) "
+        "(canonical module ('anvil.services.cycle_split_plan',))",
+    ]
+
+
 _QUESTION_RECORD_DELETE = re.compile(
     r"DELETE\s+FROM\s+clarification_question_records\b", re.IGNORECASE)
 
