@@ -57,7 +57,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
     monkeypatch.setattr(config, "AUTO_DISPATCH", False)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", False)
     from anvil.services import daemon as daemon_service
     monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
     conn = connect(str(tmp_path / "recovery-p4.db"))

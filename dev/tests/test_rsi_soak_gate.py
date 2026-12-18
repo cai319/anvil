@@ -11,7 +11,6 @@ from anvil.util import now_iso
 @pytest.fixture(autouse=True)
 def _flags(monkeypatch):
     monkeypatch.setattr(config, "ROLE_RSI_ENABLED", True)
-    monkeypatch.setattr(config, "ROLE_RSI_EVALUATION", True)
     monkeypatch.setattr(config, "ROLE_RSI_AUTO_ROLLBACK", True)
     # These tests exercise Strategy promotion, so publishing must be on.
     monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)

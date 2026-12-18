@@ -619,9 +619,10 @@ anvil runtime export <RTP-id>
 `/tooling?tab=proposals&rip=<id>`。检测器 `runtime_proposal_detector` 默认关闭，
 开启后只建 draft/追加证据，不会自动改运行时。
 
-**注意**：隐藏回放评估 `role_rsi_evaluation` 默认关闭，因为它需要人工准备至少 8+8 条带
-确定性验收的真实任务，且每次评估会跑 baseline/candidate 两臂、消耗较多 token。
-数据不足时只会返回 `inconclusive`，不会为了有结论而晋级。
+**注意**：隐藏回放评估由 RSI 总开关与 `role_rsi_eval_auto` 控制（旧 `role_rsi_evaluation`
+兼容空开关已在 v1.88.0 删除）。它需要人工准备至少 8+8 条带确定性验收的真实任务，且每次
+评估会跑 baseline/candidate 两臂、消耗较多 token。数据不足时只会返回 `inconclusive`，
+不会为了有结论而晋级。
 
 ### 3.12 工具治理
 
@@ -643,7 +644,13 @@ anvil runtime export <RTP-id>
 
 ## 4. 配置
 
-所有配置通过环境变量读取（完整列表见 `dev/backend/anvil/config.py`）。常用项：
+所有运行配置与功能开关统一登记在 typed registry
+`dev/backend/anvil/config_registry.py`（含 owner / scope / default / consumer / test），
+完整参考由 registry 生成于 [`docs/CONFIG.md`](docs/CONFIG.md)。启动校验会拒绝未登记、
+已移除或格式错误的 `ANVIL_*` 键。通过 `ANVIL_PROFILE=interactive|autonomous|ci` 选择配置档
+（显式环境变量始终优先于 profile 默认值）；旧的 shadow/no-op/deprecated 开关
+（如 `ANVIL_DISPATCH_CIRCUIT_BREAKER`、`ANVIL_INTERRUPT_POLICY_*`、`ANVIL_ROLE_RSI_EVALUATION`、
+`ANVIL_ROLE_RSI_REPLAY_L2`）已删除，设置它们会启动失败并给出迁移提示。常用项：
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
@@ -686,7 +693,7 @@ anvil runtime export <RTP-id>
 | `ANVIL_CINDY_CLARIFICATION` | `1` | Cindy 首次规划前是否进入澄清；关闭后直接规划 |
 | `ANVIL_AUTO_DISPATCH` | `0` | 是否自动派发 todo 任务 |
 | `ANVIL_ROLE_RSI` | `0` | 角色 RSI 总开关；开启后仍需角色 `definition.rsi.enabled=true` |
-| `ANVIL_ROLE_RSI_EVALUATION` | `0` | 隐藏回放评估 + 评估队列；需先准备 ≥8+8 真实任务 suite |
+| `ANVIL_ROLE_RSI_EVAL_AUTO` | `1` | 候选自动入队隐藏回放评估；需先准备 ≥8+8 真实任务 suite |
 | `ANVIL_ROLE_RSI_LOCK_STRATEGY` | `0` | 禁止 Agent 直写 instruction/principles，转为人工候选 |
 | `ANVIL_RUNTIME_PROPOSALS` | `1` | 运行时改进提案（只生成文档，不自动应用） |
 | `ANVIL_RUNTIME_PROPOSAL_DETECTOR` | `0` | 确定性运行时巡检器；默认关闭避免自动工单噪声 |
@@ -697,8 +704,9 @@ anvil runtime export <RTP-id>
 
 ### 4.1 工具治理 → 功能开关
 
-功能开关共 **6 组 / 22 项**：知识、上下文、任务隔离、工作流、协作与派遣、角色演化 /
-运行时提案。以下为常用项，完整列表与关闭影响在「工具治理 → 功能开关」中查看。
+功能开关共 **43 项**（与配置项同源于 typed registry，含 owner/scope/consumer/test）：
+知识、上下文、任务隔离、工作流、协作与派遣、角色演化 / 运行时提案。以下为常用项，
+完整列表、默认值与关闭影响见 [`docs/CONFIG.md`](docs/CONFIG.md) 与「工具治理 → 功能开关」。
 
 以下开关可直接切换，**无需重启**；修改会持久化到 `settings`，下次启动继续生效。
 环境变量只提供初始默认值，用户覆盖优先。把开关切回默认值会删除覆盖记录，

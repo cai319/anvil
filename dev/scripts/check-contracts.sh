@@ -39,6 +39,9 @@ echo "check-contracts.sh: OpenAPI digest check" >&2
 echo "check-contracts.sh: import layering lint" >&2
 (cd "$DEV_DIR" && "$PYTHON_BIN" -m scripts.import_lint)
 
+echo "check-contracts.sh: CONFIG docs check" >&2
+"$PYTHON_BIN" "$DEV_DIR/scripts/gen_config_docs.py" --check
+
 echo "check-contracts.sh: contract tests" >&2
 "$DEV_DIR/scripts/test.sh" \
   tests/test_import_lint.py \

@@ -898,7 +898,7 @@ def admission_gate(conn: sqlite3.Connection, task, role: str, *,
 
     Reuses the claim gate (freeze/budget/concurrency), the runtime
     environment guard and the shared dispatch guard (provider runtime circuit
-    always enforced; transient circuits follow ``DISPATCH_CIRCUIT_BREAKER``).
+    always enforced, including transient task/role circuits since v1.88.0).
     Returns a structured :class:`AdmissionResult`; never raises for a denied
     dispatch.
     """

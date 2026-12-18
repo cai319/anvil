@@ -50,7 +50,7 @@ async def test_runtime_circuit_status_and_manual_resume(client, app):
         f"{API}/control/runtime-circuits", headers=human_headers())
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["enforced"] is False
+    assert body["enforced"] is True
     entry = next(c for c in body["circuits"] if c["scope_key"] == RUNTIME)
     assert entry["state"] == "open"
     assert entry["scope"] == "runtime"
