@@ -2,50 +2,50 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   api, getSessionToken, getSseStatus, hasRejectedSession, setSessionToken,
   subscribeSseStatus, subscribeUnauthorized,
-} from "./api/client";
-import { queries } from "./queries";
-import { bucketCounts } from "./inboxLayout";
-import { describeSseStatus, type SseStatus } from "./api/sseState";
-import { useLiveRefresh } from "./useLiveRefresh";
+} from "./app/api";
+import { queries } from "./app/queries";
+import { bucketCounts } from "./features/inbox/model/inboxLayout";
+import { describeSseStatus, type SseStatus } from "./shared/live/sseState";
+import { useLiveRefresh } from "./shared/live/useLiveRefresh";
 import { installLinkInterceptor, setRouteListener } from "./router";
 import { APP_VERSION } from "./version";
-import { Icon, type IconName } from "./components/Icon";
-import { ErrorBoundary } from "./components/ErrorBoundary";
-import { DialogHost } from "./components/dialogs";
-import { TokenResetDialog } from "./components/TokenResetDialog";
+import { Icon, type IconName } from "./shared/ui/Icon";
+import { ErrorBoundary } from "./shared/ui/ErrorBoundary";
+import { DialogHost } from "./shared/ui/dialogs";
+import { TokenResetDialog } from "./shared/ui/TokenResetDialog";
 
 // 路由级懒加载：首屏只加载外壳；页面与 React Flow 等重依赖按需下载。
 const ActivityHistory = lazy(() => import("./pages/ActivityHistory")
   .then((m) => ({ default: m.ActivityHistory })));
-const AgentSessions = lazy(() => import("./pages/AgentSessions")
+const AgentSessions = lazy(() => import("./features/roles-runtime/components/AgentSessions")
   .then((m) => ({ default: m.AgentSessions })));
 const Channels = lazy(() => import("./pages/Channels")
   .then((m) => ({ default: m.Channels })));
-const WorkflowTemplates = lazy(() => import("./pages/WorkflowTemplates")
+const WorkflowTemplates = lazy(() => import("./features/templates/components/WorkflowTemplates")
   .then((m) => ({ default: m.WorkflowTemplates })));
 const Governance = lazy(() => import("./pages/Governance")
   .then((m) => ({ default: m.Governance })));
-const Inbox = lazy(() => import("./pages/Inbox")
+const Inbox = lazy(() => import("./features/inbox/components/Inbox")
   .then((m) => ({ default: m.Inbox })));
-const Knowledge = lazy(() => import("./pages/Knowledge")
+const Knowledge = lazy(() => import("./features/knowledge/components/Knowledge")
   .then((m) => ({ default: m.Knowledge })));
-const Lobby = lazy(() => import("./pages/Lobby")
+const Lobby = lazy(() => import("./features/tasks/components/Lobby")
   .then((m) => ({ default: m.Lobby })));
 const Reminders = lazy(() => import("./pages/Reminders")
   .then((m) => ({ default: m.Reminders })));
-const Roles = lazy(() => import("./pages/Roles")
+const Roles = lazy(() => import("./features/roles-runtime/components/Roles")
   .then((m) => ({ default: m.Roles })));
-const Runtimes = lazy(() => import("./pages/Runtimes")
+const Runtimes = lazy(() => import("./features/roles-runtime/components/Runtimes")
   .then((m) => ({ default: m.Runtimes })));
-const RunSession = lazy(() => import("./pages/RunSession")
+const RunSession = lazy(() => import("./features/roles-runtime/components/RunSession")
   .then((m) => ({ default: m.RunSession })));
-const TaskDetail = lazy(() => import("./pages/TaskDetail")
+const TaskDetail = lazy(() => import("./features/tasks/components/TaskDetail")
   .then((m) => ({ default: m.TaskDetail })));
 const Tooling = lazy(() => import("./pages/Tooling")
   .then((m) => ({ default: m.Tooling })));
-const ExecutionDossier = lazy(() => import("./pages/ExecutionDossier")
+const ExecutionDossier = lazy(() => import("./features/tasks/components/ExecutionDossier")
   .then((m) => ({ default: m.ExecutionDossier })));
-const TaskReplay = lazy(() => import("./pages/TaskReplay")
+const TaskReplay = lazy(() => import("./features/tasks/components/TaskReplay")
   .then((m) => ({ default: m.TaskReplay })));
 
 type Route =
