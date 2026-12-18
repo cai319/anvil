@@ -646,8 +646,27 @@ def draft_todo_fields(conn: sqlite3.Connection, draft_id: str) -> dict | None:
         title = f"工作流修订 — {row['goal']}"
     elif kind == "workflow":
         n = len(tree.get("steps") or [])
-        detail = (f"by {row['created_by']} · {n} 个步骤"
-                  " · 批准后按依赖自动派发")
+        from . import template_workflow
+        template_mode = template_workflow.is_template_draft(tree)
+        if template_mode:
+            slots = [
+                slot for slot in (tree.get("meeple_slots") or [])
+                if isinstance(slot, dict)
+            ]
+            mapping = {
+                str(key): str(value)
+                for key, value in (tree.get("meeple_role_binding") or {}).items()
+                if str(key).strip() and str(value).strip()
+            }
+            context["template_mode"] = True
+            context["meeple_slots"] = slots
+            context["meeple_role_binding"] = mapping
+            detail = (f"by {row['created_by']} · {n} 个步骤"
+                      f" · Meeple {len(slots)} · 已绑定 {len(mapping)}"
+                      " · 批准后按依赖自动派发")
+        else:
+            detail = (f"by {row['created_by']} · {n} 个步骤"
+                      " · 批准后按依赖自动派发")
         context["step_count"] = n
         if row["source_task"]:
             context["role_suggestion_blockers"] = (
