@@ -2487,7 +2487,7 @@ export interface OperationQueryParams {
   "task_config_snapshot_api_v1_tasks__tid__config_snapshot_get": Record<string, never>;
   "task_diff_api_v1_tasks__tid__diff_get": Record<string, never>;
   "task_events_api_v1_tasks__tid__events_get": { "after_id"?: number; "limit"?: number; "kinds"?: string | null; "workflow_id"?: string | null; };
-  "task_role_states_api_v1_tasks__tid__role_states_get": Record<string, never>;
+  "task_role_states_api_v1_tasks__tid__role_states_get": { "cycle_key"?: string | null; "slice_id"?: string | null; };
   "task_role_states_batch_api_v1_tasks_role_states_get": { "task_ids": string; };
   "task_status_summary_api_v1_tasks_status_summary_get": { "task_ids"?: string; };
   "task_timeline_api_v1_tasks__tid__timeline_get": { "limit"?: number; "cursor"?: string | null; "after_id"?: string | null; };

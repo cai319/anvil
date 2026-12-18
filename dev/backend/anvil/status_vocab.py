@@ -109,6 +109,7 @@ class TaskRoleState(str, Enum):
     """任务内角色状态（services.role_state 推导，前端 roleStatus 展示）。"""
 
     working = "working"
+    busy_other_cycle = "busy_other_cycle"
     closed = "closed"
     done = "done"
     rework = "rework"

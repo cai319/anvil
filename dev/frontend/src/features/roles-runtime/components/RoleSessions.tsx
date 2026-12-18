@@ -61,6 +61,7 @@ export function RoleSessions({
     runs: createRequestScope(), runtimes: createRequestScope(),
     subagents: createRequestScope(), logs: createRequestScope(),
     timelines: createRequestScope(), manifests: createRequestScope(),
+    focus: createRequestScope(),
   }).current;
   const [expanded, setExpanded] = useState<string | null>(null);
   // 没有本任务 run 时仍允许展开运行时上下文（角色可能正在别的 task/slice 工作）。
@@ -72,6 +73,9 @@ export function RoleSessions({
   const [subagentHistory, setSubagentHistory] =
     useState<Record<string, SubagentRecord[]>>({});
   const [runtimes, setRuntimes] = useState<Record<string, RoleRuntimeStatus>>({});
+  const [focusedLoad, setFocusedLoad] = useState<{
+    key: string; states: Record<string, TaskRoleState>;
+  }>({ key: "", states: {} });
   // 参与角色 + planner（通常是 Cindy）：planner 也可能同时服务多个任务。
   const slugs = Array.from(new Set([
     ...(task.assignees?.length
@@ -155,6 +159,36 @@ export function RoleSessions({
   useEffect(() => {
     if (isPageVisible()) load();
   }, [task.id, task.status, slugKey, expanded]);
+
+  const focusKey = focus && focus.sliceKey !== null
+    ? `${task.id}:${focus.role}:${focus.sliceKey}`
+    : null;
+  // Focus mode asks the server for the per-cycle projection instead of
+  // reusing task-level states and appending the wrong cycle detail.
+  useEffect(() => {
+    const scope = loadScopes.focus;
+    if (!focusKey || !focus || focus.sliceKey === null) {
+      scope.cancel();
+      setFocusedLoad({ key: "", states: {} });
+      return undefined;
+    }
+    const request = scope.begin();
+    const cycleKey = focus.sliceKey;
+    api.getTaskRoleStates(task.id, {
+      cycleKey,
+      signal: request.signal,
+    }).then((res) => {
+      if (!request.isCurrent()) return;
+      const states: Record<string, TaskRoleState> = {};
+      for (const row of res.roles ?? []) states[row.role_slug] = row;
+      setFocusedLoad({ key: focusKey, states });
+    }).catch((error) => {
+      if (!request.isCurrent() || isAbortError(error)) return;
+      setFocusedLoad({ key: focusKey, states: {} });
+    });
+    return () => scope.cancel();
+  }, [task.id, focusKey, focus?.sliceKey, loadScopes]);
+  const focusedStates = focusedLoad.key === focusKey ? focusedLoad.states : {};
 
   useLiveRefresh(load, {
     scope: `task:${task.id}`,
@@ -335,7 +369,11 @@ export function RoleSessions({
         const returnPending = dispatches.some(
           (d) => d.target_role === slug
             && (d.status === "return_ready" || d.status === "returning"));
-        const serverState = roleStates[slug];
+        const isFocusedRole = focus?.role === slug;
+        const serverState = isFocusedRole
+          ? focusedStates[slug]
+          : roleStates[slug];
+        const focusCycleKey = isFocusedRole ? (focus?.sliceKey ?? null) : undefined;
         let state = serverState
           ? roleStatusFromServer({
               ...serverState,
@@ -347,7 +385,8 @@ export function RoleSessions({
               runtime: rt,
               workflow,
               relatedTaskIds,
-              sliceKey: wfSlice,
+              sliceKey: isFocusedRole ? focusCycleKey : wfSlice,
+              focusCycleKey,
               runStatus: run?.status ?? null,
               returnPending,
             });
@@ -362,9 +401,22 @@ export function RoleSessions({
         const ctxOpen = expandedCtx === slug;
         const isOpen = runOpen || ctxOpen;
         let detail = state.detail;
-        const ctxCycle = ctxHere?.cycle_key ?? null;
-        if (state.key === "working" && ctxCycle) {
-          detail += ` · ${CYCLE_TERM} ${ctxCycle}`;
+        if (state.key === "working") {
+          const workingCycle = state.workingCycleKey
+            ?? serverState?.working_cycle_key
+            ?? serverState?.current_cycle_key
+            ?? rt?.current_cycle_key
+            ?? null;
+          const workingStep = state.workingStepId
+            ?? serverState?.working_step_id
+            ?? rt?.current_step_id
+            ?? null;
+          if (workingCycle && !detail.includes(`${CYCLE_TERM} ${workingCycle}`)) {
+            detail += ` · ${CYCLE_TERM} ${workingCycle}`;
+          }
+          if (workingStep && !detail.includes(`步骤 ${workingStep}`)) {
+            detail += ` · 步骤 ${workingStep}`;
+          }
         } else if (state.key === "idle" && ctxHere?.last_active_at) {
           detail += ` · ${formatShort(ctxHere.last_active_at)}`;
         } else if (state.key === "queued" && queuedHere > 0) {

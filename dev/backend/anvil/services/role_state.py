@@ -75,6 +75,46 @@ def _workflow_signal(steps: list[dict], role: str, slice_key: str | None,
     }
 
 
+def _runtime_address(runtime: dict[str, Any], steps: list[dict]) -> dict[str, Any]:
+    """Resolve where the runtime is currently executing (cycle/slice/step)."""
+    step_id = runtime.get("current_step_id")
+    slice_id = runtime.get("current_slice_id") or runtime.get("context_slice_id")
+    cycle = runtime.get("current_cycle_key") or runtime.get("current_slice_key")
+    ctx_cycle = runtime.get("context_cycle_key") or runtime.get("context_slice_key")
+    step = None
+    if step_id:
+        step = next(
+            (s for s in steps if str(s.get("step_id")) == str(step_id)), None)
+    step_cycle = step.get("cycle_key") if step else None
+    if not cycle:
+        cycle = step_cycle or ctx_cycle
+    if slice_id is None and step_id is not None:
+        slice_id = step_id
+    return {
+        "cycle": cycle or None,
+        "slice_id": slice_id,
+        "step_id": step_id,
+    }
+
+
+def _focus_matches(
+    *,
+    focus_cycle_key: str | None,
+    focus_slice_id: str | None,
+    address: dict[str, Any],
+) -> bool:
+    if focus_slice_id is not None:
+        if address["slice_id"] is not None or address["step_id"] is not None:
+            wanted = str(focus_slice_id)
+            return wanted in {
+                str(address["slice_id"]), str(address["step_id"])}
+        if focus_cycle_key is None:
+            return False
+    if focus_cycle_key is not None:
+        return address["cycle"] == focus_cycle_key
+    return False
+
+
 def derive_task_role_state(
     *,
     task_status: str,
@@ -90,18 +130,35 @@ def derive_task_role_state(
     has_context: bool,
     pending_decision: bool = False,
     slice_id: str | None = None,
+    focus_cycle_key: str | None = None,
+    focus_slice_id: str | None = None,
 ) -> dict[str, Any]:
-    """返回 {state, queued, working_here, busy_elsewhere}。状态优先级与前端一致。"""
+    """返回 {state, queued, working_here, busy_elsewhere, ...}。状态优先级与前端一致。"""
     signal = _workflow_signal(steps, role, slice_key, slice_id=slice_id)
     related = set(related_task_ids)
     busy = bool(runtime.get("alive") and runtime.get("status") == "busy")
     busy_task = runtime.get("current_task_id")
-    working_here = bool(
-        (busy and busy_task in related)
-        or (runtime.get("alive") and runtime.get("context_task_id") in related
-            and signal["running"])
+    busy_same_task = bool(busy and busy_task in related)
+    context_here = bool(
+        runtime.get("alive") and runtime.get("context_task_id") in related
+        and signal["running"]
     )
+    address = _runtime_address(runtime, steps)
+    focus_active = focus_cycle_key is not None or focus_slice_id is not None
+    matches_focus = True
+    if focus_active:
+        matches_focus = _focus_matches(
+            focus_cycle_key=focus_cycle_key,
+            focus_slice_id=focus_slice_id,
+            address=address,
+        )
+    working_here = bool((busy_same_task or context_here) and matches_focus)
+    busy_other_cycle = bool(
+        focus_active and busy_same_task and not matches_focus)
     busy_elsewhere = bool(busy and busy_task and busy_task not in related)
+    active_on_task = busy_same_task or context_here
+    working_cycle_key = address["cycle"] if active_on_task else None
+    working_step_id = address["step_id"] if active_on_task else None
     queued = sum(
         1 for item in (runtime.get("queue") or [])
         if item.get("task_id") in related
@@ -126,6 +183,8 @@ def derive_task_role_state(
 
     if working_here:
         state = "working"
+    elif busy_other_cycle:
+        state = "busy_other_cycle"
     elif task_closed:
         state = "closed"
     elif task_done:
@@ -160,6 +219,10 @@ def derive_task_role_state(
         "queued": queued,
         "working_here": working_here,
         "busy_elsewhere": busy_elsewhere,
+        "busy_other_cycle": busy_other_cycle,
+        "working_cycle_key": working_cycle_key,
+        "current_cycle_key": working_cycle_key,
+        "working_step_id": working_step_id,
     }
 
 
@@ -214,8 +277,14 @@ def _task_contexts(conn, role: str, task_id: str) -> list[dict]:
 
 def task_role_states(conn, task_id: str, manager=None, *,
                      runtime_cache: dict[str, dict] | None = None,
-                     contexts_cache: dict[str, list[dict]] | None = None) -> list[dict]:
-    """任务内每个角色一份 {role_slug, state, queued, working_here, busy_elsewhere}。"""
+                     contexts_cache: dict[str, list[dict]] | None = None,
+                     cycle_key: str | None = None,
+                     slice_id: str | None = None) -> list[dict]:
+    """任务内每个角色一份状态；可选按 Cycle/Slice 聚焦。
+
+    聚焦时角色只在本 Cycle 执行才显示 ``working``；同任务其他 Cycle 忙返回
+    ``busy_other_cycle`` 并附实际所在 Cycle/步骤；未传聚焦参数保持任务级兼容。
+    """
     from . import tasks as tasks_service
     from . import workflow as workflow_service
 
@@ -237,6 +306,13 @@ def task_role_states(conn, task_id: str, manager=None, *,
         pass
     related.update(
         d["target_task_id"] for d in dispatches if d.get("target_task_id"))
+
+    focus_active = cycle_key is not None or slice_id is not None
+    focus_cycle_key = cycle_key
+    if focus_active and focus_cycle_key is None and slice_id is not None:
+        focus_step = next(
+            (s for s in steps if str(s.get("step_id")) == str(slice_id)), None)
+        focus_cycle_key = focus_step.get("cycle_key") if focus_step else None
 
     runs = [dict(r) for r in conn.execute(
         "SELECT id, role_slug, status, started_at, cycle_key, workflow_id, step_id "
@@ -291,12 +367,18 @@ def task_role_states(conn, task_id: str, manager=None, *,
             latest_run = next((r for r in runs if r["id"] == current_run_id), None)
             run_status = latest_run["status"] if latest_run else None
         if run_status is None:
-            role_runs = [
-                r for r in runs if r.get("role_slug") == role
-                and (not contexts
-                     or (r.get("cycle_key") or None)
-                     == (wf_slice or None))
-            ]
+            if focus_active:
+                role_runs = [
+                    r for r in runs if r.get("role_slug") == role
+                    and (r.get("cycle_key") or None) == focus_cycle_key
+                ]
+            else:
+                role_runs = [
+                    r for r in runs if r.get("role_slug") == role
+                    and (not contexts
+                         or (r.get("cycle_key") or None)
+                         == (wf_slice or None))
+                ]
             # 角色有 workflow 步骤时，步骤状态是权威事实；不要被后来的回复/mention
             # run 覆盖（例如后端重启把一条已发出回复的 mention run 标成 failed，
             # 会让已 approved 的角色无端显示“失败，需要处理”）。
@@ -308,7 +390,7 @@ def task_role_states(conn, task_id: str, manager=None, *,
             }
             step_runs = [r for r in role_runs if str(r.get("id")) in step_run_ids]
             candidates = step_runs or role_runs
-            if not candidates:
+            if not candidates and not focus_active:
                 candidates = [r for r in runs if r.get("role_slug") == role]
             candidates.sort(
                 key=lambda r: str(r.get("started_at") or ""), reverse=True)
@@ -320,9 +402,14 @@ def task_role_states(conn, task_id: str, manager=None, *,
         pending_run = None
         if current_run_id and runtime.get("current_task_id") == task_id:
             pending_run = next((r for r in runs if r["id"] == current_run_id), None)
+        if (focus_active and pending_run is not None
+                and (pending_run.get("cycle_key") or None) != focus_cycle_key):
+            pending_run = None
         if pending_run is None:
             role_runs = sorted(
-                (r for r in runs if r.get("role_slug") == role),
+                (r for r in runs if r.get("role_slug") == role
+                 and (not focus_active
+                      or (r.get("cycle_key") or None) == focus_cycle_key)),
                 key=lambda r: str(r.get("started_at") or ""), reverse=True)
             pending_run = role_runs[0] if role_runs else None
         pending_decision = False
@@ -342,14 +429,16 @@ def task_role_states(conn, task_id: str, manager=None, *,
             workflow_status=(workflow or {}).get("status"),
             steps=steps,
             role=role,
-            slice_key=wf_slice,
-            slice_id=wf_slice_id,
+            slice_key=focus_cycle_key if focus_active else wf_slice,
+            slice_id=slice_id if focus_active else wf_slice_id,
             run_status=run_status,
             return_pending=return_pending,
             runtime=runtime,
             related_task_ids=related,
             has_context=has_context,
             pending_decision=pending_decision,
+            focus_cycle_key=focus_cycle_key if focus_active else None,
+            focus_slice_id=slice_id if focus_active else None,
         )
         out.append({"role_slug": role, **derived})
     return out

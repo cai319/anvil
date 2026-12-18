@@ -365,7 +365,8 @@ Success status: `200`, content type `application/json`, schema `TaskRoleStatesBa
         "state": "working",
         "queued": 1,
         "working_here": true,
-        "busy_elsewhere": true
+        "busy_elsewhere": true,
+        "busy_other_cycle": true
       }
     ]
   }
@@ -3557,6 +3558,8 @@ Success status: `200`, content type `application/json`, schema `object`
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
 | `tid` | path | yes | `string` | - |
+| `cycle_key` | query | no | `string \| null` | - |
+| `slice_id` | query | no | `string \| null` | - |
 
 #### Request
 
@@ -3577,7 +3580,8 @@ Success status: `200`, content type `application/json`, schema `TaskRoleStatesOu
       "state": "working",
       "queued": 1,
       "working_here": true,
-      "busy_elsewhere": true
+      "busy_elsewhere": true,
+      "busy_other_cycle": true
     }
   ]
 }
