@@ -12,6 +12,8 @@ tests/
 ├── conftest.py            共享 fixture（app/testclient/临时 SQLite/鉴权/种子数据）
 ├── api/                   L2：FastAPI 集成测试（httpx + ASGITransport）
 ├── graph/                 调度器、render、checkpoint、协议与步骤测试
+├── runtime_model/         #468/#492 确定性执行模型：假时钟/角色执行器/运行时/故障注入、
+│                          随机交错与 SQLite busy/commit/crash/restart/lease/queue/迁移恢复
 ├── cli/                   L3：anvil CLI 契约（子进程 + mock 后端）
 └── test_*.py              顶层服务/单元测试（任务、角色、知识、RSI、问题板等）
 ```
@@ -33,6 +35,13 @@ pytest tests/ -q
 - 模型协作评测需要 `ANVIL_COLLAB_EVAL_CMD`；
 - v1.8x 性能/隔离门禁（`-m perf`）需要 `ANVIL_PERF=1`，默认套件跳过；
   见 `scripts/benchmarks/README.md` §11。
+- CLI 契约测试需要 `ANVIL_BIN`；`scripts/check_drift.py` 会自动回退到 checkout 的
+  `dev/.venv/bin/anvil` 或 PATH 中的 `anvil`。
+- 质量门禁（#492）：`dev/scripts/quality-gate.sh` 或分别运行 `scripts/check_drift.py`、
+  `scripts/check_regression_coverage.py --check`、`scripts/flaky_governance.py --check`、
+  `scripts/test_shard.py --check`、`scripts/check_perf_gate.py`。Flaky 测试登记在
+  `contracts/flaky_tests.json`，默认不使用 pytest 插件即可工作（空登记表为 no-op，
+  `tests/conftest.py` 的 collection hook 只对登记项加非严格 `xfail`）。
 
 只跑某个模块：
 

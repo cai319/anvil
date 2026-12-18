@@ -216,3 +216,17 @@ def get_workflow_step(conn, wid, step_id):
     from anvil.services import workflow as wf_service
     return next(s for s in wf_service.get_workflow(conn, wid)["steps"]
                 if s["step_id"] == step_id)
+
+
+# ---- #492 flaky quarantine hook ------------------------------------------
+
+
+def pytest_collection_modifyitems(config, items):
+    """Mark registered flaky tests as non-strict xfail (empty manifest = no-op)."""
+    try:
+        from scripts import flaky_governance
+    except Exception:  # noqa: BLE001 — plugin must never break collection
+        return
+    entries = flaky_governance.load_entries_for_pytest()
+    if entries:
+        flaky_governance.apply_quarantine(items, entries)
