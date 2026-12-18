@@ -13,7 +13,7 @@ Related generated docs: [Modules](MODULES.md) · [Configuration](CONFIG.md) · [
 | Module | Title | Owner | Files | Dependencies |
 |---|---|---|---:|---|
 | [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 27 | `cli`, `services`, `storage` |
-| [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 22 | `core_contracts` |
+| [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 24 | `core_contracts` |
 | [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
 | [`api`](MODULES.md#api) | HTTP API routers | API surface | 56 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
 | [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 226 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |

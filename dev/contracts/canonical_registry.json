@@ -333,7 +333,7 @@
           "name": "slice_key",
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
           "remove_in": "#242",
-          "path": "backend/anvil/db/schema.py"
+          "path": "backend/anvil/db/bootstrap.py"
         },
         {
           "surface": "api",
