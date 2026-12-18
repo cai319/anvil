@@ -25,7 +25,7 @@
 1. 把当前理解写成简报草稿 JSON（允许字段不全），执行 `anvil task clarify $ANVIL_TASK_ID --file <brief.json>` 更新草稿。
    简报字段：goal, true_intent, non_goals[], constraints[], acceptance[], assumptions[], weight(light|standard|strict), weight_rationale, plan_shape(flat|loop|auto), plan_shape_rationale, risks[]。
    acceptance 每条必须可验证（可命令/可观测），并能在规划时映射为 workflow 的出口准则；前置条件写入 constraints/assumptions（规划时转成入口准则），不要写成口号。禁止「达到约定比例」「符合预期」等没有口径的占位；必须给出数字、规则或引用来源。
-2. 执行 `anvil task mention $ANVIL_TASK_ID --to human --need-reply "<摘要>"`：用日常语言复述你的理解、推荐强度与计划形态、仍待确认的问题。只有确实收到/进度更新、不需要 human 回复时才不加 `--need-reply`（默认仅通知）。
+2. 执行 `anvil task mention $ANVIL_TASK_ID --to human "<摘要>"`：用日常语言复述你的理解、推荐强度与计划形态、仍待确认的问题。带合法 `anvil-questions` 块的消息会自动视为需要回复；进度更新或不需要 human 回复时默认仅通知即可，不要额外制造待办。
    - 普通追问轮：行动提示以「请回答这一题」为主；不要暗示现在可以签字。
    - 确认轮：以系统注入的当前问题状态与门控为准；只有门控允许确认时才提示「请点击「确认规划」」，不要自行宣称已可确认。
 3. 然后直接结束回合，等待 human 回复；不要创建草案、不要启动实现。

@@ -309,6 +309,11 @@ def _rank_candidates(conn: sqlite3.Connection, *, query_tokens: set[str],
             continue
         if not lesson.get("ready"):
             continue
+        lesson_fields = lesson.get("fields") or {}
+        if not knowledge_guard.safe_content(
+                lesson.get("title"), lesson.get("tldr"),
+                lesson.get("content"), *lesson_fields.values()):
+            continue
         if not pinned_lesson_allowed(pinned_index, lesson):
             continue
         item_repo = lesson.get("repo") or "shared"

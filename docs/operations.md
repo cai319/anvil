@@ -723,10 +723,12 @@ canonical、退休其余卡并在达标时批准 canonical；`keep-separate` 只
 `consolidation_state`，让提交回到普通审批流。两者都会关闭例外 todo 并写
 `outcome=review_merge|review_keep_separate` 的整合审计。
 
-上线顺序（发布口径 v1.87.2）：
+上线与回滚（v1.88.0 起默认 `enforce`）：
 
-1. **保持 shadow（默认）观察**。`ANVIL_LESSON_CONSOLIDATION_MODE=shadow` 时只写
-   append-only 审计（`action=lesson.consolidation`），不修改 `lessons` 任何行。
+1. **默认 enforce 生效**。作用域与质量门修复后，写入与每小时池任务会自动合并/替换
+   相似经验并自动批准无歧义新卡；质量不完整或含注入指令的卡不会被自动合并/批准。
+   需要回滚观察时设 `ANVIL_LESSON_CONSOLIDATION_MODE=shadow`：只写 append-only 审计
+   （`action=lesson.consolidation`），不修改 `lessons` 任何行。
 2. **只读 dry-run 核对存量**：
    ```bash
    anvil lesson dry-run --repo <name> --limit 200 --json   # 零写入，按 repo 分组
@@ -737,16 +739,15 @@ canonical、退休其余卡并在达标时批准 canonical；`keep-separate` 只
    ```
    每次只处理一个有界切片（默认 `LESSON_CONSOLIDATION_POOL_LIMIT=200`，按
    `(repo,id)` 轮转）；存量较大时重复执行直到 `scanned` 收敛。先跑 dry-run 核对差异。
-4. **转周期 job**：`scheduler_phases/maintenance.py` 每小时调用
+4. **周期 job**：`scheduler_phases/maintenance.py` 每小时调用
    `consolidate_pool`（`LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS=3600`），
-   同样受 pool limit 约束、按 repo 轮转。确认稳定后将
-   `ANVIL_LESSON_CONSOLIDATION_MODE=enforce` 作为长期默认。
+   同样受 pool limit 约束、按 repo 轮转。
 
 阈值与开关：
 
 | 配置 | 默认 | 含义 |
 | --- | --- | --- |
-| `ANVIL_LESSON_CONSOLIDATION_MODE` | `shadow` | `shadow` 只审计；`enforce` 执行合并/替换/自动批准 |
+| `ANVIL_LESSON_CONSOLIDATION_MODE` | `enforce` | `enforce` 执行合并/替换/自动批准；`shadow` 只审计（回滚） |
 | `ANVIL_LESSON_CONSOLIDATION_AUTO_APPROVE` | `1` | 质量门通过且无歧义的新卡自动批准 |
 | `ANVIL_LESSON_CONSOLIDATION_AUTO_MERGE_SCORE` | `0.85` | ≥ 0.85 自动合并/替换 |
 | `ANVIL_LESSON_CONSOLIDATION_AMBIGUOUS_SCORE` | `0.60` | 0.60–0.85 进例外队列；< 0.60 视为新卡 |

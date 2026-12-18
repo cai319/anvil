@@ -13,7 +13,8 @@ import sqlite3
 
 from .. import config
 from ..util import jdumps, jloads, new_id, now_iso
-from . import knowledge_repos, repo_knowledge, task_knowledge
+from . import (knowledge_guard, knowledge_quality, knowledge_repos,
+               repo_knowledge, task_knowledge)
 
 
 def _enabled() -> bool:
@@ -30,12 +31,49 @@ def _tags(task: dict) -> list[str]:
 
 
 def _binding(conn: sqlite3.Connection, task_id: str) -> dict | None:
-    row = conn.execute(
+    """Resolve the capture target binding.
+
+    A shared topic binding wins over a task-local binding: reusable experience
+    belongs in the repo scope even when the task also has a private local
+    knowledge repo. Only when no shared topic is bound does capture stay
+    task-scoped.
+    """
+    rows = conn.execute(
         "SELECT repo, repo_id, scope FROM task_knowledge_repos "
         "WHERE task_id=? AND status='applied' "
-        "ORDER BY is_primary DESC, score DESC, repo LIMIT 1",
-        (task_id,)).fetchone()
-    return dict(row) if row is not None else None
+        "ORDER BY is_primary DESC, score DESC, repo", (task_id,)).fetchall()
+    for row in rows:
+        if str(row["scope"] or "shared") == "shared":
+            return dict(row)
+    return dict(rows[0]) if rows else None
+
+
+def _capture_scope(conn: sqlite3.Connection, task: dict) -> tuple[str, str | None]:
+    """Return ``(target, repo)`` for the capture scope (repo or task)."""
+    binding = _binding(conn, task["id"])
+    if binding and str(binding.get("scope") or "shared") == "shared":
+        return "repo", str(binding.get("repo") or "") or None
+    if binding is None:
+        # Legacy tasks may carry a registered topic repo without an explicit
+        # binding row; keep the capture in that repo scope too.
+        repo = str(task.get("repo") or "").strip()
+        if repo and repo != "shared":
+            row = knowledge_repos.get(conn, repo)
+            if row is not None:
+                return "repo", str(row.get("display_name") or repo)
+    return "task", None
+
+
+def _quality_gate(kind: str, title: str, tldr: str, body: str,
+                  fields: dict) -> tuple[bool, dict]:
+    card = {
+        "kind": kind, "title": title, "tldr": tldr, "body_md": body,
+        "fields": fields, "status": "proposed",
+    }
+    quality = knowledge_quality.evaluate_row(card)
+    safe = knowledge_guard.safe_content(
+        title, tldr, body, *(str(value) for value in fields.values()))
+    return (not quality.get("blocking") and safe), quality
 
 
 def _claim(conn: sqlite3.Connection, task_id: str, trigger: str,
@@ -107,17 +145,19 @@ def _create_card(conn: sqlite3.Connection, task: dict, *,
                  trigger: str, trigger_key: str, source_event: str,
                  source_step_id: str | None = None,
                  actor: str | None = None) -> dict | None:
-    binding = _binding(conn, task["id"])
-    target = "repo" if binding and binding.get("scope") == "shared" else "task_temp"
+    fields = _capture_fields(task, kind, body, trigger, source_step_id)
+    ready, _quality = _quality_gate(kind, title, tldr, body, fields)
+    if not ready:
+        return None
+    target, repo = _capture_scope(conn, task)
     capture_id, fresh = _claim(conn, task["id"], trigger, trigger_key, target)
     if not fresh:
         return None
     tags = [*_tags(task), source_event]
-    fields = _capture_fields(task, kind, body, trigger, source_step_id)
     try:
         if target == "repo":
             card = repo_knowledge.create(
-                conn, binding["repo"], kind=kind, title=title, tldr=tldr,
+                conn, repo, kind=kind, title=title, tldr=tldr,
                 body_md=body, fields=fields, tags=tags, authority="reference",
                 status="proposed", source_task_id=task["id"],
                 source_step_id=source_step_id, source_role=actor,

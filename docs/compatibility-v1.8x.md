@@ -201,7 +201,7 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 | `anvil upgrade --migrate` | **仅 v5 可用**；v4/更早退出 3，提示离线转换，不写库；报告迁移状态 |
 | `anvil upgrade --doctor` | integrity/schema/migrations/备份目录/运行态对账 |
 | `anvil migrate-1.8x` | 离线 v4→v5：`--from/--to/--dry-run/--report/--quarantine/--reconcile/--no-reconcile/--import-native-sessions/--verify-native-sessions/--json` |
-| `anvil task mention --to human` | 1.81.8 默认仅通知；需要回复加 `--need-reply`，正式拍板用 `--decision`，草案就绪用 `--park` |
+| `anvil task mention --to human` | 1.81.8 默认仅通知；执行期先角色协商/本地重试，只有真实 gating 才加 `--need-reply`（非 gating 会被降级为通知/本地恢复/角色协商，不生成阻塞待办）；正式 slice 决策用 `--decision`（仅 slice run 执行角色，L1 永不降级）；草案/审批就绪用 `--park` |
 | `anvil task mention --to a --to b --to c` | 1.83.3 `--to` 可重复：一次请求只写一条消息，每个收件人一行 delivery |
 | `anvil task mention --to <requester> --request-id <id>` | 1.86.1 精确结算指定 @ 请求并回到请求方提问上下文；无 `--request-id` 时仅在唯一 open 请求下自动匹配 |
 

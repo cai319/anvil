@@ -86,7 +86,7 @@ STEP_FINDING_PROTOCOL = FINDING_WRITE_PROTOCOL + (
 ACCEPTANCE_STEP_PROTOCOL = prompt_text("stages/acceptance-step")
 
 PLANNING_PROTOCOL = (
-    prompt_text("stages/planning")
+    prompt_text("stages/planning").rstrip("\n")
 ) + "\n\n" + HUMAN_COMMUNICATION_PROTOCOL + "\n" + ROLE_DIALOGUE_PROTOCOL
 
 # 规划前澄清协议：只澄清意图、产出任务简报；不规划、不实现、不建草案。

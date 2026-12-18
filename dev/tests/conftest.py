@@ -52,6 +52,53 @@ def _isolate_data_dirs(tmp_path, monkeypatch):
     return data
 
 
+# Tests written before #484 (default role snapshot pinning) create runs for
+# roles that were never published, exercising orthogonal seams. They opt out
+# of the default cutover explicitly; pinning/default behavior tests are not
+# listed here and run with the production default.
+_LEGACY_UNPINNED_TEST_MODULES = frozenset({
+    "test_autoheal.py",
+    "test_child_tasks.py",
+    "test_claim_work_class.py",
+    "test_clarification.py",
+    "test_daemon.py",
+    "test_delivery_queue.py",
+    "test_dispatch_policy.py",
+    "test_dispatch_task.py",
+    "test_deferred_projection.py",
+    "test_per_slice_context.py",
+    "test_performance_metrics.py",
+    "test_prompt_context.py",
+    "test_quota_resume_recovery.py",
+    "test_recovery_phase1.py",
+    "test_recovery_phase4.py",
+    "test_restart_auto_resume.py",
+    "test_role_session_reset.py",
+    "test_role_memory_governance.py",
+    "test_rollback_flags.py",
+    "test_run_delivery_retry.py",
+    "test_run_restart_classification.py",
+    "test_runs_api.py",
+    "test_runtime_env_failfast.py",
+    "test_runtime_quota_circuit.py",
+    "test_sandbox_supervisor.py",
+    "test_stage_slot.py",
+    "test_status_write_dedup.py",
+    "test_step_less_admission.py",
+    "test_step_watchdog.py",
+    "test_task_concurrency.py",
+    "test_task_execution_gates.py",
+    "test_workflow.py",
+})
+
+
+@pytest.fixture(autouse=True)
+def _legacy_unpinned_runs(request, monkeypatch):
+    if os.path.basename(str(request.fspath)) in _LEGACY_UNPINNED_TEST_MODULES:
+        from anvil import config as app_config
+        monkeypatch.setattr(app_config, "ROLE_SNAPSHOT_PINNING_ENABLED", False)
+
+
 @pytest.fixture(autouse=True)
 def _reset_feature_flags():
     """功能开关是进程级 config；每个用例前后恢复启动默认值，避免跨用例泄漏。"""

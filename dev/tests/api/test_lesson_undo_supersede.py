@@ -41,7 +41,10 @@ async def test_undo_supersede_route_restores_the_old_card(client, app):
             action="supersede", candidate_ids=("L-NEW",),
             supersede_ids=("L-OLD",), score=0.9, mode="enforce")
         lesson_consolidation.apply_decision(
-            conn, decision, candidate={"id": "L-NEW", "repo": "shared"},
+            conn, decision,
+            candidate={"id": "L-NEW", "repo": "shared", "title": "标题 L-NEW",
+                       "tldr": "摘要", "content": "L-NEW 正文",
+                       "fields": LESSON_FIELDS},
             commit=True)
     finally:
         conn.close()

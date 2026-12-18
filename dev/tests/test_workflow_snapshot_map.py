@@ -328,10 +328,10 @@ def test_workflow_creation_keeps_unpinned_when_cutover_flag_is_off(
         conn.close()
 
 
-def test_unpublished_role_is_an_explicit_unpinned_entry(tmp_path):
-    """Migration compatibility: a Role with no publish pointer is recorded as
-    an explicit `unpinned` entry (not silently omitted), so the run keeps the
-    legacy live path instead of failing as 'outside the map'."""
+def test_unpublished_role_is_sealed_and_pinned_for_new_workflow(tmp_path):
+    """#484: new workflows no longer emit `unpinned` entries. An unpublished
+    Role is sealed into an initial published snapshot at workflow creation and
+    the run is pinned to it."""
     conn = _conn(tmp_path)
     try:
         _seed_role(conn, "alpha")  # never published
@@ -339,14 +339,14 @@ def test_unpublished_role_is_an_explicit_unpinned_entry(tmp_path):
         wf = wf_service.create_workflow(conn, "T1", WF_ALPHA)
 
         wf_map = _stored_map(conn, wf["id"])
-        assert wf_map["alpha"]["status"] == "unpinned"
-        assert wf_map["alpha"]["version"] is None
+        assert wf_map["alpha"]["status"] == "pinned"
+        assert wf_map["alpha"]["version"] is not None
 
         run = runs_service.create_run(
             conn, "alpha", "T1", workflow_id=wf["id"], step_id="S1",
             origin="step")
         assert run["status"] == "created"
-        assert run["role_snapshot_version"] is None
-        assert run["role_snapshot_status"] == "unpinned"
+        assert run["role_snapshot_version"] == wf_map["alpha"]["version"]
+        assert run["role_snapshot_status"] == "pinned"
     finally:
         conn.close()
