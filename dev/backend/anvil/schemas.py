@@ -515,6 +515,30 @@ class SliceCriteriaOut(BaseModel):
     warning: str | None = None
 
 
+class WorkflowBlockedPredecessorOut(BaseModel):
+    """#497: queued Slice and the predecessor chain blocking it.
+
+    ``direct_*`` is the readiness predecessor (same Lane or failed
+    dependency); ``failed_*`` is the upstream failed/retrying Slice that
+    ultimately holds the Lane.
+    """
+
+    slice_id: str
+    logical_step_id: str | None = None
+    reason: str
+    direct_slice_id: str | None = None
+    direct_cycle_key: str | None = None
+    direct_logical_step_id: str | None = None
+    direct_status: str | None = None
+    failed_slice_id: str | None = None
+    failed_cycle_key: str | None = None
+    failed_logical_step_id: str | None = None
+    failed_status: str | None = None
+    failed_failure_reason: str | None = None
+    failed_next_retry_at: str | None = None
+    failed_retrying: bool = False
+
+
 class WorkflowSliceOut(BaseModel):
     """一个 slice（workflow_steps 行）；不含多个逻辑 step。"""
 
@@ -553,6 +577,13 @@ class WorkflowSliceOut(BaseModel):
     rework_count: int = 0
     feedback: str | None = None
     ever_done: bool = False
+    # #497: failure/retry + Lane queue attention.
+    failure_reason: str | None = None
+    next_retry_at: str | None = None
+    recovery_count: int = 0
+    failure_state: Literal["failed", "retrying"] | None = None
+    attention_kind: Literal["failed", "retrying", "lane_queued"] | None = None
+    blocked_predecessor: WorkflowBlockedPredecessorOut | None = None
 
 
 class WorkflowCycleOut(BaseModel):
@@ -568,6 +599,29 @@ class WorkflowCycleOut(BaseModel):
     rework_round: int = 0
     rework_in_progress: bool = False
     pending_decision_count: int = 0
+    # #497: attention (active/rework/failed/retrying/Lane queued) + readiness.
+    active: bool = False
+    attention: bool = False
+    attention_kind: Literal[
+        "failed", "retrying", "lane_queued", "rework", "active"
+    ] | None = None
+    attention_states: list[str] = Field(default_factory=list)
+    failed: bool = False
+    retrying: bool = False
+    lane_queued: bool = False
+    failed_slice_count: int = 0
+    retrying_slice_count: int = 0
+    lane_queued_slice_count: int = 0
+    active_slice_count: int = 0
+    ready_slice_count: int = 0
+    ready: bool = False
+    failed_slice_ids: list[str] = Field(default_factory=list)
+    retrying_slice_ids: list[str] = Field(default_factory=list)
+    lane_queued_slice_ids: list[str] = Field(default_factory=list)
+    active_slice_ids: list[str] = Field(default_factory=list)
+    next_retry_at: str | None = None
+    blocked_predecessors: list[WorkflowBlockedPredecessorOut] = Field(
+        default_factory=list)
     # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
     delivers: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
@@ -596,6 +650,27 @@ class WorkflowLoopOut(BaseModel):
     rework_in_progress_count: int = 0
     rework_round: int = 0
     pending_decision_count: int = 0
+    # #497: all attention Cycles + scheduling facts derived from Lane/ready/DAG.
+    attention_cycle_keys: list[str] = Field(default_factory=list)
+    active_cycle_keys: list[str] = Field(default_factory=list)
+    attention_cycle_count: int = 0
+    active_cycle_count: int = 0
+    failed_cycle_keys: list[str] = Field(default_factory=list)
+    retrying_cycle_keys: list[str] = Field(default_factory=list)
+    lane_queued_cycle_keys: list[str] = Field(default_factory=list)
+    rework_cycle_keys: list[str] = Field(default_factory=list)
+    running_cycle_keys: list[str] = Field(default_factory=list)
+    ready_cycle_keys: list[str] = Field(default_factory=list)
+    failed_cycle_count: int = 0
+    retrying_cycle_count: int = 0
+    lane_queued_cycle_count: int = 0
+    rework_cycle_count: int = 0
+    running_cycle_count: int = 0
+    ready_cycle_count: int = 0
+    ready_slice_count: int = 0
+    parallel_capable: bool = False
+    blocked_predecessors: list[WorkflowBlockedPredecessorOut] = Field(
+        default_factory=list)
 
 
 class WorkflowSlicesOut(BaseModel):
@@ -610,6 +685,18 @@ class WorkflowSlicesOut(BaseModel):
     total_count: int = 0
     rework_in_progress_count: int = 0
     aggregate_status: str = "pending"
+    # #497: all attention Cycles across the workflow.
+    attention_cycle_keys: list[str] = Field(default_factory=list)
+    active_cycle_keys: list[str] = Field(default_factory=list)
+    attention_cycle_count: int = 0
+    active_cycle_count: int = 0
+    failed_cycle_count: int = 0
+    retrying_cycle_count: int = 0
+    lane_queued_cycle_count: int = 0
+    rework_cycle_count: int = 0
+    running_cycle_count: int = 0
+    ready_cycle_count: int = 0
+    parallel_capable: bool = False
     # WaitFacts (#433): workflow-level human wait fact.
     waiting_for_human: bool = False
     waiting_reason: str | None = None

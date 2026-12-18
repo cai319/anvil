@@ -18022,6 +18022,47 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * WorkflowBlockedPredecessorOut
+         * @description #497: queued Slice and the predecessor chain blocking it.
+         *
+         *     ``direct_*`` is the readiness predecessor (same Lane or failed
+         *     dependency); ``failed_*`` is the upstream failed/retrying Slice that
+         *     ultimately holds the Lane.
+         */
+        WorkflowBlockedPredecessorOut: {
+            /** Slice Id */
+            slice_id: string;
+            /** Logical Step Id */
+            logical_step_id?: string | null;
+            /** Reason */
+            reason: string;
+            /** Direct Slice Id */
+            direct_slice_id?: string | null;
+            /** Direct Cycle Key */
+            direct_cycle_key?: string | null;
+            /** Direct Logical Step Id */
+            direct_logical_step_id?: string | null;
+            /** Direct Status */
+            direct_status?: string | null;
+            /** Failed Slice Id */
+            failed_slice_id?: string | null;
+            /** Failed Cycle Key */
+            failed_cycle_key?: string | null;
+            /** Failed Logical Step Id */
+            failed_logical_step_id?: string | null;
+            /** Failed Status */
+            failed_status?: string | null;
+            /** Failed Failure Reason */
+            failed_failure_reason?: string | null;
+            /** Failed Next Retry At */
+            failed_next_retry_at?: string | null;
+            /**
+             * Failed Retrying
+             * @default false
+             */
+            failed_retrying: boolean;
+        };
         /** WorkflowCycleOut */
         WorkflowCycleOut: {
             /** Cycle Key */
@@ -18070,6 +18111,77 @@ export interface components {
              * @default 0
              */
             pending_decision_count: number;
+            /**
+             * Active
+             * @default false
+             */
+            active: boolean;
+            /**
+             * Attention
+             * @default false
+             */
+            attention: boolean;
+            /** Attention Kind */
+            attention_kind?: ("failed" | "retrying" | "lane_queued" | "rework" | "active") | null;
+            /** Attention States */
+            attention_states?: string[];
+            /**
+             * Failed
+             * @default false
+             */
+            failed: boolean;
+            /**
+             * Retrying
+             * @default false
+             */
+            retrying: boolean;
+            /**
+             * Lane Queued
+             * @default false
+             */
+            lane_queued: boolean;
+            /**
+             * Failed Slice Count
+             * @default 0
+             */
+            failed_slice_count: number;
+            /**
+             * Retrying Slice Count
+             * @default 0
+             */
+            retrying_slice_count: number;
+            /**
+             * Lane Queued Slice Count
+             * @default 0
+             */
+            lane_queued_slice_count: number;
+            /**
+             * Active Slice Count
+             * @default 0
+             */
+            active_slice_count: number;
+            /**
+             * Ready Slice Count
+             * @default 0
+             */
+            ready_slice_count: number;
+            /**
+             * Ready
+             * @default false
+             */
+            ready: boolean;
+            /** Failed Slice Ids */
+            failed_slice_ids?: string[];
+            /** Retrying Slice Ids */
+            retrying_slice_ids?: string[];
+            /** Lane Queued Slice Ids */
+            lane_queued_slice_ids?: string[];
+            /** Active Slice Ids */
+            active_slice_ids?: string[];
+            /** Next Retry At */
+            next_retry_at?: string | null;
+            /** Blocked Predecessors */
+            blocked_predecessors?: components["schemas"]["WorkflowBlockedPredecessorOut"][];
             /** Delivers */
             delivers?: string[];
             /** Acceptance */
@@ -18277,6 +18389,74 @@ export interface components {
              * @default 0
              */
             pending_decision_count: number;
+            /** Attention Cycle Keys */
+            attention_cycle_keys?: string[];
+            /** Active Cycle Keys */
+            active_cycle_keys?: string[];
+            /**
+             * Attention Cycle Count
+             * @default 0
+             */
+            attention_cycle_count: number;
+            /**
+             * Active Cycle Count
+             * @default 0
+             */
+            active_cycle_count: number;
+            /** Failed Cycle Keys */
+            failed_cycle_keys?: string[];
+            /** Retrying Cycle Keys */
+            retrying_cycle_keys?: string[];
+            /** Lane Queued Cycle Keys */
+            lane_queued_cycle_keys?: string[];
+            /** Rework Cycle Keys */
+            rework_cycle_keys?: string[];
+            /** Running Cycle Keys */
+            running_cycle_keys?: string[];
+            /** Ready Cycle Keys */
+            ready_cycle_keys?: string[];
+            /**
+             * Failed Cycle Count
+             * @default 0
+             */
+            failed_cycle_count: number;
+            /**
+             * Retrying Cycle Count
+             * @default 0
+             */
+            retrying_cycle_count: number;
+            /**
+             * Lane Queued Cycle Count
+             * @default 0
+             */
+            lane_queued_cycle_count: number;
+            /**
+             * Rework Cycle Count
+             * @default 0
+             */
+            rework_cycle_count: number;
+            /**
+             * Running Cycle Count
+             * @default 0
+             */
+            running_cycle_count: number;
+            /**
+             * Ready Cycle Count
+             * @default 0
+             */
+            ready_cycle_count: number;
+            /**
+             * Ready Slice Count
+             * @default 0
+             */
+            ready_slice_count: number;
+            /**
+             * Parallel Capable
+             * @default false
+             */
+            parallel_capable: boolean;
+            /** Blocked Predecessors */
+            blocked_predecessors?: components["schemas"]["WorkflowBlockedPredecessorOut"][];
         };
         /** WorkflowMetricsDecisionsOut */
         WorkflowMetricsDecisionsOut: {
@@ -18841,6 +19021,20 @@ export interface components {
              * @default false
              */
             ever_done: boolean;
+            /** Failure Reason */
+            failure_reason?: string | null;
+            /** Next Retry At */
+            next_retry_at?: string | null;
+            /**
+             * Recovery Count
+             * @default 0
+             */
+            recovery_count: number;
+            /** Failure State */
+            failure_state?: ("failed" | "retrying") | null;
+            /** Attention Kind */
+            attention_kind?: ("failed" | "retrying" | "lane_queued") | null;
+            blocked_predecessor?: components["schemas"]["WorkflowBlockedPredecessorOut"] | null;
         };
         /** WorkflowSlicesOut */
         WorkflowSlicesOut: {
@@ -18879,6 +19073,55 @@ export interface components {
              * @default pending
              */
             aggregate_status: string;
+            /** Attention Cycle Keys */
+            attention_cycle_keys?: string[];
+            /** Active Cycle Keys */
+            active_cycle_keys?: string[];
+            /**
+             * Attention Cycle Count
+             * @default 0
+             */
+            attention_cycle_count: number;
+            /**
+             * Active Cycle Count
+             * @default 0
+             */
+            active_cycle_count: number;
+            /**
+             * Failed Cycle Count
+             * @default 0
+             */
+            failed_cycle_count: number;
+            /**
+             * Retrying Cycle Count
+             * @default 0
+             */
+            retrying_cycle_count: number;
+            /**
+             * Lane Queued Cycle Count
+             * @default 0
+             */
+            lane_queued_cycle_count: number;
+            /**
+             * Rework Cycle Count
+             * @default 0
+             */
+            rework_cycle_count: number;
+            /**
+             * Running Cycle Count
+             * @default 0
+             */
+            running_cycle_count: number;
+            /**
+             * Ready Cycle Count
+             * @default 0
+             */
+            ready_cycle_count: number;
+            /**
+             * Parallel Capable
+             * @default false
+             */
+            parallel_capable: boolean;
             /**
              * Waiting For Human
              * @default false

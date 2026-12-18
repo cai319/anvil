@@ -4,7 +4,7 @@ import {
   STATUS_META, cycleDisplayMeta, displayStepMeta,
   type WorkflowViewModel,
 } from "../model/workflowViewModel";
-import { CYCLE_TERM, LOOP_TERM } from "../model/sliceModel";
+import { LOOP_TERM } from "../model/sliceModel";
 import { Icon } from "../../../shared/ui/Icon";
 import { layoutWorkflowGraph } from "../model/workflowGraphModel";
 import { WorkflowGraphCanvas } from "./WorkflowGraphCanvas";
@@ -174,7 +174,7 @@ export function WorkflowGraph({ viewModel, roles, busy, readOnly = false, suspen
       {parallelLoops.length > 0 && (
         <p className="muted wf-concurrency-note">
           并行{LOOP_TERM}：{parallelLoops.map((entry) => entry.loop_id).join("、")}
-          （后端声明未阻塞的{CYCLE_TERM}可同时推进）
+          （按就绪/活跃迭代与 Lane/依赖事实可同时推进）
         </p>
       )}
 

@@ -12,7 +12,8 @@ import {
   waitingFactTitle,
   type WorkflowViewModel,
 } from "../model/workflowViewModel";
-import { LOOP_TERM, SLICE_TERM } from "../model/sliceModel";
+import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../model/sliceModel";
+import { CycleAttentionList } from "./CycleAttentionList";
 import { workflowStatusLabel } from "../../../shared/domain/statusPresentation";
 import { formatDuration } from "../../../shared/ui/time";
 import { Icon } from "../../../shared/ui/Icon";
@@ -64,7 +65,8 @@ function WorkflowSummaryImpl({ workflow, taskStatus, metrics, diff, viewModel }:
           </span>
         )}
         {loopConcurrency.length > 0 && (
-          <span className="chip wf-summary-loops" title={`${LOOP_TERM}及其并发方式来自 slices 读模型`}>
+          <span className="chip wf-summary-loops"
+            title="并发按活跃/就绪迭代与 Lane/依赖事实派生，不采用遗留 concurrency 字段">
             {LOOP_TERM} {loopConcurrency.length}
             {parallelLoops.length > 0 && ` · 并行 ${parallelLoops.length}`}
           </span>
@@ -92,6 +94,21 @@ function WorkflowSummaryImpl({ workflow, taskStatus, metrics, diff, viewModel }:
             title={waitingFactTitle(viewModel)}>
             {WAITING_HUMAN_META.label}
           </span>
+        )}
+        {(viewModel.attention_cycles?.length ?? 0) > 0 && (
+          <div className="wf-summary-attention">
+            <div className="wf-attention-head">
+              <span className="wf-attention-title">
+                关注{CYCLE_TERM} {viewModel.attention_cycles.length}
+              </span>
+              <span className="muted wf-attention-counts">
+                失败 {viewModel.failed_cycle_count ?? 0}
+                {" · "}待重试 {viewModel.retrying_cycle_count ?? 0}
+                {" · "}Lane 排队 {viewModel.lane_queued_cycle_count ?? 0}
+              </span>
+            </div>
+            <CycleAttentionList cycles={viewModel.attention_cycles} />
+          </div>
         )}
         <div className="wf-summary-progress"
           title={`当前完成 ${done}/${total} · 历史已执行 ${everDone}/${total}（返工重置不回退）`}>

@@ -5,7 +5,9 @@ import {
   decisionAuthorityLabel, resolveDecisionAuthority,
 } from "../../../shared/domain/decisions";
 import {
-  displayStepMeta, loopDisplayMeta, reworkProgressLabel, waitingFactTitle,
+  cycleAttentionLabel, cycleAttentionTitle, displayStepMeta,
+  loopConcurrencyTitle, loopDisplayMeta, reworkProgressLabel,
+  waitingFactTitle,
 } from "../model/workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../model/sliceModel";
 import {
@@ -91,6 +93,9 @@ export function WorkflowGraphCanvas({
             if (node.kind === "loop") {
               const loop = node.loop;
               const currentCycle = loop.current_cycle;
+              const attentionCycles = loop.attention_cycles ?? [];
+              const attentionCount = loop.attention_cycle_count
+                ?? attentionCycles.length;
               const kindLabel = loop.kind_label;
               const meta = loopDisplayMeta(loop, suspendedStepIds);
               const waitTitle = waitingFactTitle(loop)
@@ -104,11 +109,17 @@ export function WorkflowGraphCanvas({
                 : "全部完成";
               const pendingNote = loop.pending_decision_count > 0
                 ? ` · 待决策 ${loop.pending_decision_count}` : "";
-              const reworkNote = currentCycle && currentCycle.rework_in_progress_count > 0
-                ? ` · ${reworkProgressLabel(currentCycle.rework_round)}`
-                : loop.rework_in_progress_count > 0
+              const currentKind = currentCycle?.attention_kind ?? null;
+              const reworkNote = currentKind === "rework"
+                ? ` · ${reworkProgressLabel(currentCycle?.rework_round)}`
+                : (!currentKind && loop.rework_in_progress_count > 0)
                   ? ` · ${reworkProgressLabel(loop.rework_round)}`
                   : "";
+              const attentionTitle = attentionCycles
+                .map((cycle) => cycleAttentionTitle(cycle))
+                .join("\n");
+              const attentionNote = attentionCount > 0
+                ? ` · 关注${CYCLE_TERM} ${attentionCount}` : "";
               return (
                 <button
                   key={node.id}
@@ -116,7 +127,7 @@ export function WorkflowGraphCanvas({
                   style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
                     borderColor: meta.color, background: meta.bg }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
-                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.total_cycles} 个${CYCLE_TERM} / ${loop.total_steps} 个${SLICE_TERM}${pendingNote}${reworkNote}${waitTitle ? ` · ${waitTitle}` : ""}`}
+                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.total_cycles} 个${CYCLE_TERM} / ${loop.total_steps} 个${SLICE_TERM}${pendingNote}${reworkNote}${attentionNote}${waitTitle ? ` · ${waitTitle}` : ""}${attentionTitle ? `\n${attentionTitle}` : ""}`}
                 >
                   <span className="wf-node-top">
                     <span className="wf-node-id mono"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
@@ -127,9 +138,7 @@ export function WorkflowGraphCanvas({
                     )}
                     <span
                       className={`wf-node-concurrency is-${loop.concurrency}`}
-                      title={loop.parallel
-                        ? `后端声明该${LOOP_TERM}内 cycle 可并行：未阻塞的 cycle 可同时推进`
-                        : `后端声明该${LOOP_TERM}内 cycle 串行推进`}
+                      title={loopConcurrencyTitle(loop)}
                     >{loop.concurrency_label}</span>
                     <span className="wf-node-status" style={{ color: meta.color }}
                       title={waitTitle}>{meta.label}</span>
@@ -138,6 +147,22 @@ export function WorkflowGraphCanvas({
                     {loop.total_cycles} 个{CYCLE_TERM} · {loop.total_steps} 个{SLICE_TERM}
                     {" "}· 完成 {loop.done_cycles}/{loop.total_cycles}{pendingNote}
                   </span>
+                  {attentionCycles.length > 0 && (
+                    <span className="wf-node-role wf-loop-attention"
+                      title={attentionTitle}>
+                      {attentionCycles.slice(0, 2).map((cycle, index) => (
+                        <span key={cycle.cycle_key} className="wf-attention-inline">
+                          {index > 0 ? " ｜ " : ""}
+                          {cycle.title ?? cycle.cycle_key} · {cycleAttentionLabel(cycle)}
+                        </span>
+                      ))}
+                      {attentionCycles.length > 2 && (
+                        <span className="wf-attention-more">
+                          {` +${attentionCycles.length - 2}`}
+                        </span>
+                      )}
+                    </span>
+                  )}
                   <span className="wf-node-role wf-loop-current" title={current}>{current}{reworkNote}</span>
                   <span className="wf-loop-progress"
                     title={currentCycle
