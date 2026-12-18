@@ -1,18 +1,19 @@
 """System-level read-only diagnostics and authorized repairs (#43)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from .. import db, perf_metrics
 from ..definition_schema import DEFINITION_SCHEMA_V2
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import (
+    InvariantAuditOut,
     ReconcileRepairOut,
     ReconcileReportOut,
     SystemMetaOut,
     SystemMetricsOut,
 )
-from ..services import reconcile
+from ..services import invariant_audit, reconcile
 from ..version import API_VERSION, EVENT_SCHEMA_VERSION, VERSION
 
 from ..api_models import ContractRouter
@@ -63,6 +64,24 @@ def get_metrics(request: Request, auth: Auth = Depends(require_human)):
     return perf_metrics.snapshot(
         db_path=getattr(state, "db_path", None),
         graph_db_path=getattr(state, "graph_db_path", None))
+
+
+@router.get("/system/invariants", response_model=InvariantAuditOut)
+def get_invariants(
+    workflow_id: str | None = Query(
+        default=None, description="filter to one workflow id"),
+    task_id: str | None = Query(
+        default=None, description="filter to one task id"),
+    conn=Depends(get_db), auth: Auth = Depends(require_human),
+):
+    """Read-only execution invariant audit (#468).
+
+    Reports violating Slice/Cycle/Loop/HumanTodo objects and reasons without
+    writing business state. Global across tasks, so it shares the human-only
+    visibility boundary with ``GET /system/reconcile``.
+    """
+    return invariant_audit.audit(
+        conn, workflow_id=workflow_id, task_id=task_id)
 
 
 @router.get("/system/reconcile", response_model=ReconcileReportOut)
