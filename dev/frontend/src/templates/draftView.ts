@@ -1,9 +1,10 @@
 /**
  * 待审 workflow 草案在任务会话里的只读展示模型。
  *
- * 草案是 concrete workflow tree，不是 v1 模板：loop 是 step-level 的，
- * cycles 可能来自运行时 Split Plan（from_step / artifact），loop.body 是
- * 该任务自定义的 Logical Step 序列。这里只做纯数据归一化，供审批页展示。
+ * 草案既可能是 concrete workflow tree，也可能是 v2 Template（Meeple 逻辑角色 +
+ * Logical Step + 根级 meeple_role_binding）。loop 是 step-level 的，cycles 可能来自
+ * 运行时 Split Plan（from_step / artifact），loop.body 是该任务自定义的 Logical Step
+ * 序列。这里只做纯数据归一化，供审批页展示。
  */
 
 type Rec = Record<string, unknown>;
@@ -23,6 +24,8 @@ function texts(value: unknown): string[] {
   if (typeof value === "string") return value.trim() ? [value.trim()] : [];
   return [];
 }
+
+type BindingMap = Record<string, string>;
 
 export interface DraftLogicalStepView {
   id: string;
@@ -70,23 +73,86 @@ export interface DraftLoopView {
   legacy: boolean;
 }
 
+export interface MeepleBindingRow {
+  meepleKey: string;
+  label: string;
+  roleSlug: string;
+}
+
+/** A draft carries the v2 Template/Meeple layer instead of concrete roles. */
+export function isTemplateDraftTree(tree: unknown): boolean {
+  if (!isRec(tree)) return false;
+  if (Array.isArray(tree.meeple_slots) || isRec(tree.meeple_role_binding)) {
+    return true;
+  }
+  const steps = Array.isArray(tree.steps) ? tree.steps : [];
+  return steps.some((step) => {
+    if (!isRec(step)) return false;
+    if (typeof step.meeple_slot === "string") return true;
+    const loop = isRec(step.loop) ? step.loop : null;
+    return Boolean(loop && Array.isArray(loop.body)
+      && loop.body.some((item) => isRec(item) && typeof item.meeple_slot === "string"));
+  });
+}
+
+/** Canonical read-only Meeple -> Role binding map from a draft/template tree. */
+export function meepleRoleBinding(tree: unknown): BindingMap {
+  if (!isRec(tree) || !isRec(tree.meeple_role_binding)) return {};
+  const out: BindingMap = {};
+  for (const [key, value] of Object.entries(tree.meeple_role_binding)) {
+    const role = text(value);
+    if (key.trim() && role) out[key] = role;
+  }
+  return out;
+}
+
+/** Every template Meeple slot with its bound Role projection (or empty). */
+export function meepleBindingRows(tree: unknown): MeepleBindingRow[] {
+  if (!isRec(tree)) return [];
+  const mapping = meepleRoleBinding(tree);
+  const rows: MeepleBindingRow[] = [];
+  const seen = new Set<string>();
+  const slots = Array.isArray(tree.meeple_slots) ? tree.meeple_slots : [];
+  for (const raw of slots) {
+    if (!isRec(raw)) continue;
+    const key = text(raw.meeple_key);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    rows.push({
+      meepleKey: key,
+      label: text(raw.label) || key,
+      roleSlug: mapping[key] || "",
+    });
+  }
+  for (const key of Object.keys(mapping).sort()) {
+    if (seen.has(key)) continue;
+    rows.push({ meepleKey: key, label: key, roleSlug: mapping[key] });
+  }
+  return rows;
+}
+
 /** 草案里的步骤用 role（concrete）或 meeple_slot（v2 形状）。 */
-export function draftAssignment(spec: unknown): string {
+export function draftAssignment(spec: unknown,
+  mapping: BindingMap = {}): string {
   if (!isRec(spec)) return "未指派";
   const meeple = text(spec.meeple_slot);
-  if (meeple) return `Meeple ${meeple}`;
+  if (meeple) {
+    const role = mapping[meeple];
+    return role ? `Meeple ${meeple} → ${role}` : `Meeple ${meeple}`;
+  }
   const role = text(spec.role ?? spec.role_slug ?? spec.roleSlug);
   if (role) return `角色 ${role}`;
   return "未指派";
 }
 
-function logicalStepView(raw: unknown, index: number): DraftLogicalStepView {
+function logicalStepView(raw: unknown, index: number,
+  mapping: BindingMap = {}): DraftLogicalStepView {
   const spec = isRec(raw) ? raw : {};
   const id = text(spec.logical_step_id ?? spec.id ?? spec.step_id) || `step-${index + 1}`;
   return {
     id,
     title: text(spec.title) || id,
-    assignment: draftAssignment(spec),
+    assignment: draftAssignment(spec, mapping),
     dependsOn: texts(spec.depends_on),
     entry: texts(spec.entry),
     acceptance: texts(spec.acceptance),
@@ -98,7 +164,7 @@ function rawLoop(step: unknown): Rec | null {
 }
 
 /** step-level loop 的来源；暂无 cycles 数据时返回 none。 */
-function cycleSource(loop: Rec): DraftCyclesSource {
+function cycleSource(loop: Rec, step: Rec | null = null): DraftCyclesSource {
   const cycles = loop.cycles;
   if (Array.isArray(cycles)) {
     const specs = cycles.map((raw, index): DraftCycleSpecView => {
@@ -141,6 +207,15 @@ function cycleSource(loop: Rec): DraftCyclesSource {
       };
     }
   }
+  const producer = text(step?.split_plan_producer_step_id);
+  if (producer) {
+    return {
+      kind: "from_step",
+      stepId: producer,
+      label: `迭代来源：步骤 ${producer} 的切片计划`,
+      note: "迭代（Cycle）由运行时 Split Plan 产出，不在模板中预生成。",
+    };
+  }
   return {
     kind: "none",
     label: "迭代来源：未指定",
@@ -149,18 +224,19 @@ function cycleSource(loop: Rec): DraftCyclesSource {
 }
 
 /** 把一个 draft step 的 loop 归一化为只读视图；无 loop 返回 null。 */
-export function stepLoopView(step: unknown): DraftLoopView | null {
+export function stepLoopView(step: unknown,
+  mapping: BindingMap = {}): DraftLoopView | null {
   const loop = rawLoop(step);
   if (!loop) return null;
   const rawBody = Array.isArray(loop.body) ? loop.body : [];
-  const body = rawBody.map(logicalStepView);
+  const body = rawBody.map((raw, index) => logicalStepView(raw, index, mapping));
   return {
-    kind: text(loop.kind) || null,
+    kind: text(loop.kind) || text(loop.loop_kind) || null,
     entry: texts(loop.entry),
     acceptance: texts(loop.acceptance),
     body,
     description: body.map((item) => item.id).join(" → "),
-    cycles: cycleSource(loop),
+    cycles: cycleSource(loop, isRec(step) ? step : null),
     legacy: body.length === 0,
   };
 }
@@ -185,6 +261,7 @@ export function draftSummaryNote(tree: unknown): string | null {
 /** 顶层步骤（草案只读预览不展开子任务结构）。 */
 export function draftStepViews(tree: unknown): DraftStepView[] {
   if (!isRec(tree)) return [];
+  const mapping = meepleRoleBinding(tree);
   const rawSteps = Array.isArray(tree.steps)
     ? tree.steps
     : Array.isArray(tree.children) ? tree.children : [];
@@ -194,12 +271,12 @@ export function draftStepViews(tree: unknown): DraftStepView[] {
     return {
       id,
       title: text(spec.title) || id,
-      assignment: draftAssignment(spec),
+      assignment: draftAssignment(spec, mapping),
       kind: text(spec.kind) || "task",
       dependsOn: texts(spec.depends_on),
       entry: texts(spec.entry),
       acceptance: texts(spec.acceptance),
-      loop: stepLoopView(spec),
+      loop: stepLoopView(spec, mapping),
     };
   });
 }

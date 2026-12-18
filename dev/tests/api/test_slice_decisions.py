@@ -348,9 +348,6 @@ async def _decision_mention(client, setup: dict, **body):
 async def test_decision_policy_flag_off_keeps_decision_and_audits(
         client, seeded, monkeypatch):
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", False,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-OFF")
 
     r = await _decision_mention(client, setup)
@@ -379,9 +376,6 @@ async def test_decision_policy_retry_available_never_downgrades(
         client, seeded, monkeypatch):
     """H12: a retry budget does not turn a formal L1 gate into local recovery."""
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-LOCAL")
 
     r = await _decision_mention(client, setup)
@@ -407,9 +401,6 @@ async def test_decision_policy_exhausted_recovery_never_downgrades(
         client, seeded, monkeypatch):
     """H12: even with local recovery exhausted, ``--decision`` stays formal."""
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-ASK")
     _exhaust_recovery(app, setup)
 
@@ -437,9 +428,6 @@ async def test_decision_policy_exhausted_recovery_never_downgrades(
 async def test_decision_policy_keeps_irreversible_decision(
         client, seeded, monkeypatch):
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-IRREV")
 
     r = await _decision_mention(
@@ -453,9 +441,6 @@ async def test_decision_policy_keeps_irreversible_decision(
 async def test_decision_policy_keeps_core_deliverable_decision(
         client, seeded, monkeypatch):
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-CORE")
 
     r = await _decision_mention(
@@ -469,9 +454,6 @@ async def test_decision_policy_keeps_core_deliverable_decision(
 async def test_decision_policy_notify_still_rejects_both_flags(
         client, seeded, monkeypatch):
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-NOTIFY")
 
     r = await _decision_mention(client, setup, notify=True)

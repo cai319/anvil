@@ -32,7 +32,6 @@ def env(tmp_path, monkeypatch):
         if hasattr(config, name):
             monkeypatch.setattr(config, name, data / name.lower())
     monkeypatch.setattr(config, "AUTO_DISPATCH", False)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", False)
     conn = connect(str(tmp_path / "execution_gates.db"))
     _role(conn, "worker")
     _role(conn, "qa")
