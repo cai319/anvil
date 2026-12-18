@@ -1627,7 +1627,7 @@ def _retry_backoff_seconds(attempt: int) -> float:
 
 def _end_run_for_step(conn: sqlite3.Connection, wf: dict, step: dict, *,
                       now: str, failure_class: str | None = None,
-                      failure_message: str | None = None) -> None:
+                      failure_message: str | None = None, daemon=None) -> None:
     """步骤失败/重排时结束其关联 run，避免残留 running 占住角色、阻断 advance 重派。"""
     run_id = step.get("run_id")
     if not run_id:
@@ -1635,10 +1635,15 @@ def _end_run_for_step(conn: sqlite3.Connection, wf: dict, step: dict, *,
     row = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
     if row is None or row["status"] in ("completed", "failed", "abandoned"):
         return
-    # 步骤结束/重排：清掉指向旧 run 的入站回切标记。
+    # 步骤结束/重排：清掉指向旧 run 的入站回切标记；lease 过期/失败时必须
+    # 终止旧进程，避免 run 已判失败但旧 Attempt 继续写日志/占用角色。
     from . import dispatch as dispatch_service
     from . import runs as runs_service  # 惰性导入避免循环
     dispatch_service.clear_inbound_context_returns(conn, run_id)
+    try:
+        runs_service.terminate_run_process(conn, str(run_id), daemon=daemon)
+    except Exception:  # noqa: BLE001 — fencing still isolates a late writer
+        pass
     # CAS：只结束仍活跃的 run；终态（完成/放弃/已失败）不被覆盖。
     runs_service.set_status(
         conn, run_id, "failed", ended_at=now,
@@ -1816,6 +1821,21 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     now = now_iso()
     run_row = _run_row_for_step(conn, step)
     fc = str(failure_class or category or "")
+    if (run_row is not None
+            and (fc in ("", "agent_error") or fc.startswith("agent_exit_"))):
+        try:
+            from . import failure_taxonomy
+            from . import runs as runs_service
+            tail = runs_service.read_log_tail_text(
+                run_row.get("log_path"), limit=32_000)
+            evidence_text = "\n".join((
+                str(reason or ""),
+                str(run_row.get("failure_message") or ""), tail))
+            outage = failure_taxonomy.network_outage_failure(evidence_text)
+            if outage:
+                fc = outage
+        except Exception:  # noqa: BLE001 — evidence read must not block failure
+            pass
     suspend_kind = (run_row or {}).get("suspend_kind")
     base_recovery = int(step.get("recovery_count") or 0)
     policy = durable_recovery.recovery_policy(
@@ -1837,7 +1857,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # distinct non-retryable class; the one HumanTodo is raised below.
     if (bool(getattr(config, "STEP_WAKE_BUDGET_ENFORCE", True))
             and config.AUTO_RECOVER_ENABLED and retryable and not restart
-            and not provider_limit
+            and not provider_limit and not policy.wake_budget_exempt
             and step_wake_budget.recovery_exhausted(
                 step_nudges, step_recoveries)):
         fc = step_wake_budget.FAILURE_CLASS
@@ -1849,7 +1869,7 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     # 先结束旧 run 再清 run_id：否则旧 run 仍是活跃态，advance 会一直跳过该角色。
     _end_run_for_step(conn, wf, step, now=now,
                       failure_class=fc,
-                      failure_message=reason)
+                      failure_message=reason, daemon=daemon)
     # #384: R0 shaping runs before the generic auto-recovery. It either resets
     # the step with a cold, shaped retry or stops the automatic path.
     try:

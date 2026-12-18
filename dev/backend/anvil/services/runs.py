@@ -1412,6 +1412,62 @@ def abandon_orphan_active_runs(conn: sqlite3.Connection) -> int:
     return abandoned
 
 
+def rebase_started_at_after_stall(conn: sqlite3.Connection, run_id: str,
+                                  started_at: str) -> bool:
+    """Shift an active run's start clock past a scheduler/host suspension gap."""
+    cur = conn.execute(
+        "UPDATE runs SET started_at=? WHERE id=? AND status IN "
+        "('created','projecting','running')", (started_at, run_id))
+    return bool(cur.rowcount)
+
+
+def terminate_run_process(conn: sqlite3.Connection, run_id: str, *,
+                          daemon=None) -> bool:
+    """Best-effort termination of the OS process currently serving a run.
+
+    Used when a step's lease expires so an old Attempt cannot keep writing its
+    process/log after the run has been failed and re-dispatched. Fencing still
+    rejects any late API write, but terminating the process closes the orphan
+    window. Persistent role processes are killed only when the run is still
+    their bound ``current_run_id``; one-shot processes are terminated by
+    ``native_session_id``.
+    """
+    row = conn.execute(
+        "SELECT id, role_slug, native_session_id, status FROM runs WHERE id=?",
+        (run_id,)).fetchone()
+    if row is None:
+        return False
+    run = dict(row)
+    sid = str(run.get("native_session_id") or "")
+    if not sid:
+        return False
+    terminated = False
+    if sid.startswith("rs:"):
+        role = str(run.get("role_slug") or sid[3:])
+        mgr = daemon
+        if mgr is None:
+            try:
+                from . import daemon as daemon_service
+                mgr = daemon_service.get_manager()
+            except Exception:  # noqa: BLE001 — no manager: fencing isolates
+                mgr = None
+        if mgr is not None:
+            clear = getattr(mgr, "clear_run", None)
+            if callable(clear):
+                try:
+                    terminated = bool(clear(role, str(run_id)))
+                except Exception:  # noqa: BLE001 — best effort
+                    terminated = False
+        return terminated
+    try:
+        from ..platform import factory
+        pm = factory.get_platform()[0]
+        pm.terminate(sid)
+        return True
+    except Exception:  # noqa: BLE001 — best effort; fence remains authoritative
+        return False
+
+
 def set_native_session(conn: sqlite3.Connection, run_id: str, native_session_id: str | None) -> None:
     conn.execute("UPDATE runs SET native_session_id=? WHERE id=?", (native_session_id, run_id))
     conn.commit()

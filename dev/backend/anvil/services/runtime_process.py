@@ -199,6 +199,32 @@ class RuntimeProcessMixin:
             f"session={'kept' if session_id else 'none'}")
         return True
 
+    def rebase_after_stall(self, seconds: float) -> None:
+        """Shift in-memory busy/active clocks after a scheduler/host stall.
+
+        Host suspension freezes the role process too; the suspended interval
+        must not be counted as the current turn's execution timeout.
+        """
+        try:
+            gap = float(seconds)
+        except (TypeError, ValueError):
+            return
+        if gap <= 0:
+            return
+        for r in list(self._roles.values()):
+            lock = getattr(r, "lock", None)
+            if lock is None:
+                if r.busy_since:
+                    r.busy_since += gap
+                if r.last_active:
+                    r.last_active += gap
+                continue
+            with lock:
+                if r.busy_since:
+                    r.busy_since += gap
+                if r.last_active:
+                    r.last_active += gap
+
     def recycle_process(self, role: str, reason: str = "manual") -> bool:
         """Planned recycle for a role process; preserves slot/session."""
         r = self._roles.get(role)

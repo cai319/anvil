@@ -1550,12 +1550,16 @@ def process_exit_node(state: dict, config) -> dict:
                               failure_taxonomy.provider_limit_failure(
                                   log_tail,
                                   payload.get("failure_evidence")))
-            if provider_limit is not None:
+            outage_limit = (None if (turn_completion or provider_limit) else
+                            failure_taxonomy.network_outage_failure(
+                                log_tail, payload.get("failure_evidence")))
+            classified_zero = provider_limit or outage_limit
+            if classified_zero is not None:
                 log_tail_ref = failure_taxonomy.build_log_tail_reference(
                     run_id, run.get("log_path"))
                 terminal_set = runs_service.set_status(
                     conn, run_id, "failed", ended_at=now_iso(),
-                    failure_class=provider_limit,
+                    failure_class=classified_zero,
                     failure_message=payload.get("failure_message"),
                     failure_log_tail_ref=log_tail_ref,
                     from_statuses=run_status.EXECUTING_RUN_STATUSES)

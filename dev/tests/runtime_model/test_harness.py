@@ -321,12 +321,14 @@ def test_replay_parallel_loop_failure_lane_barrier_blocks_continuation(
         fail_steps=("C1.implement", "C2.implement"))
     try:
         by_id = result["steps"]
-        # #469 flipped this marker: even without cycle blocked_by, the same
-        # Lane's next cycle is no longer dispatched after C1.implement fails.
+        # #469: even without cycle blocked_by, the same Lane's next cycle is
+        # not dispatched after C1.implement fails. #495 follow-up: the Lane
+        # barrier keeps later-cycle Slices pending/recoverable instead of
+        # permanently skipping them as upstream_failed.
         assert by_id["deliver.C1.implement"] == "failed"
-        assert by_id["deliver.C2.implement"] == "skipped"
         assert by_id["deliver.C1.verify"] == "skipped"
-        assert by_id["deliver.C2.verify"] == "skipped"
+        assert by_id["deliver.C2.implement"] == "pending"
+        assert by_id["deliver.C2.verify"] == "pending"
         started = [event["step_id"] for event in result["trace"]
                    if event["event"] == "started"]
         assert started == ["deliver.C1.implement"]
