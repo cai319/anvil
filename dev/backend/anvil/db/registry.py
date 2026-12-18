@@ -439,6 +439,11 @@ class MigrationRegistry:
                     conn, migration, checksum, sequence=sequence,
                     error=exc, row=row)
                 raise
+            if (row is not None and str(row["status"]) == "applied"
+                    and str(row["checksum"]) == checksum):
+                # Built-ins re-run for repair semantics; do not churn the state
+                # table when the migration was already recorded as applied.
+                continue
             self._record_applied(
                 conn, migration, checksum, sequence=sequence, ran=True)
         return self.report(conn)

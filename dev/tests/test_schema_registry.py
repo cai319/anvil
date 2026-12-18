@@ -66,6 +66,14 @@ def test_repeated_init_schema_is_idempotent(tmp_path):
             conn.close()
 
     before = _snapshot(path)
+    conn = sqlite3.connect(str(path))
+    try:
+        state_before = conn.execute(
+            "SELECT migration_id, sequence, checksum, status, attempts, "
+            "first_applied_at, last_applied_at FROM schema_migrations "
+            "ORDER BY migration_id").fetchall()
+    finally:
+        conn.close()
     for _ in range(2):
         conn = db.connect(str(path))
         try:
@@ -74,6 +82,15 @@ def test_repeated_init_schema_is_idempotent(tmp_path):
         finally:
             conn.close()
     assert _snapshot(path) == before
+    conn = sqlite3.connect(str(path))
+    try:
+        state_after = conn.execute(
+            "SELECT migration_id, sequence, checksum, status, attempts, "
+            "first_applied_at, last_applied_at FROM schema_migrations "
+            "ORDER BY migration_id").fetchall()
+    finally:
+        conn.close()
+    assert state_after == state_before
 
 
 def test_custom_registry_is_ordered_and_skips_applied_migrations():
