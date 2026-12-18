@@ -1,0 +1,617 @@
+"""#478: read-only dispatch plan -> single-transaction commit kernel."""
+from __future__ import annotations
+
+from anvil.services import dispatch_plan
+from anvil.services import workflow as wf_service
+from tests.runtime_model import ScenarioHarness
+
+
+class _ReadOnlyConnection:
+    """Proxy that fails if the planner executes anything other than a SELECT."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.queries: list[str] = []
+
+    def execute(self, sql, *args, **kwargs):
+        text = str(sql).strip()
+        self.queries.append(text)
+        first = text.split(None, 1)[0].upper() if text else ""
+        if first not in ("SELECT", "PRAGMA", "WITH", "EXPLAIN"):
+            raise AssertionError(f"plan must be read-only, got: {text}")
+        return self._conn.execute(sql, *args, **kwargs)
+
+    def executemany(self, sql, *args, **kwargs):
+        raise AssertionError(f"plan must be read-only, got executemany: {sql}")
+
+    def commit(self):
+        raise AssertionError("plan must not commit")
+
+    def rollback(self):
+        raise AssertionError("plan must not rollback")
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def _statuses(conn, workflow_id: str) -> dict[str, str]:
+    return {
+        row["step_id"]: row["status"]
+        for row in conn.execute(
+            "SELECT step_id, status FROM workflow_steps "
+            "WHERE workflow_id=? ORDER BY rowid", (workflow_id,))
+    }
+
+
+def test_build_plan_is_read_only_and_explains_ready_and_blocked(
+        tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        task_id = harness.create_task("T-PLAN")
+        wf = harness.create_workflow(task_id, {"steps": [
+            {"id": "S1", "title": "实现", "role": "developer"},
+            {"id": "S2", "title": "验证", "role": "developer",
+             "depends_on": ["S1"]},
+        ]})
+        wid = wf["id"]
+        readonly = _ReadOnlyConnection(harness.conn)
+
+        plan = dispatch_plan.build_plan(readonly, wid)
+
+        assert plan["workflow_id"] == wid
+        assert plan["workflow_status"] == "running"
+        assert [item["slice_id"] for item in plan["dispatches"]] == ["S1"]
+        pending = {item["slice_id"]: item for item in plan["pending"]}
+        assert pending["S1"]["ready"] is True
+        assert pending["S1"]["action"] == "dispatch"
+        assert pending["S2"]["ready"] is False
+        assert pending["S2"]["blocked_reason"] == "dependency"
+        assert pending["S2"]["blocked"]["object_id"] == "S1"
+        # The plan is read-only: no lifecycle write happened.
+        assert _statuses(harness.conn, wid) == {"S1": "pending", "S2": "pending"}
+        assert readonly.queries
+    finally:
+        harness.close()
+
+
+def test_plan_commit_single_transaction_is_idempotent(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        task_id = harness.create_task("T-COMMIT")
+        wf = harness.create_workflow(task_id, {"steps": [
+            {"id": "S1", "title": "实现", "role": "developer"},
+        ]})
+        wid = wf["id"]
+        plan = dispatch_plan.build_plan(harness.conn, wid)
+        starter = harness.executor._starter_for(harness.conn, wid)
+
+        first = dispatch_plan.commit_plan(
+            harness.conn, plan, starter=starter, commit=True)
+
+        assert first["started"] == ["S1"]
+        assert _statuses(harness.conn, wid) == {"S1": "running"}
+        step = harness.conn.execute(
+            "SELECT status, run_id, lease_id, fence_token FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id='S1'", (wid,)).fetchone()
+        assert step["status"] == "running"
+        assert step["run_id"]
+        assert step["lease_id"] and step["fence_token"] == 1
+
+        # Replaying the same plan is a no-op: no second run and no new lease.
+        second = dispatch_plan.commit_plan(
+            harness.conn, plan, starter=starter, commit=True)
+        assert second["started"] == []
+        assert harness.conn.execute(
+            "SELECT COUNT(*) FROM runs WHERE workflow_id=?", (wid,)
+        ).fetchone()[0] == 1
+        leases = harness.conn.execute(
+            "SELECT COUNT(*) FROM leases WHERE resource_key=?",
+            (f"{wid}:S1",)).fetchall()
+        assert len(leases) == 1
+        assert harness.conn.execute(
+            "SELECT fence_token FROM workflow_steps WHERE workflow_id=? "
+            "AND step_id='S1'", (wid,)).fetchone()["fence_token"] == 1
+    finally:
+        harness.close()
+
+
+class _QueryCounter:
+    def __init__(self, conn):
+        self._conn = conn
+        self.queries: list[str] = []
+
+    def execute(self, sql, *args, **kwargs):
+        self.queries.append(str(sql))
+        return self._conn.execute(sql, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def _set_role_concurrency(conn, slug: str, value: int) -> None:
+    import json
+    row = conn.execute(
+        "SELECT definition_json FROM roles WHERE slug=?", (slug,)).fetchone()
+    definition = json.loads(row["definition_json"] or "{}")
+    definition.setdefault("concurrency", {})["max_parallel"] = value
+    conn.execute(
+        "UPDATE roles SET definition_json=? WHERE slug=?",
+        (json.dumps(definition), slug))
+    conn.commit()
+
+
+def test_role_capacity_and_parallel_independent_lanes(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        task_id = harness.create_task("T-CAP")
+        wf = harness.create_workflow(task_id, {"steps": [
+            {"id": "D1", "title": "dev 1", "role": "developer"},
+            {"id": "D2", "title": "dev 2", "role": "developer"},
+            {"id": "Q1", "title": "qa 1", "role": "tester"},
+        ]})
+        wid = wf["id"]
+        # Default role capacity is 1: one developer slot plus one tester slot.
+        plan = dispatch_plan.build_plan(harness.conn, wid)
+        assert [d["slice_id"] for d in plan["dispatches"]] == ["D1", "Q1"]
+        pending = {p["slice_id"]: p for p in plan["pending"]}
+        assert pending["D1"]["ready"] is True
+        assert pending["Q1"]["ready"] is True
+        assert pending["D2"]["blocked_reason"] == "role_busy"
+
+        # Explicit role concurrency=2 lets both independent developer lanes
+        # dispatch in the same plan (capacity allocation).
+        _set_role_concurrency(harness.conn, "developer", 2)
+        plan2 = dispatch_plan.build_plan(harness.conn, wid)
+        assert [d["slice_id"] for d in plan2["dispatches"]] == [
+            "D1", "D2", "Q1"]
+        resources = plan2["resources"]
+        assert resources["roles"]["developer"]["limit"] == 2
+        assert resources["roles"]["developer"]["used"] == 2
+    finally:
+        harness.close()
+
+
+def test_resource_pool_and_system_capacity_are_respected(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        task_id = harness.create_task("T-POOL")
+        wf = harness.create_workflow(task_id, {"steps": [
+            {"id": "D1", "title": "dev", "role": "developer"},
+            {"id": "Q1", "title": "qa", "role": "tester"},
+        ]})
+        wid = wf["id"]
+        # Both roles share fake-runtime; cap the runtime pool at 1.
+        harness.conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES "
+            "('max_parallel_runtime', '1', '2026-01-01T00:00:00+00:00') "
+            "ON CONFLICT(key) DO UPDATE SET value='1'")
+        harness.conn.commit()
+        plan = dispatch_plan.build_plan(harness.conn, wid)
+        assert [d["slice_id"] for d in plan["dispatches"]] == ["D1"]
+        pending = {p["slice_id"]: p for p in plan["pending"]}
+        assert pending["Q1"]["blocked_reason"] == "runtime_busy"
+        assert pending["Q1"]["blocked"]["evidence"]["pool"] == "runtime"
+        assert plan["resources"]["runtimes"]["fake-runtime"] == {
+            "limit": 1, "used": 1}
+
+        # Existing active run consumes the system pool even when its role has no
+        # runtime mapping in the roles table.
+        harness.conn.execute("UPDATE settings SET value='10' "
+                             "WHERE key='max_parallel_runtime'")
+        harness.conn.execute(
+            "INSERT INTO tasks (id, title, status, created_at, updated_at) "
+            "VALUES ('T-OTHER','other','in_progress','2026-01-01T00:00:00+00:00',"
+            "'2026-01-01T00:00:00+00:00')")
+        harness.conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+            "VALUES ('R-ACTIVE','orphan-role','T-OTHER','running',"
+            "'2026-01-01T00:00:00+00:00')")
+        harness.conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES "
+            "('max_parallel_system', '1', '2026-01-01T00:00:00+00:00') "
+            "ON CONFLICT(key) DO UPDATE SET value='1'")
+        harness.conn.commit()
+        plan_system = dispatch_plan.build_plan(harness.conn, wid)
+        assert plan_system["dispatches"] == []
+        pending_system = {p["slice_id"]: p for p in plan_system["pending"]}
+        assert pending_system["D1"]["blocked_reason"] == "runtime_busy"
+        assert pending_system["D1"]["blocked"]["evidence"]["pool"] == "system"
+    finally:
+        harness.close()
+
+
+def test_retry_priority_and_lane_failure_barrier_in_plan(
+        tmp_path, monkeypatch):
+    from tests.runtime_model import loop_failure_definition
+
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        task_id = harness.create_task("T-RETRY")
+        wf = harness.create_workflow(
+            task_id, loop_failure_definition(cycle_keys=("C1", "C2")))
+        wid = wf["id"]
+        # C1 implement failed; C2 implement must be lane_barrier blocked.
+        ok = harness.conn.execute(
+            "UPDATE workflow_slices SET status='failed', failure_reason='boom' "
+            "WHERE workflow_id=? AND slice_id='deliver.C1.implement'", (wid,))
+        assert ok.rowcount == 1
+        harness.conn.commit()
+        plan = dispatch_plan.build_plan(harness.conn, wid)
+        pending = {p["slice_id"]: p for p in plan["pending"]}
+        assert pending["deliver.C2.implement"]["blocked_reason"] == "lane_barrier"
+        assert "deliver.C1.implement" not in [
+            d["slice_id"] for d in plan["dispatches"]]
+
+        # Retry priority: a due retrying Slice wins the sole role slot over a
+        # fresh Slice declared earlier.
+        harness.create_task("T-CONTEST")
+        wf2 = harness.create_workflow(
+            "T-CONTEST", {"steps": [
+                {"id": "FRESH", "title": "fresh", "role": "developer"},
+                {"id": "RETRY", "title": "retry", "role": "developer"},
+            ]})
+        harness.conn.execute(
+            "UPDATE workflow_steps SET recovery_count=1, "
+            "failure_reason='agent_exit_1', "
+            "next_retry_at='2025-12-31T23:59:00+00:00' "
+            "WHERE workflow_id=? AND step_id='RETRY'", (wf2["id"],))
+        harness.conn.commit()
+        plan2 = dispatch_plan.build_plan(harness.conn, wf2["id"])
+        assert [d["slice_id"] for d in plan2["dispatches"]] == ["RETRY"]
+        pending2 = {p["slice_id"]: p for p in plan2["pending"]}
+        assert pending2["FRESH"]["blocked_reason"] == "role_busy"
+    finally:
+        harness.close()
+
+
+def test_plan_query_count_is_constant_not_per_slice(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        counts = {}
+        for label, size in (("small", 5), ("large", 60)):
+            task_id = harness.create_task(f"T-{label.upper()}")
+            steps = [{"id": f"S{i}", "title": f"step {i}",
+                      "role": "developer"}
+                     for i in range(size)]
+            wf = harness.create_workflow(task_id, {"steps": steps})
+            counter = _QueryCounter(harness.conn)
+            plan = dispatch_plan.build_plan(counter, wf["id"])
+            assert plan["summary"]["pending_count"] == size
+            counts[label] = len(counter.queries)
+        assert counts["large"] <= counts["small"] + 2, counts
+        assert counts["large"] < size * 2
+    finally:
+        harness.close()
+
+
+def test_commit_failure_rolls_back_every_planned_dispatch(
+        tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        task_id = harness.create_task("T-ATOMIC")
+        wf = harness.create_workflow(task_id, {"steps": [
+            {"id": "D1", "title": "dev", "role": "developer"},
+            {"id": "Q1", "title": "qa", "role": "tester"},
+        ]})
+        wid = wf["id"]
+        plan = dispatch_plan.build_plan(harness.conn, wid)
+        assert len(plan["dispatches"]) == 2
+        calls = {"n": 0}
+        base_starter = harness.executor._starter_for(harness.conn, wid)
+
+        def flaky_starter(role, task_id, prompt, step):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("starter failed on second dispatch")
+            return base_starter(role, task_id, prompt, step)
+
+        import pytest
+        with pytest.raises(RuntimeError, match="starter failed"):
+            dispatch_plan.commit_plan(
+                harness.conn, plan, starter=flaky_starter, commit=True)
+        harness.conn.rollback()
+        assert _statuses(harness.conn, wid) == {"D1": "pending", "Q1": "pending"}
+        assert harness.conn.execute(
+            "SELECT COUNT(*) FROM runs WHERE workflow_id=?", (wid,)
+        ).fetchone()[0] == 0
+        assert harness.conn.execute(
+            "SELECT COUNT(*) FROM leases WHERE resource_key LIKE ?",
+            (f"{wid}:%",)).fetchone()[0] == 0
+    finally:
+        harness.close()
+
+
+def test_shadow_mode_records_zero_diff_and_keeps_legacy_behavior(
+        tmp_path, monkeypatch):
+    harness = ScenarioHarness(
+        tmp_path, monkeypatch,
+        config_overrides={"SCHEDULER_DISPATCH_MODE": "shadow"})
+    try:
+        task_id = harness.create_task("T-SHADOW-OK")
+        wf = harness.create_workflow(task_id, {"steps": [
+            {"id": "S1", "title": "dev", "role": "developer"},
+            {"id": "S2", "title": "qa", "role": "tester",
+             "depends_on": ["S1"]},
+        ]})
+        wid = wf["id"]
+        result = harness.executor.start(harness.conn, wid)
+
+        assert result == ["S1"]
+        # advance result carries the shadow comparison summary.
+        raw = wf_service.advance(
+            harness.conn, wid, starter=harness.executor._starter_for(
+                harness.conn, wid))
+        # (No second slice is ready yet; comparison remains zero-diff.)
+        assert raw["shadow"]["same"] is True
+        assert raw["shadow"]["differences"] == []
+        diffs = harness.conn.execute(
+            "SELECT COUNT(*) FROM audit WHERE action=?",
+            (dispatch_plan.AUDIT_SHADOW_DIFF,)).fetchone()[0]
+        assert diffs == 0
+        audits = harness.conn.execute(
+            "SELECT COUNT(*) FROM audit WHERE action=?",
+            (dispatch_plan.AUDIT_SHADOW,)).fetchone()[0]
+        assert audits >= 2
+    finally:
+        harness.close()
+
+
+def test_shadow_records_difference_and_plan_switch_changes_behavior(
+        tmp_path, monkeypatch):
+    harness = ScenarioHarness(
+        tmp_path, monkeypatch,
+        config_overrides={"SCHEDULER_DISPATCH_MODE": "shadow"})
+    try:
+        task_id = harness.create_task("T-SHADOW-DIFF")
+        wf = harness.create_workflow(task_id, {"steps": [
+            {"id": "D1", "title": "dev 1", "role": "developer"},
+            {"id": "D2", "title": "dev 2", "role": "developer"},
+        ]})
+        wid = wf["id"]
+        _set_role_concurrency(harness.conn, "developer", 2)
+        result = wf_service.advance(
+            harness.conn, wid,
+            starter=harness.executor._starter_for(harness.conn, wid))
+        # Legacy behavior still wins in shadow mode: old dispatcher serializes
+        # the same role regardless of the new capacity allocation.
+        assert result["started"] == ["D1"]
+        assert result["shadow"]["same"] is False
+        assert any(diff["kind"] == "dispatch_order"
+                   for diff in result["shadow"]["differences"])
+        row = harness.conn.execute(
+            "SELECT payload_json FROM audit WHERE action=? ORDER BY id DESC LIMIT 1",
+            (dispatch_plan.AUDIT_SHADOW_DIFF,)).fetchone()
+        assert row is not None
+        report = dispatch_plan.shadow_report(harness.conn, workflow_id=wid)
+        assert report["diff_comparisons"] >= 1
+        assert report["total_differences"] >= 1
+
+        # Switch the flag to plan -> capacity allocation now dispatches the
+        # second developer Slice (D1 is still running).
+        import json
+        from anvil import config as app_config
+        monkeypatch.setattr(app_config, "SCHEDULER_DISPATCH_MODE", "plan")
+        result2 = harness.executor.start(harness.conn, wid)
+        assert result2 == ["D2"]
+        assert json.loads(row["payload_json"])["plan_dispatches"] == ["D1", "D2"]
+
+        # Rollback switch restores legacy inline behavior for a fresh workflow.
+        monkeypatch.setattr(app_config, "SCHEDULER_PLAN_COMMIT_ENABLED", False)
+        task2 = harness.create_task("T-ROLLBACK")
+        wf2 = harness.create_workflow(task2, {"steps": [
+            {"id": "A1", "title": "a1", "role": "tester"},
+            {"id": "A2", "title": "a2", "role": "tester"},
+        ]})
+        rolled = wf_service.advance(
+            harness.conn, wf2["id"],
+            starter=harness.executor._starter_for(harness.conn, wf2["id"]))
+        assert rolled["started"] == ["A1"]
+        assert "shadow" not in rolled
+    finally:
+        harness.close()
+
+
+def _split_plan(*, c2_blocked_by: bool) -> dict:
+    return {
+        "cycles": [
+            {
+                "cycle_key": "C1", "title": "C1",
+                "materials": [{"kind": "note", "ref": "n1"}],
+                "slice_order": ["impl", "verify"],
+                "entry_logical_step_id": "impl",
+                "role_overrides": {"impl": "developer", "verify": "tester"},
+                "logical_steps": [
+                    {"logical_step_id": "impl", "title": "实现"},
+                    {"logical_step_id": "verify", "title": "验证",
+                     "depends_on": ["impl"]},
+                ],
+            },
+            {
+                "cycle_key": "C2", "title": "C2",
+                "materials": [{"kind": "note", "ref": "n2"}],
+                "slice_order": ["impl", "verify"],
+                "entry_logical_step_id": "impl",
+                "role_overrides": {"impl": "developer", "verify": "tester"},
+                "blocked_by": ["C1"] if c2_blocked_by else [],
+                "logical_steps": [
+                    {"logical_step_id": "impl", "title": "实现"},
+                    {"logical_step_id": "verify", "title": "验证",
+                     "depends_on": ["impl"]},
+                ],
+            },
+        ],
+    }
+
+
+def test_canonical_split_plan_lane_pipeline_and_parallel_cycles(
+        tmp_path, monkeypatch):
+    from anvil.services import cycle_split_plan as plan_service
+    from anvil.services import workflow_state
+
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        task_id = harness.create_task("T-CANON")
+        wf = harness.create_workflow(task_id, {"steps": [{
+            "id": "P1", "title": "split", "role": "developer",
+            "kind": "plan_slices"}]})
+        wid = wf["id"]
+        submitted = plan_service.submit_split_plan(
+            harness.conn, wid, "L1", "P1", _split_plan(c2_blocked_by=False))
+        published = plan_service.publish_split_plan(
+            harness.conn, submitted["plan_id"])
+        cycle_ids = {c["cycle_key"]: c["cycle_id"]
+                     for c in published["cycles"]}
+        slices = {
+            (row["cycle_key"], row["logical_step_id"]): row["slice_id"]
+            for row in harness.conn.execute(
+                "SELECT slice_id, cycle_key, logical_step_id FROM workflow_slices "
+                "WHERE workflow_id=? AND slice_kind='loop_slice'", (wid,))
+        }
+        # Approve the split producer; only C1.impl is ready.
+        workflow_state.transition_step(
+            harness.conn, wid, "P1", "approved", from_statuses=("pending",))
+        harness.conn.commit()
+        first = wf_service.advance(
+            harness.conn, wid,
+            starter=harness.executor._starter_for(harness.conn, wid))
+        assert first["started"] == [slices[("C1", "impl")]]
+
+        # Complete C1.impl: C1.verify and C2.impl now belong to different
+        # Lanes/roles and dispatch together (lane pipeline + parallel cycles).
+        row = harness.conn.execute(
+            "SELECT role_slug, run_id FROM workflow_slices "
+            "WHERE workflow_id=? AND slice_id=?",
+            (wid, slices[("C1", "impl")])).fetchone()
+        wf_service.submit_step(
+            harness.conn, wid, slices[("C1", "impl")], row["role_slug"],
+            "done", run_id=row["run_id"])
+        second = wf_service.advance(
+            harness.conn, wid,
+            starter=harness.executor._starter_for(harness.conn, wid))
+        assert set(second["started"]) == {
+            slices[("C1", "verify")], slices[("C2", "impl")]}
+
+        # Failure barrier on the canonical graph: failing C1.verify (the same
+        # Lane's predecessor) keeps C2.verify blocked and C1.verify retryable.
+        workflow_state.transition_step(
+            harness.conn, wid, slices[("C1", "verify")], "failed",
+            from_statuses=("running",),
+            fields={"failure_reason": "boom",
+                    "ended_at": "2026-01-01T00:00:00+00:00"})
+        harness.conn.commit()
+        plan = dispatch_plan.build_plan(harness.conn, wid)
+        pending = {item["slice_id"]: item for item in plan["pending"]}
+        assert pending[slices[("C2", "verify")]]["blocked_reason"] == (
+            "lane_barrier")
+        assert pending[slices[("C2", "verify")]]["blocked"]["object_id"] == (
+            slices[("C1", "verify")])
+        audit = harness.conn.execute(
+            "SELECT COUNT(*) FROM runs WHERE workflow_id=?", (wid,)).fetchone()[0]
+        assert audit >= 3
+    finally:
+        harness.close()
+
+
+def test_shadow_zero_diff_for_loop_retry_and_failure_barrier(
+        tmp_path, monkeypatch):
+    from tests.runtime_model import loop_failure_definition
+
+    harness = ScenarioHarness(
+        tmp_path, monkeypatch,
+        config_overrides={"SCHEDULER_DISPATCH_MODE": "shadow"})
+    try:
+        task_id = harness.create_task("T-SHADOW-LOOP")
+        wf = harness.create_workflow(
+            task_id, loop_failure_definition(cycle_keys=("C1", "C2")))
+        wid = wf["id"]
+        # First advance starts C1.implement in both legacy and plan.
+        first = wf_service.advance(
+            harness.conn, wid,
+            starter=harness.executor._starter_for(harness.conn, wid))
+        assert first["started"] == ["deliver.C1.implement"]
+        assert first["shadow"]["same"] is True, first["shadow"]["differences"]
+        # Fail C1.implement: the next shadow advance must agree on the Lane
+        # failure barrier and downstream blocked decisions.
+        row = harness.conn.execute(
+            "SELECT role_slug, run_id FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id='deliver.C1.implement'",
+            (wid,)).fetchone()
+        wf_service.fail_step(
+            harness.conn, wid, "deliver.C1.implement", "boom", "agent_error",
+            failure_class="agent_exit_1")
+        harness.conn.commit()
+        barrier = wf_service.advance(
+            harness.conn, wid,
+            starter=harness.executor._starter_for(harness.conn, wid))
+        assert barrier["started"] == []
+        assert barrier["shadow"]["same"] is True, barrier["shadow"]["differences"]
+        # A pending retry competing with a fresh Slice: both schedulers choose
+        # the retry first and agree on the legacy role-busy deferral.
+        harness.create_task("T-SHADOW-RETRY")
+        wf2 = harness.create_workflow("T-SHADOW-RETRY", {"steps": [
+            {"id": "FRESH", "title": "fresh", "role": "developer"},
+            {"id": "RETRY", "title": "retry", "role": "developer"},
+        ]})
+        harness.conn.execute(
+            "UPDATE workflow_steps SET recovery_count=1, "
+            "failure_reason='agent_exit_1', "
+            "next_retry_at='2025-12-31T23:59:00+00:00' "
+            "WHERE workflow_id=? AND step_id='RETRY'", (wf2["id"],))
+        harness.conn.commit()
+        shadow = wf_service.advance(
+            harness.conn, wf2["id"],
+            starter=harness.executor._starter_for(harness.conn, wf2["id"]))
+        assert shadow["started"] == ["RETRY"]
+        assert shadow["shadow"]["same"] is True, shadow["shadow"]["differences"]
+        assert dispatch_plan.shadow_report(
+            harness.conn, workflow_id=wf2["id"])["total_differences"] == 0
+    finally:
+        harness.close()
+
+
+def test_scheduler_tick_commits_plan_atomically_and_recovers_restart(
+        tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        task_id = harness.create_task("T-TICK")
+        wf = harness.create_workflow(task_id, {"steps": [
+            {"id": "D1", "title": "dev", "role": "developer"},
+            {"id": "Q1", "title": "qa", "role": "tester"},
+        ]})
+        wid = wf["id"]
+        harness.tick()
+
+        # Both independent roles start in the same scheduler tick, each with
+        # its own run and fenced lease (plan -> one commit transaction).
+        rows = {
+            row["step_id"]: row
+            for row in harness.conn.execute(
+                "SELECT step_id, status, run_id, lease_id, fence_token "
+                "FROM workflow_steps WHERE workflow_id=?", (wid,))
+        }
+        assert rows["D1"]["status"] == "running"
+        assert rows["Q1"]["status"] == "running"
+        assert rows["D1"]["run_id"] and rows["Q1"]["run_id"]
+        assert rows["D1"]["fence_token"] == 1
+        assert rows["Q1"]["fence_token"] == 1
+        assert harness.conn.execute(
+            "SELECT COUNT(*) FROM runs WHERE workflow_id=?", (wid,)
+        ).fetchone()[0] == 2
+
+        # Process restart preserves the committed plan; the next tick does
+        # not create duplicate attempts or bump fence tokens.
+        harness.restart()
+        harness.tick()
+        assert harness.conn.execute(
+            "SELECT COUNT(*) FROM runs WHERE workflow_id=?", (wid,)
+        ).fetchone()[0] == 2
+        after = {
+            row["step_id"]: (row["run_id"], row["fence_token"])
+            for row in harness.conn.execute(
+                "SELECT step_id, run_id, fence_token FROM workflow_steps "
+                "WHERE workflow_id=?", (wid,))
+        }
+        assert after["D1"] == (rows["D1"]["run_id"], 1)
+        assert after["Q1"] == (rows["Q1"]["run_id"], 1)
+    finally:
+        harness.close()

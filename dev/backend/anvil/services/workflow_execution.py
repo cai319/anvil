@@ -13,8 +13,9 @@ from ..workflow_limits import (
 )
 from .failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
 from . import (
-    context_window_policy, durable_recovery, leases, ledger, readiness,
-    reviews, slice_decisions, step_recovery, step_wake_budget, workflow_state,
+    context_window_policy, dispatch_plan, durable_recovery, leases, ledger,
+    readiness, reviews, slice_decisions, step_recovery, step_wake_budget,
+    workflow_state,
 )
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done,
@@ -480,126 +481,44 @@ def _emit_dispatch_deferred_once(conn: sqlite3.Connection, wf: dict,
 
 
 def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
-    """诊断 pending 步骤为何没有被 advance 激活（只读，不改变状态）。"""
-    from . import governance
+    """诊断 pending 步骤为何没有被 advance 激活（只读，不改变状态）。
 
-    steps = wf.get("steps") or []
-    by_id = {s["step_id"]: s for s in steps}
-    pending: list[dict] = []
+    #478: backed by the same read-only dispatch plan the scheduler executes,
+    so API/CLI explanations, shadow comparisons and dispatch decisions cannot
+    drift; batch preloading keeps the query count independent of Slice count.
+    """
+    wid = str(wf.get("id") or "")
     if wf.get("status") != "running":
-        return {"workflow_status": wf.get("status"), "pending": pending,
+        return {"workflow_status": wf.get("status"), "pending": [],
                 "note": "workflow is not running; advance will not dispatch"}
-    task = conn.execute("SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
-    now = now_iso()
-    readiness_map = readiness.workflow_readiness(
-        conn, wf["id"], steps=steps, now=now)
-    for s in steps:
-        if s.get("status") != "pending":
-            continue
-        reasons: list[str] = []
-        retry_at = s.get("next_retry_at")
-        if retry_at and str(retry_at) > now:
-            reasons.append(f"retry_backoff_until={retry_at}")
-        for dep in s.get("depends_on") or []:
-            up = by_id.get(dep)
-            if up is None:
-                reasons.append(f"dependency_missing={dep}")
-            elif up.get("status") not in STEP_DONE:
-                reasons.append(f"dependency={dep}:{up.get('status')}")
-        if (s.get("kind") == "decision"
-                and reviews.authority_of(s) == "human"
-                and not isinstance(readiness_map.get(s["step_id"]),
-                                   readiness.Blocked)):
-            reasons.append("human_authority_decision=awaiting_human")
-        role = s.get("role_slug")
-        if not role:
-            reasons.append("no_role")
-        else:
-            busy = conn.execute(
-                "SELECT step_id, status FROM workflow_steps WHERE workflow_id=? "
-                "AND role_slug=? AND status IN ('running','submitted') "
-                "AND step_id<>? LIMIT 1",
-                (wf["id"], role, s["step_id"])).fetchone()
-            if busy:
-                reasons.append(f"role_busy_step={busy['step_id']}:{busy['status']}")
-            run = conn.execute(
-                "SELECT id, status, task_id, step_id FROM runs WHERE role_slug=? "
-                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) "
-                "ORDER BY started_at DESC LIMIT 1", (role,)).fetchone()
-            if run:
-                reasons.append(
-                    f"active_run={run['id']}:{run['status']}"
-                    f":task={run['task_id'] or '-'}:step={run['step_id'] or '-'}")
-            if task is not None:
-                try:
-                    governance.check_claim_allowed(conn, dict(task), role)
-                except ConflictError as exc:
-                    reasons.append(f"governance={exc}")
-                try:
-                    from . import dispatch_policy
-                    policy_decision = dispatch_policy.guard(
-                        conn, dict(task), role, audit=False, audit_allow=False)
-                    if dispatch_policy.should_block(policy_decision):
-                        reasons.append(
-                            f"dispatch_policy={policy_decision.outcome}:"
-                            f"{policy_decision.reason}")
-                except Exception:  # noqa: BLE001
-                    pass
-            lease = conn.execute(
-                "SELECT id, holder, expires_at FROM leases WHERE resource_type='step' "
-                "AND resource_key=? AND status='active'",
-                (f"{wf['id']}:{s['step_id']}",)).fetchone()
-            if lease:
-                reasons.append(
-                    f"lease_held={lease['id']}:holder={lease['holder'] or '-'}"
-                    f":expires={lease['expires_at']}")
-        verdict = readiness_map.get(s["step_id"])
-        blocked_reason = None
-        blocked_payload = None
-        if isinstance(verdict, readiness.Blocked):
-            blocked_reason = verdict.reason
-            blocked_payload = verdict.as_dict()
-            if verdict.reason in (
-                    readiness.LANE_BARRIER, readiness.CYCLE_GATE,
-                    readiness.FAILED_DEPENDENCY, readiness.RETRY_BACKOFF):
-                if not any(reason.startswith(verdict.reason)
-                           for reason in reasons):
-                    reasons.append(f"{verdict.reason}={verdict.object_id or ''}")
-            elif verdict.reason == readiness.AWAITING_HUMAN and not any(
-                    reason.startswith("human_authority_decision")
-                    or reason.startswith("awaiting_human")
-                    for reason in reasons):
-                reasons.append(f"awaiting_human={verdict.detail}")
-        elif reasons:
-            # Readiness is the single oracle; a guard outside it (governance,
-            # dispatch policy, lease) still yields an explicit blocked reason.
-            joined = " ".join(reasons)
-            if "governance=" in joined or "dispatch_policy=" in joined \
-                    or "active_run=" in joined or "lease_held=" in joined:
-                blocked_reason = readiness.RUNTIME_BUSY
-            elif "role_busy_step=" in joined or "active_run=" in joined:
-                blocked_reason = readiness.ROLE_BUSY
-            elif "retry_backoff_until=" in joined:
-                blocked_reason = readiness.RETRY_BACKOFF
-            elif "dependency" in joined:
-                blocked_reason = readiness.DEPENDENCY
-            elif "human_authority_decision" in joined:
-                blocked_reason = readiness.AWAITING_HUMAN
-            if blocked_reason:
-                blocked_payload = readiness.Blocked(
-                    blocked_reason, object_id=s["step_id"],
-                    detail="; ".join(reasons)).as_dict()
+    plan = dispatch_plan.explain(conn, wid)
+    pending: list[dict] = []
+    for item in plan.get("pending") or []:
         pending.append({
-            "step_id": s["step_id"],
-            "slice_id": s.get("slice_id") or s["step_id"],
-            "status": s.get("status"),
-            "role_slug": role,
-            "reasons": reasons or ["ready"],
-            "ready": blocked_reason is None and not reasons,
-            "blocked_reason": blocked_reason,
-            "blocked": blocked_payload,
+            "step_id": item["slice_id"],
+            "slice_id": item["slice_id"],
+            "status": item.get("status"),
+            "role_slug": item.get("role_slug"),
+            "reasons": list(item.get("reasons") or []),
+            "ready": bool(item.get("ready")),
+            "blocked_reason": item.get("blocked_reason"),
+            "blocked": item.get("blocked"),
+            "action": item.get("action"),
+            "resource": item.get("resource"),
+            "priority": list(item.get("priority") or []),
+            "dispatch_policy": item.get("dispatch_policy"),
+            "governance": item.get("governance"),
+            "lease": item.get("lease"),
         })
-    return {"workflow_status": wf.get("status"), "pending": pending}
+    return {
+        "workflow_status": wf.get("status"),
+        "pending": pending,
+        "dispatches": plan.get("dispatches") or [],
+        "resources": plan.get("resources") or {},
+        "summary": plan.get("summary") or {},
+        "mode": plan.get("mode"),
+        "generated_at": plan.get("generated_at"),
+    }
 
 
 def advance(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
@@ -649,11 +568,11 @@ def _clamp_unlimited_rework(conn: sqlite3.Connection, wid: str) -> bool:
 
 
 def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
-    """推进工作流：为依赖满足且角色空闲的步骤创建 run。
+    """推进工作流：只读计划 → 单事务提交（#478）；保留旧调度回滚/影子比对。"""
+    mode = dispatch_plan.dispatch_mode()
+    if mode == dispatch_plan.MODE_LEGACY:
+        return _legacy_advance_locked(conn, wid, starter)
 
-    starter(role, task_id, prompt, step) -> run dict（由 scheduler/API 注入）。
-    同一工作流内同角色一次只有 running/submitted 步骤；全局该角色已有活跃 run 时也跳过。
-    """
     wf = get_workflow(conn, wid)
     if not wf or wf["status"] != "running":
         return {"started": [], "done": wf is not None and wf["status"] == "done"}
@@ -662,6 +581,68 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
     # loop header 是聚合节点：先按 slice 状态收口，再让依赖它的下游步骤可派发。
     if reconcile_loop_headers(conn, wid):
         wf = get_workflow(conn, wid)
+
+    if mode == dispatch_plan.MODE_SHADOW:
+        plan = dispatch_plan.build_plan(conn, wid)
+        legacy_decisions: dict = {}
+        result = _legacy_advance_locked(
+            conn, wid, starter, decisions=legacy_decisions, prepared_wf=wf)
+        comparison = dispatch_plan.compare_decisions(legacy_decisions, plan)
+        payload = dispatch_plan.record_shadow(
+            conn, wid, comparison, task_id=str(wf.get("task_id") or "") or None)
+        conn.commit()
+        result["shadow"] = payload
+        result["plan_summary"] = plan["summary"]
+        return result
+
+    plan = dispatch_plan.build_plan(conn, wid)
+    committed = dispatch_plan.commit_plan(
+        conn, plan, starter=starter, commit=True)
+    _finalize_if_done(conn, wid)
+    wf = get_workflow(conn, wid)
+    all_done = wf is not None and wf["status"] == "done"
+    return {
+        "started": committed["started"],
+        "waiting_human": committed["waiting_human"],
+        "done": all_done,
+        "deferred": committed["deferred"],
+        "failed": committed["failed"],
+        "skipped": committed["skipped"],
+        "plan_summary": plan["summary"],
+    }
+
+
+def _legacy_advance_locked(conn: sqlite3.Connection, wid: str, starter=None, *,
+                           decisions: dict | None = None,
+                           prepared_wf: dict | None = None) -> dict:
+    """旧内联调度（回退开关 + 影子比对基线，保留 #469 语义）。
+
+    starter(role, task_id, prompt, step) -> run dict（由 scheduler/API 注入）。
+    同一工作流内同角色一次只有 running/submitted 步骤；全局该角色已有活跃 run 时也跳过。
+    """
+    decision_log = decisions if decisions is not None else {}
+
+    def _rec(step: dict, action: str, reason: str, **extra) -> None:
+        if str(step.get("slice_kind") or "") == "loop_header":
+            return
+        sid = str(step.get("slice_id") or step.get("step_id") or "")
+        if sid:
+            decision_log[sid] = {
+                "slice_id": sid, "action": action, "reason": reason, **extra}
+
+    if prepared_wf is not None:
+        wf = prepared_wf
+        if not wf or wf["status"] != "running":
+            return {"started": [], "done": wf is not None and wf["status"] == "done"}
+    else:
+        wf = get_workflow(conn, wid)
+        if not wf or wf["status"] != "running":
+            return {"started": [], "done": wf is not None and wf["status"] == "done"}
+        if _clamp_unlimited_rework(conn, wid):
+            wf = get_workflow(conn, wid)
+        # loop header 是聚合节点：先按 slice 状态收口，再让依赖它的下游步骤可派发。
+        if reconcile_loop_headers(conn, wid):
+            wf = get_workflow(conn, wid)
     steps = wf["steps"]
     by_id = {s["step_id"]: s for s in steps}
     task = conn.execute("SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
@@ -699,19 +680,23 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 if when.tzinfo is None:
                     when = when.replace(tzinfo=timezone.utc)
                 if when > now_dt:
+                    _rec(s, "defer", "retry_backoff")
                     continue
             except (ValueError, TypeError):
                 pass
         decision = readiness_map.get(s["step_id"])
         if isinstance(decision, readiness.Blocked) \
                 and decision.reason in structural_reasons:
+            _rec(s, "defer", decision.reason)
             continue
         if isinstance(decision, readiness.Blocked) \
                 and decision.reason == readiness.AWAITING_HUMAN \
                 and not (s.get("kind") == "decision"
                          and reviews.authority_of(s) == "human"):
+            _rec(s, "defer", "awaiting_human")
             continue
         if any(by_id.get(d, {}).get("status") not in STEP_DONE for d in s["depends_on"]):
+            _rec(s, "defer", "dependency")
             continue
         # 绿跑尚未终态时先不派发 decide（含 human authority 的开包）：等到
         # 作业结束后调度器下一轮 advance 自然重派，判定链看到的是终态证据。
@@ -721,6 +706,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 _emit_dispatch_deferred_once(
                     conn, wf, s, s.get("role_slug"),
                     {"reason": "green_checks_pending", "jobs": pending_green})
+                _rec(s, "defer", "green_checks_pending")
                 continue
         # human authority decision: no AI decider run at all — dependencies are
         # enough to open the packet and put it in the human inbox.
@@ -733,15 +719,18 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                     expressions=(("summary=COALESCE(summary, ?)",
                                   ("等待人工决策",)),),
                     now=now):
+                _rec(s, "defer", "race")
                 continue  # 并发写者已推进该步骤，不重复开包
             reviews.ensure_packet(
                 conn, wf, {**s, "summary": None, "status": "submitted"},
                 created_by="system", commit=False)
             _step_activity(conn, wf["task_id"], None, s, "submitted", "等待人工决策")
             waiting_human.append(s["step_id"])
+            _rec(s, "waiting_human", "human_authority_decision")
             continue
         role = s["role_slug"]
         if not role:
+            _rec(s, "defer", "no_role")
             continue
         from . import roles as roles_service
         role_row = roles_service.get(conn, role)
@@ -771,17 +760,20 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                     failure_class="role_unavailable", now=fail_now)
             except Exception:  # noqa: BLE001 — escalation must not block advance
                 pass
+            _rec(s, "fail", "role_unavailable")
             continue
         if conn.execute(
             "SELECT 1 FROM workflow_steps WHERE workflow_id=? AND role_slug=? "
             "AND status IN ('running','submitted')", (wid, role)
         ).fetchone():
+            _rec(s, "defer", "role_busy")
             continue
         if conn.execute(
             "SELECT 1 FROM runs WHERE role_slug=? AND status IN "
             f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
             (role, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone():
+            _rec(s, "defer", "role_busy")
             continue
         # 运行时环境门禁：不可用组合不派发。检查读金丝雀缓存，缓存缺失/键变化时
         # 才真实跑一次（有模型成本）；失败保持 pending，并给出可操作原因。
@@ -797,6 +789,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 conn, wf, s, role,
                 {"role": role, "reason": "runtime_unavailable",
                  "detail": reason})
+            _rec(s, "defer", "runtime_unavailable")
             continue
         if task:
             from . import governance
@@ -814,6 +807,9 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                         f"{deferred['detail']}；因无步骤 run 占满名额"
                         f"（{step_less} 个）")
                 _emit_dispatch_deferred_once(conn, wf, s, role, deferred)
+                pool = str((facts or {}).get("pool") or "")
+                _rec(s, "defer", "runtime_busy" if pool in ("runtime", "system")
+                     else "governance_denied")
                 continue
             from . import dispatch_policy
             decision = dispatch_policy.guard(
@@ -833,6 +829,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                      "runtime_id": decision.runtime_id,
                      "backoff_until": decision.backoff_until,
                      "dispatch_policy": facts})
+                _rec(s, "defer", blocked_reason)
                 continue
         try:
             lease = leases.acquire(
@@ -840,6 +837,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 holder=role, meta={"task_id": wf["task_id"], "workflow_id": wid,
                                    "step_id": s["step_id"]})
         except ConflictError:
+            _rec(s, "defer", "lease_held")
             continue
         now = now_iso()
         claimed = workflow_state.transition_step(
@@ -850,6 +848,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                     "fence_token": int(lease["fence"])}, now=now)
         if not claimed:
             leases.release(conn, lease["id"])
+            _rec(s, "defer", "race")
             continue
         try:
             from . import step_failure
@@ -888,6 +887,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
             if int(s.get("rework_count") or 0) else {"fence": int(lease["fence"])},
         )
         started.append(s["step_id"])
+        _rec(s, "dispatch", "ready")
     conn.commit()
     _finalize_if_done(conn, wid)
     wf = get_workflow(conn, wid)

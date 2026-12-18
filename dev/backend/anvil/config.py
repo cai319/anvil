@@ -115,6 +115,18 @@ GRAPH_DB_PATH = Path(_env("ANVIL_GRAPH_DB_PATH", str(DATA_DIR / "anvil-graph.db"
 
 # 后台调度器间隔（秒，design §6.1「每 5 秒扫描」）。
 SCHEDULER_INTERVAL = float(_env("ANVIL_SCHEDULER_INTERVAL", "5.0"))
+# #478: 调度内核 plan→commit 模式。
+# plan = 只读计划后在单事务提交（v1.88.0 默认，影子比对差异归零后切换）；
+# shadow = 旧调度实际执行 + 只读新计划比对并审计差异（灰度观测）；
+# legacy = 回退到旧内联调度（回滚开关）。
+SCHEDULER_DISPATCH_MODE = _env(
+    "ANVIL_SCHEDULER_DISPATCH_MODE", "plan").strip().lower()
+if SCHEDULER_DISPATCH_MODE not in ("plan", "shadow", "legacy"):
+    raise RuntimeError(
+        "ANVIL_SCHEDULER_DISPATCH_MODE must be 'plan', 'shadow' or 'legacy'")
+# 布尔回滚开关：置 0 时即使 mode=plan 也回退旧调度。
+SCHEDULER_PLAN_COMMIT_ENABLED = _env(
+    "ANVIL_SCHEDULER_PLAN_COMMIT", "1") != "0"
 # SSE 事件驱动（v1.70 P1-4 / #156）：每订阅有界队列；tick 仅在状态变化时发布，
 # 空闲时按该间隔兜底发布一次，兼容仍在按 tick 刷新的客户端。
 SSE_QUEUE_MAX_SIZE = int(_env("ANVIL_SSE_QUEUE_MAX", "256"))

@@ -23,7 +23,7 @@ _MODULES = frozenset({
     "daemon",
     "daemon_common",
     "delegation_lineage", "delegation_requests", "deliverables",
-    "delivery_queue", "dispatch", "dispatch_policy", "dossier",
+    "delivery_queue", "dispatch", "dispatch_plan", "dispatch_policy", "dossier",
     "durable_recovery", "env_integrity",
     "evidence", "evidence_release", "eval_runner",
     "eval_suite", "experience_capture", "failure_attribution", "features",

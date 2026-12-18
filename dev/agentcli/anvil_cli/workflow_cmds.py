@@ -131,6 +131,45 @@ def workflow_slices(
     _render_slices(out or {})
 
 
+@workflow_app.command("explain")
+@workflow_app.command("dispatch-plan")
+def workflow_explain(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """解释每个 pending Slice 的 dispatch/Blocked(reason) 与资源分配（只读）。"""
+    out = _call("GET", f"/api/v1/workflows/{workflow_id}/dispatch-plan") or {}
+    if json_out:
+        _emit(out, True)
+        return
+    summary = out.get("summary") or {}
+    typer.echo(
+        f"workflow {workflow_id} status={out.get('workflow_status') or '-'} "
+        f"mode={out.get('mode') or '-'}")
+    typer.echo(
+        f"pending={summary.get('pending_count', 0)} "
+        f"dispatch={summary.get('dispatch_count', 0)} "
+        f"blocked={summary.get('blocked_count', 0)} "
+        f"blocked_by_reason={summary.get('blocked_by_reason') or {}}")
+    for item in out.get("dispatches") or []:
+        res = item.get("resource") or {}
+        typer.echo(
+            f"  DISPATCH {item.get('slice_id') or item.get('step_id')} "
+            f"role={item.get('role_slug') or '-'} "
+            f"slot={res.get('capacity_slot', '-')}/{res.get('role_limit', '-')} "
+            f"runtime={res.get('runtime_id') or '-'}")
+    for item in out.get("pending") or []:
+        if item.get("action") == "dispatch":
+            continue
+        reason = item.get("blocked_reason") or item.get("action") or "blocked"
+        obj = (item.get("blocked") or {}).get("object_id")
+        suffix = f" object={obj}" if obj else ""
+        typer.echo(
+            f"  {str(item.get('action') or 'defer').upper()} "
+            f"{item.get('slice_id') or item.get('step_id')} "
+            f"reason={reason}{suffix}")
+
+
 @workflow_app.command("bind-roles")
 def workflow_bind_roles(
     workflow_id: str = typer.Argument(..., help="工作流 ID"),

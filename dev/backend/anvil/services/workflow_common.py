@@ -175,6 +175,24 @@ def reconcile_loop_headers(conn: sqlite3.Connection, wid: str,
                 (wid, header["step_id"])).fetchall()
             members = [str(row["status"]) for row in (*slices, *children)]
             if not members:
+                # #478: Split Plan loop Slices are canonical-only; aggregate
+                # the header from workflow_slices when no legacy body rows exist.
+                import hashlib
+                hid = "loop_" + hashlib.sha1(
+                    f"{wid}|{header['step_id']}".encode("utf-8")).hexdigest()[:20]
+                try:
+                    aliases = list(dict.fromkeys(
+                        [hid, str(header["step_id"] or "")]))
+                    marks = ",".join("?" for _ in aliases)
+                    canonical = conn.execute(
+                        "SELECT status FROM workflow_slices WHERE workflow_id=? "
+                        "AND slice_kind='loop_slice' "
+                        f"AND loop_item_id IN ({marks})", (wid, *aliases)
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    canonical = []
+                members = [str(row["status"]) for row in canonical]
+            if not members:
                 continue
             if all(status in STEP_DONE for status in members):
                 if workflow_state.transition_step(
@@ -301,6 +319,70 @@ def _summary_steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
             "subagent_hint": bool(d.get("subagent_hint")),
             "updated_at": d.get("updated_at") or "",
         })
+    # #478: Split Plan loop Slices are canonical-only; include them in the
+    # polling summary so progress and readiness match the dispatch plan.
+    existing_summary_ids = {str(step.get("step_id") or "") for step in out}
+    import hashlib as _hashlib
+    summary_header_aliases: dict[str, str] = {}
+    for step in out:
+        if str(step.get("slice_kind") or "") == "loop_header":
+            sid = str(step.get("step_id") or "")
+            if sid:
+                summary_header_aliases[sid] = sid
+                summary_header_aliases["loop_" + _hashlib.sha1(
+                    f"{wid}|{sid}".encode("utf-8")).hexdigest()[:20]] = sid
+    try:
+        canonical_summary = conn.execute(
+            "SELECT slice_id, logical_step_id, cycle_id, cycle_key, loop_item_id, "
+            "slice_kind, slice_index, is_entry_slice, title, role_slug, status, "
+            "kind, gate, decision_authority, depends_on_json, on_reject_json, "
+            "run_id, recovery_count, next_retry_at, failure_reason, risk_level, "
+            "reviewer, verifier_role, subagent_hint, parent_slice_id, "
+            "source_step_id, updated_at FROM workflow_slices "
+            "WHERE workflow_id=? AND slice_kind='loop_slice' ORDER BY rowid",
+            (wid,)).fetchall()
+    except sqlite3.OperationalError:
+        canonical_summary = []
+    for row in canonical_summary:
+        d = dict(row)
+        sid = str(d.get("slice_id") or "")
+        if not sid or sid in existing_summary_ids:
+            continue
+        authority = d.get("decision_authority")
+        if authority not in _SUMMARY_DECISION_AUTHORITIES:
+            authority = ""
+        loop_ref = str(d.get("loop_item_id") or "")
+        slice_index = d.get("slice_index")
+        out.append({
+            "workflow_id": wid,
+            "step_id": sid,
+            "slice_id": sid,
+            "title": d.get("title") or sid,
+            "role_slug": d.get("role_slug"),
+            "status": d.get("status") or "pending",
+            "kind": d.get("kind") or "task",
+            "gate": bool(d.get("gate")),
+            "slice_kind": "loop_body",
+            "cycle_key": d.get("cycle_key"),
+            "loop_item_id": summary_header_aliases.get(loop_ref, loop_ref or None),
+            "logical_step_id": d.get("logical_step_id"),
+            "parent_slice_id": d.get("parent_slice_id"),
+            "source_step_id": d.get("source_step_id"),
+            "slice_index": int(slice_index) if slice_index is not None else None,
+            "depends_on": jloads(d.get("depends_on_json") or "[]", []),
+            "on_reject": jloads(d.get("on_reject_json") or "[]", []),
+            "run_id": d.get("run_id"),
+            "recovery_count": int(d.get("recovery_count") or 0),
+            "next_retry_at": d.get("next_retry_at"),
+            "failure_reason": d.get("failure_reason"),
+            "decision_authority": authority,
+            "risk_level": d.get("risk_level"),
+            "verifier_role": d.get("verifier_role") or d.get("reviewer"),
+            "reviewer": d.get("reviewer") or d.get("verifier_role"),
+            "subagent_hint": bool(d.get("subagent_hint")),
+            "updated_at": d.get("updated_at") or "",
+        })
+        existing_summary_ids.add(sid)
     from . import readiness
     role_busy = {
         str(step.get("role_slug") or "")
@@ -472,6 +554,49 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
             jloads(d.get("artifact_verify_json") or "{}", {}) or None)
         d["blocked_by"] = blocked_by.get(str(d.get("step_id")), [])
         out.append(d)
+    # #478: canonical loop Slices instantiated by a Split Plan are Slice-only
+    # (no legacy workflow_steps projection). Expose them in the execution step
+    # view so submit/decide/review/finalize operate on the same canonical SSOT.
+    existing_ids = {str(step.get("step_id") or "") for step in out}
+    header_aliases: dict[str, str] = {}
+    import hashlib
+    for step in out:
+        if str(step.get("slice_kind") or "") == "loop_header":
+            sid = str(step.get("step_id") or "")
+            if sid:
+                header_aliases[sid] = sid
+                header_aliases["loop_" + hashlib.sha1(
+                    f"{wid}|{sid}".encode("utf-8")).hexdigest()[:20]] = sid
+    try:
+        canonical_rows = conn.execute(
+            "SELECT s.*, l.holder AS lease_holder, "
+            "l.expires_at AS lease_expires_at, l.fence AS lease_fence "
+            "FROM workflow_slices s LEFT JOIN leases l ON l.id=s.lease_id "
+            "WHERE s.workflow_id=? AND s.slice_kind='loop_slice' "
+            "ORDER BY s.rowid", (wid,)).fetchall()
+    except sqlite3.OperationalError:
+        canonical_rows = []
+    if canonical_rows:
+        from .dispatch_plan import _slice_to_step_payload
+        for row in canonical_rows:
+            data = dict(row)
+            sid = str(data.get("slice_id") or "")
+            if not sid or sid in existing_ids:
+                continue
+            step = _slice_to_step_payload(data, None)
+            loop_ref = str(data.get("loop_item_id") or "")
+            step["loop_id"] = header_aliases.get(loop_ref, loop_ref or None)
+            step["loop_header_id"] = step["loop_id"]
+            step["loop_item_id"] = step["loop_id"]
+            step["slice_kind"] = "loop_body"
+            step["body_step_id"] = data.get("logical_step_id")
+            step["workflow_id"] = wid
+            step["lease_holder"] = data.get("lease_holder")
+            step["lease_expires_at"] = data.get("lease_expires_at")
+            step["lease_fence"] = data.get("lease_fence")
+            step["blocked_by"] = blocked_by.get(sid, [])
+            out.append(step)
+            existing_ids.add(sid)
     # #469: pending steps carry the single readiness verdict. This stays
     # computed from the already-loaded rows (no extra query per step); active
     # run occupancy is added by explain_dispatch / read models.
