@@ -8,7 +8,7 @@
 
 取值优先级：显式环境变量 > profile 覆盖 > registry 默认值。
 
-## 配置档（Profiles）
+## Profiles / 配置档
 
 通过 `ANVIL_PROFILE` 选择配置档（默认 `interactive`）：
 
@@ -61,7 +61,7 @@
 | `ci` | `ANVIL_LOG_LEVEL` | `WARNING` | log level |
 | `ci` | `ANVIL_SCHEDULER_INTERVAL` | `1.0` | 后台调度器间隔（秒，design §6.1「每 5 秒扫描」）。 |
 
-## 环境变量（runtime configuration）
+## Environment configuration / 环境变量（runtime configuration）
 
 | 环境变量 | 配置属性 | 类型 | 默认值 | 作用域 | Owner | Consumer | Test | 说明 |
 |---|---|---|---|---|---|---|---|---|
@@ -324,7 +324,7 @@
 | `ANVIL_WORKSPACE_LEASE_WAIT` | `WORKSPACE_LEASE_WAIT_SECONDS` | `float` | `600.0` | `process` | `runtime` | `anvil.services.runtime` | `tests/test_config_registry.py` | 任务工作区单写租约：另一个角色的回合占用工作区时，本角色最多等待多久 再放弃本次投递（租约本身由各角色进程在回合结束时释放）。 |
 | `ANVIL_WSL_DISTRO` | `SANDBOX_WSL_DISTRO` | `str` | `None` | `process` | `sandbox` | `anvil.services.sandbox` | `tests/test_config_registry.py` | sandbox wsl distro |
 
-## 功能开关（feature registry）
+## Runtime feature flags / 功能开关（feature registry）
 
 功能开关可在「工具治理 → 功能开关」中热切换并持久化到 `settings`；环境变量只提供默认值。
 

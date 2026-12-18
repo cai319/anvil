@@ -5671,6 +5671,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/invariants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Invariants
+         * @description Read-only execution invariant audit (#468).
+         *
+         *     Reports violating Slice/Cycle/Loop/HumanTodo objects and reasons without
+         *     writing business state. Global across tasks, so it shares the human-only
+         *     visibility boundary with ``GET /system/reconcile``.
+         */
+        get: operations["get_invariants_api_v1_system_invariants_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/reconcile": {
         parameters: {
             query?: never;
@@ -11196,6 +11220,57 @@ export interface components {
             written?: boolean | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * InvariantAuditOut
+         * @description #468: read-only invariant audit report (no business state written).
+         */
+        InvariantAuditOut: {
+            /** Ok */
+            ok: boolean;
+            /** Checked At */
+            checked_at: string;
+            /** Filters */
+            filters?: {
+                [key: string]: string | null;
+            };
+            /** Counts */
+            counts?: {
+                [key: string]: number;
+            };
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /** Audited */
+            audited?: {
+                [key: string]: number;
+            };
+            /** Violations */
+            violations?: components["schemas"]["InvariantViolationOut"][];
+        };
+        /**
+         * InvariantViolationOut
+         * @description #468: one read-only execution invariant violation object.
+         */
+        InvariantViolationOut: {
+            /** Invariant */
+            invariant: string;
+            /** Object Type */
+            object_type: string;
+            /** Object Id */
+            object_id: string;
+            /** Reason */
+            reason: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Task Id */
+            task_id?: string | null;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
         };
         /** IssueTrackerSettingsOut */
         IssueTrackerSettingsOut: {
@@ -30992,6 +31067,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemMetricsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_invariants_api_v1_system_invariants_get: {
+        parameters: {
+            query?: {
+                /** @description filter to one workflow id */
+                workflow_id?: string | null;
+                /** @description filter to one task id */
+                task_id?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvariantAuditOut"];
                 };
             };
             /** @description Validation Error */

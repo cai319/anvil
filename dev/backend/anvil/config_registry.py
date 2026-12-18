@@ -725,7 +725,7 @@ def render_config_doc() -> str:
         "",
         "取值优先级：显式环境变量 > profile 覆盖 > registry 默认值。",
         "",
-        "## 配置档（Profiles）",
+        "## Profiles / 配置档",
         "",
         "通过 `ANVIL_PROFILE` 选择配置档（默认 `interactive`）：",
         "",
@@ -748,7 +748,7 @@ def render_config_doc() -> str:
                 f"| `{name}` | `{env_name}` | `{_md(raw)}` | {_md(summary)} |")
     lines += [
         "",
-        "## 环境变量（runtime configuration）",
+        "## Environment configuration / 环境变量（runtime configuration）",
         "",
         "| 环境变量 | 配置属性 | 类型 | 默认值 | 作用域 | Owner | Consumer | Test | 说明 |",
         "|---|---|---|---|---|---|---|---|---|",
@@ -761,7 +761,7 @@ def render_config_doc() -> str:
             f"{_md(entry.summary)} |")
     lines += [
         "",
-        "## 功能开关（feature registry）",
+        "## Runtime feature flags / 功能开关（feature registry）",
         "",
         "功能开关可在「工具治理 → 功能开关」中热切换并持久化到 `settings`；"
         "环境变量只提供默认值。",
