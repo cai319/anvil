@@ -653,3 +653,25 @@ def test_no_second_runtime_update_writer_for_slice_or_step_state():
     assert offenders == [], (
         "workflow slice/step lifecycle writes must go through "
         "services.workflow_state:\n" + "\n".join(offenders))
+
+
+def test_flat_decision_readiness_derives_awaiting_human_from_slice(conn):
+    wf = wf_service.create_workflow(conn, "T1", {
+        "steps": [
+            {"id": "S1", "title": "work", "role": "developer"},
+            {"id": "D1", "title": "decide", "role": "lead",
+             "kind": "decision", "depends_on": ["S1"],
+             "on_reject": ["S1"], "decision_authority": "human"},
+        ],
+    })
+    wid = wf["id"]
+    assert advance_workflow(conn, wf) == ["S1"]
+    assert workflow_state.transition_step(
+        conn, wid, "S1", "approved", from_statuses=("running",))
+    row = next(
+        item for item in execution_read_model.list_slices(conn, wid)["slices"]
+        if item["slice_id"] == "D1")
+    assert row["kind"] == "decision"
+    assert row["decision_authority"] == "human"
+    assert row["blocked_reason"] == readiness.AWAITING_HUMAN
+    assert row["blocked"]["state"] == "blocked"

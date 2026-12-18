@@ -114,7 +114,11 @@ def _step_sync_trigger_sql() -> str:
                 THEN NEW.cycle_key ELSE workflow_slices.cycle_key END,
             is_entry_slice = CASE WHEN NEW.slice_kind='loop_body'
                 THEN (CASE WHEN NEW.slice_index=0 THEN 1 ELSE 0 END)
-                ELSE workflow_slices.is_entry_slice END
+                ELSE workflow_slices.is_entry_slice END,
+            definition_depends_on_json = CASE
+                WHEN workflow_slices.slice_kind='flat'
+                THEN NEW.depends_on_json
+                ELSE workflow_slices.definition_depends_on_json END
         WHERE workflow_id=NEW.workflow_id AND slice_id=NEW.step_id;
     END
     """
