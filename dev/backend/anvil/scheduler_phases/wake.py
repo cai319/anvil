@@ -168,10 +168,12 @@ class WakePhases:
         # 旧 workflow 的 role+slice_key 等待（#10 迁移前保留最小兼容）。
         # 新 slice 级决策优先，且等待只作用于当前 slice / 本次 execution。
         # 不唤醒（HITL 优先），但把结果 note 留在 run 上，human 回复后一起送达。
-        if tasks_service.waiting_for_human(
-                conn, wf["task_id"], req["role_slug"], req.get("slice_key"),
-                step_id=req.get("step_id"),
-                since=run["started_at"] if run is not None else None):
+        from ..services import wait_catalog
+        if run is not None and wait_catalog.run_wait_fact(
+                conn, {**dict(run), "task_id": run["task_id"] or wf["task_id"],
+                       "step_id": run["step_id"] or req.get("step_id"),
+                       "cycle_key": run["cycle_key"] or req.get("slice_key")}
+        ).waiting_for_human:
             if run is not None:
                 dispatch_service.append_wake_note(
                     conn, run["id"], req["note"], once_marker=marker)
@@ -272,9 +274,8 @@ class WakePhases:
                     wake_service.requeue(conn, req_id, "run running; retrying")
                 conn.commit()
                 return
-            if tasks_service.waiting_for_human(
-                    conn, task_id, role, run.get("cycle_key"),
-                    step_id=run.get("step_id"), since=run.get("started_at")):
+            from ..services import wait_catalog
+            if wait_catalog.run_wait_fact(conn, run).waiting_for_human:
                 step_less_admission.admit_and_wake(
                     conn,
                     step_less_admission.AdmissionRequest(

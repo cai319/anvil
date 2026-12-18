@@ -506,7 +506,10 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
                 reasons.append(f"dependency_missing={dep}")
             elif up.get("status") not in STEP_DONE:
                 reasons.append(f"dependency={dep}:{up.get('status')}")
-        if s.get("kind") == "decision" and reviews.authority_of(s) == "human":
+        if (s.get("kind") == "decision"
+                and reviews.authority_of(s) == "human"
+                and not isinstance(readiness_map.get(s["step_id"]),
+                                   readiness.Blocked)):
             reasons.append("human_authority_decision=awaiting_human")
         role = s.get("role_slug")
         if not role:
@@ -562,6 +565,11 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
                 if not any(reason.startswith(verdict.reason)
                            for reason in reasons):
                     reasons.append(f"{verdict.reason}={verdict.object_id or ''}")
+            elif verdict.reason == readiness.AWAITING_HUMAN and not any(
+                    reason.startswith("human_authority_decision")
+                    or reason.startswith("awaiting_human")
+                    for reason in reasons):
+                reasons.append(f"awaiting_human={verdict.detail}")
         elif reasons:
             # Readiness is the single oracle; a guard outside it (governance,
             # dispatch policy, lease) still yields an explicit blocked reason.
@@ -661,10 +669,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
     # dependency/backoff gates; retrying slices dispatch before fresh pending.
     readiness_map = readiness.evaluate(
         steps, now=now_dt,
-        awaiting_human={
-            s["step_id"] for s in steps
-            if s.get("kind") == "decision"
-            and reviews.authority_of(s) == "human"},
+        awaiting_human=readiness.awaiting_human_ids(conn, wid, steps),
     )
     structural_reasons = {
         readiness.DEPENDENCY, readiness.FAILED_DEPENDENCY,
@@ -697,6 +702,11 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         decision = readiness_map.get(s["step_id"])
         if isinstance(decision, readiness.Blocked) \
                 and decision.reason in structural_reasons:
+            continue
+        if isinstance(decision, readiness.Blocked) \
+                and decision.reason == readiness.AWAITING_HUMAN \
+                and not (s.get("kind") == "decision"
+                         and reviews.authority_of(s) == "human"):
             continue
         if any(by_id.get(d, {}).get("status") not in STEP_DONE for d in s["depends_on"]):
             continue

@@ -204,8 +204,8 @@ def get(conn: sqlite3.Connection, tid: str) -> dict | None:
     knowledge_binding.attach_bindings(conn, [d])
     # Derived, display-only waiting state (shared predicate, #286). Additive
     # fields; ``tasks.status`` semantics stay untouched.
-    from .. import human_wait
-    d.update(human_wait.task_awaiting_human(conn, d).as_fields())
+    from .. import wait_catalog
+    d.update(wait_catalog.task_awaiting_human(conn, d).as_fields())
     return d
 
 def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
@@ -351,8 +351,8 @@ def list_all(conn: sqlite3.Connection, status: str | None = None, assignee: str 
     _attach_dispatch_status(conn, tasks)
     _attach_workspaces(conn, tasks)
     # Batched so the lobby list path stays O(1) in queries (see human_wait).
-    from .. import human_wait
-    human_wait.attach_awaiting_human(conn, tasks)
+    from .. import wait_catalog
+    wait_catalog.attach_awaiting_human(conn, tasks)
     return knowledge_binding.attach_bindings(conn, tasks)
 
 
@@ -519,8 +519,8 @@ def list_page(conn: sqlite3.Connection, *, status: str | None = None,
     attach_planning_active(conn, tasks)
     _attach_dispatch_status(conn, tasks)
     _attach_workspaces(conn, tasks)
-    from .. import human_wait
-    human_wait.attach_awaiting_human(conn, tasks)
+    from .. import wait_catalog
+    wait_catalog.attach_awaiting_human(conn, tasks)
     next_cursor = None
     if has_more and page_rows:
         oldest = page_rows[-1]
