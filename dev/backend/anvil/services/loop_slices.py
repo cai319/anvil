@@ -173,8 +173,8 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 definition_deps = list(dict.fromkeys(
                     [*definition_deps, *external_step_ids]))
             role = str(
-                logical.get("role_slug")
-                or overrides.get(lid)
+                overrides.get(lid)
+                or logical.get("role_slug")
                 or cycle.get("default_role")
                 or "unassigned")
             from .workflow_definition._shared import _validated_verifier

@@ -190,22 +190,73 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
         if not isinstance(loop, dict):
             # 新模型（T21）：盘点步骤产出运行时 cycles，供后续 step-level loop
             # 通过 `cycles.from_step` 消费；不再套用顶层 loop 模板。
+            definition = workflow.get("definition") or {}
+            consumers: list[tuple[str, list[dict]]] = []
+            for wf_step in definition.get("steps") or definition.get("children") or []:
+                if not isinstance(wf_step, dict):
+                    continue
+                candidate = wf_step.get("loop")
+                if not isinstance(candidate, dict):
+                    continue
+                src = candidate.get("cycles")
+                if isinstance(src, dict) and str(
+                        src.get("from_step") or "").strip() == step["step_id"]:
+                    body = [
+                        item for item in (candidate.get("body") or [])
+                        if isinstance(item, dict)
+                    ]
+                    consumers.append((
+                        str(wf_step.get("id") or wf_step.get("step_id") or "loop"),
+                        body,
+                    ))
+            body_lines: list[str] = []
+            for loop_id, body in consumers:
+                ids = [
+                    str(item.get("logical_step_id") or item.get("id") or "")
+                    for item in body if str(item.get("logical_step_id")
+                                           or item.get("id") or "").strip()
+                ]
+                deps = [
+                    f"{item.get('logical_step_id') or item.get('id')}"
+                    f"<-{','.join(str(d) for d in (item.get('depends_on') or []))}"
+                    for item in body
+                    if item.get("depends_on")
+                ]
+                body_lines.append(
+                    f"- loop `{loop_id}` 获批 Logical Steps（必须精确覆盖）："
+                    + " → ".join(ids)
+                    + (("；依赖：" + "；".join(deps)) if deps else ""))
+            consumer_block = (
+                "\n".join(body_lines) + "\n" if body_lines else "")
             producer_block = (
-                "\n## 盘点与 cycles 职责\n"
-                "你负责基于对项目的实际理解（目录结构、模块边界、依赖关系、风险面）"
-                "把工作拆成若干可独立验收的 cycles（迭代单元）。先盘点项目并用 "
+                "\n## 盘点与 Cycle Split Plan 职责\n"
+                "你是本任务专属的 Split Planner。你负责基于对项目的实际理解"
+                "（目录结构、模块边界、依赖关系、风险面）把工作拆成若干可独立验收的 "
+                "cycles（迭代单元），并产出 Cycle Split Plan。先盘点项目并用 "
                 "`anvil task comment` 发布盘点结论；本步骤只做盘点与拆分，不执行"
                 "具体工作。\n"
-                "写好后执行：\n"
-                f"`anvil step plan {workflow['id']} {step['step_id']} --file <cycles.json>`\n"
-                "JSON 格式：{\"rationale\":\"盘点依据\",\"cycles\":[{\"key\":\"auth\","
+                + consumer_block
+                + "写好后执行：\n"
+                f"`anvil step plan {workflow['id']} {step['step_id']} --file <cycles.json>`"
+                "（或完整 Split Plan："
+                f"`anvil workflow split-plan {workflow['id']} --file <plan.json> --publish`）\n"
+                "cycles JSON 格式：{\"rationale\":\"盘点依据\",\"cycles\":[{\"key\":\"auth\","
                 "\"title\":\"认证模块\",\"delivers\":[\"用户可完成登录\"],"
                 "\"acceptance\":[\"认证用例通过\"],\"entry\":[\"依赖已就绪\"],"
                 "\"blocked_by\":[]}]}。\n"
-                "规则：\n"
-                "- 每个 cycle 必须写非空 `delivers` 与 `acceptance`；\n"
+                "完整 Cycle Split Plan 可为每个 cycle 声明 `slice_order`、"
+                "`logical_steps`、`materials`（至少一个，`must_read` 需 digest 或 "
+                "archived_path）、`entry_logical_step_id` 与 `role_overrides`。\n"
+                "规则（发布前精确校验；失败无部分写入；重复提交/发布幂等）：\n"
+                "- 每个 cycle 必须精确覆盖获批 Loop Body 的全部 Logical Step 各一次，"
+                "不得缺失、多出或重复；\n"
+                "- 依赖必须与获批 Loop Body 的 `depends_on` 一致，`slice_order` 必须"
+                "依赖在前；首片 `entry_logical_step_id` 必须是第一个 slice 且无未满足依赖；\n"
+                "- 每个 cycle 必须写非空 `delivers`、`acceptance` 与至少一个物料；"
+                "最多 50 个 cycles、展开最多 200 个 slices；\n"
+                "- `role_overrides` 只能引用获批 Logical Step，角色必须在获批 "
+                "workflow/roster 授权内且不得与 verifier 相同；\n"
                 "- `blocked_by` 只能引用更早的 cycle key，未阻塞的 cycle 可并行；\n"
-                "- 最多 50 个 cycles；\n"
                 "- cycles 只描述迭代单元，**不得指定角色或 loop 阶段**（不要写 "
                 "role/execute_role/verify_role/decide 等），角色与阶段来自 workflow 中"
                 "消费这些 cycles 的 step-level loop 的 `body`；该 body 由规划者为"

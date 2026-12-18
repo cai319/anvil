@@ -10,7 +10,7 @@ from ._shared import (
 )
 from .loop import (
     _loop_cycle_specs, _require_loop_subagent_decisions, _validate_loop,
-    expand_step_loops,
+    expand_step_loops, reject_legacy_cycle_sources,
 )
 from .normalize import (
     _plan_steps, normalize_definition, validate_accepts_task_definition,
@@ -706,6 +706,7 @@ def validate_definition(conn: sqlite3.Connection, definition: dict, *,
             require_subagent_decisions=require_subagent_decisions,
             enforce_role_coverage=False)
         return
+    reject_legacy_cycle_sources(definition)
     definition = normalize_definition(conn, definition)
     validate_accepts_task_definition(definition)
     reject_legacy_top_level_loop(conn, task_id, definition)
