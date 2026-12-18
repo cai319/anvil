@@ -509,6 +509,65 @@ def _mapping_for(definition: dict, meeple_role_binding: dict[str, str]) -> dict[
     return mapping
 
 
+# Root fields a v2 Template may carry into the compiled Workflow definition.
+_WORKFLOW_ROOT_FIELDS = (
+    "tags", "knowledge_repos", "feedback_rules", "verification",
+    "weight", "weight_rationale", "deferred", "template_seed",
+    "brief_coverage_acknowledged", "name", "description",
+)
+
+
+def declared_meeple_keys(definition: dict) -> list[str]:
+    """Every declared Meeple slot key, in declaration order."""
+    return [
+        str(slot.get("meeple_key"))
+        for slot in (definition.get("meeple_slots") or [])
+        if isinstance(slot, dict) and str(slot.get("meeple_key") or "").strip()
+    ]
+
+
+def _copy_work_node_fields(target: dict, raw: dict, *,
+                           allow_deliverables: bool = True) -> None:
+    """Carry template work content into the compiled concrete node."""
+    instructions = raw.get("instructions")
+    if isinstance(instructions, str) and instructions.strip():
+        target["instructions"] = instructions
+    contract = raw.get("contract")
+    if isinstance(contract, str) and contract.strip():
+        target["contract"] = contract
+    for field in ("scope_paths", "brief_refs", "deferred", "artifact"):
+        if raw.get(field) is not None:
+            target[field] = _clone_json(raw[field])
+    if allow_deliverables and raw.get("deliverables") is not None:
+        target["deliverables"] = _clone_json(raw["deliverables"])
+
+
+def _clone_json(value):
+    import copy
+
+    return copy.deepcopy(value)
+
+
+def _compile_verification(value, mapping: dict[str, str]):
+    if not isinstance(value, list):
+        return _clone_json(value)
+    out = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            out.append(_clone_json(raw))
+            continue
+        cell = _clone_json(raw)
+        meeple = str(cell.pop("verifier_meeple", "") or "").strip()
+        if meeple:
+            role = mapping.get(meeple)
+            if role:
+                cell["verifier_role"] = role
+            else:
+                cell["verifier_role"] = None
+        out.append(cell)
+    return out
+
+
 def compile_template_v2(definition: dict,
                         meeple_role_binding: dict[str, str]) -> dict:
     issues = [i for i in validate_template_v2(definition)
@@ -529,6 +588,7 @@ def compile_template_v2(definition: dict,
         }
         if kind in ("flat", "split_plan", "decision"):
             base["role"] = mapping[str(raw["meeple_slot"])]
+            _copy_work_node_fields(base, raw)
             if kind == "split_plan":
                 base["kind"] = "plan_slices"
             elif kind == "decision":
@@ -569,6 +629,7 @@ def compile_template_v2(definition: dict,
                 "depends_on": list(logical.get("depends_on") or []),
                 "subagent_hint": bool(logical.get("subagent_hint")),
             }
+            _copy_work_node_fields(item, logical)
             if logical.get("gate") is True:
                 item["gate"] = True
             verifier = _verifier_role(logical, mapping)
@@ -580,6 +641,10 @@ def compile_template_v2(definition: dict,
             item.update(_compiled_decision_meta(
                 logical, kind=logical_kind, in_loop_body=True))
             body.append(item)
+        if isinstance(raw.get("instructions"), str) and raw["instructions"].strip():
+            base["instructions"] = raw["instructions"]
+        if raw.get("brief_refs") is not None:
+            base["brief_refs"] = _clone_json(raw["brief_refs"])
         base["loop"] = {
             "loop_key": str(loop.get("loop_key") or sid),
             "kind": str(loop.get("loop_kind") or "delivery"),
@@ -589,13 +654,22 @@ def compile_template_v2(definition: dict,
             "body": body,
         }
         steps.append(base)
-    return {
+    compiled = {
         "schema_version": 2,
         "steps": steps,
         # Task-level board reviewers are derived from reviewer_meeple and are
         # not step verifiers. apply_to_task registers them on the task board.
         "board_reviewer_roles": _board_reviewer_roles(definition, mapping),
+        "meeple_role_binding": dict(mapping),
     }
+    for field in _WORKFLOW_ROOT_FIELDS:
+        if field not in definition or definition[field] is None:
+            continue
+        if field == "verification":
+            compiled[field] = _compile_verification(definition[field], mapping)
+        else:
+            compiled[field] = _clone_json(definition[field])
+    return compiled
 
 
 def validate_mapping_v2(conn, definition: dict, role_mapping: dict[str, str],
@@ -603,7 +677,17 @@ def validate_mapping_v2(conn, definition: dict, role_mapping: dict[str, str],
     from . import roles as roles_service
 
     issues: list[dict] = []
-    for meeple_key in sorted(used_meeple_keys(definition)):
+    declared = declared_meeple_keys(definition)
+    used = used_meeple_keys(definition)
+    required = sorted(set(declared) | used) if declared else sorted(used)
+    declared_set = set(declared)
+    if declared_set:
+        for key in sorted(str(key) for key in role_mapping):
+            if key not in declared_set:
+                issues.append(_issue(
+                    "error", "unknown_mapping",
+                    f"未知 Meeple 映射: {key}", slot_key=key))
+    for meeple_key in required:
         role = role_mapping.get(meeple_key)
         if not role:
             issues.append(_issue("error", "missing_mapping",

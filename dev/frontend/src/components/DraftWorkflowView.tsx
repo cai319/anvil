@@ -4,6 +4,8 @@ import { cyclePhaseOf } from "../workflowViewModel";
 import {
   draftStepViews,
   draftSummaryNote,
+  isTemplateDraftTree,
+  meepleBindingRows,
   type DraftLoopView,
 } from "../templates/draftView";
 
@@ -83,14 +85,36 @@ function LoopBody({ loop }: { loop: DraftLoopView }) {
 export function DraftWorkflowView({ tree }: { tree: BoardDraft["tree"] }) {
   const steps = draftStepViews(tree);
   const note = draftSummaryNote(tree);
+  const templateMode = isTemplateDraftTree(tree);
+  const meepleRows = meepleBindingRows(tree);
   return (
     <div className="draft-workflow-view">
       {note && <div className="muted" style={{ margin: "4px 0" }}>{note}</div>}
+      {templateMode && (
+        <div className="draft-meeple-binding" data-testid="draft-meeple-binding"
+          style={{ margin: "4px 0 8px" }}>
+          <div className="muted" style={{ marginBottom: 2 }}>
+            模板层 · Meeple → Role 绑定（唯一可写映射；步骤中的角色是只读投影）
+          </div>
+          {meepleRows.length > 0 ? (
+            <ul style={{ margin: 0, paddingLeft: 16 }}>
+              {meepleRows.map((row) => (
+                <li key={row.meepleKey}>
+                  <code>{row.meepleKey}</code> · {row.label} →{" "}
+                  <strong>{row.roleSlug || "未绑定"}</strong>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="muted">该 Template 还没有声明 Meeple。</div>
+          )}
+        </div>
+      )}
       {steps.length > 0 ? (
         <ul className="draft-step-list">
           {steps.map((step) => {
             const tags = [
-              step.kind === "plan_slices" ? "切片计划" : "",
+              step.kind === "plan_slices" || step.kind === "split_plan" ? "切片计划" : "",
               step.kind === "decision" ? "决策" : "",
               step.dependsOn.length > 0 ? `依赖 ${step.dependsOn.join("、")}` : "",
             ].filter(Boolean);

@@ -833,8 +833,11 @@ anvil lease list <task-id>
 anvil lease reserve <path>... [--task <id>] [--ttl 600]
 anvil lease release <path>... [--task <id>]
 
+anvil template validate --file template.json
 anvil board draft --task <id> --goal "..." --tree-file wf.json --kind workflow
 anvil board drafts [--task <id>]
+anvil workflow bind-roles <workflow-id> --file binding.json
+anvil workflow contract <workflow-id> [--json]
 
 anvil subagent list --run <run-id> | --task <task-id> | --role <slug> \
   [--status running|completed|interrupted] [--limit 50] [--json]
