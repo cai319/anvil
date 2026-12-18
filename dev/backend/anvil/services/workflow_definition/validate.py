@@ -1,6 +1,7 @@
 """定义校验：brief 覆盖矩阵、角色覆盖、plan payload 与运行时 cycle 校验。"""
 from __future__ import annotations
 
+import copy
 import sqlite3
 from ...util import (
     ConflictError,
@@ -836,6 +837,22 @@ def _validate_runtime_cycles(conn: sqlite3.Connection, plan: dict, *,
     cycles = _loop_cycle_specs(
         conn, {"cycles": raw}, task_id=task_id, strict=True,
         where="plan.cycles")
+    # Preserve the Split Plan fields the consumer loop needs (materials and
+    # Logical Step order/metadata). ``_loop_cycle_specs`` only normalizes the
+    # legacy cycle identity fields; dropping the rest silently orphaned the
+    # runtime plan from canonical persistence (#495 follow-up).
+    by_key = {
+        str(item.get("key") or item.get("cycle_key") or item.get("id") or "").strip(): item
+        for item in raw if isinstance(item, dict)
+    }
+    for cycle in cycles:
+        source = by_key.get(str(cycle.get("key") or ""))
+        if source is None:
+            continue
+        for field in ("materials", "slice_order", "logical_steps",
+                      "entry_logical_step_id", "role_overrides"):
+            if field in source and source.get(field) is not None:
+                cycle[field] = copy.deepcopy(source[field])
     return cycles, None
 
 

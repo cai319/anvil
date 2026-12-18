@@ -655,7 +655,9 @@ def expand_approved_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         fresh = get_workflow(conn, wf["id"])
         if fresh is None:
             raise LookupError(wf["id"])
-        _expand_runtime_consumer_loops(conn, fresh, step_id, cycles, now)
+        _expand_runtime_consumer_loops(
+            conn, fresh, step_id, cycles, now,
+            rationale=plan.get("rationale"))
         workflow_state.record_step_summary(
             conn, wf["id"], step_id, f"盘点产出 {len(cycles)} 个 cycles", now=now)
         return None
@@ -745,7 +747,8 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
 
 def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
                                    producer_step_id: str, cycles: list[dict],
-                                   now: str) -> None:
+                                   now: str, *,
+                                   rationale: str | None = None) -> None:
     """生产者的 cycles 就绪后，展开引用它的 step-level loop（T22）。
 
     - 空盘点不能喂给消费者 loop：显式拒绝，回滚生产者 plan。
@@ -785,6 +788,10 @@ def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
             "SELECT 1 FROM workflow_steps WHERE workflow_id=? AND loop_header_id=? "
             "AND slice_kind='loop_body' LIMIT 1", (wf["id"], loop_id)).fetchone()
         if existing is not None:
+            from .. import cycle_split_plan
+            cycle_split_plan.persist_runtime_split_plan(
+                conn, wf["id"], loop_id, producer_step_id, cycles,
+                rationale=rationale, created_by="role", now=now)
             continue
         header = header_by_id.get(loop_id) or {}
         external_deps = [
@@ -812,6 +819,12 @@ def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
                 "Split the task into smaller workflows or reduce cycles/body steps.")
         _insert_runtime_loop_rows(conn, wf["id"], new_rows, now,
                                   task_id=wf.get("task_id"))
+        # Persist the canonical Split Plan/material/loop rows against the
+        # expanded Cycles so loop_first_slice context packets can resolve it.
+        from .. import cycle_split_plan
+        cycle_split_plan.persist_runtime_split_plan(
+            conn, wf["id"], loop_id, producer_step_id, cycles,
+            rationale=rationale, created_by="role", now=now)
 
 
 def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
@@ -820,6 +833,9 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
     step_id = step["step_id"]
     # 幂等：已保存过则直接返回，避免 CLI 重试覆盖。
     if step["status"] == "approved" and step.get("plan_json"):
+        # Repair runs written before canonical Split Plan persistence existed.
+        from .. import cycle_split_plan
+        cycle_split_plan.repair_runtime_split_plans(conn, wf["id"])
         conn.commit()
         return get_workflow(conn, wf["id"])  # type: ignore[return-value]
     if step["status"] != "running":
@@ -869,7 +885,8 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         fields={"summary": summary, "plan_json": jdumps(stored), "ended_at": now},
         now=now)
     # 生产者 cycles 落库后立即展开消费者 loop；任何校验失败都回滚整次提交。
-    _expand_runtime_consumer_loops(conn, wf, step_id, cycles, now)
+    _expand_runtime_consumer_loops(
+        conn, wf, step_id, cycles, now, rationale=stored.get("rationale"))
     _complete_plan_run(conn, wf, step, step_id, now)
     _step_activity(
         conn, wf["task_id"], step["role_slug"], step, "planned", summary,

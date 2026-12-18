@@ -366,6 +366,11 @@ class DeliveryQueueMixin:
         """
         if not (item.persistent and item.run_id):
             return False
+        from . import failure_taxonomy
+        if failure_taxonomy.context_packet_failure_class(error) is not None:
+            # Deterministic context/input errors cannot be fixed by retrying
+            # the same delivery; fail fast instead of burning retry backoff.
+            return False
         row = run_delivery.active_for_run(conn, item.run_id)
         if row is None:
             return False
@@ -866,6 +871,8 @@ class DeliveryQueueMixin:
     def _delivery_failed(self, conn, r: _Role, item: _Queued, error: Exception) -> None:
         from . import runs as runs_service
         from . import clarification as clarification_service
+        from . import failure_taxonomy
+        deterministic_class = failure_taxonomy.context_packet_failure_class(error)
         self._log(
             r.role,
             f"[anvil] delivery failed run={item.run_id} task={item.task_id}: {error}",
@@ -889,8 +896,9 @@ class DeliveryQueueMixin:
         self._clear_current_locked(r)
         brief_error = isinstance(
             error, clarification_service.BriefExpiredError)
-        if (not brief_error and self._schedule_retry_after_failure(
-                conn, r, item, reason="delivery_error", error=error)):
+        if (not brief_error and deterministic_class is None
+                and self._schedule_retry_after_failure(
+                    conn, r, item, reason="delivery_error", error=error)):
             # Retry owns the run/queue state; clear the broken process and
             # leave the persisted row queued for its next_delivery_at.
             if r.proc is not None and r.proc.poll() is None:
@@ -922,7 +930,9 @@ class DeliveryQueueMixin:
             else:
                 marked = runs_service.set_status(
                     conn, item.run_id, "failed", ended_at=now_iso(),
-                    failure_class="delivery_error",
+                    failure_class=deterministic_class or "delivery_error",
+                    failure_message=(
+                        str(error)[:2000] if deterministic_class else None),
                     from_statuses=run_status.ACTIVE_RUN_STATUSES,
                 )
                 if marked and row is not None:
@@ -935,7 +945,8 @@ class DeliveryQueueMixin:
                             reason=f"delivery failed: {str(error)[:200]}")
         self._audit_session(
             conn, r.role, item.task_id, "queue.delivery_failed",
-            {"run_id": item.run_id, "error": str(error)[:500]},
+            {"run_id": item.run_id, "error": str(error)[:500],
+             "failure_class": deterministic_class or "delivery_error"},
         )
         if r.proc is not None and r.proc.poll() is None:
             r.suppress_exit = True
@@ -945,7 +956,7 @@ class DeliveryQueueMixin:
                 r.suppress_exit = False
         if item.persistent and item.run_id:
             run_delivery.mark_dropped(
-                conn, item.run_id, "delivery_error",
+                conn, item.run_id, deterministic_class or "delivery_error",
                 claim=getattr(item, "delivery_claim", None), commit=False)
         self._db_upsert(conn, r, status="dead", error=str(error)[:500])
 
