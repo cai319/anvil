@@ -93,7 +93,8 @@ def _credentials(row, *, owner=None, holder=None, run_id=None,
                  fence=None, fence_token=None) -> None:
     """Validate caller credentials against one lease row.
 
-    ``owner``/``holder`` may name the role holder or the bound run id; ``run_id``
+    ``owner``/``holder`` may name the role holder or the bound run id; the
+    holder **type** (``role``/``run``/``path``) is never a valid owner. ``run_id``
     must match the bound run when supplied; ``fence``/``fence_token`` must match
     the monotonic fence. Omitting every credential keeps system/internal callers
     working, but any supplied credential is enforced.
@@ -115,7 +116,6 @@ def _credentials(row, *, owner=None, holder=None, run_id=None,
     if caller_owner is not None:
         candidates = {
             str(row["holder"] or ""), str(row["run_id"] or ""),
-            str(row["holder_type"] or ""),
         }
         if str(caller_owner) not in candidates:
             slo_metrics.note_lease(
@@ -200,7 +200,7 @@ def release(conn: sqlite3.Connection, lease_id: str | None,
             owner: str | None = None, holder: str | None = None,
             run_id: str | None = None, fence: int | None = None,
             fence_token: int | None = None,
-            commit: bool = True) -> None:
+            commit: bool = True, ignore_inactive: bool = False) -> None:
     if not lease_id:
         return
     row = conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
@@ -214,6 +214,8 @@ def release(conn: sqlite3.Connection, lease_id: str | None,
             slo_metrics.note_lease(
                 "release_rejected", resource_type=row["resource_type"],
                 resource_key=row["resource_key"], kind="not_active")
+            if ignore_inactive:
+                return
             if row["status"] == "expired":
                 raise ConflictError(
                     f"lease_expired: {row['resource_type']} "
@@ -227,6 +229,8 @@ def release(conn: sqlite3.Connection, lease_id: str | None,
             slo_metrics.note_lease(
                 "expired", resource_type=row["resource_type"],
                 resource_key=row["resource_key"], kind="lease_expired")
+            if ignore_inactive:
+                return
             raise ConflictError(
                 f"lease_expired: {row['resource_type']} {row['resource_key']} "
                 "lease expired")
@@ -419,7 +423,8 @@ def reserve_paths(conn: sqlite3.Connection, task_id: str, paths: list[str], *,
                 meta={"task_id": task_id, "path": path}, commit=False))
     except ConflictError:
         for lease in out:
-            release(conn, lease["id"], commit=False)
+            release(conn, lease["id"], commit=False, owner=holder,
+                    fence=lease.get("fence"))
         raise
     conn.commit()
     return out
@@ -431,7 +436,8 @@ def release_paths(conn: sqlite3.Connection, task_id: str, paths: list[str],
     for path in paths:
         row = active(conn, "path", _path_key(task_id, path))
         if row and row.get("holder") == holder:
-            release(conn, row["id"], commit=False)
+            release(conn, row["id"], commit=False, owner=holder,
+                    fence=row.get("fence"))
             count += 1
     conn.commit()
     return count

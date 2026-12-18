@@ -278,7 +278,7 @@ def test_deferred_with_specific_scope_reason_passes(conn):
     _brief(conn, ["支付可用"])
     draft = _draft(conn, {
         "steps": [{"id": "S1", "title": "实现登录", "role": "dev",
-                   "acceptance": ["别的验收"]}],
+                   "verifier_role": "qa", "acceptance": ["别的验收"]}],
         "deferred": [{
             "acceptance": "支付可用",
             "reason": "支付模块属于下一期交付，本任务范围不包含",

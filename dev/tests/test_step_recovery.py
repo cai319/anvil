@@ -50,7 +50,8 @@ def _seed_lease(conn, lease_id: str = "L1", *, status: str = "active",
         "INSERT INTO leases (id, resource_type, resource_key, holder_type, holder, "
         "fence, status, acquired_at, renewed_at, expires_at) "
         "VALUES (?, 'step', ?, 'role', 'dev', 4, ?, ?, ?, ?)",
-        (lease_id, f"{WID}:{step_id}", status, OLD, OLD, OLD))
+        (lease_id, f"{WID}:{step_id}", status, OLD, OLD,
+         "2099-01-01T00:00:00+00:00"))
 
 
 def _seed_running_step(conn, *, lease_id: str | None = "L1") -> None:

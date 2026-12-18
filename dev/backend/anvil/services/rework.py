@@ -938,20 +938,13 @@ def persist_packet(
     packet_id = str(packet["packet_id"])
     tid = str(packet["task_id"])
     wid = packet.get("workflow_id")
-    if wid:
-        conn.execute(
-            "UPDATE rework_packets SET status='superseded', "
-            "superseded_by=?, resolved_at=COALESCE(resolved_at, ?) "
-            "WHERE task_id=? AND workflow_id=? AND packet_id<>? "
-            "AND status IN ('open','verified')",
-            (packet_id, stamp, tid, wid, packet_id))
-    else:
-        conn.execute(
-            "UPDATE rework_packets SET status='superseded', superseded_by=?, "
-            "resolved_at=COALESCE(resolved_at, ?) "
-            "WHERE task_id=? AND workflow_id IS NULL AND packet_id<>? "
-            "AND status IN ('open','verified')",
-            (packet_id, stamp, tid, packet_id))
+    # ``IS`` matches both NULL and a concrete workflow id in one statement.
+    conn.execute(
+        "UPDATE rework_packets SET status='superseded', superseded_by=?, "
+        "resolved_at=COALESCE(resolved_at, ?) "
+        "WHERE task_id=? AND workflow_id IS ? AND packet_id<>? "
+        "AND status IN ('open','verified')",
+        (packet_id, stamp, tid, wid, packet_id))
     targets = list(packet.get("target_slices") or [])
     conn.execute(
         "INSERT INTO rework_packets "
@@ -1062,6 +1055,38 @@ def _ts_ge(left: Any, right: Any) -> bool:
     return a >= b
 
 
+def _ts_gt(left: Any, right: Any) -> bool:
+    a, b = parse_utc(left), parse_utc(right)
+    if a is None or b is None:
+        return False
+    return a > b
+
+
+def _fallback_converged(conn: sqlite3.Connection, task_id: str,
+                        created_at: Any) -> bool:
+    """Legacy convergence for a packet without workflow coordinates."""
+    task = conn.execute(
+        "SELECT updated_at, issue_board_enabled FROM tasks WHERE id=?",
+        (task_id,)).fetchone()
+    if task is not None:
+        if _ts_gt(task["updated_at"], created_at):
+            return True
+        if bool(task["issue_board_enabled"]):
+            board = conn.execute(
+                "SELECT status, completed_at FROM task_finding_boards "
+                "WHERE task_id=?", (task_id,)).fetchone()
+            if (board is not None and board["status"] == "completed"
+                    and _ts_gt(board["completed_at"], created_at)):
+                return True
+    latest = conn.execute(
+        "SELECT status, COALESCE(finished_at, updated_at) AS completed_at "
+        "FROM workflows WHERE task_id=? ORDER BY created_at DESC, rowid DESC "
+        "LIMIT 1", (task_id,)).fetchone()
+    return bool(
+        latest is not None and latest["status"] == "done"
+        and _ts_gt(latest["completed_at"], created_at))
+
+
 def verification_state(conn: sqlite3.Connection, packet: dict) -> dict:
     """Whether the packet's rework is complete + newly verified (read-only)."""
     ensure_rework_expand(conn)
@@ -1089,8 +1114,13 @@ def verification_state(conn: sqlite3.Connection, packet: dict) -> dict:
             })
 
     if not wid:
-        reasons.append({"code": "no_workflow"})
-    elif targets:
+        # Task-level assignee fallback has no workflow/candidate surface; it
+        # preserves the legacy convergence signals (task resubmission, board
+        # completion, or latest workflow completion after the rejection).
+        if not _fallback_converged(conn, str(packet.get("task_id") or ""),
+                                   created_at):
+            reasons.append({"code": "no_workflow"})
+    else:
         try:
             wf = conn.execute(
                 "SELECT approved_revision_id FROM workflows WHERE id=?",
@@ -1163,9 +1193,6 @@ def verification_state(conn: sqlite3.Connection, packet: dict) -> dict:
                     })
             else:
                 release_ok = bool(bound)
-    else:
-        # Fallback packet with no physical target keeps legacy convergence.
-        reasons.append({"code": "no_physical_target"})
 
     return {
         "verified": not reasons,
@@ -1178,6 +1205,7 @@ def verification_state(conn: sqlite3.Connection, packet: dict) -> dict:
             if latest_candidate else None),
         "declared_rules": declared,
         "release_ok": release_ok,
+        "fallback": not targets,
     }
 
 
@@ -1189,8 +1217,6 @@ def readiness_blocker(conn: sqlite3.Connection, task_id: str,
     if packet is None:
         return None
     if packet.get("status") == "resolved":
-        return None
-    if not packet.get("target_slices"):
         return None
     state = verification_state(conn, packet)
     if state["verified"]:
@@ -1234,8 +1260,6 @@ def on_evidence_recorded(
     packet = latest_packet(conn, task_id=task_id, workflow_id=workflow_id,
                            ignore_superseded=True)
     if packet is None or packet.get("status") == "resolved":
-        return None
-    if not packet.get("target_slices"):
         return None
     state = verification_state(conn, packet)
     if not state["verified"]:
@@ -1304,8 +1328,6 @@ def rework_completed_after_rejection(
         return None
     if packet.get("status") == "resolved":
         return True
-    if not packet.get("target_slices"):
-        return None
     return bool(verification_state(conn, packet)["verified"])
 
 

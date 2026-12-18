@@ -63,12 +63,21 @@ async def _draft(client, tid: str, tree: dict):
 async def test_brief_draft_api_requires_independent_verifier(client, app):
     await _seed(client)
     _confirm_brief(app, "T-VERIFY-API")
+    slots = [
+        {"meeple_key": "meeple_impl", "label": "实现者"},
+        {"meeple_key": "meeple_verify", "label": "验证者"},
+    ]
+    binding = {"meeple_impl": "developer", "meeple_verify": "tester"}
     base = {
+        "schema_version": 2,
+        "meeple_slots": slots,
+        "meeple_role_binding": binding,
         "steps": [
-            {"id": "S1", "title": "实现登录", "role": "developer",
-             "acceptance": ["实现登录"]},
-            {"id": "S2", "title": "独立验证", "role": "tester",
-             "depends_on": ["S1"], "brief_refs": ["1"]},
+            {"step_id": "S1", "kind": "flat", "title": "实现登录",
+             "meeple_slot": "meeple_impl", "acceptance": ["实现登录"]},
+            {"step_id": "S2", "kind": "flat", "title": "独立验证",
+             "meeple_slot": "meeple_verify", "depends_on": ["S1"],
+             "brief_refs": ["1"]},
         ],
     }
     missing = await _draft(client, "T-VERIFY-API", base)
@@ -76,22 +85,28 @@ async def test_brief_draft_api_requires_independent_verifier(client, app):
     assert "verifier" in missing.text.lower()
 
     self_verify = await _draft(client, "T-VERIFY-API", {
+        "schema_version": 2,
+        "meeple_slots": slots,
+        "meeple_role_binding": binding,
         "steps": [
-            {"id": "S1", "title": "实现登录", "role": "developer",
-             "acceptance": ["实现登录"]},
-            {"id": "S2", "title": "独立验证", "role": "tester",
-             "verifier_role": "tester", "depends_on": ["S1"],
-             "brief_refs": ["1"]},
+            {"step_id": "S1", "kind": "flat", "title": "实现登录",
+             "meeple_slot": "meeple_impl", "acceptance": ["实现登录"]},
+            {"step_id": "S2", "kind": "flat", "title": "独立验证",
+             "meeple_slot": "meeple_verify", "verifier_meeple": "meeple_verify",
+             "depends_on": ["S1"], "brief_refs": ["1"]},
         ],
     })
     assert self_verify.status_code == 409, self_verify.text
     assert "verifier" in self_verify.text.lower()
 
     accepted = await _draft(client, "T-VERIFY-API", {
+        "schema_version": 2,
+        "meeple_slots": slots,
+        "meeple_role_binding": binding,
         "steps": [
-            {"id": "S1", "title": "实现登录", "role": "developer",
-             "verifier_role": "tester", "brief_refs": ["1"],
-             "acceptance": ["实现登录"]},
+            {"step_id": "S1", "kind": "flat", "title": "实现登录",
+             "meeple_slot": "meeple_impl", "verifier_meeple": "meeple_verify",
+             "brief_refs": ["1"], "acceptance": ["实现登录"]},
         ],
     })
     assert accepted.status_code == 201, accepted.text

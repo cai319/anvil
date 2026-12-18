@@ -375,3 +375,42 @@ def test_materialized_deliverable_invalidates_evidence(conn):
     with pytest.raises(ConflictError):
         ev.release_candidate(
             conn, wid, candidate["candidate_version_id"], slice_id="S1")
+
+
+def test_standard_strict_validation_requires_verifier_without_brief_acceptance(conn):
+    """No confirmed acceptance must not let standard/strict skip verifier coverage."""
+    _brief(conn, [], weight="standard")
+    for weight in ("standard", "strict"):
+        with pytest.raises(ConflictError) as exc:
+            _draft(conn, {
+                "weight": weight,
+                "steps": [{"id": "S1", "title": "实现", "role": "dev"}],
+            })
+        assert "independent AI verifier" in str(exc.value)
+
+
+def test_standard_strict_readiness_requires_verifier_without_brief_acceptance(conn):
+    from anvil.services import task_readiness
+    from anvil.services.task_readiness import ReadinessPhase
+
+    for weight in ("standard", "strict"):
+        wf = wf_service.create_workflow(conn, "T1", {
+            "weight": weight,
+            "steps": [{"id": "S1", "title": "实现", "role": "dev"}],
+        })
+        conn.execute(
+            "UPDATE workflows SET status='done', finished_at=updated_at "
+            "WHERE id=?", (wf["id"],))
+        conn.execute("UPDATE tasks SET status='in_review' WHERE id='T1'")
+        conn.commit()
+        readiness = task_readiness.evaluate_task_readiness(
+            conn, "T1", ReadinessPhase.FINAL_REVIEW)
+        blocker = next(
+            (b for b in readiness.blockers
+             if b.code == "verifier_acceptance_missing"), None)
+        assert blocker is not None
+        assert blocker.evidence.get("reason") == "no_verifier_coverage"
+        # Reset for the next weight iteration.
+        conn.execute(
+            "UPDATE workflows SET status='terminated' WHERE id=?", (wf["id"],))
+        conn.commit()

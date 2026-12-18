@@ -41,9 +41,9 @@ def _seed(conn, task_id: str = "T-RSI") -> None:
         "INSERT INTO task_role_claims (task_id, role_slug, status, updated_at) "
         "VALUES (?,?,?,?)", (task_id, "role-c", "approved", now_iso()))
     conn.execute(
-        "INSERT INTO workflows (id, task_id, definition_json, status, created_at, "
-        "updated_at) VALUES (?,?,?,?,?,?)",
-        ("W-RSI", task_id, "{}", "done", now_iso(), now_iso()))
+        "INSERT INTO workflows (id, task_id, definition_json, status, weight, "
+        "created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        ("W-RSI", task_id, "{}", "done", "light", now_iso(), now_iso()))
     conn.execute(
         "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
         "updated_at) VALUES (?,?,?,?,?)",

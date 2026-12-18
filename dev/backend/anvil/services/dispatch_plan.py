@@ -1646,7 +1646,8 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
                         "fence_token": int(lease["fence"]),
                     }, now=stamp)
                 if not claimed:
-                    leases.release(conn, lease["id"], commit=False)
+                    leases.release(conn, lease["id"], commit=False,
+                                   owner=role, fence=lease.get("fence"))
                     skipped.append(sid)
                     continue
                 data_changed = True

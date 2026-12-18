@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from .. import config
 from ..util import now_iso, now_utc, parse_utc
 from . import (
-    failure_taxonomy, human_todos, ledger, readiness,
+    canonical_steps, failure_taxonomy, human_todos, ledger, readiness,
     step_failure, step_recovery, workflow_state,
 )
 from .failure_taxonomy import (
@@ -267,16 +267,16 @@ def escalation_group(wf: dict, step: dict) -> dict:
 def _group_rows(conn: sqlite3.Connection, workflow_id: str,
                 group: dict) -> list[dict]:
     if group["group_type"] == "cycle":
-        rows = conn.execute(
-            "SELECT * FROM workflow_steps WHERE workflow_id=? AND loop_id=? "
-            "AND cycle_key=? AND COALESCE(slice_kind,'plain')<>'loop_header' "
-            "ORDER BY rowid",
-            (workflow_id, group["loop_id"], group["cycle_key"])).fetchall()
-        return [dict(row) for row in rows]
-    row = conn.execute(
-        "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-        (workflow_id, str(group.get("step_id") or ""))).fetchone()
-    return [dict(row)] if row is not None else []
+        rows = canonical_steps.load_step_rows(conn, workflow_id)
+        return [
+            row for row in rows
+            if str(row.get("loop_id") or "") == str(group.get("loop_id") or "")
+            and str(row.get("cycle_key") or "") == str(group.get("cycle_key") or "")
+            and str(row.get("slice_kind") or "plain") != "loop_header"
+        ]
+    row = canonical_steps.get_step_row(
+        conn, workflow_id, str(group.get("step_id") or ""))
+    return [row] if row is not None else []
 
 
 def _failed_rows(conn: sqlite3.Connection, workflow_id: str,
@@ -698,15 +698,16 @@ def retry_cycle(conn: sqlite3.Connection, workflow_id: str, loop_id: str,
     if wf is None:
         raise LookupError(workflow_id)
     stamp = _now_iso(now)
-    rows = conn.execute(
-        "SELECT * FROM workflow_steps WHERE workflow_id=? AND loop_id=? "
-        "AND cycle_key=? AND COALESCE(slice_kind,'plain')<>'loop_header' "
-        "AND status IN ('failed','rejected') ORDER BY rowid",
-        (workflow_id, loop_id, cycle_key)).fetchall()
+    rows = [
+        row for row in canonical_steps.load_step_rows(conn, workflow_id)
+        if str(row.get("loop_id") or "") == str(loop_id or "")
+        and str(row.get("cycle_key") or "") == str(cycle_key or "")
+        and str(row.get("slice_kind") or "plain") != "loop_header"
+        and str(row.get("status") or "") in ("failed", "rejected")
+    ]
     retried: list[str] = []
     reopened: list[str] = []
-    for row in rows:
-        step = dict(row)
+    for step in rows:
         if step_recovery.requeue_step(
                 conn, workflow_id, step["step_id"],
                 cause=step_recovery.HUMAN_RETRY, now=stamp):
@@ -899,25 +900,33 @@ def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
     """Recover every failed Slice class through the unified recovery queue."""
     stamp = _now_iso(now)
     rows = conn.execute(
-        "SELECT s.workflow_id, s.step_id, s.role_slug, s.failure_reason, "
-        "       s.recovery_count, w.task_id, w.execution_no "
+        "SELECT s.workflow_id, s.slice_id AS step_id, w.task_id, "
+        "       w.execution_no, "
+        "       COALESCE(s.ended_at, s.updated_at, '') AS sort_ts "
+        "  FROM workflow_slices s JOIN workflows w ON w.id=s.workflow_id "
+        "  JOIN tasks t ON t.id=w.task_id "
+        " WHERE s.status='failed' AND w.status='running' "
+        "   AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
+        "   AND NOT EXISTS (SELECT 1 FROM workflow_steps ws "
+        "                   WHERE ws.workflow_id=s.workflow_id "
+        "                     AND ws.step_id=s.slice_id) "
+        "UNION ALL "
+        "SELECT s.workflow_id, s.step_id, w.task_id, w.execution_no, "
+        "       COALESCE(s.ended_at, s.updated_at, '') AS sort_ts "
         "  FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
         "  JOIN tasks t ON t.id=w.task_id "
         " WHERE s.status='failed' AND w.status='running' "
         "   AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
-        " ORDER BY COALESCE(s.ended_at, s.updated_at, ''), s.rowid LIMIT ?",
+        " ORDER BY sort_ts, workflow_id, step_id LIMIT ?",
         (max(1, int(limit)),)).fetchall()
     report = {"retried": [], "escalated": [], "deduped": [], "skipped": []}
     for raw in rows:
         wid = str(raw["workflow_id"])
         sid = str(raw["step_id"])
-        step_row = conn.execute(
-            "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-            (wid, sid)).fetchone()
-        if step_row is None:
+        step = canonical_steps.get_step_row(conn, wid, sid)
+        if step is None or str(step.get("status") or "") != "failed":
             continue
-        step = dict(step_row)
-        fc = _refine_failure_class(conn, wid, step, str(raw["failure_reason"] or ""))
+        fc = _refine_failure_class(conn, wid, step, str(step.get("failure_reason") or ""))
         wf = {
             "id": wid, "task_id": raw["task_id"],
             "execution_no": raw["execution_no"],

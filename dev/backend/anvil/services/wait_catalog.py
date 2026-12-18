@@ -48,6 +48,7 @@ from typing import Callable
 
 from .. import config
 from ..util import jloads
+from . import canonical_steps
 
 # --- Signal ids (selector keys for callers that only care about a subset) ----
 SIGNAL_DECISION_PACKET = "decision_packet"   # S1 + S3
@@ -150,13 +151,15 @@ def latest_workflow(conn: sqlite3.Connection, task_id: str) -> dict | None:
 # agree on what counts as a pending decision packet.
 _PENDING_DECISION_JOINS = (
     "FROM gate_packets p "
-    "JOIN workflow_steps s ON s.workflow_id=p.workflow_id "
+    "LEFT JOIN workflow_steps s ON s.workflow_id=p.workflow_id "
     "     AND s.step_id=p.step_id "
+    "LEFT JOIN workflow_slices ws ON ws.workflow_id=p.workflow_id "
+    "     AND ws.slice_id=p.step_id "
     "JOIN workflows w ON w.id=p.workflow_id "
 )
 _PENDING_DECISION_WHERE = (
     "WHERE p.status='pending_human' AND w.status='running' "
-    "  AND COALESCE(s.kind,'task')='decision' "
+    "  AND COALESCE(ws.kind, s.kind, 'task')='decision' "
 )
 
 
@@ -175,7 +178,10 @@ def pending_decision_packets(conn: sqlite3.Connection, *,
         "p.risks_json, p.recommendation_json, p.plan_review_json, "
         "p.artifact_json, p.evidence_digest, p.sla_seconds, p.deadline_at, "
         "p.created_by, p.created_at, p.superseded_by, "
-        "s.title, s.role_slug, s.status AS step_status, s.kind AS step_kind, "
+        "COALESCE(ws.title, s.title) AS title, "
+        "COALESCE(ws.role_slug, s.role_slug) AS role_slug, "
+        "COALESCE(ws.status, s.status) AS step_status, "
+        "COALESCE(ws.kind, s.kind) AS step_kind, "
         "t.title AS task_title "
         + _PENDING_DECISION_JOINS
         + "LEFT JOIN tasks t ON t.id=p.task_id "
@@ -203,24 +209,40 @@ def submitted_gate_steps(conn: sqlite3.Connection, *,
                          workflow_id: str | None = None,
                          kinds: tuple[str, ...] | None = None) -> list[dict]:
     """S2: ``gate=1`` step submitted and waiting for human review."""
-    sql = (
-        "SELECT s.workflow_id, s.step_id, s.title, s.role_slug, s.summary, "
-        "s.kind, s.submitted_at, s.updated_at, w.task_id, t.title AS task_title "
-        "FROM workflow_steps s "
-        "JOIN workflows w ON w.id=s.workflow_id "
-        "LEFT JOIN tasks t ON t.id=w.task_id "
-        "WHERE s.gate=1 AND s.status='submitted' AND w.status='running'"
-    )
+    workflow_clauses = ["w.status='running'"]
     params: list = []
     if workflow_id is not None:
-        sql += " AND s.workflow_id=?"
+        workflow_clauses.append("w.id=?")
         params.append(workflow_id)
-    if kinds:
-        placeholders = ",".join("?" for _ in kinds)
-        sql += f" AND COALESCE(s.kind,'task') IN ({placeholders})"
-        params.extend(kinds)
-    sql += " ORDER BY s.updated_at"
-    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+    workflows = conn.execute(
+        "SELECT w.id, w.task_id, t.title AS task_title FROM workflows w "
+        "LEFT JOIN tasks t ON t.id=w.task_id "
+        "WHERE " + " AND ".join(workflow_clauses), params).fetchall()
+    out: list[dict] = []
+    for wf in workflows:
+        wid = str(wf["id"])
+        for row in canonical_steps.load_step_rows(conn, wid):
+            if not bool(row.get("gate")):
+                continue
+            if str(row.get("status") or "") != "submitted":
+                continue
+            kind = str(row.get("kind") or "task")
+            if kinds and kind not in kinds:
+                continue
+            out.append({
+                "workflow_id": wid,
+                "step_id": str(row.get("step_id") or ""),
+                "title": row.get("title"),
+                "role_slug": row.get("role_slug"),
+                "summary": row.get("summary"),
+                "kind": kind,
+                "submitted_at": row.get("submitted_at"),
+                "updated_at": row.get("updated_at"),
+                "task_id": wf["task_id"],
+                "task_title": wf["task_title"],
+            })
+    out.sort(key=lambda item: str(item.get("updated_at") or ""))
+    return out
 
 
 def suspended_waiting_human_ids(conn: sqlite3.Connection,
@@ -369,12 +391,21 @@ def _gate_evidence(conn: sqlite3.Connection,
     ids = [str(w) for w in workflow_ids]
     if not ids:
         return []
+    marks = _placeholders(ids)
     rows = conn.execute(
+        "SELECT s.workflow_id, s.slice_id AS step_id, s.submitted_at, "
+        "       s.updated_at "
+        "FROM workflow_slices s JOIN workflows w ON w.id=s.workflow_id "
+        "WHERE s.gate=1 AND s.status='submitted' AND w.status='running' "
+        f"AND s.workflow_id IN ({marks}) "
+        "UNION ALL "
         "SELECT s.workflow_id, s.step_id, s.submitted_at, s.updated_at "
         "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
         "WHERE s.gate=1 AND s.status='submitted' AND w.status='running' "
-        f" AND s.workflow_id IN ({_placeholders(ids)}) "
-        "ORDER BY s.updated_at", ids).fetchall()
+        f"AND s.workflow_id IN ({marks}) "
+        "AND NOT EXISTS (SELECT 1 FROM workflow_slices ws "
+        "  WHERE ws.workflow_id=s.workflow_id AND ws.slice_id=s.step_id) "
+        "ORDER BY 4", (*ids, *ids)).fetchall()
     return [
         SignalEvidence(
             str(row["workflow_id"]),
@@ -506,13 +537,24 @@ def _rework_escalation_evidence(
     ids = [str(w) for w in workflow_ids]
     if not ids:
         return []
+    marks = _placeholders(ids)
     rows = conn.execute(
+        "SELECT s.workflow_id, s.slice_id AS step_id, "
+        "       COALESCE(s.ended_at, s.updated_at) AS since "
+        "FROM workflow_slices s JOIN workflows w ON w.id=s.workflow_id "
+        "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
+        "AND w.status='running' "
+        f"AND s.workflow_id IN ({marks}) "
+        "UNION ALL "
         "SELECT s.workflow_id, s.step_id, "
-        "COALESCE(s.ended_at, s.updated_at) AS since "
+        "       COALESCE(s.ended_at, s.updated_at) AS since "
         "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
         "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
         "AND w.status='running' "
-        f"AND s.workflow_id IN ({_placeholders(ids)})", ids).fetchall()
+        f"AND s.workflow_id IN ({marks}) "
+        "AND NOT EXISTS (SELECT 1 FROM workflow_slices ws "
+        "  WHERE ws.workflow_id=s.workflow_id AND ws.slice_id=s.step_id)",
+        (*ids, *ids)).fetchall()
     return [
         SignalEvidence(
             str(row["workflow_id"]),
@@ -824,6 +866,12 @@ _PRECEDENCE = {sig.id: sig.precedence for sig in SIGNALS}
 
 @dataclass(frozen=True)
 class _WaitEvidence:
+    """Internal per-signal evidence row for ``step_wait_facts`` folding.
+
+    Distinct from the public catalog :class:`WaitEntry` (which also carries the
+    HumanTodo draft identity); this triple only answers signal/step/since.
+    """
+
     signal: str
     step_id: str | None
     since: str | None
@@ -1730,48 +1778,53 @@ def _rework_escalation_entries(conn: sqlite3.Connection, *, task_ids=None,
     out: list[WaitEntry] = []
 
     sql = (
-        "SELECT s.workflow_id, s.step_id, s.title, s.role_slug, "
-        "       COALESCE(s.ended_at, s.updated_at) AS since, w.task_id "
-        "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
-        "WHERE s.status='failed' AND s.failure_reason='rework_escalated' "
-        "AND w.status='running'")
+        "SELECT w.id, w.task_id FROM workflows w "
+        "WHERE w.status='running'")
     params: list = []
     if tasks is not None:
         if not tasks:
-            return []
+            return out
         sql += f" AND w.task_id IN ({_placeholders(sorted(tasks))})"
         params.extend(sorted(tasks))
     if flows is not None:
         if not flows:
-            return []
-        sql += f" AND s.workflow_id IN ({_placeholders(sorted(flows))})"
+            return out
+        sql += f" AND w.id IN ({_placeholders(sorted(flows))})"
         params.extend(sorted(flows))
-    sql += " ORDER BY s.workflow_id, s.step_id"
-    for row in conn.execute(sql, params).fetchall():
-        wid = str(row["workflow_id"])
-        sid = str(row["step_id"])
-        object_id = f"{wid}:{sid}"
-        existing = human_todos.get(
-            conn, ("workflow_step", object_id, "rework_escalation"))
-        context = (dict(existing.context)
-                   if existing is not None
-                   and isinstance(existing.context, dict)
-                   else {"workflow_id": wid, "step_id": sid,
-                         "role_slug": row["role_slug"],
-                         "detail": "返工次数达到阈值，升级人工决策"})
-        out.append(_entry(
-            source="rework_escalation", signal=SIGNAL_REWORK_ESCALATION,
-            reason=REASON_DECISION,
-            object_type="workflow_step", object_id=object_id,
-            action="rework_escalation", kind="l1_gate",
-            title=(existing.title if existing is not None
-                   else f"返工升级：{row['title'] or sid}"),
-            task_id=row["task_id"], workflow_id=wid, step_id=sid,
-            since=row["since"], context=context,
-            expected_action=(existing.expected_action if existing is not None
-                             else "选择继续返工、调整范围或终止"),
-            sweep=True, derived_awaiting=True, precedence=7,
-        ))
+    sql += " ORDER BY w.id"
+    for wf in conn.execute(sql, params).fetchall():
+        wid = str(wf["id"])
+        for row in sorted(canonical_steps.load_step_rows(conn, wid),
+                          key=lambda item: str(item.get("step_id") or "")):
+            if str(row.get("status") or "") != "failed":
+                continue
+            if str(row.get("failure_reason") or "") != "rework_escalated":
+                continue
+            sid = str(row.get("step_id") or "")
+            object_id = f"{wid}:{sid}"
+            existing = human_todos.get(
+                conn, ("workflow_step", object_id, "rework_escalation"))
+            context = (dict(existing.context)
+                       if existing is not None
+                       and isinstance(existing.context, dict)
+                       else {"workflow_id": wid, "step_id": sid,
+                             "role_slug": row.get("role_slug"),
+                             "detail": "返工次数达到阈值，升级人工决策"})
+            out.append(_entry(
+                source="rework_escalation", signal=SIGNAL_REWORK_ESCALATION,
+                reason=REASON_DECISION,
+                object_type="workflow_step", object_id=object_id,
+                action="rework_escalation", kind="l1_gate",
+                title=(existing.title if existing is not None
+                       else f"返工升级：{row.get('title') or sid}"),
+                task_id=wf["task_id"], workflow_id=wid, step_id=sid,
+                since=row.get("ended_at") or row.get("updated_at"),
+                context=context,
+                expected_action=(existing.expected_action
+                                 if existing is not None
+                                 else "选择继续返工、调整范围或终止"),
+                sweep=True, derived_awaiting=True, precedence=7,
+            ))
 
     sql = (
         "SELECT id, title, review_escalated_at FROM tasks "

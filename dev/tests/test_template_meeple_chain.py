@@ -315,3 +315,22 @@ def test_cli_workflow_contract_displays_meeple_binding(monkeypatch):
     assert "meeple_impl → developer" in result.output
     assert "meeple_verify → tester" in result.output
     assert "L1_verify" in result.output and "tester" in result.output
+
+
+def test_v2_template_save_draft_rejects_legacy_v1_downgrade(tmp_path):
+    from anvil.services import templates as templates_service
+
+    conn = _conn(tmp_path)
+    try:
+        tpl = templates_service.create_template(conn, "v2 keep", definition={
+            "schema_version": 2,
+            "meeple_slots": [{"meeple_key": "meeple_impl", "label": "实现者"}],
+            "steps": [{"step_id": "S1", "kind": "flat", "title": "实现",
+                       "meeple_slot": "meeple_impl"}],
+        })
+        with pytest.raises(ConflictError, match="downgraded"):
+            templates_service.save_draft(
+                conn, tpl["id"],
+                {"schema_version": 1, "role_slots": [], "steps": []}, {})
+    finally:
+        conn.close()

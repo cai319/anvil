@@ -574,7 +574,7 @@ class ContextPacket:
 #: Optional blocks without an explicit source priority sort last.
 DEFAULT_OPTIONAL_PRIORITY = 100
 
-#: Lower numbers are more important (matches context_engine raw priorities).
+#: Lower numbers are more important (matches context_blocks raw priorities).
 #: Packet-level optional sources use the same convention so budget trimming
 #: can order every optional source uniformly.
 OPTIONAL_SOURCE_PRIORITY: dict[str, int] = {
@@ -1311,12 +1311,12 @@ def _optional_blocks(conn: sqlite3.Connection, role: str,
                      skip_names=frozenset()) -> list[_Block]:
     """Per-source optional blocks preserving raw priority/order metadata.
 
-    Raw blocks from ``context_engine`` carry ``priority``/``order``/``min`` and
+    Raw blocks from ``context_blocks`` carry ``priority``/``order``/``min`` and
     source ids. Keeping them as separate optional blocks (instead of merging
     everything into one knowledge/timeline blob) lets budget trimming cut the
     lowest-priority sources first and record each source item in the manifest.
     """
-    from .context_engine import build_context_blocks
+    from .context_blocks import build_context_blocks
     skip = {"current_task", *{str(name) for name in (skip_names or ())}}
     try:
         raw = build_context_blocks(conn, role, task_id, slice_key=slice_key,

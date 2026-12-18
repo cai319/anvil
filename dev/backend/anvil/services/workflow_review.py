@@ -186,7 +186,11 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             reviews.record_recommendation(
                 conn, wf, step, actor=role or step["role_slug"], decision="approve",
                 feedback=feedback, commit=False)
-            leases.release(conn, step.get("lease_id"), commit=False)
+            leases.release(
+                conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+                owner=step.get("role_slug") or None,
+                fence=step.get("fence_token"),
+                run_id=step.get("run_id") or None)
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
@@ -243,7 +247,11 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 verdicts=built_verdicts,
                 commit=False,
             )
-            leases.release(conn, step.get("lease_id"), commit=False)
+            leases.release(
+                conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+                owner=step.get("role_slug") or None,
+                fence=step.get("fence_token"),
+                run_id=step.get("run_id") or None)
             conn.commit()
             record_slice_completion(conn, wf, step, step.get("role_slug") or role or "system")
             _finalize_if_done(conn, wid, actor=role)
@@ -305,7 +313,11 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 feedback=note, reasons=["rework_exhausted"], packet_id=packet_id,
                 commit=False,
             )
-            leases.release(conn, step.get("lease_id"), commit=False)
+            leases.release(
+                conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+                owner=step.get("role_slug") or None,
+                fence=step.get("fence_token"),
+                run_id=step.get("run_id") or None)
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
@@ -373,7 +385,11 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                            "failure_reason": "rework_escalated",
                            "rework_count": count},
                 count=count, actor=role or step["role_slug"], now=now)
-        leases.release(conn, step.get("lease_id"), commit=False)
+        leases.release(
+            conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+            owner=step.get("role_slug") or None,
+            fence=step.get("fence_token"),
+            run_id=step.get("run_id") or None)
         conn.commit()
         return get_workflow(conn, wid)  # type: ignore[return-value]
     except BaseException:
@@ -463,7 +479,11 @@ def _escalate_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         conn, wf, step, actor=role or step["role_slug"], reason=reason,
         triggers=triggers, proposed_decision=proposed_decision,
         proposed_feedback=proposed_feedback, commit=False)
-    leases.release(conn, step.get("lease_id"), commit=False)
+    leases.release(
+        conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+        owner=step.get("role_slug") or None,
+        fence=step.get("fence_token"),
+        run_id=step.get("run_id") or None)
     conn.commit()
     return get_workflow(conn, wid)  # type: ignore[return-value]
 

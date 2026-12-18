@@ -18,6 +18,7 @@ from tests.conftest import interrupt_audits
 from tests.mention_test_support import assert_mention_intent, last_mention_payload
 
 WF = {
+    "weight": "light",
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
         {"id": "F1", "title": "最终报告", "role": "lead", "depends_on": ["P1"]},
@@ -1116,6 +1117,7 @@ def test_legacy_null_revision_draft_keeps_existing_behaviour(revision_env):
 # ---- #481: accepts_task dual path removed ---------------------------------
 
 ACCEPT_WF = {
+    "weight": "light",
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
         {"id": "F1", "title": "最终报告", "role": "lead", "depends_on": ["P1"]},

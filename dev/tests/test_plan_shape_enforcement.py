@@ -68,7 +68,7 @@ def _pending_workflow_draft(conn, tid: str = "T1", tree: dict | None = None) -> 
         "INSERT INTO board_drafts (id,goal,tree_json,status,created_at,source_task,"
         "kind,created_by) VALUES (?,?,?,?,?,?,?,?)",
         (did, "g", json.dumps(tree or {}), "pending", now_iso(), tid, "workflow",
-         "agent:cindy"))
+         "human"))
     conn.commit()
     return did
 
@@ -137,7 +137,7 @@ def test_create_draft_rejects_shape_violation(conn):
     _confirm(conn, "CREATE", plan_shape="flat")
     with pytest.raises(ConflictError, match="plan_shape=flat"):
         board_service.create_draft(
-            conn, "扁平任务", _step_loop_tree(), created_by="agent:cindy",
+            conn, "扁平任务", _step_loop_tree(), created_by="human",
             source_task="CREATE", kind="workflow")
 
 

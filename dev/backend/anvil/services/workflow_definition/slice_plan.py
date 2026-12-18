@@ -856,7 +856,11 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
             conn, wf["task_id"], step["role_slug"], step, "submitted",
             "盘点 cycles 已提交，等待人工批准后展开消费者 loop",
             extra={"cycle_keys": [c["key"] for c in cycles]})
-        leases.release(conn, step.get("lease_id"), commit=False)
+        leases.release(
+            conn, step.get("lease_id"), commit=False,
+            owner=step.get("role_slug") or None,
+            fence=step.get("fence_token"),
+            run_id=step.get("run_id") or None)
         conn.commit()
         return get_workflow(conn, wf["id"])  # type: ignore[return-value]
 
@@ -870,7 +874,11 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
     _step_activity(
         conn, wf["task_id"], step["role_slug"], step, "planned", summary,
         extra={"cycle_keys": [c["key"] for c in cycles]})
-    leases.release(conn, step.get("lease_id"), commit=False)
+    leases.release(
+        conn, step.get("lease_id"), commit=False,
+        owner=step.get("role_slug") or None,
+        fence=step.get("fence_token"),
+        run_id=step.get("run_id") or None)
     conn.commit()
     _finalize_if_done(conn, wf["id"])
     return get_workflow(conn, wf["id"])  # type: ignore[return-value]
@@ -970,7 +978,11 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 conn, wf["task_id"], step["role_slug"], step, "submitted",
                 "切片计划已提交，等待人工批准后展开",
                 extra={"slice_ids": [str(s.get("id")) for s in slices]})
-            leases.release(conn, step.get("lease_id"), commit=False)
+            leases.release(
+                conn, step.get("lease_id"), commit=False,
+                owner=step.get("role_slug") or None,
+                fence=step.get("fence_token"),
+                run_id=step.get("run_id") or None)
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
@@ -995,7 +1007,11 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         _step_activity(
             conn, wf["task_id"], step["role_slug"], step, "planned", summary,
             extra={"slice_ids": [str(s.get("id")) for s in slices]})
-        leases.release(conn, step.get("lease_id"), commit=False)
+        leases.release(
+            conn, step.get("lease_id"), commit=False,
+            owner=step.get("role_slug") or None,
+            fence=step.get("fence_token"),
+            run_id=step.get("run_id") or None)
         conn.commit()
         _finalize_if_done(conn, wid)
         return get_workflow(conn, wid)  # type: ignore[return-value]

@@ -325,15 +325,16 @@ export function Knowledge() {
   const [detail, setDetail] = useState<Lesson | null>(null);
   const [proposalLimit, setProposalLimit] = useState(DEFAULT_LIST_LIMIT);
   const [error, setError] = useState<string | null>(null);
+  const [metaError, setMetaError] = useState<string | null>(null);
 
   // 页面外壳元数据：角色/任务/频道/知识仓库/提案。页签内容各自按需加载。
   const refreshMeta = useCallback(
     () => Promise.all([
       queries.roles(),
-      queries.tasks().catch(() => [] as Task[]),
-      queries.channels().catch(() => [] as Channel[]),
-      api.listKnowledgeRepos().catch(() => ({ repos: [], total: 0, enabled: false })),
-      api.listProposals().catch(() => [] as Proposal[]),
+      queries.tasks(),
+      queries.channels(),
+      api.listKnowledgeRepos(),
+      api.listProposals(),
     ])
       .then(([rs, taskRows, chans, catalog, props]) => {
         setRoles(rs);
@@ -341,8 +342,12 @@ export function Knowledge() {
         setChannels(chans);
         setCatalogRepos(catalog.repos ?? []);
         setProposals(props);
+        setMetaError(null);
       })
-      .catch((e) => setError(String(e))),
+      .catch((e) => {
+        setMetaError(String(e));
+        setError(String(e));
+      }),
     [],
   );
 
@@ -584,7 +589,23 @@ export function Knowledge() {
           </button>
         ) : undefined}
       />
-      {error && <p className="error">{error}</p>}
+      {metaError && (
+        <p className="error" role="alert">
+          {metaError}{" "}
+          <button
+            type="button"
+            className="small"
+            onClick={() => {
+              setMetaError(null);
+              void refreshMeta();
+              void refreshCounts();
+            }}
+          >
+            重试
+          </button>
+        </p>
+      )}
+      {error && !metaError && <p className="error">{error}</p>}
 
       <div className="tabs knowledge-tabs">
         {SCOPES.map((item) => {

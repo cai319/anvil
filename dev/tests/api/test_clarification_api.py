@@ -393,7 +393,8 @@ async def test_confirmed_weight_normalizes_workflow_draft(client, seeded):
                  "acceptance": ["登录成功返回 token"]},
                 {"id": "D1", "title": "最终裁决", "role": "pm",
                  "kind": "decision", "depends_on": ["S2"],
-                 "on_reject": ["S2"], "acceptance": ["登录成功返回 token"]},
+                 "verifier_role": "tester", "on_reject": ["S2"],
+                 "acceptance": ["登录成功返回 token"]},
             ]},
         })
     assert draft.status_code == 201, draft.text

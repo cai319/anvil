@@ -662,6 +662,13 @@ def save_draft(conn: sqlite3.Connection, tid: str, definition: dict,
         raise LookupError(tid)
     if template["status"] == "archived":
         raise ConflictError("template is archived")
+    existing_def = ((template.get("draft") or {}).get("definition")
+                    or (template.get("published") or {}).get("definition") or {})
+    if (existing_def.get("schema_version") == 2
+            and definition.get("schema_version") != 2):
+        raise ConflictError(
+            "v2 Template/Meeple template cannot be downgraded to legacy v1; "
+            "create a new template and migrate explicitly")
     version, existing = _draft_version(conn, template)
     if base_revision is not None and existing and int(existing["revision"]) != int(base_revision):
         raise ConflictError("template revision conflict; reload before saving")

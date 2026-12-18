@@ -267,14 +267,20 @@ async def test_planner_draft_validates_delivery_loop_with_loop_shape(client, app
         }, actor="cindy")
         clarification.confirm(conn, "T-PLAN-DRAFT", actor="human")
 
+        sibling = copy.deepcopy(SIBLING_GLOBAL_LOOPS)
+        sibling["steps"].append({
+            "id": "final", "title": "最终裁决", "role": "pm",
+            "kind": "decision", "verifier_role": "tester",
+            "depends_on": ["deliver_all", "verify_all"],
+        })
         with pytest.raises(ConflictError, match="sibling"):
             board_service.create_draft(
                 conn, "非法全局 dev/test loop",
-                {**SIBLING_GLOBAL_LOOPS, "deferred": [{
+                {**sibling, "deferred": [{
                     "acceptance": "每个子 issue 有实现与验证",
                     "reason": "本用例只验证平级全局 loop 反模式",
                 }]},
-                created_by="agent:cindy", source_task="T-PLAN-DRAFT",
+                created_by="human", source_task="T-PLAN-DRAFT",
                 kind="workflow")
 
         delivery = copy.deepcopy(DELIVERY_LOOP)
@@ -290,7 +296,7 @@ async def test_planner_draft_validates_delivery_loop_with_loop_shape(client, app
         })
         draft = board_service.create_draft(
             conn, "交付 loop", delivery,
-            created_by="agent:cindy", source_task="T-PLAN-DRAFT",
+            created_by="human", source_task="T-PLAN-DRAFT",
             kind="workflow")
         assert draft["tree"]["steps"][0]["id"] == "deliver"
         assert draft["tree"]["steps"][0]["loop"]["body"][-1]["id"] == "decide"

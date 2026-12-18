@@ -9686,6 +9686,22 @@ export interface components {
             /** Event Id */
             event_id?: number | null;
         };
+        /**
+         * CycleSlicesOut
+         * @description Canonical Loop Slices instantiated into one Cycle.
+         */
+        CycleSlicesOut: {
+            /** Workflow Id */
+            workflow_id: string;
+            /** Cycle Id */
+            cycle_id: string;
+            /** Slices */
+            slices?: {
+                [key: string]: unknown;
+            }[];
+        } & {
+            [key: string]: unknown;
+        };
         /** CycleSplitPlanIn */
         CycleSplitPlanIn: {
             /** Loop Item Id */
@@ -9696,6 +9712,58 @@ export interface components {
             plan?: {
                 [key: string]: unknown;
             } | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CycleSplitPlanOut
+         * @description #473 one Cycle Split Plan row with optional cycles/materials.
+         */
+        CycleSplitPlanOut: {
+            /** Plan Id */
+            plan_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Producer Slice Id */
+            producer_slice_id?: string | null;
+            /** Plan Hash */
+            plan_hash?: string | null;
+            /** State */
+            state?: string | null;
+            /** Plan Json */
+            plan_json?: unknown;
+            /** Created By */
+            created_by?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Validated At */
+            validated_at?: string | null;
+            /** Published At */
+            published_at?: string | null;
+            /** Rejection Reason */
+            rejection_reason?: string | null;
+            /** Cycles */
+            cycles?: {
+                [key: string]: unknown;
+            }[];
+            /** Materials */
+            materials?: {
+                [key: string]: unknown;
+            }[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CycleSplitPlansOut
+         * @description #473 list of Cycle Split Plans for one workflow.
+         */
+        CycleSplitPlansOut: {
+            /** Workflow Id */
+            workflow_id: string;
+            /** Plans */
+            plans?: components["schemas"]["CycleSplitPlanOut"][];
         } & {
             [key: string]: unknown;
         };
@@ -10210,6 +10278,54 @@ export interface components {
              * @default false
              */
             override_applied: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DispatchPlanOut
+         * @description #478 read-only dispatch plan / explain response (extra fields kept).
+         */
+        DispatchPlanOut: {
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Task Id */
+            task_id?: string | null;
+            /** Workflow Status */
+            workflow_status?: string | null;
+            /** Mode */
+            mode?: string | null;
+            /** Generated At */
+            generated_at?: string | null;
+            /** Pending */
+            pending?: {
+                [key: string]: unknown;
+            }[];
+            /** Dispatches */
+            dispatches?: {
+                [key: string]: unknown;
+            }[];
+            /** Blocked */
+            blocked?: {
+                [key: string]: unknown;
+            }[];
+            /** Actions */
+            actions?: {
+                [key: string]: unknown;
+            }[];
+            /** Deferred */
+            deferred?: {
+                [key: string]: unknown;
+            }[];
+            /** Resources */
+            resources?: {
+                [key: string]: unknown;
+            };
+            /** Summary */
+            summary?: {
+                [key: string]: unknown;
+            };
+            /** Note */
+            note?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -11497,6 +11613,18 @@ export interface components {
             notice_count: number;
             /** Items */
             items?: components["schemas"]["InboxItemOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * InstantiateCycleSlicesOut
+         * @description #473 instantiate response.
+         */
+        InstantiateCycleSlicesOut: {
+            /** Created */
+            created?: {
+                [key: string]: unknown;
+            }[];
         } & {
             [key: string]: unknown;
         };
@@ -13279,6 +13407,20 @@ export interface components {
             summary?: string | null;
             /** Affected Steps */
             affected_steps?: string[] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ReworkPacketsOut
+         * @description #481 structured ReworkPackets for one workflow.
+         */
+        ReworkPacketsOut: {
+            /** Workflow Id */
+            workflow_id: string;
+            /** Packets */
+            packets?: {
+                [key: string]: unknown;
+            }[];
         } & {
             [key: string]: unknown;
         };
@@ -15637,6 +15779,26 @@ export interface components {
             invalid: boolean;
             /** Warning */
             warning?: string | null;
+        };
+        /**
+         * SplitPlanContextOut
+         * @description #473 approved Loop Body Logical Steps for Split Planners/UI.
+         */
+        SplitPlanContextOut: {
+            /** Workflow Id */
+            workflow_id: string;
+            /** Task Id */
+            task_id?: string | null;
+            /** Loops */
+            loops?: {
+                [key: string]: unknown;
+            }[];
+            /** Limits */
+            limits?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
         /** StepDecideIn */
         StepDecideIn: {
@@ -25629,9 +25791,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DispatchPlanOut"];
                 };
             };
             /** @description Validation Error */
@@ -25665,9 +25825,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DispatchPlanOut"];
                 };
             };
             /** @description Validation Error */
@@ -25735,9 +25893,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReworkPacketsOut"];
                 };
             };
             /** @description Validation Error */
@@ -26919,9 +27075,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SplitPlanContextOut"];
                 };
             };
             /** @description Validation Error */
@@ -26957,9 +27111,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CycleSplitPlansOut"];
                 };
             };
             /** @description Validation Error */
@@ -26997,9 +27149,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CycleSplitPlanOut"];
                 };
             };
             /** @description Validation Error */
@@ -27033,9 +27183,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CycleSplitPlanOut"];
                 };
             };
             /** @description Validation Error */
@@ -27069,9 +27217,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CycleSplitPlanOut"];
                 };
             };
             /** @description Validation Error */
@@ -27105,9 +27251,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["InstantiateCycleSlicesOut"];
                 };
             };
             /** @description Validation Error */
@@ -27142,9 +27286,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CycleSlicesOut"];
                 };
             };
             /** @description Validation Error */

@@ -320,3 +320,47 @@ def test_accepts_task_dual_path_is_removed(tmp_path):
         assert task_closeout.task_requires_final_review(conn, "T1") is True
     finally:
         conn.close()
+
+
+def test_assignee_fallback_packet_blocks_final_review_until_evidence(tmp_path):
+    conn, wf = _seed(tmp_path, with_finding=False, with_deliverable=False)
+    try:
+        # Make the workflow have no executable physical Slice so rejection
+        # routes to the assignee-fallback packet (target_slices=[]).
+        conn.execute(
+            "UPDATE workflow_slices SET kind='decision' WHERE workflow_id=?",
+            (wf["id"],))
+        conn.execute(
+            "UPDATE workflow_steps SET kind='decision' WHERE workflow_id=?",
+            (wf["id"],))
+        conn.execute(
+            "UPDATE workflows SET weight='light' WHERE id=?", (wf["id"],))
+        conn.commit()
+        tasks_service.review(
+            conn, "T1", False, "human", feedback="请补充验证证据")
+        packet = rework.list_packets(conn, task_id="T1")[0]
+        assert packet["target_slices"] == []
+        assert packet["routing"]["mode"] == rework.MODE_ASSIGNEE_FALLBACK
+
+        readiness = task_readiness.evaluate_task_readiness(
+            conn, "T1", ReadinessPhase.FINAL_REVIEW)
+        codes = [b.code for b in readiness.blockers]
+        assert "rework_verification_required" in codes
+        blocker = next(
+            b for b in readiness.blockers
+            if b.code == "rework_verification_required")
+        assert any(
+            r.get("code") == "new_acceptance_evidence_missing"
+            for r in blocker.evidence.get("reasons") or [])
+
+        candidate = ev.register_candidate(
+            conn, wf["id"], kind="git", ref="git:" + "f" * 40)
+        ev.record_acceptance_evidence(
+            conn, wf["id"], rule_id="rule-1", scope=None, result="passed",
+            verified_by="engine", verifier_role="qa",
+            candidate_version_id=candidate["candidate_version_id"])
+        updated = rework.get_packet(conn, packet["packet_id"])
+        assert updated["status"] == "verified"
+        assert rework.readiness_blocker(conn, "T1", wf["id"]) is None
+    finally:
+        conn.close()

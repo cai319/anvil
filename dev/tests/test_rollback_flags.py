@@ -278,3 +278,48 @@ def test_db_pool_rollback_flag_disables_pool(tmp_path, monkeypatch):
         assert stats["open"] == 0
     finally:
         db.close_pool()
+
+
+def test_scheduler_plan_commit_flag_is_registered_and_rolls_back_both_paths(
+        tmp_path, monkeypatch):
+    """v1.88.0 #478: plan→commit is default; ANVIL_SCHEDULER_PLAN_COMMIT=0
+    restores the legacy inline dispatcher (feature flag + env rollback)."""
+    from anvil.services import dispatch_plan, features
+    from anvil.services import workflow as wf_service
+    from tests.runtime_model import ScenarioHarness
+
+    assert config.SCHEDULER_PLAN_COMMIT_ENABLED is True
+    assert dispatch_plan.dispatch_mode() == "plan"
+    flag = next(f for f in features.FLAGS if f.key == "scheduler_plan_commit")
+    assert flag.category == "rollback"
+    assert flag.attr == "SCHEDULER_PLAN_COMMIT_ENABLED"
+
+    # Default plan path commits pending work through the dispatch plan.
+    harness = ScenarioHarness(tmp_path / "plan", monkeypatch)
+    try:
+        tid = harness.create_task("T-PLAN")
+        wf = harness.create_workflow(tid, {"steps": [
+            {"id": "S1", "title": "dev", "role": "developer"}]})
+        plan = dispatch_plan.explain(harness.conn, wf["id"])
+        assert plan["mode"] == "plan"
+        assert plan["dispatches"][0]["slice_id"] == "S1"
+        assert harness.executor.start(harness.conn, wf["id"]) == ["S1"]
+    finally:
+        harness.close()
+
+    # Rollback: dispatch mode resolves to legacy and the old path still starts.
+    monkeypatch.setattr(config, "SCHEDULER_PLAN_COMMIT_ENABLED", False)
+    assert dispatch_plan.dispatch_mode() == "legacy"
+    harness = ScenarioHarness(tmp_path / "legacy", monkeypatch)
+    try:
+        tid = harness.create_task("T-LEGACY")
+        wf = harness.create_workflow(tid, {"steps": [
+            {"id": "S1", "title": "dev", "role": "developer"}]})
+        assert harness.executor.start(harness.conn, wf["id"]) == ["S1"]
+        # Legacy path does not emit shadow comparison metadata.
+        raw = wf_service.advance(
+            harness.conn, wf["id"],
+            starter=harness.executor._starter_for(harness.conn, wf["id"]))
+        assert "shadow" not in raw
+    finally:
+        harness.close()

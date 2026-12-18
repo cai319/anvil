@@ -643,6 +643,30 @@ def _has_any_verification_candidate(tree: dict) -> bool:
     return False
 
 
+def _has_independent_ai_verifier(tree: dict) -> bool:
+    """True when the workflow declares at least one independent AI verifier."""
+    candidates, by_id = _verification_candidates(tree)
+    for node, _structural, label in candidates:
+        structural = _is_structural_verifier(node)
+        static = _is_static_slice_verifier(node)
+        if not (structural or static):
+            try:
+                signal = _text_hint_signal(node)
+            except ConflictError:
+                continue
+            if signal not in ("verify", "decide"):
+                continue
+        if _verifier_problem(node, label, tree, by_id) is not None:
+            continue
+        explicit = bool(_node_verifier_role(node))
+        legacy = bool(_legacy_loop_verifier_role(node, label, tree))
+        if not (explicit or legacy or static):
+            if _text_candidate_disallowed(node, by_id):
+                continue
+        return True
+    return False
+
+
 def enforce_brief_verification(conn: sqlite3.Connection, task_id: str | None,
                                tree: dict) -> None:
     """已确认简报的每条验收必须落在可机械识别的 verify/decide 节点上（D11）。
@@ -655,10 +679,34 @@ def enforce_brief_verification(conn: sqlite3.Connection, task_id: str | None,
         return
     from .. import clarification as clarification_service
     brief = clarification_service.confirmed_brief(conn, task_id)
+    try:
+        row = conn.execute(
+            "SELECT workflow_weight FROM tasks WHERE id=?",
+            (task_id,)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    task_weight = str(
+        (row["workflow_weight"] if row is not None else "") or ""
+    ).strip().lower()
+    weight = task_weight or str(
+        tree.get("weight") or (brief or {}).get("weight") or "").strip().lower()
+    def _require_standard_verifier() -> None:
+        if weight not in ("standard", "strict"):
+            return
+        if _has_independent_ai_verifier(tree):
+            return
+        raise ConflictError(
+            f"{weight} workflow requires independent AI verifier coverage: add "
+            "a verification/decision step with `verifier_role` (or legacy "
+            "`reviewer` / template `verifier_meeple`) different from its "
+            "executor role before validation")
+
     if not brief:
+        _require_standard_verifier()
         return
     items = _brief_acceptance_items(brief)
     if not items:
+        _require_standard_verifier()
         return
     # 调用方通常在覆盖检查前已展开；这里保证直接调用 revision/审批路径也成立。
     expand_brief_refs(conn, task_id, tree, brief=brief)
@@ -694,8 +742,8 @@ def enforce_brief_verification(conn: sqlite3.Connection, task_id: str | None,
             continue
         uncovered.append(failures[0])
     if not uncovered:
+        _require_standard_verifier()
         return
-    weight = str(tree.get("weight") or brief.get("weight") or "").strip().lower()
     strength = " (standard/strict requires an independent AI verifier)" if weight in (
         "standard", "strict") else ""
     message = (

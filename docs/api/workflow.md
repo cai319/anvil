@@ -110,12 +110,19 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `object`
+Success status: `200`, content type `application/json`, schema `CycleSplitPlanOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "plan_id": "plan-1",
+  "workflow_id": "workflow-1",
+  "loop_item_id": "loop_item-1",
+  "producer_slice_id": "producer_slice-1",
+  "plan_hash": "string",
+  "state": "string"
+}
 ```
 
 #### Errors
@@ -142,12 +149,16 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `object`
+Success status: `200`, content type `application/json`, schema `InstantiateCycleSlicesOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "created": [
+    {}
+  ]
+}
 ```
 
 #### Errors
@@ -174,12 +185,19 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `object`
+Success status: `200`, content type `application/json`, schema `CycleSplitPlanOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "plan_id": "plan-1",
+  "workflow_id": "workflow-1",
+  "loop_item_id": "loop_item-1",
+  "producer_slice_id": "producer_slice-1",
+  "plan_hash": "string",
+  "state": "string"
+}
 ```
 
 #### Errors
@@ -1198,12 +1216,24 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `object`
+Success status: `200`, content type `application/json`, schema `CycleSplitPlansOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "workflow_id": "workflow-1",
+  "plans": [
+    {
+      "plan_id": "plan-1",
+      "workflow_id": "workflow-1",
+      "loop_item_id": "loop_item-1",
+      "producer_slice_id": "producer_slice-1",
+      "plan_hash": "string",
+      "state": "string"
+    }
+  ]
+}
 ```
 
 #### Errors
@@ -1240,12 +1270,19 @@ Request body: **required**, content type `application/json`, schema `CycleSplitP
 
 #### Response
 
-Success status: `201`, content type `application/json`, schema `object`
+Success status: `201`, content type `application/json`, schema `CycleSplitPlanOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "plan_id": "plan-1",
+  "workflow_id": "workflow-1",
+  "loop_item_id": "loop_item-1",
+  "producer_slice_id": "producer_slice-1",
+  "plan_hash": "string",
+  "state": "string"
+}
 ```
 
 #### Errors
@@ -1309,12 +1346,18 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `object`
+Success status: `200`, content type `application/json`, schema `CycleSlicesOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "workflow_id": "workflow-1",
+  "cycle_id": "cycle-1",
+  "slices": [
+    {}
+  ]
+}
 ```
 
 #### Errors
@@ -1343,12 +1386,21 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `object`
+Success status: `200`, content type `application/json`, schema `DispatchPlanOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "workflow_id": "workflow-1",
+  "task_id": "task-1",
+  "workflow_status": "string",
+  "mode": "string",
+  "generated_at": "string",
+  "pending": [
+    {}
+  ]
+}
 ```
 
 #### Errors
@@ -1500,12 +1552,21 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `object`
+Success status: `200`, content type `application/json`, schema `DispatchPlanOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "workflow_id": "workflow-1",
+  "task_id": "task-1",
+  "workflow_status": "string",
+  "mode": "string",
+  "generated_at": "string",
+  "pending": [
+    {}
+  ]
+}
 ```
 
 #### Errors
@@ -1817,12 +1878,17 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `object`
+Success status: `200`, content type `application/json`, schema `ReworkPacketsOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "workflow_id": "workflow-1",
+  "packets": [
+    {}
+  ]
+}
 ```
 
 #### Errors
@@ -1919,12 +1985,19 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `object`
+Success status: `200`, content type `application/json`, schema `SplitPlanContextOut`
 
 **Response example**
 
 ```json
-{}
+{
+  "workflow_id": "workflow-1",
+  "task_id": "task-1",
+  "loops": [
+    {}
+  ],
+  "limits": {}
+}
 ```
 
 #### Errors

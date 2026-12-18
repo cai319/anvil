@@ -267,7 +267,6 @@
 | `ANVIL_SCHEDULER_DISPATCH_MODE` | `SCHEDULER_DISPATCH_MODE` | `choice` | `plan` | `process` | `scheduler` | `anvil.services.dispatch_plan` | `tests/test_dispatch_plan.py` | #478：调度内核模式。plan=只读计划+单事务提交（默认）；shadow=旧调度实际执行并记录新旧决策差异；legacy=回退旧内联调度（回滚）。 |
 | `ANVIL_SCHEDULER_INTERVAL` | `SCHEDULER_INTERVAL` | `float` | `5.0` | `process` | `scheduler` | `anvil.scheduler` | `tests/test_config_registry.py` | 后台调度器间隔（秒，design §6.1「每 5 秒扫描」）。 |
 | `ANVIL_SCHEDULER_PHASE_WARN_MS` | `SCHEDULER_PHASE_WARN_MS` | `float` | `500.0` | `process` | `scheduler` | `anvil.scheduler` | `tests/test_config_registry.py` | v1.70 M0 可观测性：单个调度 phase 超过该毫秒数时写 warning；0 关闭告警。 |
-| `ANVIL_SCHEDULER_PLAN_COMMIT` | `SCHEDULER_PLAN_COMMIT_ENABLED` | `bool` | `true` | `process` | `scheduler` | `anvil.services.dispatch_plan` | `tests/test_dispatch_plan.py` | #478：plan→commit 调度内核布尔回滚开关；置 0 回退到旧内联调度（保留一个 release）。 |
 | `ANVIL_SCHEDULER_RECONCILE_AUTO_REPAIR` | `SCHEDULER_RECONCILE_AUTO_REPAIR` | `bool` | `false` | `process` | `scheduler` | `anvil.scheduler` | `tests/test_config_registry.py` | v1.70 P2-1 / #164：对账 phase 稳态只读，漂移修复只能由 human 显式触发。 置 1 临时恢复旧版 tick 内自动修复（保留一个 release）。 |
 | `ANVIL_SCHEDULER_SLOW_PHASE_INTERVAL` | `SCHEDULER_SLOW_PHASE_INTERVAL` | `float` | `15.0` | `process` | `scheduler` | `anvil.scheduler` | `tests/test_config_registry.py` | 低频治理/对账 phase 的节奏（秒）；monitor 与 created-run pump 不受限，仍每 tick 运行。 |
 | `ANVIL_SCHEDULER_TICK_WARN_MS` | `SCHEDULER_TICK_WARN_MS` | `float` | `0.0` | `process` | `scheduler` | `anvil.scheduler` | `tests/test_config_registry.py` | #451: 总 tick 超过该毫秒数时写 warning；0 关闭告警（总耗时仍记录在 last_tick_ms）。 |
@@ -379,6 +378,7 @@
 | `runtime_proposal_detector` | `ANVIL_RUNTIME_PROPOSAL_DETECTOR` | `false` | `runtime` | `evolution` | `rsi` | `anvil.services.features` | `tests/api/test_feature_flags.py` | 系统巡检员：扫描运行时健康和失败 run，自动创建 draft。 |
 | `runtime_proposals` | `ANVIL_RUNTIME_PROPOSALS` | `true` | `runtime` | `evolution` | `rsi` | `anvil.services.features` | `tests/api/test_feature_flags.py` | 把角色遇到的运行时问题整理成给人类执行的修复提案。 |
 | `sandbox` | `ANVIL_SANDBOX_ENABLED` | `true` | `runtime` | `security` | `sandbox` | `anvil.services.features` | `tests/api/test_feature_flags.py` | 角色执行与 PoC 运行使用 OS 级沙箱边界。 |
+| `scheduler_plan_commit` | `ANVIL_SCHEDULER_PLAN_COMMIT` | `true` | `runtime` | `rollback` | `scheduler` | `anvil.services.features` | `tests/test_rollback_flags.py` | 默认走只读 dispatch plan + 单事务 commit；关闭回退旧内联调度（回滚）。 |
 | `sse_event_driven` | `ANVIL_SSE_EVENT_DRIVEN` | `true` | `runtime` | `rollback` | `scheduler` | `anvil.services.features` | `tests/api/test_feature_flags.py` | 有界队列、按状态变化发布；关闭回到每 5 秒无条件广播。 |
 | `strict_state_cas` | `ANVIL_STRICT_STATE_CAS` | `true` | `runtime` | `rollback` | `platform` | `anvil.services.features` | `tests/api/test_feature_flags.py` | run/task 状态迁移必须命中允许的来源状态；关闭回到旧的无守卫写入。 |
 | `task_knowledge` | `ANVIL_TASK_KNOWLEDGE` | `true` | `runtime` | `knowledge` | `knowledge` | `anvil.services.features` | `tests/api/test_feature_flags.py` | 把当前任务的任务共享知识注入角色上下文。 |

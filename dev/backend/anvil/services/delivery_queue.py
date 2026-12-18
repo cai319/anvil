@@ -1217,7 +1217,7 @@ class DeliveryQueueMixin:
             r.handoff_seen_intervals = []
         elif resume:
             target_task_id = context_parts(target_key)[0]
-            from .context_engine import _parse_handoff_intervals
+            from .context_blocks import _parse_handoff_intervals
             loaded = (row["handoff_seen_intervals"]
                       if row is not None
                       and "handoff_seen_intervals" in row.keys()
@@ -1532,7 +1532,7 @@ class DeliveryQueueMixin:
                 # 实际表示的事件，更早 pending 保留给下一次恢复（同一事务落库）。
                 # facade 回传的 selected_ids 驱动本次 ack。
                 ack = delivery.handoff
-                from .context_engine import _dump_handoff_intervals
+                from .context_blocks import _dump_handoff_intervals
                 cursor, intervals = self._handoff_cursor_after_delivery(
                     conn, r, item.task_id, item.slice_key,
                     slice_id=item.slice_id,

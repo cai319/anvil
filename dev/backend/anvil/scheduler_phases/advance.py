@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .. import config, request_context, run_status
+from ..services import canonical_steps
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
 from ..services import durable_recovery
@@ -36,13 +37,28 @@ class AdvancePhases:
         leases.reap_expired(conn)
         # A holder that never renewed loses the step; the retry path re-dispatches
         # with a new fence so a zombie run cannot submit.
-        expired = conn.execute(
-            "SELECT s.workflow_id, s.step_id FROM workflow_steps s "
-            "JOIN leases l ON l.id=s.lease_id "
-            "WHERE s.status='running' AND l.status='expired'").fetchall()
-        for row in expired:
+        expired_ids = {
+            str(row["id"]) for row in conn.execute(
+                "SELECT id FROM leases WHERE status='expired'").fetchall()
+        }
+        expired_steps: list[tuple[str, str]] = []
+        if expired_ids:
+            candidate_wids = canonical_steps.workflow_ids_for_steps(
+                conn,
+                "SELECT workflow_id, slice_id AS step_id, lease_id "
+                "FROM workflow_slices WHERE status='running' "
+                "AND lease_id IS NOT NULL "
+                "UNION SELECT workflow_id, step_id, lease_id "
+                "FROM workflow_steps WHERE status='running' "
+                "AND lease_id IS NOT NULL")
+            for wid in candidate_wids:
+                for row in canonical_steps.load_step_rows(conn, wid):
+                    if (str(row.get("status") or "") == "running"
+                            and str(row.get("lease_id") or "") in expired_ids):
+                        expired_steps.append((wid, str(row["step_id"])))
+        for wid, step_id in sorted(set(expired_steps)):
             workflow_service.fail_step(
-                conn, row["workflow_id"], row["step_id"],
+                conn, wid, step_id,
                 "lease_expired", "environment", failure_class="lease_expired",
                 daemon=self._get_daemon())
         # #469: generic durable recovery scan for failed Slices (backoff retry
@@ -98,18 +114,37 @@ class AdvancePhases:
                 except sqlite3.Error:
                     pass
         # run 失败/失联 → 步骤进入自动恢复队列（指数退避重试，不 @human）
-        rows = conn.execute(
-            """SELECT s.workflow_id, s.step_id, r.status AS rs, r.failure_class
-                 FROM workflow_steps s JOIN runs r ON r.id = s.run_id
-                WHERE s.status='running' AND r.status IN ('failed','abandoned')"""
-        ).fetchall()
-        for r in rows:
-            fc = r["failure_class"] or r["rs"]
+        failed_run_steps = {
+            (str(row["workflow_id"]), str(row["step_id"]))
+            for row in conn.execute(
+                """SELECT s.workflow_id, s.step_id
+                     FROM workflow_steps s JOIN runs r ON r.id = s.run_id
+                    WHERE s.status='running'
+                      AND r.status IN ('failed','abandoned')
+                   UNION
+                   SELECT s.workflow_id, s.slice_id AS step_id
+                     FROM workflow_slices s JOIN runs r ON r.id = s.run_id
+                    WHERE s.status='running'
+                      AND r.status IN ('failed','abandoned')"""
+            ).fetchall()
+        }
+        for wid, sid in sorted(failed_run_steps):
+            step_row = canonical_steps.get_step_row(conn, wid, sid)
+            run_id = str((step_row or {}).get("run_id") or "")
+            if not run_id:
+                continue
+            run = conn.execute(
+                "SELECT status, failure_class FROM runs WHERE id=?",
+                (run_id,)).fetchone()
+            if run is None or str(run["status"]) not in ("failed", "abandoned"):
+                continue
+            rs = str(run["status"])
+            fc = str(run["failure_class"] or rs)
             category = (
                 "environment"
                 if fc in ("platform_timeout", "spawn_error", "runtime_env_error")
                 else "agent_error")
-            workflow_service.fail_step(conn, r["workflow_id"], r["step_id"], fc, category,
+            workflow_service.fail_step(conn, wid, sid, fc, category,
                                        failure_class=fc, daemon=self._get_daemon())
         self._nudge_stalled(conn)
 
@@ -209,23 +244,49 @@ class AdvancePhases:
     def _nudge_stalled(self, conn) -> None:
         """步骤 run 挂起且长时间无活动 → 唤醒角色续跑；超过上限交给自动恢复（退避重排队）。"""
         now = datetime.now(timezone.utc)
-        rows = conn.execute(
-            f"""SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
-                      s.nudge_count, s.recovery_count, r.status AS run_status,
-                      r.cycle_key AS run_cycle_key,
-                      r.suspend_kind AS run_suspend_kind,
-                      r.recovery_exhausted AS run_recovery_exhausted,
-                      r.log_path AS run_log_path,
-                      w.task_id AS task_id,
-                      (SELECT MAX(a.created_at) FROM activities a WHERE a.run_id=s.run_id) AS last_act,
-                      s.started_at
-                 FROM workflow_steps s
-                 JOIN workflows w ON w.id = s.workflow_id
-                 JOIN tasks t ON t.id = w.task_id
-                 LEFT JOIN runs r ON r.id = s.run_id
-                WHERE s.status='running' AND t.status NOT IN ('done','closed')
+        active_workflows = conn.execute(
+            """SELECT w.id AS workflow_id, w.task_id
+                 FROM workflows w JOIN tasks t ON t.id = w.task_id
+                WHERE t.status NOT IN ('done','closed')
                   AND t.archived_at IS NULL"""
         ).fetchall()
+        rows: list[dict] = []
+        for wf in active_workflows:
+            wid = str(wf["workflow_id"])
+            for step in canonical_steps.load_step_rows(conn, wid):
+                if str(step.get("status") or "") != "running":
+                    continue
+                run_id = str(step.get("run_id") or "") or None
+                run = None
+                last_act = None
+                if run_id:
+                    run = conn.execute(
+                        "SELECT status, cycle_key, suspend_kind, "
+                        "recovery_exhausted, log_path FROM runs WHERE id=?",
+                        (run_id,)).fetchone()
+                    last_act = conn.execute(
+                        "SELECT MAX(created_at) AS last_act FROM activities "
+                        "WHERE run_id=?", (run_id,)).fetchone()["last_act"]
+                rows.append({
+                    "workflow_id": wid,
+                    "step_id": str(step.get("step_id") or ""),
+                    "role_slug": step.get("role_slug"),
+                    "run_id": run_id,
+                    "last_nudge_at": step.get("last_nudge_at"),
+                    "nudge_count": step.get("nudge_count"),
+                    "recovery_count": step.get("recovery_count"),
+                    "run_status": run["status"] if run is not None else None,
+                    "run_cycle_key": run["cycle_key"] if run is not None else None,
+                    "run_suspend_kind": (
+                        run["suspend_kind"] if run is not None else None),
+                    "run_recovery_exhausted": (
+                        run["recovery_exhausted"] if run is not None else 0),
+                    "run_log_path": (
+                        run["log_path"] if run is not None else None),
+                    "task_id": wf["task_id"],
+                    "last_act": last_act,
+                    "started_at": step.get("started_at"),
+                })
         for r in rows:
             rs = r["run_status"]
             # 仍在执行/投影/评审的 run 下面只会 continue；先跳过昂贵的外部等待
@@ -370,23 +431,38 @@ class AdvancePhases:
         lease 是 fencing 凭证，不是执行超时；只要 run 还活着就应续租。
         真正的卡死由 monitor（进程/运行超时）与 step watchdog（nudge 上限）处理。
         """
-        rows = conn.execute(
-            """SELECT s.lease_id, s.role_slug, s.fence_token
-                 FROM workflow_steps s
-                 JOIN runs r ON r.id=s.run_id
-                 JOIN leases l ON l.id=s.lease_id AND l.status='active'
-                WHERE s.status='running' AND r.status IN ('running','suspended')"""
-        ).fetchall()
+        candidate_wids = canonical_steps.workflow_ids_for_steps(
+            conn,
+            "SELECT workflow_id FROM workflow_slices "
+            "WHERE status='running' AND run_id IS NOT NULL "
+            "UNION SELECT workflow_id FROM workflow_steps "
+            "WHERE status='running' AND run_id IS NOT NULL")
         renewed = False
-        for row in rows:
-            try:
-                leases.renew(
-                    conn, row["lease_id"], commit=False,
-                    owner=row["role_slug"],
-                    fence=row["fence_token"])
-                renewed = True
-            except ConflictError:
-                continue
+        for wid in candidate_wids:
+            for row in canonical_steps.load_step_rows(conn, wid):
+                if str(row.get("status") or "") != "running":
+                    continue
+                lease_id = str(row.get("lease_id") or "") or None
+                run_id = str(row.get("run_id") or "") or None
+                if not lease_id or not run_id:
+                    continue
+                run = conn.execute(
+                    "SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+                if run is None or str(run["status"]) not in (
+                        "running", "suspended"):
+                    continue
+                lease = conn.execute(
+                    "SELECT status FROM leases WHERE id=?",
+                    (lease_id,)).fetchone()
+                if lease is None or str(lease["status"]) != "active":
+                    continue
+                try:
+                    leases.renew(
+                        conn, lease_id, commit=False,
+                        owner=row.get("role_slug"),
+                        fence=row.get("fence_token"))
+                    renewed = True
+                except ConflictError:
+                    continue
         if renewed:
             conn.commit()
-

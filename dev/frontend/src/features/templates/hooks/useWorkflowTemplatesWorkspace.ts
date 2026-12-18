@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useEdgesState,
   useNodesState,
@@ -176,8 +176,18 @@ export function useWorkflowTemplatesWorkspace() {
     setNotice("草案模式：保存只更新待审草案，不会直接启动。");
   };
 
+  const reloadRoles = useCallback(
+    () => queries.roles()
+      .then((rows) => {
+        setRoles(rows);
+        setError(null);
+      })
+      .catch((e) => setError(String(e))),
+    [],
+  );
+
   useEffect(() => {
-    queries.roles().then(setRoles).catch(() => setRoles([]));
+    void reloadRoles();
     const draftId = new URLSearchParams(window.location.search).get("draft");
     if (draftId) {
       loadDraft(draftId).catch((e) => setError(String(e)));
@@ -568,6 +578,7 @@ export function useWorkflowTemplatesWorkspace() {
     onNodesChange,
     onEdgesChange,
     refresh,
+    reloadRoles,
     loadTemplate,
     loadDraft,
     saveDraftSource,

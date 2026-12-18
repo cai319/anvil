@@ -531,31 +531,49 @@ _STEP_COLUMNS = (
 
 
 def load_step_units(conn: sqlite3.Connection, workflow_id: str) -> list[dict]:
-    """Load the workflow step snapshot in declaration order (rowid)."""
-    rows = conn.execute(
-        f"SELECT rowid AS _order, {_STEP_COLUMNS} FROM workflow_steps "
-        "WHERE workflow_id=? ORDER BY rowid", (workflow_id,)).fetchall()
+    """Load executable step/Slice units in execution order.
+
+    Canonical ``workflow_slices`` rows win; legacy ``workflow_steps`` rows are
+    only used when they have no canonical Slice projection yet. Split Plan Loop
+    Slices therefore appear in closure cleanup and reopen exactly like flat
+    steps.
+    """
+    from . import canonical_steps
+
+    rows = canonical_steps.load_step_rows(conn, workflow_id)
     units: list[dict] = []
-    for row in rows:
-        data = dict(row)
-        if data.get("slice_kind") == "loop_header":
+    for data in rows:
+        if str(data.get("slice_kind") or "") == "loop_header":
             continue
+        sid = str(data.get("slice_id") or data.get("step_id") or "")
+        if not sid:
+            continue
+        depends = data.get("depends_on")
+        if depends is None:
+            depends = data.get("depends_on_json")
         units.append({
-            "id": str(data["step_id"]),
-            "step_id": str(data["step_id"]),
+            "id": sid,
+            "step_id": sid,
+            "slice_id": sid,
             "status": str(data.get("status") or "pending"),
             "kind": str(data.get("kind") or "task"),
+            "role": str(data.get("role_slug") or ""),
             "role_slug": str(data.get("role_slug") or ""),
             "gate": bool(data.get("gate")),
             "decision_authority": data.get("decision_authority"),
             "slice_kind": str(data.get("slice_kind") or "plain"),
+            "cycle_id": data.get("cycle_id"),
             "cycle_key": data.get("cycle_key"),
             "loop_id": data.get("loop_id"),
             "loop_header_id": data.get("loop_header_id"),
-            "loop_item_id": data.get("loop_id"),
+            "loop_item_id": data.get("loop_id") or data.get("loop_item_id"),
             "body_step_id": data.get("body_step_id"),
-            "logical_step_id": data.get("body_step_id"),
-            "depends_on": _as_list(data.get("depends_on_json")),
+            "logical_step_id": data.get("logical_step_id"),
+            "depends_on": _as_list(depends),
+            "cycle_blocked_by": _as_list(
+                data.get("cycle_blocked_by")
+                if data.get("cycle_blocked_by") is not None
+                else data.get("cycle_blocked_by_json")),
             "recovery_count": _int(data.get("recovery_count")),
             "failure_reason": data.get("failure_reason"),
             "next_retry_at": data.get("next_retry_at"),
