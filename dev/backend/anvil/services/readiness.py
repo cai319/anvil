@@ -541,9 +541,12 @@ def awaiting_human_ids(conn: sqlite3.Connection, workflow_id: str,
     """Pending unit ids blocked by a human wait (unit authority + Wait Catalog)."""
     normalized = [normalize_unit(unit) for unit in units]
     ids = {str(unit["id"]) for unit in normalized if unit.get("awaiting_human")}
+    pending_ids = [str(unit["id"]) for unit in normalized
+                   if str(unit.get("status") or "pending") == "pending"]
     from . import wait_catalog
 
-    ids |= wait_catalog.awaiting_human_step_ids(conn, workflow_id)
+    ids |= wait_catalog.awaiting_human_step_ids(
+        conn, workflow_id, pending_ids)
     return ids
 
 

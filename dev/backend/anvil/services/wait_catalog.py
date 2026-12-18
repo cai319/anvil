@@ -2111,13 +2111,16 @@ def task_wait_fact(conn: sqlite3.Connection, task_id: str) -> WaitFact:
     )
 
 
-def awaiting_human_step_ids(conn: sqlite3.Connection,
-                            workflow_id: str) -> set[str]:
+def awaiting_human_step_ids(conn: sqlite3.Connection, workflow_id: str,
+                            unit_ids: list[str] | tuple[str, ...] | set[str]
+                            | None = None) -> set[str]:
     """Slice/step ids in *workflow_id* with a live wait fact.
 
     Readiness consumes this single set for the ``awaiting_human`` blocked
     reason, so the scheduler and read models cannot disagree about which
-    pending work is waiting on a human.
+    pending work is waiting on a human.  When ``unit_ids`` is supplied only
+    pending units are probed (two grouped queries instead of the full signal
+    catalogue), keeping scheduler ticks bounded.
     """
     if not workflow_id:
         return set()
@@ -2127,9 +2130,32 @@ def awaiting_human_step_ids(conn: sqlite3.Connection,
     task_id = str(wf.get("task_id") or "") or None
     if not _task_active_by_id(conn, task_id):
         return set()
-    evidence, _ = _collect_wait_evidence(conn, str(workflow_id), task_id)
-    return {item.step_id for item in evidence
-            if item.step_id and item.signal != SIGNAL_FINDINGS}
+    if unit_ids is None:
+        evidence, _ = _collect_wait_evidence(conn, str(workflow_id), task_id)
+        return {item.step_id for item in evidence
+                if item.step_id and item.signal != SIGNAL_FINDINGS}
+    ids = sorted({str(unit_id) for unit_id in unit_ids
+                  if str(unit_id or "").strip()})
+    if not ids:
+        return set()
+    marks = _placeholders(ids)
+    found: set[str] = set()
+    for row in conn.execute(
+            "SELECT DISTINCT p.step_id FROM gate_packets p "
+            "JOIN workflows w ON w.id=p.workflow_id "
+            "WHERE p.workflow_id=? AND p.status='pending_human' "
+            "AND w.status='running' AND p.step_id IN (" + marks + ")",
+            (str(workflow_id), *ids)).fetchall():
+        if row["step_id"]:
+            found.add(str(row["step_id"]))
+    for row in conn.execute(
+            "SELECT DISTINCT slice_id FROM decision_requests "
+            "WHERE workflow_id=? AND state='pending' "
+            "AND slice_id IN (" + marks + ")",
+            (str(workflow_id), *ids)).fetchall():
+        if row["slice_id"]:
+            found.add(str(row["slice_id"]))
+    return found
 
 
 def _extra_task_waits(conn: sqlite3.Connection, task_ids: list[str],

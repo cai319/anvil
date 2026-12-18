@@ -58,8 +58,6 @@ _WAIT_SWEPT_SOURCES: tuple[str, ...] = (
     "gate",
     "finding_board",
     "board_draft",
-    "delegation",
-    "task_review",
     "clarification",
     "mention_reply",
 )
@@ -731,41 +729,37 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
             reason=f"todo_without_wait_predicate:{source}:{todo['action']}",
             evidence={"todo_id": str(todo["id"]), "source": source}))
 
-    # 4b) Wait Catalog entries (including producer-owned escalations) must
-    # point at a matching open todo. Swept sources are already covered above
-    # through their derived drafts, so skip those keys to avoid double reports.
+    # 4b) Producer-owned Wait Catalog waits (rework escalation) must point at
+    # a matching open todo. Swept sources are already covered above through
+    # their derived drafts; suspended is a generic container without a card.
     from . import wait_catalog
 
-    if has_filter:
-        catalog_task_ids = sorted(scope_tids)
-    else:
-        catalog_task_ids = [
-            str(row["id"]) for row in conn.execute(
-                "SELECT id FROM tasks WHERE status NOT IN ('done','closed') "
-                "AND archived_at IS NULL ORDER BY id").fetchall()]
-    for tid in catalog_task_ids:
-        for entry in wait_catalog.task_wait_entries(conn, tid):
-            if not entry.signal or not entry.sweep:
-                continue
-            key = (entry.object_type, str(entry.object_id), entry.action)
-            if key in open_by_key or key in derived:
-                continue
-            violations.append(_violation(
-                "wait_human_todo_mismatch",
-                object_type=entry.object_type,
-                object_id=str(entry.object_id),
-                workflow_id=entry.workflow_id,
-                task_id=entry.task_id or tid,
-                reason=(
-                    f"wait_fact_without_human_todo:{entry.signal}"),
-                evidence={
-                    "source": entry.source,
-                    "object_id": str(entry.object_id),
-                    "action": entry.action,
-                    "expected_key": (
-                        f"{entry.object_type}::{entry.object_id}::"
-                        f"{entry.action}"),
-                }))
+    for entry in wait_catalog.entries_for_source(conn, "rework_escalation"):
+        if not entry.signal:
+            continue
+        if has_filter and not (
+                (entry.workflow_id and entry.workflow_id in scope_wids)
+                or (entry.task_id and entry.task_id in scope_tids)):
+            continue
+        key = (entry.object_type, str(entry.object_id), entry.action)
+        if key in open_by_key or key in derived:
+            continue
+        violations.append(_violation(
+            "wait_human_todo_mismatch",
+            object_type=entry.object_type,
+            object_id=str(entry.object_id),
+            workflow_id=entry.workflow_id,
+            task_id=entry.task_id,
+            reason=(
+                f"wait_fact_without_human_todo:{entry.signal}"),
+            evidence={
+                "source": entry.source,
+                "object_id": str(entry.object_id),
+                "action": entry.action,
+                "expected_key": (
+                    f"{entry.object_type}::{entry.object_id}::"
+                    f"{entry.action}"),
+            }))
 
     # 5) Waiting facts must point at a matching open HumanTodo.
     task_status: dict[str, str] = {}
