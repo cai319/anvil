@@ -7,11 +7,13 @@ import { TONE_BG, TONE_COLOR, workflowStepTone } from "../../../shared/domain/ro
 import {
   SLICE_STATUS_META,
   WORKFLOW_STATUS_META,
+  blockedReasonMeta,
   workflowStatusMeta,
   type DisplayMeta,
 } from "../../../shared/domain/labels";
+import type { BlockedReason } from "../../../shared/domain/vocabulary";
 import { aggregateSliceStatus } from "../../../shared/domain/transitions";
-import { text } from "../../../shared/domain/valueUtils";
+import { isRecord, text, textOrNull } from "../../../shared/domain/valueUtils";
 import type {
   BlockedPredecessorView,
   CycleAttentionKind,
@@ -192,6 +194,86 @@ export function retryingAttentionMeta(
   return displayMetaFor(retryWaitLabel(nextRetryAt), "yellow");
 }
 
+/** #499: centralized object labels for every derived Blocked(reason). */
+export const BLOCKED_REASON_OBJECT_LABELS: Record<string, string> = {
+  dependency: "依赖",
+  failed_dependency: "前驱",
+  lane_barrier: "前驱",
+  cycle_gate: "门禁",
+  retry_backoff: "退避",
+  awaiting_human: "对象",
+  role_busy: "角色",
+  runtime_busy: "角色",
+  budget: "对象",
+};
+
+export interface BlockedInfoLike {
+  state?: string | null;
+  reason?: string | null;
+  objectId?: string | null;
+  object_id?: string | null;
+  detail?: string | null;
+  evidence?: Record<string, unknown> | null;
+}
+
+export interface BlockedReasonPresentation extends WorkflowDisplayStatusMeta {
+  reason: string;
+  label: string;
+  meta: WorkflowDisplayStatusMeta;
+  objectId: string | null;
+  objectLabel: string | null;
+  detail: string | null;
+  tooltip: string;
+}
+
+export interface BlockedReasonPresentationOptions {
+  predecessor?: BlockedPredecessorView | null;
+  nextRetryAt?: string | null;
+}
+
+/** #499: single mapping from Blocked(reason) + object/detail to label/tooltip. */
+export function blockedReasonPresentation(
+  reason: unknown,
+  blocked?: BlockedInfoLike | null,
+  options?: BlockedReasonPresentationOptions | null,
+): BlockedReasonPresentation | null {
+  const key = text(reason);
+  if (!key) return null;
+  const meta = blockedReasonMeta(key as BlockedReason);
+  const evidence = isRecord(blocked?.evidence) ? blocked?.evidence ?? {} : {};
+  const objectId = textOrNull(blocked?.objectId)
+    ?? textOrNull(blocked?.object_id)
+    ?? textOrNull(evidence.role);
+  const objectLabel = BLOCKED_REASON_OBJECT_LABELS[key] ?? "对象";
+  const detail = textOrNull(blocked?.detail);
+  const detailRetry = key === "retry_backoff" && detail
+    ? /next_retry_at=(\S+)/.exec(detail)?.[1] ?? null
+    : null;
+  const nextRetryAt = textOrNull(options?.nextRetryAt)
+    ?? textOrNull(evidence.next_retry_at)
+    ?? textOrNull(detailRetry);
+  const parts = [meta.label];
+  if (objectId) parts.push(`${objectLabel}：${objectId}`);
+  if (detail) parts.push(detail);
+  const predecessorSummary = blockedPredecessorSummary(options?.predecessor);
+  if (predecessorSummary) parts.push(predecessorSummary);
+  if (key === "retry_backoff" && nextRetryAt
+    && !parts.some((part) => part.includes(nextRetryAt))) {
+    parts.push(`下次重试：${nextRetryAt}`);
+  }
+  const displayMeta = withDisplayColors(meta);
+  return {
+    ...displayMeta,
+    reason: key,
+    label: meta.label,
+    meta: displayMeta,
+    objectId,
+    objectLabel: objectId ? objectLabel : null,
+    detail,
+    tooltip: parts.join(" · "),
+  };
+}
+
 /** #497: parseable predecessor chain rendered as the blocking source. */
 export function blockedPredecessorSummary(
   predecessor: BlockedPredecessorView | null | undefined,
@@ -362,11 +444,75 @@ interface DisplayStepLike {
   rework_round?: number | null;
   ready?: boolean | null;
   blocked_reason?: string | null;
+  blocked?: BlockedInfoLike | null;
+  blocked_predecessor?: BlockedPredecessorView | null;
   failure_reason?: string | null;
   next_retry_at?: string | null;
   recovery_count?: number | null;
   failure_state?: SliceFailureState | null;
   attention_kind?: SliceAttentionKind | null;
+}
+
+function blockedPresentationForStep(
+  step: DisplayStepLike | null | undefined,
+): BlockedReasonPresentation | null {
+  if (!step?.blocked_reason) return null;
+  return blockedReasonPresentation(step.blocked_reason, step.blocked, {
+    predecessor: step.blocked_predecessor ?? null,
+    nextRetryAt: nextRetryAtOfStep(step),
+  });
+}
+
+function nextRetryAtOfStep(step: DisplayStepLike | null | undefined): string | null {
+  const direct = textOrNull(step?.next_retry_at);
+  if (direct) return direct;
+  const evidence = isRecord(step?.blocked?.evidence)
+    ? step?.blocked?.evidence ?? {} : {};
+  const fromEvidence = textOrNull(evidence.next_retry_at);
+  if (fromEvidence) return fromEvidence;
+  const detail = textOrNull(step?.blocked?.detail);
+  return detail ? textOrNull(/next_retry_at=(\S+)/.exec(detail)?.[1]) : null;
+}
+
+/** #499: centralized tooltip for a Slice status (blocking object/detail first). */
+export function stepStatusTitle(
+  step: DisplayStepLike | null | undefined,
+  suspendedStepIds?: Set<string>,
+): string | undefined {
+  if (!step) return undefined;
+  const status = step.status ?? "pending";
+  const meta = displayStepMeta(step, suspendedStepIds);
+  const waiting = waitingFactTitle(step);
+  const parts: string[] = [];
+  if (waiting) parts.push(waiting);
+  if (status === "pending" && step.rework_in_progress) {
+    parts.push(reworkProgressLabel(step.rework_round));
+  }
+  if (status === "pending" && step.blocked_reason) {
+    const blocked = blockedPresentationForStep(step);
+    if (blocked) {
+      const displayTooltip = blocked.tooltip.startsWith(blocked.label)
+        ? `${meta.label}${blocked.tooltip.slice(blocked.label.length)}`
+        : blocked.tooltip;
+      parts.push(displayTooltip);
+    } else {
+      parts.push(meta.label);
+    }
+    return parts.join(" · ");
+  }
+  if (meta.label === FAILED_ATTENTION_META.label
+    || meta.label.startsWith(ATTENTION_LABELS.retrying)
+    || meta.label === LANE_QUEUED_META.label) {
+    parts.push(meta.label);
+    if (step.failure_reason) parts.push(`原因：${step.failure_reason}`);
+    if (step.next_retry_at && !meta.label.includes(step.next_retry_at)) {
+      parts.push(`下次重试：${step.next_retry_at}`);
+    }
+    const predecessor = blockedPredecessorSummary(step.blocked_predecessor);
+    if (predecessor) parts.push(predecessor);
+    return parts.length ? parts.join(" · ") : undefined;
+  }
+  return parts.length ? parts.join(" · ") : undefined;
 }
 
 /** 步骤/slice 是否正在等待人工：只消费 read model 的 WaitFacts 字段。 */
@@ -390,15 +536,27 @@ export function displayStepMeta(
   step: DisplayStepLike | null | undefined,
   suspendedStepIds?: Set<string>,
 ): WorkflowDisplayStatusMeta {
+  const status = step?.status ?? "pending";
+  if (status === "pending" && step?.rework_in_progress) {
+    return reworkDisplayMeta(step.rework_round);
+  }
+  if (status === "pending" && step?.ready) {
+    return READY_SLICE_META;
+  }
+  if (status === "pending" && step?.blocked_reason) {
+    if (step.attention_kind === "lane_queued") return LANE_QUEUED_META;
+    const retryingBlocked = step.blocked_reason === "retry_backoff"
+      || step.failure_state === "retrying"
+      || step.attention_kind === "retrying";
+    if (retryingBlocked) return retryingAttentionMeta(nextRetryAtOfStep(step));
+    const blocked = blockedPresentationForStep(step);
+    if (blocked) return blocked.meta;
+  }
   if (stepWaitingHuman(step)) {
     return WAITING_HUMAN_META;
   }
   if (stepWaitingWake(step, suspendedStepIds)) {
     return WAITING_WAKE_META;
-  }
-  const status = step?.status ?? "pending";
-  if (status === "pending" && step?.rework_in_progress) {
-    return reworkDisplayMeta(step.rework_round);
   }
   if (step?.failure_state === "failed" || status === "failed") {
     return FAILED_ATTENTION_META;
@@ -406,16 +564,86 @@ export function displayStepMeta(
   const retrying = step?.failure_state === "retrying"
     || step?.attention_kind === "retrying"
     || (status === "pending" && (
-      step?.blocked_reason === "retry_backoff"
-      || (Boolean(step?.failure_reason)
+      Boolean(step?.failure_reason)
         && ((Number(step?.recovery_count ?? 0) > 0)
-          || Boolean(step?.next_retry_at)))
+          || Boolean(step?.next_retry_at))
     ));
   if (retrying) return retryingAttentionMeta(step?.next_retry_at);
   if (step?.attention_kind === "lane_queued") return LANE_QUEUED_META;
-  if (status === "pending" && step?.ready) return READY_SLICE_META;
   return workflowStatusDisplayMeta(status);
 }
+
+interface BlockedSliceLike extends DisplayStepLike {
+  slice_id?: string | null;
+}
+
+export interface BlockedReasonSummary {
+  labels: string[];
+  label: string;
+  tooltip: string;
+  presentations: BlockedReasonPresentation[];
+  count: number;
+  primary: BlockedReasonPresentation;
+  primaryReason: string;
+}
+
+function blockedEntryOfSlice(
+  slice: BlockedSliceLike | null | undefined,
+): BlockedReasonPresentation | null {
+  if (!slice || (slice.status ?? "pending") !== "pending"
+    || !slice.blocked_reason) {
+    return null;
+  }
+  const base = blockedPresentationForStep(slice);
+  if (!base) return null;
+  const display = displayStepMeta(slice);
+  const tooltip = stepStatusTitle(slice) ?? base.tooltip;
+  return {
+    ...base,
+    label: display.label,
+    tone: display.tone,
+    color: display.color,
+    bg: display.bg,
+    meta: display,
+    tooltip,
+  };
+}
+
+export function blockedSummaryOfSlices(
+  slices: ReadonlyArray<BlockedSliceLike> | null | undefined,
+): BlockedReasonSummary | null {
+  const entries = (slices ?? [])
+    .map((slice) => blockedEntryOfSlice(slice))
+    .filter((entry): entry is BlockedReasonPresentation => entry !== null);
+  if (entries.length === 0) return null;
+  const labels = [...new Set(entries.map((entry) => entry.label))];
+  const tooltips = [...new Set(entries.map((entry) => entry.tooltip))];
+  const primary = entries[0];
+  return {
+    labels,
+    label: labels.join("、"),
+    tooltip: tooltips.join("\n"),
+    presentations: entries,
+    count: entries.length,
+    primary,
+    primaryReason: primary.reason,
+  };
+}
+
+/** #499: cycle summary blocked chips/tooltip derived from its Slice facts. */
+export function cycleBlockedSummary(
+  cycle: { slices?: ReadonlyArray<BlockedSliceLike> | null } | null | undefined,
+): BlockedReasonSummary | null {
+  return blockedSummaryOfSlices(cycle?.slices ?? []);
+}
+
+/** #499: loop summary blocked chips/tooltip derived from its Slice facts. */
+export function loopBlockedSummary(
+  loop: { slices?: ReadonlyArray<BlockedSliceLike> | null } | null | undefined,
+): BlockedReasonSummary | null {
+  return blockedSummaryOfSlices(loop?.slices ?? []);
+}
+
 
 /** 等待事实的 title 文案：让等待原因/起始时间在悬停时可见。 */
 export function waitingFactTitle(
@@ -450,6 +678,7 @@ export function cycleDisplayMeta(
     attention_kind?: CycleAttentionKind | null;
     next_retry_at?: string | null;
     ready?: boolean | null;
+    slices?: ReadonlyArray<BlockedSliceLike> | null;
   },
   suspendedStepIds?: Set<string>,
 ): WorkflowDisplayStatusMeta {
@@ -475,6 +704,10 @@ export function cycleDisplayMeta(
     return reworkDisplayMeta(cycle.rework_round ?? active?.rework_round);
   }
   if (cycle.status === "pending" && cycle.ready) return READY_SLICE_META;
+  if (cycle.status === "pending") {
+    const blocked = cycleBlockedSummary(cycle);
+    if (blocked) return blocked.primary.meta;
+  }
   return workflowStatusDisplayMeta(cycle.status);
 }
 
@@ -485,6 +718,7 @@ export function loopDisplayMeta(
     rework_round?: number | null;
     ready_cycle_count?: number | null;
     attention_cycles?: ReadonlyArray<WorkflowViewModelCycle> | null;
+    slices?: ReadonlyArray<BlockedSliceLike> | null;
   },
   suspendedStepIds?: Set<string>,
 ): WorkflowDisplayStatusMeta {
@@ -519,6 +753,10 @@ export function loopDisplayMeta(
   }
   if (loop.status === "pending" && (loop.ready_cycle_count ?? 0) > 0) {
     return READY_SLICE_META;
+  }
+  if (loop.status === "pending") {
+    const blocked = loopBlockedSummary(loop);
+    if (blocked) return blocked.primary.meta;
   }
   return workflowStatusDisplayMeta(loop.status);
 }

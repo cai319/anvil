@@ -5,6 +5,7 @@ import type {
 import type { TaskStatus, WorkflowStepStatus } from "../../../generated/statusVocabulary";
 import {
   STATUS_META,
+  blockedSummaryOfSlices,
   loopConcurrencyEntries,
   missingCriteriaSlices,
   sliceCriteriaRows,
@@ -47,6 +48,7 @@ function WorkflowSummaryImpl({ workflow, taskStatus, metrics, diff, viewModel }:
   // T16：slice 细化准则与 cycle 要求一起在看板展示；缺失仅提醒、不阻断。
   const criteriaRows = sliceCriteriaRows(viewModel);
   const missingCriteria = missingCriteriaSlices(viewModel);
+  const blockedSummary = blockedSummaryOfSlices(viewModel.slices);
 
   return (
     <div className={`wf-summary is-${workflow.status}`}>
@@ -87,6 +89,13 @@ function WorkflowSummaryImpl({ workflow, taskStatus, metrics, diff, viewModel }:
           <span className="chip wf-summary-rework"
             title="当前处于返工中的 Slice 数量（待重新执行）">
             返工中 {viewModel.rework_in_progress_count}
+          </span>
+        )}
+        {blockedSummary && (
+          <span className="chip wf-summary-blocked"
+            data-blocked-reason={blockedSummary.primaryReason}
+            title={blockedSummary.tooltip}>
+            阻塞 {blockedSummary.count} · {blockedSummary.label}
           </span>
         )}
         {viewModel.waiting_for_human && (

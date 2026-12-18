@@ -734,7 +734,7 @@ describe("render-facing derivation from the single WorkflowViewModel", () => {
       .toEqual([["audit", "sec-tester"], ["reproduce", "verifier"]]);
     expect(view.loops[0].cycles[0].current_slice?.step_id)
       .toBe("deliver.c1.reproduce");
-    expect(view.loops[0].cycles[0].phase_label).toBe("执行");
+    expect(view.loops[0].cycles[0].phase_label).toBe("reproduce");
     expect(view.loops[0].current_phase).toBe(
       view.loops[0].cycles[0].phase_label,
     );

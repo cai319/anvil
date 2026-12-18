@@ -8,9 +8,9 @@ import {
 } from "../../../shared/domain/decisions";
 import { isFailedSliceStatus } from "../../../shared/domain/transitions";
 import {
-  blockedPredecessorSummary, cycleAttentionDetail, cycleAttentionTitle,
-  cycleDisplayMeta, displayStepMeta, phaseDisplayMeta, reworkProgressLabel,
-  waitingFactTitle,
+  blockedPredecessorSummary, blockedReasonPresentation, cycleAttentionDetail,
+  cycleAttentionTitle, cycleBlockedSummary, cycleDisplayMeta, displayStepMeta,
+  phaseDisplayMeta, reworkProgressLabel, stepStatusTitle, waitingFactTitle,
   type WorkflowDisplayStatusMeta,
   type WorkflowViewModelCycle,
   type WorkflowViewModelLoop,
@@ -50,6 +50,13 @@ export function WorkflowGraphDetail({
   suspendedStepIds, busy, readOnly, roleName, setSelectedSliceKey,
   onOpenReview, onRetry, onOpenRoleContext,
 }: WorkflowGraphDetailProps) {
+  const selectedBlocked = selectedSlice?.blocked_reason
+    ? blockedReasonPresentation(selectedSlice.blocked_reason, selectedSlice.blocked, {
+      predecessor: selectedSlice.blocked_predecessor,
+      nextRetryAt: selectedSlice.next_retry_at,
+    })
+    : null;
+  const activeBlocked = activeCycle ? cycleBlockedSummary(activeCycle) : null;
   return (
     <div ref={detailRef} className="wf-detail-anchor">
       {selectedLoop && activeCycle && (
@@ -65,7 +72,9 @@ export function WorkflowGraphDetail({
               {" · "}本{CYCLE_TERM} {activeCycle.done_count}/{activeCycle.slice_count} {SLICE_TERM}
             </span>
             <span className="status" style={{ color: activeGroupMeta.color }}
-              title={waitingFactTitle(activeCycle)}>
+              title={waitingFactTitle(activeCycle)
+                ?? (activeCycle.attention ? cycleAttentionTitle(activeCycle) : undefined)
+                ?? activeBlocked?.tooltip}>
               {activeGroupMeta.label}
             </span>
             {activeCycle.phase && (
@@ -102,6 +111,13 @@ export function WorkflowGraphDetail({
             <div className="muted wf-cycle-attention-detail"
               title={cycleAttentionTitle(activeCycle)}>
               {cycleAttentionDetail(activeCycle)}
+            </div>
+          )}
+          {activeBlocked && (
+            <div className="muted wf-cycle-blocked"
+              data-blocked-reason={activeBlocked.primaryReason}
+              title={activeBlocked.tooltip}>
+              {activeBlocked.label}
             </div>
           )}
           <div className="muted">
@@ -211,7 +227,7 @@ export function WorkflowGraphDetail({
                     </span>
                     <span className="muted wf-slice-step-role">{roleName(roleSlug)}</span>
                     <span style={{ color: meta.color }}
-                      title={waitingFactTitle(slice)}>{meta.label}</span>
+                      title={stepStatusTitle(slice, suspendedStepIds)}>{meta.label}</span>
                     {slice.attention_kind === "lane_queued"
                       && slice.blocked_predecessor && (
                       <span className="muted wf-slice-source"
@@ -234,7 +250,9 @@ export function WorkflowGraphDetail({
           <details className="wf-slice-details">
             <summary>切换{CYCLE_TERM}（{selectedLoop.total_cycles}）</summary>
             <div className="wf-slice-list">
-              {selectedLoop.cycles.map((cycle, idx) => (
+              {selectedLoop.cycles.map((cycle, idx) => {
+                const blocked = cycleBlockedSummary(cycle);
+                return (
                 <div
                   key={`${selectedLoop.loop_id}::${cycle.cycle_key}`}
                   className={`wf-slice-row ${cycle.cycle_key === activeCycle.cycle_key ? "active" : ""}`}
@@ -254,6 +272,13 @@ export function WorkflowGraphDetail({
                     <span className="muted">{cycle.phase_label}</span>
                     {cycle.phase && (
                       <span className="muted">阶段 {cycle.phase}</span>
+                    )}
+                    {blocked && (
+                      <span className="muted wf-cycle-blocked"
+                        data-blocked-reason={blocked.primaryReason}
+                        title={blocked.tooltip}>
+                        {blocked.label}
+                      </span>
                     )}
                     {cycle.attention && (
                       <span className="wf-cycle-attention"
@@ -280,7 +305,8 @@ export function WorkflowGraphDetail({
                     >上下文</button>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </details>
 
@@ -296,7 +322,8 @@ export function WorkflowGraphDetail({
             <span className="wf-step-id mono">{selectedStep.step_id}</span>
             <strong className="wf-step-title">{selectedStep.title}</strong>
             <span className="wf-step-role">{roleName(selectedStep.role_slug)}</span>
-            <span className="status" style={{ color: selectedSliceMeta?.color }}>
+            <span className="status" style={{ color: selectedSliceMeta?.color }}
+              title={stepStatusTitle(selectedSlice, suspendedStepIds)}>
               {selectedSliceMeta?.label}
             </span>
           </div>
@@ -317,15 +344,17 @@ export function WorkflowGraphDetail({
                 <strong className="mono">{selectedSlice.pending_decision_id}</strong>
               </div>
             )}
-            {selectedSlice?.blocked_reason && (
+            {selectedBlocked && (
               <div className="wf-step-fact is-wide">
                 <span className="wf-step-label">阻塞原因</span>
-                <p data-blocked-reason={selectedSlice.blocked_reason}>
-                  {selectedSlice.blocked_reason}
-                  {selectedSlice.blocked?.detail
-                    ? ` · ${selectedSlice.blocked.detail}` : ""}
+                <p data-blocked-reason={selectedBlocked.reason}
+                  title={selectedBlocked.tooltip}>
+                  {selectedBlocked.label}
+                  {selectedBlocked.objectId
+                    ? ` · ${selectedBlocked.objectLabel}：${selectedBlocked.objectId}` : ""}
+                  {selectedBlocked.detail ? ` · ${selectedBlocked.detail}` : ""}
                 </p>
-                {selectedSlice.blocked_predecessor && (
+                {selectedSlice?.blocked_predecessor && (
                   <p className="muted">
                     {blockedPredecessorSummary(selectedSlice.blocked_predecessor)}
                   </p>

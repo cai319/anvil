@@ -109,6 +109,7 @@ export interface WorkflowViewModelSlice extends WorkflowViewModelWait {
     reason?: string | null;
     objectId?: string | null;
     detail?: string | null;
+    evidence?: Record<string, unknown> | null;
   } | null;
   /** #496: rework observability + monotonic history; never infer from feedback. */
   rework_in_progress: boolean;
@@ -325,6 +326,7 @@ export interface WorkflowSlicesSliceInput {
     reason?: string | null;
     object_id?: string | null;
     detail?: string | null;
+    evidence?: Record<string, unknown> | null;
   } | null;
   rework_in_progress?: boolean | null;
   rework_round?: number | null;
@@ -479,6 +481,7 @@ export interface WorkflowStepInput {
     object_id?: string | null;
     objectId?: string | null;
     detail?: string | null;
+    evidence?: Record<string, unknown> | null;
   } | null;
   rework_in_progress?: boolean | null;
   rework_round?: number | null;
@@ -560,6 +563,7 @@ export interface ExecutionSliceView {
     reason?: string | null;
     objectId?: string | null;
     detail?: string | null;
+    evidence?: Record<string, unknown> | null;
   } | null;
   runId: string | null;
   /** #496: rework observability + monotonic history. */

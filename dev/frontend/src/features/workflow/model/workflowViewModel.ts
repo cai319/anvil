@@ -360,6 +360,7 @@ function toSliceFromSlicesInput(
       reason: textOrNull(raw.blocked.reason),
       objectId: textOrNull(raw.blocked.object_id),
       detail: textOrNull(raw.blocked.detail),
+      evidence: isRecord(raw.blocked.evidence) ? raw.blocked.evidence : null,
     } : null,
     // Never infer rework from historical feedback / rework_count.
     rework_in_progress: status === "pending" && raw.rework_in_progress === true,
@@ -399,24 +400,47 @@ const PHASE_ORDER: { key: string; label: string }[] = [
 
 const STEP_PHASE_LABELS: Record<string, string> = {
   scope: "范围确认",
+  execute: "执行",
   verify: "验证",
   fix: "修复",
   verify2: "复验",
   decide: "决策",
 };
 
+function isOpaqueId(value: string): boolean {
+  return /^(sl_|wfs_|cyc_|sp_|loop_|node_)/.test(value);
+}
+
+function logicalStepOf(slice: WorkflowViewModelSlice): string {
+  const body = text(slice.body_step_id);
+  if (!body || isOpaqueId(body)) return "";
+  // The read model falls back to the full step/slice id when old rows lost
+  // their logical_step_id; in that case the legacy suffix remains readable.
+  if (body.includes(".")
+    && (body === slice.step_id || body === slice.slice_id)) return "";
+  return body;
+}
+
 function stepSuffix(slice: WorkflowViewModelSlice): string {
-  return slice.step_id.split(".").pop() || "";
+  const suffix = slice.step_id.split(".").pop() || "";
+  return suffix && !isOpaqueId(suffix) ? suffix : "";
+}
+
+function phaseKeySource(slice: WorkflowViewModelSlice): string {
+  return logicalStepOf(slice) || stepSuffix(slice);
 }
 
 function slicePhaseLabel(slice: WorkflowViewModelSlice): string {
-  return STEP_PHASE_LABELS[stepSuffix(slice)] ?? "执行";
+  const key = phaseKeySource(slice);
+  if (!key) return "执行";
+  return STEP_PHASE_LABELS[key] ?? key;
 }
 
 function phaseKeyOfSlice(slice: WorkflowViewModelSlice): string {
-  const suffix = stepSuffix(slice);
-  if (KNOWN_PHASE_KEYS.has(suffix)) return suffix;
-  return `custom:${slice.body_step_id || suffix || slice.step_id}`;
+  const key = phaseKeySource(slice);
+  if (key && KNOWN_PHASE_KEYS.has(key)) return key;
+  if (key) return `custom:${key}`;
+  return "execute";
 }
 
 function buildPhases(
@@ -1157,6 +1181,7 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
       reason: textOrNull(step.blocked.reason),
       objectId: textOrNull(step.blocked.object_id ?? step.blocked.objectId),
       detail: textOrNull(step.blocked.detail),
+      evidence: isRecord(step.blocked.evidence) ? step.blocked.evidence : null,
     } : null,
     rework_in_progress: false,
     rework_round: 0,

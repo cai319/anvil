@@ -169,6 +169,8 @@ function toExecutionSliceView(slice: ExecutionSlice): ExecutionSliceView {
       reason: textOrNull(blockedSource.reason),
       objectId: textOrNull(blockedSource.object_id),
       detail: textOrNull(blockedSource.detail),
+      evidence: isRecord(blockedSource.evidence)
+        ? blockedSource.evidence : null,
     } : null,
     runId: textOrNull(slice.run_id),
     reworkInProgress: slice.rework_in_progress === true
@@ -322,6 +324,7 @@ function parseExecutionSlice(raw: Record<string, unknown>): ExecutionSlice | nul
       reason: textOrNull(raw.blocked.reason),
       object_id: textOrNull(raw.blocked.object_id),
       detail: textOrNull(raw.blocked.detail),
+      evidence: isRecord(raw.blocked.evidence) ? raw.blocked.evidence : null,
     } : null,
     run_id: textOrNull(raw.run_id),
     lease_id: textOrNull(raw.lease_id),

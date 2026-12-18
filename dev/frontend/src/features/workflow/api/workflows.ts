@@ -259,6 +259,7 @@ export interface ExecutionSlice {
     reason?: string | null;
     object_id?: string | null;
     detail?: string | null;
+    evidence?: Record<string, unknown> | null;
   } | null;
   /** #474: canonical Slice lifecycle fields. */
   run_id?: string | null;
