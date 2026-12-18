@@ -275,7 +275,7 @@
             "tests/test_autoheal.py::test_pending_retry_blocked_by_task_circuit_waits_with_explicit_reason",
             "tests/test_autoheal.py::test_runtime_resume_clears_provider_step_backoff_and_task_circuit",
             "tests/test_autoheal.py::test_autoheal_resolves_stale_provider_cards_dry_run_and_cap",
-            "tests/test_autoheal.py::test_autoheal_requeues_provider_failed_step_once_runtime_allows",
+            "tests/test_autoheal.py::test_provider_step_recovery_is_owned_by_unified_queue_not_autoheal",
             "tests/test_autoheal.py::test_idle_step_less_run_abandoned_after_suspend_cap_and_new_message_resets",
             "tests/test_autoheal.py::test_set_status_increments_idle_suspend_count",
             "tests/test_autoheal.py::test_recover_failed_runs_includes_abandoned_and_skips_tagged",
@@ -291,7 +291,7 @@
           "kind": "pytest",
           "targets": [
             "tests/test_recovery_phase1.py::test_mention_defers_reusing_running_step_run_without_reply_run",
-            "tests/test_autoheal.py::test_autoheal_requeues_legacy_agent_error_only_with_provider_log_evidence",
+            "tests/test_autoheal.py::test_legacy_provider_log_evidence_reclassified_by_unified_recovery",
             "tests/test_autoheal.py::test_restart_recovery_skips_step_less_mention_without_message",
             "tests/test_lesson_consolidation_pool.py::test_enforce_pool_skips_noop_audits_for_approved_unrelated_cards",
             "tests/test_weekly_reminders.py::test_due_reminder_defers_when_runtime_capacity_is_reserved",

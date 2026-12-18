@@ -78,7 +78,7 @@
         "tests/test_failure_taxonomy.py::test_provider_limit_classes_are_non_retryable",
         "tests/test_runtime_quota_circuit.py::test_one_escalation_per_quota_incident",
         "tests/test_quota_resume_recovery.py::test_resume_and_retry_clears_task_role_circuit_and_requeues",
-        "tests/test_autoheal.py::test_autoheal_requeues_provider_failed_step_once_runtime_allows"
+        "tests/test_autoheal.py::test_provider_step_recovery_is_owned_by_unified_queue_not_autoheal"
       ]
     },
     {
