@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { api } from "../../../../app/api";
 import { queries } from "../../../../app/queries";
 import { Icon } from "../../../../shared/ui/Icon";
@@ -5,14 +6,20 @@ import { WorkflowSummary } from "../../../workflow/components/WorkflowSummary";
 import { WorkflowGraph } from "../../../workflow/components/WorkflowGraph";
 import { formatDateTime } from "../../../../shared/ui/time";
 import {
+  blockedPredecessorSummary,
+  cycleAttentionDetail,
+  cycleAttentionLabel,
+  cycleAttentionTitle,
   cycleDisplayMeta,
   displayStepMeta,
+  loopConcurrencyTitle,
   loopDisplayMeta,
   reworkProgressLabel,
   waitingFactTitle,
   type WorkflowViewModelLoop,
   type WorkflowViewModelSlice,
 } from "../../../workflow/model/workflowViewModel";
+import { CycleAttentionList } from "../../../workflow/components/CycleAttentionList";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../../../workflow/model/sliceModel";
 import { childState } from "../ChildTaskCard";
 import { delegationBlockLabel } from "../../model/delegationObservability";
@@ -25,6 +32,7 @@ import { ExecutionPanel } from "./ExecutionPanel";
 import type { TaskDetailModel } from "../../hooks/useTaskDetailData";
 
 export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
+  const [focusedCycleKey, setFocusedCycleKey] = useState<string | null>(null);
   const task = model.task;
   if (!task) return null;
   const {
@@ -141,8 +149,24 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               {delegationBlockLabel(b)}
             </div>
           ))}
+          {slice.attention_kind === "lane_queued" && slice.blocked_predecessor && (
+            <div className="muted wf-deps wf-lane-queue"
+              data-attention-kind="lane_queued"
+              title={blockedPredecessorSummary(slice.blocked_predecessor)}>
+              {blockedPredecessorSummary(slice.blocked_predecessor)}
+            </div>
+          )}
           {st?.contract && <div className="muted wf-deps">契约：{st.contract}</div>}
-          {st?.failure_reason && <div className="muted wf-deps">失败归因：{st.failure_reason}</div>}
+          {(slice.failure_reason ?? st?.failure_reason) && (
+            <div className="muted wf-deps" data-failure-state={slice.failure_state ?? undefined}>
+              失败归因：{slice.failure_reason ?? st?.failure_reason}
+            </div>
+          )}
+          {slice.failure_state === "retrying" && slice.next_retry_at && (
+            <div className="muted wf-deps">
+              下次重试：{slice.next_retry_at}
+            </div>
+          )}
           {st?.lease_holder && (
             <div className="muted wf-deps">
               执行租约：{st.lease_holder}
@@ -188,6 +212,10 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
   const renderLoopList = (loop: WorkflowViewModelLoop) => {
     const meta = loopDisplayMeta(loop, suspendedStepIds);
     const currentCycle = loop.current_cycle;
+    const focusedCycle = focusedCycleKey
+      && focusedCycleKey.startsWith(`${loop.loop_id}::`)
+      ? focusedCycleKey.slice(loop.loop_id.length + 2)
+      : null;
     return (
       <details key={`loop-${loop.loop_id}`} className="wf-loop-list"
         style={loop.depth ? { marginLeft: loop.depth * 16 } : undefined}>
@@ -197,9 +225,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
             title={waitingFactTitle(loop)}>{meta.label}</span>
           <span
             className={`chip wf-loop-concurrency is-${loop.concurrency}`}
-            title={loop.parallel
-              ? "该循环内未阻塞的 cycle 可同时推进"
-              : "该循环内 cycle 按依赖串行推进"}
+            title={loopConcurrencyTitle(loop)}
           >
             {loop.concurrency_label}
           </span>
@@ -216,6 +242,18 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               {reworkProgressLabel(loop.rework_round)}
             </span>
           )}
+          {(loop.attention_cycles?.length ?? 0) > 0 && (
+            <span className="wf-loop-attention-summary"
+              title={loop.attention_cycles.map((cycle) => (
+                cycleAttentionTitle(cycle)
+              )).join("\n")}>
+              {loop.attention_cycles.slice(0, 2).map((cycle) => (
+                `${cycle.title ?? cycle.cycle_key} · ${cycleAttentionLabel(cycle)}`
+              )).join(" ｜ ")}
+              {loop.attention_cycles.length > 2
+                ? ` +${loop.attention_cycles.length - 2}` : ""}
+            </span>
+          )}
           {currentCycle && (
             <span className="muted">
               当前{CYCLE_TERM} {currentCycle.title ?? currentCycle.cycle_key} · {loop.current_phase}（{loop.current_progress}）
@@ -223,9 +261,33 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
             </span>
           )}
         </summary>
+        {(loop.attention_cycles?.length ?? 0) > 0 && (
+          <div className="wf-loop-attention">
+            <span className="muted wf-attention-title">
+              关注{CYCLE_TERM} {loop.attention_cycles.length}
+            </span>
+            <CycleAttentionList
+              cycles={loop.attention_cycles}
+              limit={3}
+              selectedKey={focusedCycle}
+              onSelect={(cycle) => setFocusedCycleKey(
+                `${loop.loop_id}::${cycle.cycle_key}`,
+              )}
+            />
+          </div>
+        )}
         <div className="wf-slice-list">
           {loop.cycles.map((g, index) => (
-            <details key={`${loop.loop_id}::${g.cycle_key}`} className="wf-slice-item">
+            <details
+              key={`${loop.loop_id}::${g.cycle_key}`}
+              className="wf-slice-item"
+              open={focusedCycle === g.cycle_key}
+              onToggle={(event) => {
+                const key = `${loop.loop_id}::${g.cycle_key}`;
+                if (event.currentTarget.open) setFocusedCycleKey(key);
+                else if (focusedCycleKey === key) setFocusedCycleKey(null);
+              }}
+            >
               <summary className="wf-slice-item-summary"
                 title={waitingFactTitle(g)}>
                 <i className="wf-slice-dot" style={{
@@ -240,10 +302,11 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                   {g.pending_decision_count > 0
                     ? ` · 待决策 ${g.pending_decision_count}` : ""}
                 </span>
-                {g.rework_in_progress_count > 0 && (
-                  <span className="badge wf-rework"
-                    title={`该迭代有 ${g.rework_in_progress_count} 个返工中 ${SLICE_TERM}`}>
-                    {reworkProgressLabel(g.rework_round)}
+                {g.attention && (
+                  <span className="wf-cycle-attention"
+                    style={{ color: cycleDisplayMeta(g, suspendedStepIds).color }}
+                    title={cycleAttentionTitle(g)}>
+                    {cycleAttentionDetail(g)}
                   </span>
                 )}
               </summary>

@@ -13,14 +13,19 @@ import {
 import { aggregateSliceStatus } from "../../../shared/domain/transitions";
 import { text } from "../../../shared/domain/valueUtils";
 import type {
+  BlockedPredecessorView,
+  CycleAttentionKind,
   CyclePhase,
   LoopConcurrency,
   LoopKind,
+  SliceAttentionKind,
+  SliceFailureState,
   WorkflowDisplayStatusMeta,
   WorkflowStatusMeta,
   WorkflowViewModelCycle,
   WorkflowViewModelLoop,
   WorkflowViewModelPhase,
+  WorkflowViewModelSlice,
 } from "./workflowViewModelTypes";
 
 export { WORKFLOW_STATUS_META, workflowStatusMeta };
@@ -150,6 +155,203 @@ export function reworkDisplayMeta(round: unknown): WorkflowDisplayStatusMeta {
   return { ...REWORK_IN_PROGRESS_META, label: reworkProgressLabel(round) };
 }
 
+function displayMetaFor(
+  label: string,
+  tone: WorkflowDisplayStatusMeta["tone"],
+): WorkflowDisplayStatusMeta {
+  return { label, tone, color: TONE_COLOR[tone], bg: TONE_BG[tone] };
+}
+
+/** #497: centralized Chinese labels for derived Cycle/Slice attention. */
+export const ATTENTION_LABELS = {
+  failed: "失败 · 待恢复",
+  retrying: "待重试",
+  lane_queued: "Lane 排队（前驱失败）",
+  rework: "返工中",
+  active: "进行中",
+  ready: "可执行",
+} as const;
+
+export const FAILED_ATTENTION_META: WorkflowDisplayStatusMeta =
+  displayMetaFor(ATTENTION_LABELS.failed, "red");
+export const LANE_QUEUED_META: WorkflowDisplayStatusMeta =
+  displayMetaFor(ATTENTION_LABELS.lane_queued, "red");
+export const READY_SLICE_META: WorkflowDisplayStatusMeta =
+  displayMetaFor(ATTENTION_LABELS.ready, "yellow");
+
+export function retryWaitLabel(nextRetryAt: unknown): string {
+  const at = text(nextRetryAt);
+  return at
+    ? `${ATTENTION_LABELS.retrying}（退避至 ${at}）`
+    : ATTENTION_LABELS.retrying;
+}
+
+export function retryingAttentionMeta(
+  nextRetryAt: unknown,
+): WorkflowDisplayStatusMeta {
+  return displayMetaFor(retryWaitLabel(nextRetryAt), "yellow");
+}
+
+/** #497: parseable predecessor chain rendered as the blocking source. */
+export function blockedPredecessorSummary(
+  predecessor: BlockedPredecessorView | null | undefined,
+): string {
+  if (!predecessor) return "";
+  const direct = [text(predecessor.direct_cycle_key), text(predecessor.direct_slice_id)]
+    .filter(Boolean).join(" / ");
+  const failed = [text(predecessor.failed_cycle_key), text(predecessor.failed_slice_id)]
+    .filter(Boolean).join(" / ");
+  const status = predecessor.failed_retrying ? "（待重试）" : "（失败）";
+  if (direct && failed && direct !== failed) {
+    return `前驱：${direct} → 失败源：${failed}${status}`;
+  }
+  const target = failed || direct;
+  return target ? `前驱：${target}${status}` : "";
+}
+
+interface CycleAttentionLike {
+  attention_kind?: CycleAttentionKind | string | null;
+  failed?: boolean | null;
+  retrying?: boolean | null;
+  lane_queued?: boolean | null;
+  rework_in_progress?: boolean | null;
+  status?: string | null;
+}
+
+function cycleAttentionKindOf(
+  cycle: CycleAttentionLike,
+): CycleAttentionKind | null {
+  if (cycle.attention_kind) {
+    return cycle.attention_kind as CycleAttentionKind;
+  }
+  if (cycle.failed || cycle.status === "failed") return "failed";
+  if (cycle.retrying) return "retrying";
+  if (cycle.lane_queued) return "lane_queued";
+  if (cycle.rework_in_progress) return "rework";
+  return null;
+}
+
+function cycleAttentionLabelOf(
+  cycle: CycleAttentionLike & {
+    rework_round?: number | null;
+    next_retry_at?: string | null;
+    status: string;
+  },
+): string {
+  const kind = cycleAttentionKindOf(cycle);
+  if (kind === "failed") return ATTENTION_LABELS.failed;
+  if (kind === "retrying") return retryWaitLabel(cycle.next_retry_at);
+  if (kind === "lane_queued") return ATTENTION_LABELS.lane_queued;
+  if (kind === "rework") return reworkProgressLabel(cycle.rework_round);
+  if (kind === "active") return workflowStatusMeta(cycle.status).label;
+  return workflowStatusMeta(cycle.status).label;
+}
+
+export function cycleAttentionLabel(
+  cycle: CycleAttentionLike & {
+    rework_round?: number | null;
+    next_retry_at?: string | null;
+    status: string;
+  },
+): string {
+  return cycleAttentionLabelOf(cycle);
+}
+
+export function cycleAttentionMeta(
+  cycle: CycleAttentionLike & {
+    rework_round?: number | null;
+    next_retry_at?: string | null;
+    status: string;
+  },
+): WorkflowDisplayStatusMeta {
+  const kind = cycleAttentionKindOf(cycle);
+  if (kind === "failed") return FAILED_ATTENTION_META;
+  if (kind === "retrying") return retryingAttentionMeta(cycle.next_retry_at);
+  if (kind === "lane_queued") return LANE_QUEUED_META;
+  if (kind === "rework") return reworkDisplayMeta(cycle.rework_round);
+  if (kind === "active") return workflowStatusDisplayMeta(cycle.status);
+  return workflowStatusDisplayMeta(cycle.status);
+}
+
+function attentionStepText(cycle: {
+  attention_slice?: WorkflowViewModelSlice | null;
+  active_slice?: WorkflowViewModelSlice | null;
+  current_slice?: WorkflowViewModelSlice | null;
+}): string {
+  const slice = cycle.attention_slice ?? cycle.active_slice ?? cycle.current_slice;
+  if (!slice) return "";
+  return slice.step_id || slice.title || "";
+}
+
+export function cycleAttentionDetail(
+  cycle: CycleAttentionLike & {
+    rework_round?: number | null;
+    next_retry_at?: string | null;
+    status: string;
+    blocked_predecessors?: ReadonlyArray<BlockedPredecessorView> | null;
+    attention_slice?: WorkflowViewModelSlice | null;
+    active_slice?: WorkflowViewModelSlice | null;
+    current_slice?: WorkflowViewModelSlice | null;
+  },
+): string {
+  const kind = cycleAttentionKindOf(cycle);
+  const label = cycleAttentionLabelOf(cycle);
+  const parts = [label];
+  if (kind === "lane_queued") {
+    const predecessors = cycle.blocked_predecessors ?? [];
+    const first = predecessors[0]
+      ?? cycle.attention_slice?.blocked_predecessor
+      ?? null;
+    const source = blockedPredecessorSummary(first);
+    if (source) parts.push(source);
+    if (predecessors.length > 1) parts.push(`等 ${predecessors.length} 项`);
+  } else if (kind === "failed" || kind === "retrying" || kind === "rework"
+      || kind === "active") {
+    const step = attentionStepText(cycle);
+    if (step) parts.push(step);
+    if (kind === "failed") {
+      const reason = cycle.attention_slice?.failure_reason;
+      if (reason) parts.push(`原因：${reason}`);
+    }
+  }
+  return parts.join(" · ");
+}
+
+export function cycleAttentionTitle(
+  cycle: CycleAttentionLike & {
+    title?: string | null;
+    cycle_key: string;
+    rework_round?: number | null;
+    next_retry_at?: string | null;
+    status: string;
+    blocked_predecessors?: ReadonlyArray<BlockedPredecessorView> | null;
+    attention_slice?: WorkflowViewModelSlice | null;
+    active_slice?: WorkflowViewModelSlice | null;
+    current_slice?: WorkflowViewModelSlice | null;
+  },
+): string {
+  const name = cycle.title || cycle.cycle_key;
+  const detail = cycleAttentionDetail(cycle);
+  return name && detail ? `${name} · ${detail}` : (detail || name);
+}
+
+export function loopConcurrencyTitle(loop: {
+  parallel: boolean;
+  ready_cycle_count?: number | null;
+  running_cycle_count?: number | null;
+}): string {
+  const ready = Math.max(0, Number(loop.ready_cycle_count ?? 0) || 0);
+  const running = Math.max(0, Number(loop.running_cycle_count ?? 0) || 0);
+  if (loop.parallel) {
+    return ready + running > 0
+      ? `按就绪/活跃迭代与 Lane/依赖事实可并行推进（${ready} 个就绪、${running} 个活跃）`
+      : "按 Lane/依赖 DAG 事实可并行推进";
+  }
+  return ready + running > 0
+    ? `当前 ${ready} 个就绪、${running} 个活跃迭代；按依赖与同轨道前驱顺序推进`
+    : "按依赖与同轨道前驱顺序推进";
+}
+
 interface DisplayStepLike {
   step_id?: string | null;
   status?: string | null;
@@ -158,6 +360,13 @@ interface DisplayStepLike {
   waiting_since?: string | null;
   rework_in_progress?: boolean | null;
   rework_round?: number | null;
+  ready?: boolean | null;
+  blocked_reason?: string | null;
+  failure_reason?: string | null;
+  next_retry_at?: string | null;
+  recovery_count?: number | null;
+  failure_state?: SliceFailureState | null;
+  attention_kind?: SliceAttentionKind | null;
 }
 
 /** 步骤/slice 是否正在等待人工：只消费 read model 的 WaitFacts 字段。 */
@@ -187,10 +396,25 @@ export function displayStepMeta(
   if (stepWaitingWake(step, suspendedStepIds)) {
     return WAITING_WAKE_META;
   }
-  if ((step?.status ?? "pending") === "pending" && step?.rework_in_progress) {
+  const status = step?.status ?? "pending";
+  if (status === "pending" && step?.rework_in_progress) {
     return reworkDisplayMeta(step.rework_round);
   }
-  return workflowStatusDisplayMeta(step?.status ?? "pending");
+  if (step?.failure_state === "failed" || status === "failed") {
+    return FAILED_ATTENTION_META;
+  }
+  const retrying = step?.failure_state === "retrying"
+    || step?.attention_kind === "retrying"
+    || (status === "pending" && (
+      step?.blocked_reason === "retry_backoff"
+      || (Boolean(step?.failure_reason)
+        && ((Number(step?.recovery_count ?? 0) > 0)
+          || Boolean(step?.next_retry_at)))
+    ));
+  if (retrying) return retryingAttentionMeta(step?.next_retry_at);
+  if (step?.attention_kind === "lane_queued") return LANE_QUEUED_META;
+  if (status === "pending" && step?.ready) return READY_SLICE_META;
+  return workflowStatusDisplayMeta(status);
 }
 
 /** 等待事实的 title 文案：让等待原因/起始时间在悬停时可见。 */
@@ -220,12 +444,26 @@ export function cycleDisplayMeta(
     rework_in_progress?: boolean | null;
     rework_in_progress_count?: number | null;
     rework_round?: number | null;
+    failed?: boolean | null;
+    retrying?: boolean | null;
+    lane_queued?: boolean | null;
+    attention_kind?: CycleAttentionKind | null;
+    next_retry_at?: string | null;
+    ready?: boolean | null;
   },
   suspendedStepIds?: Set<string>,
 ): WorkflowDisplayStatusMeta {
   const active = cycle.active_slice;
   if (cycle.waiting_for_human || stepWaitingHuman(active)) return WAITING_HUMAN_META;
   if (stepWaitingWake(active, suspendedStepIds)) return WAITING_WAKE_META;
+  const kind = cycleAttentionKindOf(cycle);
+  if (kind === "failed" || cycle.status === "failed") {
+    return FAILED_ATTENTION_META;
+  }
+  if (kind === "retrying" || cycle.retrying) {
+    return retryingAttentionMeta(cycle.next_retry_at ?? active?.next_retry_at);
+  }
+  if (kind === "lane_queued" || cycle.lane_queued) return LANE_QUEUED_META;
   if (stepWaitingHuman(active)
     || (active?.status === "pending" && active?.rework_in_progress)) {
     return reworkDisplayMeta(active?.rework_round);
@@ -236,6 +474,7 @@ export function cycleDisplayMeta(
       || active?.rework_in_progress)) {
     return reworkDisplayMeta(cycle.rework_round ?? active?.rework_round);
   }
+  if (cycle.status === "pending" && cycle.ready) return READY_SLICE_META;
   return workflowStatusDisplayMeta(cycle.status);
 }
 
@@ -244,17 +483,42 @@ export function loopDisplayMeta(
     "status" | "current_slice" | "waiting_for_human"> & {
     rework_in_progress_count?: number | null;
     rework_round?: number | null;
+    ready_cycle_count?: number | null;
+    attention_cycles?: ReadonlyArray<WorkflowViewModelCycle> | null;
   },
   suspendedStepIds?: Set<string>,
 ): WorkflowDisplayStatusMeta {
   const current = loop.current_slice;
   if (loop.waiting_for_human || stepWaitingHuman(current)) return WAITING_HUMAN_META;
   if (stepWaitingWake(current, suspendedStepIds)) return WAITING_WAKE_META;
+  const attention = (loop.attention_cycles ?? []) as WorkflowViewModelCycle[];
+  const attentionKinds = new Set(attention.map((cycle) => (
+    cycleAttentionKindOf(cycle)
+  )));
+  if (loop.status === "failed" || attentionKinds.has("failed")) {
+    return FAILED_ATTENTION_META;
+  }
+  if (attentionKinds.has("retrying")) {
+    const retrying = attention.find((cycle) => (
+      cycleAttentionKindOf(cycle) === "retrying"
+    ));
+    return retryingAttentionMeta(retrying?.next_retry_at);
+  }
+  if (attentionKinds.has("lane_queued")) return LANE_QUEUED_META;
   if (current?.status === "pending" && current?.rework_in_progress) {
     return reworkDisplayMeta(current.rework_round);
   }
   if (loop.status === "pending" && (loop.rework_in_progress_count ?? 0) > 0) {
     return reworkDisplayMeta(loop.rework_round);
+  }
+  if (attentionKinds.has("rework")) {
+    const rework = attention.find((cycle) => (
+      cycleAttentionKindOf(cycle) === "rework"
+    ));
+    return reworkDisplayMeta(rework?.rework_round ?? loop.rework_round);
+  }
+  if (loop.status === "pending" && (loop.ready_cycle_count ?? 0) > 0) {
+    return READY_SLICE_META;
   }
   return workflowStatusDisplayMeta(loop.status);
 }

@@ -14,7 +14,7 @@ import sqlite3
 from collections import defaultdict
 
 from ..util import jloads
-from . import rework_observability
+from . import cycle_attention, rework_observability
 from .slice_state import (
     DONE_STATUSES as STEP_DONE, aggregate_status, summary as state_summary,
 )
@@ -37,46 +37,115 @@ def _limit_clause(limit: int | None, offset: int) -> tuple[str, list]:
     return " LIMIT ? OFFSET ?", [limit, offset]
 
 
-def _cycle_slice_aggregates(conn: sqlite3.Connection, workflow_id: str) -> dict:
-    """Per-Cycle Slice aggregates (status + historical/rework observability)."""
+_CYCLE_SLICE_BASE_COLUMNS = (
+    "cycle_id, slice_id, step_id, logical_step_id, cycle_key, loop_item_id, "
+    "slice_kind, slice_index, is_entry_slice, title, role_slug, status, kind, "
+    "gate, decision_authority, depends_on_json, cycle_blocked_by_json, "
+    "recovery_count, failure_reason, next_retry_at"
+)
+_CYCLE_SLICE_OBS_COLUMNS = "ever_done, last_cause, rework_round, rework_count"
+
+
+def _cycle_slice_rows(conn: sqlite3.Connection, workflow_id: str
+                      ) -> tuple[list[dict], bool]:
     try:
         rows = conn.execute(
-            "SELECT cycle_id, slice_id, status, is_entry_slice, ever_done, "
-            "last_cause, rework_round FROM workflow_slices "
-            "WHERE workflow_id=? AND cycle_id IS NOT NULL", (workflow_id,))
+            "SELECT " + _CYCLE_SLICE_BASE_COLUMNS + ", "
+            + _CYCLE_SLICE_OBS_COLUMNS +
+            " FROM workflow_slices WHERE workflow_id=? "
+            "AND cycle_id IS NOT NULL ORDER BY rowid",
+            (workflow_id,)).fetchall()
         has_obs = True
     except sqlite3.OperationalError:
         rows = conn.execute(
-            "SELECT cycle_id, slice_id, status, is_entry_slice "
-            "FROM workflow_slices WHERE workflow_id=? AND cycle_id IS NOT NULL",
-            (workflow_id,))
+            "SELECT " + _CYCLE_SLICE_BASE_COLUMNS +
+            " FROM workflow_slices WHERE workflow_id=? "
+            "AND cycle_id IS NOT NULL ORDER BY rowid",
+            (workflow_id,)).fetchall()
         has_obs = False
+    return [dict(row) for row in rows], has_obs
+
+
+def _cycle_slice_snapshot(conn: sqlite3.Connection, workflow_id: str
+                          ) -> tuple[dict[str, dict], list[dict], list[dict]]:
+    """Per-Cycle aggregates plus readiness/attention-annotated Slice items."""
+    raw_rows, has_obs = _cycle_slice_rows(conn, workflow_id)
     out: dict[str, dict] = {}
-    for row in rows:
+    items: list[dict] = []
+    for row in raw_rows:
         cid = str(row["cycle_id"])
+        status = str(row["status"] or "pending")
         entry = out.setdefault(cid, {
             "statuses": [], "entry_slice": None, "ever_done_count": 0,
             "rework_in_progress_count": 0, "rework_round": 0,
+            "cycle_key": str(row.get("cycle_key") or ""),
+            "loop_item_id": row.get("loop_item_id"),
+            "items": [],
         })
-        status = str(row["status"] or "pending")
         entry["statuses"].append(status)
-        if int(row["is_entry_slice"] or 0):
+        if int(row.get("is_entry_slice") or 0):
             entry["entry_slice"] = str(row["slice_id"])
-        if has_obs:
-            if bool(row["ever_done"]) or status in STEP_DONE:
-                entry["ever_done_count"] += 1
-            if rework_observability.rework_in_progress(
-                    status, row["last_cause"]):
-                entry["rework_in_progress_count"] += 1
-            entry["rework_round"] = max(
-                entry["rework_round"], int(row["rework_round"] or 0))
-        elif status in STEP_DONE:
+        ever_done = bool(row.get("ever_done")) if has_obs else False
+        rework_in_progress = (
+            rework_observability.rework_in_progress(
+                status, row.get("last_cause"))
+            if has_obs else False)
+        rework_round = int(row.get("rework_round") or 0) if has_obs else 0
+        rework_count = int(row.get("rework_count") or 0) if has_obs else 0
+        if ever_done or status in STEP_DONE:
             entry["ever_done_count"] += 1
-    return out
+        if rework_in_progress:
+            entry["rework_in_progress_count"] += 1
+        entry["rework_round"] = max(entry["rework_round"], rework_round)
+        item = {
+            "slice_id": str(row["slice_id"]),
+            "step_id": str(row.get("step_id") or row["slice_id"]),
+            "logical_step_id": row.get("logical_step_id"),
+            "cycle_id": cid,
+            "cycle_key": str(row.get("cycle_key") or ""),
+            "loop_item_id": row.get("loop_item_id"),
+            "slice_kind": row.get("slice_kind"),
+            "slice_index": row.get("slice_index"),
+            "is_entry_slice": bool(row.get("is_entry_slice")),
+            "title": row.get("title"),
+            "role_slug": row.get("role_slug"),
+            "status": status,
+            "kind": row.get("kind"),
+            "gate": bool(row.get("gate")),
+            "decision_authority": row.get("decision_authority"),
+            "depends_on": jloads(row.get("depends_on_json"), []),
+            "cycle_blocked_by": jloads(
+                row.get("cycle_blocked_by_json"), []),
+            "recovery_count": int(row.get("recovery_count") or 0),
+            "failure_reason": row.get("failure_reason"),
+            "next_retry_at": row.get("next_retry_at"),
+            "ever_done": ever_done or status in STEP_DONE,
+            "rework_in_progress": rework_in_progress,
+            "rework_round": rework_round,
+            "rework_count": rework_count,
+            "last_cause": row.get("last_cause") if has_obs else None,
+        }
+        entry["items"].append(item)
+        items.append(item)
+
+    from . import readiness
+    verdicts = readiness.workflow_slice_readiness(conn, workflow_id, items)
+    readiness.annotate_steps(items, verdicts)
+    cycle_attention.annotate_slice_attention(items)
+    return out, items, raw_rows
+
+
+def _cycle_output_metrics(aggregates: dict[str, dict]) -> dict[str, dict]:
+    return {
+        cid: cycle_attention.cycle_metrics(list(agg.get("items") or []))
+        for cid, agg in aggregates.items()
+    }
 
 
 def _loop_summaries(conn: sqlite3.Connection, workflow_id: str,
-                    loop_item_id: str | None = None) -> list[dict]:
+                    loop_item_id: str | None = None, *,
+                    cycle_outputs: list[dict] | None = None,
+                    parallel_by_loop: dict[str, bool] | None = None) -> list[dict]:
     try:
         rows = conn.execute(
             "SELECT loop_item_id, cycle_id, status, ever_done, last_cause, "
@@ -115,6 +184,14 @@ def _loop_summaries(conn: sqlite3.Connection, workflow_id: str,
     summaries = []
     for lid in sorted(statuses):
         values = statuses[lid]
+        loop_cycles = [
+            cycle for cycle in (cycle_outputs or [])
+            if str(cycle.get("loop_item_id") or "") == lid
+        ]
+        attention = cycle_attention.loop_metrics(
+            loop_cycles,
+            parallel_capable=(parallel_by_loop or {}).get(lid),
+        )
         summaries.append({
             "loop_item_id": lid,
             "status": aggregate_status(values),
@@ -124,8 +201,38 @@ def _loop_summaries(conn: sqlite3.Connection, workflow_id: str,
             "rework_in_progress_count": rework[lid],
             "rework_round": rounds[lid],
             "cycle_count": len(cycles[lid]),
+            **attention,
         })
     return summaries
+
+
+def _loop_parallel_map(
+    aggregates: dict[str, dict],
+    items: list[dict],
+) -> dict[str, bool]:
+    cycle_entries = [
+        {"loop_id": agg.get("loop_item_id"), "cycle_key": agg.get("cycle_key")}
+        for agg in aggregates.values()
+        if agg.get("loop_item_id") and agg.get("cycle_key")
+    ]
+    structural_slices = [
+        {
+            "slice_id": item["slice_id"],
+            "loop_id": item.get("loop_item_id"),
+            "cycle_key": item.get("cycle_key"),
+            "depends_on": item.get("depends_on") or [],
+            "cycle_blocked_by": item.get("cycle_blocked_by") or [],
+        }
+        for item in items
+        if item.get("loop_item_id") and item.get("cycle_key")
+    ]
+    cycle_ref_map = {
+        str(item["cycle_id"]): str(item["cycle_key"])
+        for item in items
+        if item.get("cycle_id") and item.get("cycle_key")
+    }
+    return cycle_attention.structural_parallel_by_loop(
+        cycle_entries, structural_slices, cycle_ref_map)
 
 
 def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
@@ -159,7 +266,25 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
         + " ORDER BY cycle_key, cycle_id" + limit_sql,
         params + limit_params).fetchall()
 
-    aggregates = _cycle_slice_aggregates(conn, workflow_id)
+    aggregates, items, _raw_rows = _cycle_slice_snapshot(conn, workflow_id)
+    metrics_by_cid = _cycle_output_metrics(aggregates)
+    parallel_by_loop = _loop_parallel_map(aggregates, items)
+
+    all_cycle_outputs: list[dict] = []
+    for cid, agg in aggregates.items():
+        metrics = metrics_by_cid.get(cid) or cycle_attention.cycle_metrics([])
+        all_cycle_outputs.append({
+            "cycle_id": cid,
+            "cycle_key": agg.get("cycle_key"),
+            "loop_item_id": agg.get("loop_item_id"),
+            "status": (aggregate_status(agg.get("statuses") or [])
+                       if agg.get("statuses") else "pending"),
+            "rework_in_progress": int(
+                agg.get("rework_in_progress_count") or 0) > 0,
+            "rework_round": int(agg.get("rework_round") or 0),
+            **metrics,
+        })
+
     cycles = []
     for row in rows:
         cid = str(row["cycle_id"])
@@ -167,6 +292,7 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
         values = agg.get("statuses") or []
         rework_in_progress_count = int(
             agg.get("rework_in_progress_count") or 0)
+        metrics = metrics_by_cid.get(cid) or cycle_attention.cycle_metrics([])
         cycles.append({
             "cycle_id": cid,
             "cycle_key": row["cycle_key"],
@@ -187,15 +313,38 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
             "entry": jloads(row["entry_json"], []),
             "blocked_by": jloads(row["blocked_by_json"], []),
             "split_plan_id": row["split_plan_id"],
+            **metrics,
         })
     return {
         "workflow_id": workflow_id,
         "cycles": cycles,
-        "loops": _loop_summaries(conn, workflow_id, loop_item_id),
+        "loops": _loop_summaries(
+            conn, workflow_id, loop_item_id,
+            cycle_outputs=all_cycle_outputs,
+            parallel_by_loop=parallel_by_loop,
+        ),
         "summary": state_summary(conn, workflow_id),
         "total": int(total),
         "limit": limit,
         "offset": offset,
+    }
+
+
+def _full_slice_attention_context(
+        conn: sqlite3.Connection, workflow_id: str) -> dict[str, dict]:
+    """Annotated full-workflow Slice context for filtered Slice pages."""
+    from . import readiness
+
+    rows = readiness.load_slice_units(conn, workflow_id)
+    if not rows:
+        return {}
+    verdicts = readiness.slice_readiness(conn, workflow_id, rows)
+    readiness.annotate_steps(rows, verdicts)
+    cycle_attention.annotate_slice_attention(rows)
+    return {
+        str(row.get("slice_id") or row.get("step_id") or ""): row
+        for row in rows
+        if str(row.get("slice_id") or row.get("step_id") or "")
     }
 
 
@@ -303,6 +452,10 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
     from . import readiness
     verdicts = readiness.workflow_slice_readiness(conn, workflow_id, slices)
     readiness.annotate_steps(slices, verdicts)
+    cycle_attention.annotate_slice_attention(
+        slices,
+        context_by_id=_full_slice_attention_context(conn, workflow_id),
+    )
     return {
         "workflow_id": workflow_id,
         "slices": slices,

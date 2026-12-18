@@ -28,6 +28,52 @@ export interface WorkflowDisplayStatusMeta extends WorkflowStatusMeta {
   bg: string;
 }
 
+export type CycleAttentionKind =
+  | "failed"
+  | "retrying"
+  | "lane_queued"
+  | "rework"
+  | "active";
+
+export type SliceFailureState = "failed" | "retrying";
+
+export type SliceAttentionKind = "failed" | "retrying" | "lane_queued";
+
+/** #497: parseable blocking predecessor chain for Lane-queued Slices. */
+export interface BlockedPredecessorView {
+  slice_id: string;
+  logical_step_id: string | null;
+  reason: string;
+  direct_slice_id: string | null;
+  direct_cycle_key: string | null;
+  direct_logical_step_id: string | null;
+  direct_status: string | null;
+  failed_slice_id: string | null;
+  failed_cycle_key: string | null;
+  failed_logical_step_id: string | null;
+  failed_status: string | null;
+  failed_failure_reason: string | null;
+  failed_next_retry_at: string | null;
+  failed_retrying: boolean;
+}
+
+interface BlockedPredecessorInput {
+  slice_id?: string | null;
+  logical_step_id?: string | null;
+  reason?: string | null;
+  direct_slice_id?: string | null;
+  direct_cycle_key?: string | null;
+  direct_logical_step_id?: string | null;
+  direct_status?: string | null;
+  failed_slice_id?: string | null;
+  failed_cycle_key?: string | null;
+  failed_logical_step_id?: string | null;
+  failed_status?: string | null;
+  failed_failure_reason?: string | null;
+  failed_next_retry_at?: string | null;
+  failed_retrying?: boolean | null;
+}
+
 export interface WorkflowViewModelWait {
   waiting_for_human: boolean;
   waiting_reason: string | null;
@@ -71,6 +117,13 @@ export interface WorkflowViewModelSlice extends WorkflowViewModelWait {
   rework_count: number;
   feedback: string | null;
   ever_done: boolean;
+  /** #497: failure/retry/Lane queue attention. */
+  failure_reason: string | null;
+  next_retry_at: string | null;
+  recovery_count: number;
+  failure_state: SliceFailureState | null;
+  attention_kind: SliceAttentionKind | null;
+  blocked_predecessor: BlockedPredecessorView | null;
   pending_decision_id: string | null;
   criteria: SliceCriteriaView | null;
   run_id: string | null;
@@ -105,6 +158,26 @@ export interface WorkflowViewModelCycle extends WorkflowViewModelWait {
   rework_round: number;
   rework_in_progress: boolean;
   pending_decision_count: number;
+  /** #497: all attention states for this Cycle + readiness facts. */
+  active: boolean;
+  attention: boolean;
+  attention_kind: CycleAttentionKind | null;
+  attention_states: string[];
+  failed: boolean;
+  retrying: boolean;
+  lane_queued: boolean;
+  failed_slice_count: number;
+  retrying_slice_count: number;
+  lane_queued_slice_count: number;
+  active_slice_count: number;
+  ready_slice_count: number;
+  ready: boolean;
+  failed_slice_ids: string[];
+  retrying_slice_ids: string[];
+  lane_queued_slice_ids: string[];
+  active_slice_ids: string[];
+  next_retry_at: string | null;
+  blocked_predecessors: BlockedPredecessorView[];
   phase: CyclePhase | null;
   delivers: string[];
   acceptance: string[];
@@ -113,6 +186,7 @@ export interface WorkflowViewModelCycle extends WorkflowViewModelWait {
   slices: WorkflowViewModelSlice[];
   active_slice: WorkflowViewModelSlice | null;
   current_slice: WorkflowViewModelSlice | null;
+  attention_slice: WorkflowViewModelSlice | null;
   phase_label: string;
   role_slug: string;
   subagent_count: number;
@@ -138,6 +212,27 @@ export interface WorkflowViewModelLoop extends WorkflowViewModelWait {
   rework_in_progress_count: number;
   rework_round: number;
   pending_decision_count: number;
+  /** #497: all attention Cycles + facts-derived concurrency. */
+  attention_cycles: WorkflowViewModelCycle[];
+  attention_cycle_keys: string[];
+  active_cycle_keys: string[];
+  attention_cycle_count: number;
+  active_cycle_count: number;
+  failed_cycle_keys: string[];
+  retrying_cycle_keys: string[];
+  lane_queued_cycle_keys: string[];
+  rework_cycle_keys: string[];
+  running_cycle_keys: string[];
+  ready_cycle_keys: string[];
+  failed_cycle_count: number;
+  retrying_cycle_count: number;
+  lane_queued_cycle_count: number;
+  rework_cycle_count: number;
+  running_cycle_count: number;
+  ready_cycle_count: number;
+  ready_slice_count: number;
+  parallel_capable: boolean;
+  blocked_predecessors: BlockedPredecessorView[];
   cycles: WorkflowViewModelCycle[];
   slices: WorkflowViewModelSlice[];
   current_cycle: WorkflowViewModelCycle | null;
@@ -168,6 +263,18 @@ export interface WorkflowViewModel extends WorkflowViewModelWait {
   total_count: number;
   rework_in_progress_count: number;
   pending_decision_count: number;
+  /** #497: all attention Cycles across loops. */
+  attention_cycles: WorkflowViewModelCycle[];
+  attention_cycle_keys: string[];
+  attention_cycle_count: number;
+  active_cycle_count: number;
+  failed_cycle_count: number;
+  retrying_cycle_count: number;
+  lane_queued_cycle_count: number;
+  rework_cycle_count: number;
+  running_cycle_count: number;
+  ready_cycle_count: number;
+  parallel_capable: boolean;
   loops: WorkflowViewModelLoop[];
   cycles: WorkflowViewModelCycle[];
   standalone: WorkflowViewModelSlice[];
@@ -225,6 +332,12 @@ export interface WorkflowSlicesSliceInput {
   rework_count?: number | null;
   feedback?: string | null;
   ever_done?: boolean | null;
+  failure_reason?: string | null;
+  next_retry_at?: string | null;
+  recovery_count?: number | null;
+  failure_state?: string | null;
+  attention_kind?: string | null;
+  blocked_predecessor?: BlockedPredecessorInput | null;
 }
 
 export interface WorkflowSlicesCycleInput {
@@ -240,6 +353,25 @@ export interface WorkflowSlicesCycleInput {
   rework_round?: number | null;
   rework_in_progress?: boolean | null;
   pending_decision_count?: number | null;
+  active?: boolean | null;
+  attention?: boolean | null;
+  attention_kind?: string | null;
+  attention_states?: string[] | null;
+  failed?: boolean | null;
+  retrying?: boolean | null;
+  lane_queued?: boolean | null;
+  failed_slice_count?: number | null;
+  retrying_slice_count?: number | null;
+  lane_queued_slice_count?: number | null;
+  active_slice_count?: number | null;
+  ready_slice_count?: number | null;
+  ready?: boolean | null;
+  failed_slice_ids?: string[] | null;
+  retrying_slice_ids?: string[] | null;
+  lane_queued_slice_ids?: string[] | null;
+  active_slice_ids?: string[] | null;
+  next_retry_at?: string | null;
+  blocked_predecessors?: BlockedPredecessorInput[] | null;
   delivers?: string[] | null;
   acceptance?: string[] | null;
   entry?: string[] | null;
@@ -267,6 +399,25 @@ export interface WorkflowSlicesLoopInput {
   rework_in_progress_count?: number | null;
   rework_round?: number | null;
   pending_decision_count?: number | null;
+  attention_cycle_keys?: string[] | null;
+  active_cycle_keys?: string[] | null;
+  attention_cycle_count?: number | null;
+  active_cycle_count?: number | null;
+  failed_cycle_keys?: string[] | null;
+  retrying_cycle_keys?: string[] | null;
+  lane_queued_cycle_keys?: string[] | null;
+  rework_cycle_keys?: string[] | null;
+  running_cycle_keys?: string[] | null;
+  ready_cycle_keys?: string[] | null;
+  failed_cycle_count?: number | null;
+  retrying_cycle_count?: number | null;
+  lane_queued_cycle_count?: number | null;
+  rework_cycle_count?: number | null;
+  running_cycle_count?: number | null;
+  ready_cycle_count?: number | null;
+  ready_slice_count?: number | null;
+  parallel_capable?: boolean | null;
+  blocked_predecessors?: BlockedPredecessorInput[] | null;
   waiting_for_human?: boolean | null;
   waiting_reason?: string | null;
   waiting_since?: string | null;
@@ -284,6 +435,16 @@ export interface WorkflowSlicesModelInput {
   total_count?: number | null;
   aggregate_status?: string | null;
   pending_decision_count?: number | null;
+  attention_cycle_keys?: string[] | null;
+  attention_cycle_count?: number | null;
+  active_cycle_count?: number | null;
+  failed_cycle_count?: number | null;
+  retrying_cycle_count?: number | null;
+  lane_queued_cycle_count?: number | null;
+  rework_cycle_count?: number | null;
+  running_cycle_count?: number | null;
+  ready_cycle_count?: number | null;
+  parallel_capable?: boolean | null;
   waiting_for_human?: boolean | null;
   waiting_reason?: string | null;
   waiting_since?: string | null;
@@ -325,6 +486,12 @@ export interface WorkflowStepInput {
   rework_count?: number | null;
   feedback?: string | null;
   ever_done?: boolean | null;
+  failure_reason?: string | null;
+  next_retry_at?: string | null;
+  recovery_count?: number | null;
+  failure_state?: string | null;
+  attention_kind?: string | null;
+  blocked_predecessor?: BlockedPredecessorInput | null;
 }
 
 export interface WorkflowFallbackInput {

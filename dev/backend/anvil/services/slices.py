@@ -25,7 +25,7 @@ import sqlite3
 from typing import Iterable
 
 from ..util import jloads
-from . import rework_observability, slice_criteria
+from . import cycle_attention, rework_observability, slice_criteria
 from . import slice_decisions
 from .slice_state import DONE_STATUSES as STEP_DONE, aggregate_status, progress
 
@@ -342,7 +342,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     parents, depths = _loop_hierarchy(loop_ids)
 
     obs_columns = ("rework_count, last_cause, rework_round, ever_done, "
-                   "feedback")
+                   "feedback, recovery_count, failure_reason, next_retry_at")
     base_columns = (
         "rowid AS ordinal, slice_id, step_id, logical_step_id, "
         "cycle_id, cycle_key, loop_item_id, slice_kind, slice_index, "
@@ -369,6 +369,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             row.update({
                 "rework_count": 0, "last_cause": None, "rework_round": 0,
                 "ever_done": 0, "feedback": None,
+                "recovery_count": 0, "failure_reason": None,
+                "next_retry_at": None,
             })
         rows.append(row)
     fallback_order = len(def_order) + 1_000_000
@@ -489,6 +491,10 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "feedback": rework_observability.feedback_summary(
                 row.get("feedback")),
             "ever_done": ever_done,
+            # #497: failure/retry inputs; attention annotations follow below.
+            "failure_reason": row.get("failure_reason"),
+            "next_retry_at": row.get("next_retry_at"),
+            "recovery_count": int(row.get("recovery_count") or 0),
             # T15：loop body 行保存的所属 cycle 规格（含迭代准则/阶段/阻塞）。
             "cycle_spec": cycle_spec,
             # T16：slice 首轮结构化 comment 里细化后的 entry/acceptance；缺失只提醒。
@@ -507,6 +513,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             group_order.append(group_key)
         grouped[group_key].append(item)
 
+    cycle_attention.annotate_slice_attention(slices)
     cycles: list[dict] = []
     for group_key in group_order:
         items = grouped[group_key]
@@ -531,6 +538,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         statuses = [item["status"] for item in items]
         rework_count = sum(
             1 for item in items if item["rework_in_progress"])
+        attention = cycle_attention.cycle_metrics(items)
         cycles.append({
             "cycle_key": cycle_key,
             "title": entry.get("title")
@@ -551,6 +559,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "entry": list(entry.get("entry") or []),
             "blocked_by": list(entry.get("blocked_by") or []),
             "phase": entry.get("phase"),
+            **attention,
         })
 
     own_slices: dict[str, list[dict]] = {}
@@ -581,6 +590,44 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             out.extend(subtree(child))
         return out
 
+    def loop_subtree_ids(loop_id: str) -> list[str]:
+        out = [loop_id]
+        for child in children.get(loop_id, []):
+            out.extend(loop_subtree_ids(child))
+        return out
+
+    raw_by_slice_id = {
+        str(row["slice_id"]): row for row in rows
+        if str(row.get("slice_id") or "")
+    }
+    structural_slices: list[dict] = []
+    for item in slices:
+        raw = raw_by_slice_id.get(item["slice_id"])
+        if raw is None:
+            continue
+        structural_slices.append({
+            "slice_id": item["slice_id"],
+            "loop_id": item["loop_item_id"],
+            "cycle_key": item["cycle_key"],
+            "depends_on": jloads(raw.get("depends_on_json"), []),
+            "cycle_blocked_by": jloads(
+                raw.get("cycle_blocked_by_json"), []),
+        })
+    cycle_ref_map: dict[str, str] = {}
+    for cid, crow in cycle_rows.items():
+        if crow.get("cycle_key"):
+            cycle_ref_map[str(cid)] = str(crow["cycle_key"])
+    for raw in rows:
+        if raw.get("cycle_id") and raw.get("cycle_key"):
+            cycle_ref_map.setdefault(
+                str(raw["cycle_id"]), str(raw["cycle_key"]))
+    parallel_by_loop = cycle_attention.structural_parallel_by_loop(
+        [{"loop_id": cycle.get("loop_item_id"),
+          "cycle_key": cycle.get("cycle_key")} for cycle in cycles],
+        structural_slices,
+        cycle_ref_map,
+    )
+
     loops: list[dict] = []
     ordered = sorted(
         loop_ids,
@@ -602,6 +649,15 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                     body.append(logical)
         rework_count = sum(
             1 for item in members if item["rework_in_progress"])
+        subtree_ids = set(loop_subtree_ids(loop_id))
+        loop_cycle_objs = [
+            cycle for cycle in cycles
+            if cycle.get("loop_item_id") in subtree_ids
+        ]
+        attention = cycle_attention.loop_metrics(
+            loop_cycle_objs,
+            parallel_capable=parallel_by_loop.get(loop_id),
+        )
         loops.append({
             "loop_item_id": loop_id,
             "kind": spec.get("kind"),
@@ -619,14 +675,17 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                 (item["rework_round"] for item in members), default=0),
             "pending_decision_count": sum(
                 1 for item in members if item["pending_decision_id"]),
+            **attention,
         })
 
+    workflow_attention = cycle_attention.workflow_metrics(cycles, loops)
     return {
         "workflow_id": str(wf["id"]),
         "task_id": task_id,
         "loops": loops,
         "cycles": cycles,
         "slices": slices,
+        **workflow_attention,
         **progress(
             [item["status"] for item in progress_items],
             ever_done=[item["ever_done"] for item in progress_items],

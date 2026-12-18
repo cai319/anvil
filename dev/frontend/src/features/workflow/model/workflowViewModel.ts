@@ -35,8 +35,12 @@ import {
 } from "./workflowDisplay";
 import { buildExecutionBoard } from "./workflowExecutionBoard";
 import type {
+  BlockedPredecessorView,
+  CycleAttentionKind,
   LoopConcurrency,
+  SliceAttentionKind,
   SliceCriteriaView,
+  SliceFailureState,
   WorkflowExecutionInput,
   WorkflowFallbackInput,
   WorkflowSliceKind,
@@ -154,6 +158,153 @@ function pendingDecisionCount(
   return items.filter((item) => Boolean(item.pending_decision_id)).length;
 }
 
+const SLICE_FAILURE_STATES = new Set<SliceFailureState>(["failed", "retrying"]);
+const SLICE_ATTENTION_KINDS = new Set<SliceAttentionKind>([
+  "failed", "retrying", "lane_queued",
+]);
+const CYCLE_ATTENTION_ORDER: CycleAttentionKind[] = [
+  "failed", "retrying", "lane_queued", "rework", "active",
+];
+const CYCLE_ATTENTION_KINDS = new Set<CycleAttentionKind>(
+  CYCLE_ATTENTION_ORDER);
+const CYCLE_ATTENTION_RANK: Record<CycleAttentionKind, number> = {
+  failed: 0, retrying: 1, lane_queued: 2, rework: 3, active: 4,
+};
+
+function normalizeBlockedPredecessor(
+  raw: unknown,
+): BlockedPredecessorView | null {
+  if (!isRecord(raw)) return null;
+  const sliceId = text(raw.slice_id);
+  if (!sliceId) return null;
+  return {
+    slice_id: sliceId,
+    logical_step_id: textOrNull(raw.logical_step_id),
+    reason: text(raw.reason),
+    direct_slice_id: textOrNull(raw.direct_slice_id),
+    direct_cycle_key: textOrNull(raw.direct_cycle_key),
+    direct_logical_step_id: textOrNull(raw.direct_logical_step_id),
+    direct_status: textOrNull(raw.direct_status),
+    failed_slice_id: textOrNull(raw.failed_slice_id),
+    failed_cycle_key: textOrNull(raw.failed_cycle_key),
+    failed_logical_step_id: textOrNull(raw.failed_logical_step_id),
+    failed_status: textOrNull(raw.failed_status),
+    failed_failure_reason: textOrNull(raw.failed_failure_reason),
+    failed_next_retry_at: textOrNull(raw.failed_next_retry_at),
+    failed_retrying: raw.failed_retrying === true,
+  };
+}
+
+function normalizeBlockedPredecessors(
+  raw: unknown,
+): BlockedPredecessorView[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: BlockedPredecessorView[] = [];
+  for (const item of raw) {
+    const normalized = normalizeBlockedPredecessor(item);
+    if (!normalized) continue;
+    const key = [
+      normalized.slice_id, normalized.reason,
+      normalized.direct_slice_id, normalized.failed_slice_id,
+    ].join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(normalized);
+  }
+  return out;
+}
+
+function sliceFailureStateOf(
+  raw: {
+    failure_state?: string | null;
+    status?: string | null;
+    blocked_reason?: string | null;
+    failure_reason?: string | null;
+    next_retry_at?: string | null;
+    recovery_count?: number | null;
+  },
+  status: string,
+): SliceFailureState | null {
+  const explicit = text(raw.failure_state);
+  if (SLICE_FAILURE_STATES.has(explicit as SliceFailureState)) {
+    return explicit as SliceFailureState;
+  }
+  if (status === "failed" || status === "rejected") return "failed";
+  if (status === "pending" && (
+    text(raw.blocked_reason) === "retry_backoff"
+    || (textOrNull(raw.failure_reason)
+      && (numberOr(raw.recovery_count, 0) > 0
+        || Boolean(textOrNull(raw.next_retry_at))))
+  )) {
+    return "retrying";
+  }
+  return null;
+}
+
+function sliceAttentionKindOf(
+  raw: { attention_kind?: string | null },
+  failureState: SliceFailureState | null,
+  predecessor: BlockedPredecessorView | null,
+): SliceAttentionKind | null {
+  const explicit = text(raw.attention_kind);
+  if (SLICE_ATTENTION_KINDS.has(explicit as SliceAttentionKind)) {
+    return explicit as SliceAttentionKind;
+  }
+  if (failureState === "failed") return "failed";
+  if (failureState === "retrying") return "retrying";
+  if (predecessor) return "lane_queued";
+  return null;
+}
+
+function isAttentionCycle(cycle: WorkflowViewModelCycle): boolean {
+  return cycle.attention === true;
+}
+
+function sortAttentionCycles(
+  cycles: ReadonlyArray<WorkflowViewModelCycle>,
+): WorkflowViewModelCycle[] {
+  return cycles
+    .map((cycle, index) => ({ cycle, index }))
+    .filter(({ cycle }) => isAttentionCycle(cycle))
+    .sort((left, right) => {
+      const leftKind = left.cycle.attention_kind;
+      const rightKind = right.cycle.attention_kind;
+      const leftRank = leftKind ? CYCLE_ATTENTION_RANK[leftKind] : 99;
+      const rightRank = rightKind ? CYCLE_ATTENTION_RANK[rightKind] : 99;
+      return leftRank - rightRank || left.index - right.index;
+    })
+    .map(({ cycle }) => cycle);
+}
+
+function earliestRetryAt(
+  slices: ReadonlyArray<Pick<WorkflowViewModelSlice, "next_retry_at">>,
+): string | null {
+  const values = slices
+    .map((slice) => textOrNull(slice.next_retry_at))
+    .filter((value): value is string => Boolean(value))
+    .sort();
+  return values[0] ?? null;
+}
+
+function uniquePredecessors(
+  lists: ReadonlyArray<ReadonlyArray<BlockedPredecessorView>>,
+): BlockedPredecessorView[] {
+  const seen = new Set<string>();
+  const out: BlockedPredecessorView[] = [];
+  for (const list of lists) {
+    for (const item of list) {
+      const key = [
+        item.slice_id, item.reason, item.direct_slice_id, item.failed_slice_id,
+      ].join("|");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 function sliceStatusMeta(status: string): WorkflowStatusMeta {
   return workflowStatusMeta(status);
 }
@@ -183,6 +334,11 @@ function toSliceFromSlicesInput(
   const everDone = typeof raw.ever_done === "boolean"
     ? raw.ever_done || isDoneStatus(status)
     : isDoneStatus(status);
+  const failureState = sliceFailureStateOf(raw, status);
+  const blockedPredecessor = normalizeBlockedPredecessor(
+    raw.blocked_predecessor);
+  const attentionKind = sliceAttentionKindOf(
+    raw, failureState, blockedPredecessor);
   return {
     slice_id: text(raw.slice_id) || stepId,
     step_id: stepId,
@@ -212,6 +368,12 @@ function toSliceFromSlicesInput(
     rework_count: numberOr(raw.rework_count, 0),
     feedback: textOrNull(raw.feedback),
     ever_done: everDone,
+    failure_reason: textOrNull(raw.failure_reason),
+    next_retry_at: textOrNull(raw.next_retry_at),
+    recovery_count: numberOr(raw.recovery_count, 0),
+    failure_state: failureState,
+    attention_kind: attentionKind,
+    blocked_predecessor: blockedPredecessor,
     subagent_hint: Boolean(raw.subagent_hint ?? rawStep?.subagent_hint),
     step: rawStep,
     ...normalizeWait({
@@ -317,10 +479,51 @@ function currentSliceOf(
     ?? null;
 }
 
+function attentionSliceOf(
+  slices: WorkflowViewModelSlice[],
+  kind: CycleAttentionKind | null,
+  active: WorkflowViewModelSlice | null,
+  current: WorkflowViewModelSlice | null,
+): WorkflowViewModelSlice | null {
+  const order: CycleAttentionKind[] = kind
+    ? [kind, ...CYCLE_ATTENTION_ORDER.filter((item) => item !== kind)]
+    : CYCLE_ATTENTION_ORDER;
+  for (const candidate of order) {
+    if (candidate === "failed") {
+      const found = slices.find((slice) => (
+        slice.failure_state === "failed"
+        || slice.status === "failed" || slice.status === "rejected"
+      ));
+      if (found) return found;
+    } else if (candidate === "retrying") {
+      const found = slices.find((slice) => (
+        slice.failure_state === "retrying"
+        || slice.attention_kind === "retrying"
+      ));
+      if (found) return found;
+    } else if (candidate === "lane_queued") {
+      const found = slices.find((slice) => (
+        slice.attention_kind === "lane_queued"
+        || Boolean(slice.blocked_predecessor)
+      ));
+      if (found) return found;
+    } else if (candidate === "rework") {
+      const found = slices.find((slice) => slice.rework_in_progress);
+      if (found) return found;
+    } else if (candidate === "active") {
+      const found = slices.find((slice) => (
+        slice.status === "running" || slice.status === "submitted"
+      ));
+      if (found) return found;
+    }
+  }
+  return active ?? current;
+}
+
 function finalizeCycle(
   base: Omit<WorkflowViewModelCycle,
-    "active_slice" | "current_slice" | "phase_label" | "role_slug"
-    | "subagent_count" | "phases">,
+    "active_slice" | "current_slice" | "attention_slice" | "phase_label"
+    | "role_slug" | "subagent_count" | "phases">,
 ): WorkflowViewModelCycle {
   const active = activeSliceOf(base.slices);
   const current = currentSliceOf(base.slices);
@@ -328,6 +531,8 @@ function finalizeCycle(
     ...base,
     active_slice: active,
     current_slice: current,
+    attention_slice: attentionSliceOf(
+      base.slices, base.attention_kind, active, current),
     phase_label: current ? slicePhaseLabel(current) : "完成",
     role_slug: current?.role_slug || "",
     subagent_count: base.slices.filter((slice) => slice.subagent_hint).length,
@@ -338,6 +543,8 @@ function finalizeCycle(
 function currentCycleOf(
   cycles: WorkflowViewModelCycle[],
 ): WorkflowViewModelCycle | null {
+  const attention = sortAttentionCycles(cycles);
+  if (attention.length > 0) return attention[0];
   return cycles.find((cycle) => (
     cycle.status === "running" || cycle.status === "rejected"
   ))
@@ -350,12 +557,66 @@ function finalizeLoop(
   base: Omit<WorkflowViewModelLoop,
     "current_cycle" | "current_slice" | "current_phase" | "current_progress"
     | "total_cycles" | "done_cycles" | "total_steps" | "done_steps"
-    | "subagent_count" | "graph_deps">,
+    | "subagent_count" | "graph_deps"
+    | "attention_cycles" | "attention_cycle_keys" | "active_cycle_keys"
+    | "attention_cycle_count" | "active_cycle_count"
+    | "failed_cycle_keys" | "retrying_cycle_keys" | "lane_queued_cycle_keys"
+    | "rework_cycle_keys" | "running_cycle_keys" | "ready_cycle_keys"
+    | "failed_cycle_count" | "retrying_cycle_count"
+    | "lane_queued_cycle_count" | "rework_cycle_count"
+    | "running_cycle_count" | "ready_cycle_count" | "ready_slice_count"
+    | "parallel_capable" | "blocked_predecessors">,
   graphDeps: string[] = [],
 ): WorkflowViewModelLoop {
-  const currentCycle = currentCycleOf(base.cycles);
+  const attentionCycles = sortAttentionCycles(base.cycles);
+  const keysOf = (
+    predicate: (cycle: WorkflowViewModelCycle) => boolean,
+  ): string[] => base.cycles.filter(predicate).map((cycle) => cycle.cycle_key);
+  const failedKeys = keysOf((cycle) => (
+    cycle.attention_kind === "failed" || cycle.failed
+  ));
+  const retryingKeys = keysOf((cycle) => (
+    cycle.attention_kind === "retrying" || cycle.retrying
+  ));
+  const laneKeys = keysOf((cycle) => (
+    cycle.attention_kind === "lane_queued" || cycle.lane_queued
+  ));
+  const reworkKeys = keysOf((cycle) => (
+    cycle.rework_in_progress || cycle.attention_kind === "rework"
+  ));
+  const runningKeys = keysOf((cycle) => (
+    cycle.active || cycle.status === "running" || cycle.status === "submitted"
+  ));
+  const readyKeys = keysOf((cycle) => cycle.ready
+    || cycle.ready_slice_count > 0);
+  const attentionKeys = attentionCycles.map((cycle) => cycle.cycle_key);
+  const currentCycle = attentionCycles[0] ?? currentCycleOf(base.cycles);
   return {
     ...base,
+    attention_cycles: attentionCycles,
+    attention_cycle_keys: attentionKeys,
+    active_cycle_keys: [...attentionKeys],
+    attention_cycle_count: attentionKeys.length,
+    active_cycle_count: attentionKeys.length,
+    failed_cycle_keys: failedKeys,
+    retrying_cycle_keys: retryingKeys,
+    lane_queued_cycle_keys: laneKeys,
+    rework_cycle_keys: reworkKeys,
+    running_cycle_keys: runningKeys,
+    ready_cycle_keys: readyKeys,
+    failed_cycle_count: failedKeys.length,
+    retrying_cycle_count: retryingKeys.length,
+    lane_queued_cycle_count: laneKeys.length,
+    rework_cycle_count: reworkKeys.length,
+    running_cycle_count: runningKeys.length,
+    ready_cycle_count: readyKeys.length,
+    ready_slice_count: base.slices.filter((slice) => (
+      slice.status === "pending" && slice.ready
+    )).length,
+    parallel_capable: base.parallel,
+    blocked_predecessors: uniquePredecessors(
+      base.cycles.map((cycle) => cycle.blocked_predecessors ?? []),
+    ),
     current_cycle: currentCycle,
     current_slice: currentCycle?.current_slice ?? null,
     current_phase: currentCycle?.phase_label ?? "完成",
@@ -480,9 +741,15 @@ function statusCountsOf(
   return counts;
 }
 
+type ViewModelPrimaryBase = Omit<WorkflowViewModel,
+  "slices" | "status_counts" | "list_entries" | "execution"
+  | "attention_cycles" | "attention_cycle_keys" | "attention_cycle_count"
+  | "active_cycle_count" | "failed_cycle_count" | "retrying_cycle_count"
+  | "lane_queued_cycle_count" | "rework_cycle_count" | "running_cycle_count"
+  | "ready_cycle_count" | "parallel_capable">;
+
 function assembleViewModel(
-  base: Omit<WorkflowViewModel,
-    "slices" | "status_counts" | "list_entries" | "execution">,
+  base: ViewModelPrimaryBase,
   slices: WorkflowViewModelSlice[],
   rawSteps: WorkflowStep[],
 ): Omit<WorkflowViewModel, "execution"> {
@@ -490,10 +757,42 @@ function assembleViewModel(
     ...loop,
     graph_deps: computeLoopGraphDeps(loop, rawSteps),
   }));
+  const attentionCycles = sortAttentionCycles(base.cycles);
+  const attentionKeys = attentionCycles.map((cycle) => cycle.cycle_key);
+  const countCycles = (
+    predicate: (cycle: WorkflowViewModelCycle) => boolean,
+  ) => base.cycles.filter(predicate).length;
+  const runningKeys = base.cycles.filter((cycle) => (
+    cycle.active || cycle.status === "running" || cycle.status === "submitted"
+  )).map((cycle) => cycle.cycle_key);
+  const readyKeys = base.cycles.filter((cycle) => (
+    cycle.ready || cycle.ready_slice_count > 0
+  )).map((cycle) => cycle.cycle_key);
+  const parallelCapable = loops.some((loop) => loop.parallel_capable)
+    || new Set([...runningKeys, ...readyKeys]).size >= 2;
   return {
     ...base,
     loops,
     slices,
+    attention_cycles: attentionCycles,
+    attention_cycle_keys: attentionKeys,
+    attention_cycle_count: attentionKeys.length,
+    active_cycle_count: attentionKeys.length,
+    failed_cycle_count: countCycles((cycle) => (
+      cycle.attention_kind === "failed" || cycle.failed
+    )),
+    retrying_cycle_count: countCycles((cycle) => (
+      cycle.attention_kind === "retrying" || cycle.retrying
+    )),
+    lane_queued_cycle_count: countCycles((cycle) => (
+      cycle.attention_kind === "lane_queued" || cycle.lane_queued
+    )),
+    rework_cycle_count: countCycles((cycle) => (
+      cycle.rework_in_progress || cycle.attention_kind === "rework"
+    )),
+    running_cycle_count: runningKeys.length,
+    ready_cycle_count: readyKeys.length,
+    parallel_capable: parallelCapable,
     status_counts: statusCountsOf(slices),
     list_entries: buildListEntries(loops, slices, base.standalone, rawSteps),
   };
@@ -513,6 +812,63 @@ function toCycleFromSlicesInput(
   const reworkCount = numberOr(
     raw.rework_in_progress_count, countReworkInProgress(cycleSlices));
   const reworkRound = numberOr(raw.rework_round, maxReworkRound(cycleSlices));
+  const reworkInProgress = reworkCount > 0
+    || raw.rework_in_progress === true
+    || cycleSlices.some((slice) => slice.rework_in_progress);
+
+  const failedSlices = cycleSlices.filter((slice) => (
+    slice.failure_state === "failed"
+    || slice.status === "failed" || slice.status === "rejected"
+  ));
+  const retryingSlices = cycleSlices.filter((slice) => (
+    slice.failure_state === "retrying"
+    || slice.attention_kind === "retrying"
+  ));
+  const laneQueuedSlices = cycleSlices.filter((slice) => (
+    slice.attention_kind === "lane_queued"
+    || Boolean(slice.blocked_predecessor)
+  ));
+  const activeSlices = cycleSlices.filter((slice) => (
+    slice.status === "running" || slice.status === "submitted"
+  ));
+  const readySlices = cycleSlices.filter((slice) => (
+    slice.status === "pending" && slice.ready
+  ));
+
+  const failed = raw.failed === true || failedSlices.length > 0;
+  const retrying = raw.retrying === true || retryingSlices.length > 0;
+  const laneQueued = raw.lane_queued === true || laneQueuedSlices.length > 0;
+  const active = raw.active === true || activeSlices.length > 0;
+
+  const derivedStates: CycleAttentionKind[] = [];
+  if (failed) derivedStates.push("failed");
+  if (retrying) derivedStates.push("retrying");
+  if (laneQueued) derivedStates.push("lane_queued");
+  if (reworkInProgress) derivedStates.push("rework");
+  if (active) derivedStates.push("active");
+  const rawStates = (Array.isArray(raw.attention_states) ? raw.attention_states : [])
+    .map((value) => text(value))
+    .filter((value): value is CycleAttentionKind => (
+      CYCLE_ATTENTION_KINDS.has(value as CycleAttentionKind)
+    ));
+  const attentionStates = rawStates.length > 0 ? rawStates : derivedStates;
+  const explicitKind = text(raw.attention_kind);
+  const attentionKind: CycleAttentionKind | null =
+    CYCLE_ATTENTION_KINDS.has(explicitKind as CycleAttentionKind)
+      ? explicitKind as CycleAttentionKind
+      : (attentionStates[0] ?? null);
+  const attention = raw.attention === true || attentionKind !== null;
+
+  const rawPredecessors = normalizeBlockedPredecessors(raw.blocked_predecessors);
+  const predecessors = rawPredecessors.length > 0
+    ? rawPredecessors
+    : uniquePredecessors([laneQueuedSlices
+      .map((slice) => slice.blocked_predecessor)
+      .filter((item): item is BlockedPredecessorView => Boolean(item))]);
+  const rawRetry = textOrNull(raw.next_retry_at);
+  const readySliceCount = numberOr(raw.ready_slice_count, readySlices.length);
+  const ready = raw.ready === true || readySliceCount > 0;
+
   return finalizeCycle({
     cycle_key: text(raw.cycle_key),
     title: textOrNull(raw.title),
@@ -524,11 +880,42 @@ function toCycleFromSlicesInput(
       raw.ever_done_count, countEverDone(cycleSlices)),
     rework_in_progress_count: reworkCount,
     rework_round: reworkRound,
-    rework_in_progress: reworkCount > 0 || raw.rework_in_progress === true,
+    rework_in_progress: reworkInProgress,
     pending_decision_count: numberOr(
       raw.pending_decision_count,
       pendingDecisionCount(cycleSlices),
     ),
+    active,
+    attention,
+    attention_kind: attentionKind,
+    attention_states: attentionStates,
+    failed,
+    retrying,
+    lane_queued: laneQueued,
+    failed_slice_count: numberOr(
+      raw.failed_slice_count, failedSlices.length),
+    retrying_slice_count: numberOr(
+      raw.retrying_slice_count, retryingSlices.length),
+    lane_queued_slice_count: numberOr(
+      raw.lane_queued_slice_count, laneQueuedSlices.length),
+    active_slice_count: numberOr(
+      raw.active_slice_count, activeSlices.length),
+    ready_slice_count: readySliceCount,
+    ready,
+    failed_slice_ids: Array.isArray(raw.failed_slice_ids)
+      ? textList(raw.failed_slice_ids)
+      : failedSlices.map((slice) => slice.step_id),
+    retrying_slice_ids: Array.isArray(raw.retrying_slice_ids)
+      ? textList(raw.retrying_slice_ids)
+      : retryingSlices.map((slice) => slice.step_id),
+    lane_queued_slice_ids: Array.isArray(raw.lane_queued_slice_ids)
+      ? textList(raw.lane_queued_slice_ids)
+      : laneQueuedSlices.map((slice) => slice.step_id),
+    active_slice_ids: Array.isArray(raw.active_slice_ids)
+      ? textList(raw.active_slice_ids)
+      : activeSlices.map((slice) => slice.step_id),
+    next_retry_at: rawRetry ?? earliestRetryAt(retryingSlices),
+    blocked_predecessors: predecessors,
     phase: cyclePhaseOf(raw.phase),
     delivers: textList(raw.delivers),
     acceptance: textList(raw.acceptance),
@@ -547,8 +934,28 @@ function toLoopFromSlicesInput(
   const loopId = text(raw.loop_item_id ?? raw.loop_id);
   const status = text(raw.status)
     || aggregateWorkflowStatus(loopSlices.map((slice) => slice.status));
-  const concurrency: LoopConcurrency =
+  const rawConcurrency: LoopConcurrency =
     text(raw.concurrency) === "parallel" ? "parallel" : "serial";
+  const readyCycleIdentities = new Set(
+    loopSlices
+      .filter((slice) => slice.status === "pending" && slice.ready)
+      .map((slice) => cycleIdentity(slice.loop_id, slice.cycle_key)),
+  );
+  const runningCycleIdentities = new Set(
+    loopSlices
+      .filter((slice) => (
+        slice.status === "running" || slice.status === "submitted"
+      ))
+      .map((slice) => cycleIdentity(slice.loop_id, slice.cycle_key)),
+  );
+  const liveCycleCount = new Set([
+    ...readyCycleIdentities, ...runningCycleIdentities,
+  ]).size;
+  const explicitParallel = typeof raw.parallel_capable === "boolean"
+    ? raw.parallel_capable : null;
+  const parallel = explicitParallel === true || liveCycleCount >= 2
+    || (explicitParallel === null && rawConcurrency === "parallel");
+  const concurrency: LoopConcurrency = parallel ? "parallel" : "serial";
   const kind = loopKindOf(raw.kind);
   return finalizeLoop({
     loop_id: loopId,
@@ -562,7 +969,7 @@ function toLoopFromSlicesInput(
     body: textList(raw.body),
     concurrency,
     concurrency_label: concurrencyLabel(concurrency),
-    parallel: concurrency === "parallel",
+    parallel,
     slice_count: numberOr(raw.slice_count, loopSlices.length),
     done_count: numberOr(raw.done_count, countDone(loopSlices)),
     ever_done_count: numberOr(
@@ -724,6 +1131,11 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
   const loopId = textOrNull(loopKeyOf(step));
   const status = text(step.status) || "pending";
   const sliceKind = sliceKindOf({ slice_kind: step.slice_kind, loop_id: loopId });
+  const failureState = sliceFailureStateOf(step, status);
+  const blockedPredecessor = normalizeBlockedPredecessor(
+    step.blocked_predecessor);
+  const attentionKind = sliceAttentionKindOf(
+    step, failureState, blockedPredecessor);
   return {
     slice_id: stepId,
     step_id: stepId,
@@ -752,6 +1164,12 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
     rework_count: numberOr(step.rework_count, 0),
     feedback: textOrNull(step.feedback),
     ever_done: isDoneStatus(status),
+    failure_reason: textOrNull(step.failure_reason),
+    next_retry_at: textOrNull(step.next_retry_at),
+    recovery_count: numberOr(step.recovery_count, 0),
+    failure_state: failureState,
+    attention_kind: attentionKind,
+    blocked_predecessor: blockedPredecessor,
     subagent_hint: Boolean(step.subagent_hint),
     // Legacy fallback steps are full WorkflowStep objects from the API; only the
     // legacy row aliases differ, so the structural cast is confined here.
@@ -780,6 +1198,37 @@ function toFallbackCycle(
   const status = aggregateWorkflowStatus(
     cycleSlices.map((slice) => slice.status),
   );
+  const reworkCount = countReworkInProgress(cycleSlices);
+  const failedSlices = cycleSlices.filter((slice) => (
+    slice.failure_state === "failed"
+    || slice.status === "failed" || slice.status === "rejected"
+  ));
+  const retryingSlices = cycleSlices.filter((slice) => (
+    slice.failure_state === "retrying"
+    || slice.attention_kind === "retrying"
+  ));
+  const laneSlices = cycleSlices.filter((slice) => (
+    slice.attention_kind === "lane_queued"
+    || Boolean(slice.blocked_predecessor)
+  ));
+  const activeSlices = cycleSlices.filter((slice) => (
+    slice.status === "running" || slice.status === "submitted"
+  ));
+  const readySlices = cycleSlices.filter((slice) => (
+    slice.status === "pending" && slice.ready
+  ));
+  const failed = failedSlices.length > 0;
+  const retrying = retryingSlices.length > 0;
+  const laneQueued = laneSlices.length > 0;
+  const active = activeSlices.length > 0;
+  const reworkInProgress = reworkCount > 0;
+  const attentionStates: CycleAttentionKind[] = [];
+  if (failed) attentionStates.push("failed");
+  if (retrying) attentionStates.push("retrying");
+  if (laneQueued) attentionStates.push("lane_queued");
+  if (reworkInProgress) attentionStates.push("rework");
+  if (active) attentionStates.push("active");
+  const attentionKind = attentionStates[0] ?? null;
   return finalizeCycle({
     cycle_key: cycleKey || groupKey,
     title: legacyCycleTitle(steps[0], cycleKey),
@@ -788,10 +1237,31 @@ function toFallbackCycle(
     slice_count: cycleSlices.length,
     done_count: countDone(cycleSlices),
     ever_done_count: countEverDone(cycleSlices),
-    rework_in_progress_count: countReworkInProgress(cycleSlices),
+    rework_in_progress_count: reworkCount,
     rework_round: maxReworkRound(cycleSlices),
-    rework_in_progress: countReworkInProgress(cycleSlices) > 0,
+    rework_in_progress: reworkInProgress,
     pending_decision_count: pendingDecisionCount(cycleSlices),
+    active,
+    attention: attentionKind !== null,
+    attention_kind: attentionKind,
+    attention_states: attentionStates,
+    failed,
+    retrying,
+    lane_queued: laneQueued,
+    failed_slice_count: failedSlices.length,
+    retrying_slice_count: retryingSlices.length,
+    lane_queued_slice_count: laneSlices.length,
+    active_slice_count: activeSlices.length,
+    ready_slice_count: readySlices.length,
+    ready: readySlices.length > 0,
+    failed_slice_ids: failedSlices.map((slice) => slice.step_id),
+    retrying_slice_ids: retryingSlices.map((slice) => slice.step_id),
+    lane_queued_slice_ids: laneSlices.map((slice) => slice.step_id),
+    active_slice_ids: activeSlices.map((slice) => slice.step_id),
+    next_retry_at: earliestRetryAt(retryingSlices),
+    blocked_predecessors: uniquePredecessors([laneSlices
+      .map((slice) => slice.blocked_predecessor)
+      .filter((item): item is BlockedPredecessorView => Boolean(item))]),
     phase: null,
     delivers: [],
     acceptance: [],

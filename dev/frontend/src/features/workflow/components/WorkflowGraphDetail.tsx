@@ -8,6 +8,7 @@ import {
 } from "../../../shared/domain/decisions";
 import { isFailedSliceStatus } from "../../../shared/domain/transitions";
 import {
+  blockedPredecessorSummary, cycleAttentionDetail, cycleAttentionTitle,
   cycleDisplayMeta, displayStepMeta, phaseDisplayMeta, reworkProgressLabel,
   waitingFactTitle,
   type WorkflowDisplayStatusMeta,
@@ -17,6 +18,7 @@ import {
   type WorkflowViewModelSlice,
 } from "../model/workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../model/sliceModel";
+import { CycleAttentionList } from "./CycleAttentionList";
 
 export interface WorkflowGraphDetailProps {
   detailRef: Ref<HTMLDivElement>;
@@ -81,6 +83,27 @@ export function WorkflowGraphDetail({
               </span>
             )}
           </div>
+          {(selectedLoop.attention_cycles?.length ?? 0) > 0 && (
+            <div className="wf-detail-attention">
+              <div className="wf-attention-head">
+                <span className="wf-attention-title">
+                  关注{CYCLE_TERM} {selectedLoop.attention_cycles.length}
+                </span>
+              </div>
+              <CycleAttentionList
+                cycles={selectedLoop.attention_cycles}
+                limit={3}
+                selectedKey={activeCycle.cycle_key}
+                onSelect={(cycle) => setSelectedSliceKey(cycle.cycle_key)}
+              />
+            </div>
+          )}
+          {activeCycle.attention && (
+            <div className="muted wf-cycle-attention-detail"
+              title={cycleAttentionTitle(activeCycle)}>
+              {cycleAttentionDetail(activeCycle)}
+            </div>
+          )}
           <div className="muted">
             整体进度：{selectedLoop.done_cycles}/{selectedLoop.total_cycles} 个{CYCLE_TERM}，
             {" "}{selectedLoop.done_steps}/{selectedLoop.total_steps} 个{SLICE_TERM}
@@ -189,6 +212,18 @@ export function WorkflowGraphDetail({
                     <span className="muted wf-slice-step-role">{roleName(roleSlug)}</span>
                     <span style={{ color: meta.color }}
                       title={waitingFactTitle(slice)}>{meta.label}</span>
+                    {slice.attention_kind === "lane_queued"
+                      && slice.blocked_predecessor && (
+                      <span className="muted wf-slice-source"
+                        title={blockedPredecessorSummary(slice.blocked_predecessor)}>
+                        {blockedPredecessorSummary(slice.blocked_predecessor)}
+                      </span>
+                    )}
+                    {slice.failure_state === "retrying" && slice.next_retry_at && (
+                      <span className="muted wf-slice-source">
+                        下次重试：{slice.next_retry_at}
+                      </span>
+                    )}
                     {runId && <a href={`/runs/${runId}`}>会话</a>}
                   </div>
                 );
@@ -219,6 +254,13 @@ export function WorkflowGraphDetail({
                     <span className="muted">{cycle.phase_label}</span>
                     {cycle.phase && (
                       <span className="muted">阶段 {cycle.phase}</span>
+                    )}
+                    {cycle.attention && (
+                      <span className="wf-cycle-attention"
+                        style={{ color: cycleDisplayMeta(cycle, suspendedStepIds).color }}
+                        title={cycleAttentionTitle(cycle)}>
+                        {cycleAttentionDetail(cycle)}
+                      </span>
                     )}
                     {cycle.pending_decision_count > 0 && (
                       <span className="muted">待决策 {cycle.pending_decision_count}</span>
@@ -283,6 +325,11 @@ export function WorkflowGraphDetail({
                   {selectedSlice.blocked?.detail
                     ? ` · ${selectedSlice.blocked.detail}` : ""}
                 </p>
+                {selectedSlice.blocked_predecessor && (
+                  <p className="muted">
+                    {blockedPredecessorSummary(selectedSlice.blocked_predecessor)}
+                  </p>
+                )}
               </div>
             )}
             {(selectedStep.verifier_role ?? selectedStep.reviewer) && (
