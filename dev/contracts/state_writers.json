@@ -6,6 +6,9 @@
     "tasks": [
       "status"
     ],
+    "workflow_slices": [
+      "status"
+    ],
     "workflow_steps": [
       "status"
     ],
@@ -911,25 +914,31 @@
         "status",
         "run_id",
         "lease_id",
-        "fence_token"
+        "fence_token",
+        "recovery_count",
+        "failure_reason",
+        "next_retry_at",
+        "decision_authority"
       ],
-      "fact": "Slice lifecycle fields (status/run/lease/fence)",
-      "guard": "creation via instantiate_cycle_slices; flat-step mirror only through anvil.db.v18x_expand.sync_flat_slice (db bootstrap owned)",
+      "fact": "canonical Slice execution state (status/run/lease/fence/readiness inputs); Flat Step Slices have no cycle_id",
+      "guard": "status-scoped CAS via transition_step/update_step_fields/update_steps_where; same-transaction projection to legacy workflow_steps; db bootstrap creates/backfills Slice rows",
       "modules": [
-        "anvil.services.loop_slices"
+        "anvil.services.workflow_state"
       ],
       "state_columns": [
         "status"
       ],
       "tests": [
+        "tests/test_v18x_canonical_slice_ssot.py",
+        "tests/test_v18x_flat_slice.py",
         "tests/test_v18x_loop_slices.py",
         "tests/test_plan_slices_consumer.py"
       ],
-      "writer": "anvil.services.loop_slices.instantiate_cycle_slices"
+      "writer": "anvil.services.workflow_state.transition_step"
     },
     "workflow_steps": {
-      "fact": "step status/slice/cycle/loop fields",
-      "guard": "status-scoped CAS via transition_step; lease fence for running steps",
+      "fact": "compatibility projection of canonical Slice execution state (flat/loop step view)",
+      "guard": "written in the same transaction as workflow_slices by workflow_state; legacy raw writes are mirrored by SQLite compatibility triggers; status-scoped CAS via transition_step",
       "tests": [
         "tests/test_workflow_state.py",
         "tests/test_workflow.py",

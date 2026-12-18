@@ -6,8 +6,8 @@ status. Slices are read from the canonical ``workflow_slices`` table; the
 ``readiness_statuses`` helper returns ``None`` only when a workflow has no
 Slice rows at all (legacy unit fixtures / pre-v5 rows), so the caller can use
 the step table for that first migration read. When Slice rows exist they are
-the only read source: a lifecycle mismatch is repaired from the authoritative
-``workflow_steps`` write surface, not worked around by reading the step table.
+the only read source; lifecycle writes go canonical-first through
+``workflow_state`` and project to ``workflow_steps`` in the same transaction.
 """
 from __future__ import annotations
 

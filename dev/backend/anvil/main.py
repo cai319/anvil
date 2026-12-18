@@ -177,7 +177,12 @@ def _cleanup_orphans(conn) -> None:
         "SELECT id FROM workflows WHERE task_id NOT IN (SELECT id FROM tasks)"
     ).fetchall()
     for wf in orphan_wfs:
-        conn.execute("DELETE FROM workflow_steps WHERE workflow_id=?", (wf["id"],))
+        for table in ("workflow_steps", "workflow_slices", "workflow_nodes"):
+            try:
+                conn.execute(
+                    f"DELETE FROM {table} WHERE workflow_id=?", (wf["id"],))
+            except Exception:  # noqa: BLE001 - additive tables may be absent
+                pass
         conn.execute("DELETE FROM workflows WHERE id=?", (wf["id"],))
     for table in ("task_deps", "task_assignees", "task_role_claims", "task_knowledge_repos",
                   "task_reviewers", "task_finding_boards", "task_findings",

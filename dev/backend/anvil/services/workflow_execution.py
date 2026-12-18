@@ -582,7 +582,10 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
                     blocked_reason, object_id=s["step_id"],
                     detail="; ".join(reasons)).as_dict()
         pending.append({
-            "step_id": s["step_id"], "role_slug": role,
+            "step_id": s["step_id"],
+            "slice_id": s.get("slice_id") or s["step_id"],
+            "status": s.get("status"),
+            "role_slug": role,
             "reasons": reasons or ["ready"],
             "ready": blocked_reason is None and not reasons,
             "blocked_reason": blocked_reason,

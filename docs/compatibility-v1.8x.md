@@ -30,8 +30,12 @@
 
 - 转换器会**结构克隆**源库表，旧行保持只读可查；歧义行不进入活跃地址，而是写入
   `migration_quarantine`（含 `source_table` / `source_pk` / `reason` / `raw_json`）。
-- `workflow_steps` 在 v5 中保留为执行写入面与兼容镜像；**公共 Slice/Cycle 读模型
-  不再读取它**（只读 `workflow_slices` / `workflow_nodes` / `cycles`）。
+- `workflow_steps` 在 v5 中保留为**同事务兼容投影/view**；`workflow_slices` 是 Flat
+  Step Slice 与执行状态的单一事实表（无 `cycle_id` 的 Flat Step 直接实例化 canonical
+  Slice）。应用层写入先落 `workflow_slices` 并在同一事务投影到 `workflow_steps`；
+  旧路径直写 `workflow_steps` 由兼容触发器镜像，投影漂移由 `slice_projection_drift`
+  不变量审计捕获。**公共 Slice/Cycle 读模型不再读取 `workflow_steps`**（只读
+  `workflow_slices` / `workflow_nodes` / `cycles`）。
 - `role_task_sessions` / `role_inbox_cursors` 的旧列保留可读；v5 权威地址在
   `context_slots` / `context_inbox_cursors`。
 
@@ -165,6 +169,25 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
   串行化；等待上限由 `ANVIL_WORKSPACE_LEASE_WAIT`（默认 600 秒）控制。
 - 不新增表/列/API 字段；行为变化限于同任务并发写入，不同任务互不影响。
 - 进程退出、异常终止与强制 kill 都释放租约，避免残留租约阻塞后续回合。
+
+### 2.7 canonical Flat Slice 单一事实源（#474）
+
+- **持久化状态保持精简**：Slice 仅持久化
+  `pending|running|submitted|approved|skipped|failed|rejected`；`ready` 与
+  `Blocked(reason)`（`dependency` / `failed_dependency` / `lane_barrier` /
+  `cycle_gate` / `retry_backoff` / `awaiting_human` / `role_busy` /
+  `runtime_busy` / `budget`）不落库，由唯一 readiness oracle 实时派生。
+- `GET /workflows/{wid}/execution-slices` 与 `GET /workflows/{wid}/flat-slices`
+  返回 canonical Slice 生命周期（`status` / `run_id` / `lease_id` /
+  `fence_token` / `recovery_count` / `failure_reason` / `next_retry_at` /
+  `updated_at`）与派生 `ready` / `blocked_reason` / `blocked`；Flat Slice 的
+  `cycle_id` 恒为 `null`。`GET /workflows/{wid}` 的 `dispatch.pending[]` 增加
+  `slice_id` 与 `status`。
+- CLI：`anvil slice list <wf>` / `anvil slice show <wf> <slice-id>`（也支持
+  `anvil workflow slices <wf>`）只读展示生命周期与阻塞原因；`anvil step show <wf>`
+  在 pending 行追加 `blocked_reason=...`。
+- 不变量：`anvil invariants` / `GET /system/invariants` 新增
+  `slice_projection_drift`，检测 canonical Slice 与兼容投影的生命周期/坐标漂移。
 
 ## 3. CLI
 

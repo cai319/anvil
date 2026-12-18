@@ -75,6 +75,20 @@ const SliceRow = memo(function SliceRow(
         <span className="exec-slice-name mono">{sliceCardTitle(slice)}</span>
         {entry && <span className="badge exec-entry-badge">入口 Slice</span>}
         <StatusChip status={slice.status} />
+        {slice.ready && slice.status === "pending" && (
+          <span className="badge exec-ready" title="readiness: ready">
+            可执行
+          </span>
+        )}
+        {slice.blockedReason && (
+          <span
+            className="badge exec-blocked"
+            title={slice.blocked?.detail || slice.blockedReason}
+            data-blocked-reason={slice.blockedReason}
+          >
+            阻塞 {slice.blockedReason}
+          </span>
+        )}
         <WaitBadge wait={slice} />
         {slice.pendingDecisionId && (
           <span className="badge wf-gate" title={`decision_id: ${slice.pendingDecisionId}`}>

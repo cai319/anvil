@@ -1,7 +1,10 @@
-"""Canonical state writer for ``workflows`` and ``workflow_steps`` (#184).
+"""Canonical state writer for ``workflows``, ``workflow_slices`` and
+``workflow_steps`` (#184/#474).
 
-This module is the only application-layer writer of the two workflow state
-tables. Callers express intent through:
+This module is the only application-layer writer of workflow execution state:
+the canonical ``workflow_slices`` row is updated first and the legacy
+``workflow_steps`` row is projected in the same transaction. Callers express
+intent through:
 
 * ``transition_step`` / ``transition_steps`` / ``transition_workflow`` — status
   changes. Every transition is **status-scoped CAS**: the row only changes when
@@ -123,6 +126,44 @@ def _assignment_sets(
 # workflow_steps
 # ---------------------------------------------------------------------------
 
+def _ensure_canonical_slice(conn: sqlite3.Connection, workflow_id: str,
+                            step_ids: Iterable[str]) -> list[str]:
+    """Ensure canonical Slice rows exist for legacy step rows; return ready ids."""
+    from ..db.v18x_expand import ensure_slice_from_step
+    ready: list[str] = []
+    for step_id in step_ids:
+        if ensure_slice_from_step(conn, workflow_id, step_id):
+            ready.append(step_id)
+    return ready
+
+
+def _project_slices(conn: sqlite3.Connection, workflow_id: str,
+                    slice_ids: Iterable[str]) -> None:
+    from ..db.v18x_expand import project_slice_to_step
+    for slice_id in slice_ids:
+        project_slice_to_step(conn, workflow_id, slice_id, create_missing=True)
+
+
+def _canonical_status_guard(
+    *, from_statuses: Iterable[str] | None,
+    status_exclude: Iterable[str] | None,
+    allow_any_status: bool, allow_terminal_source: bool,
+) -> tuple[str, list[str]]:
+    if allow_any_status:
+        return _status_filter(
+            vocab=WORKFLOW_STEP_STATUSES, terminal=TERMINAL_STEP_STATUSES,
+            from_statuses=None, status_exclude=None,
+            allow_any_status=True,
+            allow_terminal_source=allow_terminal_source)
+    if from_statuses is None and status_exclude is None:
+        return "", []
+    return _status_filter(
+        vocab=WORKFLOW_STEP_STATUSES, terminal=TERMINAL_STEP_STATUSES,
+        from_statuses=from_statuses, status_exclude=status_exclude,
+        allow_any_status=False,
+        allow_terminal_source=allow_terminal_source)
+
+
 def transition_step(
     conn: sqlite3.Connection,
     workflow_id: str,
@@ -137,7 +178,11 @@ def transition_step(
     expressions: Sequence[tuple[str, Sequence[object]]] | None = None,
     now: str | None = None,
 ) -> bool:
-    """CAS a single step status + lifecycle fields; True when one row changed."""
+    """CAS a single Slice status + lifecycle fields; True when one row changed.
+
+    The canonical ``workflow_slices`` row is written first; the legacy
+    ``workflow_steps`` row is projected in the same transaction (#474).
+    """
     target = _check_status(status, WORKFLOW_STEP_STATUSES, "step")
     clause, params = _status_filter(
         vocab=WORKFLOW_STEP_STATUSES, terminal=TERMINAL_STEP_STATUSES,
@@ -147,20 +192,29 @@ def transition_step(
     sets, values = _assignment_sets(
         status=target, fields=fields, expressions=expressions,
         forbidden=_FORBIDDEN_STEP_COLUMNS, now=now, touch_updated_at=True)
+    if not _ensure_canonical_slice(conn, workflow_id, [step_id]):
+        exists = conn.execute(
+            "SELECT 1 FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+            (workflow_id, step_id)).fetchone()
+        if exists is None:
+            return False
+        cur = conn.execute(
+            f"UPDATE workflow_steps SET {', '.join(sets)} "
+            f"WHERE workflow_id=? AND step_id=?{clause}",
+            (*values, workflow_id, step_id, *params))
+        return cur.rowcount == 1
     cur = conn.execute(
-        f"UPDATE workflow_steps SET {', '.join(sets)} "
-        f"WHERE workflow_id=? AND step_id=?{clause}",
+        f"UPDATE workflow_slices SET {', '.join(sets)} "
+        f"WHERE workflow_id=? AND slice_id=?{clause}",
         (*values, workflow_id, step_id, *params))
     changed = cur.rowcount == 1
     if changed:
-        # v1.8x #218: flat Slice shadow follows the authoritative step row.
-        from ..db.v18x_expand import sync_flat_slice
-        sync_flat_slice(conn, workflow_id, step_id)
+        _project_slices(conn, workflow_id, [step_id])
         if target in ("approved", "failed"):
             try:
                 row = conn.execute(
-                    "SELECT recovery_count FROM workflow_steps "
-                    "WHERE workflow_id=? AND step_id=?",
+                    "SELECT recovery_count FROM workflow_slices "
+                    "WHERE workflow_id=? AND slice_id=?",
                     (workflow_id, step_id)).fetchone()
                 if row is not None and int(row["recovery_count"] or 0) > 0:
                     key = f"{workflow_id}:{step_id}"
@@ -188,7 +242,7 @@ def transition_steps(
     expressions: Sequence[tuple[str, Sequence[object]]] | None = None,
     now: str | None = None,
 ) -> int:
-    """CAS every matching step in a workflow; returns the changed row count."""
+    """CAS every matching Slice in a workflow; returns the changed row count."""
     target = _check_status(status, WORKFLOW_STEP_STATUSES, "step")
     clause, params = _status_filter(
         vocab=WORKFLOW_STEP_STATUSES, terminal=TERMINAL_STEP_STATUSES,
@@ -203,14 +257,28 @@ def transition_steps(
             f"SELECT step_id FROM workflow_steps WHERE workflow_id=?{clause}",
             (workflow_id, *params))
     ]
-    cur = conn.execute(
-        f"UPDATE workflow_steps SET {', '.join(sets)} WHERE workflow_id=?{clause}",
-        (*values, workflow_id, *params))
-    if cur.rowcount:
-        from ..db.v18x_expand import sync_flat_slice
-        for step_id in matched:
-            sync_flat_slice(conn, workflow_id, step_id)
-    return cur.rowcount
+    if not matched:
+        return 0
+    ready = _ensure_canonical_slice(conn, workflow_id, matched)
+    other = [sid for sid in matched if sid not in set(ready)]
+    changed = 0
+    if ready:
+        marks = ",".join("?" for _ in ready)
+        cur = conn.execute(
+            f"UPDATE workflow_slices SET {', '.join(sets)} "
+            f"WHERE workflow_id=? AND slice_id IN ({marks}){clause}",
+            (*values, workflow_id, *ready, *params))
+        changed += cur.rowcount
+        if cur.rowcount:
+            _project_slices(conn, workflow_id, ready)
+    if other:
+        marks = ",".join("?" for _ in other)
+        cur = conn.execute(
+            f"UPDATE workflow_steps SET {', '.join(sets)} "
+            f"WHERE workflow_id=? AND step_id IN ({marks}){clause}",
+            (*values, workflow_id, *other, *params))
+        changed += cur.rowcount
+    return changed
 
 
 def update_step_fields(
@@ -227,30 +295,50 @@ def update_step_fields(
     now: str | None = None,
     touch_updated_at: bool = True,
 ) -> int:
-    """Write non-status lifecycle columns for one step (optional status guard)."""
+    """Write non-status lifecycle columns for one Slice (optional status guard)."""
     _check_columns(fields, _FORBIDDEN_STEP_COLUMNS)
-    clause, params = "", []
-    if from_statuses is not None or status_exclude is not None:
-        clause, params = _status_filter(
-            vocab=WORKFLOW_STEP_STATUSES, terminal=TERMINAL_STEP_STATUSES,
-            from_statuses=from_statuses, status_exclude=status_exclude,
-            allow_any_status=False, allow_terminal_source=True)
+    clause, params = _canonical_status_guard(
+        from_statuses=from_statuses, status_exclude=status_exclude,
+        allow_any_status=False, allow_terminal_source=True)
+    selection = f" WHERE workflow_id=? AND step_id=?{clause}"
+    select_params: list[object] = [workflow_id, step_id, *params]
     if extra_where:
-        clause += f" AND {extra_where}"
-        params.extend(extra_params)
+        selection += f" AND {extra_where}"
+        select_params.extend(extra_params)
+    matched = conn.execute(
+        "SELECT step_id FROM workflow_steps" + selection,
+        select_params).fetchone()
+    canonical = False
+    if matched is None:
+        # Allow canonical-only Slices (no step row yet) only when no extra filter.
+        if extra_where:
+            return 0
+        exists = conn.execute(
+            "SELECT 1 FROM workflow_slices WHERE workflow_id=? AND slice_id=?",
+            (workflow_id, step_id)).fetchone()
+        if exists is None:
+            return 0
+        canonical = True
+    else:
+        canonical = _ensure_canonical_slice(conn, workflow_id, [step_id])
     sets, values = _assignment_sets(
         status=None, fields=fields, expressions=expressions,
         forbidden=_FORBIDDEN_STEP_COLUMNS, now=now,
         touch_updated_at=touch_updated_at)
+    if not canonical:
+        # Legacy aggregate row (loop header) has no canonical Slice; keep the
+        # compatibility row writable as the single presenter for aggregates.
+        cur = conn.execute(
+            f"UPDATE workflow_steps SET {', '.join(sets)} "
+            f"WHERE workflow_id=? AND step_id=?{clause}",
+            (*values, workflow_id, step_id, *params))
+        return cur.rowcount
     cur = conn.execute(
-        f"UPDATE workflow_steps SET {', '.join(sets)} "
-        f"WHERE workflow_id=? AND step_id=?{clause}",
+        f"UPDATE workflow_slices SET {', '.join(sets)} "
+        f"WHERE workflow_id=? AND slice_id=?{clause}",
         (*values, workflow_id, step_id, *params))
     if cur.rowcount:
-        # v1.8x #242: Slice lifecycle mirrors every step-field write
-        # (run_id/lease/fence), not just status transitions.
-        from ..db.v18x_expand import sync_flat_slice
-        sync_flat_slice(conn, workflow_id, step_id)
+        _project_slices(conn, workflow_id, [step_id])
     return cur.rowcount
 
 
@@ -268,15 +356,45 @@ def update_steps_where(
     """Bulk non-status update scoped to one workflow (caller supplies extra WHERE)."""
     _check_columns(fields, _FORBIDDEN_STEP_COLUMNS)
     clause = f" AND {extra_where}" if extra_where else ""
+    matched = [
+        str(row[0]) for row in conn.execute(
+            f"SELECT step_id FROM workflow_steps WHERE workflow_id=?{clause}",
+            (workflow_id, *extra_params))
+    ]
+    if not matched:
+        return 0
+    ready = _ensure_canonical_slice(conn, workflow_id, matched)
+    other = [sid for sid in matched if sid not in set(ready)]
     sets, values = _assignment_sets(
         status=None, fields=fields, expressions=expressions,
         forbidden=_FORBIDDEN_STEP_COLUMNS, now=now,
         touch_updated_at=touch_updated_at)
-    cur = conn.execute(
-        f"UPDATE workflow_steps SET {', '.join(sets)} "
-        f"WHERE workflow_id=?{clause}",
-        (*values, workflow_id, *extra_params))
-    return cur.rowcount
+    changed = 0
+    if ready:
+        marks = ",".join("?" for _ in ready)
+        cur = conn.execute(
+            f"UPDATE workflow_slices SET {', '.join(sets)} "
+            f"WHERE workflow_id=? AND slice_id IN ({marks})",
+            (*values, workflow_id, *ready))
+        changed += cur.rowcount
+        if cur.rowcount:
+            _project_slices(conn, workflow_id, ready)
+    if other:
+        marks = ",".join("?" for _ in other)
+        cur = conn.execute(
+            f"UPDATE workflow_steps SET {', '.join(sets)} "
+            f"WHERE workflow_id=? AND step_id IN ({marks})",
+            (*values, workflow_id, *other))
+        changed += cur.rowcount
+    return changed
+
+
+def reconcile_slice_lifecycle(conn: sqlite3.Connection,
+                              workflow_id: str,
+                              step_id: str | None = None) -> list[str]:
+    """One-shot compatibility heal from legacy step rows into Slices."""
+    from ..db.v18x_expand import sync_slice_from_step
+    return sync_slice_from_step(conn, workflow_id, step_id)
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +609,7 @@ __all__ = [
     "record_slice_replan", "record_step_plan", "clear_step_plan",
     "record_step_summary", "record_step_dependencies",
     "record_step_definition_fields", "reset_rework_count",
-    "set_slice_decision_authority",
+    "set_slice_decision_authority", "reconcile_slice_lifecycle",
     "transition_workflow", "update_workflow_fields", "touch_workflow",
     "record_workflow_definition", "reopen_workflow",
 ]

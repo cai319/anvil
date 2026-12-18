@@ -146,6 +146,7 @@ function subIssueCardOf(
 }
 
 function toExecutionSliceView(slice: ExecutionSlice): ExecutionSliceView {
+  const blockedSource = isRecord(slice.blocked) ? slice.blocked : null;
   return {
     sliceId: text(slice.slice_id),
     stepId: textOrNull(slice.step_id),
@@ -161,6 +162,15 @@ function toExecutionSliceView(slice: ExecutionSlice): ExecutionSliceView {
     sliceIndex: countOrNull(slice.slice_index),
     dependsOn: textList(slice.depends_on),
     cycleBlockedBy: textList(slice.cycle_blocked_by),
+    ready: slice.ready === true,
+    blockedReason: textOrNull(slice.blocked_reason),
+    blocked: blockedSource ? {
+      state: textOrNull(blockedSource.state),
+      reason: textOrNull(blockedSource.reason),
+      objectId: textOrNull(blockedSource.object_id),
+      detail: textOrNull(blockedSource.detail),
+    } : null,
+    runId: textOrNull(slice.run_id),
     workingSet: workingSetView(slice),
     evidence: evidenceView(slice),
     candidate: candidateView(slice),
@@ -280,6 +290,19 @@ function parseExecutionSlice(raw: Record<string, unknown>): ExecutionSlice | nul
     slice_index: countOrNull(raw.slice_index),
     depends_on: textList(raw.depends_on),
     cycle_blocked_by: textList(raw.cycle_blocked_by),
+    ready: raw.ready === true,
+    blocked_reason: textOrNull(raw.blocked_reason),
+    blocked: isRecord(raw.blocked) ? {
+      state: textOrNull(raw.blocked.state),
+      reason: textOrNull(raw.blocked.reason),
+      object_id: textOrNull(raw.blocked.object_id),
+      detail: textOrNull(raw.blocked.detail),
+    } : null,
+    run_id: textOrNull(raw.run_id),
+    lease_id: textOrNull(raw.lease_id),
+    recovery_count: numberOr(raw.recovery_count, 0),
+    failure_reason: textOrNull(raw.failure_reason),
+    next_retry_at: textOrNull(raw.next_retry_at),
     working_set_id: textOrNull(raw.working_set_id),
     working_set_version: countOrNull(raw.working_set_version),
     evidence_status: textOrNull(raw.evidence_status),

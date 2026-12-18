@@ -1262,7 +1262,12 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.execute("DELETE FROM decision_requests WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM workflow_dossiers WHERE task_id=?", (tid,))
     for wf_id in workflow_ids:
-        conn.execute("DELETE FROM workflow_steps WHERE workflow_id=?", (wf_id,))
+        for table in ("workflow_steps", "workflow_slices", "workflow_nodes"):
+            try:
+                conn.execute(
+                    f"DELETE FROM {table} WHERE workflow_id=?", (wf_id,))
+            except Exception:  # noqa: BLE001 - additive tables may be absent
+                pass
         conn.execute("DELETE FROM workflows WHERE id=?", (wf_id,))
     for step_id in step_ids:
         conn.execute(

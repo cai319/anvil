@@ -55,6 +55,15 @@ export interface WorkflowViewModelSlice extends WorkflowViewModelWait {
   slice_index: number;
   status: string;
   status_meta: WorkflowStatusMeta;
+  /** #474: derived readiness for pending Slices (never persisted). */
+  ready: boolean;
+  blocked_reason: string | null;
+  blocked: {
+    state?: string | null;
+    reason?: string | null;
+    objectId?: string | null;
+    detail?: string | null;
+  } | null;
   pending_decision_id: string | null;
   criteria: SliceCriteriaView | null;
   run_id: string | null;
@@ -184,6 +193,14 @@ export interface WorkflowSlicesSliceInput {
   waiting_for_human?: boolean | null;
   waiting_reason?: string | null;
   waiting_since?: string | null;
+  ready?: boolean | null;
+  blocked_reason?: string | null;
+  blocked?: {
+    state?: string | null;
+    reason?: string | null;
+    object_id?: string | null;
+    detail?: string | null;
+  } | null;
 }
 
 export interface WorkflowSlicesCycleInput {
@@ -260,6 +277,15 @@ export interface WorkflowStepInput {
   waiting_for_human?: boolean | null;
   waiting_reason?: string | null;
   waiting_since?: string | null;
+  ready?: boolean | null;
+  blocked_reason?: string | null;
+  blocked?: {
+    state?: string | null;
+    reason?: string | null;
+    object_id?: string | null;
+    objectId?: string | null;
+    detail?: string | null;
+  } | null;
 }
 
 export interface WorkflowFallbackInput {
@@ -319,6 +345,16 @@ export interface ExecutionSliceView {
   sliceIndex: number | null;
   dependsOn: string[];
   cycleBlockedBy: string[];
+  /** #474: derived readiness + Blocked(reason) from the Slice readiness oracle. */
+  ready: boolean;
+  blockedReason: string | null;
+  blocked: {
+    state?: string | null;
+    reason?: string | null;
+    objectId?: string | null;
+    detail?: string | null;
+  } | null;
+  runId: string | null;
   workingSet: WorkingSetView;
   evidence: EvidenceView;
   candidate: CandidateView;
