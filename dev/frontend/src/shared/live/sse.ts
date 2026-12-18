@@ -103,10 +103,21 @@ export function subscribeSseStatus(listener: (status: SseStatus) => void): () =>
   };
 }
 
+/**
+ * Invalidate the shared query cache for one typed SSE event (#490).
+ *
+ * Task events carry `task_id` (and usually `workflow_id`), so only that
+ * task's detail/workflow/job caches are evicted; unrelated tasks stay cached.
+ * Exported so the invalidation rules are covered by tests without a DOM.
+ */
+export function invalidateForAnvilEvent(ev: Pick<AnvilEvent, "topic" | "payload">): void {
+  invalidateForEvent(ev.topic, { ...ev.payload });
+}
+
 function notifyEvent(ev: AnvilEvent) {
   // 先失效共享缓存，再通知订阅者：任何订阅者的 refresher 都会看到 stale 状态，
   // 而不会先读到尚未失效的旧缓存。
-  invalidateForEvent(ev.topic);
+  invalidateForAnvilEvent(ev);
   // 快照遍历 + 单订阅者隔离：一个组件抛错不能杀死整条事件流。
   for (const fn of Array.from(listeners)) {
     try {

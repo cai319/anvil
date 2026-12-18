@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_LIST_LIMIT, growWindowLimit, headWindow, tailWindow } from "./listWindow";
+import {
+  DEFAULT_LIST_LIMIT,
+  growWindowLimit,
+  headWindow,
+  tailWindow,
+  virtualWindow,
+} from "./listWindow";
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
 
@@ -64,5 +70,69 @@ describe("growWindowLimit", () => {
 describe("DEFAULT_LIST_LIMIT", () => {
   it("is a positive bound", () => {
     expect(DEFAULT_LIST_LIMIT).toBeGreaterThan(0);
+  });
+});
+
+describe("virtualWindow", () => {
+  it("renders only the viewport range plus overscan from a large list", () => {
+    expect(virtualWindow({
+      total: 1000, scrollTop: 0, viewportHeight: 400, itemHeight: 40, overscan: 2,
+    })).toEqual({
+      start: 0,
+      end: 12,
+      offsetTop: 0,
+      offsetBottom: 39_520,
+      totalHeight: 40_000,
+      hiddenBefore: 0,
+      hiddenAfter: 988,
+    });
+  });
+
+  it("moves the window with scrollTop and skips rows above/below", () => {
+    expect(virtualWindow({
+      total: 1000, scrollTop: 4_000, viewportHeight: 400, itemHeight: 40, overscan: 2,
+    })).toEqual({
+      start: 98,
+      end: 112,
+      offsetTop: 3_920,
+      offsetBottom: (1000 - 112) * 40,
+      totalHeight: 40_000,
+      hiddenBefore: 98,
+      hiddenAfter: 888,
+    });
+  });
+
+  it("clamps to the end of the list and never exceeds total", () => {
+    const end = virtualWindow({
+      total: 20, scrollTop: 100_000, viewportHeight: 400, itemHeight: 40, overscan: 3,
+    });
+    expect(end.end).toBe(20);
+    expect(end.hiddenAfter).toBe(0);
+    expect(end.end - end.start).toBeLessThanOrEqual(20);
+    expect(end.offsetTop + (end.end - end.start) * 40 + end.offsetBottom)
+      .toBe(end.totalHeight);
+  });
+
+  it("normalizes invalid inputs to an empty window", () => {
+    expect(virtualWindow({
+      total: 0, scrollTop: 0, viewportHeight: 400, itemHeight: 40,
+    })).toEqual({
+      start: 0, end: 0, offsetTop: 0, offsetBottom: 0,
+      totalHeight: 0, hiddenBefore: 0, hiddenAfter: 0,
+    });
+    const negative = virtualWindow({
+      total: 10, scrollTop: -50, viewportHeight: 100, itemHeight: 20, overscan: 1,
+    });
+    expect(negative.start).toBe(0);
+    expect(negative.hiddenBefore).toBe(0);
+  });
+
+  it("keeps rendered rows bounded by viewport rows + overscan for 10k items", () => {
+    const window = virtualWindow({
+      total: 10_000, scrollTop: 50_000, viewportHeight: 600, itemHeight: 48, overscan: 4,
+    });
+    // A viewport can straddle ceil(600/48)=13 rows plus one partial row,
+    // with 4 overscan rows on each side: at most 22 rendered rows.
+    expect(window.end - window.start).toBeLessThanOrEqual(22);
   });
 });

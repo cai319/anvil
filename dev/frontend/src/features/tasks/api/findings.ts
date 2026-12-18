@@ -252,13 +252,17 @@ export const findingsApi = {
     req("POST", `/tasks/${taskId}/findings/${fid}/reopen`, { note }).then((r) => json<Finding>(r)),
   deleteFinding: (taskId: string, fid: string): Promise<unknown> =>
     req("DELETE", `/tasks/${taskId}/findings/${fid}`).then((r) => json(r)),
-  listPocJobs: (params?: { task_id?: string; finding_id?: string; status?: string }): Promise<PocJob[]> => {
+  listPocJobs: (
+    params?: { task_id?: string; finding_id?: string; status?: string },
+    opts?: { signal?: AbortSignal },
+  ): Promise<PocJob[]> => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params || {})) {
       if (v) qs.set(k, String(v));
     }
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return authFetch(`${BASE}/poc-jobs${suffix}`).then((r) => json<PocJob[]>(r));
+    return authFetch(`${BASE}/poc-jobs${suffix}`, { signal: opts?.signal })
+      .then((r) => json<PocJob[]>(r));
   },
   getPocJob: (id: string): Promise<PocJob> =>
     authFetch(`${BASE}/poc-jobs/${id}`).then((r) => json<PocJob>(r)),
@@ -282,13 +286,17 @@ export const findingsApi = {
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   },
-  listCheckJobs: (params?: { task_id?: string; status?: string }): Promise<PocJob[]> => {
+  listCheckJobs: (
+    params?: { task_id?: string; status?: string },
+    opts?: { signal?: AbortSignal },
+  ): Promise<PocJob[]> => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params || {})) {
       if (v) qs.set(k, String(v));
     }
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return authFetch(`${BASE}/check-jobs${suffix}`).then((r) => json<PocJob[]>(r));
+    return authFetch(`${BASE}/check-jobs${suffix}`, { signal: opts?.signal })
+      .then((r) => json<PocJob[]>(r));
   },
   getCheckJob: (id: string): Promise<PocJob> =>
     authFetch(`${BASE}/check-jobs/${id}`).then((r) => json<PocJob>(r)),

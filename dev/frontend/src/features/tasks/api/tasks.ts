@@ -501,8 +501,9 @@ export const tasksApi = {
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   },
-  listTaskLeases: (taskId: string): Promise<TaskLeases> =>
-    authFetch(`${BASE}/tasks/${taskId}/leases`).then((r) => json<TaskLeases>(r)),
+  listTaskLeases: (taskId: string, opts?: { signal?: AbortSignal }): Promise<TaskLeases> =>
+    authFetch(`${BASE}/tasks/${taskId}/leases`, { signal: opts?.signal })
+      .then((r) => json<TaskLeases>(r)),
   reserveTaskPaths: (taskId: string, paths: string[], holder?: string): Promise<TaskLeases> =>
     req("POST", `/tasks/${taskId}/reservations`, { paths, holder }).then((r) => json<TaskLeases>(r)),
   releaseTaskPaths: (taskId: string, paths: string[], holder?: string): Promise<{ released: number }> =>

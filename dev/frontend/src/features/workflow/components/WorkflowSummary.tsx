@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type {
   Workflow, WorkflowGraphResponse, WorkflowMetrics,
 } from "../../../app/api";
@@ -18,7 +19,7 @@ import { Icon } from "../../../shared/ui/Icon";
 import { WEIGHT_META } from "./WorkflowWeightDialog";
 import { delegationMetricItems } from "../../tasks/model/delegationObservability";
 
-export function WorkflowSummary({ workflow, taskStatus, metrics, diff, viewModel }: {
+function WorkflowSummaryImpl({ workflow, taskStatus, metrics, diff, viewModel }: {
   workflow: Workflow;
   taskStatus: TaskStatus;
   metrics: WorkflowMetrics | null;
@@ -213,3 +214,6 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff, viewModel
     </div>
   );
 }
+
+/** Memo the summary band: metrics/viewModel are stable until workflow data changes. */
+export const WorkflowSummary = memo(WorkflowSummaryImpl);

@@ -11,13 +11,25 @@ import {
   api,
   type Channel,
   type InboxItem,
+  type PocJob,
   type Role,
   type RoleRuntimeStatus,
   type Task,
+  type TaskLeases,
+  type Workflow,
+  type WorkflowContract,
+  type WorkflowGraphResponse,
+  type WorkflowHistoryItem,
+  type WorkflowMetrics,
+  type WorkflowSlices,
+  type WorkflowSummary,
 } from "./api";
+import { jobsApi, type BackgroundJob } from "../shared/api/jobs";
 import type { TaskListPage, TaskListPageParams } from "../features/tasks/api/tasks";
 import type { TimelinePage, RunSummary } from "../features/roles-runtime/api/runs";
-import type { WorkflowSummary } from "../features/workflow/api/workflows";
+import type {
+  ExecutionCyclesResponse, ExecutionQuery, ExecutionSlicesResponse,
+} from "../features/workflow/api/workflows";
 import type { TaskRoleState } from "../features/tasks/api/tasks";
 import {
   queryFetch,
@@ -40,6 +52,21 @@ export const ROLE_RUNTIME_MAX_AGE_MS = 5_000;
 export const TASK_RESOURCE_MAX_AGE_MS = 1_000;
 export const ACTIVE_RUNS_MAX_AGE_MS = 5_000;
 export const TASK_PAGE_MAX_AGE_MS = 5_000;
+/**
+ * Workflow detail/slices/execution resources are coalesced within one refresh
+ * tick and cached briefly; polling reaches them only when the compact summary
+ * fingerprint changes (#448/#490).
+ */
+export const WORKFLOW_RESOURCE_MAX_AGE_MS = 1_000;
+
+export interface QueryReadOptions {
+  signal?: AbortSignal;
+  maxAgeMs?: number;
+}
+
+function readOptions(opts: QueryReadOptions | undefined, fallback: number) {
+  return { maxAgeMs: opts?.maxAgeMs ?? fallback, signal: opts?.signal };
+}
 
 export const queries = {
   roles: (opts?: { includeDeleted?: boolean }): Promise<Role[]> =>
@@ -78,12 +105,12 @@ export const queries = {
         after_id: params.after_id,
       }),
       () => api.getTaskTimeline(taskId, params),
-      { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS },
+      { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS, signal: params.signal },
     ),
 
   taskRuns: (taskId: string, opts?: { signal?: AbortSignal }): Promise<RunSummary[]> =>
     queryFetch(queryKeys.taskRuns(taskId), () => api.listTaskRuns(taskId, opts), {
-      maxAgeMs: TASK_RESOURCE_MAX_AGE_MS,
+      maxAgeMs: TASK_RESOURCE_MAX_AGE_MS, signal: opts?.signal,
     }),
 
   taskWorkflowSummary: (
@@ -92,7 +119,7 @@ export const queries = {
     queryFetch(
       queryKeys.taskWorkflowSummary(taskId),
       () => api.getTaskWorkflowSummary(taskId, opts),
-      { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS },
+      { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS, signal: opts?.signal },
     ),
 
   taskRoleStates: (
@@ -101,7 +128,7 @@ export const queries = {
     queryFetch(
       queryKeys.taskRoleStates(taskId),
       () => api.getTaskRoleStates(taskId, opts),
-      { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS },
+      { maxAgeMs: TASK_RESOURCE_MAX_AGE_MS, signal: opts?.signal },
     ),
 
   channels: (): Promise<Channel[]> =>
@@ -123,4 +150,122 @@ export const queries = {
     queryFetch(queryKeys.tokens(), () => api.getTokens(), {
       maxAgeMs: SYSTEM_SNAPSHOT_MAX_AGE_MS,
     }),
+
+  taskWorkflowDetail: (
+    taskId: string, opts?: QueryReadOptions,
+  ): Promise<Workflow> =>
+    queryFetch(
+      queryKeys.taskWorkflowDetail(taskId),
+      () => api.getTaskWorkflow(taskId, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  taskWorkflowHistory: (
+    taskId: string, opts?: QueryReadOptions,
+  ): Promise<WorkflowHistoryItem[]> =>
+    queryFetch(
+      queryKeys.taskWorkflowHistory(taskId),
+      () => api.listTaskWorkflows(taskId, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  taskLeases: (
+    taskId: string, opts?: QueryReadOptions,
+  ): Promise<TaskLeases> =>
+    queryFetch(
+      queryKeys.taskLeases(taskId),
+      () => api.listTaskLeases(taskId, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  workflowDetail: (
+    taskId: string, wid: string, opts?: QueryReadOptions,
+  ): Promise<Workflow> =>
+    queryFetch(
+      queryKeys.workflowDetail(taskId, wid),
+      () => api.getWorkflow(wid, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  workflowContract: (
+    taskId: string, wid: string, opts?: QueryReadOptions,
+  ): Promise<WorkflowContract> =>
+    queryFetch(
+      queryKeys.workflowContract(taskId, wid),
+      () => api.getWorkflowContract(wid, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  workflowSlices: (
+    taskId: string, wid: string, opts?: QueryReadOptions,
+  ): Promise<WorkflowSlices> =>
+    queryFetch(
+      queryKeys.workflowSlices(taskId, wid),
+      () => api.getWorkflowSlices(wid, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  workflowMetrics: (
+    taskId: string, wid: string, opts?: QueryReadOptions,
+  ): Promise<WorkflowMetrics> =>
+    queryFetch(
+      queryKeys.workflowMetrics(taskId, wid),
+      () => api.getWorkflowMetrics(wid, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  workflowGraph: (
+    taskId: string, wid: string, mode: "planned" | "actual" | "diff",
+    opts?: QueryReadOptions,
+  ): Promise<WorkflowGraphResponse> =>
+    queryFetch(
+      queryKeys.workflowGraph(taskId, wid, mode),
+      () => api.getWorkflowGraph(wid, mode, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  executionCycles: (
+    taskId: string, wid: string, params?: ExecutionQuery, opts?: QueryReadOptions,
+  ): Promise<ExecutionCyclesResponse> =>
+    queryFetch(
+      queryKeys.executionCycles(taskId, wid, params),
+      () => api.getExecutionCycles(wid, params, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  executionSlices: (
+    taskId: string, wid: string, params?: ExecutionQuery, opts?: QueryReadOptions,
+  ): Promise<ExecutionSlicesResponse> =>
+    queryFetch(
+      queryKeys.executionSlices(taskId, wid, params),
+      () => api.getExecutionSlices(wid, params, { signal: opts?.signal }),
+      readOptions(opts, WORKFLOW_RESOURCE_MAX_AGE_MS),
+    ),
+
+  checkJobs: (taskId: string, opts?: QueryReadOptions): Promise<PocJob[]> =>
+    queryFetch(
+      queryKeys.checkJobs(taskId),
+      () => api.listCheckJobs({ task_id: taskId }, { signal: opts?.signal }),
+      readOptions(opts, 0),
+    ),
+
+  pocJobs: (
+    taskId: string, findingId: string, opts?: QueryReadOptions,
+  ): Promise<PocJob[]> =>
+    queryFetch(
+      queryKeys.pocJobs(taskId, findingId),
+      () => api.listPocJobs(
+        { task_id: taskId, finding_id: findingId }, { signal: opts?.signal },
+      ),
+      readOptions(opts, 0),
+    ),
+
+  backgroundJob: (
+    jobId: string, opts?: QueryReadOptions,
+  ): Promise<BackgroundJob> =>
+    queryFetch(
+      queryKeys.backgroundJob(jobId),
+      () => jobsApi.getJob(jobId, { signal: opts?.signal }),
+      readOptions(opts, 0),
+    ),
 };

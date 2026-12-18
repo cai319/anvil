@@ -215,7 +215,7 @@ export function useTaskDetailData(id: string) {
     [workflowSlices, displayWorkflow, executionCycles, executionSlices],
   );
 
-  const refreshExecution = useCallback(async (): Promise<void> => {
+  const refreshExecution = useCallback(async (signal?: AbortSignal): Promise<void> => {
     const wid = displayWorkflowId;
     if (!wid) return;
     const req = ++executionReqRef.current;
@@ -223,19 +223,19 @@ export function useTaskDetailData(id: string) {
     setExecutionError(null);
     try {
       const [cycleRows, sliceRows] = await Promise.all([
-        api.getExecutionCycles(wid),
-        api.getExecutionSlices(wid),
+        queries.executionCycles(id, wid, undefined, { signal }),
+        queries.executionSlices(id, wid, undefined, { signal }),
       ]);
       if (req !== executionReqRef.current) return;
       setExecutionCycles(cycleRows);
       setExecutionSlices(sliceRows);
     } catch (err) {
-      if (req !== executionReqRef.current) return;
+      if (req !== executionReqRef.current || isAbortError(err)) return;
       setExecutionError(String(err));
     } finally {
       if (req === executionReqRef.current) setExecutionLoading(false);
     }
-  }, [displayWorkflowId]);
+  }, [displayWorkflowId, id]);
 
   // 执行看板只在看板视图激活时加载；切走/换工作流或摘要变化时刷新。
   useEffect(() => {
@@ -244,8 +244,10 @@ export function useTaskDetailData(id: string) {
     setExecutionSlices(null);
     setExecutionError(null);
     setExecutionLoading(false);
-    if (!displayWorkflowId || tab !== "workflow" || wfView !== "exec") return;
-    void refreshExecution();
+    if (!displayWorkflowId || tab !== "workflow" || wfView !== "exec") return undefined;
+    const controller = new AbortController();
+    void refreshExecution(controller.signal);
+    return () => controller.abort();
   }, [displayWorkflowId, currentWorkflowVersion, tab, wfView, refreshExecution]);
 
   // #448：轮询只拉紧凑摘要；完整定义、历史/租约与切片按需加载。
@@ -281,10 +283,12 @@ export function useTaskDetailData(id: string) {
       });
   }, [id]);
 
-  const refreshWorkflowDetail = useCallback(() => {
+  const refreshWorkflowDetail = useCallback((signal?: AbortSignal, force = false) => {
     const req = ++workflowDetailReqRef.current;
     const fp = workflowSummaryFingerprint(workflowSummaryRef.current);
-    return api.getTaskWorkflow(id)
+    return queries.taskWorkflowDetail(id, {
+      signal, maxAgeMs: force ? -1 : undefined,
+    })
       .then((wf) => {
         if (req !== workflowDetailReqRef.current) return;
         const summary = workflowSummaryRef.current;
@@ -294,7 +298,7 @@ export function useTaskDetailData(id: string) {
         setWorkflowError(null);
       })
       .catch((e) => {
-        if (req !== workflowDetailReqRef.current) return;
+        if (req !== workflowDetailReqRef.current || isAbortError(e)) return;
         if (isNotFound(e)) {
           workflowDetailFpRef.current = null;
           setWorkflow(null);
@@ -304,23 +308,26 @@ export function useTaskDetailData(id: string) {
       });
   }, [id]);
 
-  const refreshWorkflowHistory = useCallback(() => {
+  const refreshWorkflowHistory = useCallback((signal?: AbortSignal, force = false) => {
     const req = ++workflowDetailsReqRef.current;
+    const read = { signal, maxAgeMs: force ? -1 : undefined };
     return Promise.all([
-      api.listTaskWorkflows(id).then((items) => {
+      queries.taskWorkflowHistory(id, read).then((items) => {
         if (req === workflowDetailsReqRef.current) setWorkflowHistory(items);
-      }).catch(() => {
+      }).catch((e) => {
+        if (isAbortError(e)) return;
         if (req === workflowDetailsReqRef.current) setWorkflowHistory([]);
       }),
-      api.listTaskLeases(id).then((leases) => {
+      queries.taskLeases(id, read).then((leases) => {
         if (req === workflowDetailsReqRef.current) setTaskLeases(leases);
-      }).catch(() => {
+      }).catch((e) => {
+        if (isAbortError(e)) return;
         if (req === workflowDetailsReqRef.current) setTaskLeases(null);
       }),
     ]);
   }, [id]);
 
-  const refreshWorkflowOnDemand = useCallback((force = false): Promise<void> => {
+  const refreshWorkflowOnDemand = useCallback((force = false, signal?: AbortSignal): Promise<void> => {
     const summary = workflowSummaryRef.current;
     if (!shouldLoadWorkflowDetail({
       summary,
@@ -334,8 +341,8 @@ export function useTaskDetailData(id: string) {
     const inFlight = workflowOnDemandRef.current;
     if (inFlight && inFlight.key === key) return inFlight.promise;
     const promise = Promise.all([
-      refreshWorkflowDetail(),
-      refreshWorkflowHistory(),
+      refreshWorkflowDetail(signal, force),
+      refreshWorkflowHistory(signal, force),
     ]).then(() => undefined).finally(() => {
       if (workflowOnDemandRef.current?.promise === promise) {
         workflowOnDemandRef.current = null;
@@ -362,17 +369,20 @@ export function useTaskDetailData(id: string) {
     // 指标/图/切片只服务工作流页签与历史查看；其它页签不挂载这些请求。
     if (tab !== "workflow" && !isViewingHistory) return;
     let alive = true;
-    api.getWorkflowMetrics(displayWorkflow.id)
+    const controller = new AbortController();
+    const { signal } = controller;
+    const wid = displayWorkflow.id;
+    queries.workflowMetrics(id, wid, { signal })
       .then((m) => alive && setWorkflowMetrics(m))
-      .catch(() => alive && setWorkflowMetrics(null));
-    api.getWorkflowGraph(displayWorkflow.id, "diff")
+      .catch((e) => { if (alive && !isAbortError(e)) setWorkflowMetrics(null); });
+    queries.workflowGraph(id, wid, "diff", { signal })
       .then((d) => alive && setGraphDiff(d))
-      .catch(() => alive && setGraphDiff(null));
-    api.getWorkflowSlices(displayWorkflow.id)
+      .catch((e) => { if (alive && !isAbortError(e)) setGraphDiff(null); });
+    queries.workflowSlices(id, wid, { signal })
       .then((s) => alive && setWorkflowSlices(s))
-      .catch(() => alive && setWorkflowSlices(null));
-    return () => { alive = false; };
-  }, [displayWorkflow?.id, displayWorkflow?.updated_at, tab, isViewingHistory,
+      .catch((e) => { if (alive && !isAbortError(e)) setWorkflowSlices(null); });
+    return () => { alive = false; controller.abort(); };
+  }, [id, displayWorkflow?.id, displayWorkflow?.updated_at, tab, isViewingHistory,
       currentWorkflowVersion]);
 
   // 进入工作流页签、摘要变化或从历史执行返回当前执行时，按需补拉完整详情。
@@ -560,10 +570,10 @@ export function useTaskDetailData(id: string) {
       if (plan.workflow) {
         // 轮询先拿紧凑摘要；完整详情只在工作流页签且摘要变化/首次查看时按需拉取。
         jobs.push(refreshWorkflowSummary(signal).then(() => (
-          plan.workflowDetails ? refreshWorkflowOnDemand() : undefined
+          plan.workflowDetails ? refreshWorkflowOnDemand(false, signal) : undefined
         )));
       } else if (plan.workflowDetails) {
-        jobs.push(refreshWorkflowOnDemand());
+        jobs.push(refreshWorkflowOnDemand(false, signal));
       }
       if (plan.deliverables) jobs.push(refreshDeliverables());
       if (plan.children) jobs.push(refreshChildren());

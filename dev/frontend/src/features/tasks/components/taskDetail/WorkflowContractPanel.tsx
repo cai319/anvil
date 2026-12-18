@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../../../app/api";
+import { queries } from "../../../../app/queries";
+import { isAbortError } from "../../../../shared/api/requestControl";
 import type { WorkflowContract } from "../../../workflow/api/workflows";
 import { Icon } from "../../../../shared/ui/Icon";
 import { formatDateTime } from "../../../../shared/ui/time";
@@ -25,26 +27,29 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
     roles.find((role) => role.slug === slug)?.display_name || slug
   ), [roles]);
 
-  const loadContract = useCallback(async (): Promise<void> => {
+  const taskId = model.id;
+  const loadContract = useCallback(async (signal?: AbortSignal): Promise<void> => {
     if (!wid) return;
     setLoading(true);
     setLoadError(null);
     try {
-      setContract(await api.getWorkflowContract(wid));
+      setContract(await queries.workflowContract(taskId, wid, { signal }));
     } catch (error) {
-      setLoadError(String(error));
+      if (!isAbortError(error)) setLoadError(String(error));
     } finally {
       setLoading(false);
     }
-  }, [wid]);
+  }, [taskId, wid]);
 
   useEffect(() => {
     setContract(null);
     setLoadError(null);
     setActionError(null);
     setRejectReason("");
-    if (!wid || isViewingHistory) return;
-    void loadContract();
+    if (!wid || isViewingHistory) return undefined;
+    const controller = new AbortController();
+    void loadContract(controller.signal);
+    return () => controller.abort();
   }, [wid, isViewingHistory, loadContract]);
 
   const view = useMemo(() => workflowContractView(contract), [contract]);

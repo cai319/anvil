@@ -420,8 +420,9 @@ function selectorsOf(css) {
 }
 
 async function staticChecks() {
-  const files = ["tokens.css", "base.css", "pages.css", "components.css", "layout.css",
-    "type-scale.css", "knowledge-detail.css", "finding-detail.css"];
+  const files = ["tokens.css", "base.css", "pages.css", "components.css",
+    "components-detail.css", "layout.css", "type-scale.css", "type-scale-panels.css",
+    "knowledge-detail.css", "finding-detail.css", "inbox.css", "refresh.css"];
   const report = { files: {}, totals: { hex: 0, rgba: 0, important: 0, unlayered: [] }, breakpoints: new Set(), duplicates: {} };
   const selectorMap = new Map();
 
