@@ -1,5 +1,8 @@
 # 待人工确认与显式验收步骤（v1.8x HITL）
 
+<!-- DEPRECATED-HISTORICAL -->
+> **历史文档（已废弃双路径）**：`accepts_task` 验收步骤/任务级终审双路径已按 #467 决策由独立 verifier 终验与结构化返工闭环取代；本文仅作历史设计记录保留，代码移除由 #481 跟踪。当前行为以 [README](../README.md)、[docs/cli-reference.md](cli-reference.md) 与代码为准。
+
 > 相关 issue：#286–#293。本文记录术语、功能开关、灰度路径与双路径退出条件。
 > `GLOSSARY.md` / `docs/adr/` 为本仓库本地文档，不随发布提交；对应建议条目见
 > 实现 issue #293 的交付说明。

@@ -4,6 +4,27 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
+## 文档定稿、生成物与漂移检查（v1.88.0 / #493）
+
+- **定稿参考**：状态机（持久化最小状态 + 派生 readiness）见
+  [state-machine.md](state-machine.md)；模块边界/分层见
+  [ARCHITECTURE.md](ARCHITECTURE.md) / [MODULES.md](MODULES.md)；配置与开关见
+  [CONFIG.md](CONFIG.md)；API 参考见 [api-reference.md](api-reference.md)。以上生成物均由
+  `dev/scripts/gen_*_docs.py --check` 与 `scripts/check_drift.py` 校验。
+- **文档漂移门禁**：`python dev/scripts/check_docs_drift.py` 校验 README 默认值/开关数量与
+  typed registry 一致、文档环境变量已登记、已移除开关只在带删除说明的段落出现、CLI 参考覆盖
+  全量命令树且不含 legacy 选项、废弃文档带历史标记、发布/验收说明已冻结。
+- **发布说明冻结**：`docs/v*-release.md` 与 `docs/v*-acceptance.md` 顶部带
+  `FROZEN-HISTORICAL` 标记，摘要登记在 `dev/contracts/frozen_docs.json`；历史页面不再随实现
+  更新（过期描述以冻结页为准）。新增发布说明后运行
+  `python dev/scripts/check_docs_drift.py --freeze`（插入标记并重建摘要）。
+- **本地文档**：`GLOSSARY.md`、`docs/adr/`、`docs/design/`、`docs/superpowers/` 不随仓库发布；
+  版本与 SHA-256 摘要登记在 `dev/contracts/local_docs_digest.json`。存在本地文档时
+  `check_docs_drift.py` 会校验摘要，编辑后运行
+  `python dev/scripts/local_docs.py --write` 刷新（`--draft-markers` 列出待定稿标记）。
+- **CI/本地入口**：`.github/workflows/ci.yml` 的 quality job 与
+  `dev/scripts/check-contracts.sh` 都会运行 `scripts/check_drift.py`（含 `docs` 类别）。
+
 ## 可观测性、SLO 与 request_id 链路（v1.88.0 / #491）
 
 - **系统指标**：`GET /api/v1/system/metrics`（仅人类令牌可读）在原有 RSS/连接池/

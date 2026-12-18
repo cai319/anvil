@@ -41,6 +41,7 @@ REQUIRED_CATEGORIES: tuple[str, ...] = (
     "canonical-name",
     "dependency",
     "state-writer",
+    "docs",
 )
 
 

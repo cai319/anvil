@@ -139,7 +139,7 @@ in_progress ──reviewer complete（workflow 已结束 + 无 draft/changes_req
     等所有切片执行完，`_finalize_if_done` 将 workflow 置为 done 并创建
     `[anvil:findings]` run 后，reviewer 再收口；这样后续切片不会因为问题板提前完成而
     写不进 finding。
-  - **验收步骤例外**（`ACCEPTANCE_STEP_ENABLED`，见 `docs/hitl-acceptance-step.md`）：
+  - **验收步骤例外**（`ACCEPTANCE_STEP_ENABLED`，历史文档见 `docs/hitl-acceptance-step.md`）：
     当 workflow 只剩终止静态 `accepts_task` 验收步骤待处理（`_only_acceptance_step_open`）
     时，允许提前 complete 问题板，供验收步骤就绪检查通过；开关关闭或还有其他步骤时
     仍返回 409。

@@ -11,14 +11,19 @@ Scope note (keep this honest):
 
 * **Slice is a canonical execution fact (#474).** Flat Step Slices live in
   ``workflow_slices`` (no ``cycle_id``); ``workflow_steps`` is a same-transaction
-  compatibility projection. Cycle is an iteration of a Loop planning item; Loop
-  is a planning mode, not an execution table.
+  compatibility projection updated only through ``services.workflow_state``.
+  Cycle is an iteration of a Loop planning item; Loop is a planning mode, not an
+  execution table.
 * The map names the **canonical** writer for each table's lifecycle/status
-  facts. Some modules still contain direct SQL writes for legacy or
-  transactional reasons (recorded in ``DIRECT_WRITE_EXCEPTIONS``). This module
-  documents the boundary. v1.71 #183 consolidated every ``runs`` write into
-  ``services.runs`` (migrations excepted), and #184 did the same for
-  ``workflows`` / ``workflow_steps`` via ``services.workflow_state``.
+  facts. Every runtime writer of a declared state column goes through the
+  canonical module(s) listed here; ``db/`` is exempt only for migrations and
+  bootstrap. Remaining compatibility writers are enumerated explicitly in
+  ``DIRECT_WRITE_EXCEPTIONS`` (never in ``api/``) and are removal-tracked; they
+  do not replace the canonical owner.
+* v1.71 #183 consolidated every ``runs`` write into ``services.runs``
+  (migrations excepted); #184 did the same for ``workflows`` /
+  ``workflow_steps`` via ``services.workflow_state``; #474 made
+  ``workflow_slices`` canonical with ``workflow_steps`` as its projection.
 * Reconcile reporting is read-only. Repairs run only through the human
   ``POST /api/v1/system/reconcile/repair`` endpoint (see
   ``services/reconcile.repair``), never from the scheduler tick.
@@ -144,6 +149,9 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "workflows": {
         "writer": "anvil.services.workflow_state.transition_workflow",
+        "modules": ("anvil.services.workflow_state",),
+        "columns": ("status",),
+        "state_columns": ("status",),
         "fact": "workflows.status (running/done/terminated) and lifecycle metadata",
         "guard": "status-scoped CAS via transition_workflow; terminal irreversibility",
         "tests": (
@@ -155,6 +163,10 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "workflow_steps": {
         "writer": "anvil.services.workflow_state.transition_step",
+        "modules": ("anvil.services.workflow_state",),
+        "columns": ("status", "run_id", "lease_id", "fence_token",
+                    "recovery_count", "failure_reason", "next_retry_at"),
+        "state_columns": ("status",),
         "fact": "compatibility projection of canonical Slice execution state "
                 "(flat/loop step view)",
         "guard": "written in the same transaction as workflow_slices by "
@@ -170,6 +182,9 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "runs": {
         "writer": "anvil.services.runs.set_status",
+        "modules": ("anvil.services.runs",),
+        "columns": ("status",),
+        "state_columns": ("status",),
         "fact": "runs.status / terminal timestamps",
         "guard": "CAS via from_statuses; terminal states irreversible",
         "tests": (
@@ -196,8 +211,12 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "role_task_sessions": {
         "writer": "anvil.services.context_engine",
-        "fact": "per-task/slice/stage context slots (slice_id/slice_key/cycle_key/loop_id)",
-        "guard": "slot upsert/clear keyed by role+task+slice+stage",
+        "fact": "legacy per-task/slice/stage context slot mirror "
+                "(canonical v1.8x binding lives in context_slots; "
+                "slice_key/cycle_key columns remain read-compatible)",
+        "guard": "slot upsert/clear keyed by role+task+slice+stage; "
+                 "v1.8x canonical writes go through services/session_slots; "
+                 "context_engine keeps the compatibility mirror",
         "tests": (
             "tests/test_slice_context.py",
             "tests/test_daemon.py",
@@ -811,7 +830,11 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.db",  # migrations
     ),
     "context_slots": (
-        "anvil.db",  # additive upsert/clear helpers (shadow writer)
+        # Legacy expand-phase helpers below are documented compatibility
+        # exceptions, not a second canonical owner: services/session_slots owns
+        # lifecycle/TTL; anvil.db holds SQL helpers and context_engine mirrors
+        # the loaded slot. Removal/consolidation is tracked with #494.
+        "anvil.db",  # upsert/clear SQL helpers used by session_slots
         "anvil.services.context_engine",  # runtime mirror of the loaded slot
     ),
     "task_reviewers": (
@@ -862,8 +885,9 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
 }
 
 # Adapter modules must never write these tables directly; they call the owning
-# service instead. The static guard in tests/test_state_writer_map.py enforces
-# this for the two most important lifecycle tables.
+# service instead. The static guards in tests/test_state_writer_map.py enforce
+# the status-column boundary for every table listed here, and the generic
+# single-writer guard enforces all declared state columns.
 ADAPTER_FORBIDDEN_WRITES: dict[str, tuple[str, ...]] = {
     "tasks": ("status",),
     "runs": ("status",),

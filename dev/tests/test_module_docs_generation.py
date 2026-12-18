@@ -110,11 +110,16 @@ def test_render_documents_include_owner_interface_invariants_and_dependencies(tm
     assert "Platform" in architecture
     assert "Core stays dependency-free." in architecture
     assert "Services" in architecture and "Core" in architecture
+    assert "Layering and import boundaries" in architecture
+    assert "| 2 | services |" in architecture
+    assert "Sanctioned legacy lazy imports" in architecture
+    assert "State machine" in architecture
     modules = docs["docs/MODULES.md"]
     assert "Core" in modules
     assert "Shared constants and schemas." in modules
     assert "Candidate dependencies" not in modules
     assert "`services`" in modules
+    assert "State machine" in modules
 
 
 def test_write_and_check_documents_detects_drift(tmp_path):
@@ -144,3 +149,7 @@ def test_committed_module_registry_and_docs_are_in_sync():
     # The documented modules must carry the four required fields.
     for field in ("**Owner**:", "**Interface**:", "**Invariants**:", "**Dependencies**:"):
         assert field in modules_doc, field
+    architecture = (ROOT / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+    assert "Layering and import boundaries" in architecture
+    assert "anvil.workflow_payload" in architecture  # sanctioned lazy edge rendered
+    assert "derived only by services/readiness.py" in architecture

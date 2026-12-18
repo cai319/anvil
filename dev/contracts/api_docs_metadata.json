@@ -285,7 +285,7 @@
       "tags": [
         "workflow"
       ],
-      "description": "Step/Slice 持久化状态；ready/blocked 由 readiness 纯函数派生不落库。",
+      "description": "Step/Slice 持久化状态（canonical 为 workflow_slices.status，workflow_steps 是同事务兼容投影）；ready/Blocked(reason) 由 readiness 纯函数派生，不落库。",
       "transitions": [
         {
           "from": "pending",
@@ -326,6 +326,61 @@
           "from": "failed",
           "to": "pending",
           "trigger": "recovery retry / rework"
+        }
+      ]
+    },
+    {
+      "entity": "cycle",
+      "vocab": "CYCLE_STATUSES",
+      "tags": [
+        "workflow"
+      ],
+      "description": "Cycle 持久化状态；Split Plan 发布事务原子创建 published Cycle 与 Slices，planned/rejected 仅历史或防御读兼容；可执行性由 readiness 派生，不落库。",
+      "transitions": [
+        {
+          "from": "planned",
+          "to": "published",
+          "trigger": "Split Plan publish (atomic with Cycles + Slices)"
+        },
+        {
+          "from": "planned",
+          "to": "rejected",
+          "trigger": "Split Plan rejected or superseded before publish"
+        }
+      ]
+    },
+    {
+      "entity": "cycle_split_plan",
+      "vocab": "SPLIT_PLAN_STATUSES",
+      "tags": [
+        "workflow"
+      ],
+      "description": "Cycle Split Plan 生命周期（planned -> validated -> published/rejected）；发布为单事务且按 plan hash 幂等。",
+      "transitions": [
+        {
+          "from": "planned",
+          "to": "validated",
+          "trigger": "exact Loop Body coverage and constraints validated"
+        },
+        {
+          "from": "validated",
+          "to": "published",
+          "trigger": "publish transaction commits Cycles + Materials + Slices"
+        },
+        {
+          "from": "planned",
+          "to": "rejected",
+          "trigger": "validation rejected or superseded before publish"
+        },
+        {
+          "from": "validated",
+          "to": "rejected",
+          "trigger": "publish conflict or superseded by revised plan"
+        },
+        {
+          "from": "published",
+          "to": "rejected",
+          "trigger": "superseded by revised plan for the same Loop"
         }
       ]
     },

@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "ticket": 493,
+  "description": "Tracked documentation drift policy: README defaults/flag counts, env references, CLI coverage, frozen release notes, deprecated docs and local-only docs digest validation.",
+  "readme": {
+    "config_heading": "## 4. 配置",
+    "config_end_heading": "### 4.1",
+    "feature_heading": "### 4.1",
+    "feature_count_pattern": "功能开关共 \\*\\*(\\d+)\\s*项\\*\\*",
+    "flag_default_labels": {"开": true, "关": false, "true": true, "false": false}
+  },
+  "env_allowlist": {
+    "ANVIL_": "wildcard/incomplete token used in prose (e.g. ANVIL_* env family)",
+    "ANVIL_ENDPOINT": "CLI client endpoint env (not backend config.py)",
+    "ANVIL_TOKEN": "CLI client token env (not backend config.py)",
+    "ANVIL_TOKEN_FILE": "CLI client token file env (not backend config.py)",
+    "ANVIL_AGENT_SLUG": "CLI client role env (not backend config.py)",
+    "ANVIL_TASK_ID": "CLI/task default target env (not backend config.py)",
+    "ANVIL_RUN_ID": "runtime-injected stale-run fence env (not backend config.py)",
+    "ANVIL_INTERRUPT_POLICY_": "wildcard prose token for removed family (paired with removal notice)",
+    "ANVIL_SLO_": "wildcard prose token for ANVIL_SLO_* threshold family"
+  },
+  "env_prefix_allowlist": ["CONTEXT_FIT_"],
+  "removed_env_paragraph_markers": [
+    "已删除",
+    "已移除",
+    "removed",
+    "deprecated"
+  ],
+  "default_aliases": {
+    "ANVIL_DATA_DIR": {"<项目根>/data": "<ROOT_DIR>/../data"},
+    "ANVIL_AUTH_TOKEN_FILE": {"<data>/auth-token": "<DATA_DIR>/auth-token"},
+    "ANVIL_AUTH_TOKEN": {"自动生成": ""},
+    "ANVIL_WSL_DISTRO": {"WSL 默认发行版": null}
+  },
+  "frozen_docs": {
+    "manifest": "dev/contracts/frozen_docs.json",
+    "patterns": ["docs/v*-release.md", "docs/v*-acceptance.md"],
+    "marker": "FROZEN-HISTORICAL",
+    "banner": "> **Frozen historical snapshot (已冻结历史快照)**：本文记录发布/验收当时的状态，不再随当前实现更新；当前行为以 [README](../README.md)、[docs/CONFIG.md](CONFIG.md)、[docs/ARCHITECTURE.md](ARCHITECTURE.md)、[docs/state-machine.md](state-machine.md) 与代码为准。"
+  },
+  "deprecated_docs": [
+    {
+      "path": "docs/hitl-acceptance-step.md",
+      "marker": "历史文档",
+      "note": "accepts_task / 任务级终审双路径已被 v1.88 独立 verifier 验收替代，移除由 #481 跟踪；本文仅作历史设计记录保留。"
+    }
+  ],
+  "local_docs": {
+    "manifest": "dev/contracts/local_docs_digest.json",
+    "patterns": [
+      "GLOSSARY.md",
+      "docs/adr/**/*.md",
+      "docs/design/**/*.md",
+      "docs/superpowers/**/*.md"
+    ],
+    "version": "v1.8x-final"
+  },
+  "cli_docs": {
+    "path": "docs/cli-reference.md",
+    "removed_option_patterns": ["--slice(?![-\\w])", "--cycle(?![-\\w])"],
+    "canonical_options": ["--slice-id", "--cycle-id", "--loop-item-id", "--logical-step-id"]
+  },
+  "stale_claims": [
+    {
+      "path": "README.md",
+      "pattern": "ANVIL_AUTO_RECOVER_MAX_ATTEMPTS[^\\n]*`10`",
+      "reason": "registry default is 3 (#370)"
+    },
+    {
+      "path": "docs/troubleshooting.md",
+      "pattern": "默认最多 `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS`（10）",
+      "reason": "registry default is 3 (#370)"
+    },
+    {
+      "path": "docs/troubleshooting.md",
+      "pattern": "单步骤自动恢复次数上限（默认 10）",
+      "reason": "registry default is 3 (#370)"
+    },
+    {
+      "path": "docs/troubleshooting.md",
+      "pattern": "retry_backoff_until=|role_busy_step=|active_run=<run>",
+      "reason": "stale pre-readiness blocked reasons; use fixed Blocked(reason) vocabulary"
+    }
+  ]
+}

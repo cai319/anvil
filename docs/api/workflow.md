@@ -47,7 +47,7 @@ Workflow 行状态；草案审批状态保存在 board_drafts。
 
 ### workflow_step
 
-Step/Slice 持久化状态；ready/blocked 由 readiness 纯函数派生不落库。
+Step/Slice 持久化状态（canonical 为 workflow_slices.status，workflow_steps 是同事务兼容投影）；ready/Blocked(reason) 由 readiness 纯函数派生，不落库。
 
 - Vocabulary: `WORKFLOW_STEP_STATUSES`
 - States: `pending`, `running`, `submitted`, `approved`, `rejected`, `failed`, `skipped`
@@ -62,6 +62,33 @@ Step/Slice 持久化状态；ready/blocked 由 readiness 纯函数派生不落�
 | `running` | `failed` | technical/semantic failure |
 | `pending` | `skipped` | human skip / cancelled downstream |
 | `failed` | `pending` | recovery retry / rework |
+
+### cycle
+
+Cycle 持久化状态；Split Plan 发布事务原子创建 published Cycle 与 Slices，planned/rejected 仅历史或防御读兼容；可执行性由 readiness 派生，不落库。
+
+- Vocabulary: `CYCLE_STATUSES`
+- States: `planned`, `published`, `rejected`
+
+| From | To | Trigger |
+|---|---|---|
+| `planned` | `published` | Split Plan publish (atomic with Cycles + Slices) |
+| `planned` | `rejected` | Split Plan rejected or superseded before publish |
+
+### cycle_split_plan
+
+Cycle Split Plan 生命周期（planned -> validated -> published/rejected）；发布为单事务且按 plan hash 幂等。
+
+- Vocabulary: `SPLIT_PLAN_STATUSES`
+- States: `planned`, `validated`, `published`, `rejected`
+
+| From | To | Trigger |
+|---|---|---|
+| `planned` | `validated` | exact Loop Body coverage and constraints validated |
+| `validated` | `published` | publish transaction commits Cycles + Materials + Slices |
+| `planned` | `rejected` | validation rejected or superseded before publish |
+| `validated` | `rejected` | publish conflict or superseded by revised plan |
+| `published` | `rejected` | superseded by revised plan for the same Loop |
 
 ## Operations
 

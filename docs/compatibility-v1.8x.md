@@ -1,7 +1,10 @@
-# v1.8x 兼容性矩阵（Anvil 1.86.1）
+# v1.8x 兼容性矩阵（Anvil 1.88.0）
 
 本文列出 v1.8x 相对 v1.7x 的数据库、API、CLI、事件、Manifest 与迁移差异。
 规范依据：v1.8x spec 第 4.13 节与附录 E/F；实现以本仓库代码为准。
+状态机（持久化最小状态 + 派生 readiness）与模块边界的定稿参考见
+[state-machine.md](state-machine.md)、[ARCHITECTURE.md](ARCHITECTURE.md) 与
+[MODULES.md](MODULES.md)；配置/开关以生成的 [CONFIG.md](CONFIG.md) 为准。
 
 ## 1. 数据库 schema 4 → 5
 
@@ -51,7 +54,7 @@
 
 `GET /api/v1/system/meta` 是兼容性探针，返回：
 
-| 字段 | 1.86.1 值/含义 |
+| 字段 | 值/含义 |
 |---|---|
 | `schema_version` | `5` |
 | `database_schema_version` | 当前库版本（v5 为 `5`） |
@@ -59,7 +62,7 @@
 | `definition_schema_version` | `2` |
 | `api_version` | `v1.8x` |
 | `event_schema_version` | `2` |
-| `build_version` | `1.86.1` |
+| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；v1.88.0 线为 `1.87.7` 起始基座） |
 | `conversion_required` | v4/更早为 `true`；v5 为 `false` |
 | `conversion_status` | `requires-1.8x-conversion` / `up-to-date` |
 | `migration_state` | schema/migration registry 状态：`up_to_date` / `pending` / `failed` / `requires_conversion` / `newer` |
@@ -208,11 +211,57 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 - 批量预取后查询数与 pending Slice 数无关，消除逐 Slice N+1 读取；诊断输出包含
   dispatch 顺序、逐项原因、资源分配与影子比对报告。
 
+### 2.9 状态机定稿、模块边界与文档漂移（#493）
+
+- **持久化状态最小集合**：Workflow `running|done|terminated`（草案审批在 board
+  drafts）；Slice `pending|running|submitted|approved|skipped|failed|rejected`
+  （canonical `workflow_slices.status`，`workflow_steps` 同事务投影）；Cycle
+  `planned|published|rejected`；Cycle Split Plan `planned|validated|published|rejected`。
+- **派生 readiness 不落库**：`ready` 与固定枚举 `Blocked(reason)`（`dependency` /
+  `failed_dependency` / `lane_barrier` / `cycle_gate` / `retry_backoff` /
+  `awaiting_human` / `role_busy` / `runtime_busy` / `budget`）由唯一
+  `services/readiness.py` 实时派生；完整模型与状态转换见
+  [state-machine.md](state-machine.md)。
+- **模块边界**：[ARCHITECTURE.md](ARCHITECTURE.md) 生成模块 map、实际依赖边、
+  `import_lint` 分层规则与已批准的 legacy lazy 边；[MODULES.md](MODULES.md) 生成
+  owner/interface/invariants；[CONFIG.md](CONFIG.md)、[api-reference.md](api-reference.md)
+  与 [state-machine.md](state-machine.md) 均由脚本生成并做 drift check。
+- **发布说明冻结**：`docs/v*-release.md` 与 `docs/v*-acceptance.md` 为历史快照
+  （`FROZEN-HISTORICAL` 标记 + `dev/contracts/frozen_docs.json` 摘要校验），不再随
+  当前实现更新；过期/废弃开关说明只在历史页或 CONFIG 的 removed 列表保留。
+- **本地文档**：`GLOSSARY.md`、`docs/adr/`、`docs/design/`、`docs/superpowers/` 按仓库
+  约定仅本地保留；版本与 SHA-256 摘要登记在 `dev/contracts/local_docs_digest.json`
+  （存在时校验，编辑后用 `dev/scripts/local_docs.py --write` 刷新）。
+- 漂移检查统一由 `dev/scripts/check_docs_drift.py` 与 `check_drift.py` 的 `docs`
+  类别执行，并接入 CI 与本地 `dev/scripts/check-contracts.sh`。
+
+### 2.10 v1.88.0 其他架构收敛（文档同步）
+
+- #469/#470/#476：Lane 失败屏障（`lane_barrier`）、失败 Slice 自动恢复/统一 durable
+  recovery、lease fence 与脏标记重试；显式 Work Item Graph 边（dependency、
+  lane_sequence、cycle_blocked_by、rework、failure_policy）。
+- #473：Split Plan-only Cycle 生产（新 workflow 禁止静态/artifact Cycle；发布前精确
+  覆盖/依赖/首片/物料/授权校验；发布与实例化单事务幂等）。
+- #477：Wait Catalog 单一等待事实源（inbox/readiness/HumanTodo/closeout 同源）与统一
+  决策生命周期。
+- #479：HITL 边界收敛（关键 L1 永不降级；执行期非 gating `--need-reply` 降级为通知/
+  本地恢复/角色协商）与 `--decision` 语义统一。
+- #480：独立 verifier 终验与 Acceptance Evidence 候选版本绑定（实现者不能自判放行）。
+- #482/#483：Context Packet 为默认唯一上下文路径（fail-closed，完整 Manifest）与按来源
+  优先级裁剪/批量加载。
+- #484：经验/RSI 作用域与质量门修复后默认启用 pinning/relevance/enforce；unpinned 仅
+  迁移记录。
+- #471/#485/#486/#487/#491/#492：typed 配置注册表与 profiles、生成式 API/模块/CONFIG
+  文档与 OpenAPI breaking 门禁、use-case 边界/typed 错误信封、统一 durable work
+  queue、SLO/指标与 CI 质量门禁。
+- #494 继续跟踪清理：兼容执行表/镜像列、legacy 模板字段、废弃开关与 dead code；
+  当前 `state_writers.json` 的兼容例外均显式登记并带移除计划。
+
 ## 3. CLI
 
-| 命令 | 1.86.1 行为 |
+| 命令 | 行为 |
 |---|---|
-| `anvil --version` | `anvil 1.86.1` |
+| `anvil --version` | `anvil <version>`（与 `anvil.version.VERSION` 一致） |
 | `anvil upgrade --check` | 报告 `current/expected/target`、`pending/newer`、`conversion_status`、`migration_state`；v4 退出 3 并显示 `requires-1.8x-conversion` |
 | `anvil upgrade --backup` | 仍在线的只读备份（不改 schema） |
 | `anvil upgrade --migrate` | **仅 v5 可用**；v4/更早退出 3，提示离线转换，不写库；报告迁移状态 |
