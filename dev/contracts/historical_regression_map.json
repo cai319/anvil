@@ -22,7 +22,10 @@
     "planning_brief_pin_and_reconcile",
     "recent_recovery_hitl_and_loop",
     "clarification_brief_lifecycle",
-    "task_execution_board_inbox_v1877"
+    "task_execution_board_inbox_v1877",
+    "model_interleaving_faults",
+    "contract_drift_gates",
+    "perf_soak_and_test_governance"
   ],
   "entries": [
     {
@@ -75,7 +78,7 @@
         "tests/test_failure_taxonomy.py::test_provider_limit_classes_are_non_retryable",
         "tests/test_runtime_quota_circuit.py::test_one_escalation_per_quota_incident",
         "tests/test_quota_resume_recovery.py::test_resume_and_retry_clears_task_role_circuit_and_requeues",
-        "tests/test_autoheal.py::test_autoheal_requeues_provider_failed_step_once_runtime_allows"
+        "tests/test_autoheal.py::test_provider_step_recovery_is_owned_by_unified_queue_not_autoheal"
       ]
     },
     {
@@ -608,6 +611,317 @@
         "tests/api/test_task_state_review.py::test_rejected_task_stays_in_progress_while_rework_workflow_running",
         "frontend/src/features/tasks/api/tasks.test.ts"
       ]
+    },
+    {
+      "id": "quality-random-interleaving-model",
+      "area": "model_interleaving_faults",
+      "historical_fix": "Seeded random DAGs, role actions, scheduler ticks, clock advances and restarts replay deterministically; dependency and failure-barrier invariants hold.",
+      "source": "spec #467 §10; ticket #492; tests/runtime_model/test_random_interleavings.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "fault_injection",
+        "deterministic": true,
+        "faults": [],
+        "mechanisms": [
+          "random_interleaving"
+        ],
+        "repro": "dev/scripts/test.sh tests/runtime_model/test_random_interleavings.py -q"
+      },
+      "verification": [
+        "tests/runtime_model/test_random_interleavings.py::test_randomized_success_interleavings_complete_cleanly",
+        "tests/runtime_model/test_random_interleavings.py::test_randomized_ticks_clock_and_restarts_preserve_progress",
+        "tests/runtime_model/test_random_interleavings.py::test_randomized_failures_never_dispatch_dependents"
+      ]
+    },
+    {
+      "id": "quality-fault-sqlite-busy",
+      "area": "model_interleaving_faults",
+      "historical_fix": "SQLite busy/locked on dispatch lease insert or step submit rolls back without partial state; retry succeeds and releases the lease.",
+      "source": "spec #467 §10; ticket #492; tests/runtime_model/test_fault_injection_quality.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "fault_injection",
+        "deterministic": true,
+        "faults": [
+          "sqlite_busy"
+        ],
+        "mechanisms": [],
+        "repro": "dev/scripts/test.sh tests/runtime_model/test_fault_injection_quality.py -q"
+      },
+      "verification": [
+        "tests/runtime_model/test_fault_injection_quality.py::test_sqlite_busy_on_dispatch_rolls_back_and_retry_succeeds",
+        "tests/runtime_model/test_fault_injection_quality.py::test_sqlite_busy_on_submit_rolls_back_and_retry_succeeds"
+      ]
+    },
+    {
+      "id": "quality-fault-commit-and-phase-recovery",
+      "area": "model_interleaving_faults",
+      "historical_fix": "Commit failure rolls back the submit transaction; scheduler phase commit failure is isolated to that phase and the next tick recovers with intact state.",
+      "source": "spec #467 §3, §10; ticket #492; tests/runtime_model/test_fault_injection_quality.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "fault_injection",
+        "deterministic": true,
+        "faults": [
+          "commit_fail"
+        ],
+        "mechanisms": [],
+        "repro": "dev/scripts/test.sh tests/runtime_model/test_fault_injection_quality.py -q"
+      },
+      "verification": [
+        "tests/runtime_model/test_fault_injection_quality.py::test_commit_failure_on_submit_rolls_back_and_retry_succeeds",
+        "tests/runtime_model/test_fault_injection_quality.py::test_scheduler_phase_commit_failure_rolls_back_and_recovers_next_tick"
+      ]
+    },
+    {
+      "id": "quality-fault-crash-point-restart",
+      "area": "model_interleaving_faults",
+      "historical_fix": "A crash after dispatch commit leaves durable step/run/lease state that recovers after restart; running steps and leases survive restart and complete normally.",
+      "source": "spec #467 §3, §10; ticket #492; tests/runtime_model/test_fault_injection_quality.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "fault_injection",
+        "deterministic": true,
+        "faults": [
+          "crash_point",
+          "restart"
+        ],
+        "mechanisms": [],
+        "repro": "dev/scripts/test.sh tests/runtime_model/test_fault_injection_quality.py -q"
+      },
+      "verification": [
+        "tests/runtime_model/test_fault_injection_quality.py::test_crash_point_after_dispatch_commit_recovers_across_restart",
+        "tests/runtime_model/test_fault_injection_quality.py::test_restart_preserves_running_step_and_lease"
+      ]
+    },
+    {
+      "id": "quality-fault-lease-expiry-fence",
+      "area": "model_interleaving_faults",
+      "historical_fix": "Expired leases reject stale submit with lease_expired; redispatch acquires a new fence and stale fence tokens remain rejected.",
+      "source": "spec #467 §3, §10; ticket #492; tests/runtime_model/test_fault_injection_quality.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "fault_injection",
+        "deterministic": true,
+        "faults": [
+          "lease_expiry"
+        ],
+        "mechanisms": [],
+        "repro": "dev/scripts/test.sh tests/runtime_model/test_fault_injection_quality.py -q"
+      },
+      "verification": [
+        "tests/runtime_model/test_fault_injection_quality.py::test_lease_expiry_rejects_submit_and_redispatch_increments_fence"
+      ]
+    },
+    {
+      "id": "quality-fault-queue-overflow",
+      "area": "model_interleaving_faults",
+      "historical_fix": "Delivery queue overflow bounds in-memory depth, persists overflow rows with a backpressure audit/metric, and drains each persisted item exactly once after restart.",
+      "source": "spec #467 §7, §10; ticket #492; tests/runtime_model/test_fault_injection_quality.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "fault_injection",
+        "deterministic": true,
+        "faults": [
+          "queue_overflow"
+        ],
+        "mechanisms": [],
+        "repro": "dev/scripts/test.sh tests/runtime_model/test_fault_injection_quality.py -q"
+      },
+      "verification": [
+        "tests/runtime_model/test_fault_injection_quality.py::test_queue_overflow_bounds_memory_and_recovers_persisted_after_restart"
+      ]
+    },
+    {
+      "id": "quality-fault-migration-crash-recovery",
+      "area": "model_interleaving_faults",
+      "historical_fix": "An abrupt crash mid-migration rolls back all partial target writes; re-running migration matches the clean run logical digest and leaves the source untouched.",
+      "source": "spec #467 §10; ticket #492; tests/runtime_model/test_fault_injection_quality.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "fault_injection",
+        "deterministic": true,
+        "faults": [
+          "migration_recovery"
+        ],
+        "mechanisms": [],
+        "repro": "dev/scripts/test.sh tests/runtime_model/test_fault_injection_quality.py -q"
+      },
+      "verification": [
+        "tests/runtime_model/test_fault_injection_quality.py::test_crash_mid_migration_rolls_back_and_rerun_matches_clean_run"
+      ]
+    },
+    {
+      "id": "quality-drift-gates",
+      "area": "contract_drift_gates",
+      "historical_fix": "Contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer drift categories are declared in one manifest, validated and wired into CI and the local contract gate.",
+      "source": "spec #467 §10; ticket #492; dev/contracts/drift_checks.json; dev/scripts/check_drift.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "gate",
+        "deterministic": true,
+        "mechanisms": [
+          "contract_drift"
+        ],
+        "gates": [
+          "contract",
+          "schema",
+          "vocab",
+          "sse",
+          "cli",
+          "canonical-name",
+          "dependency",
+          "state-writer"
+        ],
+        "repro": "python dev/scripts/check_drift.py"
+      },
+      "verification": [
+        "tests/test_quality_gates_contract.py::test_drift_manifest_covers_required_categories_and_valid_targets",
+        "tests/test_quality_gates_contract.py::test_validate_manifest_flags_missing_category_and_bad_targets",
+        "tests/test_quality_gates_contract.py::test_run_manifest_records_pass_fail_and_exit_status",
+        "tests/test_quality_gates_contract.py::test_drift_runner_cli_validate_and_list",
+        "tests/test_quality_gates_contract.py::test_ci_quality_gate_wires_all_drift_and_quality_commands",
+        "tests/test_quality_gates_contract.py::test_local_contract_gate_invokes_drift_runner"
+      ]
+    },
+    {
+      "id": "quality-perf-soak-fixed-gate",
+      "area": "perf_soak_and_test_governance",
+      "historical_fix": "Fixed v1.8x/execution/SLO performance gates and a short deterministic soak run are compared against committed baselines with zero-anomaly requirements; regressions fail the gate.",
+      "source": "spec #467 §10; ticket #492; dev/contracts/perf_soak_gate.json; dev/scripts/check_perf_gate.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "gate",
+        "deterministic": true,
+        "mechanisms": [
+          "perf_soak_gate"
+        ],
+        "repro": "python dev/scripts/check_perf_gate.py"
+      },
+      "verification": [
+        "tests/test_perf_soak_gate.py::test_manifest_and_committed_baseline_are_valid",
+        "tests/test_perf_soak_gate.py::test_validate_manifest_detects_budget_and_baseline_drift",
+        "tests/test_perf_soak_gate.py::test_evaluate_gate_passes_and_flags_each_regression",
+        "tests/test_perf_soak_gate.py::test_run_gate_uses_injectable_runners_and_reports_checks",
+        "tests/test_perf_soak_gate.py::test_cli_validate_only_and_list"
+      ]
+    },
+    {
+      "id": "quality-test-sharding",
+      "area": "perf_soak_and_test_governance",
+      "historical_fix": "Backend tests are partitioned deterministically across CI shards by sorted test file; every file belongs to exactly one shard and partition drift is checked.",
+      "source": "spec #467 §10; ticket #492; dev/scripts/test_shard.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "gate",
+        "deterministic": true,
+        "mechanisms": [
+          "test_sharding"
+        ],
+        "repro": "python dev/scripts/test_shard.py --check"
+      },
+      "verification": [
+        "tests/test_test_sharding.py::test_discovered_test_files_include_top_level_and_nested_suites",
+        "tests/test_test_sharding.py::test_assignment_partitions_every_file_exactly_once",
+        "tests/test_test_sharding.py::test_assignment_is_stable_and_ignores_input_order",
+        "tests/test_test_sharding.py::test_invalid_shard_arguments_are_rejected",
+        "tests/test_test_sharding.py::test_cli_list_json_and_check"
+      ]
+    },
+    {
+      "id": "quality-flaky-governance",
+      "area": "perf_soak_and_test_governance",
+      "historical_fix": "Flaky tests are quarantined through an audited register requiring owner, issue, repro command, observation count and expiry; matching items receive non-strict xfail and expired/over-budget entries fail CI.",
+      "source": "spec #467 §10; ticket #492; dev/contracts/flaky_tests.json; dev/scripts/flaky_governance.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "gate",
+        "deterministic": true,
+        "mechanisms": [
+          "flaky_governance"
+        ],
+        "repro": "python dev/scripts/flaky_governance.py --check"
+      },
+      "verification": [
+        "tests/test_flaky_governance.py::test_committed_manifest_validates_and_has_governance_policy",
+        "tests/test_flaky_governance.py::test_valid_quarantine_entry_passes",
+        "tests/test_flaky_governance.py::test_missing_owner_issue_and_repro_command_are_rejected",
+        "tests/test_flaky_governance.py::test_expired_and_stale_quarantine_entries_are_rejected",
+        "tests/test_flaky_governance.py::test_missing_target_duplicates_and_budget_are_rejected",
+        "tests/test_flaky_governance.py::test_apply_quarantine_marks_only_listed_nodeids_as_non_strict_xfail",
+        "tests/test_flaky_governance.py::test_load_entries_for_pytest_honors_env_override",
+        "tests/test_flaky_governance.py::test_cli_json_reports_violations"
+      ]
+    },
+    {
+      "id": "quality-regression-coverage-audit",
+      "area": "contract_drift_gates",
+      "historical_fix": "Historical bug mapping is audited automatically for existing verification targets, deterministic scenario metadata, required fault/mechanism coverage and bidirectional coverage of every test function in the regression files.",
+      "source": "spec #467 §10; ticket #492; dev/scripts/check_regression_coverage.py",
+      "status": "covered",
+      "acceptance_area": "24",
+      "scenario": {
+        "kind": "gate",
+        "deterministic": true,
+        "mechanisms": [
+          "regression_coverage_audit"
+        ],
+        "repro": "python dev/scripts/check_regression_coverage.py --check"
+      },
+      "verification": [
+        "tests/test_regression_coverage_audit.py::test_committed_map_passes_audit_and_covers_all_required_scenarios",
+        "tests/test_regression_coverage_audit.py::test_audit_detects_uncovered_test_function_and_missing_targets",
+        "tests/test_regression_coverage_audit.py::test_audit_detects_missing_required_fault_and_mechanism",
+        "tests/test_regression_coverage_audit.py::test_audit_requires_deterministic_scenario_for_quality_areas",
+        "tests/test_regression_coverage_audit.py::test_cli_json_reports_success_and_failure",
+        "tests/test_regression_coverage_audit.py::test_fixture_map_copy_keeps_existing_entries_untouched"
+      ]
     }
-  ]
+  ],
+  "quality_gate_coverage": {
+    "ticket": 492,
+    "description": "Automated coverage contract for #492 quality gates: every required fault kind and governance mechanism must map to deterministic existing tests, and every test in the regression files must be mapped to a historical bug scenario.",
+    "quality_areas": [
+      "model_interleaving_faults",
+      "contract_drift_gates",
+      "perf_soak_and_test_governance"
+    ],
+    "required_fault_kinds": [
+      "sqlite_busy",
+      "commit_fail",
+      "crash_point",
+      "restart",
+      "lease_expiry",
+      "queue_overflow",
+      "migration_recovery"
+    ],
+    "required_mechanisms": [
+      "random_interleaving",
+      "contract_drift",
+      "perf_soak_gate",
+      "test_sharding",
+      "flaky_governance",
+      "regression_coverage_audit"
+    ],
+    "regression_files": [
+      "tests/runtime_model/test_random_interleavings.py",
+      "tests/runtime_model/test_fault_injection_quality.py",
+      "tests/test_quality_gates_contract.py",
+      "tests/test_perf_soak_gate.py",
+      "tests/test_test_sharding.py",
+      "tests/test_flaky_governance.py",
+      "tests/test_regression_coverage_audit.py"
+    ]
+  }
 }

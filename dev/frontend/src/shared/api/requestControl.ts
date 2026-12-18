@@ -26,6 +26,31 @@ export function isAbortError(err: unknown): boolean {
   return (err as { name?: unknown }).name === "AbortError";
 }
 
+/**
+ * Whether a failure is a request timeout (including 408/504 responses).
+ *
+ * `createRequestSignal` aborts with a `TimeoutError` DOMException, so hung
+ * requests surface as `TimeoutError`; gateways may surface the same condition
+ * as 408/504 `ApiError`. Timeouts are ambiguous: the mutation may have landed.
+ */
+export function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const record = err as {
+    name?: unknown;
+    message?: unknown;
+    reason?: unknown;
+    status?: unknown;
+  };
+  if (record.name === "TimeoutError") return true;
+  if (record.status === 408 || record.status === 504) return true;
+  if (record.name === "AbortError") {
+    const reason = record.reason as { name?: unknown } | undefined;
+    if (reason?.name === "TimeoutError") return true;
+    return typeof record.message === "string" && /超时|timeout/i.test(record.message);
+  }
+  return false;
+}
+
 export interface RequestSignal {
   signal: AbortSignal;
   cleanup: () => void;

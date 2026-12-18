@@ -45,8 +45,9 @@ export interface LessonHealth {
 
 export const lessonsApi = {
   // lessons
-  getLesson: (id: string): Promise<Lesson> =>
-    authFetch(`${BASE}/lessons/${encodeURIComponent(id)}`).then((r) => json<Lesson>(r)),
+  getLesson: (id: string, opts?: { signal?: AbortSignal }): Promise<Lesson> =>
+    authFetch(`${BASE}/lessons/${encodeURIComponent(id)}`, { signal: opts?.signal })
+      .then((r) => json<Lesson>(r)),
   updateLesson: (id: string, patch: {
     title?: string; tldr?: string; content?: string;
     fields?: Record<string, unknown>; tags?: string[]; repo?: string;
@@ -70,12 +71,15 @@ export const lessonsApi = {
         }
         return json(r);
       }),
-  listLessons: (status?: string, lifecycle?: string): Promise<Lesson[]> => {
+  listLessons: (
+    status?: string, lifecycle?: string, opts?: { signal?: AbortSignal },
+  ): Promise<Lesson[]> => {
     const params = new URLSearchParams();
     if (status) params.set("status", status);
     if (lifecycle) params.set("lifecycle", lifecycle);
     const qs = params.toString();
-    return authFetch(`${BASE}/lessons${qs ? `?${qs}` : ""}`).then((r) => json(r));
+    return authFetch(`${BASE}/lessons${qs ? `?${qs}` : ""}`, { signal: opts?.signal })
+      .then((r) => json(r));
   },
   lessonHealth: (): Promise<LessonHealth> =>
     authFetch(`${BASE}/lessons/health`).then((r) => json<LessonHealth>(r)),

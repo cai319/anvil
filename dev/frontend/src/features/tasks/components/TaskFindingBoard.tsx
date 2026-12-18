@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, type Finding, type FindingBoard, type FindingExportResult,
   type FindingSchema, type FindingSummary, type IssueTrackerSettings,
 } from "../../../app/api";
 import { isPageVisible, useLiveRefresh } from "../../../shared/live/useLiveRefresh";
+import { isAbortError } from "../../../shared/api/requestControl";
+import { createRequestScope } from "../../../shared/data/requestScope";
 import { matchesTaskEvent } from "../../../shared/live/refreshCoordinator";
 import { FindingDrawer, FINDING_STATUS_LABEL, riskLabel, severityLabel, sortFindings } from "./FindingDrawer";
 import { Icon } from "../../../shared/ui/Icon";
@@ -60,6 +62,7 @@ export function TaskFindingBoard({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tracker, setTracker] = useState<IssueTrackerSettings | null>(null);
+  const [trackerError, setTrackerError] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [exportResult, setExportResult] = useState<FindingExportResult | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -71,21 +74,36 @@ export function TaskFindingBoard({
   const [completeError, setCompleteError] = useState<string | null>(null);
   const [findingLimit, setFindingLimit] = useState(DEFAULT_LIST_LIMIT);
 
+  const schemaRef = useRef<FindingSchema | null>(null);
+  schemaRef.current = schema;
+  const onSummaryRef = useRef(onSummary);
+  onSummaryRef.current = onSummary;
+  const loadScope = useRef(createRequestScope());
+  const trackerScope = useRef(createRequestScope());
+
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
     setError(null);
-    Promise.all([
-      api.listFindings(taskId),
-      schema ? Promise.resolve(schema) : api.getFindingSchema(taskId),
-    ]).then(([data, s]) => {
-      setItems(data.items || []);
-      setSummary(data);
-      setSchema(s);
-      // 列表响应自带 summary；上送父级后，父级无需再单独拉 getFindingSummary。
-      onSummary?.(data);
-    }).catch((e) => setError(String(e)))
-      .finally(() => { if (!silent) setLoading(false); });
-  }, [taskId, schema, onSummary]);
+    const request = loadScope.current.begin();
+    api.listFindings(taskId, { signal: request.signal })
+      .then(async (data) => {
+        const s = schemaRef.current
+          ?? await api.getFindingSchema(taskId, { signal: request.signal });
+        if (!request.isCurrent()) return;
+        setItems(data.items || []);
+        setSummary(data);
+        setSchema(s);
+        // 列表响应自带 summary；上送父级后，父级无需再单独拉 getFindingSummary。
+        onSummaryRef.current?.(data);
+      })
+      .catch((error) => {
+        if (!request.isCurrent() || isAbortError(error)) return;
+        setError(String(error));
+      })
+      .finally(() => {
+        if (request.isCurrent() && !silent) setLoading(false);
+      });
+  }, [taskId]);
 
   useEffect(() => {
     setSelected(initialFindingId || null);
@@ -113,9 +131,23 @@ export function TaskFindingBoard({
   });
 
   useEffect(() => {
-    api.getIssueTrackerSettings()
-      .then(setTracker)
-      .catch(() => setTracker(null));
+    const request = trackerScope.current.begin();
+    setTrackerError(null);
+    api.getIssueTrackerSettings({ signal: request.signal })
+      .then((settings) => {
+        if (!request.isCurrent()) return;
+        setTracker(settings);
+      })
+      .catch((error) => {
+        if (!request.isCurrent() || isAbortError(error)) return;
+        setTracker(null);
+        setTrackerError(String(error));
+      });
+  }, []);
+
+  useEffect(() => () => {
+    loadScope.current.cancel();
+    trackerScope.current.cancel();
   }, []);
 
   const notifyChanged = () => {
@@ -333,6 +365,10 @@ export function TaskFindingBoard({
         </div>
       </div>
 
+      {trackerError && (
+        <p className="error">问题跟踪设置加载失败：{trackerError}</p>
+      )}
+
       {exportResult && (
         <div
           className={`finding-submit-result ${
@@ -518,7 +554,7 @@ export function TaskFindingBoard({
         </div>
       )}
 
-      {!completed && !autoPassed && items.length === 0 && (
+      {!loading && !error && !completed && !autoPassed && items.length === 0 && (
         <div className="finding-empty">
           <Icon name="shield" />
           {summary?.has_reviewers ? (
@@ -539,7 +575,7 @@ export function TaskFindingBoard({
         </div>
       )}
 
-      {items.length === 0 && completed && (
+      {!loading && !error && items.length === 0 && completed && (
         <div className="finding-empty is-done">
           <Icon name="shield" />
           <p>审查者已完成问题板：本任务未发现安全问题。</p>
@@ -626,7 +662,13 @@ export function TaskFindingBoard({
       )}
 
       {loading && <p className="muted">加载问题板…</p>}
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <p className="error">
+          {error}{" "}
+          <button type="button" className="small"
+            onClick={() => { load(); }}>重试</button>
+        </p>
+      )}
 
       {selected && (
         <FindingDrawer

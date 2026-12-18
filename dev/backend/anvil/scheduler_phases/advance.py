@@ -371,7 +371,7 @@ class AdvancePhases:
         真正的卡死由 monitor（进程/运行超时）与 step watchdog（nudge 上限）处理。
         """
         rows = conn.execute(
-            """SELECT s.lease_id
+            """SELECT s.lease_id, s.role_slug, s.fence_token
                  FROM workflow_steps s
                  JOIN runs r ON r.id=s.run_id
                  JOIN leases l ON l.id=s.lease_id AND l.status='active'
@@ -380,7 +380,10 @@ class AdvancePhases:
         renewed = False
         for row in rows:
             try:
-                leases.renew(conn, row["lease_id"], commit=False)
+                leases.renew(
+                    conn, row["lease_id"], commit=False,
+                    owner=row["role_slug"],
+                    fence=row["fence_token"])
                 renewed = True
             except ConflictError:
                 continue

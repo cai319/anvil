@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "ticket": 492,
+  "parent_spec": 467,
+  "description": "Fixed performance/soak CI gate: committed baselines, deterministic fixtures, tolerances and zero-anomaly soak requirements.",
+  "baseline": "scripts/benchmarks/baselines/quality-gate.json",
+  "source_baselines": {
+    "execution": "scripts/benchmarks/results/execution-baseline.json",
+    "slo": "scripts/benchmarks/results/slo-baseline.json",
+    "historical": "scripts/benchmarks/results/historical-baseline.json",
+    "p1_gate": "scripts/benchmarks/results/p1-gate.json"
+  },
+  "perf": {
+    "execution": {
+      "runs": 20,
+      "steps": 80,
+      "samples": 3,
+      "warmup": 1,
+      "tolerance": 5.0
+    },
+    "slo": {
+      "runs": 20,
+      "steps": 80,
+      "samples": 3,
+      "warmup": 1,
+      "tolerance": 9.0
+    },
+    "v18x_perf": {
+      "cycles": 50,
+      "repeats": 5,
+      "warmup": 1,
+      "budgets_ms": {
+        "cold_packet_p95_ms": 25.0,
+        "warm_packet_p95_ms": 20.0,
+        "spawn_p95_ms": 15.0,
+        "resume_p95_ms": 10.0,
+        "recovery_p95_ms": 10.0,
+        "rework_p95_ms": 25.0
+      }
+    }
+  },
+  "soak": {
+    "rounds": 2,
+    "ticks_per_round": 3,
+    "interval": 0,
+    "require_zero_anomalies": true
+  }
+}

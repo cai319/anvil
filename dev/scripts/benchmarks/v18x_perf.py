@@ -78,7 +78,8 @@ SLICE_COUNT = CYCLES * SLICES_PER_CYCLE  # 200
 REPEAT_ROUNDS = 5
 WARMUP_ROUNDS = 1
 ROLE = "developer"
-VERIFIER_ROLE = "tester"
+VERIFY_EXECUTOR_ROLE = "tester"
+VERIFIER_ROLE = "reviewer"
 MARKER_ROLE = "pm"
 
 # ---------------------------------------------------------------------------
@@ -161,7 +162,7 @@ def plan_document(cycles: int = CYCLES) -> dict:
             "entry_logical_step_id": "impl",
             "role_overrides": {
                 "impl": ROLE, "build": ROLE, "review": ROLE,
-                "verify": VERIFIER_ROLE,
+                "verify": VERIFY_EXECUTOR_ROLE,
             },
             "logical_steps": logical_steps,
         })

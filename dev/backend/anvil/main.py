@@ -35,6 +35,7 @@ from .api import (
 )
 from .db import PoolTimeoutError, close_pool, connect, open_conn
 from .deps import close_request_conn, token_is_valid
+from .api.errors import error_body, install_error_handlers
 from .services import background_jobs as background_jobs_service
 from .services import daemon as daemon_service
 from .services import eval_runner as eval_runner_service
@@ -239,14 +240,17 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
                     loopback = host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
                     if not config.AUTH_TOKEN and not loopback:
                         return JSONResponse(
-                            {"detail": "remote access requires ANVIL_AUTH_TOKEN"},
+                            error_body(
+                                403, "remote access requires ANVIL_AUTH_TOKEN"),
                             status_code=403,
                         )
                     token = request.headers.get("X-Anvil-Session")
                     if not token and path == "/api/v1/events":
                         token = request.query_params.get("token")
                     if not token:
-                        return JSONResponse({"detail": "missing X-Anvil-Session"}, status_code=401)
+                        return JSONResponse(
+                            error_body(401, "missing X-Anvil-Session"),
+                            status_code=401)
                     # Token validation queries the session table; run it in the
                     # request threadpool so a DB-pool wait never blocks the event
                     # loop (and every other coroutine on it).
@@ -254,13 +258,16 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
                         valid = await run_in_threadpool(
                             token_is_valid, request, token)
                     except PoolTimeoutError as exc:
+                        detail = str(exc) or "database busy; retry shortly"
                         return JSONResponse(
-                            {"detail": str(exc) or "database busy; retry shortly"},
+                            error_body(503, detail),
                             status_code=503,
                             headers={"Retry-After": "1"},
                         )
                     if not valid:
-                        return JSONResponse({"detail": "invalid X-Anvil-Session"}, status_code=401)
+                        return JSONResponse(
+                            error_body(401, "invalid X-Anvil-Session"),
+                            status_code=401)
             return await call_next(request)
         finally:
             # 请求级连接由鉴权首次打开、get_db 复用，响应结束后归还连接池。
@@ -558,6 +565,7 @@ def create_app(
         close_pool(path)
 
     app = FastAPI(title="Anvil", version=VERSION, lifespan=lifespan)
+    install_error_handlers(app)
     app.state.db_path = path
     app.state.test_auth = test_auth
     app.state.auth_token = config.AUTH_TOKEN
@@ -583,8 +591,9 @@ def create_app(
             request: Request, exc: PoolTimeoutError) -> JSONResponse:
         # The pool now waits only briefly by default; surface saturation as a
         # retryable 503 instead of a multi-second hang that ends in a 500.
+        detail = str(exc) or "database busy; retry shortly"
         return JSONResponse(
-            {"detail": str(exc) or "database busy; retry shortly"},
+            error_body(503, detail),
             status_code=503,
             headers={"Retry-After": "1"},
         )

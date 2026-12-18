@@ -729,8 +729,8 @@ export const workflowsApi = {
     reason: string; triggers?: string[]; proposed_decision?: string; proposed_feedback?: string;
   }): Promise<Workflow> =>
     req("POST", `/workflows/${wid}/steps/${sid}/escalate`, body).then((r) => json<Workflow>(r)),
-  getStepPacket: (wid: string, sid: string): Promise<StepPacketResponse> =>
-    authFetch(`${BASE}/workflows/${wid}/steps/${sid}/packet`)
+  getStepPacket: (wid: string, sid: string, opts?: { signal?: AbortSignal }): Promise<StepPacketResponse> =>
+    authFetch(`${BASE}/workflows/${wid}/steps/${sid}/packet`, { signal: opts?.signal })
       .then((r) => json<StepPacketResponse>(r)),
   refreshStepPacket: (wid: string, sid: string): Promise<{ packet: ReviewPacket; decisions: DecisionRecord[] }> =>
     req("POST", `/workflows/${wid}/steps/${sid}/packet/refresh`, {})

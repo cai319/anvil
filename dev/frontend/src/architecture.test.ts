@@ -72,6 +72,47 @@ describe("frontend feature + shared module boundaries", () => {
     }
   });
 
+
+  it("splits task-detail controllers by tab and large views into feature modules", () => {
+    for (const rel of [
+      "features/tasks/hooks/useTaskDetailCore.ts",
+      "features/tasks/hooks/useTaskDetailChatTab.ts",
+      "features/tasks/hooks/useTaskDetailWorkflowTab.ts",
+      "features/tasks/hooks/useTaskDetailArtifactsTab.ts",
+      "features/tasks/hooks/useTaskDetailData.ts",
+      "features/tasks/components/taskDetail/ChatComposer.tsx",
+      "features/tasks/components/taskDetail/ChatMessageItem.tsx",
+      "features/inbox/hooks/useInboxController.ts",
+      "features/inbox/components/InboxItemActions.tsx",
+      "features/inbox/components/InboxItemDetail.tsx",
+      "features/workflow/model/workflowGraphModel.ts",
+      "features/workflow/components/WorkflowGraphCanvas.tsx",
+      "features/workflow/components/WorkflowGraphDetail.tsx",
+    ]) {
+      expect(existsSync(join(SRC, rel)), rel).toBe(true);
+    }
+  });
+
+  it("keeps task-detail controller loaders free of catch-to-empty fallbacks", () => {
+    const files = [
+      "features/tasks/hooks/useTaskDetailData.ts",
+      "features/tasks/hooks/useTaskDetailCore.ts",
+      "features/tasks/hooks/useTaskDetailChatTab.ts",
+      "features/tasks/hooks/useTaskDetailWorkflowTab.ts",
+      "features/tasks/hooks/useTaskDetailArtifactsTab.ts",
+      "features/inbox/hooks/useInboxController.ts",
+      "features/tasks/hooks/useGateReviewPacket.ts",
+    ];
+    const violations = [];
+    for (const rel of files) {
+      const source = readFileSync(join(SRC, rel), "utf8");
+      if (/\.catch\(\s*\(\s*[^)]*\)\s*=>\s*(?:\{\s*\}|\[\]|null|\{\s*\})/.test(source)) {
+        violations.push(rel);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("keeps shared code free of unknown-cast escapes", () => {
     const violations = [];
     for (const file of walk(join(SRC, "shared"))) {

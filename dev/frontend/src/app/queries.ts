@@ -69,13 +69,13 @@ function readOptions(opts: QueryReadOptions | undefined, fallback: number) {
 }
 
 export const queries = {
-  roles: (opts?: { includeDeleted?: boolean }): Promise<Role[]> =>
+  roles: (opts?: { includeDeleted?: boolean; signal?: AbortSignal }): Promise<Role[]> =>
     queryFetch(queryKeys.roles(opts), () => api.listRoles(opts), {
       maxAgeMs: GLOBAL_LIST_MAX_AGE_MS,
     }),
 
-  roleRuntimes: (): Promise<RoleRuntimeStatus[]> =>
-    queryFetch(queryKeys.roleRuntimes(), () => api.listRoleRuntimes(), {
+  roleRuntimes: (opts?: { signal?: AbortSignal }): Promise<RoleRuntimeStatus[]> =>
+    queryFetch(queryKeys.roleRuntimes(), () => api.listRoleRuntimes(opts), {
       maxAgeMs: ROLE_RUNTIME_MAX_AGE_MS,
     }),
 
@@ -136,8 +136,10 @@ export const queries = {
       maxAgeMs: GLOBAL_LIST_MAX_AGE_MS,
     }),
 
-  inbox: (): Promise<{ count: number; notice_count: number; items: InboxItem[] }> =>
-    queryFetch(queryKeys.inbox(), () => api.getInbox(), {
+  inbox: (opts?: { signal?: AbortSignal }): Promise<{
+    count: number; notice_count: number; items: InboxItem[];
+  }> =>
+    queryFetch(queryKeys.inbox(), () => api.getInbox(opts), {
       maxAgeMs: INBOX_MAX_AGE_MS,
     }),
 

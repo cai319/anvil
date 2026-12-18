@@ -353,7 +353,7 @@ class Scheduler(
         try:
             conn.commit()
             return True
-        except sqlite3.Error:
+        except Exception:  # noqa: BLE001 — commit failure = phase failure, rollback
             logger.exception(
                 "scheduler phase %s.%s commit failed", domain, name)
             self._rollback(conn)
@@ -440,15 +440,20 @@ class Scheduler(
                             pass
                         if phase_failed:
                             phase_failures += 1
-                        self._phase_last_run[key] = cadence_now
-                        self._dirty_phases.discard(key)
-                        if key in dirty_generations:
-                            self._dirty_generation_seen[key] = (
-                                dirty_generations[key])
+                            # #470: rollback happened above; keep the phase
+                            # dirty and never advance run/seen markers so the
+                            # next tick retries it (even inside cadence).
+                            self._dirty_phases.add(key)
+                        else:
+                            self._phase_last_run[key] = cadence_now
+                            self._dirty_phases.discard(key)
+                            if key in dirty_generations:
+                                self._dirty_generation_seen[key] = (
+                                    dirty_generations[key])
                     phases_run += 1
                     if self._is_slow_phase(key):
                         slow_run.append(key)
-                    if dirty_hit:
+                    if dirty_hit or phase_failed:
                         dirty_run.append(key)
         finally:
             # 状态变化来源：本连接提交的行变更，或 orchestrator pump 推进的运行态。

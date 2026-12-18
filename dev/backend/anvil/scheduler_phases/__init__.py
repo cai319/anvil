@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 
 from .. import config
+from ..services.durable_recovery import SEMANTIC_FAILURE_CLASSES
 from ..services.failure_taxonomy import (
     NON_RETRYABLE_FAILURE_CLASSES, PROVIDER_LIMIT_FAILURE_CLASSES)
 from ..util import seconds_since
@@ -33,6 +34,8 @@ class RecoveryHelpersMixin:
         *PROVIDER_LIMIT_FAILURE_CLASSES,
         # #369: a per-Run token budget breach waits for a human decision.
         *NON_RETRYABLE_FAILURE_CLASSES,
+        # #470: unified semantic stops (spec/contract/permission/rework/...).
+        *SEMANTIC_FAILURE_CLASSES,
     }
 
     @staticmethod

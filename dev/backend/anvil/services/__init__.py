@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 
 _MODULES = frozenset({
-    "actions", "agent_inbox", "artifact_gate", "artifact_sync",
+    "actions", "access_control", "agent_inbox", "artifact_gate", "artifact_sync",
     "background_jobs",
     "blocker_escalation", "board", "brief_session",
     "check_ledger", "child_handoff", "child_tasks", "clarification",
@@ -55,7 +55,7 @@ _MODULES = frozenset({
     "step_recovery",
     "stuck_tasks", "subagent_hint", "subagent_tracker", "task_knowledge", "task_readiness",
     "task_cleanup", "task_workspace", "tasks",
-    "templates", "tokens", "tool_import", "tooling", "utility", "wake",
+    "templates", "tokens", "tool_import", "tooling", "use_cases", "utility", "wake",
     "wait_catalog", "wake_context", "weights", "work_items", "workflow", "workflow_common",
     "workflow_definition", "workflow_execution", "workflow_review",
     "workflow_revision", "workflow_state", "workspace", "workspace_knowledge",

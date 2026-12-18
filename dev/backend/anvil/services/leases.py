@@ -89,19 +89,104 @@ def acquire(conn: sqlite3.Connection, resource_type: str, resource_key: str, *,
     return _row(conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()) or {}
 
 
-def renew(conn: sqlite3.Connection, lease_id: str,
-          ttl_seconds: float | None = None, *, commit: bool = True) -> dict:
-    now = now_iso()
+def _credentials(row, *, owner=None, holder=None, run_id=None,
+                 fence=None, fence_token=None) -> None:
+    """Validate caller credentials against one lease row.
+
+    ``owner``/``holder`` may name the role holder or the bound run id; ``run_id``
+    must match the bound run when supplied; ``fence``/``fence_token`` must match
+    the monotonic fence. Omitting every credential keeps system/internal callers
+    working, but any supplied credential is enforced.
+    """
+    if row is None:
+        raise ConflictError("lease_not_active")
+    resource_key = str(row["resource_key"] or "")
+    expected_fence = fence if fence is not None else fence_token
+    if expected_fence is not None:
+        if int(expected_fence) != int(row["fence"]):
+            slo_metrics.note_lease(
+                "fence_violation", resource_type=row["resource_type"],
+                resource_key=resource_key, kind="fence_mismatch",
+                detail=f"token {expected_fence} != {row['fence']}")
+            raise ConflictError(
+                f"lease_fenced: {row['resource_type']} {resource_key} "
+                "fence mismatch")
+    caller_owner = owner if owner is not None else holder
+    if caller_owner is not None:
+        candidates = {
+            str(row["holder"] or ""), str(row["run_id"] or ""),
+            str(row["holder_type"] or ""),
+        }
+        if str(caller_owner) not in candidates:
+            slo_metrics.note_lease(
+                "owner_mismatch", resource_type=row["resource_type"],
+                resource_key=resource_key, kind="owner_mismatch",
+                detail=f"owner {caller_owner} != {row['holder']}/{row['run_id']}")
+            raise ConflictError(
+                f"lease_fenced: {row['resource_type']} {resource_key} "
+                f"owner mismatch: {caller_owner}")
+    if run_id is not None and row["run_id"]:
+        if str(row["run_id"]) != str(run_id):
+            slo_metrics.note_lease(
+                "owner_mismatch", resource_type=row["resource_type"],
+                resource_key=resource_key, kind="owner_mismatch",
+                detail=f"run {run_id} != {row['run_id']}")
+            raise ConflictError(
+                f"lease_fenced: {row['resource_type']} {resource_key} "
+                f"run changed: {row['run_id']}")
+
+
+def _load_active(conn: sqlite3.Connection, lease_id: str, *,
+                 operation: str, commit: bool) -> tuple[dict, bool]:
+    """Load an active lease; persist expiry if its TTL already elapsed."""
     row = conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
     if row is None or row["status"] != "active":
         slo_metrics.note_lease(
-            "renew_rejected", resource_type=(row["resource_type"] if row else None),
+            operation, resource_type=(row["resource_type"] if row else None),
             resource_key=(row["resource_key"] if row else None),
             kind="not_active")
+        if row is not None and row["status"] == "expired":
+            raise ConflictError(
+                f"lease_expired: {row['resource_type']} "
+                f"{row['resource_key']} lease expired")
         raise ConflictError(f"lease_not_active: {lease_id}")
-    conn.execute(
-        "UPDATE leases SET renewed_at=?, expires_at=? WHERE id=?",
-        (now, _expiry(_ttl(ttl_seconds)), lease_id))
+    expired = bool(row["expires_at"] and row["expires_at"] <= now_iso())
+    if expired:
+        conn.execute(
+            "UPDATE leases SET status='expired' WHERE id=? AND status='active'",
+            (lease_id,))
+        # Expiry is authoritative and must survive an outer rollback.
+        conn.commit()
+        slo_metrics.note_lease(
+            "expired", resource_type=row["resource_type"],
+            resource_key=row["resource_key"], kind="lease_expired",
+            detail=f"lease {lease_id} expired at {row['expires_at']}")
+        raise ConflictError(
+            f"lease_expired: {row['resource_type']} {row['resource_key']} "
+            "lease expired")
+    return dict(row), expired
+
+
+def renew(conn: sqlite3.Connection, lease_id: str,
+          ttl_seconds: float | None = None, *,
+          owner: str | None = None, holder: str | None = None,
+          run_id: str | None = None, fence: int | None = None,
+          fence_token: int | None = None,
+          commit: bool = True) -> dict:
+    row, _ = _load_active(conn, lease_id, operation="renew_rejected",
+                          commit=commit)
+    _credentials(row, owner=owner, holder=holder, run_id=run_id,
+                 fence=fence, fence_token=fence_token)
+    now = now_iso()
+    cur = conn.execute(
+        "UPDATE leases SET renewed_at=?, expires_at=? "
+        "WHERE id=? AND status='active' AND fence=?",
+        (now, _expiry(_ttl(ttl_seconds)), lease_id, int(row["fence"])))
+    if not cur.rowcount:
+        slo_metrics.note_lease(
+            "renew_rejected", resource_type=row["resource_type"],
+            resource_key=row["resource_key"], kind="fence_cas")
+        raise ConflictError(f"lease_fenced: {lease_id} changed while renewing")
     if commit:
         conn.commit()
     slo_metrics.note_lease(
@@ -111,27 +196,84 @@ def renew(conn: sqlite3.Connection, lease_id: str,
 
 
 def release(conn: sqlite3.Connection, lease_id: str | None,
-            status: str = "released", *, commit: bool = True) -> None:
+            status: str = "released", *,
+            owner: str | None = None, holder: str | None = None,
+            run_id: str | None = None, fence: int | None = None,
+            fence_token: int | None = None,
+            commit: bool = True) -> None:
     if not lease_id:
         return
-    row = conn.execute(
-        "SELECT resource_type, resource_key FROM leases WHERE id=?",
-        (lease_id,)).fetchone()
+    row = conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+    if row is None:
+        return
+    has_credentials = any(
+        value is not None
+        for value in (owner, holder, run_id, fence, fence_token))
+    if has_credentials:
+        if row["status"] != "active":
+            slo_metrics.note_lease(
+                "release_rejected", resource_type=row["resource_type"],
+                resource_key=row["resource_key"], kind="not_active")
+            if row["status"] == "expired":
+                raise ConflictError(
+                    f"lease_expired: {row['resource_type']} "
+                    f"{row['resource_key']} lease expired")
+            raise ConflictError(f"lease_not_active: {lease_id}")
+        if row["expires_at"] and row["expires_at"] <= now_iso():
+            conn.execute(
+                "UPDATE leases SET status='expired' WHERE id=? AND status='active'",
+                (lease_id,))
+            conn.commit()
+            slo_metrics.note_lease(
+                "expired", resource_type=row["resource_type"],
+                resource_key=row["resource_key"], kind="lease_expired")
+            raise ConflictError(
+                f"lease_expired: {row['resource_type']} {row['resource_key']} "
+                "lease expired")
+        _credentials(row, owner=owner, holder=holder, run_id=run_id,
+                     fence=fence, fence_token=fence_token)
     cur = conn.execute(
-        "UPDATE leases SET status=? WHERE id=? AND status='active'", (status, lease_id))
+        "UPDATE leases SET status=? WHERE id=? AND status='active'",
+        (status, lease_id))
     if commit:
         conn.commit()
     if cur.rowcount:
         slo_metrics.note_lease(
             "released" if status == "released" else "expired",
-            resource_type=(row["resource_type"] if row else None),
-            resource_key=(row["resource_key"] if row else None),
+            resource_type=row["resource_type"],
+            resource_key=row["resource_key"],
             kind=status)
+
+
+def complete(conn: sqlite3.Connection, lease_id: str, *,
+             owner: str | None = None, holder: str | None = None,
+             run_id: str | None = None, fence: int | None = None,
+             fence_token: int | None = None,
+             commit: bool = True) -> dict:
+    """Mark an active lease completed after owner+fence validation."""
+    row, _ = _load_active(conn, lease_id, operation="complete_rejected",
+                          commit=commit)
+    _credentials(row, owner=owner, holder=holder, run_id=run_id,
+                 fence=fence, fence_token=fence_token)
+    cur = conn.execute(
+        "UPDATE leases SET status='completed' "
+        "WHERE id=? AND status='active' AND fence=?",
+        (lease_id, int(row["fence"])))
+    if not cur.rowcount:
+        raise ConflictError(
+            f"lease_fenced: {row['resource_type']} {row['resource_key']} "
+            "changed while completing")
+    if commit:
+        conn.commit()
+    slo_metrics.note_lease(
+        "completed", resource_type=row["resource_type"],
+        resource_key=row["resource_key"])
+    return _row(conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()) or {}
 
 
 def assert_step(conn: sqlite3.Connection, step: dict,
                 run_id: str | None = None) -> None:
-    """Validate the step lease/fence when the step was dispatched with one."""
+    """Validate the step lease/fence/owner when dispatched with one."""
     lease_id = step.get("lease_id")
     if not lease_id:
         return
@@ -158,7 +300,23 @@ def assert_step(conn: sqlite3.Connection, step: dict,
             kind="fence_mismatch",
             detail=f"token {step.get('fence_token')} != {row['fence']}")
         raise ConflictError(f"lease_fenced: step {step.get('step_id')} fence mismatch")
-    if run_id and row["run_id"] and str(run_id) != str(row["run_id"]):
+    workflow_id = str(step.get("workflow_id") or "")
+    if workflow_id and str(row["resource_key"]) != f"{workflow_id}:{resource_key}":
+        slo_metrics.note_lease(
+            "fence_violation", resource_type="step", resource_key=resource_key,
+            kind="resource_mismatch",
+            detail=f"lease key {row['resource_key']} != {workflow_id}:{resource_key}")
+        raise ConflictError(
+            f"lease_fenced: step {step.get('step_id')} lease resource mismatch")
+    role = str(step.get("role_slug") or "")
+    if role and row["holder"] and str(row["holder"]) != role:
+        slo_metrics.note_lease(
+            "owner_mismatch", resource_type="step", resource_key=resource_key,
+            kind="owner_mismatch",
+            detail=f"role {role} != holder {row['holder']}")
+        raise ConflictError(
+            f"lease_fenced: step {step.get('step_id')} owner mismatch")
+    if run_id and row["run_id"] and str(row["run_id"]) != str(run_id):
         slo_metrics.note_lease(
             "owner_mismatch", resource_type="step", resource_key=resource_key,
             kind="owner_mismatch",
@@ -167,9 +325,16 @@ def assert_step(conn: sqlite3.Connection, step: dict,
 
 
 def bind_run(conn: sqlite3.Connection, lease_id: str | None,
-             run_id: str | None, *, commit: bool = False) -> None:
+             run_id: str | None, *, owner: str | None = None,
+             fence: int | None = None, commit: bool = False) -> None:
     if not lease_id or not run_id:
         return
+    if owner is not None or fence is not None:
+        row = conn.execute(
+            "SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+        if row is None or row["status"] != "active":
+            raise ConflictError(f"lease_not_active: {lease_id}")
+        _credentials(row, owner=owner, fence=fence)
     conn.execute("UPDATE leases SET run_id=? WHERE id=? AND status='active'",
                  (run_id, lease_id))
     if commit:

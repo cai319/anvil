@@ -235,9 +235,10 @@ export function isOnboardingRole(r: Role): boolean {
 
 export const rolesApi = {
   // roles
-  listRoles: (opts?: { includeDeleted?: boolean }): Promise<Role[]> =>
+  listRoles: (opts?: { includeDeleted?: boolean; signal?: AbortSignal }): Promise<Role[]> =>
     callOperation("list_roles_api_v1_roles_get", {
       query: { include_deleted: opts?.includeDeleted },
+      signal: opts?.signal,
     }),
   getRole: (slug: string): Promise<Role> => authFetch(`${BASE}/roles/${slug}`).then((r) => json<Role>(r)),
   getEffectiveConfig: (slug: string): Promise<Record<string, unknown>> =>
@@ -271,16 +272,17 @@ export const rolesApi = {
     req("PUT", `/roles/${slug}/runtime`, { id: runtimeId, effort }).then((r) => json<Role>(r)),
   getRoleRuntime: (slug: string): Promise<RoleRuntimeStatus> =>
     authFetch(`${BASE}/roles/${slug}/runtime`).then((r) => json<RoleRuntimeStatus>(r)),
-  listRoleRuntimes: (): Promise<RoleRuntimeStatus[]> =>
-    callOperation("list_role_runtimes_api_v1_roles_runtime_get")
-      .then((rows) => rows as RoleRuntimeStatus[]),
+  listRoleRuntimes: (opts?: { signal?: AbortSignal }): Promise<RoleRuntimeStatus[]> =>
+    callOperation("list_role_runtimes_api_v1_roles_runtime_get", {
+      signal: opts?.signal,
+    }).then((rows) => rows as RoleRuntimeStatus[]),
   listRoleSubagents: (slug: string, status?: string): Promise<SubagentRecord[]> => {
     const qs = status ? `?status=${encodeURIComponent(status)}` : "";
     return authFetch(`${BASE}/roles/${encodeURIComponent(slug)}/subagents${qs}`)
       .then((r) => json<SubagentRecord[]>(r));
   },
-  listRunSubagents: (runId: string): Promise<SubagentRecord[]> =>
-    authFetch(`${BASE}/runs/${encodeURIComponent(runId)}/subagents`)
+  listRunSubagents: (runId: string, opts?: { signal?: AbortSignal }): Promise<SubagentRecord[]> =>
+    authFetch(`${BASE}/runs/${encodeURIComponent(runId)}/subagents`, { signal: opts?.signal })
       .then((r) => json<SubagentRecord[]>(r)),
   resetRoleSession: (slug: string): Promise<{ slug: string; reset: string }> =>
     req("POST", `/roles/${slug}/session-reset`, {}).then((r) => json(r)),

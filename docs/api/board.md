@@ -56,12 +56,17 @@ No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `BoardDecomposeIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "goal": "string",
+  "workspace_id": "workspace-1",
+  "created_by": "string",
+  "template": "string"
+}
 ```
 
 #### Response
@@ -85,7 +90,7 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/board/drafts` — List Drafts
 
@@ -127,7 +132,7 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut[]`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/board/drafts` — Create Draft
 
@@ -135,23 +140,24 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut[]`
 - Tags: `board`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-agent（planner）或人提交工作流草案（P1-0 计划先行）。
-
-source_task 关联发起任务；approve 后子任务落其下并按依赖自动派发。
-agent 会话只能为自身绑定任务创建草案（防跨任务写入）。
-
 #### Parameters
 
 No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `BoardDraftCreateIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "goal": "string",
+  "tree": {},
+  "source_task": "string",
+  "workspace_id": "workspace-1",
+  "kind": "string"
+}
 ```
 
 #### Response
@@ -175,7 +181,7 @@ Success status: `201`, content type `application/json`, schema `BoardDraftOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/board/drafts/approve` — Approve Drafts
 
@@ -189,12 +195,19 @@ No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `BoardApproveIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "draft_ids": [
+    "string"
+  ],
+  "restart_running": true,
+  "restart_reason": "string",
+  "restart_note": "string"
+}
 ```
 
 #### Response
@@ -225,7 +238,7 @@ Success status: `200`, content type `application/json`, schema `BoardApproveOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/board/drafts/reject` — Reject Draft
 
@@ -239,12 +252,15 @@ No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `BoardRejectIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "draft_id": "draft-1",
+  "feedback": "string"
+}
 ```
 
 #### Response
@@ -265,7 +281,7 @@ Success status: `200`, content type `application/json`, schema `BoardRejectOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/board/drafts/validate` — Validate Draft
 
@@ -273,23 +289,24 @@ Success status: `200`, content type `application/json`, schema `BoardRejectOut`
 - Tags: `board`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-Dry-run the exact draft-creation constraints without writing.
-
-A planner must get ``ok`` here before creating the draft and asking a human
-to review it, so validation errors do not surface as approval-time 409s.
-
 #### Parameters
 
 No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `BoardDraftValidateIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "tree": {},
+  "source_task": "string",
+  "workspace_id": "workspace-1",
+  "kind": "string",
+  "goal": "string"
+}
 ```
 
 #### Response
@@ -306,7 +323,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/board/drafts/{did}` — Get Draft
 
@@ -345,7 +362,7 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `PATCH /api/v1/board/drafts/{did}` — Update Draft
 
@@ -361,12 +378,16 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut`
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `BoardDraftUpdateIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "tree": {},
+  "goal": "string",
+  "workspace_id": "workspace-1"
+}
 ```
 
 #### Response
@@ -390,15 +411,13 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/board/drafts/{did}/participants` — Draft Participants
 
 - Operation ID: `draft_participants_api_v1_board_drafts__did__participants_get`
 - Tags: `board`
 - **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
-
-审批前预览：workflow 角色与任务参与者的差异（add/missing/invalid）。
 
 #### Parameters
 
@@ -443,7 +462,7 @@ Success status: `200`, content type `application/json`, schema `BoardParticipant
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/board/templates` — List Templates
 
