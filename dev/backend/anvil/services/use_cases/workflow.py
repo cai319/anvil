@@ -391,16 +391,66 @@ def bind_workflow_roles(conn, principal: Principal | None, wid: str,
         raise Conflict(str(exc)) from exc
 
 
+def _split_plan_target(conn, wid: str,
+                       data: dict) -> tuple[str, str, dict]:
+    """Resolve optional target fields from the approved Loop contract."""
+    loop_item_id = str(data.get("loop_item_id") or "").strip()
+    producer = str(data.get("producer_slice_id") or "").strip()
+    raw_plan = data.get("plan")
+    if raw_plan is None and isinstance(data.get("cycles"), list):
+        raw_plan = {key: value for key, value in data.items()
+                    if key not in ("loop_item_id", "producer_slice_id")}
+    plan = raw_plan if isinstance(raw_plan, dict) else {}
+    if not loop_item_id or not producer:
+        ctx = split_plan_service.split_plan_context(conn, wid)
+        candidates = [
+            loop for loop in ctx["loops"]
+            if loop["cycles_source"]["kind"] == "from_step"
+        ]
+        match = None
+        if loop_item_id:
+            match = next((
+                loop for loop in candidates
+                if loop_item_id in (
+                    loop["loop_item_id"], loop["step_id"], loop["loop_key"])
+            ), None)
+        elif len(candidates) == 1:
+            match = candidates[0]
+        if match is not None:
+            loop_item_id = loop_item_id or match["step_id"] or ""
+            producer = producer or match["split_plan_producer_step_id"] or ""
+    return loop_item_id, producer, plan
+
+
+def split_plan_context(conn, principal: Principal | None, wid: str) -> dict:
+    """Read-only Split Planner context: approved Loop Body Logical Steps."""
+    try:
+        return split_plan_service.split_plan_context(conn, wid)
+    except LookupError as exc:
+        raise NotFound(str(exc)) from exc
+
+
+def list_cycle_split_plans(conn, principal: Principal | None, wid: str,
+                           loop_item_id: str | None = None) -> dict:
+    """List Split Plans for a workflow (newest first, with cycles/materials)."""
+    try:
+        plans = split_plan_service.list_split_plans(
+            conn, wid, loop_item_id=loop_item_id)
+    except LookupError as exc:
+        raise NotFound(str(exc)) from exc
+    except ConflictError as exc:
+        raise Conflict(str(exc)) from exc
+    return {"workflow_id": wid, "plans": plans}
+
+
 def submit_cycle_split_plan(conn, principal: Principal | None, wid: str,
                             body) -> dict:
     data = inputs.payload(body)
     try:
         with UnitOfWork(conn).transaction():
+            loop_item_id, producer, plan = _split_plan_target(conn, wid, data)
             return split_plan_service.submit_split_plan(
-                conn, wid,
-                str(data.get("loop_item_id") or ""),
-                str(data.get("producer_slice_id") or ""),
-                data.get("plan") or {},
+                conn, wid, loop_item_id, producer, plan,
                 created_by=(principal.role if principal else None) or "role")
     except LookupError as exc:
         raise NotFound(str(exc)) from exc

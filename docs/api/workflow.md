@@ -8,7 +8,7 @@
 
 工作流定义、步骤/Slice 推进、修订审批、暂停/终止与上下文包。
 
-- Operations: 50
+- Operations: 52
 
 ## State transitions
 
@@ -1150,6 +1150,41 @@ Success status: `200`, content type `application/json`, schema `object`
 |---|---|---|
 | `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
+### `GET /api/v1/workflows/{wid}/cycle-split-plans` — List Cycle Split Plans
+
+- Operation ID: `list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get`
+- Tags: `workflow`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+List Split Plans for a workflow (newest first, with cycles/materials).
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `wid` | path | yes | `string` | - |
+| `loop_item_id` | query | no | `string \| null` | - |
+
+#### Request
+
+No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `object`
+
+**Response example**
+
+```json
+{}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
 ### `POST /api/v1/workflows/{wid}/cycle-split-plans` — Submit Cycle Split Plan
 
 - Operation ID: `submit_cycle_split_plan_api_v1_workflows__wid__cycle_split_plans_post`
@@ -1727,6 +1762,40 @@ Success status: `200`, content type `application/json`, schema `WorkflowSlicesOu
   ],
   "done_count": 1
 }
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `GET /api/v1/workflows/{wid}/split-plan-context` — Get Split Plan Context
+
+- Operation ID: `get_split_plan_context_api_v1_workflows__wid__split_plan_context_get`
+- Tags: `workflow`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+Read-only Split Planner context: approved Loop Body Logical Steps.
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `wid` | path | yes | `string` | - |
+
+#### Request
+
+No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `object`
+
+**Response example**
+
+```json
+{}
 ```
 
 #### Errors

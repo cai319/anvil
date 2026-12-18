@@ -36,6 +36,9 @@ function step(overrides: Partial<WorkflowSummaryStep> = {}): WorkflowSummaryStep
     waiting_for_human: false,
     waiting_reason: null,
     waiting_since: null,
+    ready: false,
+    blocked_reason: null,
+    blocked: null,
     ...overrides,
   };
 }

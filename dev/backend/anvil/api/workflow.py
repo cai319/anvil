@@ -462,6 +462,22 @@ def bind_workflow_roles(wid: str, body: BindRolesIn, conn=Depends(get_db),
         conn, principal_of(auth), wid, body)
 
 
+@router.get("/workflows/{wid}/split-plan-context", response_model=dict)
+def get_split_plan_context(wid: str, conn=Depends(get_db),
+                           auth: Auth = Depends(get_auth)):
+    """Read-only Split Planner context: approved Loop Body Logical Steps."""
+    return workflow_use_cases.split_plan_context(
+        conn, principal_of(auth), wid)
+
+
+@router.get("/workflows/{wid}/cycle-split-plans", response_model=dict)
+def list_cycle_split_plans(wid: str, loop_item_id: str | None = None,
+                           conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """List Split Plans for a workflow (newest first, with cycles/materials)."""
+    return workflow_use_cases.list_cycle_split_plans(
+        conn, principal_of(auth), wid, loop_item_id=loop_item_id)
+
+
 @router.post("/workflows/{wid}/cycle-split-plans", status_code=201,
              response_model=dict)
 def submit_cycle_split_plan(wid: str, body: CycleSplitPlanIn,

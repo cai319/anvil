@@ -3222,6 +3222,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/{wid}/split-plan-context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Split Plan Context
+         * @description Read-only Split Planner context: approved Loop Body Logical Steps.
+         */
+        get: operations["get_split_plan_context_api_v1_workflows__wid__split_plan_context_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/{wid}/cycle-split-plans": {
         parameters: {
             query?: never;
@@ -3229,7 +3249,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List Cycle Split Plans
+         * @description List Split Plans for a workflow (newest first, with cycles/materials).
+         */
+        get: operations["list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get"];
         put?: never;
         /** Submit Cycle Split Plan */
         post: operations["submit_cycle_split_plan_api_v1_workflows__wid__cycle_split_plans_post"];
@@ -18416,6 +18440,17 @@ export interface components {
             waiting_reason?: string | null;
             /** Waiting Since */
             waiting_since?: string | null;
+            /**
+             * Ready
+             * @default false
+             */
+            ready: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
+            /** Blocked */
+            blocked?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** WorkflowSlicesOut */
         WorkflowSlicesOut: {
@@ -18593,6 +18628,17 @@ export interface components {
             artifact_verification?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Ready
+             * @default false
+             */
+            ready: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
+            /** Blocked */
+            blocked?: {
+                [key: string]: unknown;
+            } | null;
             /** Blocked By */
             blocked_by?: components["schemas"]["StepDelegationBlockOut"][];
             /** Diff Stats */
@@ -18725,6 +18771,17 @@ export interface components {
             waiting_reason?: string | null;
             /** Waiting Since */
             waiting_since?: string | null;
+            /**
+             * Ready
+             * @default false
+             */
+            ready: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
+            /** Blocked */
+            blocked?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * WorkflowSummaryOut
@@ -26522,6 +26579,80 @@ export interface operations {
                 "application/json": components["schemas"]["BindRolesIn"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_split_plan_context_api_v1_workflows__wid__split_plan_context_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get: {
+        parameters: {
+            query?: {
+                loop_item_id?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
