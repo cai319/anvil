@@ -62,7 +62,7 @@
 | `definition_schema_version` | `2` |
 | `api_version` | `v1.8x` |
 | `event_schema_version` | `2` |
-| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；v1.88.0 线为 `1.87.7` 起始基座） |
+| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；v1.88.0 线为 `1.88.0`） |
 | `conversion_required` | v4/更早为 `true`；v5 为 `false` |
 | `conversion_status` | `requires-1.8x-conversion` / `up-to-date` |
 | `migration_state` | schema/migration registry 状态：`up_to_date` / `pending` / `failed` / `requires_conversion` / `newer` |

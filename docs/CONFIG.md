@@ -411,3 +411,4 @@
 - `feature.role_rsi_evaluation` — removed in v1.88.0: compatibility no-op; delete the feature.role_rsi_evaluation setting.
 - `feature.role_rsi_replay_l2` — removed in v1.88.0: reserved no-op; delete the feature.role_rsi_replay_l2 setting.
 - `feature.acceptance_step` — removed in v1.88.0 (#481): accepts_task dual path is removed; delete the feature.acceptance_step setting.
+- `feature.clarify_ledger_ui` — removed legacy UI switch: clarification ledger details are always available; delete the feature.clarify_ledger_ui setting.

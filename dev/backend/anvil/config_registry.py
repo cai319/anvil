@@ -501,6 +501,9 @@ REMOVED_FEATURE_KEYS: dict[str, str] = {
     "acceptance_step": (
         "removed in v1.88.0 (#481): accepts_task dual path is removed; "
         "delete the feature.acceptance_step setting."),
+    "clarify_ledger_ui": (
+        "removed legacy UI switch: clarification ledger details are always "
+        "available; delete the feature.clarify_ledger_ui setting."),
 }
 
 _BY_ENV: dict[str, ConfigEntry] = {e.env: e for e in ENTRIES if e.env}
