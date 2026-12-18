@@ -4,9 +4,6 @@ import {
 } from "../../../app/api";
 import { classifyActionFailure } from "../../../shared/domain/actionOutcomes";
 import {
-  acceptanceNotice, decisionApproveLabel, decisionCardTitle,
-} from "../model/acceptanceStep";
-import {
   buildGateSubmission, gateInitialReworkTargets, gateReworkChoices,
   initialManualVerdicts, validateGateSubmission,
   type GateManualVerdict,
@@ -64,7 +61,6 @@ export function useGateReviewPacket({
   const authority = resolveDecisionAuthority(step, packet);
   const stale = Boolean(data?.can_decide.stale_evidence);
   const isDecision = step?.kind === "decision";
-  const acceptanceCopy = acceptanceNotice(step);
   const manualItems = useMemo(
     () => (packet?.acceptance ?? []).filter(
       (item) => item.source === "manual" && item.id),
@@ -195,7 +191,6 @@ export function useGateReviewPacket({
     authority,
     stale,
     isDecision,
-    acceptanceCopy,
     manualItems,
     planReview,
     artifact,
@@ -216,7 +211,7 @@ export function useGateReviewPacket({
     submitBusy: mutation.isBusy("submit"),
     submit,
     refreshPacket,
-    decisionTitle: decisionCardTitle(step),
-    decisionApproveLabel: decisionApproveLabel(step),
+    decisionTitle: "人工决策",
+    decisionApproveLabel: "批准决策",
   };
 }

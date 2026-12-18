@@ -360,7 +360,7 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
     replace_active=True：先 abandon 旧 planner run，再新建（角色建议审批后的重规划）。
     """
     from ..graph.render import (
-        ACCEPTANCE_STEP_PROTOCOL, PLANNING_PROTOCOL, REVISION_PROTOCOL,
+        PLANNING_PROTOCOL, REVISION_PROTOCOL,
     )
 
     if planner == roles_service.ONBOARDING_SLUG:
@@ -403,10 +403,6 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
         PLAN_MARKER + "\n"
         + PLANNING_PROTOCOL
     )
-    # #293: rollout gate. The flag-off prompt must be byte-identical to before
-    # the acceptance-step feature, so this block is opt-in only.
-    if getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        prompt += "\n\n" + ACCEPTANCE_STEP_PROTOCOL
     prompt += "\n\n" + REVISION_PROTOCOL
     if extra_constraint.strip():
         prompt += "\n\n## 规划约束（必须遵守）\n" + extra_constraint.strip()

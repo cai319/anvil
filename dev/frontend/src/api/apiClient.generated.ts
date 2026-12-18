@@ -191,6 +191,7 @@ export type ApiOperationId =
   | "get_proposal_api_v1_runtime_proposals__proposal_id__get"
   | "get_reconcile_api_v1_system_reconcile_get"
   | "get_release_api_v1_workflows__wid__releases__release_id__get"
+  | "get_rework_packets_api_v1_workflows__wid__rework_packets_get"
   | "get_role_api_v1_roles__slug__get"
   | "get_run_api_v1_runs__rid__get"
   | "get_runtime_api_v1_runtimes__rid__get"
@@ -277,6 +278,7 @@ export type ApiOperationId =
   | "list_task_knowledge_api_v1_tasks__tid__knowledge_get"
   | "list_task_knowledge_cards_api_v1_knowledge_task_cards_get"
   | "list_task_planning_feedback_api_v1_tasks__task_id__planning_feedback_get"
+  | "list_task_rework_packets_api_v1_tasks__tid__rework_packets_get"
   | "list_task_subagents_api_v1_tasks__tid__subagents_get"
   | "list_task_workflows_api_v1_tasks__tid__workflows_get"
   | "list_tasks_api_v1_tasks_get"
@@ -706,6 +708,7 @@ export interface OperationRequestBodies {
   "get_proposal_api_v1_runtime_proposals__proposal_id__get": never;
   "get_reconcile_api_v1_system_reconcile_get": never;
   "get_release_api_v1_workflows__wid__releases__release_id__get": never;
+  "get_rework_packets_api_v1_workflows__wid__rework_packets_get": never;
   "get_role_api_v1_roles__slug__get": never;
   "get_run_api_v1_runs__rid__get": never;
   "get_runtime_api_v1_runtimes__rid__get": never;
@@ -792,6 +795,7 @@ export interface OperationRequestBodies {
   "list_task_knowledge_api_v1_tasks__tid__knowledge_get": never;
   "list_task_knowledge_cards_api_v1_knowledge_task_cards_get": never;
   "list_task_planning_feedback_api_v1_tasks__task_id__planning_feedback_get": never;
+  "list_task_rework_packets_api_v1_tasks__tid__rework_packets_get": never;
   "list_task_subagents_api_v1_tasks__tid__subagents_get": never;
   "list_task_workflows_api_v1_tasks__tid__workflows_get": never;
   "list_tasks_api_v1_tasks_get": never;
@@ -1209,6 +1213,7 @@ export interface OperationResponses {
   "get_proposal_api_v1_runtime_proposals__proposal_id__get": components["schemas"]["RuntimeProposalOut"];
   "get_reconcile_api_v1_system_reconcile_get": components["schemas"]["ReconcileReportOut"];
   "get_release_api_v1_workflows__wid__releases__release_id__get": Record<string, unknown>;
+  "get_rework_packets_api_v1_workflows__wid__rework_packets_get": Record<string, unknown>;
   "get_role_api_v1_roles__slug__get": components["schemas"]["RoleOut"];
   "get_run_api_v1_runs__rid__get": components["schemas"]["RunOut"];
   "get_runtime_api_v1_runtimes__rid__get": components["schemas"]["RuntimeOut"];
@@ -1295,6 +1300,7 @@ export interface OperationResponses {
   "list_task_knowledge_api_v1_tasks__tid__knowledge_get": Array<components["schemas"]["TaskKnowledgeOut"]>;
   "list_task_knowledge_cards_api_v1_knowledge_task_cards_get": components["schemas"]["TaskKnowledgePageOut"];
   "list_task_planning_feedback_api_v1_tasks__task_id__planning_feedback_get": components["schemas"]["PlanningFeedbackListOut"];
+  "list_task_rework_packets_api_v1_tasks__tid__rework_packets_get": Record<string, unknown>;
   "list_task_subagents_api_v1_tasks__tid__subagents_get": Array<components["schemas"]["SubagentRecordOut"]>;
   "list_task_workflows_api_v1_tasks__tid__workflows_get": Array<components["schemas"]["WorkflowHistoryOut"]>;
   "list_tasks_api_v1_tasks_get": Array<components["schemas"]["TaskOut"]>;
@@ -1712,6 +1718,7 @@ export interface OperationPathParams {
   "get_proposal_api_v1_runtime_proposals__proposal_id__get": { "proposal_id": string; };
   "get_reconcile_api_v1_system_reconcile_get": Record<string, never>;
   "get_release_api_v1_workflows__wid__releases__release_id__get": { "wid": string; "release_id": string; };
+  "get_rework_packets_api_v1_workflows__wid__rework_packets_get": { "wid": string; };
   "get_role_api_v1_roles__slug__get": { "slug": string; };
   "get_run_api_v1_runs__rid__get": { "rid": string; };
   "get_runtime_api_v1_runtimes__rid__get": { "rid": string; };
@@ -1798,6 +1805,7 @@ export interface OperationPathParams {
   "list_task_knowledge_api_v1_tasks__tid__knowledge_get": { "tid": string; };
   "list_task_knowledge_cards_api_v1_knowledge_task_cards_get": Record<string, never>;
   "list_task_planning_feedback_api_v1_tasks__task_id__planning_feedback_get": { "task_id": string; };
+  "list_task_rework_packets_api_v1_tasks__tid__rework_packets_get": { "tid": string; };
   "list_task_subagents_api_v1_tasks__tid__subagents_get": { "tid": string; };
   "list_task_workflows_api_v1_tasks__tid__workflows_get": { "tid": string; };
   "list_tasks_api_v1_tasks_get": Record<string, never>;
@@ -2215,6 +2223,7 @@ export interface OperationQueryParams {
   "get_proposal_api_v1_runtime_proposals__proposal_id__get": Record<string, never>;
   "get_reconcile_api_v1_system_reconcile_get": Record<string, never>;
   "get_release_api_v1_workflows__wid__releases__release_id__get": Record<string, never>;
+  "get_rework_packets_api_v1_workflows__wid__rework_packets_get": Record<string, never>;
   "get_role_api_v1_roles__slug__get": Record<string, never>;
   "get_run_api_v1_runs__rid__get": Record<string, never>;
   "get_runtime_api_v1_runtimes__rid__get": Record<string, never>;
@@ -2301,6 +2310,7 @@ export interface OperationQueryParams {
   "list_task_knowledge_api_v1_tasks__tid__knowledge_get": { "include_subtasks"?: boolean; "deep"?: boolean; };
   "list_task_knowledge_cards_api_v1_knowledge_task_cards_get": { "status"?: string | null; "workspace_id"?: string | null; "q"?: string | null; "limit"?: number; "offset"?: number; };
   "list_task_planning_feedback_api_v1_tasks__task_id__planning_feedback_get": { "limit"?: number; };
+  "list_task_rework_packets_api_v1_tasks__tid__rework_packets_get": Record<string, never>;
   "list_task_subagents_api_v1_tasks__tid__subagents_get": { "status"?: string | null; "limit"?: number; };
   "list_task_workflows_api_v1_tasks__tid__workflows_get": Record<string, never>;
   "list_tasks_api_v1_tasks_get": { "status"?: string | null; "assignee"?: string | null; "workspace_id"?: string | null; "type"?: string | null; "tag"?: string | null; "parent_id"?: string | null; "include_archived"?: boolean; "archived_only"?: boolean; };
@@ -3834,6 +3844,13 @@ export const API_OPERATIONS = {
     summary: "Get Release",
     idempotency: "idempotent",
   },
+  "get_rework_packets_api_v1_workflows__wid__rework_packets_get": {
+    method: "get",
+    path: "/api/v1/workflows/{wid}/rework-packets",
+    tags: ["workflow"],
+    summary: "Get Rework Packets",
+    idempotency: "idempotent",
+  },
   "get_role_api_v1_roles__slug__get": {
     method: "get",
     path: "/api/v1/roles/{slug}",
@@ -4434,6 +4451,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/tasks/{task_id}/planning-feedback",
     tags: ["planning-feedback"],
     summary: "List Task Planning Feedback",
+    idempotency: "idempotent",
+  },
+  "list_task_rework_packets_api_v1_tasks__tid__rework_packets_get": {
+    method: "get",
+    path: "/api/v1/tasks/{tid}/rework-packets",
+    tags: ["tasks"],
+    summary: "List Task Rework Packets",
     idempotency: "idempotent",
   },
   "list_task_subagents_api_v1_tasks__tid__subagents_get": {

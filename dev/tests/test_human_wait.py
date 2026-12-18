@@ -12,7 +12,6 @@ Signals:
   S5 pending slice-level ``decision_requests`` row
   S6 legacy role->human mention with no human activity after it
   S7 issue board completed with at least one ``submitted`` finding
-  S8 acceptance step (``accepts_task``) with a pending human packet
   S9 failed step escalated after exhausting reworks (``rework_escalated``)
 """
 from __future__ import annotations
@@ -196,19 +195,6 @@ def _seed_s7(conn):
     _finding(conn, status="submitted")
 
 
-ACCEPTS_TASK_DEF = {
-    "steps": [{"id": "S1", "title": "最终验收", "accepts_task": True,
-               "kind": "decision"}],
-}
-
-
-def _seed_s8(conn):
-    _task(conn)
-    _workflow(conn, definition=ACCEPTS_TASK_DEF)
-    _step(conn, status="submitted", kind="decision")
-    _packet(conn)
-
-
 def _seed_s9(conn):
     _task(conn)
     _workflow(conn)
@@ -227,15 +213,12 @@ SIGNAL_CASES = [
     pytest.param(_seed_s5, "slice_decision", id="S5-pending-slice-decision"),
     pytest.param(_seed_s6, "mention", id="S6-legacy-human-mention"),
     pytest.param(_seed_s7, "findings", id="S7-completed-board-submitted-finding"),
-    pytest.param(_seed_s8, "acceptance", id="S8-acceptance-pending-packet"),
     pytest.param(_seed_s9, "decision", id="S9-rework-escalated-step"),
 ]
 
 
 @pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
 def test_latest_workflow_awaiting_human_signal(conn, seed, reason):
-    if reason == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     result = human_wait.task_awaiting_human(conn, _task_model(conn))
     assert result.awaiting is True
@@ -253,44 +236,14 @@ def test_rework_escalated_step_waits_for_human_decision(conn):
 @pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
 def test_task_read_model_exposes_awaiting_human(conn, seed, reason):
     """The read model calls the shared predicate and exposes its result."""
-    if reason == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     task = tasks_service.get(conn, "T1")
     assert task["awaiting_human"] is True
     assert task["awaiting_human_reason"] == reason
 
 
-def test_acceptance_signal_is_gated_by_feature_flag(conn):
-    """#293: flag off keeps the ordinary decision reason and hides the label."""
-    config.ACCEPTANCE_STEP_ENABLED = False
-    _seed_s8(conn)
-    result = human_wait.task_awaiting_human(conn, _task_model(conn))
-    assert result.awaiting is True
-    assert result.reason == "decision"
-    assert human_wait.pending_acceptance_packets(conn) == []
-
-
-def test_pending_acceptance_packets_expose_accepts_task_when_enabled(conn):
-    config.ACCEPTANCE_STEP_ENABLED = True
-    _seed_s8(conn)
-    packets = human_wait.pending_acceptance_packets(conn)
-    assert len(packets) == 1
-    assert packets[0]["accepts_task"] is True
-
-
-def test_pending_decision_packets_hide_accepts_task_when_flag_off(conn):
-    config.ACCEPTANCE_STEP_ENABLED = False
-    _seed_s8(conn)
-    packets = human_wait.pending_decision_packets(conn)
-    assert len(packets) == 1
-    assert packets[0]["accepts_task"] is False
-
-
 @pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
 def test_task_list_uses_batched_predicate(conn, seed, reason):
-    if reason == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     tasks = tasks_service.list_all(conn)
     by_id = {t["id"]: t for t in tasks}
@@ -525,8 +478,6 @@ def test_workflow_predicate_does_not_exempt_finished_task(conn):
 @pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
 def test_scalar_and_batch_folds_agree_for_every_signal(conn, seed, reason):
     """Both entry points must fold the same catalogue for every signal."""
-    if reason == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     tasks = tasks_service.list_all(conn)
     by_id = {t["id"]: t for t in tasks}
@@ -603,22 +554,6 @@ def test_evaluate_returns_nothing_for_an_empty_id_list(conn):
     assert human_wait.evaluate_task_signals(conn, []) == {}
 
 
-def test_acceptance_outranks_a_generic_decision_packet(conn):
-    config.ACCEPTANCE_STEP_ENABLED = True
-    _task(conn)
-    _workflow(conn, definition=ACCEPTS_TASK_DEF)
-    _step(conn, step_id="S1", status="running", kind="decision")
-    _step(conn, step_id="S2", status="running", kind="decision")
-    _packet(conn, pid="P-accept", step_id="S1")
-    _packet(conn, pid="P-plain", step_id="S2")
-
-    assert human_wait.task_awaiting_human(
-        conn, _task_model(conn)).signal == "acceptance"
-    batch = human_wait.task_awaiting_human_batch(
-        conn, tasks_service.list_all(conn))
-    assert batch["T1"].signal == "acceptance"
-
-
 def test_gate_outranks_a_pending_slice_decision(conn):
     _task(conn); _workflow(conn)
     _step(conn, step_id="S1", status="submitted", gate=1)
@@ -666,15 +601,6 @@ def test_s6_signal_ignores_out_of_scope_human_activity(conn):
 
     assert result.awaiting is True
     assert result.reason == "mention"
-
-
-def test_acceptance_step_without_pending_packet_is_not_waiting(conn):
-    """S8 only fires when the acceptance step actually waits on a human."""
-    _task(conn)
-    _workflow(conn, definition=ACCEPTS_TASK_DEF)
-    _step(conn, status="running", kind="decision")
-    assert human_wait.task_awaiting_human(
-        conn, _task_model(conn)).awaiting is False
 
 
 # ---------------------------------------------------------------------------
@@ -820,21 +746,6 @@ def test_inbox_gate_and_decision_items_still_surface(conn):
     kinds = {i["id"]: i["kind"] for i in items}
     assert kinds.get("gate:W1:G1") == "gate"
     assert kinds.get("decision:W1:D1") == "decision"
-
-
-def test_inbox_acceptance_decision_makes_completion_consequence_clear(conn):
-    """#292: the acceptance packet copy says passing closes the task."""
-    from anvil.services import inbox
-
-    config.ACCEPTANCE_STEP_ENABLED = True
-    _seed_s8(conn)
-    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "decision"]
-    assert len(items) == 1
-    item = items[0]
-    assert "最终验收" in item["title"]
-    assert "通过即结项" in item["title"]
-    assert "通过即结项" in item["detail"]
-    assert item["meta"]["accepts_task"] is True
 
 
 # ---------------------------------------------------------------------------

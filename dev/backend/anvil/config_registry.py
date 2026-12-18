@@ -379,7 +379,6 @@ ENTRIES: tuple[ConfigEntry, ...] = (
     _e('ANVIL_LOOP_CARRY_SUMMARY_MAX_TOKENS', 'ANVIL_LOOP_CARRY_SUMMARY_MAX_TOKENS', 'LOOP_CARRY_SUMMARY_MAX_TOKENS', 'int', 500, choices=(), owner='context', scope='process', consumer='anvil.services.context_engine', test='tests/test_config_registry.py', summary='loop carry summary max tokens'),
     _e('ANVIL_CONTEXT_HANDOFF_MAX_ITEMS', 'ANVIL_CONTEXT_HANDOFF_MAX_ITEMS', 'CONTEXT_HANDOFF_MAX_ITEMS', 'int', 10, choices=(), owner='context', scope='process', consumer='anvil.services.context_engine', test='tests/test_config_registry.py', summary='恢复会话 handoff 预算：按最新事件反向选取，条目与总字符双上限。'),
     _e('ANVIL_CONTEXT_HANDOFF_MAX_CHARS', 'ANVIL_CONTEXT_HANDOFF_MAX_CHARS', 'CONTEXT_HANDOFF_MAX_CHARS', 'int', 2000, choices=(), owner='context', scope='process', consumer='anvil.services.context_engine', test='tests/test_config_registry.py', summary='context handoff max chars'),
-    _f('ANVIL_ACCEPTANCE_STEP', 'ACCEPTANCE_STEP_ENABLED', 'bool', False, FeatureMeta(key='acceptance_step', title='显式验收步骤（model A）', summary='终止 decision 步骤声明 accepts_task；人工批准即任务验收，直接 done。', description='开启后：工作流定义可在终止静态 decision 步骤（kind=decision，authority=human|joint）声明 accepts_task。人工批准该步骤前先做与任务终审相同的就绪检查（问题板就绪：完成或空板无 reviewer 自动放行，gating findings 已决、无未完成子任务、无其他 running workflow）；就绪则任务直接 done，驳回仍走 on_reject 返工，joint 下 AI 只记录建议。关闭后：批准 decision 步骤仍按旧路径进入任务级最终评审；已通过验收的任务保持 done（有审计）。', category='workflow'), owner='platform', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='v1.8x #291：显式验收步骤（accepts_task）。默认关闭：批准终止 decision 步骤 仍按旧路径收口到任务级最终评审。'),
     _e('ANVIL_ROLE_SNAPSHOT_PINNING', 'ANVIL_ROLE_SNAPSHOT_PINNING', 'ROLE_SNAPSHOT_PINNING_ENABLED', 'bool', True, choices=(), owner='runtime', scope='process', consumer='anvil.services.runtime', test='tests/test_config_registry.py', summary='#337/#484 pinned snapshot read path: every run resolves and records one published snapshot at creation and fails closed if it is missing or its digest does not match. Default on in v1.88.0; set 0 only as a rollback switch. New workflows seal unpublished roles; unpinned is migration-record only.'),
     _e('ANVIL_ROLE_SNAPSHOT_KNOWLEDGE_MAX_ROWS', 'ANVIL_ROLE_SNAPSHOT_KNOWLEDGE_MAX_ROWS', 'ROLE_SNAPSHOT_KNOWLEDGE_MAX_ROWS', 'int', 5000, choices=(), owner='runtime', scope='process', consumer='anvil.services.runtime', test='tests/test_config_registry.py', summary="#345: a published snapshot stores a bounded retrieval index of the Role's notes and the shared lessons visible to it. The cap keeps snapshot storage bounded on very large knowledge bases; rows are ordered deterministically and the manifest records whether the index was truncated."),
     _e('ANVIL_ROLE_SNAPSHOT_GC_RETENTION_DAYS', 'ANVIL_ROLE_SNAPSHOT_GC_RETENTION_DAYS', 'ROLE_SNAPSHOT_GC_RETENTION_DAYS', 'int', 30, choices=(), owner='runtime', scope='process', consumer='anvil.services.runtime', test='tests/test_config_registry.py', summary='#344: published snapshots younger than this retention window are never collected, even with no live reference. Explicit operator GC only; there is no automatic destructive sweep.'),
@@ -465,6 +464,12 @@ REMOVED_ENTRIES: tuple[RemovedEntry, ...] = (
         "ANVIL_HUMAN_TODO_WRITE", "HUMAN_TODO_WRITE",
         "removed in v1.88.0: no-op test switch (never read by the backend). "
         "Delete the variable."),
+    RemovedEntry(
+        "ANVIL_ACCEPTANCE_STEP", "ACCEPTANCE_STEP_ENABLED",
+        "removed in v1.88.0 (#481): accepts_task dual path is removed; "
+        "acceptance is unified as independent verifier acceptance + human "
+        "final review. Delete the variable and the persisted "
+        "feature.acceptance_step row."),
 )
 
 REMOVED_FEATURE_KEYS: dict[str, str] = {
@@ -477,6 +482,9 @@ REMOVED_FEATURE_KEYS: dict[str, str] = {
     "role_rsi_replay_l2": (
         "removed in v1.88.0: reserved no-op; delete the "
         "feature.role_rsi_replay_l2 setting."),
+    "acceptance_step": (
+        "removed in v1.88.0 (#481): accepts_task dual path is removed; "
+        "delete the feature.acceptance_step setting."),
 }
 
 _BY_ENV: dict[str, ConfigEntry] = {e.env: e for e in ENTRIES if e.env}

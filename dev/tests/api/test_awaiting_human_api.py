@@ -178,16 +178,6 @@ def _seed_s7(conn):
     _finding(conn, status="submitted")
 
 
-def _seed_s8(conn):
-    """Acceptance step awaiting a human decision (#292)."""
-    _task(conn)
-    _workflow(conn, definition={"steps": [
-        {"id": "S1", "title": "最终验收", "accepts_task": True,
-         "kind": "decision"}]})
-    _step(conn, status="submitted", kind="decision")
-    _packet(conn)
-
-
 POSITIVE_CASES = [
     pytest.param(_seed_s1, "decision", id="S1-pending-decision-packet"),
     pytest.param(_seed_s2, "gate", id="S2-gate-submitted"),
@@ -196,7 +186,6 @@ POSITIVE_CASES = [
     pytest.param(_seed_s5, "slice_decision", id="S5-pending-slice-decision"),
     pytest.param(_seed_s6, "mention", id="S6-legacy-human-mention"),
     pytest.param(_seed_s7, "findings", id="S7-completed-board-submitted-finding"),
-    pytest.param(_seed_s8, "acceptance", id="S8-acceptance-pending-packet"),
 ]
 
 
@@ -206,8 +195,6 @@ def _expected_seed_status(reason: str) -> str:
 
 @pytest.mark.parametrize("seed,reason", POSITIVE_CASES)
 async def test_task_detail_exposes_awaiting_human(client, conn, seed, reason):
-    if reason == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     task = await _detail(client)
     assert task["awaiting_human"] is True
@@ -218,22 +205,11 @@ async def test_task_detail_exposes_awaiting_human(client, conn, seed, reason):
 
 @pytest.mark.parametrize("seed,reason", POSITIVE_CASES)
 async def test_task_list_exposes_awaiting_human(client, conn, seed, reason):
-    if reason == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     task = await _list_task(client)
     assert task["awaiting_human"] is True
     assert task["awaiting_human_reason"] == reason
     assert task["status"] == _expected_seed_status(reason)
-
-
-async def test_acceptance_reason_hidden_when_feature_flag_off(client, conn):
-    """#293: flag off must not promise 「通过即结项」 for the old approval path."""
-    config.ACCEPTANCE_STEP_ENABLED = False
-    _seed_s8(conn)
-    task = await _list_task(client)
-    assert task["awaiting_human"] is True
-    assert task["awaiting_human_reason"] == "decision"
 
 
 # ---------------------------------------------------------------------------

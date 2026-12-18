@@ -150,24 +150,12 @@ async def test_workflow_and_slices_anchor_stable_across_started_at_rotation(
     assert slices["waiting_since"] == mention["created_at"]
 
 
-@pytest.mark.parametrize("case", ["gate", "decision_packet", "acceptance",
-                                   "findings"])
+@pytest.mark.parametrize("case", ["gate", "decision_packet", "findings"])
 async def test_api_inbox_and_human_wait_agree_for_wait_signals(
         client, app, case):
-    from anvil import config
-
     await _seed(client)
     await _task(client, "T-SIG")
     definition = FLAT
-    if case == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
-        definition = {"steps": [
-            {"id": "S0", "title": "实现", "role": "developer"},
-            {"id": "S1", "title": "最终验收", "role": "pm",
-             "kind": "decision", "decision_authority": "human",
-             "accepts_task": True, "depends_on": ["S0"],
-             "on_reject": ["S0"]},
-        ]}
     wf = _create_workflow(app, "T-SIG", definition)
     conn = _conn(app)
     try:
@@ -177,7 +165,7 @@ async def test_api_inbox_and_human_wait_agree_for_wait_signals(
                 "submitted_at=? WHERE workflow_id=? AND step_id='S1'",
                 (OLD, wf["id"]))
             expected_kind = "gate"
-        elif case in ("decision_packet", "acceptance"):
+        elif case == "decision_packet":
             conn.execute(
                 "UPDATE workflow_steps SET status='submitted', kind='decision' "
                 "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))

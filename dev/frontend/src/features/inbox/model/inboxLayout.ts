@@ -418,10 +418,6 @@ export function signalsOf(item: InboxItem, now: number): InboxSignal[] {
       && (meta?.event === "step_failed" || item.title.includes("执行失败")));
   if (failed) out.push({ label: "执行失败", tone: "red" });
 
-  if (item.kind === "decision" && meta?.accepts_task) {
-    out.push({ label: "通过即结项", tone: "blue" });
-  }
-
   const recommendation = meta?.recommendation?.decision;
   if (recommendation) {
     out.push({

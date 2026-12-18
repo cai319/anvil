@@ -167,6 +167,21 @@
       "include_in_schema": true
     },
     {
+      "path": "/{tid}/rework-packets",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_task_rework_packets",
+      "endpoint": "list_task_rework_packets",
+      "status_code": null,
+      "response_model": "dict",
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "include_in_schema": true
+    },
+    {
       "path": "/{tid}/deliverables",
       "methods": [
         "POST"
@@ -1225,7 +1240,7 @@
       "include_in_schema": true
     }
   ],
-  "openapi_path_count": 106,
+  "openapi_path_count": 107,
   "openapi_schema_count": 88,
-  "openapi_task_contract_sha256": "d348802b669b005a1a8687f575ae6c2d71863f5673c1264a0187e10f48fb5372"
+  "openapi_task_contract_sha256": "d7f051ef466e3ff742bf5f9a21e805ff8becdea9e80cf49023c497e0498d2260"
 }

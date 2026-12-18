@@ -496,14 +496,6 @@ def _seed_legacy_decision(conn):
     _legacy_packet(conn)
 
 
-def _seed_legacy_acceptance(conn):
-    _legacy_task(conn)
-    _legacy_workflow(conn, definition={
-        "steps": [{"id": "S1", "accepts_task": True, "kind": "decision"}]})
-    _legacy_step(conn, status="submitted", kind="decision")
-    _legacy_packet(conn, sid="S1")
-
-
 def _seed_legacy_slice_decision(conn):
     _legacy_task(conn); _legacy_workflow(conn)
     _legacy_slice_decision(conn)
@@ -550,7 +542,6 @@ def _seed_legacy_rework(conn):
 @pytest.mark.parametrize("seed,signal", [
     pytest.param(_seed_legacy_gate, "gate", id="gate"),
     pytest.param(_seed_legacy_decision, "decision_packet", id="decision"),
-    pytest.param(_seed_legacy_acceptance, "acceptance", id="acceptance"),
     pytest.param(_seed_legacy_slice_decision, "slice_decision",
                  id="slice-decision"),
     pytest.param(_seed_legacy_mention, "legacy_mention", id="mention"),
@@ -561,9 +552,6 @@ def _seed_legacy_rework(conn):
 def test_catalog_task_fact_matches_legacy_predicate(conn, seed, signal):
     from anvil.services import human_wait
 
-    if signal == "acceptance":
-        from anvil import config
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
 
     fact = wait_catalog.task_wait_fact(conn, "T1")

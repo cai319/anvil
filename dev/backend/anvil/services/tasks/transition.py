@@ -27,7 +27,7 @@ from .execution_gate import (assert_claim_gate, assert_claimable,
 from .query import _role_claim, get
 from .timeline import mention, notify_downstream
 from .delegation_review import (
-    _notify_task_rework,
+    _notify_task_rework,  # re-exported for services.tasks compatibility
     _require_delegation,
     _wake_parent_after_delegation,
     accept_covered_delegation,
@@ -713,7 +713,7 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
            acceptance_criteria: list[str] | None = None,
            target_slice_id: str | None = None,
            target_step_id: str | None = None) -> dict:
-    from .. import review_feedback, rework_closure
+    from .. import rework, rework_closure
 
     t = get(conn, tid)
     if t is None:
@@ -736,32 +736,22 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         if outcome.action is not CloseoutAction.READY_FOR_HUMAN:
             apply_closeout(conn, outcome, actor=role)
             raise ConflictError(blocker_summary(outcome))
-    # H9: a reject records the rework contract, not just free text. Defaults
-    # come from the task's own assignees and acceptance criteria.
-    default_targets = list(dict.fromkeys(
-        [r for r in (t.get("assignees") or []) if r]
-        + ([t["assignee"]] if t.get("assignee") else [])))
-    provided_targets = rework_closure.normalize_targets(rework_targets)
-    targets = provided_targets or default_targets
-    # v1.87.7: resolve (and validate) the physical slice/step feedback target
-    # before mutating task state so an invalid explicit target fails closed.
-    route_plan = None
-    if not approve:
-        route_plan = review_feedback.plan_feedback_route(
-            conn, t, target_slice_id=target_slice_id,
-            target_step_id=target_step_id, rework_targets=provided_targets)
-    criteria = (rework_closure.normalize_criteria(acceptance_criteria)
-                or rework_closure.normalize_criteria(
-                    jloads(t.get("acceptance_json") or "[]", [])))
-    count = int(t.get("review_rework_count") or 0)
-    next_count = 0 if approve else count + 1
-    escalate = (not approve) and rework_closure.should_escalate(next_count)
     new_status = "done" if approve else "in_progress"
     now = now_iso()
+    ctx = rework.prepare_review_rework(
+        conn, t, approve=approve, is_delegation=is_delegation,
+        feedback=feedback, reviewer=role,
+        acceptance_criteria=acceptance_criteria, rework_targets=rework_targets,
+        target_slice_id=target_slice_id, target_step_id=target_step_id, now=now)
+    targets, criteria = ctx["targets"], ctx["criteria"]
+    next_count, escalate = ctx["next_count"], ctx["escalate"]
+    packet_data, route_plan = ctx["packet_data"], ctx["route_plan"]
     # 驳回后重新起租：角色若始终不返工，治理 tick 仍能回收任务；返工 run 存活时
     # `_run_liveness` 会续租，不会误回收。
     lease = (None if approve else
              (datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)).isoformat())
+    persisted_packet = None
+    requeued_info = None
     conn.execute("BEGIN IMMEDIATE")
     try:
         if not transition_task(
@@ -781,23 +771,27 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
             conn.execute(
                 "UPDATE task_role_claims SET status='approved', updated_at=? "
                 "WHERE task_id=?", (now, tid))
+            rework.resolve_packets(
+                conn, tid, by=role or "human",
+                note="final_review_approved", now=now, commit=False)
         else:
             # 驳回：已提交的角色回到 working，可重新派发/继续修改
             conn.execute(
                 "UPDATE task_role_claims SET status='working', submitted_at=NULL, "
                 "lease_expires_at=?, updated_at=? "
                 "WHERE task_id=? AND status='submitted'", (lease, now, tid))
-        _audit(conn, role, tid, "review", {
-            "approve": approve,
-            **({"feedback": feedback[:2000]} if feedback else {}),
-            **({} if approve else {
-                "rework_targets": targets,
-                "acceptance_criteria": criteria,
-                "review_rework_count": next_count,
-                "rework_escalated": escalate,
-                "feedback_route": review_feedback.audit_payload(route_plan or {}),
-            }),
-        })
+            if packet_data is not None:
+                persisted_packet = rework.persist_packet(
+                    conn, packet_data, now=now, commit=False)
+                requeued_info = rework.requeue_targets(
+                    conn, persisted_packet, now=now, commit=False)
+                _audit(conn, role, tid, "review.rework_packet",
+                       rework.packet_audit_payload(persisted_packet,
+                                                   requeued_info))
+        _audit(conn, role, tid, "review", rework.review_audit_payload(
+            approve=approve, feedback=feedback, targets=targets,
+            criteria=criteria, next_count=next_count, escalate=escalate,
+            route_plan=route_plan, persisted_packet=persisted_packet))
         from .. import human_todo_sources
         human_todo_sources.close_open(
             conn, object_type="task", object_id=tid,
@@ -813,50 +807,23 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
     except BaseException:
         conn.rollback()
         raise
+    rework_closure.sync_task_review_escalation(
+        conn, t, approve=approve, escalate=escalate,
+        count=next_count, actor=role)
     if approve:
-        rework_closure.resolve_task_escalation(
-            conn, tid, by=role or "human", note="final_review_approved")
-        conn.commit()
         complete_task_side_effects(
             conn, tid, actor=role, notify_parent=notify_parent,
             completion_prefix="review", terminal_status="done")
     else:
-        if escalate:
-            fresh = get(conn, tid) or t
-            rework_closure.record_task_escalation(
-                conn, fresh, count=next_count, actor=role)
-            conn.commit()
-        else:
-            rework_closure.resolve_task_escalation(
-                conn, tid, by=role or "human",
-                note="final_review_rejected_below_threshold")
-            conn.commit()
         if notify_rework:
-            delivered = None
-            if route_plan and route_plan.get("mode") == review_feedback.MODE_SLICE:
-                delivered = review_feedback.deliver_slice_feedback(
-                    conn, t, route_plan, reviewer=role, feedback=feedback)
-                if delivered.get("fallback"):
-                    _notify_task_rework(conn, t, role, feedback)
-            else:
-                _notify_task_rework(conn, t, role, feedback)
-            _audit(conn, role, tid, "review.feedback_routed",
-                   review_feedback.audit_payload(
-                       route_plan or {}, delivered,
-                       rejected_at=now, feedback=feedback))
-            conn.commit()
-        try:
-            from .. import experience_capture
-            experience_capture.capture_review_rejection(
-                conn, tid, reviewer=role, actor=role)
-        except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
-            pass
-        try:
-            from .. import rsi_completion_path
-            rsi_completion_path.observe_rejection(
-                conn, tid, reviewer=role, feedback=feedback)
-        except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
-            pass
+            rework.deliver_rejection_after_commit(
+                conn, t, reviewer=role, feedback=feedback,
+                persisted_packet=persisted_packet, route_plan=route_plan,
+                now=now,
+                audit=lambda payload: _audit(
+                    conn, role, tid, "review.feedback_routed", payload))
+        rework.observe_rejection(
+            conn, tid, reviewer=role, feedback=feedback)
     return get(conn, tid)
 
 def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:

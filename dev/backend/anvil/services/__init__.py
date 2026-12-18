@@ -44,7 +44,7 @@ _MODULES = frozenset({
     "proposals",
     "readiness",
     "reconcile", "reminders", "replies", "replay", "repo_catalog", "repo_knowledge",
-    "reviews", "role_eval", "role_evaluation", "role_evaluation_aggregation",
+    "reviews", "rework", "role_eval", "role_evaluation", "role_evaluation_aggregation",
     "role_evaluation_planner", "role_evaluation_scope",
     "role_export", "role_space", "role_state",
     "role_generation", "roles", "rsi", "rsi_operators", "run_caps",

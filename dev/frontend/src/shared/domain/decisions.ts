@@ -160,7 +160,6 @@ export function isReviewableSlice(
 export type AwaitingHumanReason =
   | "decision"
   | "gate"
-  | "acceptance"
   | "mention"
   | "slice_decision"
   | "findings";
@@ -175,7 +174,6 @@ export interface AwaitingHumanTask {
 const REASON_LABEL: Record<AwaitingHumanReason, string> = {
   decision: "待决策",
   gate: "待审核",
-  acceptance: "待最终验收",
   mention: "待回复",
   slice_decision: "待决策",
   findings: "待确认发现",

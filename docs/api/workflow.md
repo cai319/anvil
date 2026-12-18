@@ -8,7 +8,7 @@
 
 工作流定义、步骤/Slice 推进、修订审批、暂停/终止与上下文包。
 
-- Operations: 54
+- Operations: 55
 
 ## State transitions
 
@@ -1753,6 +1753,40 @@ Request body: **required**, content type `application/json`, schema `WorkflowRev
   "goal": "string"
 }
 ```
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `object`
+
+**Response example**
+
+```json
+{}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `GET /api/v1/workflows/{wid}/rework-packets` — Get Rework Packets
+
+- Operation ID: `get_rework_packets_api_v1_workflows__wid__rework_packets_get`
+- Tags: `workflow`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+#481: structured ReworkPackets targeting physical Slices of this workflow.
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `wid` | path | yes | `string` | - |
+
+#### Request
+
+No request body.
 
 #### Response
 

@@ -302,10 +302,6 @@ def _derive_decisions(conn: sqlite3.Connection):
     return _catalog_drafts(conn, "decision")
 
 
-def _derive_acceptances(conn: sqlite3.Connection):
-    return _catalog_drafts(conn, "acceptance")
-
-
 def _derive_gates(conn: sqlite3.Connection):
     return _catalog_drafts(conn, "gate")
 
@@ -623,9 +619,7 @@ def _project_finding(conn, todo) -> InboxProjection:
         evidence=_finding_evidence_for(conn, todo, context))
 
 
-# ``decision`` and ``acceptance`` project the same workflow-step packet.
 _project_decision = _project_decision_packet
-_project_acceptance = _project_decision_packet
 
 _project_slice_decision = _simple_project("slice_decision")
 # Keep the legacy ``finding:<task_id>`` item-id prefix for confirmation/dedup
@@ -936,13 +930,6 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
                           True, "decision"),),
         derive=_derive_decisions,
         project=_project_decision),
-    SourceDef(
-        id="acceptance",
-        ownership=SWEPT,
-        shapes=(TodoShape("l1_gate", "workflow_step", "approve_acceptance",
-                          True, "decision"),),
-        derive=_derive_acceptances,
-        project=_project_acceptance),
     SourceDef(
         id="gate",
         ownership=SWEPT,

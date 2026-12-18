@@ -43,7 +43,6 @@ export interface InboxDraftMeta {
     base_workflow_id?: string;
     impact?: RevisionImpact;
   };
-  accepts_task?: boolean;
   assessment?: string;
   missing_capabilities?: string[];
   tier?: string | number;

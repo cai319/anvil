@@ -16,7 +16,6 @@ from .task_closeout import (
     CloseoutAction, apply_closeout, decide_closeout,
     task_requires_final_review,
 )
-from .task_readiness import ReadinessPhase, evaluate_task_readiness
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
     _step_activity, _transitive_downstream, get_workflow, logger,
@@ -191,35 +190,6 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
-        acceptance_result = None
-        if approve and step.get("accepts_task"):
-            if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-                # 开关关闭：保持旧路径（decision 通过 -> workflow done -> in_review）。
-                pass
-            elif not is_human:
-                raise PermissionError(
-                    f"step {step_id} is the task acceptance step; "
-                    "only a human can approve it")
-            else:
-                readiness = evaluate_task_readiness(
-                    conn, wf["task_id"], ReadinessPhase.ACCEPTANCE,
-                    workflow_id=wid, exclude_workflow_id=wid)
-                if not readiness.ready:
-                    from . import task_closeout as closeout_service
-                    outcome = closeout_service.classify_readiness(
-                        conn, wf["task_id"], ReadinessPhase.ACCEPTANCE,
-                        readiness)
-                    closeout_service.apply_closeout(
-                        conn, outcome, actor="human")
-                    raise ConflictError(
-                        "acceptance_blocked: "
-                        + closeout_service.blocker_summary(outcome))
-                acceptance_result = {
-                    "ready": readiness.ready,
-                    "blockers": [
-                        blocker.message for blocker in readiness.blockers],
-                }
-
         if approve:
             # #33 decision 步骤也可能声明产物 spec：通过前按共享分支复验。
             # 复验通常已在全局锁外完成，锁内仅在 spec 变化时重跑。
@@ -273,24 +243,6 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 verdicts=built_verdicts,
                 commit=False,
             )
-            if acceptance_result is not None:
-                ledger.emit_audit(
-                    conn, role_slug=role or "human", task_id=wf["task_id"],
-                    action="workflow.acceptance",
-                    payload=jdumps({
-                        "task_id": wf["task_id"],
-                        "workflow_id": wid,
-                        "execution_no": wf.get("execution_no"),
-                        "step_id": step_id,
-                        "packet_id": packet.get("id") if packet else None,
-                        "actor": role,
-                        "actor_type": "human",
-                        "authority": authority,
-                        "readiness": acceptance_result,
-                        "feedback": feedback,
-                        "timestamp": now,
-                    }),
-                    now=now)
             leases.release(conn, step.get("lease_id"), commit=False)
             conn.commit()
             record_slice_completion(conn, wf, step, step.get("role_slug") or role or "system")
@@ -1117,15 +1069,6 @@ def gates(conn: sqlite3.Connection) -> list[dict]:
     from . import wait_catalog
     return wait_catalog.submitted_gate_steps(
         conn, kinds=("task", "plan_slices"))
-
-
-def _complete_accepted_task(conn: sqlite3.Connection, task_id: str, *,
-                            actor: str | None = None) -> bool:
-    """Compatibility wrapper: direct-done path via the closeout decision."""
-    outcome = decide_closeout(conn, task_id, direct_done=True)
-    if outcome.action is not CloseoutAction.DONE:
-        return False
-    return apply_closeout(conn, outcome, actor=actor)
 
 
 def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str,

@@ -358,15 +358,14 @@ describe("signals", () => {
     const decision = signalsOf(item({
       id: "1", kind: "decision", title: "待决策：x", created_at: at(3_000),
       meta: {
-        accepts_task: true,
         recommendation: { decision: "approve" },
         evidence_count: 3,
         waiting_seconds: 7_200,
       },
     }), NOW);
     expect(decision).toHaveLength(2);
-    expect(decision[0]).toEqual({ label: "通过即结项", tone: "blue" });
-    expect(decision[1]).toEqual({ label: "AI 建议通过", tone: "blue" });
+    expect(decision[0]).toEqual({ label: "AI 建议通过", tone: "blue" });
+    expect(decision[1]).toEqual({ label: "证据 3", tone: "gray" });
   });
 
   it("surfaces lesson readiness and failure states", () => {

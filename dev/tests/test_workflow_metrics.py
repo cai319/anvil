@@ -279,17 +279,9 @@ def test_metrics_and_dossier_exclude_loop_header(tmp_path):
     assert [s["step_id"] for s in dossier["steps"]] == ["S1"]
 
 
-# ---- #293: acceptance-step rollout metrics --------------------------------
+# ---- #481: accepts_task removed; task-level review metric remains ----------
 
-ACCEPT_DEF = {"steps": [
-    {"id": "S1", "title": "执行审计", "role": "dev"},
-    {"id": "D", "title": "放行复核", "role": "pm", "kind": "decision",
-     "depends_on": ["S1"], "on_reject": ["S1"],
-     "decision_authority": "human", "accepts_task": True},
-]}
-
-
-def test_acceptance_step_metrics_share_and_task_level_reviews(tmp_path):
+def test_task_level_review_metrics_without_acceptance_step(tmp_path):
     from anvil.services import planning_eval
 
     conn = _conn(tmp_path)
@@ -298,8 +290,7 @@ def test_acceptance_step_metrics_share_and_task_level_reviews(tmp_path):
         "INSERT INTO tasks (id,title,status,created_at,updated_at) "
         "VALUES ('T2','normal','todo',?,?)", (now, now))
     conn.commit()
-    accepted = wf_service.create_workflow(conn, "T1", ACCEPT_DEF)
-    wf_service.create_workflow(conn, "T2", {"steps": [
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"}]})
     for approve in (True, False):
         conn.execute(
@@ -307,23 +298,14 @@ def test_acceptance_step_metrics_share_and_task_level_reviews(tmp_path):
             "VALUES ('T1','review',?,?)",
             (json.dumps({"approve": approve}), now))
     conn.commit()
-
-    m = metrics.acceptance_step_metrics(conn)
-    assert m["acceptance_step"]["workflows_total"] == 2
-    assert m["acceptance_step"]["workflows_with_acceptance_step"] == 1
-    assert m["acceptance_step"]["workflow_share"] == 0.5
-    assert m["acceptance_step"]["tasks_total"] == 2
-    assert m["acceptance_step"]["tasks_with_acceptance_step"] == 1
-    assert m["acceptance_step"]["task_share"] == 0.5
-    assert m["task_level_reviews"]["total"] == 2
-    assert m["task_level_reviews"]["approved"] == 1
-    assert m["task_level_reviews"]["rejected"] == 1
-
-    per_wf = metrics.compute(conn, accepted["id"])
-    assert per_wf["acceptance_step"]["declared"] is True
-    assert per_wf["acceptance_step"]["step_ids"] == ["D"]
+    counts = metrics._task_review_counts(conn)
+    assert counts["total"] == 2
+    assert counts["approved"] == 1
+    assert counts["rejected"] == 1
+    per_wf = metrics.compute(conn, wf["id"])
     assert per_wf["task_level_reviews"] == 2
-
+    assert "acceptance_step" not in per_wf
     production = planning_eval.production_metrics(conn)
-    assert production["acceptance_step"]["workflows_with_acceptance_step"] == 1
     assert production["task_level_reviews"]["total"] == 2
+    assert "acceptance_step" not in production
+    assert not hasattr(metrics, "acceptance_step_metrics")

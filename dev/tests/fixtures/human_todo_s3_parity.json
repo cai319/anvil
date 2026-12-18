@@ -3,35 +3,6 @@
     {
       "blocking": true,
       "context": {
-        "accepts_task": true,
-        "authority": "human",
-        "deadline_at": null,
-        "detail": "通过即结项：批准后任务直接完成，不再进行任务级最终评审。 approve?",
-        "evidence_count": 0,
-        "packet_id": "P-ACC",
-        "question": "approve?",
-        "recommendation": {},
-        "role_slug": "dev",
-        "step_id": "STEP-A",
-        "waiting_seconds": "<elapsed>",
-        "workflow_id": "W-ACC"
-      },
-      "evidence_refs": [],
-      "expected_action": "通过或驳回该决策",
-      "key": [
-        "workflow_step",
-        "W-ACC:STEP-A",
-        "approve_acceptance"
-      ],
-      "kind": "l1_gate",
-      "provenance": "human_todo_sync:acceptance",
-      "source": "acceptance",
-      "task_id": "T-ACC",
-      "title": "最终验收（通过即结项）：step STEP-A"
-    },
-    {
-      "blocking": true,
-      "context": {
         "detail": "by dev · 任务 T-GATE · r",
         "reason": "r",
         "role_slug": "dev"
@@ -110,7 +81,6 @@
     {
       "blocking": true,
       "context": {
-        "accepts_task": false,
         "authority": "human",
         "deadline_at": null,
         "detail": "approve?",
@@ -721,46 +691,6 @@
       "todo_kind": "l1_gate"
     },
     {
-      "action": "approve_acceptance",
-      "actor": "dev",
-      "actor_kind": "agent",
-      "blocking": true,
-      "detail": "通过即结项：批准后任务直接完成，不再进行任务级最终评审。 approve?",
-      "evidence_refs": [],
-      "expected_action": "通过或驳回该决策",
-      "history": [],
-      "id": "decision:W-ACC:STEP-A",
-      "kind": "decision",
-      "meta_keys": [
-        "accepts_task",
-        "action",
-        "authority",
-        "blocking",
-        "deadline_at",
-        "detail",
-        "evidence_count",
-        "expected_action",
-        "object_id",
-        "object_type",
-        "packet_id",
-        "question",
-        "recommendation",
-        "role_slug",
-        "step_id",
-        "todo_id",
-        "todo_kind",
-        "waiting_seconds",
-        "workflow_id"
-      ],
-      "object_id": "W-ACC:STEP-A",
-      "object_type": "workflow_step",
-      "recommended_default": null,
-      "role_slug": "dev",
-      "task_id": "T-ACC",
-      "title": "最终验收（通过即结项）：step STEP-A",
-      "todo_kind": "l1_gate"
-    },
-    {
       "action": "review",
       "actor": "dev",
       "actor_kind": "agent",
@@ -777,7 +707,6 @@
       "id": "decision:W-DEC:STEP-D",
       "kind": "decision",
       "meta_keys": [
-        "accepts_task",
         "action",
         "authority",
         "blocking",
@@ -1425,18 +1354,6 @@
     }
   ],
   "per_source": {
-    "acceptance": {
-      "derive_keys": [
-        [
-          "workflow_step",
-          "W-ACC:STEP-A",
-          "approve_acceptance"
-        ]
-      ],
-      "item_id_prefixes": [
-        "decision"
-      ]
-    },
     "action": {
       "derive_keys": [
         [

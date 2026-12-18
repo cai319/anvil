@@ -29,7 +29,7 @@ REVIEWER_FIELDS = (VERIFIER_FIELD, REVIEWER_FIELD)
 LOOP_HEADER_FORBIDDEN_FIELDS = (
     "gate", "verifier_meeple", "reviewer_meeple", "on_reject", "max_rework",
     "decision_authority", "risk_level", "reversible", "decision_question",
-    "decision_options", "escalate", "evidence_required", "accepts_task",
+    "decision_options", "escalate", "evidence_required",
 )
 FORBIDDEN_KEYS = {
     "role_slots", "role_slot", "role_slug", "role", "execute_role",
@@ -153,7 +153,7 @@ def _decision_meta_issues(node: dict, issues: list, *, node_id: str,
     for item in result.issues:
         issue_node_id = item.get("node_id")
         if (node_kind != "步骤"
-                and item["code"] in ("loop_body_gate", "accepts_task_loop_body")):
+                and item["code"] in ("loop_body_gate", "accepts_task_removed")):
             issue_node_id = loop_owner_id
         issues.append(_issue(
             item["severity"], item["code"], item["message"],
@@ -445,20 +445,6 @@ def validate_template_v2(definition: dict) -> list[dict]:
                         "error", "on_reject_non_decision",
                         f"Logical Step {sid}.{lid} 的 on_reject 只用于 decision",
                         node_id=sid))
-    accepted = [sid for sid, node in step_nodes.items()
-                if node.get("accepts_task") is True]
-    if len(accepted) > 1:
-        issues.append(_issue(
-            "error", "accepts_task_duplicate",
-            "模板最多只能声明一个 accepts_task 步骤"))
-    elif accepted:
-        sid = accepted[0]
-        if any(sid in (deps or []) for other, deps in step_deps.items()
-               if other != sid):
-            issues.append(_issue(
-                "error", "accepts_task_non_terminal",
-                f"步骤 {sid} 声明了 accepts_task，必须是没有下游依赖的终止步骤",
-                node_id=sid))
     return issues
 
 
@@ -626,9 +612,6 @@ def compile_template_v2(definition: dict,
                 base["kind"] = "decision"
                 base["on_reject"] = list(raw.get("on_reject") or [])
                 base["max_rework"] = int(raw.get("max_rework", UNLIMITED_REWORK))
-                # ADR-0010: the acceptance marker stays in the definition JSON.
-                if raw.get("accepts_task") is True:
-                    base["accepts_task"] = True
             if raw.get("gate") is True:
                 base["gate"] = True
             if "subagent_hint" in raw:
@@ -1374,9 +1357,6 @@ def _convert_step(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
         node["subagent_hint"] = bool(raw.get("subagent_hint"))
     _apply_review(node, raw, mapper, where=f"步骤 {sid}")
     _copy_decision_meta(node, raw, kind=kind)
-    if kind == "decision" and raw.get("accepts_task") is True:
-        # ADR-0010: acceptance lives in the definition/template JSON.
-        node["accepts_task"] = True
     if kind == "decision":
         _ensure_decision_edges(
             node, raw, prior_id=prior_id, warnings=warnings,
@@ -1447,6 +1427,17 @@ def _convert_legacy_loop(loop: dict, mapper: _MeepleMapper,
     }
 
 
+def _contains_legacy_accepts_task(value) -> bool:
+    if isinstance(value, dict):
+        if value.get("accepts_task") is not None:
+            return True
+        return any(_contains_legacy_accepts_task(item)
+                   for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_legacy_accepts_task(item) for item in value)
+    return False
+
+
 def concrete_to_template_v2(definition: dict, *,
                             warnings: list[str] | None = None) -> dict:
     """Convert a concrete workflow tree into a canonical v2 template.
@@ -1460,6 +1451,10 @@ def concrete_to_template_v2(definition: dict, *,
     """
     if not isinstance(definition, dict):
         raise ConflictError("workflow definition 必须是对象")
+    if _contains_legacy_accepts_task(definition):
+        raise ConflictError(
+            "accepts_task has been removed; use an independent verifier_role "
+            "and human final review")
     warn = warnings if warnings is not None else []
     raw_steps = definition.get("steps")
     if not isinstance(raw_steps, list):

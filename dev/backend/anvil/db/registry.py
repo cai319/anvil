@@ -152,6 +152,7 @@ from .v18x_inbox import ensure_inbox_ack, ensure_inbox_expand
 from .v18x_visibility import ensure_visibility_expand
 from .v18x_revision import ensure_revision_expand
 from .v18x_evidence import ensure_evidence_expand
+from .v18x_rework import ensure_rework_expand
 from .v18x_split_plan import ensure_split_plan_expand
 from .v18x_working_set import ensure_working_set_expand
 from .v18x_sandbox import ensure_sandbox_expand
@@ -701,6 +702,7 @@ MIGRATION_REGISTRY = MigrationRegistry([
     Migration('ensure_visibility_expand', ensure_visibility_expand, phase='expand', marker='schema.visibility_v1', skip_if_applied=False, description='ensure_visibility_expand'),
     Migration('ensure_revision_expand', ensure_revision_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_revision_expand'),
     Migration('ensure_evidence_expand', ensure_evidence_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_evidence_expand'),
+    Migration('ensure_rework_expand', ensure_rework_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_rework_expand'),
     Migration('ensure_split_plan_expand', ensure_split_plan_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_split_plan_expand'),
     Migration('ensure_working_set_expand', ensure_working_set_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_working_set_expand'),
     Migration('ensure_deliverable_coords', ensure_deliverable_coords, phase='expand', marker=None, skip_if_applied=False, description='ensure_deliverable_coords'),

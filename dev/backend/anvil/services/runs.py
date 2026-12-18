@@ -113,7 +113,9 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                snapshot: ExecutionSnapshotRef | None = None,
                workflow_snapshot_map: dict | None = None,
                aux_context: bool = False,
-               request_id: str | None = None) -> dict:
+               request_id: str | None = None,
+               rework_packet_id: str | None = None,
+               requested_session_mode: str | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
@@ -264,14 +266,16 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         "log_path, prompt, step_id, workflow_id, cycle_key, stage, dispatch_id, origin, "
         "role_space_version, working_set_hash, brief_version, completion_policy, "
         "role_snapshot_version, role_snapshot_digest, role_snapshot_status, "
-        "failure_class, failure_message, started_at, request_id) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "failure_class, failure_message, started_at, request_id, "
+        "rework_packet_id, requested_session_mode) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rid, role_slug, task_id, initial_status, digest, str(worktree), str(log_path),
          prompt, step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
          role_space_version, working_set_hash, brief_version, policy,
          snapshot_version, snapshot_digest, snapshot_status,
          "role_snapshot_unavailable" if snapshot_error else None,
-         snapshot_error, now_iso(), trace_id),
+         snapshot_error, now_iso(), trace_id,
+         rework_packet_id, requested_session_mode),
     )
     if commit:
         conn.commit()

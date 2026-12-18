@@ -1,5 +1,11 @@
 {
   "version": 1,
   "description": "Approved breaking OpenAPI changes (#485). Each entry must match a change fingerprint emitted by dev/scripts/check_openapi_breaking.py and carry the approving ticket and reason.",
-  "approved": []
+  "approved": [
+    {
+      "fingerprint": "bdc30a201a163691",
+      "ticket": "#481",
+      "reason": "accepts_task dual acceptance path removed in v1.88.0; WorkflowStepOut no longer exposes the removed flag. Acceptance is unified under independent verifier + human final review."
+    }
+  ]
 }

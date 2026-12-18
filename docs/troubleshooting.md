@@ -621,7 +621,7 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   恒为 0；它们仍保留在 `/human-todos`（可按 `kind=l4_notice` 查询/已阅）、时间线与审计中。
   这不是丢数据，也不需要刷新修复。
 - `@human --decision`、真实 gating 的 `@human --need-reply`、显式 workflow gate/
-  decision 步骤、`accepts_task` 验收步骤等正式决策请求仍是收件箱条目（`in_review`
+  decision 步骤等正式决策请求仍是收件箱条目（`in_review`
   期间真实 gating 的 `--need-reply` 也保留）；执行期**非 gating** 的 `--need-reply`
   会按打断治理降级为通知/本地恢复（409 提示重试）或角色协商（409 提示 @ 责任角色），
   不生成阻塞待办；简报确认、Workflow 草案审批、最终评审与真实风险门是 L1 human-only，

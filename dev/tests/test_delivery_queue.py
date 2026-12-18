@@ -763,3 +763,59 @@ def test_queue_failed_delivery_keeps_handoff_pending_and_cursor(
     finally:
         conn.close()
         mgr.shutdown()
+
+
+def test_rework_attempt_delivery_forces_fresh_with_handoff_and_packet(
+        tmp_path, monkeypatch):
+    """#481: a rework Attempt never resumes the Slice's old native session."""
+    from anvil.services import context_delivery as cd
+    from anvil.util import now_iso
+
+    conn, mgr, run_id, r, spec, task_id, slice_id = _context_send_env(
+        tmp_path, monkeypatch, run_id="R-REWORK", cic_pending=False,
+        native_session_id="sess-old", stage="work")
+    try:
+        conn.execute(
+            "INSERT INTO rework_packets (packet_id, task_id, workflow_id, "
+            "round, human_feedback, created_at) VALUES "
+            "('P-REWORK', ?, (SELECT workflow_id FROM runs WHERE id=?), 1, "
+            "'修复登录绕过', ?)",
+            (task_id, run_id, now_iso()))
+        conn.execute(
+            "UPDATE runs SET rework_packet_id='P-REWORK', "
+            "requested_session_mode='fresh_with_handoff' WHERE id=?",
+            (run_id,))
+        conn.commit()
+        assert mgr._run_forces_fresh(conn, run_id) is True
+        calls = []
+
+        def fake_build(self, conn_, request):
+            calls.append(request)
+            return cd.ContextDeliveryResult(
+                path=cd.PATH_CONTEXT_PACKET,
+                rendered_text="FRESH-REWORK-PREFIX\n",
+                manifest=cd.ManifestResult(
+                    id=88, status="recorded", kind="context_packet",
+                    delivery_status="delivered"),
+                handoff=cd.HandoffAcknowledgement(injected=True, pending=False),
+                warm=False,
+            )
+
+        monkeypatch.setattr(cd.ContextDelivery, "build", fake_build)
+        item = _send_item(run_id, task_id, spec, text="QUEUEDBODY",
+                          slice_id=slice_id, stage="work")
+        assert mgr._send_locked(conn, r, item) is True
+        assert len(calls) == 1
+        request = calls[0]
+        assert request.native_session_id is None
+        assert request.cic_pending is True
+        assert request.requested_session_mode == "fresh_with_handoff"
+        assert request.actual_session_mode == "fresh_with_handoff"
+        assert "ReworkPacket" in request.handoff
+        assert "修复登录绕过" in request.handoff
+        sent = r.proc.stdin.getvalue().decode("utf-8")
+        assert "FRESH-REWORK-PREFIX" in sent
+        assert "QUEUEDBODY" not in sent
+    finally:
+        conn.close()
+        mgr.shutdown()

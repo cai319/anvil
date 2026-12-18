@@ -240,7 +240,7 @@ def _close_step_wait_todos(conn: sqlite3.Connection, workflow_id: str,
         human_todo_sources.close_open(
             conn, object_type="workflow_step",
             object_id=f"{workflow_id}:{step_id}",
-            actions=("review", "approve_acceptance"), by=by, note=note)
+            actions=("review",), by=by, note=note)
 
 
 def supersede_pending_packets(conn: sqlite3.Connection, workflow_id: str, *,
@@ -544,7 +544,7 @@ def record_decision(conn: sqlite3.Connection, wf: dict, step: dict, *,
         human_todo_sources.close_open(
             conn, object_type="workflow_step",
             object_id=f"{wf['id']}:{step['step_id']}",
-            actions=("review", "approve_acceptance"),
+            actions=("review",),
             by=actor or "system", note=f"decision:{decision}", now=now)
     if commit:
         conn.commit()

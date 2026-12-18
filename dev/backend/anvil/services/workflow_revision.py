@@ -7,14 +7,14 @@ from ..util import ConflictError, jdumps, jloads, now_iso
 from ..db.v18x_expand import shadow_execution_expand
 from . import dossier, ledger, step_recovery, weights, workflow_state
 from .workflow_common import (
-    _transitive_downstream, definition_accepts_task_ids, get_workflow,
+    _transitive_downstream, get_workflow,
     workflow_lifecycle_lock,
 )
 from .workflow_definition import (
     SLICE_ID_RE, _dynamic_slice_steps, _effective_hint, _participant_roles,
-    _validate_accepts_task_steps, _validate_generated_deps, build_plan_review,
+    _validate_generated_deps, build_plan_review,
     enforce_brief_verification, expand_brief_refs,
-    validate_accepts_task_definition, validate_role_coverage,
+    validate_role_coverage,
 )
 
 
@@ -63,9 +63,6 @@ def _definition_with_patched_acceptance(wf: dict, patched: dict[str, dict]) -> d
         if "acceptance" in fields:
             step["acceptance"] = list(fields.get("acceptance") or [])
             changed = True
-        if "accepts_task" in fields:
-            step["accepts_task"] = bool(fields.get("accepts_task"))
-            changed = True
         if "depends_on" in fields:
             step["depends_on"] = list(fields.get("depends_on") or [])
             changed = True
@@ -104,7 +101,6 @@ def _step_fields_from_patch(fields: dict) -> dict:
     allowed = {
         "title", "instructions", "acceptance", "contract", "role_slug",
         "depends_on", "scope_paths", "evidence_required", "subagent_hint",
-        "accepts_task",
     }
     unknown = sorted(set(fields) - allowed)
     if unknown:
@@ -115,44 +111,27 @@ def _step_fields_from_patch(fields: dict) -> dict:
 def _validate_merged_accepts_task(wf: dict, patched: dict[str, dict],
                                   generated: list[dict],
                                   final_deps: dict[str, list[str]]) -> None:
-    """复用 #291 校验：修订后的定义只能有一个合法 ``accepts_task`` 步骤。"""
-    definition = _definition_with_patched_acceptance(wf, patched)
-    validate_accepts_task_definition(definition)
-    declared = definition_accepts_task_ids(wf.get("definition"))
-    view: dict[str, dict] = {}
-    for step in wf.get("steps") or []:
-        sid = str(step.get("step_id") or "")
-        if sid not in final_deps:
-            continue
-        fields = patched.get(sid) or {}
-        accepts = sid in declared
+    """v1.88.0 #481: ``accepts_task`` is removed; no dual acceptance path."""
+    for sid, fields in patched.items():
         if "accepts_task" in fields:
-            accepts = bool(fields["accepts_task"])
-        view[sid] = {
-            "kind": step.get("kind") or "task",
-            "decision_authority": step.get("decision_authority") or "",
-            "accepts_task": accepts,
-        }
-    for step in generated:
-        sid = str(step.get("id") or "")
-        view[sid] = {
-            "kind": step.get("kind") or "task",
-            "decision_authority": step.get("decision_authority") or "",
-            "accepts_task": False,
-        }
-
-    def ancestors(sid: str) -> set[str]:
-        found: set[str] = set()
-        stack = [str(x) for x in (final_deps.get(sid) or [])]
-        while stack:
-            cur = stack.pop()
-            if cur in found:
-                continue
-            found.add(cur)
-            stack.extend(str(x) for x in (final_deps.get(cur) or []))
-        return found
-
-    _validate_accepts_task_steps(view, ancestors)
+            raise ConflictError(
+                f"step {sid}: accepts_task has been removed; use an "
+                "independent verifier_role and human final review")
+    for _ in generated:
+        pass
+    if _contains_key(wf.get("definition"), "accepts_task"):
+        # Legacy definitions may still carry the inert marker; a revision must
+        # not preserve or revive it in the patched definition.
+        definition = _definition_with_patched_acceptance(wf, patched)
+        if any(
+            isinstance(step, dict) and "accepts_task" in step
+            and step.get("accepts_task") is not None
+            for step in (definition.get("steps") or definition.get("children")
+                         or [])
+        ):
+            raise ConflictError(
+                "accepts_task has been removed; use an independent "
+                "verifier_role and human final review")
 
 
 def _external_revision_context(conn: sqlite3.Connection, wf: dict,
@@ -502,14 +481,12 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
                         "summary": f"slice {item.get('id') or '?'} execute_steps "
                                    "must be an array or object",
                         "blocked_by": [], "affected_steps": []}
-    # accepts_task lives on a terminal static decision step only. The slice
-    # builder drops unknown execute-step keys, so reject them instead of
-    # silently ignoring the marker (same validation class as #291).
+    # accepts_task was removed in v1.88.0 (#481); reject it in slice patches.
     if any(_contains_key(raw, "accepts_task")
            for raw in (*add_slices, *updates)):
         return {}, {"classification": "invalid", "safe": False,
-                    "summary": "accepts_task is only allowed on a static terminal "
-                               "decision step; use patch_steps",
+                    "summary": "accepts_task has been removed; use an "
+                               "independent verifier_role and human final review",
                     "blocked_by": [], "affected_steps": []}
     if external_only:
         if add_slices or raw_remove or updates or patch_steps:
@@ -679,11 +656,6 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
         except ConflictError as exc:
             return {}, {"classification": "invalid", "safe": False,
                         "summary": str(exc), "blocked_by": [], "affected_steps": []}
-        if "accepts_task" in fields \
-                and not isinstance(fields["accepts_task"], bool):
-            return {}, {"classification": "invalid", "safe": False,
-                        "summary": f"step {sid} accepts_task must be boolean",
-                        "blocked_by": [], "affected_steps": []}
         if "role_slug" in fields:
             from . import roles as roles_service
             role_slug = str(fields["role_slug"])
@@ -1232,9 +1204,6 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
                 if "subagent_hint" in fields:
                     dstep["subagent_hint"] = bool(
                         db_fields.get("subagent_hint"))
-                # ADR-0010: accepts_task lives only in definition JSON.
-                if "accepts_task" in fields:
-                    dstep["accepts_task"] = bool(fields["accepts_task"])
 
         _validate_runtime_graph(conn, wid)
         plan = dict(state["plan"] or {})

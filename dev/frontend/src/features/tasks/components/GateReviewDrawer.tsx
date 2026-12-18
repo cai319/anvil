@@ -98,11 +98,6 @@ export function GateReviewDrawer({
                   )}
                 </div>
                 <h3>{packet.question}</h3>
-                {model.acceptanceCopy && (
-                  <p className="gate-acceptance-notice" role="note">
-                    {model.acceptanceCopy}
-                  </p>
-                )}
                 {packet.recommendation?.decision && (
                   <p className="gate-recommendation">
                     AI 建议：{decisionLabel(packet.recommendation.decision)}

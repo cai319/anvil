@@ -131,6 +131,16 @@ def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     return payload
 
 
+@router.get("/workflows/{wid}/rework-packets", response_model=dict)
+def get_rework_packets(wid: str, conn=Depends(get_db),
+                       auth: Auth = Depends(get_auth)):
+    """#481: structured ReworkPackets targeting physical Slices of this workflow."""
+    _assert_workflow_task(conn, wid, auth)
+    from ..services import rework
+    return {"workflow_id": wid,
+            "packets": rework.list_packets(conn, workflow_id=wid)}
+
+
 @router.get("/workflows/{wid}/cycles", response_model=dict)
 def get_execution_cycles(
         wid: str, request: Request,

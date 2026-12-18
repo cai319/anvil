@@ -396,24 +396,34 @@ def connect(path: str) -> sqlite3.Connection:
             # 在失败关闭前不会被写入任何 schema/头部状态。
             conn.execute("PRAGMA journal_mode=WAL;")
         try:
-            schema.init_schema(conn)
-            legacy_failed = count_legacy_failed_workflows(conn)
-            if legacy_failed:
-                logger.warning(
-                    "found %d workflow row(s) with non-existent status='failed'; "
-                    "reads alias them to 'terminated' (no rewrite)", legacy_failed)
-            _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
-            conn.commit()
-            try:
+            # Already-initialized v5 databases skip the full migration pass:
+            # every migration is still declared in the registry, but re-running
+            # repair-capable migrations on every connection would take write
+            # locks and can race concurrent connects with SQLITE_BUSY_SNAPSHOT.
+            # New databases, deleted markers and failed runs still initialize.
+            report = schema.migration_report(conn) if current is not None else None
+            if current is None or (report and report.get("state") != "up_to_date"):
+                # Serialize concurrent initializations: without a write lock
+                # first, two connections that read schema_version then write
+                # can fail immediately with SQLITE_BUSY_SNAPSHOT in WAL mode.
+                conn.execute("BEGIN IMMEDIATE")
+                schema.init_schema(conn)
+                legacy_failed = count_legacy_failed_workflows(conn)
+                if legacy_failed:
+                    logger.warning(
+                        "found %d workflow row(s) with non-existent status='failed'; "
+                        "reads alias them to 'terminated' (no rewrite)", legacy_failed)
+                _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
+                conn.commit()
                 report = schema.migration_report(conn)
-                logger.info(
-                    "schema ready: version=%s target=%s "
-                    "migration_state=%s applied=%d pending=%d failed=%d",
-                    SCHEMA_VERSION, TARGET_SCHEMA_VERSION,
-                    report["state"], len(report["applied"]),
-                    len(report["pending"]), len(report["failed"]))
-            except Exception:  # noqa: BLE001 —— diagnostics must not block startup
-                logger.exception("failed to report schema migration state")
+            logger.info(
+                "schema ready: version=%s target=%s "
+                "migration_state=%s applied=%d pending=%d failed=%d",
+                SCHEMA_VERSION, TARGET_SCHEMA_VERSION,
+                (report or {}).get("state"),
+                len((report or {}).get("applied") or []),
+                len((report or {}).get("pending") or []),
+                len((report or {}).get("failed") or []))
         except BaseException:
             try:
                 conn.rollback()

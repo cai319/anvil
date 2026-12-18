@@ -91,7 +91,7 @@ def _aggregation_step(conn, *, tid: str, wid: str, sid: str = "REPORT",
     """One task + final aggregation/report step with selected engine facts."""
     _task(conn, tid)
     _workflow(conn, wid, tid, definition={"steps": [{
-        "id": sid, "role": role, "kind": "decision", "accepts_task": True,
+        "id": sid, "role": role, "kind": "decision",
         "deliverables": [{"kind": "report"}]}]})
     _step(conn, wid, sid, role, status=status, rework=rework,
           acceptance=acceptance, contract=contract,
