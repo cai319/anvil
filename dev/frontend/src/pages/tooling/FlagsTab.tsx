@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type FeatureFlag } from "../../api/client";
-import { Hint } from "../../components/Hint";
+import { api, type FeatureFlag } from "../../app/api";
+import { Hint } from "../../shared/ui/Hint";
 
 type ConsolidationMeta = {
   mode?: string;

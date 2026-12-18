@@ -11,13 +11,26 @@ import type {
   WorkflowSummary,
   WorkflowSummaryStep,
   WorkflowWeight,
-} from "./client";
-import type { Channel, Participant } from "./channels";
-import type { TaskListItem, TaskListPage } from "./tasks";
-import type { Reminder } from "./reminders";
-import type { Proposal, RuntimeProposal } from "./proposals";
-import type { FeatureFlag, IssueTrackerSettings, IssueTrackerTestResult } from "./tooling";
-import type { SystemMetrics } from "./governance";
+} from "../app/api";
+import type { Channel, Participant } from "../features/tasks/api/channels";
+import type {
+  TaskDecision,
+  TaskDecisionQuestion,
+  TaskListItem,
+  TaskListPage,
+} from "../features/tasks/api/tasks";
+import type { InboxItem } from "../features/inbox/api/inbox";
+import type { WorkflowSlices } from "../features/workflow/api/workflows";
+import type { Reminder } from "../features/tasks/api/reminders";
+import type { Proposal, RuntimeProposal } from "../features/roles-runtime/api/proposals";
+import type { FeatureFlag, IssueTrackerSettings, IssueTrackerTestResult } from "../shared/api/tooling";
+import type { SystemMetrics } from "../shared/api/governance";
+import type {
+  BlockedReason,
+  CycleStatus,
+  InboxKind,
+  SliceStatus,
+} from "../shared/domain/vocabulary";
 
 type Schemas = components["schemas"];
 
@@ -65,10 +78,10 @@ describe("API types derived from generated OpenAPI schema", () => {
 
   it("workflow summary types come from the generated contract without definition", () => {
     expectTypeOf<WorkflowSummaryStep>().toEqualTypeOf<
-      Required<Schemas["WorkflowStepSummaryOut"]>
+      Schemas["WorkflowStepSummaryOut"]
     >();
     expectTypeOf<WorkflowSummary>().toEqualTypeOf<
-      Required<Omit<Schemas["WorkflowSummaryOut"], "steps" | "status">> & {
+      Omit<Schemas["WorkflowSummaryOut"], "steps" | "status"> & {
         status: WorkflowStatus;
         steps: WorkflowSummaryStep[];
       }
@@ -127,5 +140,46 @@ describe("API types derived from generated OpenAPI schema", () => {
 
   it("system metrics read model comes from the generated schema", () => {
     expectTypeOf<SystemMetrics>().toEqualTypeOf<Schemas["SystemMetricsOut"]>();
+  });
+
+  it("slice/cycle/readiness vocabularies derive from the generated schema and C4", () => {
+    expectTypeOf<SliceStatus>().toEqualTypeOf<Schemas["WorkflowStepStatus"]>();
+    expectTypeOf<SliceStatus>().toEqualTypeOf<WorkflowStepStatus>();
+    expectTypeOf<WorkflowStepStatus>().toEqualTypeOf<
+      Schemas["WorkflowStepOut"]["status"]
+    >();
+    expectTypeOf<CycleStatus>().toEqualTypeOf<"planned" | "published" | "rejected">();
+    expectTypeOf<BlockedReason>().toEqualTypeOf<
+      | "dependency"
+      | "failed_dependency"
+      | "lane_barrier"
+      | "cycle_gate"
+      | "retry_backoff"
+      | "awaiting_human"
+      | "role_busy"
+      | "runtime_busy"
+      | "budget"
+    >();
+  });
+
+  it("slice read model and task decision derive from generated response types", () => {
+    expectTypeOf<WorkflowSlices>().toEqualTypeOf<
+      Omit<Schemas["WorkflowSlicesOut"], "loops" | "cycles" | "slices"> & {
+        loops: Required<Schemas["WorkflowLoopOut"]>[];
+        cycles: Required<Schemas["WorkflowCycleOut"]>[];
+        slices: Required<Schemas["WorkflowSliceOut"]>[];
+      }
+    >();
+    expectTypeOf<TaskDecision>().toEqualTypeOf<
+      Omit<Schemas["DecisionRequestOut"], "questions"> & {
+        questions: TaskDecisionQuestion[];
+        loop_id?: string | null;
+      }
+    >();
+    expectTypeOf<TaskDecision["state"]>().toEqualTypeOf<
+      Schemas["DecisionRequestOut"]["state"]
+    >();
+    expectTypeOf<InboxItem["kind"]>().toEqualTypeOf<InboxKind>();
+    expectTypeOf<Schemas["InboxItemOut"]["kind"]>().toEqualTypeOf<string>();
   });
 });

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { api } from "../api/client";
-import { formatDateTime } from "../time";
-import { EmptyState, LoadingState, PageHeader } from "../components/ui";
-import { stripInternalMarkers } from "../internalMarkers";
-import { Icon } from "../components/Icon";
+import { api } from "../app/api";
+import { formatDateTime } from "../shared/ui/time";
+import { EmptyState, LoadingState, PageHeader } from "../shared/ui/ui";
+import { stripInternalMarkers } from "../shared/domain/internalMarkers";
+import { Icon } from "../shared/ui/Icon";
 
 /** 活动历史：完整审计记录（实时看板只显示最近 30 分钟，历史集中在这里）。 */
 

@@ -295,6 +295,7 @@ export type ApiOperationId =
   | "pause_workflow_api_v1_operations_workflows__wid__pause_post"
   | "plan_step_api_v1_workflows__wid__steps__sid__plan_post"
   | "plan_task_api_v1_tasks__tid__plan_post"
+  | "post_frontend_metrics_api_v1_system_frontend_metrics_post"
   | "preview_apply_api_v1_workflow_templates__tid__preview_apply_post"
   | "preview_finding_batch_api_v1_tasks__tid__findings_batch_preview_post"
   | "preview_workflow_revision_api_v1_workflows__wid__revisions_preview_post"
@@ -807,6 +808,7 @@ export interface OperationRequestBodies {
   "pause_workflow_api_v1_operations_workflows__wid__pause_post": Record<string, unknown> | null;
   "plan_step_api_v1_workflows__wid__steps__sid__plan_post": Record<string, unknown>;
   "plan_task_api_v1_tasks__tid__plan_post": never;
+  "post_frontend_metrics_api_v1_system_frontend_metrics_post": components["schemas"]["FrontendChainMetricsIn"];
   "preview_apply_api_v1_workflow_templates__tid__preview_apply_post": Record<string, unknown>;
   "preview_finding_batch_api_v1_tasks__tid__findings_batch_preview_post": components["schemas"]["FindingBatchIn"] | null;
   "preview_workflow_revision_api_v1_workflows__wid__revisions_preview_post": Record<string, unknown>;
@@ -1307,6 +1309,7 @@ export interface OperationResponses {
   "pause_workflow_api_v1_operations_workflows__wid__pause_post": components["schemas"]["WorkflowOperationOut"];
   "plan_step_api_v1_workflows__wid__steps__sid__plan_post": components["schemas"]["WorkflowOut"];
   "plan_task_api_v1_tasks__tid__plan_post": components["schemas"]["PlannerRunOut"];
+  "post_frontend_metrics_api_v1_system_frontend_metrics_post": components["schemas"]["FrontendChainReportOut"];
   "preview_apply_api_v1_workflow_templates__tid__preview_apply_post": components["schemas"]["TemplateApplyPreviewOut"];
   "preview_finding_batch_api_v1_tasks__tid__findings_batch_preview_post": components["schemas"]["FindingBatchOut"];
   "preview_workflow_revision_api_v1_workflows__wid__revisions_preview_post": Record<string, unknown>;
@@ -1807,6 +1810,7 @@ export interface OperationPathParams {
   "pause_workflow_api_v1_operations_workflows__wid__pause_post": { "wid": string; };
   "plan_step_api_v1_workflows__wid__steps__sid__plan_post": { "wid": string; "sid": string; };
   "plan_task_api_v1_tasks__tid__plan_post": { "tid": string; };
+  "post_frontend_metrics_api_v1_system_frontend_metrics_post": Record<string, never>;
   "preview_apply_api_v1_workflow_templates__tid__preview_apply_post": { "tid": string; };
   "preview_finding_batch_api_v1_tasks__tid__findings_batch_preview_post": { "tid": string; };
   "preview_workflow_revision_api_v1_workflows__wid__revisions_preview_post": { "wid": string; };
@@ -2307,6 +2311,7 @@ export interface OperationQueryParams {
   "pause_workflow_api_v1_operations_workflows__wid__pause_post": Record<string, never>;
   "plan_step_api_v1_workflows__wid__steps__sid__plan_post": Record<string, never>;
   "plan_task_api_v1_tasks__tid__plan_post": Record<string, never>;
+  "post_frontend_metrics_api_v1_system_frontend_metrics_post": Record<string, never>;
   "preview_apply_api_v1_workflow_templates__tid__preview_apply_post": Record<string, never>;
   "preview_finding_batch_api_v1_tasks__tid__findings_batch_preview_post": Record<string, never>;
   "preview_workflow_revision_api_v1_workflows__wid__revisions_preview_post": Record<string, never>;
@@ -4545,6 +4550,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/tasks/{tid}/plan",
     tags: ["tasks"],
     summary: "Plan Task",
+    idempotency: "non_idempotent",
+  },
+  "post_frontend_metrics_api_v1_system_frontend_metrics_post": {
+    method: "post",
+    path: "/api/v1/system/frontend-metrics",
+    tags: ["system"],
+    summary: "Post Frontend Metrics",
     idempotency: "non_idempotent",
   },
   "preview_apply_api_v1_workflow_templates__tid__preview_apply_post": {

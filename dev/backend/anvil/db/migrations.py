@@ -3472,3 +3472,22 @@ def _migrate_lesson_consolidation_shadow_v1(conn: sqlite3.Connection) -> None:
         "updated_at TEXT NOT NULL)")
     _set_setting(conn, "schema.lesson_consolidation_shadow_v1", "1")
     conn.commit()
+
+
+def _migrate_request_trace_v1(conn: sqlite3.Connection) -> None:
+    """#491: additive ``request_id`` trace columns for API -> scheduler -> Run.
+
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. Legacy rows keep
+    NULL. The id is a bounded opaque correlation token, never a security
+    credential.
+    """
+    if _setting(conn, "schema.request_trace_v1"):
+        return
+    _add_column(conn, "runs", "request_id TEXT")
+    _add_column(conn, "workflows", "request_id TEXT")
+    _add_column(conn, "wake_requests", "request_id TEXT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_runs_request_id "
+        "ON runs(request_id) WHERE request_id IS NOT NULL")
+    _set_setting(conn, "schema.request_trace_v1", "1")
+    conn.commit()

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Runtime } from "../../api/client";
-import { EmptyState } from "../../components/ui";
-import { confirmDialog } from "../../components/dialogs";
+import { api, type Runtime } from "../../app/api";
+import { EmptyState } from "../../shared/ui/ui";
+import { confirmDialog } from "../../shared/ui/dialogs";
 
 const directoryProps = { webkitdirectory: "", directory: "" } as Record<string, string>;
 

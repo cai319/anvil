@@ -276,6 +276,19 @@
 | `ANVIL_SHARED_LESSON_SOFT_CAP` | `SHARED_LESSON_SOFT_CAP` | `int` | `80` | `process` | `knowledge` | `anvil.services.knowledge` | `tests/test_config_registry.py` | 共享经验软阈值：只统计 approved + active + ready；达到后仅提示复审，不阻断批准。 |
 | `ANVIL_SKIP_FULL_COPY` | `SKIP_FULL_COPY` | `bool` | `false` | `agent` | `sandbox` | `anvil.sandbox.jobs` | `tests/test_sandbox_jobs.py` | 沙箱任务跳过完整副本 |
 | `ANVIL_SLOW_SQL_MS` | `SLOW_SQL_MS` | `float` | `0.0` | `process` | `platform` | `anvil.db.connection` | `tests/test_config_registry.py` | 慢 SQL 诊断开关（dev-only，默认关闭）：> 0 时记录超过该毫秒数的语句。 |
+| `ANVIL_SLO_CONTEXT_PACKET_MAX_TOKENS` | `SLO_CONTEXT_PACKET_MAX_TOKENS` | `int` | `32000` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | Context Packet 平均 token 告警上限（#491）。 |
+| `ANVIL_SLO_CONTEXT_PACKET_P95_MS` | `SLO_CONTEXT_PACKET_P95_MS` | `float` | `500.0` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | Context Packet 构建 p95 耗时告警阈值（毫秒，#491）。 |
+| `ANVIL_SLO_FRONTEND_ERROR_RATE_MAX` | `SLO_FRONTEND_ERROR_RATE_MAX` | `float` | `0.05` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 前端请求链路错误率告警上限（#491）。 |
+| `ANVIL_SLO_FRONTEND_P95_MS` | `SLO_FRONTEND_P95_MS` | `float` | `1000.0` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 前端请求链路 p95 耗时告警阈值（毫秒，#491）。 |
+| `ANVIL_SLO_HUMAN_WAIT_MAX_HOURS` | `SLO_HUMAN_WAIT_MAX_HOURS` | `float` | `24.0` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 开放人工等待最长时长告警阈值（小时，#491）。 |
+| `ANVIL_SLO_LEASE_FENCE_VIOLATIONS_MAX` | `SLO_LEASE_FENCE_VIOLATIONS_MAX` | `int` | `0` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | lease fence/owner 违规告警上限（#491）。 |
+| `ANVIL_SLO_QUEUE_MAX_DEPTH` | `SLO_QUEUE_MAX_DEPTH` | `int` | `100` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 投递队列深度告警上限（#491）。 |
+| `ANVIL_SLO_QUEUE_MAX_WAIT_SECONDS` | `SLO_QUEUE_MAX_WAIT_SECONDS` | `float` | `300.0` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 队列最长等待秒数告警阈值（#491）。 |
+| `ANVIL_SLO_RECOVERY_MTTR_SECONDS_MAX` | `SLO_RECOVERY_MTTR_SECONDS_MAX` | `float` | `1800.0` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 恢复 MTTR 告警上限（秒，#491）。 |
+| `ANVIL_SLO_RECOVERY_SUCCESS_RATE_MIN` | `SLO_RECOVERY_SUCCESS_RATE_MIN` | `float` | `0.5` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 恢复成功率最低告警阈值（#491）。 |
+| `ANVIL_SLO_SCHEDULER_PHASE_FAILURES_MAX` | `SLO_SCHEDULER_PHASE_FAILURES_MAX` | `int` | `0` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 调度 phase 累计失败数告警阈值（#491）。 |
+| `ANVIL_SLO_SCHEDULER_PHASE_P95_MS` | `SLO_SCHEDULER_PHASE_P95_MS` | `float` | `500.0` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 调度 phase p95 耗时告警阈值（毫秒，#491）。 |
+| `ANVIL_SLO_SCHEDULER_TICK_P95_MS` | `SLO_SCHEDULER_TICK_P95_MS` | `float` | `5000.0` | `process` | `platform` | `anvil.slo_metrics` | `tests/test_slo_metrics.py` | 调度 tick p95 耗时告警阈值（毫秒，#491）。 |
 | `ANVIL_SQLITE_CACHE_SIZE` | `SQLITE_CACHE_SIZE` | `int` | `-2000` | `process` | `platform` | `anvil.db.connection` | `tests/test_config_registry.py` | #446 内存边界：请求连接走进程级有界连接池（默认 8 条），每条连接的小页缓存 与 mmap 默认收紧，避免并发请求把 RSS 放大到 GB 级。负数表示 KiB （-2000 ≈ 2 MiB 页缓存）；回滚旧行为可设 ANVIL_SQLITE_CACHE_SIZE=-20000 与 ANVIL_SQLITE_MMAP_SIZE=268435456。 |
 | `ANVIL_SQLITE_MMAP_SIZE` | `SQLITE_MMAP_SIZE` | `int` | `0` | `process` | `platform` | `anvil.db.connection` | `tests/test_config_registry.py` | 内存映射上限（字节）；0 关闭。只在文件库上设置。 |
 | `ANVIL_SQLITE_PATH` | `SQLITE_PATH` | `path` | `<DATA_DIR>/anvil.db` | `process` | `platform` | `anvil.config` | `tests/test_config_registry.py` | sqlite path |

@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { api, type RuntimeProposal } from "../../api/client";
+import { api, type RuntimeProposal } from "../../app/api";
 
 export function useRuntimeProposals() {
   const [items, setItems] = useState<RuntimeProposal[]>([]);

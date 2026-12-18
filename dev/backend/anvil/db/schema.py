@@ -85,6 +85,7 @@ from .migrations import (
     _migrate_notes_metadata,
     _migrate_notes_repo_ids_v2,
     _migrate_repo_split_v1,
+    _migrate_request_trace_v1,
     _migrate_retention_indexes_v1,
     _migrate_schema_v170,
     _migrate_schema_v171,
@@ -580,6 +581,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_task_list_indexes_v1(conn)
     # #452: retention/history query indexes (idempotent; same-v5 restart safe).
     _migrate_retention_indexes_v1(conn)
+    # #491: additive request_id trace columns (runs/workflows/wake_requests).
+    _migrate_request_trace_v1(conn)
     _migrate_background_jobs_v1(conn)
     _migrate_sandbox_v160(conn)
     _migrate_sandbox_jobs_v160(conn)
