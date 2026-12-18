@@ -94,7 +94,8 @@ class Scheduler(
     ReconcilePhases,
 ):
     def __init__(self, db_path: str, orchestrator, interval: float | None = None,
-                 daemon=_UNINJECTED, graph_db_path: str | None = None) -> None:
+                 daemon=_UNINJECTED, graph_db_path: str | None = None,
+                 background_jobs=None) -> None:
         self.db_path = db_path
         self.orchestrator = orchestrator
         self.graph_db_path = graph_db_path
@@ -133,6 +134,9 @@ class Scheduler(
         # #455: expose this scheduler's latest tick in /system/metrics.
         perf_metrics.note_scheduler_state(
             enabled=True, interval_seconds=self.interval)
+        # #487: optional background-job manager wired by the app factory; the
+        # scheduler only triggers periodic durable-queue reconcile.
+        self.background_jobs = background_jobs
 
     def _get_daemon(self):
         """当前 daemon：显式注入优先，否则回退到进程级 manager（旧行为）。"""

@@ -367,6 +367,10 @@ BACKGROUND_JOB_TIMEOUT_SECONDS = float(
 # Short retry backoff so Windows transient file-handle/Defender locks clear.
 BACKGROUND_JOB_RETRY_DELAY_SECONDS = max(
     0.0, float(_env("ANVIL_BACKGROUND_JOB_RETRY_DELAY_SECONDS", "1")))
+# #487: unified durable work-queue lease/heartbeat TTL (claims for background
+# jobs, delivery and wake share the claim token + fence + lease contract).
+WORK_QUEUE_LEASE_SECONDS = max(1.0, float(
+    _env("ANVIL_WORK_QUEUE_LEASE_SECONDS", "60")))
 TASK_DELETE_CLEANUP_MAX_ATTEMPTS = max(
     1, int(_env("ANVIL_TASK_DELETE_CLEANUP_MAX_ATTEMPTS", "3")))
 

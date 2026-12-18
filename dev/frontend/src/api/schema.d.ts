@@ -7978,6 +7978,17 @@ export interface components {
             finished_at?: string | null;
             /** Updated At */
             updated_at?: string | null;
+            /**
+             * Fence
+             * @default 0
+             */
+            fence: number;
+            /** Heartbeat At */
+            heartbeat_at?: string | null;
+            /** Lease Expires At */
+            lease_expires_at?: string | null;
+            /** Next Available At */
+            next_available_at?: string | null;
             /** Retryable */
             retryable?: boolean | null;
             /** Reused */
@@ -16019,6 +16030,10 @@ export interface components {
             scheduler?: components["schemas"]["SystemSchedulerOut"];
             sse?: components["schemas"]["SystemSseOut"];
             delivery_queue?: components["schemas"]["SystemDeliveryQueueOut"];
+            /** Work Queue */
+            work_queue?: {
+                [key: string]: unknown;
+            };
             slo?: components["schemas"]["SystemSloOut"];
             database?: components["schemas"]["SystemDbFileOut"];
             graph_database?: components["schemas"]["SystemDbFileOut"];
