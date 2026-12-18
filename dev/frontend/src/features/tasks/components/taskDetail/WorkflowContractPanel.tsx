@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../../../app/api";
+import { queries } from "../../../../app/queries";
+import { isAbortError } from "../../../../shared/api/requestControl";
 import type { WorkflowContract } from "../../../workflow/api/workflows";
 import { Icon } from "../../../../shared/ui/Icon";
 import { formatDateTime } from "../../../../shared/ui/time";
 import { shouldShowContractPanel, workflowContractView } from "../../../workflow/model/workflowContract";
-import { isAbortError } from "../../../../shared/api/requestControl";
 import { createRequestScope } from "../../../../shared/data/requestScope";
 import { useMutationGuard } from "../../../../shared/data/useMutationGuard";
 import { classifyActionFailure } from "../../../../shared/domain/actionOutcomes";
@@ -29,15 +30,21 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
     roles.find((role) => role.slug === slug)?.display_name || slug
   ), [roles]);
 
+  const taskId = model.id;
   const contractScope = useRef(createRequestScope());
   const mutation = useMutationGuard();
-  const loadContract = useCallback(async (): Promise<void> => {
+  const loadContract = useCallback(async (
+    force = false,
+  ): Promise<void> => {
     if (!wid) return;
     setLoading(true);
     setLoadError(null);
     const request = contractScope.current.begin();
     try {
-      const next = await api.getWorkflowContract(wid, { signal: request.signal });
+      const next = await queries.workflowContract(taskId, wid, {
+        signal: request.signal,
+        maxAgeMs: force ? -1 : undefined,
+      });
       if (!request.isCurrent()) return;
       setContract(next);
     } catch (error) {
@@ -46,17 +53,19 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
     } finally {
       if (request.isCurrent()) setLoading(false);
     }
-  }, [wid]);
-
-  useEffect(() => () => contractScope.current.cancel(), []);
+  }, [taskId, wid]);
 
   useEffect(() => {
     setContract(null);
     setLoadError(null);
     setActionError(null);
     setRejectReason("");
-    if (!wid || isViewingHistory) return;
+    if (!wid || isViewingHistory) {
+      contractScope.current.cancel();
+      return undefined;
+    }
     void loadContract();
+    return () => contractScope.current.cancel();
   }, [wid, isViewingHistory, loadContract]);
 
   const view = useMemo(() => workflowContractView(contract), [contract]);
@@ -136,7 +145,7 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
         {loadError && (
           <p className="error" data-testid="contract-load-error">
             契约加载失败：{loadError}
-            <button className="small" onClick={() => void loadContract()}>重试</button>
+            <button className="small" onClick={() => void loadContract(true)}>重试</button>
           </p>
         )}
         {actionError && (

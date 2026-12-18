@@ -48,7 +48,7 @@ Success status: `200`, content type `application/json`, schema `object`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/tasks/{task_id}/plan-seed` — Clear Plan Seed
 
@@ -74,7 +74,7 @@ Success status: `204`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/tasks/{task_id}/workflow/from-template` — Apply Template
 
@@ -121,7 +121,7 @@ Success status: `200`, content type `application/json`, schema `TemplateApplyOut
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflow-templates` — List Templates
 
@@ -165,7 +165,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflow-templates` — Create Template
 
@@ -210,7 +210,7 @@ Success status: `201`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflow-templates/import` — Import Template
 
@@ -255,7 +255,7 @@ Success status: `201`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflow-templates/import-sources` — Import Sources
 
@@ -339,7 +339,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `DELETE /api/v1/workflow-templates/{tid}` — Delete Template
 
@@ -367,7 +367,7 @@ Success status: `204`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflow-templates/{tid}/archive` — Archive
 
@@ -408,7 +408,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `PUT /api/v1/workflow-templates/{tid}/draft` — Save Draft
 
@@ -455,7 +455,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflow-templates/{tid}/duplicate` — Duplicate
 
@@ -502,7 +502,7 @@ Success status: `201`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflow-templates/{tid}/migrate-v2` — Migrate V2
 
@@ -553,7 +553,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflow-templates/{tid}/preview-apply` — Preview Apply
 
@@ -610,7 +610,7 @@ Success status: `200`, content type `application/json`, schema `TemplateApplyPre
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflow-templates/{tid}/publish` — Publish
 
@@ -657,7 +657,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflow-templates/{tid}/rollback` — Rollback
 
@@ -704,7 +704,7 @@ Success status: `200`, content type `application/json`, schema `WorkflowTemplate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/workflow-templates/{tid}/validate` — Validate Template
 
@@ -752,7 +752,7 @@ Success status: `200`, content type `application/json`, schema `TemplateValidate
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflow-templates/{tid}/versions` — Versions
 
@@ -793,7 +793,7 @@ Success status: `200`, content type `application/json`, schema `TemplateVersionO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/workflow-templates/{tid}/versions/{version}` — Get Version
 
@@ -833,4 +833,4 @@ Success status: `200`, content type `application/json`, schema `TemplateVersionO
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |

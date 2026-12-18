@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Icon } from "../../../../shared/ui/Icon";
 import {
   EXECUTION_PHASE_META,
@@ -64,7 +65,9 @@ function OptionChips({ slice }: { slice: ExecutionSliceView }) {
   );
 }
 
-function SliceRow({ slice, entry }: { slice: ExecutionSliceView; entry: boolean }) {
+const SliceRow = memo(function SliceRow(
+  { slice, entry }: { slice: ExecutionSliceView; entry: boolean },
+) {
   return (
     <li className="exec-slice" data-testid="exec-slice"
       data-slice-id={slice.sliceId}>
@@ -103,9 +106,11 @@ function SliceRow({ slice, entry }: { slice: ExecutionSliceView; entry: boolean 
       <OptionChips slice={slice} />
     </li>
   );
-}
+});
 
-function CycleCard({ cycle }: { cycle: ExecutionCycleView }) {
+const CycleCard = memo(function CycleCard(
+  { cycle }: { cycle: ExecutionCycleView },
+) {
   const meta = executionStatusBadge(cycle.status);
   const entryId = cycle.entrySliceId;
   return (
@@ -180,7 +185,7 @@ function CycleCard({ cycle }: { cycle: ExecutionCycleView }) {
       </ul>
     </article>
   );
-}
+});
 
 function FlatSlices({ title, slices, note }: {
   title: string;

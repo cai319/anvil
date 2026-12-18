@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  api,
-  type TaskLeases, type Workflow, type WorkflowGraphResponse,
-  type WorkflowHeaderInput, type WorkflowHistoryItem,
-  type WorkflowMetrics, type WorkflowSlices, type WorkflowSummary,
+import type {
+  TaskLeases, Workflow, WorkflowGraphResponse, WorkflowHeaderInput,
+  WorkflowHistoryItem, WorkflowMetrics, WorkflowSlices, WorkflowSummary,
 } from "../../../app/api";
 import { queries } from "../../../app/queries";
 import { isAbortError } from "../../../shared/api/requestControl";
@@ -97,8 +95,8 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
     setExecutionError(null);
     try {
       const [cycleRows, sliceRows] = await Promise.all([
-        api.getExecutionCycles(wid, undefined, { signal: request.signal }),
-        api.getExecutionSlices(wid, undefined, { signal: request.signal }),
+        queries.executionCycles(id, wid, undefined, { signal: request.signal }),
+        queries.executionSlices(id, wid, undefined, { signal: request.signal }),
       ]);
       if (!request.isCurrent()) return;
       setExecutionCycles(cycleRows);
@@ -109,7 +107,7 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
     } finally {
       if (request.isCurrent()) setExecutionLoading(false);
     }
-  }, [displayWorkflowId]);
+  }, [displayWorkflowId, id]);
 
   // 执行看板只在看板视图激活时加载；切走/换工作流或摘要变化时刷新。
   useEffect(() => {
@@ -154,10 +152,13 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
       });
   }, [id]);
 
-  const refreshWorkflowDetail = useCallback(() => {
-    const request = detailScope.current.begin();
+  const refreshWorkflowDetail = useCallback((signal?: AbortSignal, force = false) => {
+    const request = detailScope.current.begin(signal);
     const fingerprint = workflowSummaryFingerprint(workflowSummaryRef.current);
-    return api.getTaskWorkflow(id, { signal: request.signal })
+    return queries.taskWorkflowDetail(id, {
+      signal: request.signal,
+      maxAgeMs: force ? -1 : undefined,
+    })
       .then((wf) => {
         if (!request.isCurrent()) return;
         const summary = workflowSummaryRef.current;
@@ -177,10 +178,12 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
       });
   }, [id]);
 
-  const refreshWorkflowHistory = useCallback(() => {
-    const historyRequest = historyScope.current.begin();
-    const leaseRequest = leasesScope.current.begin();
-    const historyJob = api.listTaskWorkflows(id, { signal: historyRequest.signal })
+  const refreshWorkflowHistory = useCallback((signal?: AbortSignal, force = false) => {
+    const historyRequest = historyScope.current.begin(signal);
+    const leaseRequest = leasesScope.current.begin(signal);
+    const read = { signal: historyRequest.signal, maxAgeMs: force ? -1 : undefined };
+    const leaseRead = { signal: leaseRequest.signal, maxAgeMs: force ? -1 : undefined };
+    const historyJob = queries.taskWorkflowHistory(id, read)
       .then((items) => {
         if (!historyRequest.isCurrent()) return;
         setWorkflowHistory(items);
@@ -190,7 +193,7 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
         if (!historyRequest.isCurrent() || isAbortError(error)) return;
         setWorkflowHistoryError(String(error));
       });
-    const leaseJob = api.listTaskLeases(id, { signal: leaseRequest.signal })
+    const leaseJob = queries.taskLeases(id, leaseRead)
       .then((leases) => {
         if (!leaseRequest.isCurrent()) return;
         setTaskLeases(leases);
@@ -203,7 +206,9 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
     return Promise.all([historyJob, leaseJob]).then(() => undefined);
   }, [id]);
 
-  const refreshWorkflowOnDemand = useCallback((force = false): Promise<void> => {
+  const refreshWorkflowOnDemand = useCallback((
+    force = false, signal?: AbortSignal,
+  ): Promise<void> => {
     const summary = workflowSummaryRef.current;
     if (!shouldLoadWorkflowDetail({
       summary,
@@ -217,8 +222,8 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
     const inFlight = workflowOnDemandRef.current;
     if (inFlight && inFlight.key === key) return inFlight.promise;
     const promise = Promise.all([
-      refreshWorkflowDetail(),
-      refreshWorkflowHistory(),
+      refreshWorkflowDetail(signal, force),
+      refreshWorkflowHistory(signal, force),
     ]).then(() => undefined).finally(() => {
       if (workflowOnDemandRef.current?.promise === promise) {
         workflowOnDemandRef.current = null;
@@ -257,7 +262,7 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
     }
     const wid = displayWorkflow.id;
     const metricsRequest = metricsScope.current.begin();
-    api.getWorkflowMetrics(wid, { signal: metricsRequest.signal })
+    queries.workflowMetrics(id, wid, { signal: metricsRequest.signal })
       .then((metrics) => {
         if (!metricsRequest.isCurrent()) return;
         setWorkflowMetrics(metrics);
@@ -268,7 +273,7 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
         setWorkflowMetricsError(String(error));
       });
     const graphRequest = graphScope.current.begin();
-    api.getWorkflowGraph(wid, "diff", { signal: graphRequest.signal })
+    queries.workflowGraph(id, wid, "diff", { signal: graphRequest.signal })
       .then((diff) => {
         if (!graphRequest.isCurrent()) return;
         setGraphDiff(diff);
@@ -279,7 +284,7 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
         setGraphDiffError(String(error));
       });
     const slicesRequest = slicesScope.current.begin();
-    api.getWorkflowSlices(wid, { signal: slicesRequest.signal })
+    queries.workflowSlices(id, wid, { signal: slicesRequest.signal })
       .then((slices) => {
         if (!slicesRequest.isCurrent()) return;
         setWorkflowSlices(slices);
@@ -289,7 +294,7 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
         if (!slicesRequest.isCurrent() || isAbortError(error)) return;
         setWorkflowSlicesError(String(error));
       });
-  }, [displayWorkflow?.id, displayWorkflow?.updated_at, tab, isViewingHistory,
+  }, [id, displayWorkflow?.id, displayWorkflow?.updated_at, tab, isViewingHistory,
       currentWorkflowVersion, viewRefreshKey]);
 
   const refreshWorkflowAux = useCallback(() => {

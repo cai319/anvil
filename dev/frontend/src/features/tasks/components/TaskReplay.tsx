@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type Role,
@@ -10,6 +10,7 @@ import {
 } from "../../../app/api";
 import type { WorkflowStepStatus } from "../../../generated/statusVocabulary";
 import { queries } from "../../../app/queries";
+import { isAbortError } from "../../../shared/api/requestControl";
 import { PageHeader } from "../../../shared/ui/ui";
 import { stripSliceCriteria } from "../../../shared/domain/internalMarkers";
 import { RoleAvatar } from "../../../shared/ui/RoleAvatar";
@@ -19,14 +20,8 @@ import { STATUS_META, isLoopHeader } from "../../workflow/model/workflowViewMode
 import { METRIC_TIPS } from "../../../shared/domain/metricsHelp";
 import { runStatusShortLabel } from "../../../shared/domain/statusPresentation";
 import { isDoneStatus } from "../../../shared/domain/stepProgress";
-import { isAbortError } from "../../../shared/api/requestControl";
 import { createRequestScope } from "../../../shared/data/requestScope";
-import {
-  DEFAULT_LIST_LIMIT,
-  DEFAULT_LIST_STEP,
-  growWindowLimit,
-  tailWindow,
-} from "../../../shared/data/listWindow";
+import { VirtualList } from "../../../shared/ui/VirtualList";
 
 const fmt = (value?: number) => (value ?? 0).toLocaleString("en-US");
 
@@ -123,6 +118,41 @@ function eventBody(ev: TimelineEvent): string {
   }
 }
 
+const ReplayEventRow = memo(function ReplayEventRow({
+  ev, role, roleMeta, roleName, isCurrent,
+}: {
+  ev: TimelineEvent;
+  role: string;
+  roleMeta: Role | undefined;
+  roleName: string;
+  isCurrent: boolean;
+}) {
+  const compact = ev.kind === "run" || ev.kind === "heartbeat";
+  const body = eventBody(ev);
+  const long = body.length > 280;
+  return (
+    <article
+      className={`replay-event ${compact ? "is-compact" : ""} ${isCurrent ? "is-current" : ""}`}
+    >
+      <div className="replay-event-head">
+        <RoleAvatar slug={role} name={roleMeta?.display_name || roleName}
+          avatar={roleMeta?.avatar} color={roleMeta?.avatar_color} size={22} />
+        <strong>{roleName}</strong>
+        <span className="replay-kind">{KIND_LABEL[ev.kind] || ev.kind}</span>
+        <span className="muted mono">{formatClock(ev.ts)}</span>
+      </div>
+      {long ? (
+        <details className="replay-event-body">
+          <summary>{body.slice(0, 200)}…</summary>
+          <div>{body}</div>
+        </details>
+      ) : (
+        <div className="replay-event-body">{body}</div>
+      )}
+    </article>
+  );
+});
+
 export function TaskReplay({ id }: { id: string }) {
   const [task, setTask] = useState<Task | null>(null);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
@@ -132,7 +162,6 @@ export function TaskReplay({ id }: { id: string }) {
   const [metrics, setMetrics] = useState<WorkflowMetrics | null>(null);
   const [metricsError, setMetricsError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
-  const [eventLimit, setEventLimit] = useState(DEFAULT_LIST_LIMIT);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(4);
   const [error, setError] = useState<string | null>(null);
@@ -148,20 +177,20 @@ export function TaskReplay({ id }: { id: string }) {
       api.getTask(id, { signal: request.signal }),
       api.getAllTaskTimeline(id),
       queries.roles({ includeDeleted: true, signal: request.signal }),
-      api.listTaskWorkflows(id, { signal: request.signal }),
+      queries.taskWorkflowHistory(id, { signal: request.signal }),
     ]).then(async ([t, tl, rs, hs]) => {
       if (!request.isCurrent()) return;
-      const events = [...tl].sort((a, b) => a.ts.localeCompare(b.ts));
+      const sorted = [...tl].sort((a, b) => a.ts.localeCompare(b.ts));
       setTask(t);
-      setTimeline(events);
+      setTimeline(sorted);
       setRoles(rs);
       setHistory(hs);
       const latest = hs[0];
       if (latest) {
-        const wf = await api.getWorkflow(latest.id);
+        const wf = await queries.workflowDetail(id, latest.id, { signal: request.signal });
         if (!request.isCurrent()) return;
         setWorkflow(wf);
-        api.getWorkflowMetrics(latest.id, { signal: request.signal })
+        queries.workflowMetrics(id, latest.id, { signal: request.signal })
           .then((value) => {
             if (!request.isCurrent()) return;
             setMetrics(value);
@@ -228,9 +257,7 @@ export function TaskReplay({ id }: { id: string }) {
     return map;
   }, [replaySteps, events, cursor]);
 
-  const visible = events.slice(0, cursor);
-  // 回放只需保留最近的窗口，跳到结尾时不能把全部历史一次性塞进 DOM。
-  const rendered = tailWindow(visible, eventLimit);
+  const visible = useMemo(() => events.slice(0, cursor), [events, cursor]);
   const doneCount = [...stepStates.values()].filter(
     (s) => isDoneStatus(s)).length;
   const progress = replaySteps.length
@@ -326,8 +353,15 @@ export function TaskReplay({ id }: { id: string }) {
       </div>
 
       <div className="replay-layout">
-        <section className="replay-stream card" ref={streamRef}>
-          {visible.length === 0 && (
+        <VirtualList
+          items={visible}
+          itemHeight={96}
+          overscan={6}
+          className="replay-stream card"
+          containerRef={streamRef}
+          ariaLabel="回放事件"
+          getKey={(ev, i) => ev.key || `${ev.ts}-${i}`}
+          empty={(
             <div className="replay-intro">
               <strong>准备回放</strong>
               <p className="muted">
@@ -335,47 +369,25 @@ export function TaskReplay({ id }: { id: string }) {
               </p>
             </div>
           )}
-          {rendered.hidden > 0 && (
-            <button type="button" className="small"
-              onClick={() => setEventLimit(growWindowLimit(
-                eventLimit, visible.length, DEFAULT_LIST_STEP))}>
-              显示更早的 {rendered.hidden} 条事件
-            </button>
-          )}
-          {rendered.visible.map((ev, i) => {
-            const role = ev.role || "system";
-            const roleMeta = roleBySlug.get(role);
-            const isCurrent = i === rendered.visible.length - 1;
-            const compact = ev.kind === "run" || ev.kind === "heartbeat";
-            const body = eventBody(ev);
-            const long = body.length > 280;
-            return (
-              <article key={ev.key || `${ev.ts}-${i}`}
-                className={`replay-event ${compact ? "is-compact" : ""} ${isCurrent ? "is-current" : ""}`}>
-                <div className="replay-event-head">
-                  <RoleAvatar slug={role} name={roleMeta?.display_name || nameOf(ev, roleNames)}
-                    avatar={roleMeta?.avatar} color={roleMeta?.avatar_color} size={22} />
-                  <strong>{nameOf(ev, roleNames)}</strong>
-                  <span className="replay-kind">{KIND_LABEL[ev.kind] || ev.kind}</span>
-                  <span className="muted mono">{formatClock(ev.ts)}</span>
-                </div>
-                {long ? (
-                  <details className="replay-event-body">
-                    <summary>{body.slice(0, 200)}…</summary>
-                    <div>{body}</div>
-                  </details>
-                ) : (
-                  <div className="replay-event-body">{body}</div>
-                )}
-              </article>
-            );
-          })}
-          {cursor >= events.length && events.length > 0 && (
+          footer={cursor >= events.length && events.length > 0 ? (
             <div className="replay-end">
               <Icon name="check" size={14} /> 回放结束 · 共 {events.length} 个事件
             </div>
-          )}
-        </section>
+          ) : null}
+          renderItem={(ev, i) => {
+            const role = ev.role || "system";
+            const roleMeta = roleBySlug.get(role);
+            return (
+              <ReplayEventRow
+                ev={ev}
+                role={role}
+                roleMeta={roleMeta}
+                roleName={nameOf(ev, roleNames)}
+                isCurrent={i === visible.length - 1}
+              />
+            );
+          }}
+        />
 
         <aside className="replay-side">
           <div className="replay-side-block">

@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { queries } from "../../../app/queries";
 import type { BackgroundJob } from "../../../shared/api/jobs";
 import { isTerminalJobStatus, jobsApi } from "../../../shared/api/jobs";
+import { isAbortError } from "../../../shared/api/requestControl";
+import { useLiveRefresh } from "../../../shared/live/useLiveRefresh";
 import { backgroundJobView } from "../model/backgroundJobView";
 import { InlineNotice } from "../../../shared/ui/ui";
 
@@ -20,30 +23,28 @@ export function BackgroundJobBanner({
   const [retrying, setRetrying] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!initialJob?.id) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
-      try {
-        const next = await jobsApi.getJob(String(initialJob.id));
-        if (!active) return;
+  const jobId = initialJob?.id ? String(initialJob.id) : "";
+  const terminal = isTerminalJobStatus(job.status);
+  // 后台作业轮询统一经 RefreshCoordinator：隐藏页签暂停、切回补拉、
+  // 再次显示/重试后立即恢复；查询缓存去重并透传中断信号。
+  useLiveRefresh(({ signal }) => {
+    if (!jobId) return;
+    return queries.backgroundJob(jobId, { signal })
+      .then((next) => {
         setJob(next);
         setPollError(null);
-        if (!isTerminalJobStatus(next.status)) {
-          timer = setTimeout(() => { void poll(); }, 350);
-        }
-      } catch (e) {
-        if (!active) return;
-        setPollError(String(e));
-      }
-    };
-    void poll();
-    return () => {
-      active = false;
-      if (timer !== undefined) clearTimeout(timer);
-    };
-  }, [initialJob?.id, pollKey]);
+      })
+      .catch((e) => {
+        if (!isAbortError(e)) setPollError(String(e));
+      });
+  }, {
+    enabled: Boolean(jobId),
+    initial: Boolean(jobId),
+    scope: jobId ? `job:${jobId}` : undefined,
+    resetKey: `${jobId}:${pollKey}`,
+    pollMs: terminal || pollError ? null : 350,
+    match: () => false,
+  });
 
   const view = backgroundJobView(job, { label });
   const retry = async () => {

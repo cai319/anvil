@@ -300,46 +300,37 @@ def test_replay_loop_failure_retains_c1_failed_and_does_not_skip_c2_lane(
     try:
         by_id = result["steps"]
         assert by_id["deliver.C1.implement"] == "failed"
-        # Serial cycle barrier: C2 must not be dispatched after C1 failed.
-        assert by_id["deliver.C2.implement"] == "pending"
-        assert by_id["deliver.C2.verify"] == "pending"
+        # #469: terminal failure cleans the unreachable pending closure; the
+        # later cycle is never dispatched and its pending Slices are skipped.
+        assert by_id["deliver.C2.implement"] == "skipped"
+        assert by_id["deliver.C2.verify"] == "skipped"
+        assert by_id["deliver.C1.verify"] == "skipped"
         started = [event["step_id"] for event in result["trace"]
                    if event["event"] == "started"]
         assert started == ["deliver.C1.implement"]
-        audit = result["audit"]
-        assert audit["ok"] is False
-        closure = [
-            v for v in audit["violations"]
-            if v["invariant"] == "failed_closure_pending"
-            and v["object_id"] == "deliver.C2.implement"
-        ]
-        assert closure, audit["violations"]
-        assert closure[0]["evidence"]["failed_dependencies"] == [
-            "deliver.C1.implement"]
+        # No dangling pending Slice remains under the failed closure.
+        assert result["audit"]["ok"] is True, result["audit"]["violations"]
     finally:
         result["harness"].close()
 
 
-def test_replay_parallel_loop_failure_exposes_continuation_as_audit_violation(
+def test_replay_parallel_loop_failure_lane_barrier_blocks_continuation(
         tmp_path, monkeypatch):
     result = replay_loop_failure(
         tmp_path, monkeypatch, blocked_by=False,
         fail_steps=("C1.implement", "C2.implement"))
     try:
         by_id = result["steps"]
-        # Current pre-fix scheduler keeps dispatching the same lane's next
-        # cycle; the replay records it so later tickets can flip this marker.
+        # #469 flipped this marker: even without cycle blocked_by, the same
+        # Lane's next cycle is no longer dispatched after C1.implement fails.
         assert by_id["deliver.C1.implement"] == "failed"
-        assert by_id["deliver.C2.implement"] == "failed"
-        assert by_id["deliver.C1.verify"] == "pending"
-        assert by_id["deliver.C2.verify"] == "pending"
-        assert result["audit"]["ok"] is False
-        pending = {
-            v["object_id"]
-            for v in result["audit"]["violations"]
-            if v["invariant"] == "failed_closure_pending"
-        }
-        assert {"deliver.C1.verify", "deliver.C2.verify"} <= pending
+        assert by_id["deliver.C2.implement"] == "skipped"
+        assert by_id["deliver.C1.verify"] == "skipped"
+        assert by_id["deliver.C2.verify"] == "skipped"
+        started = [event["step_id"] for event in result["trace"]
+                   if event["event"] == "started"]
+        assert started == ["deliver.C1.implement"]
+        assert result["audit"]["ok"] is True, result["audit"]["violations"]
     finally:
         result["harness"].close()
 

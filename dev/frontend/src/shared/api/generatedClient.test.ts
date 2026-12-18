@@ -114,7 +114,7 @@ describe("shared typed generated client adapter", () => {
     expectTypeOf<OperationResponsesOf<"list_tasks_api_v1_tasks_get">>()
       .toEqualTypeOf<Array<components["schemas"]["TaskOut"]>>();
     expectTypeOf<OperationBodyOf<"ack_inbox_item_api_v1_inbox_ack_post">>()
-      .toEqualTypeOf<Record<string, unknown>>();
+      .toEqualTypeOf<components["schemas"]["InboxAckIn"]>();
     expectTypeOf<OperationResponsesOf<"ack_inbox_item_api_v1_inbox_ack_post">>()
       .toEqualTypeOf<components["schemas"]["InboxAckOut"]>();
   });

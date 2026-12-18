@@ -1,0 +1,747 @@
+"""Generic failed-Slice recovery seam (#469).
+
+Owns the P0 failure lifecycle for workflow Slice rows:
+
+* classify a failed Slice's ``failure_class`` (retryable vs terminal);
+* schedule an automatic retry with exponential backoff, a cold session for
+  technical failures and a bounded failure note (#368 semantics);
+* when the recovery budget is exhausted (or the class is non-retryable),
+  aggregate one actionable ``HumanTodo`` per Cycle/Loop group with the four
+  options — retry this Slice, retry the whole Cycle, explicitly skip, or
+  @Cindy revise — and clean up pending Slices in the failure closure;
+* reopen the cleaned closure / close the escalation when a human retries or
+  explicitly skips the failed Slice.
+
+Transaction boundary: every function here never commits; callers own the
+transaction (the scheduler phase, ``workflow_execution.fail_step`` /
+``retry_step`` or the API adapter).
+"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta
+
+from .. import config
+from ..util import now_iso, now_utc, parse_utc
+from . import (
+    context_window_policy, failure_taxonomy, human_todos, ledger, readiness,
+    step_failure, step_recovery, workflow_state,
+)
+from .failure_taxonomy import (
+    NON_RETRYABLE_FAILURE_CLASSES, PROVIDER_LIMIT_FAILURE_CLASSES,
+)
+
+AUDIT_ESCALATED = "step.recovery_escalated"
+ESCALATION_TITLE_PREFIX = "步骤"
+UPSTREAM_FAILED = "upstream_failed"
+
+OPTION_RETRY_SLICE = "retry_slice"
+OPTION_RETRY_CYCLE = "retry_cycle"
+OPTION_SKIP_SLICE = "skip_slice"
+OPTION_REVISE_WITH_CINDY = "revise_with_cindy"
+
+OPTION_LABELS: dict[str, str] = {
+    OPTION_RETRY_SLICE: "重试该 Slice",
+    OPTION_RETRY_CYCLE: "重试整 Cycle",
+    OPTION_SKIP_SLICE: "显式跳过",
+    OPTION_REVISE_WITH_CINDY: "@Cindy 修订",
+}
+OPTION_ORDER: tuple[str, ...] = (
+    OPTION_RETRY_SLICE, OPTION_RETRY_CYCLE, OPTION_SKIP_SLICE,
+    OPTION_REVISE_WITH_CINDY,
+)
+
+#: Failure classes that are terminal for automatic recovery even though they
+#: are not in the budget taxonomy: human decisions and explicit gate stops
+#: wait for a human action instead of retrying the same Slice.
+_TERMINAL_CLASSES = frozenset({
+    "human_rejected", "human_rework", "rework", "rejected",
+    "cancelled", "canceled", "out_of_scope", "abandoned_by_user",
+    "role_unavailable", "rework_escalated", "rework_exhausted",
+    "clarification", "waiting_human",
+})
+
+
+# ---- classification / schedule --------------------------------------------
+
+
+def retry_backoff_seconds(attempt: int) -> float:
+    base = max(1.0, float(config.AUTO_RECOVER_BACKOFF_SECONDS))
+    cap = max(base, float(config.AUTO_RECOVER_MAX_BACKOFF_SECONDS))
+    return min(cap, base * (2 ** max(0, int(attempt) - 1)))
+
+
+def is_retryable_class(failure_class: str | None) -> bool:
+    fc = str(failure_class or "").strip()
+    if fc in NON_RETRYABLE_FAILURE_CLASSES:
+        return False
+    if fc in _TERMINAL_CLASSES:
+        return False
+    return True
+
+
+def max_recovery_attempts() -> int:
+    try:
+        return max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _now_dt(now: str | None) -> datetime:
+    if now:
+        parsed = parse_utc(now)
+        if parsed is not None:
+            return parsed
+    return now_utc()
+
+
+def _now_iso(now: str | None) -> str:
+    return now or now_iso()
+
+
+# ---- escalation grouping ---------------------------------------------------
+
+
+def escalation_group(wf: dict, step: dict) -> dict:
+    """Resolve the aggregation boundary for one failed Slice.
+
+    Loop Slices aggregate per ``(Loop, Cycle)`` so every failed Slice in the
+    same Cycle updates one card; flat steps keep their existing per-step key
+    (``workflow_id:step_id``) so single-step escalation cards are unchanged.
+    """
+    wid = str(wf["id"])
+    step_id = str(step.get("step_id") or "")
+    loop_id = str(step.get("loop_id") or step.get("loop_header_id")
+                  or "").strip()
+    cycle_key = str(step.get("cycle_key") or "").strip()
+    if (str(step.get("slice_kind") or "") in ("loop_body", "loop_slice")
+            and loop_id and cycle_key):
+        return {
+            "group_type": "cycle",
+            "object_id": f"{wid}:cycle:{loop_id}:{cycle_key}",
+            "step_id": step_id,
+            "loop_id": loop_id,
+            "cycle_key": cycle_key,
+        }
+    return {
+        "group_type": "slice",
+        "object_id": f"{wid}:{step_id}",
+        "step_id": step_id,
+        "loop_id": loop_id or None,
+        "cycle_key": cycle_key or None,
+    }
+
+
+def _group_rows(conn: sqlite3.Connection, workflow_id: str,
+                group: dict) -> list[dict]:
+    if group["group_type"] == "cycle":
+        rows = conn.execute(
+            "SELECT * FROM workflow_steps WHERE workflow_id=? AND loop_id=? "
+            "AND cycle_key=? AND COALESCE(slice_kind,'plain')<>'loop_header' "
+            "ORDER BY rowid",
+            (workflow_id, group["loop_id"], group["cycle_key"])).fetchall()
+        return [dict(row) for row in rows]
+    row = conn.execute(
+        "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+        (workflow_id, str(group.get("step_id") or ""))).fetchone()
+    return [dict(row)] if row is not None else []
+
+
+def _failed_rows(conn: sqlite3.Connection, workflow_id: str,
+                 group: dict) -> list[dict]:
+    return [
+        row for row in _group_rows(conn, workflow_id, group)
+        if str(row.get("status") or "") in readiness.FAILED_STATUSES
+    ]
+
+
+def _group_has_failed(conn: sqlite3.Connection, workflow_id: str,
+                      group: dict) -> bool:
+    return bool(_failed_rows(conn, workflow_id, group))
+
+
+def _workflow_units(conn: sqlite3.Connection, workflow_id: str) -> list[dict]:
+    return readiness.load_step_units(conn, workflow_id)
+
+
+def _closure_pending(conn: sqlite3.Connection, workflow_id: str,
+                     failed_ids: list[str]) -> list[str]:
+    units = _workflow_units(conn, workflow_id)
+    by_id = {str(unit["id"]): unit for unit in units}
+    order = readiness.load_cycle_order(conn, workflow_id)
+    descendants = readiness.downstream_ids(
+        units, failed_ids, cycle_order=order)
+    return [
+        sid for sid in descendants
+        if str((by_id.get(sid) or {}).get("status") or "") == "pending"
+    ]
+
+
+# ---- notes / cold session --------------------------------------------------
+
+
+def _latest_run(conn: sqlite3.Connection, workflow_id: str,
+                step_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM runs WHERE workflow_id=? AND step_id=? "
+        "ORDER BY COALESCE(ended_at, started_at, '') DESC, rowid DESC LIMIT 1",
+        (workflow_id, step_id)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _failure_note(conn: sqlite3.Connection, step: dict, run_row: dict | None,
+                  failure_class: str) -> str:
+    from . import runs as runs_service
+
+    row = run_row or {}
+    log_tail = ""
+    try:
+        log_tail = runs_service.read_log_tail_text(
+            row.get("log_path"), limit=8000).strip()
+    except Exception:  # noqa: BLE001 — evidence missing never blocks recovery
+        log_tail = ""
+    error_tail = "\n".join(
+        part for part in (str(row.get("failure_message") or "").strip(),
+                          log_tail) if part)
+    files = [str(path) for path in (step.get("scope_paths") or [])
+             if str(path).strip()]
+    return failure_taxonomy.format_failure_note(
+        failure_class=failure_class,
+        last_action="",
+        error_tail=error_tail,
+        files=files,
+        attempted_fixes=(
+            f"自动恢复 {int(step.get('recovery_count') or 0)} 次；"
+            f"返工 {int(step.get('rework_count') or 0)} 次"))
+
+
+def _clear_slice_session(conn: sqlite3.Connection, wf: dict, step: dict,
+                         note: str, *, daemon=None) -> None:
+    from . import daemon as daemon_service
+    from . import daemon_common
+
+    role = str(step.get("role_slug") or "")
+    task_id = str(wf.get("task_id") or "")
+    step_id = str(step.get("step_id") or "") or None
+    stage = step.get("stage")
+    mgr = daemon
+    if mgr is None:
+        try:
+            mgr = daemon_service.get_manager()
+        except Exception:  # noqa: BLE001 — still clear the persisted slot
+            mgr = None
+    if mgr is not None:
+        try:
+            mgr.mark_needs_fresh_context(
+                role, note, task_id=task_id, slice_id=step_id, stage=stage)
+        except Exception:  # noqa: BLE001 — in-memory clear is best effort
+            pass
+    key = daemon_common.context_key(
+        task_id, step.get("cycle_key"), stage=stage, slice_id=step_id)
+    daemon_common.clear_session(
+        conn, role, note, task_key_value=key, task_id=task_id,
+        slice_id=step_id, stage=stage)
+
+
+# ---- terminal failure: escalation + cleanup --------------------------------
+
+
+def _options_payload(step_id: str, group: dict) -> list[dict]:
+    options: list[dict] = []
+    for option_id in OPTION_ORDER:
+        item: dict = {"id": option_id, "label": OPTION_LABELS[option_id]}
+        if option_id in (OPTION_RETRY_SLICE, OPTION_SKIP_SLICE):
+            item["step_id"] = step_id
+        elif option_id == OPTION_RETRY_CYCLE:
+            item["cycle_key"] = group.get("cycle_key")
+            item["loop_id"] = group.get("loop_id")
+        elif option_id == OPTION_REVISE_WITH_CINDY:
+            item["target"] = "cindy"
+        options.append(item)
+    return options
+
+
+def _sibling_context(rows: list[dict], primary_step_id: str) -> dict:
+    failed = []
+    for row in rows:
+        if str(row.get("status") or "") not in readiness.FAILED_STATUSES:
+            continue
+        failed.append({
+            "step_id": str(row.get("step_id") or ""),
+            "slice_id": str(row.get("step_id") or ""),
+            "title": str(row.get("title") or ""),
+            "role_slug": str(row.get("role_slug") or ""),
+            "cycle_key": row.get("cycle_key"),
+            "logical_step_id": row.get("body_step_id"),
+            "failure_class": row.get("failure_reason"),
+            "failure_reason": row.get("failure_reason"),
+            "recovery_count": int(row.get("recovery_count") or 0),
+        })
+    failed.sort(key=lambda item: (item["step_id"] != primary_step_id,
+                                  item["step_id"]))
+    return {
+        "failed_slices": failed,
+        "failed_slice_ids": [item["step_id"] for item in failed],
+    }
+
+
+def record_terminal_failure(
+    conn: sqlite3.Connection, wf: dict, step: dict, *,
+    reason: str = "",
+    failure_class: str | None = None,
+    now: str | None = None,
+    daemon=None,
+) -> dict:
+    """Aggregate one escalation for a terminal failure and clean its closure."""
+    wid = str(wf["id"])
+    step_id = str(step["step_id"])
+    stamp = _now_iso(now)
+    group = escalation_group(wf, step)
+    rows = _group_rows(conn, wid, group)
+    failed_rows = _failed_rows(conn, wid, group)
+    if not failed_rows:
+        failed_rows = [dict(step)]
+    failed_ids = [str(row["step_id"]) for row in failed_rows]
+    failed_ids = list(dict.fromkeys([step_id, *failed_ids]))
+    existing = human_todos.get(
+        conn, ("workflow_step", group["object_id"], step_failure.TODO_ACTION))
+    previous = (
+        existing.context if existing is not None
+        and isinstance(existing.context, dict) else {})
+    owner = step_failure.TODO_SOURCE
+    specialized = (
+        existing is not None
+        and existing.state.value == "open"
+        and str(existing.source or "") not in ("", owner)
+    )
+    if (specialized
+            or (existing is not None
+                and existing.state.value == "open"
+                and previous.get("recovery_aggregate")
+                and sorted(previous.get("failed_slice_ids") or []) == sorted(failed_ids)
+                and str(previous.get("loop_id") or "") == str(group.get("loop_id") or "")
+                and str(previous.get("cycle_key") or "") == str(group.get("cycle_key") or ""))):
+        return {
+            "object_id": group["object_id"],
+            "group_type": group["group_type"],
+            "failed_slices": failed_ids,
+            "skipped": [],
+            "pending_closure": previous.get("affected_slices") or [],
+            "deduped": True,
+        }
+    pending_closure = _closure_pending(conn, wid, failed_ids)
+
+    runtime_id = previous.get("runtime_id")
+    if runtime_id is None:
+        try:
+            from . import runtime_quota
+            runtime_id = runtime_quota.runtime_of_role(
+                conn, step.get("role_slug"))
+        except Exception:  # noqa: BLE001 — optional context only
+            runtime_id = None
+    context = _sibling_context(
+        rows if rows else [dict(step)], step_id)
+    context.update({
+        "recovery_aggregate": True,
+        "group_type": group["group_type"],
+        "group_id": group["object_id"],
+        "loop_id": group.get("loop_id"),
+        "cycle_key": group.get("cycle_key"),
+        "logical_step_id": step.get("body_step_id"),
+        "runtime_id": runtime_id,
+        "options": list(OPTION_ORDER),
+        "option_labels": dict(OPTION_LABELS),
+        "options_detail": _options_payload(step_id, group),
+        "retry_targets": {
+            "slice": step_id,
+            "cycle": failed_ids,
+        },
+        "affected_slices": pending_closure,
+    })
+    if group["group_type"] == "cycle":
+        title = (
+            f"Cycle {group['cycle_key']} 失败（{len(failed_ids)} 个 Slice）："
+            f"{step.get('title') or step_id}")
+        expected = (
+            "选择一个恢复动作：重试该 Slice（retry_slice）、重试整 Cycle"
+            "（retry_cycle）、显式跳过（skip_slice）或 @Cindy 修订"
+            "（revise_with_cindy）；已通过的 Slice 不会重跑")
+    else:
+        title = None
+        expected = None
+    if not specialized:
+        step_failure.escalate_group(
+            conn, workflow_id=wid, object_id=group["object_id"],
+            task_id=wf.get("task_id"), step_id=step_id,
+            role_slug=step.get("role_slug"), reason=reason,
+            failure_class=failure_class or step.get("failure_reason"),
+            title=title, expected_action=expected, context=context,
+            now=stamp)
+    skipped = cleanup_failed_closure(
+        conn, wf, failed_ids, now=stamp)
+    payload = {
+        "object_id": group["object_id"],
+        "workflow_id": wid,
+        "step_id": step_id,
+        "group_type": group["group_type"],
+        "loop_id": group.get("loop_id"),
+        "cycle_key": group.get("cycle_key"),
+        "failed_slices": failed_ids,
+        "affected_slices": pending_closure,
+        "skipped_slices": skipped,
+        "options": list(OPTION_ORDER),
+        "failure_class": failure_class or step.get("failure_reason"),
+    }
+    ledger.emit_audit(
+        conn, role_slug=None, task_id=wf.get("task_id"),
+        action=AUDIT_ESCALATED, payload=payload, now=stamp)
+    return {
+        "object_id": group["object_id"],
+        "group_type": group["group_type"],
+        "failed_slices": failed_ids,
+        "skipped": skipped,
+        "pending_closure": pending_closure,
+        "deduped": False,
+    }
+
+
+def cleanup_failed_closure(
+    conn: sqlite3.Connection, wf: dict, failed_ids: list[str], *,
+    now: str | None = None,
+) -> list[str]:
+    """Mark pending Slices in the failure closure ``skipped``.
+
+    The terminal failed Slice stays ``failed`` (so the Loop/Cycle aggregate is
+    failed, never done); only unreachable pending descendants are closed.
+    """
+    wid = str(wf["id"])
+    stamp = _now_iso(now)
+    units = _workflow_units(conn, wid)
+    by_id = {str(unit["id"]): unit for unit in units}
+    order = readiness.load_cycle_order(conn, wid)
+    descendants = readiness.downstream_ids(
+        units, failed_ids, cycle_order=order)
+    skipped: list[str] = []
+    label = ", ".join(failed_ids[:2])
+    for sid in descendants:
+        unit = by_id.get(sid)
+        if unit is None or unit.get("status") != "pending":
+            continue
+        if str(unit.get("slice_kind") or "") == "loop_header":
+            continue
+        if workflow_state.transition_step(
+                conn, wid, sid, "skipped", from_statuses=("pending",),
+                fields={
+                    "failure_reason": UPSTREAM_FAILED,
+                    "summary": f"自动跳过：上游失败闭包（{label}）",
+                    "next_retry_at": None, "lease_id": None,
+                    "fence_token": 0, "ended_at": stamp,
+                }, now=stamp):
+            skipped.append(sid)
+    return skipped
+
+
+# ---- retry / reopen --------------------------------------------------------
+
+
+def schedule_automatic_retry(
+    conn: sqlite3.Connection, wf: dict, step: dict, *,
+    failure_class: str | None = None,
+    now: str | None = None,
+    daemon=None,
+) -> bool:
+    """Schedule one automatic retry for a currently ``failed`` Slice."""
+    wid = str(wf["id"])
+    step_id = str(step["step_id"])
+    stamp = _now_iso(now)
+    fc = str(failure_class or step.get("failure_reason") or "")
+    attempts = int(step.get("recovery_count") or 0) + 1
+    if attempts > max_recovery_attempts():
+        return False
+    run_row = _latest_run(conn, wid, step_id)
+    technical = context_window_policy.is_technical_failure(
+        fc, suspend_kind=(run_row or {}).get("suspend_kind"))
+    note = _failure_note(conn, step, run_row, fc) if technical else None
+    delay = retry_backoff_seconds(attempts)
+    next_at = (_now_dt(now) + timedelta(seconds=delay)).isoformat()
+    schedule = step_recovery.RetrySchedule(
+        summary=str(step.get("summary") or "自动恢复重试"),
+        failure_reason=fc, recovery_count=attempts,
+        next_retry_at=next_at, failure_note=note)
+    retried = step_recovery.requeue_step(
+        conn, wid, step_id,
+        cause=(step_recovery.FAILED_AUTO_RETRY
+               if str(step.get("status") or "") == "failed"
+               else step_recovery.AUTO_RETRY),
+        retry=schedule, now=stamp)
+    if not retried:
+        return False
+    if note:
+        _clear_slice_session(conn, wf, step, note, daemon=daemon)
+    ledger.emit(
+        conn, "step.retried", task_id=wf.get("task_id"), workflow_id=wid,
+        execution_no=wf.get("execution_no"), step_id=step_id,
+        slice_key=step.get("cycle_key"), actor_type="system",
+        actor="durable_recovery",
+        payload={
+            "prev_status": "failed",
+            "failure_reason": fc,
+            "attempt": attempts,
+            "next_retry_at": next_at,
+            "reason": "failed_slice_auto_recovery",
+            "context_cleared": bool(note),
+        })
+    return True
+
+
+def reopen_closure_after_retry(
+    conn: sqlite3.Connection, wf: dict, step_id: str, *,
+    now: str | None = None,
+) -> list[str]:
+    """Reopen skipped failure-closure Slices after a failed Slice is retried."""
+    wid = str(wf["id"])
+    stamp = _now_iso(now)
+    units = _workflow_units(conn, wid)
+    order = readiness.load_cycle_order(conn, wid)
+    descendants = readiness.downstream_ids(
+        units, [str(step_id)], cycle_order=order)
+    by_id = {str(unit["id"]): unit for unit in units}
+    reopened: list[str] = []
+    for sid in descendants:
+        unit = by_id.get(sid)
+        if unit is None or unit.get("status") != "skipped":
+            continue
+        if str(unit.get("failure_reason") or "") != UPSTREAM_FAILED:
+            continue
+        if step_recovery.requeue_step(
+                conn, wid, sid, cause=step_recovery.REWORK_TARGET, now=stamp):
+            reopened.append(sid)
+    return reopened
+
+
+def resolve_escalation_for_group(
+    conn: sqlite3.Connection, wf: dict, step: dict, *,
+    by: str = "human", note: str | None = None, now: str | None = None,
+    force: bool = False,
+) -> bool:
+    group = escalation_group(wf, step)
+    if not force and _group_has_failed(conn, wf["id"], group):
+        return False
+    return step_failure.resolve_object(
+        conn, object_id=group["object_id"], by=by, note=note, now=now)
+
+
+def on_manual_retry(
+    conn: sqlite3.Connection, wf: dict, step: dict, *,
+    now: str | None = None, actor: str = "human",
+) -> dict:
+    """After a slice is requeued by a human: reopen closure + close card."""
+    reopened = reopen_closure_after_retry(
+        conn, wf, str(step["step_id"]), now=now)
+    resolved = resolve_escalation_for_group(
+        conn, wf, step, by=actor, note="step_retried", now=now)
+    return {"reopened": reopened, "resolved": resolved}
+
+
+def retry_cycle(conn: sqlite3.Connection, workflow_id: str, loop_id: str,
+                cycle_key: str, *, now: str | None = None,
+                actor: str = "human") -> dict:
+    """Human option: retry every failed/rejected Slice in one Cycle."""
+    from .workflow_common import get_workflow
+
+    wf = get_workflow(conn, workflow_id)
+    if wf is None:
+        raise LookupError(workflow_id)
+    stamp = _now_iso(now)
+    rows = conn.execute(
+        "SELECT * FROM workflow_steps WHERE workflow_id=? AND loop_id=? "
+        "AND cycle_key=? AND COALESCE(slice_kind,'plain')<>'loop_header' "
+        "AND status IN ('failed','rejected') ORDER BY rowid",
+        (workflow_id, loop_id, cycle_key)).fetchall()
+    retried: list[str] = []
+    reopened: list[str] = []
+    for row in rows:
+        step = dict(row)
+        if step_recovery.requeue_step(
+                conn, workflow_id, step["step_id"],
+                cause=step_recovery.HUMAN_RETRY, now=stamp):
+            retried.append(step["step_id"])
+            reopened.extend(reopen_closure_after_retry(
+                conn, wf, step["step_id"], now=stamp))
+    group = escalation_group(
+        wf, {"step_id": retried[0] if retried else "",
+             "loop_id": loop_id, "cycle_key": cycle_key,
+             "slice_kind": "loop_body"})
+    resolved = step_failure.resolve_object(
+        conn, object_id=group["object_id"], by=actor,
+        note="cycle_retried", now=stamp)
+    return {
+        "workflow_id": workflow_id, "loop_id": loop_id,
+        "cycle_key": cycle_key, "retried": retried,
+        "reopened": list(dict.fromkeys(reopened)), "resolved": resolved,
+    }
+
+
+def skip_failed_slice(conn: sqlite3.Connection, workflow_id: str,
+                      step_id: str, *, now: str | None = None,
+                      actor: str = "human") -> dict:
+    """Human option: explicitly skip one failed Slice and unblock its closure."""
+    from .workflow_common import get_workflow
+
+    wf = get_workflow(conn, workflow_id)
+    if wf is None:
+        raise LookupError(workflow_id)
+    step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
+    if step is None:
+        raise LookupError(step_id)
+    if str(step.get("status") or "") not in readiness.FAILED_STATUSES:
+        raise ValueError(f"step {step_id} is {step.get('status')}; only failed steps can be skipped")
+    stamp = _now_iso(now)
+    reopened = reopen_closure_after_retry(
+        conn, wf, step_id, now=stamp)
+    changed = workflow_state.transition_step(
+        conn, workflow_id, step_id, "skipped",
+        from_statuses=("failed", "rejected"),
+        fields={
+            "summary": "人工显式跳过",
+            "failure_reason": step.get("failure_reason"),
+            "next_retry_at": None, "lease_id": None, "fence_token": 0,
+            "ended_at": stamp,
+        }, now=stamp)
+    resolved = resolve_escalation_for_group(
+        conn, wf, step, by=actor, note="step_skipped", now=stamp)
+    return {"workflow_id": workflow_id, "step_id": step_id,
+            "skipped": bool(changed), "reopened": reopened,
+            "resolved": resolved}
+
+
+def request_cindy_revision(conn: sqlite3.Connection, *, task_id: str,
+                           message: str, workflow_id: str | None = None,
+                           step_id: str | None = None,
+                           now: str | None = None) -> dict:
+    """Human option: route an escalation to Cindy for workflow revision."""
+    from . import tasks as tasks_service
+
+    result = tasks_service.mention(
+        conn, str(task_id), "human", "cindy", str(message),
+        step_id=step_id, notify=True)
+    conn.commit()
+    return {"workflow_id": workflow_id, "step_id": step_id,
+            "target": "cindy", "mention": result}
+
+
+def apply_escalation_option(
+    conn: sqlite3.Connection, todo_id_or_key, option: str, *,
+    now: str | None = None, actor: str = "human",
+) -> dict:
+    """Execute one of the four options carried by an escalation HumanTodo."""
+    from . import human_todos
+
+    todo = human_todos.get(conn, todo_id_or_key)
+    if todo is None:
+        raise LookupError("human todo not found")
+    context = todo.context if isinstance(todo.context, dict) else {}
+    workflow_id = str(context.get("workflow_id") or "")
+    step_id = str(context.get("step_id") or "")
+    option = str(option or "")
+    if option == OPTION_RETRY_SLICE:
+        from . import workflow_execution
+        if not workflow_id or not step_id:
+            raise ValueError("escalation todo has no workflow/step target")
+        workflow_execution.retry_step(conn, workflow_id, step_id)
+        return {"option": option, "workflow_id": workflow_id,
+                "step_id": step_id, "retried": True}
+    if option == OPTION_RETRY_CYCLE:
+        result = retry_cycle(
+            conn, workflow_id, str(context.get("loop_id") or ""),
+            str(context.get("cycle_key") or ""), now=now, actor=actor)
+        conn.commit()
+        return {"option": option, **result}
+    if option == OPTION_SKIP_SLICE:
+        result = skip_failed_slice(
+            conn, workflow_id, step_id, now=now, actor=actor)
+        conn.commit()
+        return {"option": option, **result}
+    if option == OPTION_REVISE_WITH_CINDY:
+        result = request_cindy_revision(
+            conn, task_id=str(todo.task_id or ""),
+            workflow_id=workflow_id, step_id=step_id or None,
+            message=(
+                f"恢复预算耗尽，请修订工作流：{todo.title}。"
+                f"失败 Slice：{', '.join(context.get('failed_slice_ids') or [])}"),
+            now=now)
+        human_todos.resolve(
+            conn, todo.id, by=actor, note="revision_requested", now=now)
+        conn.commit()
+        return {"option": option, **result}
+    raise ValueError(f"unknown escalation option: {option!r}")
+
+
+# ---- scheduler scan --------------------------------------------------------
+
+
+def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
+                       daemon=None, limit: int = 50) -> dict:
+    """Recover generic failed Slices for running workflows (caller commits)."""
+    stamp = _now_iso(now)
+    rows = conn.execute(
+        "SELECT s.workflow_id, s.step_id, s.role_slug, s.failure_reason, "
+        "       s.recovery_count, w.task_id, w.execution_no "
+        "  FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
+        "  JOIN tasks t ON t.id=w.task_id "
+        " WHERE s.status='failed' AND w.status='running' "
+        "   AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
+        " ORDER BY COALESCE(s.ended_at, s.updated_at, ''), s.rowid LIMIT ?",
+        (max(1, int(limit)),)).fetchall()
+    report = {"retried": [], "escalated": [], "deduped": [], "skipped": []}
+    externally_owned = frozenset({
+        "rework_escalated", "rework_exhausted", "role_unavailable",
+    })
+    for raw in rows:
+        wid = str(raw["workflow_id"])
+        sid = str(raw["step_id"])
+        fc = str(raw["failure_reason"] or "")
+        if fc in PROVIDER_LIMIT_FAILURE_CLASSES or fc in externally_owned:
+            # Provider-limit recovery keeps its dedicated autoheal/runtime
+            # circuit ownership (#301/#A6); rework/role failures already have
+            # their own gate/card owners.
+            continue
+        step_row = conn.execute(
+            "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+            (wid, sid)).fetchone()
+        if step_row is None:
+            continue
+        step = dict(step_row)
+        wf = {
+            "id": wid, "task_id": raw["task_id"],
+            "execution_no": raw["execution_no"],
+        }
+        retryable = (
+            config.AUTO_RECOVER_ENABLED and is_retryable_class(fc)
+            and int(step.get("recovery_count") or 0) < max_recovery_attempts()
+        )
+        if retryable and schedule_automatic_retry(
+                conn, wf, step, failure_class=fc, now=stamp, daemon=daemon):
+            report["retried"].append(f"{wid}:{sid}")
+            continue
+        outcome = record_terminal_failure(
+            conn, wf, step, reason=str(step.get("summary") or fc),
+            failure_class=fc, now=stamp, daemon=daemon)
+        if outcome.get("deduped"):
+            report["deduped"].append(f"{wid}:{sid}")
+        else:
+            report["escalated"].append(f"{wid}:{sid}")
+        report["skipped"].extend(outcome.get("skipped") or [])
+    return report
+
+
+__all__ = [
+    "AUDIT_ESCALATED", "OPTION_LABELS", "OPTION_ORDER", "OPTION_RETRY_CYCLE",
+    "OPTION_RETRY_SLICE", "OPTION_REVISE_WITH_CINDY", "OPTION_SKIP_SLICE",
+    "UPSTREAM_FAILED", "apply_escalation_option", "cleanup_failed_closure",
+    "escalation_group", "is_retryable_class", "max_recovery_attempts",
+    "on_manual_retry", "record_terminal_failure", "reopen_closure_after_retry",
+    "request_cindy_revision", "resolve_escalation_for_group", "retry_backoff_seconds",
+    "retry_cycle", "scan_failed_slices", "schedule_automatic_retry",
+    "skip_failed_slice",
+]

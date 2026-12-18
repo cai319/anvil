@@ -51,7 +51,7 @@ Success status: `200`, content type `application/json`, schema `ActionCardOut[]`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/action-cards` — Create Action
 
@@ -65,12 +65,17 @@ No endpoint-specific parameters (global auth headers apply).
 
 #### Request
 
-Request body: **required**, content type `application/json`, schema `object`
+Request body: **required**, content type `application/json`, schema `ActionCardCreateIn`
 
 **Request example**
 
 ```json
-{}
+{
+  "task_id": "task-1",
+  "kind": "string",
+  "payload": {},
+  "reason": "string"
+}
 ```
 
 #### Response
@@ -94,7 +99,7 @@ Success status: `201`, content type `application/json`, schema `ActionCardOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/action-cards/{cid}/approve` — Approve Action
 
@@ -133,7 +138,7 @@ Success status: `200`, content type `application/json`, schema `ActionCardOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/action-cards/{cid}/reject` — Reject Action
 
@@ -172,4 +177,4 @@ Success status: `200`, content type `application/json`, schema `ActionCardOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |

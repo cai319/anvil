@@ -53,10 +53,6 @@
 
 聚合人类决策点（L1/L2）；L4 仅通知不进入收件箱。
 
-``count`` 只统计需要人类动作的条目；``notice_count`` 保留兼容值 0。
-L4 记录仍在 ``/human-todos``、时间线与审计中；旧通知的已阅仍可通过
-``POST /inbox/ack`` 完成。
-
 #### Parameters
 
 No endpoint-specific parameters (global auth headers apply).
@@ -92,7 +88,7 @@ Success status: `200`, content type `application/json`, schema `InboxOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/inbox/ack` — Ack Inbox Item
 
@@ -135,4 +131,4 @@ Success status: `200`, content type `application/json`, schema `InboxAckOut`
 
 | Status | Schema | Description |
 |---|---|---|
-| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |

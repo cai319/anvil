@@ -116,12 +116,14 @@ class FakeRoleExecutor:
 
     harness: object
     scripts: dict = field(default_factory=dict)
+    sequences: dict = field(default_factory=dict)
     default_action: RoleAction = field(default_factory=RoleAction)
     trace: list[dict] = field(default_factory=list)
     action_events: list[dict] = field(default_factory=list)
     _run_by_step: dict = field(default_factory=dict)
     _run_seq: int = 0
     _last_started: list[str] = field(default_factory=list)
+    _sequence_index: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.harness is None:
@@ -133,22 +135,62 @@ class FakeRoleExecutor:
         self.scripts[str(key)] = action
         return self
 
+    def script_sequence(self, key: str,
+                        actions) -> "FakeRoleExecutor":
+        """Script successive actions for a key (last action repeats)."""
+        resolved = [
+            RoleAction(kind=action) if isinstance(action, str) else action
+            for action in actions
+        ]
+        if not resolved:
+            raise ValueError("script_sequence requires at least one action")
+        self.sequences[str(key)] = resolved
+        self._sequence_index.pop(str(key), None)
+        return self
+
+    def _sequence_for(self, key: str) -> RoleAction | None:
+        actions = self.sequences.get(key)
+        if not actions:
+            return None
+        index = self._sequence_index.get(key, 0)
+        action = actions[min(index, len(actions) - 1)]
+        self._sequence_index[key] = index + 1
+        return action
+
     def action_for(self, step: dict) -> RoleAction:
         step_id = str(step.get("step_id") or "")
         role = str(step.get("role_slug") or "")
+        if step_id in self.sequences:
+            action = self._sequence_for(step_id)
+            assert action is not None
+            return action
         if step_id in self.scripts:
             return self.scripts[step_id]
-        suffix_matches = [
-            (key, action) for key, action in self.scripts.items()
-            if not key.startswith("role:") and key != "*"
-            and step_id.endswith("." + key)
-        ]
-        if suffix_matches:
-            suffix_matches.sort(key=lambda item: len(item[0]), reverse=True)
-            return suffix_matches[0][1]
+        candidates = []
+        for key in set(self.scripts) | set(self.sequences):
+            if key.startswith("role:") or key == "*":
+                continue
+            if step_id.endswith("." + key):
+                candidates.append(key)
+        if candidates:
+            candidates.sort(key=len, reverse=True)
+            best = candidates[0]
+            if best in self.sequences:
+                action = self._sequence_for(best)
+                assert action is not None
+                return action
+            return self.scripts[best]
         role_key = f"role:{role}"
+        if role_key in self.sequences:
+            action = self._sequence_for(role_key)
+            assert action is not None
+            return action
         if role_key in self.scripts:
             return self.scripts[role_key]
+        if "*" in self.sequences:
+            action = self._sequence_for("*")
+            assert action is not None
+            return action
         if "*" in self.scripts:
             return self.scripts["*"]
         return self.default_action

@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 
 _MODULES = frozenset({
-    "actions", "agent_inbox", "artifact_gate", "artifact_sync",
+    "actions", "access_control", "agent_inbox", "artifact_gate", "artifact_sync",
     "background_jobs",
     "blocker_escalation", "board", "brief_session",
     "check_ledger", "child_handoff", "child_tasks", "clarification",
@@ -23,7 +23,8 @@ _MODULES = frozenset({
     "daemon",
     "daemon_common",
     "delegation_lineage", "delegation_requests", "deliverables",
-    "delivery_queue", "dispatch", "dispatch_policy", "dossier", "env_integrity",
+    "delivery_queue", "dispatch", "dispatch_policy", "dossier",
+    "durable_recovery", "env_integrity",
     "evidence", "evidence_release", "eval_runner",
     "eval_suite", "experience_capture", "failure_attribution", "features",
     "finding_artifacts", "findings", "governance",
@@ -41,6 +42,7 @@ _MODULES = frozenset({
     "planning",
     "planning_eval",
     "proposals",
+    "readiness",
     "reconcile", "reminders", "replies", "replay", "repo_catalog", "repo_knowledge",
     "reviews", "role_eval", "role_evaluation", "role_evaluation_aggregation",
     "role_evaluation_planner", "role_evaluation_scope",
@@ -53,7 +55,7 @@ _MODULES = frozenset({
     "step_recovery",
     "stuck_tasks", "subagent_hint", "subagent_tracker", "task_knowledge", "task_readiness",
     "task_cleanup", "task_workspace", "tasks",
-    "templates", "tokens", "tool_import", "tooling", "utility", "wake",
+    "templates", "tokens", "tool_import", "tooling", "use_cases", "utility", "wake",
     "wake_context", "weights", "work_items", "workflow", "workflow_common",
     "workflow_definition", "workflow_execution", "workflow_review",
     "workflow_revision", "workflow_state", "workspace", "workspace_knowledge",

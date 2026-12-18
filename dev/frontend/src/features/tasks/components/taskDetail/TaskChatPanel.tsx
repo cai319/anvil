@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../../../../app/api";
 import { IntentBriefCard } from "../IntentBriefCard";
 import { DraftParticipants } from "../DraftParticipants";
@@ -17,6 +17,10 @@ import {
   deriveChatPending, filterTimelineEvents,
 } from "../../model/chatPending";
 import type { TaskDetailModel } from "../../hooks/useTaskDetailData";
+import {
+  TIMELINE_RENDER_WINDOW,
+  timelineRenderWindow,
+} from "../../model/taskTimelinePage";
 
 export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
   const task = model.task!;
@@ -39,7 +43,18 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
   const assignable = assignableRoles(roles);
   const pendingDrafts = drafts.filter((d) => d.status === "pending");
 
-  const filteredTimeline = filterTimelineEvents(timeline, tlKind);
+  const filteredTimeline = useMemo(
+    () => filterTimelineEvents(timeline, tlKind),
+    [timeline, tlKind],
+  );
+  const [timelineLimit, setTimelineLimit] = useState(TIMELINE_RENDER_WINDOW);
+  useEffect(() => {
+    setTimelineLimit(TIMELINE_RENDER_WINDOW);
+  }, [task.id, tlKind]);
+  // 只渲染最近窗口；用户显式展开/深链高亮时才渲染更早的已加载行。
+  const timelineWindow = useMemo(() => timelineRenderWindow(
+    filteredTimeline, timelineLimit, highlightKey),
+  [filteredTimeline, timelineLimit, highlightKey]);
   // Inbox「去回复」带 ?highlight=activity-<id>：先把目标消息纳入窗口，再滚动高亮。
   useEffect(() => {
     if (highlightKey) setTlKind("all");
@@ -409,7 +424,18 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 )}
               </div>
             )}
-            {filteredTimeline.map((ev) => (
+            {timelineWindow.hiddenBefore > 0 && (
+              <button
+                type="button"
+                className="small load-earlier"
+                onClick={() => setTimelineLimit((limit) => (
+                  limit + TIMELINE_RENDER_WINDOW
+                ))}
+              >
+                显示更早的 {timelineWindow.hiddenBefore} 条（已加载）
+              </button>
+            )}
+            {timelineWindow.visible.map((ev) => (
               <ChatMessageItem
                 key={ev.key}
                 model={model}

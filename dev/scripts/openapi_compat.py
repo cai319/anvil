@@ -81,6 +81,7 @@ class _DiffContext:
     old_components: dict[str, Any]
     new_components: dict[str, Any]
     changes: list[Change] = field(default_factory=list)
+    resolving_refs: set[tuple[str, str, str, str]] = field(default_factory=set)
 
     def add(self, severity: Severity, code: str, location: str, detail: str,
             *, path: str | None = None, method: str | None = None) -> None:
@@ -139,6 +140,59 @@ def _types_of(schema: dict[str, Any]) -> set[str]:
     return set()
 
 
+def _component_for_ref(ctx: _DiffContext, schema: dict[str, Any],
+                       *, old: bool) -> dict[str, Any] | None:
+    ref = schema.get("$ref")
+    if not isinstance(ref, str) or not ref.startswith("#/components/schemas/"):
+        return None
+    name = ref.rsplit("/", 1)[-1]
+    target = (ctx.old_components if old else ctx.new_components).get(name)
+    return target if isinstance(target, dict) else None
+
+
+def _compare_refs(ctx: _DiffContext, old_schema: dict[str, Any],
+                  new_schema: dict[str, Any], direction: Direction,
+                  location: str, trail: str, *, path: str | None,
+                  method: str | None) -> bool:
+    """Resolve ``$ref`` sides and compare the referenced schemas.
+
+    Comparing an inline schema with a typed component (or two different
+    components) must use the resolved shapes; otherwise a compatible
+    untyped-object -> typed-model-with-extra-allow request change would be
+    misclassified as breaking. Returns True when refs were handled.
+    """
+    old_ref = old_schema.get("$ref")
+    new_ref = new_schema.get("$ref")
+    if not (old_ref or new_ref):
+        return False
+    if old_ref == new_ref:
+        return True
+    where = f"{location}#{trail}" if trail else location
+    key = (str(old_ref), str(new_ref), location, trail)
+    if key in ctx.resolving_refs:
+        return True
+    old_target = (_component_for_ref(ctx, old_schema, old=True)
+                  if old_ref else old_schema)
+    new_target = (_component_for_ref(ctx, new_schema, old=False)
+                  if new_ref else new_schema)
+    if old_target is None or new_target is None:
+        ctx.add(
+            "breaking", "schema_ref_changed", where,
+            f"$ref changed from {old_ref!r} to {new_ref!r}",
+            path=path, method=method,
+        )
+        return True
+    ctx.resolving_refs.add(key)
+    try:
+        _schema_changed(
+            ctx, old_target, new_target, direction, location, trail,
+            path=path, method=method,
+        )
+    finally:
+        ctx.resolving_refs.discard(key)
+    return True
+
+
 def _schema_changed(ctx: _DiffContext, old: dict[str, Any], new: dict[str, Any],
                     direction: Direction, location: str, trail: str, *,
                     path: str | None = None, method: str | None = None) -> None:
@@ -149,16 +203,8 @@ def _schema_changed(ctx: _DiffContext, old: dict[str, Any], new: dict[str, Any],
         return
     where = f"{location}#{trail}" if trail else location
 
-    old_ref = old_schema.get("$ref")
-    new_ref = new_schema.get("$ref")
-    if old_ref or new_ref:
-        if old_ref == new_ref:
-            return
-        ctx.add(
-            "breaking", "schema_ref_changed", where,
-            f"$ref changed from {old_ref!r} to {new_ref!r}",
-            path=path, method=method,
-        )
+    if _compare_refs(ctx, old_schema, new_schema, direction, location, trail,
+                     path=path, method=method):
         return
 
     old_inner, old_nullable = _split_nullable(old_schema)
@@ -183,6 +229,9 @@ def _schema_changed(ctx: _DiffContext, old: dict[str, Any], new: dict[str, Any],
                         "response schema no longer returns null",
                         path=path, method=method)
     old_schema, new_schema = old_inner, new_inner
+    if _compare_refs(ctx, old_schema, new_schema, direction, location, trail,
+                     path=path, method=method):
+        return
 
     # Remaining union shapes (e.g. Union[A, B]): compare member sets.
     for key in ("anyOf", "oneOf"):

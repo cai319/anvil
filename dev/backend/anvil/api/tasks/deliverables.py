@@ -11,7 +11,9 @@ from ... import services
 from ...deps import Auth, get_auth, get_db
 from ...schemas import DeliverableIn, DeliverablePatch
 from ...services import deliverables
+from ...services.use_cases import deliverables as deliverable_use_cases
 from .. import access
+from ..use_case_adapter import principal_of
 from ._core import router
 
 
@@ -40,20 +42,8 @@ def create_task_deliverable(tid: str, body: DeliverableIn,
                             conn=Depends(get_db),
                             auth: Auth = Depends(get_auth)):
     """显式登记交付件；human 或任务参与角色可写。"""
-    access.assert_task_read(conn, auth, tid)
-    if services.tasks.get(conn, tid) is None:
-        raise HTTPException(status_code=404, detail="task not found")
-    try:
-        return deliverables.create_explicit(
-            conn, tid, kind=body.kind, title=body.title,
-            description=body.description, ref=body.ref,
-            step_id=body.step_id, finding_id=body.finding_id,
-            created_by=auth.role,
-            deliverable_category=body.deliverable_category)
-    except deliverables.DeliverableConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+    return deliverable_use_cases.create_deliverable(
+        conn, principal_of(auth), tid, body)
 
 
 @router.patch("/{tid}/deliverables/{did}")
@@ -61,31 +51,17 @@ def update_task_deliverable(tid: str, did: str, body: DeliverablePatch,
                             conn=Depends(get_db),
                             auth: Auth = Depends(get_auth)):
     """修改显式登记交付件；自动聚合条目只读，返回 404。"""
-    access.assert_task_read(conn, auth, tid)
-    if services.tasks.get(conn, tid) is None:
-        raise HTTPException(status_code=404, detail="task not found")
-    try:
-        return deliverables.update_explicit(
-            conn, tid, did, body.model_dump(exclude_unset=True))
-    except LookupError:
-        raise HTTPException(status_code=404, detail="deliverable not found")
-    except deliverables.DeliverableConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+    return deliverable_use_cases.update_deliverable(
+        conn, principal_of(auth), tid, did, body)
 
 
 @router.delete("/{tid}/deliverables/{did}", status_code=204)
 def delete_task_deliverable(tid: str, did: str, conn=Depends(get_db),
                             auth: Auth = Depends(get_auth)):
     """删除显式登记交付件；自动聚合条目只读，返回 404。"""
-    access.assert_task_read(conn, auth, tid)
-    if services.tasks.get(conn, tid) is None:
-        raise HTTPException(status_code=404, detail="task not found")
-    try:
-        deliverables.delete_explicit(conn, tid, did)
-    except LookupError:
-        raise HTTPException(status_code=404, detail="deliverable not found")
+    deliverable_use_cases.delete_deliverable(
+        conn, principal_of(auth), tid, did)
+    return None
 
 
 @router.get("/{tid}/deliverables/{did}/file")

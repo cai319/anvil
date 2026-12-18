@@ -71,6 +71,84 @@ def escalate(conn: sqlite3.Connection, *, workflow_id: str, step_id: str,
         human_todos.upsert(conn, reopen=False, **fields)
 
 
+def escalate_group(
+    conn: sqlite3.Connection,
+    *,
+    workflow_id: str,
+    object_id: str,
+    task_id: str | None,
+    step_id: str,
+    role_slug: str | None,
+    reason: str = "",
+    failure_class: str | None = None,
+    title: str | None = None,
+    expected_action: str | None = None,
+    context: dict | None = None,
+    now: str | None = None,
+) -> None:
+    """Raise/refresh the single HumanTodo for a failed Slice or Cycle/Loop group.
+
+    ``escalate`` is the flat-step entry point; durable recovery passes a
+    Cycle/Loop aggregate ``object_id`` so multiple failed Slices in the same
+    Cycle/Loop update one actionable card instead of multiplying notifications.
+    Existing open-card context (e.g. ``runtime_id`` from the provider-limit
+    card) is merged, never dropped.
+    """
+    stamp = now or now_iso()
+    resolved_class = str(failure_class or FAILURE_CLASS)
+    raw_reason = str(reason or "").strip()
+    if raw_reason:
+        reason_text = (raw_reason if resolved_class in raw_reason
+                       else f"{resolved_class}: {raw_reason}")
+    else:
+        reason_text = resolved_class
+    existing = human_todos.get(
+        conn, ("workflow_step", str(object_id), TODO_ACTION))
+    base_context = (
+        dict(existing.context) if existing is not None
+        and isinstance(existing.context, dict) else {})
+    base_context.update({
+        "object_id": object_id,
+        "workflow_id": workflow_id,
+        "step_id": step_id,
+        "role_slug": role_slug,
+        "task_id": task_id,
+        "failure_class": resolved_class,
+        "reason": reason_text,
+        "detail": reason_text,
+    })
+    if context:
+        base_context.update(context)
+    fields = {
+        "object_type": "workflow_step", "object_id": object_id,
+        "action": TODO_ACTION, "kind": "l2_request", "source": TODO_SOURCE,
+        "blocking": False,
+        "title": title or f"步骤 {step_id} 失败：{reason_text[:180]}",
+        "task_id": task_id,
+        "context": base_context,
+        "expected_action": expected_action or (
+            "检查该步骤为何无法推进；修复后恢复运行时并重试该步骤，"
+            "已批准的步骤不会重跑"),
+        "provenance": TODO_SOURCE, "now": stamp,
+    }
+    try:
+        human_todos.upsert(conn, reopen=True, **fields)
+    except ValueError:
+        # expired/superseded rows are terminal; keep the refresh no-op form.
+        human_todos.upsert(conn, reopen=False, **fields)
+
+
+def resolve_object(conn: sqlite3.Connection, *, object_id: str,
+                   by: str = "human", note: str | None = None,
+                   now: str | None = None) -> bool:
+    """Close the failure card identified by its raw ``object_id``."""
+    from . import human_todo_sources
+
+    return human_todo_sources.close(
+        conn, TODO_SOURCE, object_id=str(object_id),
+        action=TODO_ACTION, by=by, note=note or "step_retried", now=now)
+
+
 def resolve(conn: sqlite3.Connection, *, workflow_id: str, step_id: str,
             by: str = "human", note: str | None = None,
             now: str | None = None) -> bool:
@@ -79,13 +157,12 @@ def resolve(conn: sqlite3.Connection, *, workflow_id: str, step_id: str,
     Idempotent: an absent/already-closed card is a no-op. The caller owns the
     transaction.
     """
-    from . import human_todo_sources
-
-    return human_todo_sources.close(
-        conn, TODO_SOURCE, object_id=_object_id(workflow_id, step_id),
-        action=TODO_ACTION, by=by, note=note or "step_retried", now=now)
+    return resolve_object(
+        conn, object_id=_object_id(workflow_id, step_id), by=by, note=note,
+        now=now)
 
 
 __all__ = [
-    "FAILURE_CLASS", "TODO_ACTION", "TODO_SOURCE", "escalate", "resolve",
+    "FAILURE_CLASS", "TODO_ACTION", "TODO_SOURCE", "escalate", "escalate_group",
+    "resolve", "resolve_object",
 ]

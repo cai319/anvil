@@ -96,6 +96,28 @@ describe("queryKeys", () => {
     expect(queryKeys.taskPage({ scope: "history", limit: 50, cursor: "c1" }))
       .toBe("tasks:page:scope=history:limit=50:cursor=c1");
   });
+
+  it("scopes workflow detail/slices/execution and job keys under the task prefix (#490)", () => {
+    expect(queryKeys.taskWorkflowDetail("T1")).toBe("task:T1:workflow-detail");
+    expect(queryKeys.taskWorkflowHistory("T1")).toBe("task:T1:workflow-history");
+    expect(queryKeys.taskLeases("T1")).toBe("task:T1:leases");
+    expect(queryKeys.workflowDetail("T1", "W1")).toBe("task:T1:workflow:W1:detail");
+    expect(queryKeys.workflowContract("T1", "W1"))
+      .toBe("task:T1:workflow:W1:contract");
+    expect(queryKeys.workflowSlices("T1", "W1")).toBe("task:T1:workflow:W1:slices");
+    expect(queryKeys.workflowMetrics("T1", "W1")).toBe("task:T1:workflow:W1:metrics");
+    expect(queryKeys.workflowGraph("T1", "W1", "diff"))
+      .toBe("task:T1:workflow:W1:graph:diff");
+    expect(queryKeys.executionCycles("T1", "W1"))
+      .toBe("task:T1:workflow:W1:cycles");
+    expect(queryKeys.executionCycles("T1", "W1", { limit: 50, offset: 0 }))
+      .toBe("task:T1:workflow:W1:cycles:limit=50&offset=0");
+    expect(queryKeys.executionSlices("T1", "W1"))
+      .toBe("task:T1:workflow:W1:execution-slices");
+    expect(queryKeys.checkJobs("T1")).toBe("job:task:T1:check");
+    expect(queryKeys.pocJobs("T1", "F1")).toBe("job:task:T1:poc:F1");
+    expect(queryKeys.backgroundJob("J1")).toBe("job:J1");
+  });
 });
 
 describe("matchesQueryKey", () => {
@@ -175,6 +197,14 @@ describe("mutationInvalidations", () => {
     );
   });
 
+  it("invalidates job caches after job mutations (#490)", () => {
+    expect(mutationInvalidations("POST", "/check-jobs/j1/approve"))
+      .toContain("job");
+    expect(mutationInvalidations("POST", "/poc-jobs/j1/cancel"))
+      .toContain("job");
+    expect(mutationInvalidations("POST", "/jobs/j1/retry")).toContain("job");
+  });
+
   it("ignores query strings when matching", () => {
     expect(mutationInvalidations("PATCH", "/tasks/t1?force=true")).toEqual(
       expect.arrayContaining(["tasks"]),
@@ -213,12 +243,32 @@ describe("eventInvalidations", () => {
 
   it("forces a full refresh after a reconnection", () => {
     expect(eventInvalidations("connected")).toEqual(
-      expect.arrayContaining(["roles", "tasks", "channels", "inbox", "system"]),
+      expect.arrayContaining(["roles", "tasks", "channels", "inbox", "system", "job"]),
     );
   });
 
   it("ignores unknown topics", () => {
     expect(eventInvalidations("sandbox")).toEqual([]);
+  });
+
+  it("scopes task SSE invalidation to the event's task and workflow (#490)", () => {
+    const scoped = eventInvalidations("task", { task_id: "T1", workflow_id: "W1" });
+    expect(scoped).toEqual(expect.arrayContaining([
+      "tasks", "inbox", "task:T1", "runs", "roles:runtime",
+      "job:task:T1", "workflow:W1",
+    ]));
+    // The broad `task` root would evict every other task's detail cache.
+    expect(scoped).not.toContain("task");
+    expect(scoped).not.toContain("task:T2");
+    // Legacy task events only carrying `id` are scoped to the same id.
+    expect(eventInvalidations("task", { id: "T2" }))
+      .toEqual(expect.arrayContaining(["task:T2"]));
+  });
+
+  it("falls back to broad task invalidation when the event lacks a task id", () => {
+    expect(eventInvalidations("task", {})).toEqual(
+      expect.arrayContaining(["task", "tasks", "inbox"]),
+    );
   });
 });
 
@@ -335,5 +385,40 @@ describe("queryFetch", () => {
     expect(await queryFetch("tasks", fetcher)).toEqual(["ok"]);
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(getQueryCacheStats().failures).toBe(1);
+  });
+});
+
+describe("queryFetch abort handling (#490)", () => {
+  it("does not dedupe new readers onto an aborted in-flight request", async () => {
+    const controller = new AbortController();
+    let resolveOld: (value: string[]) => void = () => {};
+    const oldRequest = new Promise<string[]>((resolve) => { resolveOld = resolve; });
+    const oldFetch = vi.fn(() => oldRequest);
+    const stale = queryFetch("list", oldFetch, {
+      maxAgeMs: 60_000, signal: controller.signal,
+    });
+
+    controller.abort();
+    const freshFetch = vi.fn(async () => ["fresh"]);
+    const fresh = await queryFetch("list", freshFetch, { maxAgeMs: 60_000 });
+    expect(fresh).toEqual(["fresh"]);
+    expect(freshFetch).toHaveBeenCalledTimes(1);
+
+    // The aborted request resolving late must not overwrite the fresh value.
+    resolveOld(["stale"]);
+    expect(await stale).toEqual(["stale"]);
+    expect(peekQuery("list")).toEqual(["fresh"]);
+    expect(getQueryCacheStats().network).toBe(2);
+  });
+
+  it("still serves cache hits after a caller signal aborts", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn(async () => ["cached"]);
+    expect(await queryFetch("list", fetcher, {
+      maxAgeMs: 60_000, signal: controller.signal,
+    })).toEqual(["cached"]);
+    controller.abort();
+    expect(await queryFetch("list", fetcher, { maxAgeMs: 60_000 })).toEqual(["cached"]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

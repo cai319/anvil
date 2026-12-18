@@ -128,10 +128,10 @@ export function useTaskDetailData(id: string) {
       if (plan.chat) jobs.push(chat.refreshChat(signal));
       if (plan.workflow) {
         jobs.push(workflow.refreshWorkflowSummary(signal).then(() => (
-          plan.workflowDetails ? workflow.refreshWorkflowOnDemand() : undefined
+          plan.workflowDetails ? workflow.refreshWorkflowOnDemand(false, signal) : undefined
         )));
       } else if (plan.workflowDetails) {
-        jobs.push(workflow.refreshWorkflowOnDemand());
+        jobs.push(workflow.refreshWorkflowOnDemand(false, signal));
       }
       if (plan.deliverables) jobs.push(artifacts.refreshDeliverables(signal));
       if (plan.children) jobs.push(artifacts.refreshChildren(signal));

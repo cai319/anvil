@@ -1,4 +1,5 @@
 import { api } from "../../../../app/api";
+import { queries } from "../../../../app/queries";
 import { Icon } from "../../../../shared/ui/Icon";
 import { WorkflowSummary } from "../../../workflow/components/WorkflowSummary";
 import { WorkflowGraph } from "../../../workflow/components/WorkflowGraph";
@@ -365,7 +366,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                   <button key={item.id} type="button"
                     className={`wf-history-row is-${item.status} ${viewingWorkflow?.id === item.id ? "is-selected" : ""}`}
                     onClick={() => act(async () => {
-                      setViewingWorkflow(await api.getWorkflow(item.id));
+                      setViewingWorkflow(await queries.workflowDetail(id, item.id));
                     })}>
                     <span className="wf-history-no">第 {item.execution_no} 次</span>
                     {(() => {

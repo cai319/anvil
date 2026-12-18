@@ -82,9 +82,38 @@ export type WorkflowSlices = Omit<
 
 /** Cycle Split Plan 提交体（POST /workflows/{wid}/cycle-split-plans）。 */
 export interface CycleSplitPlanSubmitBody {
+  loop_item_id?: string;
+  producer_slice_id?: string;
+  plan?: unknown;
+  /** 也可直接提交 plan 字段（cycles 等）；location 字段会被后端自动解析。 */
+  [key: string]: unknown;
+}
+
+/** 获批 Loop Body Logical Step（Split Planner 契约读模型）。 */
+export interface SplitPlanContextLogicalStep {
+  logical_step_id: string;
+  title?: string | null;
+  depends_on?: string[];
+  role_slug?: string | null;
+  verifier_role?: string | null;
+}
+
+export interface SplitPlanContextLoop {
   loop_item_id: string;
-  producer_slice_id: string;
-  plan: unknown;
+  step_id?: string | null;
+  loop_key?: string | null;
+  loop_kind?: string | null;
+  cycles_source?: { kind?: string; from_step?: string | null };
+  split_plan_producer_step_id?: string | null;
+  legacy_cycle_source?: boolean;
+  logical_steps?: SplitPlanContextLogicalStep[];
+}
+
+export interface SplitPlanContext {
+  workflow_id: string;
+  task_id: string;
+  loops: SplitPlanContextLoop[];
+  limits: { max_cycles: number; max_slices: number };
 }
 
 /** 发布后的 cycle 行（GET /cycle-split-plans/{id} 的 `cycles`）。 */
@@ -592,9 +621,12 @@ export const workflowsApi = {
         path: { wid },
       }),
     ),
-  getWorkflow: (wid: string): Promise<Workflow> =>
-    authFetch(`${BASE}/workflows/${wid}`).then((r) => json<Workflow>(r)),
-  getWorkflowSlices: async (wid: string, opts?: { signal?: AbortSignal }): Promise<WorkflowSlices> => {
+  getWorkflow: (wid: string, opts?: { signal?: AbortSignal }): Promise<Workflow> =>
+    authFetch(`${BASE}/workflows/${wid}`, { signal: opts?.signal })
+      .then((r) => json<Workflow>(r)),
+  getWorkflowSlices: async (
+    wid: string, opts?: { signal?: AbortSignal },
+  ): Promise<WorkflowSlices> => {
     const raw = await callOperation("get_slices_api_v1_workflows__wid__slices_get", {
       path: { wid },
       signal: opts?.signal,
@@ -610,15 +642,19 @@ export const workflowsApi = {
   getExecutionCycles: (
     wid: string, params?: ExecutionQuery, opts?: { signal?: AbortSignal },
   ): Promise<ExecutionCyclesResponse> =>
-    authFetch(`${BASE}/workflows/${wid}/cycles${executionQuery(params)}`, { signal: opts?.signal })
-      .then((r) => json<ExecutionCyclesResponse>(r)),
+    authFetch(`${BASE}/workflows/${wid}/cycles${executionQuery(params)}`, {
+      signal: opts?.signal,
+    }).then((r) => json<ExecutionCyclesResponse>(r)),
   /** Canonical Execution 层：slices（含平铺 slice，cycle_id=null）。 */
   getExecutionSlices: (
     wid: string, params?: ExecutionQuery, opts?: { signal?: AbortSignal },
   ): Promise<ExecutionSlicesResponse> =>
-    authFetch(`${BASE}/workflows/${wid}/execution-slices${executionQuery(params)}`, { signal: opts?.signal })
-      .then((r) => json<ExecutionSlicesResponse>(r)),
-  getWorkflowContract: (wid: string, opts?: { signal?: AbortSignal }): Promise<WorkflowContract> =>
+    authFetch(`${BASE}/workflows/${wid}/execution-slices${executionQuery(params)}`, {
+      signal: opts?.signal,
+    }).then((r) => json<ExecutionSlicesResponse>(r)),
+  getWorkflowContract: (
+    wid: string, opts?: { signal?: AbortSignal },
+  ): Promise<WorkflowContract> =>
     authFetch(`${BASE}/workflows/${wid}/contract`, { signal: opts?.signal })
       .then((r) => json<WorkflowContract>(r)),
   bindWorkflowRoles: (wid: string,
@@ -632,6 +668,12 @@ export const workflowsApi = {
   submitCycleSplitPlan: (wid: string, body: CycleSplitPlanSubmitBody): Promise<CycleSplitPlanRow> =>
     req("POST", `/workflows/${wid}/cycle-split-plans`, body)
       .then((r) => json<CycleSplitPlanRow>(r)),
+  listCycleSplitPlans: (wid: string, loopItemId?: string): Promise<{ workflow_id: string; plans: CycleSplitPlanRow[] }> =>
+    authFetch(`${BASE}/workflows/${wid}/cycle-split-plans${loopItemId ? `?loop_item_id=${encodeURIComponent(loopItemId)}` : ""}`)
+      .then((r) => json<{ workflow_id: string; plans: CycleSplitPlanRow[] }>(r)),
+  getSplitPlanContext: (wid: string): Promise<SplitPlanContext> =>
+    authFetch(`${BASE}/workflows/${wid}/split-plan-context`)
+      .then((r) => json<SplitPlanContext>(r)),
   getCycleSplitPlan: (planId: string): Promise<CycleSplitPlanRow> =>
     authFetch(`${BASE}/cycle-split-plans/${planId}`)
       .then((r) => json<CycleSplitPlanRow>(r)),
@@ -641,7 +683,9 @@ export const workflowsApi = {
   getCycleSlices: (wid: string, cid: string): Promise<{ slices: CycleSliceRow[] }> =>
     authFetch(`${BASE}/workflows/${wid}/cycles/${cid}/slices`)
       .then((r) => json<{ slices: CycleSliceRow[] }>(r)),
-  listTaskWorkflows: (taskId: string, opts?: { signal?: AbortSignal }): Promise<WorkflowHistoryItem[]> =>
+  listTaskWorkflows: (
+    taskId: string, opts?: { signal?: AbortSignal },
+  ): Promise<WorkflowHistoryItem[]> =>
     authFetch(`${BASE}/tasks/${taskId}/workflows`, { signal: opts?.signal })
       .then((r) => json<WorkflowHistoryItem[]>(r)),
   getWorkflowMetrics: (wid: string, opts?: { signal?: AbortSignal }): Promise<WorkflowMetrics> =>

@@ -203,6 +203,9 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
         d["role_snapshot_status"] = role_space.workflow_snapshot_status(
             d["role_snapshot_map"])
     d["steps"] = _steps(conn, wid)
+    from . import readiness
+    verdicts = readiness.workflow_readiness(conn, wid, steps=d["steps"])
+    readiness.annotate_steps(d["steps"], verdicts)
     # Flag off makes accepts_task inert everywhere: the API must not advertise
     # an acceptance step while approval still follows the old review path.
     accepts_ids = (definition_accepts_task_ids(d["definition"])
@@ -298,6 +301,15 @@ def _summary_steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
             "subagent_hint": bool(d.get("subagent_hint")),
             "updated_at": d.get("updated_at") or "",
         })
+    from . import readiness
+    role_busy = {
+        str(step.get("role_slug") or "")
+        for step in out
+        if step.get("role_slug")
+        and str(step.get("status") or "") in ("running", "submitted")
+    }
+    verdicts = readiness.evaluate(out, role_busy=role_busy)
+    readiness.annotate_steps(out, verdicts)
     from . import human_wait
     human_wait.attach_wait_facts(conn, wid, out)
     return out
@@ -458,6 +470,18 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
             jloads(d.get("artifact_verify_json") or "{}", {}) or None)
         d["blocked_by"] = blocked_by.get(str(d.get("step_id")), [])
         out.append(d)
+    # #469: pending steps carry the single readiness verdict. This stays
+    # computed from the already-loaded rows (no extra query per step); active
+    # run occupancy is added by explain_dispatch / read models.
+    from . import readiness
+    role_busy = {
+        str(step.get("role_slug") or "")
+        for step in out
+        if step.get("role_slug")
+        and str(step.get("status") or "") in ("running", "submitted")
+    }
+    verdicts = readiness.evaluate(out, role_busy=role_busy)
+    readiness.annotate_steps(out, verdicts)
     return out
 
 
