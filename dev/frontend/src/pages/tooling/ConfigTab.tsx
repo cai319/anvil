@@ -3,8 +3,8 @@ import {
   api,
   type IssueTrackerSettings,
   type IssueTrackerTestResult,
-} from "../../api/client";
-import { Hint } from "../../components/Hint";
+} from "../../app/api";
+import { Hint } from "../../shared/ui/Hint";
 
 type Preset = { max_tool_tokens: number; allowlist: unknown[] };
 
