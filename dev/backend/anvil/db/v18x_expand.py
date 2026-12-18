@@ -313,15 +313,21 @@ def ensure_execution_expand(conn: sqlite3.Connection) -> None:
     # #240: legacy-expanded workflows have no ``cycles`` row yet, so the
     # readable Cycle key lives on the Slice. Backfill it from the definition /
     # compatibility column once; loop Slices only (flat Slices have no Cycle).
+    # Probe first: an unconditional UPDATE opens a write transaction even when
+    # it matches zero rows, and this helper runs on every Slice transition.
     try:
-        conn.execute(
-            "UPDATE workflow_slices SET cycle_key = ("
-            " SELECT CASE WHEN ws.cycle_key IS NOT NULL AND ws.cycle_key<>''"
-            "             THEN ws.cycle_key ELSE ws.slice_key END"
-            " FROM workflow_steps ws"
-            " WHERE ws.workflow_id=workflow_slices.workflow_id"
-            "   AND ws.step_id=workflow_slices.slice_id)"
-            " WHERE slice_kind='loop_slice' AND cycle_key IS NULL")
+        pending = conn.execute(
+            "SELECT 1 FROM workflow_slices WHERE slice_kind='loop_slice' "
+            "AND cycle_key IS NULL LIMIT 1").fetchone()
+        if pending is not None:
+            conn.execute(
+                "UPDATE workflow_slices SET cycle_key = ("
+                " SELECT CASE WHEN ws.cycle_key IS NOT NULL AND ws.cycle_key<>''"
+                "             THEN ws.cycle_key ELSE ws.slice_key END"
+                " FROM workflow_steps ws"
+                " WHERE ws.workflow_id=workflow_slices.workflow_id"
+                "   AND ws.step_id=workflow_slices.slice_id)"
+                " WHERE slice_kind='loop_slice' AND cycle_key IS NULL")
     except sqlite3.OperationalError:
         pass
     _sync_existing_projection(conn)

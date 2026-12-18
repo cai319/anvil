@@ -493,9 +493,16 @@ def test_scheduler_periodic_reconcile_reclaims_all_queues_and_resumes_job(
     finally:
         conn.close()
 
+    def _flush_wake(db_path: str) -> None:
+        conn = open_conn(db_path)
+        try:
+            sched._flush_wake_requests(conn)
+        finally:
+            conn.close()
+
     sched = Scheduler(env["db_path"], env["orch"], background_jobs=manager)
     try:
-        sched._flush_wake_requests(open_conn(env["db_path"]))
+        _flush_wake(env["db_path"])
         done = manager.wait("job-exp", timeout=5)
         assert done["status"] == "succeeded", done
         assert calls == ["once"]
@@ -525,7 +532,7 @@ def test_scheduler_periodic_reconcile_reclaims_all_queues_and_resumes_job(
             conn.close()
 
         # A second tick is idempotent: no duplicate handler execution.
-        sched._flush_wake_requests(open_conn(env["db_path"]))
+        _flush_wake(env["db_path"])
         time.sleep(0.1)
         assert calls == ["once"]
     finally:
