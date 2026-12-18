@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "ticket": 492,
+  "parent_spec": 467,
+  "description": "Single machine-readable manifest of contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer drift checks wired into the CI quality gate and local contract gate.",
+  "required_categories": [
+    "contract",
+    "schema",
+    "vocab",
+    "sse",
+    "cli",
+    "canonical-name",
+    "dependency",
+    "state-writer"
+  ],
+  "categories": {
+    "contract": {
+      "description": "OpenAPI digest/baseline sync, breaking-change classification, generated API/module/CONFIG/client docs and contract tests.",
+      "checks": [
+        {"kind": "command", "cmd": ["scripts/sync_openapi.py", "--check"], "cwd": "dev"},
+        {"kind": "command", "cmd": ["scripts/check_openapi_breaking.py"], "cwd": "dev"},
+        {"kind": "command", "cmd": ["scripts/gen_api_docs.py", "--check"], "cwd": "dev"},
+        {"kind": "command", "cmd": ["scripts/gen_module_docs.py", "--check"], "cwd": "dev"},
+        {"kind": "command", "cmd": ["scripts/gen_config_docs.py", "--check"], "cwd": "dev"},
+        {"kind": "command", "cmd": ["scripts/gen_api_client.py", "--check"], "cwd": "dev"},
+        {
+          "kind": "pytest",
+          "targets": [
+            "tests/test_openapi_contract.py",
+            "tests/test_openapi_change_contract.py",
+            "tests/test_api_docs_generation.py",
+            "tests/test_module_docs_generation.py",
+            "tests/test_config_docs_generation.py",
+            "tests/test_api_models_split.py",
+            "tests/api/test_task_api_split.py"
+          ]
+        }
+      ]
+    },
+    "schema": {
+      "description": "Definition schema strictness, schema version fail-closed guards and offline migration contract tests.",
+      "checks": [
+        {
+          "kind": "pytest",
+          "targets": [
+            "tests/test_definition_schema_strict.py",
+            "tests/test_schema_version.py",
+            "tests/test_definition_contract.py",
+            "tests/test_v18x_migrate.py"
+          ]
+        }
+      ]
+    },
+    "vocab": {
+      "description": "Backend single-source status vocabulary and generated frontend/agentcli vocabularies.",
+      "checks": [
+        {
+          "kind": "pytest",
+          "targets": [
+            "tests/test_status_vocab.py",
+            "tests/test_status_write_dedup.py"
+          ]
+        }
+      ]
+    },
+    "sse": {
+      "description": "SSE event discriminated union, generated frontend module and published event catalog.",
+      "checks": [
+        {
+          "kind": "pytest",
+          "targets": [
+            "tests/test_sse_event_contract.py",
+            "tests/test_event_catalog_contract.py",
+            "tests/test_sse_events.py"
+          ]
+        }
+      ]
+    },
+    "cli": {
+      "description": "CLI command -> endpoint mapping, exit codes and canonical execution flags.",
+      "checks": [
+        {
+          "kind": "pytest",
+          "targets": [
+            "tests/cli/test_cli_contract.py",
+            "tests/test_cli_cycle_key.py"
+          ]
+        }
+      ]
+    },
+    "canonical-name": {
+      "description": "v1.8x canonical name registry and legacy-name allowlists across text/OpenAPI/DB/SSE/CLI.",
+      "checks": [
+        {
+          "kind": "pytest",
+          "targets": ["tests/test_canonical_contract.py"]
+        }
+      ]
+    },
+    "dependency": {
+      "description": "Backend import layering lint (eager/lazy layer violations, star imports, package init bulk imports).",
+      "checks": [
+        {"kind": "command", "cmd": ["-m", "scripts.import_lint"], "cwd": "dev"},
+        {"kind": "pytest", "targets": ["tests/test_import_lint.py"]}
+      ]
+    },
+    "state-writer": {
+      "description": "Single-writer manifest and static guards for direct state-column writes.",
+      "checks": [
+        {
+          "kind": "pytest",
+          "targets": [
+            "tests/test_state_writer_map.py",
+            "tests/test_lesson_state_writer.py"
+          ]
+        }
+      ]
+    }
+  }
+}

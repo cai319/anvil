@@ -116,14 +116,46 @@ v1.87.7 新增区域 ㉓ `task execution gates, board closeout & inbox convergen
 人工结单/死路抑制、收件箱决策化/独立 board 桶/最终汇总卡、终审驳回反馈路由与
 前端检查（`src/inboxLayout.test.ts`、`src/issueBoard.test.ts`、`src/api/tasks.test.ts`、
 `src/reviewFeedback.test.ts`）。
+区域 ㉔ `CI quality gates (#492)` 覆盖模型化随机交错、故障注入（SQLite busy/commit fail/
+崩溃点/重启/lease 过期/队列溢出/迁移恢复）、契约漂移、固定性能/soak 门禁、测试分片、
+flaky 治理与历史 bug 回归覆盖审计。
 完整清单可运行 `dev/scripts/verify-acceptance.sh --list`。
 
-CI 有专门的 `acceptance` job 运行 `dev/scripts/verify-acceptance.sh`，并在 backend 与
-acceptance job 都执行离线澄清回放 `python dev/scripts/clarify_replay.py --offline --json`；
-backend job 另跑完整 `dev/scripts/test.sh -q`、`sync_openapi.py --check`、
-OpenAPI additive/breaking 门禁（`check_openapi_breaking.py`）、生成 API/模块/CONFIG/client
-漂移检查与 `python -m scripts.import_lint`；frontend job 跑 `npm run build` + `npm test`
-（包含 vitest 与 JSX text spacing 测试），并校验 `schema.d.ts` 与 OpenAPI baseline 一致。
+CI 有 `quality` job 运行漂移检查（`check_drift.py`）、模型/故障注入套件、
+历史回归覆盖审计、flaky 治理、分片检查、固定性能/soak 门禁与离线澄清回放；
+`backend` job 按 `dev/scripts/test_shard.py --shards 4 --shard N` 以 4 个分片矩阵运行完整
+后端测试；`acceptance` job 运行 `dev/scripts/verify-acceptance.sh`；`frontend` job 跑
+`npm run build` + `npm test`（包含 vitest 与 JSX text spacing 测试），并校验 `schema.d.ts`
+与 OpenAPI baseline 一致。
+
+### 质量门禁与漂移检查（#492）
+
+```bash
+# 本地一键：漂移 + 模型/故障套件 + 回归覆盖审计 + flaky/分片 + 性能/soak 门禁
+dev/scripts/quality-gate.sh
+
+# 单独运行
+python dev/scripts/check_drift.py --list          # 8 类漂移检查清单
+python dev/scripts/check_drift.py                 # contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer
+python dev/scripts/check_regression_coverage.py --check
+python dev/scripts/flaky_governance.py --check
+python dev/scripts/test_shard.py --shards 4 --shard 1 -- -q
+python dev/scripts/check_perf_gate.py             # 固定性能/soak 门禁（v18x/execution/SLO/短 soak）
+```
+
+- 漂移清单在 `dev/contracts/drift_checks.json`；CLI 漂移检查需要 `ANVIL_BIN`（脚本会自动回退到
+  当前/主 checkout 的 `dev/.venv/bin/anvil` 或 PATH 中的 `anvil`）。
+- Flaky 隔离登记在 `dev/contracts/flaky_tests.json`：每条必须带 owner、issue、repro、
+  观测次数与 `fix_by`；过期的 `fix_by`/超过 `max_age_days`/超过 `max_active` 会直接失败。
+  被登记测试在 pytest 收集时自动标记非严格 `xfail`。
+- `dev/contracts/historical_regression_map.json` 新增 `quality_gate_coverage`：要求
+  sqlite_busy/commit_fail/crash_point/restart/lease_expiry/queue_overflow/migration_recovery
+  与 random_interleaving/contract_drift/perf_soak_gate/test_sharding/flaky_governance/
+  regression_coverage_audit 都映射到存在的确定性测试，并且回归文件内每个 `test_*`
+  函数都被映射覆盖（双向检查）。
+- 固定性能/soak 门禁配置与基线：`dev/contracts/perf_soak_gate.json`、
+  `dev/scripts/benchmarks/baselines/quality-gate.json`；刷新基线用
+  `python dev/scripts/check_perf_gate.py --write-baseline`（需一并提交源基线哈希）。
 
 真实运行时验证规划期 `subagent_hint`（不在 CI 中，会消耗一次真实模型 turn）：
 

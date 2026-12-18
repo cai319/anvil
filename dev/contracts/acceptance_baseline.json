@@ -1493,6 +1493,87 @@
         "Covers spec #465 and v1.87.7 implementation commits c41b42b6..88d00a1b plus review fixes. Historical entries live in contracts/historical_regression_map.json under area task_execution_board_inbox_v1877.",
         "SCHEMA_VERSION stays 5 (no migration); OpenAPI/frontend changes are NOT purely additive: POST /tasks/{tid}/issue-board/enable is removed and PATCH issue_board_enabled=true now returns 409 (breaking); FindingSummaryOut gating/auto-pass fields and ReviewIn.target_slice_id/target_step_id are additive. Area 5 still runs the complete tsc + vitest suite."
       ]
+    },
+    {
+      "id": "24",
+      "title": "CI quality gates: model/fault interleavings, drift, perf/soak & flaky governance (#492)",
+      "summary": "Seeded randomized interleaving and fault-injection scenarios (SQLite busy/commit fail/crash/restart/lease expiry/queue overflow/migration recovery), contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer drift checks, fixed perf/soak gate with committed baselines, deterministic test sharding, flaky quarantine governance, and automated historical-bug regression coverage audit.",
+      "criteria": [
+        "Randomized seeded interleavings replay deterministically under ticks, restarts and failures.",
+        "Fault injection covers SQLite busy, commit failure, crash point, restart, lease expiry, queue overflow and migration crash recovery.",
+        "Drift manifest covers contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer and is wired into CI and check-contracts.sh.",
+        "Perf/soak gate compares against fixed committed baselines and requires zero soak anomalies.",
+        "Historical bug mapping passes the automated coverage audit with required faults/mechanisms and bidirectional regression-file coverage."
+      ],
+      "checks": [
+        {
+          "label": "Quality gate scenarios: model interleavings, fault injection, drift, perf/soak, sharding, flaky and coverage audit (#492)",
+          "kind": "pytest",
+          "targets": [
+            "tests/runtime_model/test_random_interleavings.py",
+            "tests/runtime_model/test_fault_injection_quality.py",
+            "tests/test_quality_gates_contract.py",
+            "tests/test_perf_soak_gate.py",
+            "tests/test_test_sharding.py",
+            "tests/test_flaky_governance.py",
+            "tests/test_regression_coverage_audit.py"
+          ]
+        },
+        {
+          "label": "Drift manifest validation (#492)",
+          "kind": "command",
+          "cwd": "dev",
+          "cmd": [
+            "-m",
+            "scripts.check_drift",
+            "--validate-only"
+          ]
+        },
+        {
+          "label": "Regression coverage audit (#492)",
+          "kind": "command",
+          "cwd": "dev",
+          "cmd": [
+            "-m",
+            "scripts.check_regression_coverage",
+            "--check"
+          ]
+        },
+        {
+          "label": "Flaky quarantine governance (#492)",
+          "kind": "command",
+          "cwd": "dev",
+          "cmd": [
+            "-m",
+            "scripts.flaky_governance",
+            "--check"
+          ]
+        },
+        {
+          "label": "Test shard partition check (#492)",
+          "kind": "command",
+          "cwd": "dev",
+          "cmd": [
+            "-m",
+            "scripts.test_shard",
+            "--check"
+          ]
+        },
+        {
+          "label": "Perf/soak fixed gate baseline validation (#492)",
+          "kind": "command",
+          "cwd": "dev",
+          "cmd": [
+            "-m",
+            "scripts.check_perf_gate",
+            "--validate-only"
+          ]
+        }
+      ],
+      "notes": [
+        "The full perf/soak gate (v18x_perf + execution + SLO baselines + short soak) runs in the CI quality job and via dev/scripts/check-contracts.sh.",
+        "Backend tests run in CI via dev/scripts/test_shard.py across a shard matrix."
+      ]
     }
   ]
 }

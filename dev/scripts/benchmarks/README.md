@@ -435,3 +435,27 @@ python -m scripts.benchmarks.execution_baseline \
 Loop/Cycle 失败重放），测试见 `tests/test_invariant_audit.py`、
 `tests/api/test_system_invariants_api.py`、`tests/cli/test_invariant_audit_cli.py`、
 `tests/runtime_model/test_harness.py` 与 `tests/test_execution_baseline.py`。
+
+## 14. 固定性能/soak CI 门禁与质量基线（#492）
+
+`dev/scripts/check_perf_gate.py` 按 `dev/contracts/perf_soak_gate.json` 运行固定门禁：
+
+- `v18x_perf`：200-Slice fixture 的 p95 预算（25/20/15/10/10/25 ms）与独立隔离门禁（leaks=0）；
+- `execution`：20 runs / 80 steps / 3 samples 的调度 tick、Context 组装、读接口、只读审计
+  基线比较（相对容差；查询数单独 1.25x 上限；seed digest 必须一致；invariant audit 必须为 0 违规）；
+- `slo`：20 runs / 80 steps / 3 samples 的 #491 SLO 基线比较；零基线指标严格（lease fence、
+  phase failures、queue depth 等出现正值即失败）；Context Packet chars/tokens 偏差超 25% 失败；
+- `soak`：`--max-rounds 2 --ticks-per-round 3 --interval 0` 的短 soak，要求 `passed=true`、
+  stuck/revived/hard anomaly/orchestrator error 全为 0。
+
+```bash
+cd dev
+python scripts/check_perf_gate.py --validate-only       # 快速校验配置与源基线哈希
+python scripts/check_perf_gate.py --output /tmp/perf-soak-gate.json
+python scripts/check_perf_gate.py --write-baseline      # 刷新 baselines/quality-gate.json
+```
+
+基线文件：`scripts/benchmarks/baselines/quality-gate.json` 记录源基线文件 sha256/seed digest
+与审查过的记录值；`--validate-only` 会拦截源基线更新但未刷新基线的漂移。每个子基准在独立
+子进程中运行，避免 `execution` 的 app shutdown 状态污染后续 SLO 采样。CI 的 `quality` job
+运行完整门禁；本地 `dev/scripts/check-contracts.sh` 与 `dev/scripts/quality-gate.sh` 也会执行。
