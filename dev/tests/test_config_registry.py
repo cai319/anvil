@@ -53,27 +53,51 @@ def test_registry_entries_are_typed_and_carry_governance_metadata():
 
 
 def test_registry_defaults_match_interactive_config():
-    assert config.ACTIVE_PROFILE == config_registry.PROFILE_INTERACTIVE
-    for entry in config_registry.config_entries():
-        if not hasattr(config, entry.attr):
-            continue  # helper-read env (onboarding/test_auth) or external key
-        if entry.env and entry.env in os.environ:
-            continue  # explicit test/process env overrides the default
-        value = getattr(config, entry.attr)
-        if entry.kind == "bool":
-            assert value is entry.default, entry.env
-        elif entry.kind == "int":
-            assert value == entry.default, entry.env
-        elif entry.kind == "float":
-            assert float(value) == float(entry.default), entry.env
-        elif entry.kind in ("choice", "str"):
-            assert str(value) == str(entry.default), entry.env
-        elif entry.kind in ("csv_int", "csv_float", "csv_str"):
-            assert tuple(value) == tuple(entry.default), entry.env
-        elif entry.kind == "path":
-            assert isinstance(value, Path), entry.env
-        elif entry.kind == "json":
-            assert isinstance(value, dict), entry.env
+    """Compare registry defaults against a clean import of anvil.config.
+
+    Run in a subprocess with ANVIL_* stripped: API test fixtures call
+    create_app(test_auth=True), which sets a synthetic config.AUTH_TOKEN, and
+    some tests toggle feature attrs directly for the duration of a case. Those
+    process-level mutations must not be mistaken for default drift.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ANVIL_")}
+    env["PYTHONPATH"] = str(BACKEND)
+    code = (
+        "import json\n"
+        "from pathlib import Path\n"
+        "from anvil import config, config_registry\n"
+        "mismatches = []\n"
+        "for entry in config_registry.config_entries():\n"
+        "    if not hasattr(config, entry.attr):\n"
+        "        continue\n"
+        "    value = getattr(config, entry.attr)\n"
+        "    if entry.kind == 'bool':\n"
+        "        ok = value is entry.default\n"
+        "    elif entry.kind == 'int':\n"
+        "        ok = value == entry.default\n"
+        "    elif entry.kind == 'float':\n"
+        "        ok = float(value) == float(entry.default)\n"
+        "    elif entry.kind in ('choice', 'str'):\n"
+        "        ok = str(value) == str(entry.default)\n"
+        "    elif entry.kind in ('csv_int', 'csv_float', 'csv_str'):\n"
+        "        ok = tuple(value) == tuple(entry.default)\n"
+        "    elif entry.kind == 'path':\n"
+        "        ok = isinstance(value, Path)\n"
+        "    elif entry.kind == 'json':\n"
+        "        ok = isinstance(value, dict)\n"
+        "    else:\n"
+        "        ok = False\n"
+        "    if not ok:\n"
+        "        mismatches.append([entry.env, str(value), str(entry.default)])\n"
+        "print(json.dumps({'profile': config.ACTIVE_PROFILE,\n"
+        "                  'mismatches': mismatches}))\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert result["profile"] == config_registry.PROFILE_INTERACTIVE
+    assert result["mismatches"] == []
 
 
 def test_feature_flags_are_derived_from_the_same_registry():
