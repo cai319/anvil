@@ -692,6 +692,16 @@ def _category_for_ref(ref: str, *, kind: str = "",
     return "other"
 
 
+def _invalidate_evidence_for_task(
+    conn: sqlite3.Connection, tid: str, *,
+    workflow_id: str | None = None, commit: bool,
+) -> int:
+    """A deliverable change invalidates earlier Acceptance Evidence/releases."""
+    from . import evidence_release
+    return evidence_release.invalidate_for_deliverable_change(
+        conn, task_id=tid, workflow_id=workflow_id, commit=commit)
+
+
 def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
                          created_by: str | None = None) -> list[dict]:
     """Materialize a step's declared deliverables exactly once.
@@ -728,6 +738,8 @@ def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
              ref, _snapshot_digest(path), _check_category(decl.get("category")),
              None, created_by, now, now))
         created.append({"id": did, "ref": ref})
+    if created:
+        _invalidate_evidence_for_task(conn, tid, commit=False)
     return created
 
 
@@ -919,6 +931,7 @@ def create_explicit(conn: sqlite3.Connection, tid: str, *, kind: str, title: str
          coords["cycle_id"], coords["loop_item_id"], coords["run_id"],
          kind, title, description, ref, digest, category, checked_finding,
          created_by, now, now))
+    _invalidate_evidence_for_task(conn, tid, commit=False)
     conn.commit()
     item = get_explicit(conn, tid, did)
     assert item is not None
@@ -957,6 +970,7 @@ def update_explicit(conn: sqlite3.Connection, tid: str, did: str, fields: dict) 
         (kind, title, description, ref, category, step_id, coords["workflow_id"],
          coords["slice_id"], coords["cycle_id"], coords["loop_item_id"],
          coords["run_id"], finding_id, now_iso(), tid, did))
+    _invalidate_evidence_for_task(conn, tid, commit=False)
     conn.commit()
     item = get_explicit(conn, tid, did)
     assert item is not None
@@ -971,6 +985,7 @@ def delete_explicit(conn: sqlite3.Connection, tid: str, did: str) -> None:
         raise LookupError("deliverable not found")
     conn.execute("DELETE FROM task_deliverables WHERE task_id=? AND id=?",
                  (tid, did))
+    _invalidate_evidence_for_task(conn, tid, commit=False)
     conn.commit()
 
 

@@ -202,6 +202,91 @@ def _sibling_steps_blocker(conn: sqlite3.Connection, workflow_id: str):
     )
 
 
+def _has_confirmed_brief_acceptance(conn: sqlite3.Connection,
+                                    task_id: str) -> bool:
+    row = conn.execute(
+        "SELECT clarification_status, intent_brief_json FROM tasks WHERE id=?",
+        (task_id,)).fetchone()
+    if row is None or str(row["clarification_status"] or "") != "confirmed":
+        return False
+    brief = jloads(row["intent_brief_json"] or "", {})
+    return isinstance(brief, dict) and bool(brief.get("acceptance"))
+
+
+def _verifier_acceptance_blocker(conn: sqlite3.Connection, task_id: str,
+                                  workflow_id: str | None):
+    """Standard/strict: independent AI verifier acceptance before human review.
+
+    A workflow that declares an independent verifier_role (or a confirmed brief
+    with acceptance) may enter final review only when the engine recorded
+    passing Acceptance Evidence bound to the latest immutable candidate and the
+    approved revision/rules. Implementer self-reports are Agent Evidence only
+    and cannot satisfy this gate.
+    """
+    if not workflow_id:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT weight FROM workflows WHERE id=?", (workflow_id,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is None:
+        return None
+    from . import weights as weights_service
+
+    weight = weights_service.normalize(row["weight"])
+    if weight not in ("standard", "strict"):
+        return None
+    has_verifier = False
+    for table, column in (("workflow_steps", "reviewer"),
+                          ("workflow_slices", "verifier_role")):
+        try:
+            row = conn.execute(
+                f"SELECT 1 FROM {table} WHERE workflow_id=? "
+                f"AND {column} IS NOT NULL AND TRIM({column})<>'' LIMIT 1",
+                (workflow_id,)).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is not None:
+            has_verifier = True
+            break
+    if not has_verifier and not _has_confirmed_brief_acceptance(conn, task_id):
+        return None
+    try:
+        candidate = conn.execute(
+            "SELECT candidate_version_id, slice_id FROM candidate_versions "
+            "WHERE workflow_id=? "
+            "ORDER BY created_at DESC, candidate_version_id DESC LIMIT 1",
+            (workflow_id,)).fetchone()
+    except sqlite3.OperationalError:
+        candidate = None
+    if candidate is None:
+        return _blocker(
+            "verifier_acceptance_missing",
+            f"{weight} workflow {workflow_id} requires passing independent AI "
+            "verifier Acceptance Evidence bound to an immutable candidate "
+            "version before final review",
+            task_id=task_id, workflow_id=workflow_id, weight=weight)
+    from . import evidence_release
+    from ..util import ConflictError
+
+    try:
+        evidence_release._evaluate_release(
+            conn, workflow_id, str(candidate["candidate_version_id"]),
+            candidate["slice_id"])
+    except (ConflictError, LookupError) as exc:
+        return _blocker(
+            "verifier_acceptance_missing",
+            f"{weight} workflow {workflow_id} requires passing independent AI "
+            "verifier Acceptance Evidence bound to the latest candidate "
+            f"version, approved revision and acceptance rules: {exc}",
+            task_id=task_id, workflow_id=workflow_id, weight=weight,
+            candidate_version_id=str(candidate["candidate_version_id"]),
+            detail=str(exc))
+    return None
+
+
 def evaluate_task_readiness(
     conn: sqlite3.Connection,
     task_id: str,
@@ -245,6 +330,11 @@ def evaluate_task_readiness(
                 f"workflow {latest['id']} is not done",
                 task_id=task_id, workflow_id=latest["id"],
                 status=latest["status"]))
+        elif latest is not None:
+            verified = _verifier_acceptance_blocker(
+                conn, task_id, str(latest["id"]))
+            if verified is not None:
+                blockers.append(verified)
     else:
         running = _running_workflow_blocker(
             conn, task_id, exclude_workflow_id)
@@ -252,6 +342,10 @@ def evaluate_task_readiness(
             blockers.append(running)
         blockers.extend(_child_and_board_blockers(
             conn, task_id, scoped_id, require_decided=True))
+        if phase in (ReadinessPhase.FINAL_REVIEW, ReadinessPhase.ACCEPTANCE):
+            verified = _verifier_acceptance_blocker(conn, task_id, scoped_id)
+            if verified is not None:
+                blockers.append(verified)
         if phase is ReadinessPhase.ACCEPTANCE and scoped_id:
             siblings = _sibling_steps_blocker(conn, scoped_id)
             if siblings is not None:

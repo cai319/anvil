@@ -980,7 +980,8 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
         if role and roles_service.is_onboarding(conn, role):
             raise ConflictError(f"step {sid}: onboarding assistant cannot execute workflow steps")
         reviewer = _validated_verifier(
-            conn, s.get("reviewer"), role, where=f"step {sid}")
+            conn, s.get("verifier_role") or s.get("reviewer"), role,
+            where=f"step {sid}")
         kind = str(s.get("kind") or "task")
         if kind not in ("task", "decision", "plan_slices"):
             raise ConflictError(f"step {sid}: invalid kind {kind!r}")

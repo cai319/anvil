@@ -13,6 +13,7 @@ import logging
 import sqlite3
 
 from .constants import _add_column, _has_column, _set_setting, _setting
+from .v18x_edges import materialize_edges
 from .v18x_split_plan import ensure_split_plan_expand
 
 logger = logging.getLogger("anvil.db.v18x_expand")
@@ -374,6 +375,16 @@ def _slice_values_for_step(workflow_id: str, row: dict) -> dict:
         _hid("cyc_", workflow_id, loop_id, cycle_key)
         if loop_id and cycle_key else None
     )
+    cycle_spec = _cycle_spec(row)
+    blocked_cycle_ids: list[str] = []
+    if loop_id and cycle_key:
+        for blocker in cycle_spec.get("blocked_by") or []:
+            blocker_key = str(blocker or "").strip()
+            if not blocker_key:
+                continue
+            blocker_id = _hid("cyc_", workflow_id, loop_id, blocker_key)
+            if blocker_id not in blocked_cycle_ids:
+                blocked_cycle_ids.append(blocker_id)
     kind = str(row.get("kind") or "task")
     if old_slice_kind == "loop_body":
         slice_kind = "loop_slice"
@@ -458,6 +469,8 @@ def _slice_values_for_step(workflow_id: str, row: dict) -> dict:
         "role_binding_source": "workflow",
         "entry_json": _entry_from_cycle_spec(row.get("cycle_spec_json")),
         "definition_depends_on_json": depends_json,
+        "cycle_blocked_by_json": json.dumps(
+            blocked_cycle_ids, ensure_ascii=False),
         "verifier_role": row.get("reviewer"),
         "lease_id": row.get("lease_id"),
         "fence_token": int(row.get("fence_token") or 0),
@@ -655,6 +668,11 @@ def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str,
     for values in desired.values():
         _upsert_slice_row(conn, values)
     _persist_cycle_rows(conn, workflow_id, rows)
+    try:
+        materialize_edges(conn, workflow_id)
+    except Exception:  # noqa: BLE001 - legacy schema/bootstrap best effort
+        logger.warning("work item edge materialization skipped workflow=%s",
+                       workflow_id, exc_info=True)
 
 def _cycle_spec(row: dict) -> dict:
     try:
@@ -866,6 +884,18 @@ def backfill_execution_expand(conn: sqlite3.Connection, *,
         from .v18x_migrate import repair_revision_approvers
         repair_revision_approvers(conn)
         _set_setting(conn, approver_marker, "1")
+    # #476: one-time explicit Work Item Graph edge backfill for databases
+    # converted/upgraded before the edge table existed.
+    edge_marker = "schema.v18x_work_item_edges_v1"
+    if not _setting(conn, edge_marker):
+        ensure_split_plan_expand(conn)
+        for row in conn.execute(
+                "SELECT DISTINCT workflow_id FROM workflow_slices "
+                "ORDER BY workflow_id").fetchall():
+            workflow_id = str(row["workflow_id"] or "")
+            if workflow_id:
+                materialize_edges(conn, workflow_id)
+        _set_setting(conn, edge_marker, "1")
     marker = "schema.v18x_execution_backfill_v1"
     if _setting(conn, marker) and not force:
         return {"skipped": True, "workflows": 0, "quarantined": 0}

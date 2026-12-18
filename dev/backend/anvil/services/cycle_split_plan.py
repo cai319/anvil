@@ -618,7 +618,8 @@ def _normalize_plan(conn: sqlite3.Connection, workflow_id: str,
                           "gate", "subagent_hint", "decision_authority",
                           "risk_level", "reversible", "escalate",
                           "decision_question", "decision_options",
-                          "evidence_required", "artifact"):
+                          "evidence_required", "artifact", "on_reject",
+                          "max_rework"):
                 value = source.get(field)
                 if value is None:
                     value = body.get(field)

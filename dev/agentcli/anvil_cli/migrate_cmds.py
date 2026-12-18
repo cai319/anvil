@@ -86,6 +86,11 @@ def migrate_1_8x_cmd(
             f"native sessions: {native.get('mode')} "
             f"(source={native.get('source_sessions', 0)}, "
             f"active={native.get('active_sessions', 0)})")
+    migration_state = summary.get("migration_state") or {}
+    if migration_state:
+        typer.echo(
+            f"migration state: {migration_state.get('status')} "
+            f"(source_sha256={str(migration_state.get('source_sha256') or '')[:12]}...)")
     reconciliation = summary.get("reconciliation") or {}
     if reconciliation:
         state = "ok" if reconciliation.get("ok") else "FAILED"

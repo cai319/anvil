@@ -103,12 +103,16 @@ def test_create_app_uses_injected_components(tmp_path):
 
 
 def test_create_app_default_wiring_unchanged(tmp_path):
-    """不注入时保持生产默认接线：测试模式不启调度线程与真实 worker。"""
+    """不注入时保持生产默认接线：测试模式不启调度线程与真实 worker。
+
+    v1.88.0 enables the RSI loop by default, so the eval worker is created in
+    test mode too (the scheduler thread stays off).
+    """
     app = create_app({"db_url": _db_url(tmp_path), "test_auth": True})
 
     assert app.state.scheduler is None
     assert app.state.scheduler_enabled is False
-    assert app.state.eval_worker is None
+    assert app.state.eval_worker is not None
     assert app.state.sandbox_job_worker is None
     assert isinstance(app.state.orchestrator, Orchestrator)
     assert isinstance(app.state.daemon, daemon_service.DaemonManager)

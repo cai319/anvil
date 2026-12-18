@@ -395,6 +395,12 @@ def _snapshot_version(conn: sqlite3.Connection, slug: str, display_name: str,
             conn.execute(
                 "UPDATE role_versions SET role_tools_json=? WHERE slug=? AND version=?",
                 (tools_json, slug, int(row["version"])))
+            if not row.get("created", True):
+                # Identical follow-up saves collapse onto the same revision.
+                conn.execute(
+                    "UPDATE role_versions SET coalesced_count=COALESCE("
+                    "coalesced_count,1)+1, updated_at=? WHERE slug=? AND version=?",
+                    (now_iso(), slug, int(row["version"])))
             conn.commit()
             return int(row["version"])
         except Exception:  # noqa: BLE001 —— 存档失败不应阻断角色配置写入

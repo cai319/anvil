@@ -33,11 +33,38 @@ def _conversion_status(current: int | None) -> tuple[bool, str]:
     return True, db.V18X_CONVERSION_STATUS
 
 
+def _migration_probe(conn) -> dict:
+    """#475: read-only registry state for the compatibility probe."""
+    try:
+        report = db.migration_report(conn)
+    except Exception:  # noqa: BLE001 —— probe must not break /system/meta
+        return {
+            "state": "unknown", "schema_version": db.SCHEMA_VERSION,
+            "current_version": db.schema_version(conn),
+            "target_version": db.TARGET_SCHEMA_VERSION,
+            "conversion_required": False,
+            "conversion_status": "unknown",
+            "applied": [], "pending": [], "failed": [],
+        }
+    return {
+        "state": report["state"],
+        "schema_version": report["schema_version"],
+        "current_version": report["current_version"],
+        "target_version": report["target_version"],
+        "conversion_required": report["conversion_required"],
+        "conversion_status": report["conversion_status"],
+        "applied": report["applied"],
+        "pending": report["pending"],
+        "failed": report["failed"],
+    }
+
+
 @router.get("/system/meta", response_model=SystemMetaOut)
 def get_meta(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     """Read-only compatibility probe: schema/definition/API/event versions."""
     current = db.schema_version(conn)
     conversion_required, conversion_status = _conversion_status(current)
+    migration = _migration_probe(conn)
     return {
         "schema_version": db.SCHEMA_VERSION,
         "database_schema_version": current,
@@ -48,6 +75,8 @@ def get_meta(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
         "build_version": VERSION,
         "conversion_required": conversion_required,
         "conversion_status": conversion_status,
+        "migration_state": migration["state"],
+        "migration": migration,
     }
 
 

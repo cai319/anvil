@@ -720,6 +720,14 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         raise LookupError(tid)
     if t["status"] != "in_review":
         raise ConflictError(f"task {tid} is {t['status']}, expected in_review")
+    # #479: final task review is a protected L1 human-only gate. Delegation
+    # acceptance/rejection is the separate publisher-role gate handled by
+    # ``delegation_review`` and is allowed to pass its actor here.
+    is_delegation = (
+        str(t.get("type") or "") == "delegation"
+        or bool(t.get("parent_step_id")))
+    if not is_delegation and role not in (None, "", "human"):
+        raise PermissionError("only a human can perform final review")
     if approve:
         from ..task_closeout import (
             CloseoutAction, apply_closeout, blocker_summary, decide_closeout,
@@ -1282,7 +1290,8 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.execute("DELETE FROM decision_requests WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM workflow_dossiers WHERE task_id=?", (tid,))
     for wf_id in workflow_ids:
-        for table in ("workflow_steps", "workflow_slices", "workflow_nodes"):
+        for table in ("workflow_steps", "workflow_slices", "workflow_nodes",
+                      "work_item_edges"):
             try:
                 conn.execute(
                     f"DELETE FROM {table} WHERE workflow_id=?", (wf_id,))

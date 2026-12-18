@@ -313,6 +313,7 @@ class ContextAddress:
             "workflow_id": self.workflow_id,
             "loop_item_id": self.loop_item_id,
             "cycle_id": self.cycle_id,
+            "cycle_key": self.cycle_key,
             "slice_id": self.slice_id,
             "logical_step_id": self.logical_step_id,
             "stage": self.stage,

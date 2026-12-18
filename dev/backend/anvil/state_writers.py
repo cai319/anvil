@@ -62,6 +62,7 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "cycle_split_plans",
     "cycles",
     "cycle_materials",
+    "work_item_edges",
     "cycle_working_sets",
     "working_set_bindings",
     "entry_material_deliveries",
@@ -421,6 +422,18 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
                  "the Split Plan transaction",
         "tests": ("tests/test_v18x_split_plan.py", "tests/test_v18x_working_set.py"),
     },
+    "work_item_edges": {
+        "writer": "anvil.services.work_item_graph.materialize_edges",
+        "modules": ("anvil.services.work_item_graph",),
+        "columns": (),
+        "fact": "explicit Work Item Graph edges (dependency / lane_sequence / "
+                "cycle_blocked_by / rework / failure_policy) for canonical "
+                "Slices",
+        "guard": "derived deterministically from canonical Slices + Cycles; "
+                 "replaced per workflow in the instantiation/publish "
+                 "transaction; UNIQUE(workflow_id, kind, source_id, target_id)",
+        "tests": ("tests/test_v18x_loop_slice_edges.py",),
+    },
     "cycle_working_sets": {
         "writer": "anvil.services.working_set.publish_working_set",
         "modules": ("anvil.services.working_set",),
@@ -476,7 +489,7 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "modules": ("anvil.services.evidence_release",),
         "columns": ("result", "release_id", "invalidated_at"),
         "fact": "engine Acceptance Evidence and release binding",
-        "guard": "engine-only write; older evidence invalidated on new candidate",
+        "guard": "engine-only write; independent verifier; older evidence invalidated on new candidate or deliverable change",
         "tests": ("tests/test_v18x_evidence_release.py",),
     },
     "evidence_releases": {

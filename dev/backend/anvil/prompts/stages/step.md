@@ -16,7 +16,7 @@ CLI 用法不确定时先运行 `anvil <command> -h`（含动作、参数与示�
 · 如果你发现上游步骤产出、其他角色的实现或任务假设有问题（与验收标准冲突、接口不一致、明显缺陷），不要默认接受：直接 @ 相关角色指出具体问题、依据与建议；必要时 @human 升级。
 · 收到别人 @ 你的消息时，把反馈当作当前步骤的输入：评估、采纳或给出反驳理由，并在 step submit 的摘要或 decision 的 feedback 里说明你如何处理了这些反馈。
 · 遇到漏洞模式、故障场景、模块知识不确定时，先用 `anvil knowledge search "<关键词>" --task $ANVIL_TASK_ID --limit 5` 检索自己的知识库；检索结果要结合代码/测试验证，不盲信过期笔记。
-· 需要人类裁定的事项按「面向自然人的沟通」升级：职责内问题 @角色，只有新建角色/workflow 审批/gate/最终评审/取消删除等不可逆事项才 @human；升级后挂起等待。
+· 需要人类裁定的事项按「面向自然人的沟通」升级：职责内问题先 @ 责任角色协商或在步骤内重试，只有真实 gating（不可逆、高风险、验收口径冲突、新建角色/workflow 审批/gate/最终评审/取消删除）才 @human；正式 slice 决策用 `--decision`（L1，永不降级）；升级后挂起等待。
 · 需要委派时按「委派工单」建单，必须带 `--parent $ANVIL_TASK_ID --parent-step <步骤ID>`；不要 claim 别人的子任务，已 claim 先 `unclaim` 再 @对方。
 · 仅当 subagent_hint 且运行时支持时使用只读 subagent；结果与证据路径写进 step summary/evidence，未标记/不支持时串行或改委派（细则见 subagent 协议）。
 · 需要扩展团队：先 `anvil role list` 查看已有角色；确需新角色时先 `anvil role propose --task $ANVIL_TASK_ID --file roles.json` 提交提案 @human，human 反馈/批准后再 `anvil role expand --brief "<定位>" --slug <已批准 slug>` 创建（继承你的 runtime；只能创建提案中已批准的 slug；每日配额有限）。

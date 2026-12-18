@@ -17,12 +17,53 @@
     "contract": {
       "description": "OpenAPI digest/baseline sync, breaking-change classification, generated API/module/CONFIG/client docs and contract tests.",
       "checks": [
-        {"kind": "command", "cmd": ["scripts/sync_openapi.py", "--check"], "cwd": "dev"},
-        {"kind": "command", "cmd": ["scripts/check_openapi_breaking.py"], "cwd": "dev"},
-        {"kind": "command", "cmd": ["scripts/gen_api_docs.py", "--check"], "cwd": "dev"},
-        {"kind": "command", "cmd": ["scripts/gen_module_docs.py", "--check"], "cwd": "dev"},
-        {"kind": "command", "cmd": ["scripts/gen_config_docs.py", "--check"], "cwd": "dev"},
-        {"kind": "command", "cmd": ["scripts/gen_api_client.py", "--check"], "cwd": "dev"},
+        {
+          "kind": "command",
+          "cmd": [
+            "scripts/sync_openapi.py",
+            "--check"
+          ],
+          "cwd": "dev"
+        },
+        {
+          "kind": "command",
+          "cmd": [
+            "scripts/check_openapi_breaking.py"
+          ],
+          "cwd": "dev"
+        },
+        {
+          "kind": "command",
+          "cmd": [
+            "scripts/gen_api_docs.py",
+            "--check"
+          ],
+          "cwd": "dev"
+        },
+        {
+          "kind": "command",
+          "cmd": [
+            "scripts/gen_module_docs.py",
+            "--check"
+          ],
+          "cwd": "dev"
+        },
+        {
+          "kind": "command",
+          "cmd": [
+            "scripts/gen_config_docs.py",
+            "--check"
+          ],
+          "cwd": "dev"
+        },
+        {
+          "kind": "command",
+          "cmd": [
+            "scripts/gen_api_client.py",
+            "--check"
+          ],
+          "cwd": "dev"
+        },
         {
           "kind": "pytest",
           "targets": [
@@ -38,7 +79,7 @@
       ]
     },
     "schema": {
-      "description": "Definition schema strictness, schema version fail-closed guards and offline migration contract tests.",
+      "description": "Definition schema strictness, schema/migration registry, schema version fail-closed guards and offline migration reconcile/rollback contract tests.",
       "checks": [
         {
           "kind": "pytest",
@@ -46,7 +87,9 @@
             "tests/test_definition_schema_strict.py",
             "tests/test_schema_version.py",
             "tests/test_definition_contract.py",
-            "tests/test_v18x_migrate.py"
+            "tests/test_v18x_migrate.py",
+            "tests/test_schema_registry.py",
+            "tests/test_v18x_rollback_boundary.py"
           ]
         }
       ]
@@ -93,15 +136,29 @@
       "checks": [
         {
           "kind": "pytest",
-          "targets": ["tests/test_canonical_contract.py"]
+          "targets": [
+            "tests/test_canonical_contract.py"
+          ]
         }
       ]
     },
     "dependency": {
       "description": "Backend import layering lint (eager/lazy layer violations, star imports, package init bulk imports).",
       "checks": [
-        {"kind": "command", "cmd": ["-m", "scripts.import_lint"], "cwd": "dev"},
-        {"kind": "pytest", "targets": ["tests/test_import_lint.py"]}
+        {
+          "kind": "command",
+          "cmd": [
+            "-m",
+            "scripts.import_lint"
+          ],
+          "cwd": "dev"
+        },
+        {
+          "kind": "pytest",
+          "targets": [
+            "tests/test_import_lint.py"
+          ]
+        }
       ]
     },
     "state-writer": {
