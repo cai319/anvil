@@ -427,6 +427,11 @@ class _Queued:
     rendered_wake_note: str | None = None
     # 当前持久化投递尝试序号（claim_delivering 返回值），用于失败重试记录。
     delivery_attempt: int = 0
+    # #487: unified durable work-queue claim (token/fence/lease).
+    delivery_claim: object | None = None
+    claim_token: str | None = None
+    fence: int = 0
+    claim_lease_expires_at: str | None = None
 
 
 def clear_slice_sessions(conn, role: str, task_id: str,

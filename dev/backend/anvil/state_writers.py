@@ -213,11 +213,20 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "wake_requests": {
         "writer": "anvil.services.wake",
-        "fact": "wake delivery status (pending/processing/skipped)",
-        "guard": "status-scoped claim/update",
+        "modules": ("anvil.services.wake",),
+        "columns": ("status", "attempts", "claim_token", "fence",
+                    "heartbeat_at", "lease_expires_at", "detail"),
+        "fact": "wake delivery status (pending/processing/skipped) and "
+                "unified durable claim/lease/fence fields",
+        "guard": "claim via work_queue token+fence+lease CAS; completion/"
+                 "requeue validate token+fence and unexpired lease; expired "
+                 "claims reclaimed by scheduler reconcile; legacy status-scoped "
+                 "updates remain fenced",
         "tests": (
             "tests/test_step_watchdog.py",
             "tests/graph/test_scheduler.py",
+            "tests/test_work_queue.py",
+            "tests/test_work_queue_consumers.py",
         ),
     },
     "leases": {
@@ -688,38 +697,50 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     "run_deliveries": {
         "writer": "anvil.services.run_delivery",
         "modules": ("anvil.services.run_delivery",),
-        "columns": ("status", "attempts", "next_delivery_at", "claimed_at",
+        "columns": ("status", "attempts", "max_attempts", "next_delivery_at",
+                    "next_available_at", "claimed_at", "claim_token", "fence",
+                    "heartbeat_at", "lease_expires_at", "idempotency_key",
                     "delivered_at", "dropped_reason"),
         "state_columns": ("status",),
         "fact": "persistent run delivery queue row (queued/delivering/"
-                "delivered/dropped) with attempts, next deliverable time and "
-                "retry/drop reason",
+                "delivered/dropped) with attempts, next deliverable time, "
+                "retry/drop reason and unified durable claim/fence/lease fields",
         "guard": "one active row per run via partial unique index "
-                 "(queued/delivering); claim increments attempts; delivered/"
-                 "dropped terminal; failure release returns to queued with "
-                 "next_delivery_at + reason; retention deletes terminal rows only",
+                 "(queued/delivering); claim via work_queue token+fence+lease "
+                 "CAS; completion/requeue validate token+fence and unexpired "
+                 "lease; failure release returns to queued with next_delivery_at "
+                 "+ reason; expired claims reclaimed by scheduler reconcile; "
+                 "retention deletes terminal rows only",
         "tests": (
             "tests/test_run_delivery_queue.py",
             "tests/graph/test_run_delivery_flow.py",
             "tests/test_history_retention.py",
+            "tests/test_work_queue.py",
+            "tests/test_work_queue_consumers.py",
         ),
     },
     "background_jobs": {
         "writer": "anvil.services.background_jobs",
         "modules": ("anvil.services.background_jobs",),
-        "columns": ("status", "attempts", "result_json", "error",
-                    "started_at", "finished_at"),
+        "columns": ("status", "attempts", "max_attempts", "result_json",
+                    "error", "started_at", "finished_at", "claim_token",
+                    "fence", "heartbeat_at", "lease_expires_at",
+                    "next_available_at", "idempotency_key"),
         "state_columns": ("status",),
         "fact": "unified background job lifecycle (queued/running/succeeded/"
-                "failed/timed_out/canceled), attempts, timeout, result/error "
-                "and owner",
-        "guard": "status-scoped UPDATE; retry only failed/timed_out/canceled; "
-                 "late results never overwrite terminal rows; retention "
-                 "deletes terminal rows only",
+                "failed/timed_out/canceled), attempts, timeout, result/error, "
+                "owner and unified durable claim/fence/lease fields",
+        "guard": "claim via work_queue token+fence+lease CAS with heartbeat; "
+                 "completion/failure validate token+fence+lease; cancel/retry "
+                 "advance fence; late results never overwrite terminal rows; "
+                 "startup/scheduler reconcile reclaims expired claims; "
+                 "retention deletes terminal rows only",
         "tests": (
             "tests/test_background_jobs.py",
             "tests/api/test_background_jobs_api.py",
             "tests/test_history_retention.py",
+            "tests/test_work_queue.py",
+            "tests/test_work_queue_consumers.py",
         ),
     },
     "lesson_consolidation_shadow": {

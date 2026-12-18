@@ -335,6 +335,7 @@
 | `ANVIL_WORKFLOW_LOCK_TTL` | `WORKFLOW_LOCK_TTL_SECONDS` | `float` | `120.0` | `process` | `workflow` | `anvil.services.workflow` | `tests/test_config_registry.py` | workflow 生命周期锁：task 级互斥，覆盖 advance/apply/finalize/create 等跨进程写路径。 |
 | `ANVIL_WORKFLOW_LOCK_WARN_MS` | `WORKFLOW_LOCK_WARN_MS` | `float` | `0.0` | `process` | `workflow` | `anvil.services.workflow` | `tests/test_config_registry.py` | v1.70 P1-6 / #162：生命周期临界区超过该毫秒数时写 warning；0 关闭告警。 |
 | `ANVIL_WORKSPACE_LEASE_WAIT` | `WORKSPACE_LEASE_WAIT_SECONDS` | `float` | `600.0` | `process` | `runtime` | `anvil.services.runtime` | `tests/test_config_registry.py` | 任务工作区单写租约：另一个角色的回合占用工作区时，本角色最多等待多久 再放弃本次投递（租约本身由各角色进程在回合结束时释放）。 |
+| `ANVIL_WORK_QUEUE_LEASE_SECONDS` | `WORK_QUEUE_LEASE_SECONDS` | `float` | `60.0` | `process` | `runtime` | `anvil.services.work_queue` | `tests/test_work_queue.py` | #487: unified durable work-queue lease/heartbeat TTL for background jobs, run deliveries and wake requests (claim token + fence + lease). |
 | `ANVIL_WSL_DISTRO` | `SANDBOX_WSL_DISTRO` | `str` | `None` | `process` | `sandbox` | `anvil.services.sandbox` | `tests/test_config_registry.py` | sandbox wsl distro |
 
 ## Runtime feature flags / 功能开关（feature registry）

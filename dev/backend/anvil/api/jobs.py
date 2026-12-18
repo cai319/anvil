@@ -96,6 +96,9 @@ def _status_url(job_id: str) -> str:
 def enrich_job(job: dict) -> dict:
     data = dict(job)
     data.setdefault("job_id", data.get("id"))
+    # Claim tokens are internal worker capabilities: the lease/fence fields are
+    # public observability, the token never leaves the process.
+    data.pop("claim_token", None)
     data["status_url"] = _status_url(str(data.get("id")))
     return data
 
