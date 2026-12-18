@@ -179,6 +179,11 @@ def enqueue(conn: sqlite3.Connection, run_id: str, *, priority: int | None = Non
                 "ORDER BY id DESC LIMIT 1", (key,)).fetchone()
             if existing_key is not None:
                 return _row(existing_key)
+        # Concurrent enqueue for the same active run: the partial unique index
+        # picked a winner; coalesce onto it instead of failing delivery.
+        existing_active = active_for_run(conn, run_id)
+        if existing_active is not None:
+            return existing_active
         raise
     if commit:
         conn.commit()
@@ -221,6 +226,7 @@ def claim_delivery(conn: sqlite3.Connection, run_id: str, *,
                    worker_id: str = "delivery",
                    lease_seconds: float | None = None,
                    now: str | None = None,
+                   respect_due: bool = True,
                    commit: bool = True) -> work_queue.Claim | None:
     """Claim the active delivery row through the unified work-queue contract."""
     row = active_for_run(conn, run_id)
@@ -228,7 +234,8 @@ def claim_delivery(conn: sqlite3.Connection, run_id: str, *,
         return None
     return work_queue.claim_item(
         conn, work_queue.QUEUE_DELIVERY, row["id"], worker_id=worker_id,
-        lease_seconds=lease_seconds, now=now, respect_due=False, commit=commit)
+        lease_seconds=lease_seconds, now=now, respect_due=respect_due,
+        commit=commit)
 
 
 def claim_delivering(conn: sqlite3.Connection, run_id: str, *,
@@ -237,9 +244,11 @@ def claim_delivering(conn: sqlite3.Connection, run_id: str, *,
                      worker_id: str = "delivery",
                      lease_seconds: float | None = None) -> int | None:
     """Claim the active queued row as a delivery attempt; return its attempt no."""
+    # Legacy direct claim API keeps its historical behaviour (callers such as
+    # reconcile already gate ``next_delivery_at`` themselves).
     claim = claim_delivery(
         conn, run_id, worker_id=worker_id, lease_seconds=lease_seconds,
-        now=now, commit=commit)
+        now=now, respect_due=False, commit=commit)
     return claim.attempt if claim is not None else None
 
 
