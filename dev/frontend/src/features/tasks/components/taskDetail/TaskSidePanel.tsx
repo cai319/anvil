@@ -179,7 +179,11 @@ function TaskSidePanelImpl({ model }: { model: TaskDetailSideModel }) {
                         <span className="side-role-queue">待处理 {live.queued}</span>
                       )}
                     </div>
-                    {live.detail !== live.state.detail && (
+                    {live.detail && (
+                      live.detail !== live.state.detail
+                      || live.state.key === "working"
+                      || live.state.key === "busy_other_cycle"
+                    ) && (
                       <div className="side-role-detail muted">{live.detail}</div>
                     )}
                     {live.claim?.summary && (

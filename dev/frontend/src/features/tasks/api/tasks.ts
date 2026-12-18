@@ -416,10 +416,15 @@ export const tasksApi = {
       signal: opts?.signal,
     }) as Task,
   getTaskRoleStates: async (
-    id: string, opts?: { signal?: AbortSignal },
+    id: string,
+    opts?: { signal?: AbortSignal; cycleKey?: string | null; sliceId?: string | null },
   ): Promise<{ task_id: string; roles: TaskRoleState[] }> => {
     const state = await callOperation("task_role_states_api_v1_tasks__tid__role_states_get", {
       path: { tid: id },
+      query: {
+        cycle_key: opts?.cycleKey ?? undefined,
+        slice_id: opts?.sliceId ?? undefined,
+      },
       signal: opts?.signal,
     });
     return { task_id: state.task_id, roles: state.roles ?? [] };

@@ -76,6 +76,7 @@ export type RoleRuntimeStatus = (typeof ROLE_RUNTIME_STATUSES)[number];
 
 export const TASK_ROLE_STATES = [
   "working",
+  "busy_other_cycle",
   "closed",
   "done",
   "rework",

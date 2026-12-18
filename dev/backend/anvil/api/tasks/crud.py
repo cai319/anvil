@@ -129,15 +129,20 @@ def task_role_states_batch(task_ids: str = Query(...), conn=Depends(get_db),
 
 
 @router.get("/{tid}/role-states", response_model=TaskRoleStatesOut)
-def task_role_states(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+def task_role_states(tid: str, cycle_key: str | None = Query(default=None),
+                     slice_id: str | None = Query(default=None),
+                     conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     access.assert_task_read(conn, auth, tid)
     from ...services import daemon as daemon_service
     from ...services import role_state as role_state_service
 
+    cycle_key = (cycle_key or "").strip() or None
+    slice_id = (slice_id or "").strip() or None
     mgr = daemon_service.get_manager()
     return {
         "task_id": tid,
-        "roles": role_state_service.task_role_states(conn, tid, mgr),
+        "roles": role_state_service.task_role_states(
+            conn, tid, mgr, cycle_key=cycle_key, slice_id=slice_id),
     }
 
 

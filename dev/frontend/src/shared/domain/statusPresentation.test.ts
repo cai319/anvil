@@ -74,6 +74,7 @@ describe("the generated vocabulary is the single source of status values", () =>
     expect(ROLE_RUNTIME_STATUSES).toEqual(["starting", "idle", "busy", "dead"]);
     expect(TASK_ROLE_STATES).toEqual([
       "working",
+      "busy_other_cycle",
       "closed",
       "done",
       "rework",
@@ -211,6 +212,7 @@ describe("presentation mappings cover the generated vocabulary unchanged", () =>
   it("keeps every task-role state label and tone", () => {
     const expected: Record<TaskRoleState, [label: string, tone: string]> = {
       working: ["进行中", "orange"],
+      busy_other_cycle: ["在其它迭代执行", "orange"],
       closed: ["已终止", "gray"],
       done: ["完成", "green"],
       rework: ["返工", "red"],

@@ -17505,13 +17505,24 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "working" | "closed" | "done" | "rework" | "failed" | "queued" | "retry" | "waiting_human" | "not_involved" | "released" | "return_pending" | "idle" | "todo";
+            state: "working" | "busy_other_cycle" | "closed" | "done" | "rework" | "failed" | "queued" | "retry" | "waiting_human" | "not_involved" | "released" | "return_pending" | "idle" | "todo";
             /** Queued */
             queued: number;
             /** Working Here */
             working_here: boolean;
             /** Busy Elsewhere */
             busy_elsewhere: boolean;
+            /**
+             * Busy Other Cycle
+             * @default false
+             */
+            busy_other_cycle: boolean;
+            /** Working Cycle Key */
+            working_cycle_key?: string | null;
+            /** Current Cycle Key */
+            current_cycle_key?: string | null;
+            /** Working Step Id */
+            working_step_id?: string | null;
         };
         /** TaskRoleStatesBatchOut */
         TaskRoleStatesBatchOut: {
@@ -21544,7 +21555,10 @@ export interface operations {
     };
     task_role_states_api_v1_tasks__tid__role_states_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cycle_key?: string | null;
+                slice_id?: string | null;
+            };
             header?: {
                 "X-Anvil-Session"?: string | null;
                 "X-Anvil-Role"?: string | null;

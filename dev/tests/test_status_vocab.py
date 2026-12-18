@@ -62,6 +62,7 @@ EXPECTED_ROLE_RUNTIME_STATUSES = ("starting", "idle", "busy", "dead")
 # TaskRoleStateOut.state（services.role_state 推导，前端 roleStatus 展示）。
 EXPECTED_TASK_ROLE_STATES = (
     "working",
+    "busy_other_cycle",
     "closed",
     "done",
     "rework",

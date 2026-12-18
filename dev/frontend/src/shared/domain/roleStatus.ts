@@ -37,9 +37,18 @@ export interface RoleStatus {
   queued: number;
   workingHere: boolean;
   busyElsewhere: boolean;
+  busyOtherCycle?: boolean;
+  workingCycleKey?: string | null;
+  workingStepId?: string | null;
 }
 
+type RoleStatusBase = Pick<
+  RoleStatus,
+  "queued" | "workingHere" | "busyElsewhere"
+> & Partial<Pick<RoleStatus, "busyOtherCycle" | "workingCycleKey" | "workingStepId">>;
+
 interface WorkflowRoleStep {
+  step_id?: string | null;
   role_slug?: string | null;
   status?: string | null;
   cycle_key?: string | null;
@@ -70,8 +79,10 @@ function workflowRoleSignal(
   workflow: WorkflowRoleInput | null | undefined,
   role: string,
   sliceKey?: string | null,
+  sliceId?: string | null,
 ): WorkflowRoleSignal {
   const steps = (workflow?.steps ?? []).filter((s) => s.role_slug === role
+    && (sliceId === undefined || s.step_id === sliceId)
     && (sliceKey === undefined
       || (s.cycle_key ?? null) === (sliceKey ?? null)));
   return {
@@ -102,8 +113,27 @@ interface TaskRoleStateInput {
   /** 当前任务 + 它的委派/派遣子任务；排队和上下文按这个集合归属。 */
   relatedTaskIds?: string[];
   sliceKey?: string | null;
+  /** Focused Cycle: only work matching this cycle is `working`. */
+  focusCycleKey?: string | null;
+  /** Focused Slice identity (step id); wins over cycle when evidence exists. */
+  focusSliceId?: string | null;
   runStatus?: RunStatus | null;
   returnPending?: boolean;
+}
+
+function runtimeAddress(
+  runtime: RoleRuntimeStatus | undefined,
+  workflow: WorkflowRoleInput | null | undefined,
+): { cycle: string | null; sliceId: string | null; stepId: string | null } {
+  const stepId = runtime?.current_step_id ?? null;
+  const step = stepId
+    ? (workflow?.steps ?? []).find((s) => s.step_id === stepId)
+    : undefined;
+  const cycle = runtime?.current_cycle_key
+    ?? runtime?.context_cycle_key
+    ?? step?.cycle_key
+    ?? null;
+  return { cycle: cycle ?? null, sliceId: stepId, stepId };
 }
 
 function taskQueueCount(runtime: RoleRuntimeStatus | undefined, related: Set<string>): number {
@@ -123,20 +153,44 @@ function taskQueueCount(runtime: RoleRuntimeStatus | undefined, related: Set<str
 export function taskRoleState(input: TaskRoleStateInput): RoleStatus {
   const {
     task, role, runtime, workflow, sliceKey, runStatus, returnPending = false,
+    focusCycleKey, focusSliceId,
   } = input;
   const related = new Set([task.id, ...(input.relatedTaskIds ?? [])]);
   const claim = task.role_claims?.find((c) => c.role_slug === role);
-  const wf = workflowRoleSignal(workflow, role, sliceKey);
+  const wf = workflowRoleSignal(workflow, role, sliceKey, focusSliceId);
 
   const busy = Boolean(runtime?.alive && runtime.status === "busy");
   const busyTaskId = runtime?.current_task_id ?? null;
-  const workingHere = Boolean(
-    (busy && busyTaskId && related.has(busyTaskId))
-    || (runtime?.alive && runtime.context_task_id && related.has(runtime.context_task_id)
-      && wf.running),
+  const busySameTask = Boolean(busy && busyTaskId && related.has(busyTaskId));
+  const contextHere = Boolean(
+    runtime?.alive && runtime.context_task_id && related.has(runtime.context_task_id)
+      && wf.running,
   );
+  const address = runtimeAddress(runtime, workflow);
+  const focusActive = focusCycleKey !== undefined || focusSliceId !== undefined;
+  let matchesFocus = true;
+  if (focusActive) {
+    if (focusSliceId !== undefined && focusSliceId !== null) {
+      const hasSliceEvidence = Boolean(address.sliceId || address.stepId);
+      if (hasSliceEvidence) {
+        matchesFocus = focusSliceId === address.sliceId
+          || focusSliceId === address.stepId;
+      } else if (focusCycleKey === undefined) {
+        matchesFocus = false;
+      } else {
+        matchesFocus = (address.cycle ?? null) === (focusCycleKey ?? null);
+      }
+    } else {
+      matchesFocus = (address.cycle ?? null) === (focusCycleKey ?? null);
+    }
+  }
+  const workingHere = Boolean((busySameTask || contextHere) && matchesFocus);
+  const busyOtherCycle = Boolean(focusActive && busySameTask && !matchesFocus);
   const busyElsewhere = Boolean(busy && busyTaskId && !related.has(busyTaskId));
   const queued = taskQueueCount(runtime, related);
+  const activeOnTask = busySameTask || contextHere;
+  const workingCycleKey = activeOnTask ? address.cycle : null;
+  const workingStepId = activeOnTask ? address.stepId : null;
   const hasContext = Boolean(
     runtime?.contexts?.some((c) => c.task_id && related.has(c.task_id) && c.has_session),
   );
@@ -153,14 +207,18 @@ export function taskRoleState(input: TaskRoleStateInput): RoleStatus {
   const pending = claim?.status === "pending"
     || (wf.hasSteps && !wf.running && !wf.submitted && !failureSignal(wf) && !wf.allDone);
 
-  const base = {
+  const base: RoleStatusBase = {
     queued,
     workingHere,
     busyElsewhere,
+    busyOtherCycle,
+    workingCycleKey,
+    workingStepId,
   };
 
   let key: TaskRoleState;
   if (workingHere) key = "working";
+  else if (busyOtherCycle) key = "busy_other_cycle";
   else if (taskClosed) key = "closed";
   else if (taskDone) key = "done";
   else if (wf.needsHuman) key = "waiting_human";
@@ -177,7 +235,11 @@ export function taskRoleState(input: TaskRoleStateInput): RoleStatus {
   else key = "not_involved";
 
   return statusByKey(key, base, {
-    queued, currentStepId: runtime?.current_step_id, busyElsewhere,
+    queued,
+    currentStepId: workingStepId,
+    busyElsewhere,
+    workingCycleKey,
+    workingStepId,
   });
 }
 
@@ -190,7 +252,7 @@ function make(
   label: string,
   tone: StatusTone,
   detail: string,
-  base: Pick<RoleStatus, "queued" | "workingHere" | "busyElsewhere">,
+  base: RoleStatusBase,
 ): RoleStatus {
   return {
     key, label, tone, detail,
@@ -204,17 +266,38 @@ type LocalRoleStateKey = "loading" | "switching" | "suspended" | "offline";
 type RoleStatusKey = TaskRoleState | LocalRoleStateKey;
 
 /** 状态 key → 展示文案；服务端推导与前端 fallback 共用。 */
+function statusWithAddress(
+  prefix: string,
+  cycleKey?: string | null,
+  stepId?: string | null,
+): string {
+  const parts = [prefix];
+  if (cycleKey) parts.push(`迭代 ${cycleKey}`);
+  if (stepId) parts.push(`步骤 ${stepId}`);
+  return parts.join(" · ");
+}
+
 function statusByKey(
   key: RoleStatusKey,
-  base: Pick<RoleStatus, "queued" | "workingHere" | "busyElsewhere">,
-  opts: { queued?: number; currentStepId?: string | null; busyElsewhere?: boolean } = {},
+  base: RoleStatusBase,
+  opts: {
+    queued?: number;
+    currentStepId?: string | null;
+    busyElsewhere?: boolean;
+    workingCycleKey?: string | null;
+    workingStepId?: string | null;
+  } = {},
 ): RoleStatus {
   const queued = opts.queued ?? base.queued;
+  const cycleKey = opts.workingCycleKey ?? base.workingCycleKey ?? null;
+  const stepId = opts.workingStepId ?? base.workingStepId ?? opts.currentStepId ?? null;
   switch (key) {
     case "working":
       return make("working", "进行中", "orange",
-        opts.currentStepId ? `正在本任务工作 · 步骤 ${opts.currentStepId}` : "正在本任务工作",
-        base);
+        statusWithAddress("正在本任务工作", cycleKey, stepId), base);
+    case "busy_other_cycle":
+      return make("busy_other_cycle", "在其它迭代执行", "orange",
+        statusWithAddress("在其它迭代执行", cycleKey, stepId), base);
     case "closed":
       return make("closed", "已终止", "gray", "任务已终止", base);
     case "done":
@@ -258,22 +341,33 @@ interface ServerRoleStateInput {
   queued: number;
   working_here: boolean;
   busy_elsewhere: boolean;
+  busy_other_cycle?: boolean;
+  working_cycle_key?: string | null;
+  current_cycle_key?: string | null;
+  working_step_id?: string | null;
   currentStepId?: string | null;
 }
 
 /** 服务端 role-state 的展示映射：只做 label/tone/detail，不重新推导状态。 */
 export function roleStatusFromServer(input: ServerRoleStateInput): RoleStatus {
+  const cycleKey = input.working_cycle_key ?? input.current_cycle_key ?? null;
+  const stepId = input.working_step_id ?? input.currentStepId ?? null;
   return statusByKey(
     input.state,
     {
       queued: input.queued,
       workingHere: input.working_here,
       busyElsewhere: input.busy_elsewhere,
+      busyOtherCycle: input.busy_other_cycle ?? input.state === "busy_other_cycle",
+      workingCycleKey: cycleKey,
+      workingStepId: stepId,
     },
     {
       queued: input.queued,
-      currentStepId: input.currentStepId,
+      currentStepId: stepId,
       busyElsewhere: input.busy_elsewhere,
+      workingCycleKey: cycleKey,
+      workingStepId: stepId,
     },
   );
 }
