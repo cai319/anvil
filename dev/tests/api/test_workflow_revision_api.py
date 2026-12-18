@@ -32,7 +32,15 @@ PLAN = {"rationale": "按模块切片", "slices": [
     {"id": "pay", "title": "支付", "scope_paths": ["src/pay/**"],
      "execute_steps": [{"id": "static", "title": "静态审计"}]},
 ]}
+# v1.88.0 (C8): a pure append is locally replannable and takes the
+# revision_local_recovery shortcut. Include a benign future static patch so the
+# draft/approval path is exercised instead of the pure-append shortcut.
 INTENT = {"add_slices": [{
+    "id": "auth2", "title": "认证补充", "scope_paths": ["src/auth/**"],
+    "execute_steps": [{"id": "static", "title": "补充审计"}],
+}], "patch_steps": [{"step_id": "F1", "fields": {"title": "最终报告"}}],
+    "rationale": "认证还需一轮"}
+PURE_APPEND_INTENT = {"add_slices": [{
     "id": "auth2", "title": "认证补充", "scope_paths": ["src/auth/**"],
     "execute_steps": [{"id": "static", "title": "补充审计"}],
 }], "rationale": "认证还需一轮"}
@@ -97,6 +105,32 @@ async def test_create_and_apply_safe_revision(client, app):
     steps = {s["step_id"]: s for s in wf["steps"]}
     assert "P1.auth2.static" in steps
     assert steps["F1"]["depends_on"] == ["P1.auth2.decide"]
+
+
+async def test_pure_append_revision_uses_local_replan_recovery(client, app):
+    """v1.88.0 (C8): pure appends auto-replan locally instead of drafting."""
+    wid = await _seed(client, app, "T-REV-LOCAL")
+    r = await client.post(
+        f"{API}/workflows/{wid}/revisions", headers=auth_headers(),
+        json={"intent": PURE_APPEND_INTENT, "rationale": "补一轮"})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert "revision_local_recovery: replan" in detail
+    assert "P1.pay.decide" in detail
+    conn = open_conn(app.state.db_path)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM board_drafts WHERE kind='workflow_revision'"
+        ).fetchone()[0] == 0
+        rows = conn.execute(
+            "SELECT payload_json FROM audit WHERE action='interrupt.decision' "
+            "AND task_id='T-REV-LOCAL'").fetchall()
+        assert len(rows) == 1
+        audit = json.loads(rows[0]["payload_json"])
+        assert audit["disposition"] == "local_recovery"
+        assert audit["recovery_action"] == "replan"
+    finally:
+        conn.close()
 
 
 async def test_repeated_revision_submission_is_idempotent(client, app):
