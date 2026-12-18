@@ -18,13 +18,15 @@ transaction (the scheduler phase, ``workflow_execution.fail_step`` /
 """
 from __future__ import annotations
 
+import json
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from .. import config
 from ..util import now_iso, now_utc, parse_utc
 from . import (
-    context_window_policy, failure_taxonomy, human_todos, ledger, readiness,
+    failure_taxonomy, human_todos, ledger, readiness,
     step_failure, step_recovery, workflow_state,
 )
 from .failure_taxonomy import (
@@ -51,15 +53,148 @@ OPTION_ORDER: tuple[str, ...] = (
     OPTION_REVISE_WITH_CINDY,
 )
 
-#: Failure classes that are terminal for automatic recovery even though they
-#: are not in the budget taxonomy: human decisions and explicit gate stops
-#: wait for a human action instead of retrying the same Slice.
-_TERMINAL_CLASSES = frozenset({
+# ---- unified recovery policy ----------------------------------------------
+
+CATEGORY_PROVIDER = "provider"
+CATEGORY_CONTEXT_FIT = "context_fit"
+CATEGORY_RESTART = "restart"
+CATEGORY_BUDGET = "budget"
+CATEGORY_SEMANTIC = "semantic"
+CATEGORY_TECHNICAL = "technical"
+
+CONTEXT_FIT_FAILURE_CLASSES = frozenset({
+    "context_overflow",
+    "context_rotation_loop",
+    "context_fit",
+    "context_fit_exhausted",
+    "context_payload_overflow",
+})
+
+#: Semantic stops: the same attempt would fail for the same reason and a human
+#: (or a new Workflow revision) owns the next move. Never auto-retried.
+SEMANTIC_FAILURE_CLASSES = frozenset({
     "human_rejected", "human_rework", "rework", "rejected",
     "cancelled", "canceled", "out_of_scope", "abandoned_by_user",
     "role_unavailable", "rework_escalated", "rework_exhausted",
-    "clarification", "waiting_human",
+    "clarification", "waiting_human", "spec_error", "contract_violation",
+    "permission_denied", "governance_denied", "workflow_terminated",
+    "terminated", "plan_error", "planning_rejected", "plan_rejected",
+    "validation_failed", "verification_failed", "acceptance_rejected",
+    "gate_blocked", "manual_stop",
 })
+
+
+@dataclass(frozen=True)
+class RecoveryPolicy:
+    """Single classification table for every Step/Slice failure class.
+
+    Category-specific parameters (provider cool-down, restart budget exemption,
+    context-fit cold retry) live here; callers only consult this table instead
+    of branching on provider-only classes.
+    """
+
+    failure_class: str
+    category: str
+    retryable: bool
+    consume_budget: bool
+    cold_session: bool
+    delay_seconds: float
+    reason: str
+
+
+def failure_category(failure_class: str | None,
+                     suspend_kind: str | None = None) -> str:
+    fc = str(failure_class or "").strip()
+    sk = str(suspend_kind or "").strip()
+    if sk == "system_restart" or fc in ("system_restart", "restart"):
+        return CATEGORY_RESTART
+    if fc in NON_RETRYABLE_FAILURE_CLASSES or "budget" in fc:
+        return CATEGORY_BUDGET
+    if (fc in SEMANTIC_FAILURE_CLASSES
+            or fc.startswith("semantic")
+            or fc.startswith("human_")):
+        return CATEGORY_SEMANTIC
+    if (fc in PROVIDER_LIMIT_FAILURE_CLASSES
+            or fc in ("provider_limit", "provider_error")):
+        return CATEGORY_PROVIDER
+    if (fc in CONTEXT_FIT_FAILURE_CLASSES
+            or "context_overflow" in fc
+            or "context_rotation" in fc
+            or fc in ("context-fit", "context_fit")):
+        return CATEGORY_CONTEXT_FIT
+    return CATEGORY_TECHNICAL
+
+
+def _provider_delay(attempt: int) -> float:
+    configured = float(getattr(config, "PROVIDER_STEP_AUTO_RETRY_SECONDS", 0.0)
+                       or 0.0)
+    if configured > 0:
+        return configured
+    cooldown = float(getattr(config, "DISPATCH_QUOTA_COOLDOWN_SECONDS", 0.0)
+                     or 0.0)
+    if bool(getattr(config, "PROVIDER_STEP_AUTO_RETRY_ENABLED", True)):
+        return max(0.0, cooldown)
+    return retry_backoff_seconds(attempt)
+
+
+def recovery_policy(failure_class: str | None, *,
+                    suspend_kind: str | None = None,
+                    attempt: int = 1) -> RecoveryPolicy:
+    """Classify one failure into the unified recovery table.
+
+    ``attempt`` is the 1-based attempt that would be scheduled; it only feeds
+    the exponential backoff. Budget caps are enforced by the scheduling
+    functions because they depend on ``consume_budget``.
+    """
+    fc = str(failure_class or "").strip()
+    attempt = max(1, int(attempt or 1))
+    category = failure_category(fc, suspend_kind)
+    if category == CATEGORY_RESTART:
+        return RecoveryPolicy(
+            failure_class=fc, category=category, retryable=True,
+            consume_budget=False, cold_session=False,
+            delay_seconds=retry_backoff_seconds(attempt),
+            reason="system_restart_is_not_agent_failure")
+    if category == CATEGORY_BUDGET:
+        return RecoveryPolicy(
+            failure_class=fc, category=category, retryable=False,
+            consume_budget=True, cold_session=False, delay_seconds=0.0,
+            reason="budget_exhausted_waits_for_human")
+    if category == CATEGORY_SEMANTIC:
+        return RecoveryPolicy(
+            failure_class=fc, category=category, retryable=False,
+            consume_budget=False, cold_session=False, delay_seconds=0.0,
+            reason="semantic_stop_waits_for_human_or_revision")
+    if category == CATEGORY_PROVIDER:
+        return RecoveryPolicy(
+            failure_class=fc, category=category, retryable=True,
+            consume_budget=True, cold_session=True,
+            delay_seconds=_provider_delay(attempt),
+            reason="provider_limit_cool_down")
+    if category == CATEGORY_CONTEXT_FIT:
+        return RecoveryPolicy(
+            failure_class=fc, category=category, retryable=True,
+            consume_budget=True, cold_session=True,
+            delay_seconds=retry_backoff_seconds(attempt),
+            reason="context_fit_cold_retry")
+    return RecoveryPolicy(
+        failure_class=fc, category=category, retryable=True,
+        consume_budget=True, cold_session=True,
+        delay_seconds=retry_backoff_seconds(attempt),
+        reason="technical_failure_backoff")
+
+
+def classifier_metadata(failure_class: str | None) -> dict:
+    """Small serializable view of the policy used in events/read models."""
+    policy = recovery_policy(failure_class)
+    return {
+        "failure_class": policy.failure_class,
+        "category": policy.category,
+        "retryable": policy.retryable,
+        "consume_budget": policy.consume_budget,
+        "cold_session": policy.cold_session,
+        "reason": policy.reason,
+    }
 
 
 # ---- classification / schedule --------------------------------------------
@@ -71,13 +206,10 @@ def retry_backoff_seconds(attempt: int) -> float:
     return min(cap, base * (2 ** max(0, int(attempt) - 1)))
 
 
-def is_retryable_class(failure_class: str | None) -> bool:
-    fc = str(failure_class or "").strip()
-    if fc in NON_RETRYABLE_FAILURE_CLASSES:
-        return False
-    if fc in _TERMINAL_CLASSES:
-        return False
-    return True
+def is_retryable_class(failure_class: str | None, *,
+                       suspend_kind: str | None = None) -> bool:
+    return recovery_policy(
+        failure_class, suspend_kind=suspend_kind).retryable
 
 
 def max_recovery_attempts() -> int:
@@ -449,20 +581,31 @@ def schedule_automatic_retry(
     failure_class: str | None = None,
     now: str | None = None,
     daemon=None,
+    suspend_kind: str | None = None,
 ) -> bool:
-    """Schedule one automatic retry for a currently ``failed`` Slice."""
+    """Schedule one automatic retry for a currently ``failed`` Slice.
+
+    The unified recovery policy decides retryability, budget consumption,
+    cold-session handling and delay for every failure class (provider,
+    context-fit, restart, technical, semantic, budget).
+    """
     wid = str(wf["id"])
     step_id = str(step["step_id"])
     stamp = _now_iso(now)
     fc = str(failure_class or step.get("failure_reason") or "")
-    attempts = int(step.get("recovery_count") or 0) + 1
-    if attempts > max_recovery_attempts():
-        return False
     run_row = _latest_run(conn, wid, step_id)
-    technical = context_window_policy.is_technical_failure(
-        fc, suspend_kind=(run_row or {}).get("suspend_kind"))
-    note = _failure_note(conn, step, run_row, fc) if technical else None
-    delay = retry_backoff_seconds(attempts)
+    sk = suspend_kind or (run_row or {}).get("suspend_kind")
+    base_recovery = int(step.get("recovery_count") or 0)
+    policy = recovery_policy(fc, suspend_kind=sk, attempt=base_recovery + 1)
+    if not policy.retryable:
+        return False
+    attempts = (base_recovery + 1 if policy.consume_budget
+                else base_recovery)
+    if policy.consume_budget and attempts > max_recovery_attempts():
+        return False
+    note = (_failure_note(conn, step, run_row, fc)
+            if policy.cold_session else None)
+    delay = policy.delay_seconds
     next_at = (_now_dt(now) + timedelta(seconds=delay)).isoformat()
     schedule = step_recovery.RetrySchedule(
         summary=str(step.get("summary") or "自动恢复重试"),
@@ -489,6 +632,8 @@ def schedule_automatic_retry(
             "attempt": attempts,
             "next_retry_at": next_at,
             "reason": "failed_slice_auto_recovery",
+            "category": policy.category,
+            "policy_reason": policy.reason,
             "context_cleared": bool(note),
         })
     return True
@@ -680,9 +825,78 @@ def apply_escalation_option(
 # ---- scheduler scan --------------------------------------------------------
 
 
+def _refine_failure_class(conn: sqlite3.Connection, wid: str, step: dict,
+                          raw_class: str) -> str:
+    """Refine generic/legacy classes with the latest Run evidence.
+
+    Pre-#301 databases stored provider limits as ``agent_error`` /
+    ``agent_exit_*``. Unified recovery reads the persisted Run evidence once
+    and routes those rows through the same provider policy instead of a
+    separate autoheal requeue pass.
+    """
+    fc = str(raw_class or "").strip()
+    if fc not in ("", "agent_error") and not fc.startswith("agent_exit_"):
+        return fc
+    run_row = _latest_run(conn, wid, str(step.get("step_id") or ""))
+    if run_row is None:
+        return fc
+    run_fc = str(run_row.get("failure_class") or "")
+    if run_fc in PROVIDER_LIMIT_FAILURE_CLASSES:
+        return run_fc
+    if run_fc and run_fc not in ("agent_error",) and not run_fc.startswith(
+            "agent_exit_"):
+        return run_fc
+    try:
+        from . import runs as runs_service
+        tail = runs_service.read_log_tail_text(
+            run_row.get("log_path"), limit=32_000)
+    except Exception:  # noqa: BLE001 — evidence read must not block recovery
+        tail = ""
+    evidence = failure_taxonomy.provider_limit_failure(
+        "\n".join((str(step.get("summary") or ""),
+                   str(run_row.get("failure_message") or ""), tail)))
+    return evidence or fc
+
+
+def _note_provider_retry(conn: sqlite3.Connection, wf: dict, step: dict,
+                         *, failure_class: str, reason: str,
+                         now: str) -> None:
+    """Keep provider policy/cards attached to a unified retry schedule."""
+    wid = str(wf["id"])
+    step_id = str(step["step_id"])
+    if str(step.get("slice_kind") or "") not in ("loop_body", "loop_slice"):
+        try:
+            from . import runtime_quota, step_failure
+            step_failure.escalate(
+                conn, workflow_id=wid, step_id=step_id,
+                task_id=wf.get("task_id"), role_slug=step.get("role_slug"),
+                reason=reason, failure_class=failure_class,
+                runtime_id=runtime_quota.runtime_of_role(
+                    conn, step.get("role_slug")),
+                now=now)
+        except Exception:  # noqa: BLE001 — card refresh must not block retry
+            pass
+    try:
+        ledger.emit_activity(
+            conn, task_id=wf.get("task_id"), role_slug="workflow",
+            kind="comment",
+            payload=json.dumps({
+                "body": (
+                    f"工作流步骤「{step.get('title') or step_id}」"
+                    f"（{step.get('role_slug') or '-'}）因配额/限流"
+                    f"（{failure_class}）暂停，已安排自动重试；"
+                    "也可在收件箱点击「恢复运行时并重试」或重试该步骤。"),
+                "event": "step_retry_scheduled", "workflow_id": wid,
+                "step_id": step_id, "failure_class": failure_class,
+                "auto_recovered": 0}, ensure_ascii=False),
+            now=now)
+    except Exception:  # noqa: BLE001 — comment is best-effort context
+        pass
+
+
 def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
                        daemon=None, limit: int = 50) -> dict:
-    """Recover generic failed Slices for running workflows (caller commits)."""
+    """Recover every failed Slice class through the unified recovery queue."""
     stamp = _now_iso(now)
     rows = conn.execute(
         "SELECT s.workflow_id, s.step_id, s.role_slug, s.failure_reason, "
@@ -694,36 +908,39 @@ def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
         " ORDER BY COALESCE(s.ended_at, s.updated_at, ''), s.rowid LIMIT ?",
         (max(1, int(limit)),)).fetchall()
     report = {"retried": [], "escalated": [], "deduped": [], "skipped": []}
-    externally_owned = frozenset({
-        "rework_escalated", "rework_exhausted", "role_unavailable",
-    })
     for raw in rows:
         wid = str(raw["workflow_id"])
         sid = str(raw["step_id"])
-        fc = str(raw["failure_reason"] or "")
-        if fc in PROVIDER_LIMIT_FAILURE_CLASSES or fc in externally_owned:
-            # Provider-limit recovery keeps its dedicated autoheal/runtime
-            # circuit ownership (#301/#A6); rework/role failures already have
-            # their own gate/card owners.
-            continue
         step_row = conn.execute(
             "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id=?",
             (wid, sid)).fetchone()
         if step_row is None:
             continue
         step = dict(step_row)
+        fc = _refine_failure_class(conn, wid, step, str(raw["failure_reason"] or ""))
         wf = {
             "id": wid, "task_id": raw["task_id"],
             "execution_no": raw["execution_no"],
         }
+        policy = recovery_policy(fc)
+        run_row = _latest_run(conn, wid, sid)
         retryable = (
-            config.AUTO_RECOVER_ENABLED and is_retryable_class(fc)
-            and int(step.get("recovery_count") or 0) < max_recovery_attempts()
+            config.AUTO_RECOVER_ENABLED and policy.retryable
+            and (not policy.consume_budget
+                 or int(step.get("recovery_count") or 0) < max_recovery_attempts())
         )
         if retryable and schedule_automatic_retry(
-                conn, wf, step, failure_class=fc, now=stamp, daemon=daemon):
+                conn, wf, step, failure_class=fc, now=stamp, daemon=daemon,
+                suspend_kind=(run_row or {}).get("suspend_kind")):
             report["retried"].append(f"{wid}:{sid}")
+            if policy.category == CATEGORY_PROVIDER:
+                _note_provider_retry(
+                    conn, wf, step, failure_class=fc,
+                    reason=str(step.get("summary") or fc), now=stamp)
             continue
+        if str(step.get("failure_reason") or "") != fc:
+            workflow_state.update_step_fields(
+                conn, wid, sid, {"failure_reason": fc})
         outcome = record_terminal_failure(
             conn, wf, step, reason=str(step.get("summary") or fc),
             failure_class=fc, now=stamp, daemon=daemon)
@@ -736,12 +953,16 @@ def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
 
 
 __all__ = [
-    "AUDIT_ESCALATED", "OPTION_LABELS", "OPTION_ORDER", "OPTION_RETRY_CYCLE",
-    "OPTION_RETRY_SLICE", "OPTION_REVISE_WITH_CINDY", "OPTION_SKIP_SLICE",
-    "UPSTREAM_FAILED", "apply_escalation_option", "cleanup_failed_closure",
-    "escalation_group", "is_retryable_class", "max_recovery_attempts",
-    "on_manual_retry", "record_terminal_failure", "reopen_closure_after_retry",
-    "request_cindy_revision", "resolve_escalation_for_group", "retry_backoff_seconds",
-    "retry_cycle", "scan_failed_slices", "schedule_automatic_retry",
-    "skip_failed_slice",
+    "AUDIT_ESCALATED", "CATEGORY_BUDGET", "CATEGORY_CONTEXT_FIT",
+    "CATEGORY_PROVIDER", "CATEGORY_RESTART", "CATEGORY_SEMANTIC",
+    "CATEGORY_TECHNICAL", "CONTEXT_FIT_FAILURE_CLASSES", "OPTION_LABELS",
+    "OPTION_ORDER", "OPTION_RETRY_CYCLE", "OPTION_RETRY_SLICE",
+    "OPTION_REVISE_WITH_CINDY", "OPTION_SKIP_SLICE", "RecoveryPolicy",
+    "SEMANTIC_FAILURE_CLASSES", "UPSTREAM_FAILED",
+    "apply_escalation_option", "classifier_metadata", "cleanup_failed_closure",
+    "escalation_group", "failure_category", "is_retryable_class",
+    "max_recovery_attempts", "on_manual_retry", "record_terminal_failure",
+    "recovery_policy", "reopen_closure_after_retry", "request_cindy_revision",
+    "resolve_escalation_for_group", "retry_backoff_seconds", "retry_cycle",
+    "scan_failed_slices", "schedule_automatic_retry", "skip_failed_slice",
 ]
