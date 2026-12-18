@@ -403,3 +403,35 @@ RSS（≤256 MiB），并新增指标完整性 `metrics_completeness` 门禁；`
 
 人类可见的 `GET /api/v1/system/metrics`（`anvil.perf_metrics`）只对人类 token
 开放，返回同一组进程/数据库读数，供治理页和性能排查使用。
+
+## 13. 执行不变量审计与基线快照（#468）
+
+`execution_baseline.py` 在确定性种子库上采集执行内核基线，并把快照保存到
+`scripts/benchmarks/results/execution-baseline.json`：
+
+- `scheduler_tick.tick`：`Scheduler.tick_once` 耗时（每个样本使用独立副本）；
+  `scheduler_tick.queries`：每个 tick 在调度连接上执行的 SQL 条数；`phases`：
+  各 phase 耗时；
+- `context_assembly`：`context_assembler.build_wake_packet` 耗时、SQL 查询数与
+  渲染字符数；
+- `read_apis`：`/tasks`、任务详情、`/runs`、工作流 slices 与
+  `GET /api/v1/system/invariants` 的真实 ASGI 延迟；
+- `invariant_audit`：只读不变量审计服务耗时、SQL 查询数与结果（种子库应为 0 违规）。
+
+```bash
+cd dev
+# 采集并覆盖基线快照
+python -m scripts.benchmarks.execution_baseline \
+  --output scripts/benchmarks/results/execution-baseline.json
+
+# 与已保存基线对比（超过 1 + tolerance 倍记为回归，退出码 1）
+python -m scripts.benchmarks.execution_baseline \
+  --compare-baseline scripts/benchmarks/results/execution-baseline.json
+```
+
+对应的只读审计入口为 `anvil invariants`（CLI）与
+`GET /api/v1/system/invariants`（API，human-only）；确定性场景测试基座位于
+`dev/tests/runtime_model/`（假时钟、假角色执行器、假运行时、故障注入与
+Loop/Cycle 失败重放），测试见 `tests/test_invariant_audit.py`、
+`tests/api/test_system_invariants_api.py`、`tests/cli/test_invariant_audit_cli.py`、
+`tests/runtime_model/test_harness.py` 与 `tests/test_execution_baseline.py`。

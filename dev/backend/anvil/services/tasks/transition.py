@@ -234,7 +234,7 @@ def claim(conn: sqlite3.Connection, tid: str, role: str,
         decision = dispatch_policy.evaluate(conn, t, role)
         if dispatch_policy.should_block(decision):
             # #305/#308: provider runtime circuits enforce unconditionally;
-            # transient task/role circuits keep DISPATCH_CIRCUIT_BREAKER.
+            # transient task/role circuits are enforced (v1.88.0 removed the shadow switch).
             decision = dispatch_policy.enforce(decision)
             raise dispatch_policy.DispatchBlockedError(decision)
         lease = (datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)).isoformat()

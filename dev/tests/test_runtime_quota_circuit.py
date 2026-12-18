@@ -35,7 +35,6 @@ def env(tmp_path, monkeypatch):
             monkeypatch.setattr(config, name, data / name.lower())
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", False)
     from anvil.services import daemon as daemon_service
     monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
     conn = connect(str(tmp_path / "quota.db"))
@@ -109,7 +108,6 @@ def test_quota_failure_pauses_every_task_on_the_runtime(env, monkeypatch):
 
     _fail_run(conn, role="qa-alpha", task_id=task_a["id"],
               failure_class="quota_exhausted")
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     # Both tasks on rt-alpha are paused; rt-beta keeps dispatching.
     assert policy.evaluate(conn, task_a, "qa-alpha", audit=False).outcome == (
@@ -131,7 +129,6 @@ def test_rate_limited_opens_the_runtime_circuit(env, monkeypatch):
     task = tasks_service.create(conn, title="alpha", assignee="qa-alpha")
     _fail_run(conn, role="qa-alpha", task_id=task["id"],
               failure_class="rate_limited")
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
     decision = policy.evaluate(conn, task, "qa-alpha", audit=False)
     assert decision.outcome == policy.OUTCOME_CIRCUIT_OPEN
     assert decision.scope == policy.SCOPE_RUNTIME
@@ -141,7 +138,6 @@ def test_transient_per_task_role_circuit_is_unchanged(env, monkeypatch):
     conn = env
     task = tasks_service.create(conn, title="flaky", assignee="qa-beta")
     _seed_failed_runs(conn, task["id"], "qa-beta", count=3)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     decision = policy.evaluate(conn, task, "qa-beta", audit=False)
     assert decision.outcome == policy.OUTCOME_CIRCUIT_OPEN
@@ -263,7 +259,6 @@ def test_manual_resume_clears_only_that_runtime(env, monkeypatch):
     todo = next(t for t in _open_blocker_todos(conn)
                 if t.context.get("runtime_quota_incident", {}).get(
                     "runtime_id") == RT_A)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     result = runtime_quota.resume_runtime(
         conn, RT_A, actor="human", reason="provider recovered")

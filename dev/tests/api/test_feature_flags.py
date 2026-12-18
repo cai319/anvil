@@ -128,3 +128,20 @@ async def test_toggling_back_to_default_clears_override(client):
     listed = (await client.get(f"{API}/features", headers=human_headers())).json()["flags"]
     assert next(item for item in listed
                 if item["key"] == "experience_capture")["overridden"] is False
+
+
+async def test_removed_feature_flag_returns_actionable_gone(client):
+    removed = await client.put(
+        f"{API}/features/dispatch_circuit_breaker",
+        json={"value": True}, headers=human_headers())
+    assert removed.status_code == 410
+    detail = removed.json()["detail"]
+    assert detail["error"] == "feature_flag_removed"
+    assert "v1.88.0" in detail["message"]
+
+    missing = await client.put(
+        f"{API}/features/not-a-flag", json={"value": True},
+        headers=human_headers())
+    assert missing.status_code == 404
+    assert "not found" in missing.json()["detail"]
+    assert "registered flags" in missing.json()["detail"]

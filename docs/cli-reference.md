@@ -916,6 +916,24 @@ anvil migrate-stuck-tasks --db data/anvil.db \
   重跑幂等，不会重复审计或覆盖已修复状态。
 - 该命令不会在启动或后台 tick 自动运行，必须由操作者显式执行。
 
+## 10.3 只读执行不变量审计：`anvil invariants`
+
+```bash
+anvil invariants --db data/anvil.db [--json]
+anvil invariants --db data/anvil.db --workflow-id W-123 --json
+anvil invariants --db data/anvil.db --task-id T-123
+```
+
+- 以 SQLite `?mode=ro` 只读打开数据库，不初始化 schema、不写业务状态或审计。
+- 审计项：同一 Slice 并发活跃 Attempt、失败闭包/悬空 pending、失败依赖下游
+  越权派发、含 failed 成员的 Loop/Workflow 被聚合完成、WaitFacts 与
+  HumanTodo 不一致（缺 todo、陈旧 todo、无 todo 的等待事实）。
+- 输出包含 `violations[]`（`invariant` / `object_type` / `object_id` /
+  `reason` / `workflow_id` / `task_id` / `evidence`）、`counts`、`audited`。
+- 退出码：`0` 无违规；`3` 发现违规；`2` 参数错误或 schema 版本不匹配。
+- 与 API `GET /api/v1/system/invariants`（human-only，支持
+  `workflow_id`/`task_id` 过滤）同源，均为只读。
+
 ## 11. 常见错误与处理
 
 | 错误 | 含义 | 下一步 |

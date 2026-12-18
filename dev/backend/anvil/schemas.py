@@ -2027,6 +2027,30 @@ class ReconcileReportOut(BaseModel):
     state_drift: list[ReconcileStateDriftOut] = Field(default_factory=list)
 
 
+class InvariantViolationOut(BaseModel):
+    """#468: one read-only execution invariant violation object."""
+
+    invariant: str
+    object_type: str
+    object_id: str
+    reason: str
+    workflow_id: str | None = None
+    task_id: str | None = None
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
+class InvariantAuditOut(BaseModel):
+    """#468: read-only invariant audit report (no business state written)."""
+
+    ok: bool
+    checked_at: str
+    filters: dict[str, str | None] = Field(default_factory=dict)
+    counts: dict[str, int] = Field(default_factory=dict)
+    total: int = 0
+    audited: dict[str, int] = Field(default_factory=dict)
+    violations: list[InvariantViolationOut] = Field(default_factory=list)
+
+
 class SystemMetaOut(BaseModel):
     """v1.8x #227: compatibility probe for schema/definition/API/event versions."""
 

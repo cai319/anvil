@@ -527,15 +527,14 @@ def _consult_revision_interrupt(conn: sqlite3.Connection, wf: dict, wid: str,
     )
     decision = interrupt_policy.evaluate_interrupt(conn, request)
     interrupt_policy.record_interrupt_decision(conn, request, decision)
-    if config.INTERRUPT_POLICY_REVISION_ENFORCE:
-        error = interrupt_policy.local_recovery_error(
-            decision, prefix="revision_local_recovery",
-            suffix=f"{step_id} instead of a workflow revision draft")
-        if error is not None:
-            # The caller's transaction owns the audit; commit before handing
-            # the role an actionable local-recovery error instead of a draft.
-            conn.commit()
-            raise error
+    error = interrupt_policy.local_recovery_error(
+        decision, prefix="revision_local_recovery",
+        suffix=f"{step_id} instead of a workflow revision draft")
+    if error is not None:
+        # The caller's transaction owns the audit; commit before handing
+        # the role an actionable local-recovery error instead of a draft.
+        conn.commit()
+        raise error
 
 
 def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
