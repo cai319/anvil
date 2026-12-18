@@ -790,6 +790,17 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
                 "feedback_route": review_feedback.audit_payload(route_plan or {}),
             }),
         })
+        from .. import human_todo_sources
+        human_todo_sources.close_open(
+            conn, object_type="task", object_id=tid,
+            actions=("review",), by=role or "human",
+            note=("final_review_approved" if approve
+                  else "final_review_rejected"), now=now)
+        human_todo_sources.close_open(
+            conn, object_type="finding_board", object_id=tid,
+            actions=("confirm_board",), by=role or "human",
+            note=("final_review_approved" if approve
+                  else "final_review_rejected"), now=now)
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -889,6 +900,9 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     from .. import rework_closure  # H9 terminate path
     rework_closure.expire_task_escalation(
         conn, tid, by=role, note="task_closed", now=now)
+    from .. import human_todos
+    human_todos.expire_for_task(
+        conn, tid, by=role or "system", note="task_closed", now=now)
     _audit(conn, role, tid, "cancel")
     # Human/operator termination is not a completion: no shadow evaluation is
     # recorded (and terminated tasks are excluded from the read models below).
@@ -934,6 +948,9 @@ def close_after_workflow_termination(
     from .. import rework_closure as rework_service
     rework_service.expire_task_escalation(
         conn, tid, by=actor, note="task_closed", now=now)
+    from .. import human_todos
+    human_todos.expire_for_task(
+        conn, tid, by=actor or "system", note="task_closed", now=now)
     _audit(conn, actor, tid, "close_after_termination", {
         "workflow_id": workflow_id,
         "reason": reason,
@@ -1007,6 +1024,9 @@ def archive(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict
     if cur.rowcount != 1:
         raise ConflictError(f"task {tid} state changed; refresh before archiving")
     slice_decisions.cancel_for_task(conn, tid, reason="task_archived")
+    from .. import human_todos
+    human_todos.expire_for_task(
+        conn, tid, by=role or "system", note="task_archived", now=now)
     _audit(conn, role, tid, "archive")
     try:
         from .. import sandbox as sandbox_service

@@ -831,11 +831,28 @@ def delete_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     conn.execute("DELETE FROM task_findings WHERE id=?", (finding_id,))
     _audit(conn, by, task_id, "finding.delete",
            {"finding_id": finding_id, "title": finding["title"]})
+    _close_board_wait_if_cleared(conn, task_id, by=by, now=now_iso())
     conn.commit()
     return True
 
 
+def _close_board_wait_if_cleared(conn: sqlite3.Connection, task_id: str, *,
+                                  by: str | None = None,
+                                  note: str = "finding_board_decided",
+                                  now: str | None = None) -> bool:
+    """Close the board wait card once the Wait Catalog no longer derives it."""
+    from . import human_todo_sources, wait_catalog
+
+    if wait_catalog.entries_for_source(
+            conn, "finding_board", task_ids=[task_id]):
+        return False
+    return bool(human_todo_sources.close_open(
+        conn, object_type="finding_board", object_id=task_id,
+        actions=("confirm_board",), by=by or "human", note=note, now=now))
+
+
 def _decide(conn: sqlite3.Connection, task_id: str, finding_id: str,
+
             decided_by: str, status: str, note: str | None) -> dict:
     action = ("finding.confirm" if status == "confirmed"
               else "finding.false_positive")
@@ -856,6 +873,7 @@ def _decide(conn: sqlite3.Connection, task_id: str, finding_id: str,
     )
     _audit(conn, decided_by, task_id, f"finding.{status}",
            {"finding_id": finding_id, "note": note})
+    _close_board_wait_if_cleared(conn, task_id, by=decided_by, now=now)
     conn.commit()
     _comment(conn, task_id, decided_by,
              f"问题板：finding「{finding['title']}」{label}。"
@@ -896,6 +914,7 @@ def withdraw_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
         "updated_at=? WHERE id=?", (now, finding_id))
     _audit(conn, role, task_id, "finding.withdraw",
            {"finding_id": finding_id, "note": note})
+    _close_board_wait_if_cleared(conn, task_id, by=role, now=now)
     conn.commit()
     _comment(conn, task_id, role,
              f"问题板：finding「{finding['title']}」已由作者撤回。"
@@ -935,6 +954,7 @@ def _apply_rework(conn: sqlite3.Connection, task_id: str, finding: dict,
         from_statuses=("in_review",), now=now)
     _audit(conn, by, task_id, action,
            {"finding_id": finding_id, "note": note})
+    _close_board_wait_if_cleared(conn, task_id, by=by, now=now)
     conn.commit()
     tasks_service.mention(
         conn, task_id, by or "human", str(finding["author_role"]), message)
@@ -1036,6 +1056,7 @@ def reopen_board(conn: sqlite3.Connection, task_id: str, by: str,
         conn, task_id, "in_progress",
         from_statuses=("in_review",), now=now)
     _audit(conn, by, task_id, "finding_board.reopen", {"note": note})
+    _close_board_wait_if_cleared(conn, task_id, by=by, now=now)
     conn.commit()
     for role in reviewer_roles(conn, task_id):
         tasks_service.mention(
@@ -1135,6 +1156,7 @@ def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
     _audit(conn, role, task_id, "finding_board.complete",
            {"summary": summary, "by_human": human_actor,
             "reviewers": reviewers})
+    _close_board_wait_if_cleared(conn, task_id, by=role, now=now)
     conn.commit()
     _comment(conn, task_id, role,
              f"问题板已由人工完成：{summary}" if human_actor
@@ -1486,6 +1508,7 @@ def batch_confirm(conn: sqlite3.Connection, task_id: str, by: str, *,
                 "filters": payload["filters"],
                 "note": (note or "").strip() or None,
             })
+            _close_board_wait_if_cleared(conn, task_id, by=by, now=now)
             conn.commit()
             _comment(
                 conn, task_id, by,

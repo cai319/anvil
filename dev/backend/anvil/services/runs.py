@@ -1148,9 +1148,9 @@ def recover_run_after_session_loss(conn: sqlite3.Connection, run_id: str, *,
     if str(run.get("status")) == run_status.SUSPENDED_RUN_STATUSES[0] \
             and not suspended_auto_recoverable(conn, run):
         return "skip"
-    if run.get("task_id") and run.get("role_slug") and tasks_service.waiting_for_human(
-            conn, run["task_id"], run["role_slug"], run.get("cycle_key"),
-            step_id=run.get("step_id"), since=run.get("started_at")):
+    from . import wait_catalog
+    if run.get("task_id") and run.get("role_slug") and (
+            wait_catalog.run_wait_fact(conn, run).waiting_for_human):
         return "skip"
     limit = (int(config.RESUME_FALLBACK_MAX_ATTEMPTS)
              if max_attempts is None else int(max_attempts))
@@ -1259,15 +1259,14 @@ def _slice_has_pending_decision(conn: sqlite3.Connection, run: dict) -> bool:
 
 
 def _legacy_waiting_for_human(conn: sqlite3.Connection, run: dict) -> bool:
-    """旧 role+cycle 等待，按 slice/本次 execution 收窄（新决策路径优先）。"""
+    """是否等待人类（统一消费 Wait Catalog 的 run_wait_fact）。"""
     task_id = run.get("task_id")
     role = run.get("role_slug")
     if not task_id or not role:
         return False
     try:
-        return tasks_service.waiting_for_human(
-            conn, task_id, role, run.get("cycle_key"),
-            step_id=run.get("step_id"), since=run.get("started_at"))
+        from . import wait_catalog
+        return wait_catalog.run_wait_fact(conn, run).waiting_for_human
     except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
         return False
 
