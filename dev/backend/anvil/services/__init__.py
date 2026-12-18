@@ -56,7 +56,7 @@ _MODULES = frozenset({
     "stuck_tasks", "subagent_hint", "subagent_tracker", "task_knowledge", "task_readiness",
     "task_cleanup", "task_workspace", "tasks",
     "templates", "tokens", "tool_import", "tooling", "use_cases", "utility", "wake",
-    "wait_catalog", "wake_context", "weights", "work_items", "workflow", "workflow_common",
+    "wait_catalog", "wake_context", "weights", "work_item_graph", "work_items", "workflow", "workflow_common",
     "workflow_definition", "workflow_execution", "workflow_review",
     "workflow_revision", "workflow_state", "workspace", "workspace_knowledge",
 })

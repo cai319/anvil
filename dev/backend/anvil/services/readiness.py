@@ -220,10 +220,19 @@ def _cycle_members(units: list[dict]) -> dict[str, list[str]]:
     return members
 
 
-def _graph(units: list[dict], cycle_order: Iterable[str] | None = None
+def _graph(units: list[dict], cycle_order: Iterable[str] | None = None, *,
+           lane_pred_override: Mapping[str, str] | None = None
            ) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, str]]:
     by_id = {str(unit["id"]): unit for unit in units}
-    lane_pred = lane_predecessors(units, cycle_order=cycle_order)
+    if lane_pred_override is not None:
+        lane_pred = {
+            str(target): str(source)
+            for target, source in lane_pred_override.items()
+            if str(target) in by_id and str(source) in by_id
+            and str(target) != str(source)
+        }
+    else:
+        lane_pred = lane_predecessors(units, cycle_order=cycle_order)
     cycle_members = _cycle_members(units)
     edges: dict[str, list[str]] = {}
     for unit in units:
@@ -442,6 +451,33 @@ def readiness(unit: Mapping, facts: Mapping | None = None) -> Readiness | None:
     return Ready()
 
 
+def _apply_explicit_graph(normalized: list[dict],
+                          graph: Mapping | None) -> dict[str, str] | None:
+    """Fold materialized ``work_item_edges`` into normalized readiness units.
+
+    Returns the explicit Lane predecessor map when the graph is present so the
+    oracle does not fall back to inferring Lane order from JSON/coordinates.
+    Returns ``None`` for legacy snapshots without explicit edges.
+    """
+    if not graph or not graph.get("available"):
+        return None
+    dependencies = graph.get("dependencies") or {}
+    cycle_blocked = graph.get("cycle_blocked_by") or {}
+    for unit in normalized:
+        sid = str(unit["id"])
+        # Explicit edges are authoritative: stale JSON/coordinate metadata is
+        # replaced rather than merged.
+        unit["depends_on"] = [
+            str(dep) for dep in dependencies.get(sid, [])
+            if str(dep) != sid
+        ]
+        unit["cycle_blocked_by"] = [
+            str(item) for item in cycle_blocked.get(sid, [])
+        ]
+    lane = graph.get("lane_predecessors") or {}
+    return {str(target): str(source) for target, source in lane.items()}
+
+
 def evaluate(units: Iterable[Mapping], *,
              now: datetime | str | None = None,
              cycle_order: Iterable[str] | None = None,
@@ -449,10 +485,14 @@ def evaluate(units: Iterable[Mapping], *,
              runtime_busy: Iterable[str] | None = None,
              budget_blocked: Iterable[str] | None = None,
              awaiting_human: Iterable[str] | None = None,
+             graph: Mapping | None = None,
              ) -> dict[str, Readiness]:
     """Evaluate readiness for every pending unit in a graph snapshot."""
     normalized = [normalize_unit(unit) for unit in units]
-    by_id, edges, lane_pred = _graph(normalized, cycle_order=cycle_order)
+    lane_override = _apply_explicit_graph(normalized, graph)
+    by_id, edges, lane_pred = _graph(
+        normalized, cycle_order=cycle_order,
+        lane_pred_override=lane_override)
     if now is None:
         now_dt = datetime.now(timezone.utc)
     elif isinstance(now, str):
@@ -592,6 +632,16 @@ def awaiting_human_ids(conn: sqlite3.Connection, workflow_id: str,
     return ids
 
 
+def _explicit_graph(conn: sqlite3.Connection, workflow_id: str
+                    ) -> Mapping | None:
+    """Explicit Work Item Graph for a workflow, or None when unavailable."""
+    try:
+        from . import work_item_graph
+        return work_item_graph.load_graph(conn, workflow_id)
+    except Exception:  # noqa: BLE001 - legacy DBs may predate the table
+        return None
+
+
 def workflow_readiness(conn: sqlite3.Connection, workflow_id: str, *,
                        steps: Iterable[Mapping] | None = None,
                        now: datetime | str | None = None,
@@ -614,7 +664,8 @@ def workflow_readiness(conn: sqlite3.Connection, workflow_id: str, *,
         conn, normalized, include_active_runs=include_active_runs)
     return evaluate(
         normalized, now=now, role_busy=role_busy,
-        awaiting_human=awaiting_human_ids(conn, workflow_id, normalized))
+        awaiting_human=awaiting_human_ids(conn, workflow_id, normalized),
+        graph=_explicit_graph(conn, workflow_id))
 
 
 def load_cycle_order(conn: sqlite3.Connection, workflow_id: str) -> list[str]:
@@ -653,7 +704,8 @@ def slice_readiness(conn: sqlite3.Connection, workflow_id: str,
     return evaluate(
         units, now=now, cycle_order=load_cycle_order(conn, workflow_id),
         role_busy=role_busy,
-        awaiting_human=awaiting_human_ids(conn, workflow_id, units))
+        awaiting_human=awaiting_human_ids(conn, workflow_id, units),
+        graph=_explicit_graph(conn, workflow_id))
 
 
 def workflow_slice_readiness(
@@ -680,7 +732,8 @@ def workflow_slice_readiness(
 
 
 def downstream_ids(units: Iterable[Mapping], roots: Iterable[str], *,
-                   cycle_order: Iterable[str] | None = None) -> list[str]:
+                   cycle_order: Iterable[str] | None = None,
+                   graph: Mapping | None = None) -> list[str]:
     """Return every unit reachable downstream of ``roots`` (BFS order).
 
     Edges include explicit ``depends_on``, ``cycle_blocked_by`` and same-Lane
@@ -688,7 +741,10 @@ def downstream_ids(units: Iterable[Mapping], roots: Iterable[str], *,
     and retry reopening.
     """
     normalized = [normalize_unit(unit) for unit in units]
-    by_id, edges, _lane = _graph(normalized, cycle_order=cycle_order)
+    lane_override = _apply_explicit_graph(normalized, graph)
+    by_id, edges, _lane = _graph(
+        normalized, cycle_order=cycle_order,
+        lane_pred_override=lane_override)
     reverse: dict[str, list[str]] = {sid: [] for sid in by_id}
     for sid, deps in edges.items():
         for dep in deps:
