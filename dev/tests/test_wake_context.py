@@ -197,11 +197,13 @@ def test_projection_and_packet_share_one_computation_per_wake(conn, monkeypatch)
 
     monkeypatch.setattr(memory, "read_text_file", read_count)
 
+    from anvil.services import lesson_retrieval
+
     contributions = [
         ("channel", workspace_knowledge, "render_for_task"),
         ("task_knowledge", task_knowledge, "render_for_task"),
         ("topic", repo_knowledge, "render_for_task"),
-        ("lessons", memory, "shared_lessons"),
+        ("lessons", lesson_retrieval, "retrieve"),
         ("capabilities", roles_service, "capability_summary"),
     ]
     for label, module, attr in contributions:

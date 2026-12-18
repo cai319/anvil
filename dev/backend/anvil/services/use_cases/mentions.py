@@ -126,10 +126,13 @@ def _decision_coordinates(conn, tid: str, principal: Principal | None) -> dict:
         raise BadRequest(
             "decision requires a slice run context (run has no step)")
     run = conn.execute(
-        "SELECT task_id, workflow_id, step_id FROM runs WHERE id=?",
+        "SELECT task_id, workflow_id, step_id, role_slug FROM runs WHERE id=?",
         (run_id,)).fetchone()
     if run is None or run["task_id"] != tid:
         raise BadRequest("decision run does not match task")
+    actor = str(principal.role or "") if principal is not None else ""
+    if actor and str(run["role_slug"] or "") != actor:
+        raise Forbidden("decision requires the slice's executing role")
     workflow_id = str(run["workflow_id"] or "").strip()
     slice_id = str(run["step_id"] or "").strip()
     if not workflow_id or not slice_id:
@@ -406,16 +409,43 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
     if multi and clarify:
         raise BadRequest("clarification requires a single human recipient")
     park = bool(data.get("park"))
-    # v1.82 P3a：真正创建 human mention 之前咨询打断必要性。decision 分支
-    # 由正式 L1 门禁接管；非 human 目标不经过策略。审计与 mention 写在同一
-    # 事务里（record 不自提交，mention 末尾统一 commit）。flag 关闭、或
-    # HumanTodo adapter 未启用（H12）时只 shadow。
-    if target == "human" and not decision:
+    # #479: execution-period autonomy applies to execution runs only.
+    # Clarification and planning are pre-execution L1 interaction (brief
+    # confirmation / draft approval): questions and blockers stay human-visible
+    # and are never downgraded or turned into local recovery.
+    run_stage = str(source_ctx.get("stage") or "")
+    run_origin = str(source_ctx.get("origin") or "")
+    pre_execution = (
+        clarify
+        or run_stage in ("clarify", "planning")
+        or run_origin == "clarify"
+    )
+    in_execution_run = bool(
+        source_ctx.get("run_id") or source_ctx.get("step_id")
+        or source_ctx.get("workflow_id"))
+    policy_downgraded = False
+    # v1.82 P3a / v1.88.0: 真正创建 human mention 之前咨询打断必要性。
+    # decision 分支由正式 L1 门禁接管；非 human 目标与 pre-execution L1 不经过
+    # 策略。审计与 mention 写在同一事务里（record 不自提交，mention 末尾统一
+    # commit）。
+    if target == "human" and not decision and not pre_execution:
+        requested_need_reply = need_reply
         # Local retry is only a candidate for a reply-required mention with a
-        # concrete run/step context; a plain notification never recovers.
+        # concrete run/step context; negotiation is available whenever a
+        # responsible peer role exists. A plain notification never recovers.
         can_recover = (
             need_reply
             and bool(source_ctx.get("run_id") or source_ctx.get("step_id")))
+        candidates: tuple = ()
+        if need_reply:
+            # Prefer a cheap local retry in an execution run; when the budget
+            # is spent (or there is no run/step context) negotiate with the
+            # responsible peer before any human interruption.
+            candidates = (
+                (interrupt_policy.RecoveryAction.RETRY,
+                 interrupt_policy.RecoveryAction.NEGOTIATE)
+                if can_recover
+                else (interrupt_policy.RecoveryAction.NEGOTIATE,))
         interrupt_request = interrupt_policy.InterruptRequest(
             task_id=tid,
             producer="api.tasks.decisions.mention_task",
@@ -427,19 +457,26 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
             run_id=source_ctx.get("run_id"),
             message=message,
             hints=_mention_interrupt_hints(data),
-            recovery_candidates=(
-                (interrupt_policy.RecoveryAction.RETRY,) if can_recover else ()),
+            recovery_candidates=candidates,
+            actor_role=sender,
         )
         interrupt_decision = _consult_interrupt(conn, interrupt_request)
         # v1.88.0: L2 interrupt governance is always on. Non-gating help is
-        # downgraded to local recovery or a notification; gating facts keep a
-        # reply-required mention. L1 gates are untouched.
+        # routed to peer negotiation / local recovery / notification; only
+        # substantive gating facts keep (or upgrade to) a reply-required
+        # mention. L1 gates are untouched.
         error = interrupt_policy.local_recovery_error(
             interrupt_decision, prefix="mention_local_recovery",
             suffix="instead of a human mention")
         if error is not None:
             # Commit the audit before handing back an actionable error;
             # no mention activity is created.
+            conn.commit()
+            raise error
+        error = interrupt_policy.peer_negotiation_error(
+            interrupt_decision, prefix="mention_peer_negotiation",
+            suffix="instead of a human mention")
+        if error is not None:
             conn.commit()
             raise error
         if (interrupt_decision.disposition
@@ -452,6 +489,8 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
             # The message becomes a notification; the caller's park intent is
             # preserved for the downstream mention write.
             need_reply = False
+            if requested_need_reply or in_execution_run:
+                policy_downgraded = True
     answered = None
     # A fan-out message has no single decision to answer implicitly, and a
     # thread reply's ``reply_to`` names the parent message, not a decision.
@@ -495,6 +534,7 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
             run_id=(principal.run_id if principal else None),
             message=message,
             hints=_mention_interrupt_hints(data),
+            actor_role=sender,
             # Still reported to the shadow evaluation so budgets/metrics stay
             # observable, but the disposition cannot change the gate.
             recovery_candidates=(interrupt_policy.RecoveryAction.RETRY,),
@@ -525,7 +565,9 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
         "notify": notify_only,
         "park": park,
         "decision": decision,
-        "question_block": question_block,
+        "question_block": (
+            mention_intent.QuestionBlock() if policy_downgraded
+            else question_block),
         "answers": answers,
         "free_text": free_text,
     }

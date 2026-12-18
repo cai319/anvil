@@ -782,6 +782,7 @@ def propose_lesson(body: LessonIn, conn=Depends(get_db),
             conn, body.content, body.tags, repo=body.repo,
             source_task=body.source_task, source_role=auth.role,
             title=body.title, tldr=body.tldr, fields=body.fields,
+            require_complete=True,
         )
     except services.knowledge_card.IncompleteKnowledgeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

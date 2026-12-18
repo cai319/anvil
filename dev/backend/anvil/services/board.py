@@ -1210,6 +1210,10 @@ def _approve_role_suggestion(conn: sqlite3.Connection, draft: dict,
 def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             *, restart_running: bool = False, restart_reason: str | None = None,
             restart_note: str | None = None) -> dict:
+    # #479: draft approval is a protected L1 human-only gate. The API/use-case
+    # layer already requires a human principal; keep the service seam closed too.
+    if str(by or "human") != "human":
+        raise PermissionError("only a human can approve board drafts")
     landed: list[str] = []
     replans: list[dict] = []
     warnings: list[str] = []
@@ -1436,6 +1440,9 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
 
 def reject(conn: sqlite3.Connection, draft_id: str, by: str = "human",
            feedback: str | None = None) -> dict:
+    # #479: draft rejection is the same L1 human-only gate as approval.
+    if str(by or "human") != "human":
+        raise PermissionError("only a human can reject board drafts")
     draft = get_draft(conn, draft_id)
     if draft is None:
         raise LookupError(draft_id)

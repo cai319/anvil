@@ -40,6 +40,9 @@ async def _seed(client):
                       headers=auth_headers())
     await client.post(f"{API}/roles", json=role_payload("dev"),
                       headers=auth_headers())
+    published = await client.post(f"{API}/roles/dev/publish",
+                                  headers=human_headers())
+    assert published.status_code == 200, published.text
 
 
 async def test_role_generate_async_returns_fast_and_reports_progress(

@@ -5,7 +5,7 @@ import pytest
 
 from anvil import config, db
 from anvil.graph import nodes, render
-from anvil.services import roles, rsi
+from anvil.services import role_space, roles, rsi
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +49,7 @@ def test_start_reflection_creates_no_task_run(tmp_path):
         roles.create(conn, slug="qa-role", display_name="QA",
                      definition={"runtime": {"id": "claude-code"},
                                  "rsi": {"enabled": True}})
+        role_space.publish(conn, "qa-role", actor="human")
         run = rsi.start_reflection(conn, "qa-role", prompt_body="证据包",
                                    cycle_key="C-1")
         assert run is not None

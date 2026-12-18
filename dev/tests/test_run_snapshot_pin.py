@@ -145,9 +145,10 @@ def test_published_role_pins_when_pinning_flag_is_on(tmp_path, monkeypatch):
         conn.close()
 
 
-def test_unpublished_role_keeps_legacy_path_when_flag_is_off(tmp_path):
+def test_unpublished_role_keeps_legacy_path_when_flag_is_off(tmp_path, monkeypatch):
     # Migration compatibility: an unmigrated Role (never published) keeps the
-    # current live read path until the pinning switch is enabled.
+    # current live read path while the pinning switch is explicitly off.
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False)
     conn = _conn(tmp_path)
     try:
         _seed(conn)
