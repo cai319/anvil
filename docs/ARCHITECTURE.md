@@ -12,11 +12,11 @@ Related generated docs: [Modules](MODULES.md) · [Configuration](CONFIG.md) · [
 
 | Module | Title | Owner | Files | Dependencies |
 |---|---|---|---:|---|
-| [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 24 | `cli`, `services`, `storage` |
+| [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 25 | `cli`, `services`, `storage` |
 | [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 22 | `core_contracts` |
 | [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
 | [`api`](MODULES.md#api) | HTTP API routers | API surface | 54 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
-| [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 201 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
+| [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 202 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
 | [`graph`](MODULES.md#graph) | Execution graph & orchestrator | Execution kernel | 6 | `compose`, `core_contracts`, `prompts`, `runtime_platform`, `services`, `storage` |
 | [`scheduler`](MODULES.md#scheduler) | Scheduler & maintenance phases | Scheduling | 16 | `api`, `compose`, `core_contracts`, `runtime_platform`, `services`, `storage` |
 | [`runtime_platform`](MODULES.md#runtime_platform) | Runtime, daemon & sandbox | Runtime & sandbox | 27 | `core_contracts`, `services` |
@@ -52,7 +52,7 @@ Dependencies below are direct imports observed in source (eager and lazy).
   - Status vocabularies have a single definition in status_vocab.py; schemas and generated frontend/CLI consumers derive from it.
   - Canonical v1.8x names are enforced by contract_audit.py; legacy names require an explicit allowlist with a removal ticket.
   - Core modules stay dependency-light and are importable without services/api side effects.
-  - Configuration defaults are static, env-driven expressions in config.py; runtime feature flags live in services/features.py.
+  - All runtime configuration and feature flags are registered in typed config_registry.py (owner/scope/default/consumer/test) with profiles and startup validation; docs/CONFIG.md is generated from it.
 - **Dependencies**: `cli`, `services`, `storage`
 - **Description**: Lowest backend layer: configuration, contracts, vocabularies, audit and helpers.
 

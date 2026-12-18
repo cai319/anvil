@@ -12,11 +12,11 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 
 | Module | Title | Owner | Files | Dependencies |
 |---|---|---|---:|---|
-| [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 24 | `cli`, `services`, `storage` |
+| [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 25 | `cli`, `services`, `storage` |
 | [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 22 | `core_contracts` |
 | [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
 | [`api`](MODULES.md#api) | HTTP API routers | API surface | 54 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
-| [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 201 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
+| [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 202 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
 | [`graph`](MODULES.md#graph) | Execution graph & orchestrator | Execution kernel | 6 | `compose`, `core_contracts`, `prompts`, `runtime_platform`, `services`, `storage` |
 | [`scheduler`](MODULES.md#scheduler) | Scheduler & maintenance phases | Scheduling | 16 | `api`, `compose`, `core_contracts`, `runtime_platform`, `services`, `storage` |
 | [`runtime_platform`](MODULES.md#runtime_platform) | Runtime, daemon & sandbox | Runtime & sandbox | 27 | `core_contracts`, `services` |
@@ -32,10 +32,10 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
   - Status vocabularies have a single definition in status_vocab.py; schemas and generated frontend/CLI consumers derive from it.
   - Canonical v1.8x names are enforced by contract_audit.py; legacy names require an explicit allowlist with a removal ticket.
   - Core modules stay dependency-light and are importable without services/api side effects.
-  - Configuration defaults are static, env-driven expressions in config.py; runtime feature flags live in services/features.py.
+  - All runtime configuration and feature flags are registered in typed config_registry.py (owner/scope/default/consumer/test) with profiles and startup validation; docs/CONFIG.md is generated from it.
 - **Dependencies**: `cli`, `services`, `storage`
 - **Dependents**: `api`, `api_models`, `cli`, `compose`, `graph`, `runtime_platform`, `scheduler`, `services`, `storage`
-- **Source files**: `backend/anvil/__init__.py`, `backend/anvil/config.py`, `backend/anvil/contract_audit.py`, `backend/anvil/definition_contract_rules.py`, `backend/anvil/definition_schema.py`, `backend/anvil/deps.py`, `backend/anvil/event_catalog.py`, `backend/anvil/lesson_files.py`, `backend/anvil/lesson_identity.py`, `backend/anvil/logging_setup.py`, `backend/anvil/perf_metrics.py`, `backend/anvil/public_contract.py`, `backend/anvil/run_status.py`, `backend/anvil/schemas.py`, `backend/anvil/source_ids.py`, `backend/anvil/sql_utils.py`, `backend/anvil/sse_events.py`, `backend/anvil/state_writers.py`, `backend/anvil/status_vocab.py`, `backend/anvil/status_vocab_gen.py`, `backend/anvil/util.py`, `backend/anvil/version.py`, `backend/anvil/workflow_limits.py`, `backend/anvil/workflow_payload.py` (24 Python files)
+- **Source files**: `backend/anvil/__init__.py`, `backend/anvil/config.py`, `backend/anvil/config_registry.py`, `backend/anvil/contract_audit.py`, `backend/anvil/definition_contract_rules.py`, `backend/anvil/definition_schema.py`, `backend/anvil/deps.py`, `backend/anvil/event_catalog.py`, `backend/anvil/lesson_files.py`, `backend/anvil/lesson_identity.py`, `backend/anvil/logging_setup.py`, `backend/anvil/perf_metrics.py`, `backend/anvil/public_contract.py`, `backend/anvil/run_status.py`, `backend/anvil/schemas.py`, `backend/anvil/source_ids.py`, `backend/anvil/sql_utils.py`, `backend/anvil/sse_events.py`, `backend/anvil/state_writers.py`, `backend/anvil/status_vocab.py`, `backend/anvil/status_vocab_gen.py`, `backend/anvil/util.py`, `backend/anvil/version.py`, `backend/anvil/workflow_limits.py`, `backend/anvil/workflow_payload.py` (25 Python files)
 - **Description**: Lowest backend layer: configuration, contracts, vocabularies, audit and helpers.
 
 ## `storage` — SQLite storage
@@ -88,7 +88,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
   - Experience/knowledge scopes (repo/role/task) and quality gates are enforced before writes.
 - **Dependencies**: `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage`
 - **Dependents**: `api`, `cli`, `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`
-- **Source files**: `backend/anvil/services` (201 Python files)
+- **Source files**: `backend/anvil/services` (202 Python files)
 - **Description**: Largest domain layer: all use-case logic and persisted state transitions behind API adapters.
 
 ## `graph` — Execution graph & orchestrator

@@ -462,37 +462,9 @@ def _second_replan_ready(conn, db_path, wid):
 
 # --- interrupt necessity at the replan escalation point (P2a) --------------
 
-def test_replan_flag_off_keeps_human_escalation_and_writes_audit(
-        replan_env, monkeypatch):
-    conn, db_path, wid, _ws = replan_env
-    monkeypatch.setattr(
-        config, "INTERRUPT_POLICY_REPLAN_ENFORCE", False, raising=False)
-    _second_replan_ready(conn, db_path, wid)
-
-    with pytest.raises(ConflictError) as excinfo:
-        wf_service.replan_slice(
-            conn, wid, "P1.auth.scope", "lead", "second replan")
-
-    assert "replan_limit_escalated" in str(excinfo.value)
-    escalations = ledger.list_events(
-        conn, workflow_id=wid,
-        event_type="slice.human_approval_required")["items"]
-    assert len(escalations) == 1
-    decisions = interrupt_decisions(conn)
-    assert len(decisions) == 1
-    payload = decisions[0]
-    assert payload["producer"] == "workflow_review.replan_slice"
-    assert payload["kind"] == "replan"
-    assert payload["requested_strength"] == "ask"
-    assert payload["disposition"] == "local_recovery"
-    assert payload["recovery_action"] == "retry"
-
-
 def test_replan_enforce_downgrades_second_replan_to_local_retry(
         replan_env, monkeypatch):
     conn, db_path, wid, _ws = replan_env
-    monkeypatch.setattr(
-        config, "INTERRUPT_POLICY_REPLAN_ENFORCE", True, raising=False)
     _second_replan_ready(conn, db_path, wid)
 
     with pytest.raises(ConflictError) as excinfo:
@@ -518,8 +490,6 @@ def test_replan_enforce_downgrades_second_replan_to_local_retry(
 def test_replan_enforce_never_downgrades_a_weakening_replan(
         replan_env, monkeypatch):
     conn, _db_path, wid, _ws = replan_env
-    monkeypatch.setattr(
-        config, "INTERRUPT_POLICY_REPLAN_ENFORCE", True, raising=False)
     _scope(conn, wid, _slice_spec())
     _run_checks(conn, _db_path)
     new_raw = copy.deepcopy(_slice_spec())
@@ -545,8 +515,6 @@ def test_replan_enforce_never_downgrades_a_weakening_replan(
 def test_replan_enforce_keeps_human_when_retry_budget_exhausted(
         replan_env, monkeypatch):
     conn, db_path, wid, _ws = replan_env
-    monkeypatch.setattr(
-        config, "INTERRUPT_POLICY_REPLAN_ENFORCE", True, raising=False)
     _second_replan_ready(conn, db_path, wid)
     conn.execute(
         "UPDATE workflow_steps SET recovery_count=? "
@@ -573,8 +541,6 @@ def test_replan_enforce_keeps_human_when_retry_budget_exhausted(
 def test_replan_enforce_does_not_affect_the_first_replan(
         replan_env, monkeypatch):
     conn, db_path, wid, _ws = replan_env
-    monkeypatch.setattr(
-        config, "INTERRUPT_POLICY_REPLAN_ENFORCE", True, raising=False)
     _scope(conn, wid, _slice_spec())
     _run_checks(conn, db_path)
 

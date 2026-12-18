@@ -472,28 +472,27 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                 (interrupt_policy.RecoveryAction.RETRY,) if can_recover else ()),
         )
         interrupt_decision = _consult_interrupt(conn, interrupt_request)
-        # H12: HumanTodo is now the only human inbox, so the policy switch is
-        # sufficient; there is no adapter/write prerequisite to satisfy.
-        mention_enforce = bool(config.INTERRUPT_POLICY_MENTION_ENFORCE)
-        if mention_enforce:
-            error = interrupt_policy.local_recovery_error(
-                interrupt_decision, prefix="mention_local_recovery",
-                suffix="instead of a human mention")
-            if error is not None:
-                # Commit the audit before handing back an actionable error;
-                # no mention activity is created.
-                conn.commit()
-                raise error
-            if (interrupt_decision.disposition
-                    is interrupt_policy.InterruptDisposition.ASK):
-                # Gating/fail-open upgrades a default notification to a
-                # reply-required mention.
-                need_reply = True
-            elif (interrupt_decision.disposition
-                    is interrupt_policy.InterruptDisposition.NOTIFY):
-                # The message becomes a notification; the caller's park
-                # intent is preserved for the downstream mention write.
-                need_reply = False
+        # v1.88.0: L2 interrupt governance is always on. Non-gating help is
+        # downgraded to local recovery or a notification; gating facts keep a
+        # reply-required mention. L1 gates are untouched.
+        error = interrupt_policy.local_recovery_error(
+            interrupt_decision, prefix="mention_local_recovery",
+            suffix="instead of a human mention")
+        if error is not None:
+            # Commit the audit before handing back an actionable error;
+            # no mention activity is created.
+            conn.commit()
+            raise error
+        if (interrupt_decision.disposition
+                is interrupt_policy.InterruptDisposition.ASK):
+            # Gating/fail-open upgrades a default notification to a
+            # reply-required mention.
+            need_reply = True
+        elif (interrupt_decision.disposition
+                is interrupt_policy.InterruptDisposition.NOTIFY):
+            # The message becomes a notification; the caller's park
+            # intent is preserved for the downstream mention write.
+            need_reply = False
     answered = None
     # A fan-out message has no single decision to answer implicitly, and a
     # thread reply's ``reply_to`` names the parent message, not a decision.
@@ -527,9 +526,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                 detail=question_block.diagnostic or "invalid anvil-questions block")
         # H12: ``--decision`` is a formal L1 gate. It always creates the
         # decision request once validations pass. The interrupt policy is
-        # evaluated only for shadow audit/metrics and never downgrades the
-        # gate to ask/local-recovery/notify. ``INTERRUPT_POLICY_SLICE_DECISION_
-        # ENFORCE`` is deprecated and intentionally ignored.
+        # evaluated only for audit/metrics and never downgrades the gate to
+        # ask/local-recovery/notify (the deprecated switch was removed).
         interrupt_request = interrupt_policy.InterruptRequest(
             task_id=tid,
             producer="api.tasks.decisions.mention_task",

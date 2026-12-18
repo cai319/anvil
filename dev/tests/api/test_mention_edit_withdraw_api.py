@@ -43,7 +43,7 @@ async def seeded(client):
                       headers=auth_headers())
     r = await client.post(
         "/api/v1/tasks/T-H8/mention",
-        json={"target": "human", "message": "请确认规则", "need_reply": True},
+        json={"target": "human", "message": "请确认规则", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
     assert r.status_code == 200, r.text
     timeline = await client.get(

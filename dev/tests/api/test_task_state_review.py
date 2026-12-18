@@ -133,7 +133,6 @@ async def test_repeated_final_review_rejects_escalate_once(client, app, monkeypa
     """H9: threshold creates one l1_gate todo; later rejects keep one row."""
     monkeypatch.setattr(app_config, "HITL_REWORK_ESCALATE_AFTER", 2)
     monkeypatch.delenv("HUMAN_TODO_WRITE", raising=False)
-    monkeypatch.setenv("ANVIL_HUMAN_TODO_WRITE", "0")
     tid = "T-RJ-ESC"
     await _make_review_task(client, app, tid)
 

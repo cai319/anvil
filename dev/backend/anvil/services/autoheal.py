@@ -181,9 +181,14 @@ def _legacy_provider_candidates(conn: sqlite3.Connection, *, now: str,
         task = tasks_service.get(conn, str(row["task_id"]))
         if task is None:
             continue
+        # Log evidence proves this legacy ``agent_error`` was really a
+        # provider-limit failure; clear the transient task/role circuit that
+        # the misclassified failure opened so the step can be requeued. The
+        # runtime provider circuit still applies.
         decision = dispatch_policy.guard(
             conn, task, role, now=now, surface="autoheal",
-            audit=False, audit_allow=False)
+            audit=False, audit_allow=False,
+            override={"action": "resume", "scope": dispatch_policy.SCOPE_TASK_ROLE})
         if dispatch_policy.should_block(decision):
             continue
         out.append({

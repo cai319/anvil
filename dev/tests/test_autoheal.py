@@ -61,7 +61,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
     monkeypatch.setattr(config, "AUTO_DISPATCH", False)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", False)
     monkeypatch.setattr(config, "AUTO_RECOVER_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_STEP_AUTO_RETRY_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_STEP_AUTO_RETRY_SECONDS", 0.0)
@@ -182,7 +181,6 @@ def test_provider_failure_schedules_auto_retry_without_budget_and_dispatches(env
 
 def test_pending_retry_blocked_by_task_circuit_waits_with_explicit_reason(env, monkeypatch):
     conn, _ = env
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
     _task(conn)
     wf = _wf(conn)
     _seed_task_circuit(conn)
