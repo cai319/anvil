@@ -195,6 +195,7 @@ export type ApiOperationId =
   | "get_runtime_definition_api_v1_runtimes__rid__definition_get"
   | "get_skill_api_v1_skills__sid__get"
   | "get_slices_api_v1_workflows__wid__slices_get"
+  | "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get"
   | "get_task_api_v1_tasks__tid__get"
   | "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get"
   | "get_task_deliverables_api_v1_tasks__tid__deliverables_get"
@@ -238,6 +239,7 @@ export type ApiOperationId =
   | "list_check_jobs_api_v1_check_jobs_get"
   | "list_children_api_v1_tasks__tid__children_get"
   | "list_context_slots_api_v1_context_slots_get"
+  | "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get"
   | "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get"
   | "list_decisions_api_v1_tasks__tid__decisions_get"
   | "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get"
@@ -705,6 +707,7 @@ export interface OperationRequestBodies {
   "get_runtime_definition_api_v1_runtimes__rid__definition_get": never;
   "get_skill_api_v1_skills__sid__get": never;
   "get_slices_api_v1_workflows__wid__slices_get": never;
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": never;
   "get_task_api_v1_tasks__tid__get": never;
   "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get": never;
   "get_task_deliverables_api_v1_tasks__tid__deliverables_get": never;
@@ -748,6 +751,7 @@ export interface OperationRequestBodies {
   "list_check_jobs_api_v1_check_jobs_get": never;
   "list_children_api_v1_tasks__tid__children_get": never;
   "list_context_slots_api_v1_context_slots_get": never;
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": never;
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": never;
   "list_decisions_api_v1_tasks__tid__decisions_get": never;
   "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get": never;
@@ -1203,6 +1207,7 @@ export interface OperationResponses {
   "get_runtime_definition_api_v1_runtimes__rid__definition_get": components["schemas"]["RuntimeDefinitionOut"];
   "get_skill_api_v1_skills__sid__get": components["schemas"]["SkillOut"];
   "get_slices_api_v1_workflows__wid__slices_get": components["schemas"]["WorkflowSlicesOut"];
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": Record<string, unknown>;
   "get_task_api_v1_tasks__tid__get": components["schemas"]["TaskOut"];
   "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get": Blob;
   "get_task_deliverables_api_v1_tasks__tid__deliverables_get": components["schemas"]["TaskDeliverablesOut"];
@@ -1246,6 +1251,7 @@ export interface OperationResponses {
   "list_check_jobs_api_v1_check_jobs_get": Array<components["schemas"]["SandboxJobOut"]>;
   "list_children_api_v1_tasks__tid__children_get": components["schemas"]["TaskChildrenOut"];
   "list_context_slots_api_v1_context_slots_get": components["schemas"]["ContextSlotListOut"];
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": Record<string, unknown>;
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": Record<string, unknown>;
   "list_decisions_api_v1_tasks__tid__decisions_get": Array<components["schemas"]["DecisionRequestOut"]>;
   "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get": Array<components["schemas"]["DelegationRequestOut"]>;
@@ -1701,6 +1707,7 @@ export interface OperationPathParams {
   "get_runtime_definition_api_v1_runtimes__rid__definition_get": { "rid": string; };
   "get_skill_api_v1_skills__sid__get": { "sid": string; };
   "get_slices_api_v1_workflows__wid__slices_get": { "wid": string; };
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": { "wid": string; };
   "get_task_api_v1_tasks__tid__get": { "tid": string; };
   "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get": { "tid": string; "did": string; };
   "get_task_deliverables_api_v1_tasks__tid__deliverables_get": { "tid": string; };
@@ -1744,6 +1751,7 @@ export interface OperationPathParams {
   "list_check_jobs_api_v1_check_jobs_get": Record<string, never>;
   "list_children_api_v1_tasks__tid__children_get": { "tid": string; };
   "list_context_slots_api_v1_context_slots_get": Record<string, never>;
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": { "wid": string; };
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": { "cid": string; };
   "list_decisions_api_v1_tasks__tid__decisions_get": { "tid": string; };
   "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get": { "tid": string; };
@@ -2199,6 +2207,7 @@ export interface OperationQueryParams {
   "get_runtime_definition_api_v1_runtimes__rid__definition_get": Record<string, never>;
   "get_skill_api_v1_skills__sid__get": Record<string, never>;
   "get_slices_api_v1_workflows__wid__slices_get": Record<string, never>;
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": Record<string, never>;
   "get_task_api_v1_tasks__tid__get": Record<string, never>;
   "get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get": Record<string, never>;
   "get_task_deliverables_api_v1_tasks__tid__deliverables_get": Record<string, never>;
@@ -2242,6 +2251,7 @@ export interface OperationQueryParams {
   "list_check_jobs_api_v1_check_jobs_get": { "task_id"?: string | null; "status"?: string | null; "limit"?: number; };
   "list_children_api_v1_tasks__tid__children_get": Record<string, never>;
   "list_context_slots_api_v1_context_slots_get": { "role_slug"?: string | null; "scope"?: string | null; };
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": { "loop_item_id"?: string | null; };
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": Record<string, never>;
   "list_decisions_api_v1_tasks__tid__decisions_get": { "state"?: string | null; };
   "list_delegation_requests_api_v1_tasks__tid__delegation_requests_get": { "status"?: string | null; };
@@ -3837,6 +3847,13 @@ export const API_OPERATIONS = {
     summary: "Get Slices",
     idempotency: "idempotent",
   },
+  "get_split_plan_context_api_v1_workflows__wid__split_plan_context_get": {
+    method: "get",
+    path: "/api/v1/workflows/{wid}/split-plan-context",
+    tags: ["workflow"],
+    summary: "Get Split Plan Context",
+    idempotency: "idempotent",
+  },
   "get_task_api_v1_tasks__tid__get": {
     method: "get",
     path: "/api/v1/tasks/{tid}",
@@ -4136,6 +4153,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/context-slots",
     tags: ["context-slots"],
     summary: "List Context Slots",
+    idempotency: "idempotent",
+  },
+  "list_cycle_split_plans_api_v1_workflows__wid__cycle_split_plans_get": {
+    method: "get",
+    path: "/api/v1/workflows/{wid}/cycle-split-plans",
+    tags: ["workflow"],
+    summary: "List Cycle Split Plans",
     idempotency: "idempotent",
   },
   "list_cycle_working_sets_api_v1_cycles__cid__working_sets_get": {

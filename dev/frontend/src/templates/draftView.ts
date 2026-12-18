@@ -58,10 +58,10 @@ export interface DraftCycleSpecView {
 }
 
 export type DraftCyclesSource =
-  | { kind: "from_step"; stepId: string; label: string; note: string }
-  | { kind: "artifact"; artifact: string; label: string; note: string }
-  | { kind: "literal"; label: string; note: string; specs: DraftCycleSpecView[] }
-  | { kind: "none"; label: string; note: string };
+  | { kind: "from_step"; stepId: string; label: string; note: string; legacyReadOnly: false }
+  | { kind: "artifact"; artifact: string; label: string; note: string; legacyReadOnly: true }
+  | { kind: "literal"; label: string; note: string; specs: DraftCycleSpecView[]; legacyReadOnly: true }
+  | { kind: "none"; label: string; note: string; legacyReadOnly: false };
 
 export interface DraftLoopView {
   kind: string | null;
@@ -183,8 +183,9 @@ function cycleSource(loop: Rec, step: Rec | null = null): DraftCyclesSource {
     return {
       kind: "literal",
       label: `迭代来源：模板内预置 ${specs.length} 个迭代（legacy 兼容展示）`,
-      note: "迭代（Cycle）通常由运行时 Split Plan 产出；这里的预置项仅作 legacy 兼容展示。",
+      note: "静态/显式 Cycle 列表仅作 legacy 只读兼容；新计划必须由 Split Planner 运行时产出 Cycle Split Plan。",
       specs,
+      legacyReadOnly: true,
     };
   }
   if (isRec(cycles)) {
@@ -195,6 +196,7 @@ function cycleSource(loop: Rec, step: Rec | null = null): DraftCyclesSource {
         stepId: fromStep,
         label: `迭代来源：步骤 ${fromStep} 的切片计划`,
         note: "迭代（Cycle）由运行时 Split Plan 产出，不在模板中预生成。",
+        legacyReadOnly: false,
       };
     }
     const artifact = text(cycles.artifact);
@@ -202,8 +204,9 @@ function cycleSource(loop: Rec, step: Rec | null = null): DraftCyclesSource {
       return {
         kind: "artifact",
         artifact,
-        label: `迭代来源：artifact ${artifact}`,
-        note: "迭代（Cycle）由运行时 Split Plan 产出，不在模板中预生成。",
+        label: `迭代来源：artifact ${artifact}（legacy 只读兼容）`,
+        note: "artifact Cycle 仅作 legacy 只读兼容；新计划必须由 Split Planner 运行时产出 Cycle Split Plan。",
+        legacyReadOnly: true,
       };
     }
   }
@@ -214,12 +217,14 @@ function cycleSource(loop: Rec, step: Rec | null = null): DraftCyclesSource {
       stepId: producer,
       label: `迭代来源：步骤 ${producer} 的切片计划`,
       note: "迭代（Cycle）由运行时 Split Plan 产出，不在模板中预生成。",
+      legacyReadOnly: false,
     };
   }
   return {
     kind: "none",
     label: "迭代来源：未指定",
     note: "迭代（Cycle）由运行时 Split Plan 产出，不在模板中预生成。",
+    legacyReadOnly: false,
   };
 }
 

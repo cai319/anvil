@@ -221,3 +221,125 @@ describe("splitPlanView", () => {
     expect(view.cycles.map((card) => card.status)).toEqual(["published", "published"]);
   });
 });
+
+const APPROVED = [
+  { id: "impl", title: "实现", dependsOn: [], roleSlug: "developer" },
+  { id: "verify", title: "验证", dependsOn: ["impl"], roleSlug: "tester", verifierRole: "auditor" },
+];
+
+describe("parseSplitPlanDraft exact Loop Body validation (#473)", () => {
+  it("accepts a plan that covers every approved Logical Step in dependency order", () => {
+    const result = parseSplitPlanDraft(JSON.stringify(PLAN), { logicalSteps: APPROVED });
+    expect(result.errors).toEqual([]);
+  });
+
+  it("rejects missing and extra Logical Steps", () => {
+    const missing = parseSplitPlanDraft(JSON.stringify({
+      cycles: [{ cycle_key: "C1", materials: [{ ref: "n" }], slice_order: ["impl"] }],
+    }), { logicalSteps: APPROVED });
+    expect(missing.errors.some((e) => e.includes("缺少") && e.includes("verify"))).toBe(true);
+
+    const extra = parseSplitPlanDraft(JSON.stringify({
+      cycles: [{ cycle_key: "C1", materials: [{ ref: "n" }], slice_order: ["impl", "verify", "ghost"] }],
+    }), { logicalSteps: APPROVED });
+    expect(extra.errors.some((e) => e.includes("多出") && e.includes("ghost"))).toBe(true);
+  });
+
+  it("rejects illegal dependency order and mismatched depends_on", () => {
+    const wrongOrder = parseSplitPlanDraft(JSON.stringify({
+      cycles: [{
+        cycle_key: "C1", materials: [{ ref: "n" }],
+        slice_order: ["verify", "impl"], entry_logical_step_id: "verify",
+      }],
+    }), { logicalSteps: APPROVED });
+    expect(wrongOrder.errors.some((e) => e.includes("依赖顺序") || e.includes("首片"))).toBe(true);
+
+    const wrongDeps = parseSplitPlanDraft(JSON.stringify({
+      cycles: [{
+        cycle_key: "C1", materials: [{ ref: "n" }], slice_order: ["impl", "verify"],
+        logical_steps: [
+          { logical_step_id: "impl", depends_on: [] },
+          { logical_step_id: "verify", depends_on: ["ghost"] },
+        ],
+      }],
+    }), { logicalSteps: APPROVED });
+    expect(wrongDeps.errors.some((e) => e.includes("depends_on"))).toBe(true);
+  });
+
+  it("rejects an entry that is not the first slice", () => {
+    const result = parseSplitPlanDraft(JSON.stringify({
+      cycles: [{
+        cycle_key: "C1", materials: [{ ref: "n" }],
+        slice_order: ["impl", "verify"], entry_logical_step_id: "verify",
+      }],
+    }), { logicalSteps: APPROVED });
+    expect(result.errors.some((e) => e.includes("entry_logical_step_id") && e.includes("首片"))).toBe(true);
+  });
+
+  it("validates role_overrides against approved steps and verifier separation", () => {
+    const unknown = parseSplitPlanDraft(JSON.stringify({
+      cycles: [{
+        cycle_key: "C1", materials: [{ ref: "n" }], slice_order: ["impl", "verify"],
+        role_overrides: { ghost: "tester" },
+      }],
+    }), { logicalSteps: APPROVED });
+    expect(unknown.errors.some((e) => e.includes("role_overrides") && e.includes("ghost"))).toBe(true);
+
+    const verifier = parseSplitPlanDraft(JSON.stringify({
+      cycles: [{
+        cycle_key: "C1", materials: [{ ref: "n" }], slice_order: ["impl", "verify"],
+        role_overrides: { verify: "auditor" },
+      }],
+    }), { logicalSteps: APPROVED });
+    expect(verifier.errors.some((e) => e.includes("verifier"))).toBe(true);
+  });
+
+  it("enforces configured slice ceilings", () => {
+    const result = parseSplitPlanDraft(JSON.stringify(PLAN), {
+      logicalSteps: APPROVED,
+      maxCycles: 1,
+      maxSlices: 1,
+    });
+    expect(result.errors.some((e) => e.includes("上限 1"))).toBe(true);
+  });
+
+  it("exposes logical steps in the plan view and surfaces coverage errors", () => {
+    const row = plannedRow({
+      plan_json: JSON.stringify({
+        cycles: [{ cycle_key: "C1", materials: [{ ref: "n" }], slice_order: ["impl"] }],
+      }),
+    });
+    const view = splitPlanView(row, undefined, { logicalSteps: APPROVED });
+    expect(view.logicalSteps).toEqual(APPROVED);
+    expect(view.phase).toBe("error");
+    expect(view.errors.some((e) => e.includes("verify"))).toBe(true);
+  });
+});
+
+describe("approvedLogicalStepsFromContext", () => {
+  it("reads the approved Loop Body from the split-plan context read model", async () => {
+    const { approvedLogicalStepsFromContext } = await import("./splitPlan");
+    const steps = approvedLogicalStepsFromContext({
+      loops: [
+        {
+          loop_item_id: "loop_1",
+          step_id: "S2",
+          legacy_cycle_source: false,
+          logical_steps: [
+            { logical_step_id: "impl", title: "实现", depends_on: [], role_slug: "developer" },
+            { logical_step_id: "verify", depends_on: ["impl"], verifier_role: "auditor" },
+          ],
+        },
+        {
+          loop_item_id: "loop_legacy",
+          legacy_cycle_source: true,
+          logical_steps: [{ logical_step_id: "old" }],
+        },
+      ],
+    }, "loop_1");
+    expect(steps.map((step) => step.id)).toEqual(["impl", "verify"]);
+    expect(steps[1].dependsOn).toEqual(["impl"]);
+    expect(steps[0].roleSlug).toBe("developer");
+    expect(steps[1].verifierRole).toBe("auditor");
+  });
+});

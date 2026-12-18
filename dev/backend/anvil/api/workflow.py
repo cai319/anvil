@@ -660,16 +660,68 @@ def bind_workflow_roles(wid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
 
 
+@router.get("/workflows/{wid}/split-plan-context", response_model=dict)
+def get_split_plan_context(wid: str, conn=Depends(get_db),
+                           auth: Auth = Depends(get_auth)):
+    """Read-only Split Planner context: approved Loop Body Logical Steps."""
+    try:
+        return split_plan_service.split_plan_context(conn, wid)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/workflows/{wid}/cycle-split-plans", response_model=dict)
+def list_cycle_split_plans(wid: str, loop_item_id: str | None = None,
+                           conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """List Split Plans for a workflow (newest first, with cycles/materials)."""
+    try:
+        plans = split_plan_service.list_split_plans(
+            conn, wid, loop_item_id=loop_item_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"workflow_id": wid, "plans": plans}
+
+
+def _split_plan_target(conn, wid: str, body: dict) -> tuple[str, str, dict]:
+    """Resolve optional target fields from the approved Loop contract."""
+    loop_item_id = str(body.get("loop_item_id") or "").strip()
+    producer = str(body.get("producer_slice_id") or "").strip()
+    raw_plan = body.get("plan")
+    if raw_plan is None and isinstance(body.get("cycles"), list):
+        raw_plan = {key: value for key, value in body.items()
+                    if key not in ("loop_item_id", "producer_slice_id")}
+    plan = raw_plan if isinstance(raw_plan, dict) else {}
+    if not loop_item_id or not producer:
+        ctx = split_plan_service.split_plan_context(conn, wid)
+        candidates = [
+            loop for loop in ctx["loops"]
+            if loop["cycles_source"]["kind"] == "from_step"
+        ]
+        match = None
+        if loop_item_id:
+            match = next((
+                loop for loop in candidates
+                if loop_item_id in (
+                    loop["loop_item_id"], loop["step_id"], loop["loop_key"])
+            ), None)
+        elif len(candidates) == 1:
+            match = candidates[0]
+        if match is not None:
+            loop_item_id = loop_item_id or match["step_id"] or ""
+            producer = producer or match["split_plan_producer_step_id"] or ""
+    return loop_item_id, producer, plan
+
+
 @router.post("/workflows/{wid}/cycle-split-plans", status_code=201, response_model=dict)
 def submit_cycle_split_plan(wid: str, body: dict, conn=Depends(get_db),
                             auth: Auth = Depends(get_auth)):
     """Producer submits a Cycle Split Plan (validated, not yet published)."""
     try:
+        loop_item_id, producer, plan = _split_plan_target(conn, wid, body)
         return split_plan_service.submit_split_plan(
-            conn, wid,
-            str(body.get("loop_item_id") or ""),
-            str(body.get("producer_slice_id") or ""),
-            body.get("plan") or {},
+            conn, wid, loop_item_id, producer, plan,
             created_by=auth.role or "role",
         )
     except LookupError as exc:
