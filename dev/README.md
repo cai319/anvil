@@ -128,15 +128,16 @@ CI 有 `quality` job 运行漂移检查（`check_drift.py`）、模型/故障注
 `npm run build` + `npm test`（包含 vitest 与 JSX text spacing 测试），并校验 `schema.d.ts`
 与 OpenAPI baseline 一致。
 
-### 质量门禁与漂移检查（#492）
+### 质量门禁与漂移检查（#492 / #493）
 
 ```bash
 # 本地一键：漂移 + 模型/故障套件 + 回归覆盖审计 + flaky/分片 + 性能/soak 门禁
 dev/scripts/quality-gate.sh
 
 # 单独运行
-python dev/scripts/check_drift.py --list          # 8 类漂移检查清单
-python dev/scripts/check_drift.py                 # contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer
+python dev/scripts/check_drift.py --list          # 9 类漂移检查清单
+python dev/scripts/check_drift.py                 # contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer/docs
+python dev/scripts/check_docs_drift.py            # README 默认值/开关、CLI 参考、冻结发布说明、废弃文档、本地文档 digest
 python dev/scripts/check_regression_coverage.py --check
 python dev/scripts/flaky_governance.py --check
 python dev/scripts/test_shard.py --shards 4 --shard 1 -- -q
@@ -145,6 +146,13 @@ python dev/scripts/check_perf_gate.py             # 固定性能/soak 门禁（v
 
 - 漂移清单在 `dev/contracts/drift_checks.json`；CLI 漂移检查需要 `ANVIL_BIN`（脚本会自动回退到
   当前/主 checkout 的 `dev/.venv/bin/anvil` 或 PATH 中的 `anvil`）。
+- 文档漂移（#493）：`check_docs_drift.py` 校验 README 默认值与 typed config registry、
+  功能开关数量/默认值、文档中的环境变量与已移除开关说明、CLI 参考对 CLI 命令树的完整覆盖、
+  发布/验收说明冻结摘要（`dev/contracts/frozen_docs.json`）、废弃文档历史标记，以及本地
+  文档 digest（`dev/contracts/local_docs_digest.json`；无本地文档时跳过摘要比对）。
+  新增发布说明后运行 `python dev/scripts/check_docs_drift.py --freeze` 写入冻结标记并重建清单；
+  本地 `GLOSSARY.md` / `docs/adr|design|superpowers` 编辑后运行
+  `python dev/scripts/local_docs.py --write` 刷新摘要（`--draft-markers` 可列出仍含待定稿标记的本地文档）。
 - Flaky 隔离登记在 `dev/contracts/flaky_tests.json`：每条必须带 owner、issue、repro、
   观测次数与 `fix_by`；过期的 `fix_by`/超过 `max_age_days`/超过 `max_active` 会直接失败。
   被登记测试在 pytest 收集时自动标记非严格 `xfail`。
@@ -177,6 +185,7 @@ cd dev
 ./.venv/bin/python scripts/gen_api_client.py          # 生成 dev/frontend/src/api/apiClient.generated.ts
 ./.venv/bin/python scripts/gen_module_docs.py         # 生成 docs/ARCHITECTURE.md + docs/MODULES.md
 ./.venv/bin/python scripts/gen_config_docs.py         # 生成 docs/CONFIG.md
+./.venv/bin/python scripts/gen_state_machine_docs.py  # 生成 docs/state-machine.md（状态机/ready 派生）
 ```
 
 以上生成脚本都支持 `--check` 做漂移检查；`dev/scripts/check-contracts.sh` 与 CI
@@ -195,7 +204,8 @@ cd dev
   `config.py` / `services/features.py` 静态解析 + `dev/contracts/config_registry.json`
   生成。生成文件不要手改；实现或契约变化后重新运行对应生成脚本并提交。
 - 运行时/文档策略：`docs/api/`、`docs/ARCHITECTURE.md`、`docs/MODULES.md`、
-  `docs/CONFIG.md` 属于功能文档，随仓库跟踪；GLOSSARY / ADR / design 仍仅本地维护。
+  `docs/CONFIG.md`、`docs/state-machine.md` 属于功能文档，随仓库跟踪；GLOSSARY / ADR /
+  design / superpowers 仍仅本地维护，摘要登记在 `dev/contracts/local_docs_digest.json`。
 
 CI 使用 `backend/requirements-ci.txt` 锁定 FastAPI/Pydantic/Starlette 等版本，保证 OpenAPI 输出可复现；如果有意改变契约，先更新锁文件并重跑 `sync_openapi.py`。前端 job 会从 `dev/contracts/openapi_baseline.json` 重新生成类型并与 `src/api/schema.d.ts` diff，确保类型未漂移。
 

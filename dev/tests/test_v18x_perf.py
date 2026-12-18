@@ -162,6 +162,56 @@ def test_isolation_is_a_separate_gate_from_performance():
     assert all(value for name, value in gate.items() if name != "isolation")
 
 
+def test_isolated_runtime_data_redirects_and_restores(tmp_path, monkeypatch):
+    from anvil import config
+
+    workspace = tmp_path / "workspace"
+    agents = workspace / "agents"
+    (agents / "developer").mkdir(parents=True)
+    (agents / "developer" / "MEMORY.md").write_text(
+        "workspace memory\n" * 100, encoding="utf-8")
+    monkeypatch.setattr(config, "DATA_DIR", workspace)
+    monkeypatch.setattr(config, "AGENTS_DIR", agents)
+    monkeypatch.setenv("ANVIL_DATA_DIR", str(workspace))
+    monkeypatch.setenv("ANVIL_AGENTS_DIR", str(agents))
+
+    with perf._isolated_runtime_data() as isolated:
+        assert config.DATA_DIR == isolated
+        assert config.AGENTS_DIR == isolated / "agents"
+        assert not (config.AGENTS_DIR / "developer" / "MEMORY.md").exists()
+        assert os.environ["ANVIL_DATA_DIR"] == str(isolated)
+        assert os.environ["ANVIL_AGENTS_DIR"] == str(isolated / "agents")
+
+    assert config.DATA_DIR == workspace
+    assert config.AGENTS_DIR == agents
+    assert os.environ["ANVIL_DATA_DIR"] == str(workspace)
+    assert os.environ["ANVIL_AGENTS_DIR"] == str(agents)
+
+
+def test_run_benchmarks_ignores_workspace_role_memory(
+        tmp_path, monkeypatch):
+    from anvil import config
+
+    workspace = tmp_path / "workspace"
+    agents = workspace / "agents"
+    (agents / "developer").mkdir(parents=True)
+    (agents / "developer" / "MEMORY.md").write_text(
+        "WORKSPACE-MEMORY-MARKER " * 300, encoding="utf-8")
+    monkeypatch.setattr(config, "DATA_DIR", workspace)
+    monkeypatch.setattr(config, "AGENTS_DIR", agents)
+    monkeypatch.setenv("ANVIL_DATA_DIR", str(workspace))
+    monkeypatch.setenv("ANVIL_AGENTS_DIR", str(agents))
+
+    report = perf.run_benchmarks(
+        tmp_path / "isolated-perf.db", cycles=2, repeats=1, warmup=0)
+    assert report["meta"]["runtime_data_isolated"] is True
+    chars_mean = report["context_packet"]["metrics"]["packet_chars"]["mean_ms"]
+    # The workspace memory alone is >7000 chars; without isolation every
+    # packet would include it (or its 2KB header) and blow past this bound.
+    assert chars_mean < 2000.0, chars_mean
+    assert config.AGENTS_DIR == agents
+
+
 # ---- measured gates (ANVIL_PERF=1) ---------------------------------------
 
 

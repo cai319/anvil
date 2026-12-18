@@ -6,7 +6,7 @@
 
 > Generated from `dev/contracts/module_registry.json` and actual Python imports. Do not edit by hand.
 
-Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFIG.md) · [API reference](api-reference.md)
+Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFIG.md) · [API reference](api-reference.md) · [State machine](state-machine.md)
 
 ## Summary
 
@@ -31,25 +31,25 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 - **Invariants**:
   - Status vocabularies have a single definition in status_vocab.py; schemas and generated frontend/CLI consumers derive from it.
   - Canonical v1.8x names are enforced by contract_audit.py; legacy names require an explicit allowlist with a removal ticket.
-  - Core modules stay dependency-light and are importable without services/api side effects.
+  - Core modules have no import-time side effects on services/api/db; sanctioned lazy edges are contract_audit -> anvil_cli (CLI audit), workflow_payload -> services.weights (normalization) and perf_metrics -> db.connection (pool stats); no eager upward imports.
   - All runtime configuration and feature flags are registered in typed config_registry.py (owner/scope/default/consumer/test) with profiles and startup validation; docs/CONFIG.md is generated from it.
 - **Dependencies**: `cli`, `services`, `storage`
 - **Dependents**: `api`, `api_models`, `cli`, `compose`, `graph`, `runtime_platform`, `scheduler`, `services`, `storage`
 - **Source files**: `backend/anvil/__init__.py`, `backend/anvil/config.py`, `backend/anvil/config_registry.py`, `backend/anvil/contract_audit.py`, `backend/anvil/definition_contract_rules.py`, `backend/anvil/definition_schema.py`, `backend/anvil/deps.py`, `backend/anvil/event_catalog.py`, `backend/anvil/lesson_files.py`, `backend/anvil/lesson_identity.py`, `backend/anvil/logging_setup.py`, `backend/anvil/perf_metrics.py`, `backend/anvil/public_contract.py`, `backend/anvil/request_context.py`, `backend/anvil/run_status.py`, `backend/anvil/schemas.py`, `backend/anvil/slo_metrics.py`, `backend/anvil/source_ids.py`, `backend/anvil/sql_utils.py`, `backend/anvil/sse_events.py`, `backend/anvil/state_writers.py`, `backend/anvil/status_vocab.py`, `backend/anvil/status_vocab_gen.py`, `backend/anvil/util.py`, `backend/anvil/version.py`, `backend/anvil/workflow_limits.py`, `backend/anvil/workflow_payload.py` (27 Python files)
-- **Description**: Lowest backend layer: configuration, contracts, vocabularies, audit and helpers.
+- **Description**: Lowest backend layer: configuration, contracts, vocabularies, audit and helpers; only documented lazy edges leave the layer.
 
 ## `storage` — SQLite storage
 
 - **Owner**: Platform storage
-- **Interface**: Connection helpers, bounded connection pool, schema versioning and migrations, transaction/PRAGMA policy.
+- **Interface**: Connection helpers, bounded connection pool, single schema/migration registry, state-writer manifest and transaction/PRAGMA policy.
 - **Invariants**:
-  - Schema version changes are explicit and fail closed on unsupported versions.
-  - Single-writer manifest (state_writers.json) is the source for direct table/column writes.
+  - Schema version changes are explicit, declared in the single db/registry.py migration registry (bootstrap/expand/migrate/contract), and fail closed on unsupported versions.
+  - Single-writer manifest (state_writers.json / state_writers.py) is the source for direct table/column writes; db/ is exempt for migrations and bootstrap.
   - Pool timeouts surface as retryable errors; WAL/connection PRAGMAs stay centralized.
 - **Dependencies**: `core_contracts`
 - **Dependents**: `api`, `cli`, `compose`, `core_contracts`, `graph`, `scheduler`, `services`
 - **Source files**: `backend/anvil/db` (26 Python files)
-- **Description**: SQLite connection, pool and schema migration layer.
+- **Description**: SQLite connection, pool, schema/migration registry and single-writer manifest layer.
 
 ## `api_models` — API request/response models
 
@@ -67,9 +67,10 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 ## `api` — HTTP API routers
 
 - **Owner**: API surface
-- **Interface**: FastAPI routers mounted under /api/v1 with auth dependencies and typed responses; CLI/HTTP adapters only.
+- **Interface**: FastAPI routers mounted under /api/v1 with auth dependencies and typed responses; thin CLI/HTTP adapters over services/use_cases only.
 - **Invariants**:
-  - Handlers stay thin: permission checks and transaction boundaries live in services.
+  - Handlers stay thin: permission checks, transaction boundaries and business rules live in services/use_cases.
+  - Adapters never write lifecycle status columns directly (ADAPTER_FORBIDDEN_WRITES).
   - Human-only gates require the human session; agent tokens are rejected with 403.
   - Public input rejects legacy execution names with stable 422 hints.
 - **Dependencies**: `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage`
@@ -80,16 +81,17 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 ## `services` — Domain services / use cases
 
 - **Owner**: Domain services
-- **Interface**: Use-case orchestration: task/workflow lifecycle, runs, recovery, HITL/inbox, knowledge, roles/RSI, scheduling support and persistence transactions.
+- **Interface**: Use-case orchestration and domain services: task/workflow lifecycle, canonical Slice execution kernel (readiness oracle, dispatch plan, durable recovery, work queue), Wait Catalog/HITL, knowledge, roles/RSI, verifier/evidence and persistence transactions.
 - **Invariants**:
-  - Transaction boundaries belong to services, not HTTP handlers.
-  - State machines have a single writer; mutations use CAS/lease/fence guards where required.
-  - Acceptance evidence, human waits and recovery decisions are derived from canonical state.
+  - Transaction boundaries and persisted state columns live in services; each state column has one canonical writer declared in state_writers.json (db/ exempt for migrations).
+  - Persisted Slice/Workflow/Cycle states stay minimal; ready/Blocked(reason) is derived only by services/readiness.py and never persisted.
+  - Dispatch is a read-only plan followed by one transactional commit; durable work queues share claim-token/fence/lease contracts and recovery.
+  - Wait facts come from the Wait Catalog; acceptance evidence is independent-verifier/engine recorded and bound to immutable candidate versions; rework creates new Attempts on affected Slices.
   - Experience/knowledge scopes (repo/role/task) and quality gates are enforced before writes.
 - **Dependencies**: `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage`
 - **Dependents**: `api`, `cli`, `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`
 - **Source files**: `backend/anvil/services` (229 Python files)
-- **Description**: Largest domain layer: all use-case logic and persisted state transitions behind API adapters.
+- **Description**: Largest domain layer: use-case logic, execution kernel and persisted state transitions behind API adapters.
 
 ## `graph` — Execution graph & orchestrator
 
@@ -97,7 +99,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 - **Interface**: LangGraph run lifecycle, orchestrator projection/pump, prompt rendering and checkpoint helpers.
 - **Invariants**:
   - Run status transitions go through CAS-aware helpers and ledger events.
-  - Workflow execution advances engine-owned steps; role submissions follow the same state machine.
+  - Canonical Slice execution state lives in workflow_slices and is written through services/workflow_state; graph never writes state columns directly.
   - Graph checkpoints stay isolated in a separate database file.
 - **Dependencies**: `compose`, `core_contracts`, `prompts`, `runtime_platform`, `services`, `storage`
 - **Dependents**: `compose`, `services`
@@ -107,10 +109,11 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 ## `scheduler` — Scheduler & maintenance phases
 
 - **Owner**: Scheduling
-- **Interface**: Scheduler tick orchestration and phase modules (monitor, advance, dispatch, recovery, governance, maintenance, reconcile, wake, etc.).
+- **Interface**: Scheduler tick orchestration and phase modules; plan→commit dispatch (services/dispatch_plan) plus unified work-queue reconcile, recovery, governance, maintenance and wake phases.
 - **Invariants**:
-  - Scheduler phases are idempotent and dirty-marked for retry after failure.
-  - Reconcile is read-mostly; automatic repair requires an explicit flag.
+  - Dispatch plans are read-only and committed in one transaction with CAS/lease/fence; pending items expose the fixed Blocked(reason) vocabulary.
+  - Scheduler phases are idempotent and dirty-marked for retry after failure; phase failures roll back without advancing running markers.
+  - Reconcile is read-mostly; automatic repair requires an explicit flag/human action.
   - Maintenance/history-retention phases preserve ADR-0020 audit data and active task facts.
 - **Dependencies**: `api`, `compose`, `core_contracts`, `runtime_platform`, `services`, `storage`
 - **Dependents**: `compose`, `services`
@@ -124,7 +127,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 - **Invariants**:
   - Human auth tokens are stripped from agent subprocess environments.
   - Sandbox mode validates platform support and fails closed in strict paths.
-  - Role processes are managed per role; crashes release leases and surface recovery signals.
+  - Role processes are managed per role; crashes release leases and surface recovery signals; runtime health/capacity facts feed readiness without direct state writes.
 - **Dependencies**: `core_contracts`, `services`
 - **Dependents**: `api`, `graph`, `scheduler`, `services`
 - **Source files**: `backend/anvil/platform`, `backend/anvil/runtimes`, `backend/anvil/sandbox` (27 Python files)
@@ -161,9 +164,9 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 - **Owner**: CLI
 - **Interface**: Typer command groups, shared CLI client helpers, epilogs and generated status vocabulary.
 - **Invariants**:
-  - Public execution flags use canonical names (--slice-id/--cycle-id/--loop-item-id/--logical-step-id).
+  - Public execution flags use canonical names (--slice-id/--cycle-id/--loop-item-id/--logical-step-id); legacy --slice/--cycle are removed.
   - Exit codes stay stable: 0 success, 1 failure, 2 usage, 3 conflict, 4 permission.
-  - CLI mutations call the same HTTP API as the UI; no private DB shortcuts.
+  - CLI mutations call the same HTTP API as the UI; local-only commands (upgrade/migrate/doctor/invariants) are read-only or explicit offline tools and never private shortcuts for online state writes.
 - **Dependencies**: `core_contracts`, `services`, `storage`
 - **Dependents**: `core_contracts`
 - **Source files**: `agentcli/anvil_cli` (31 Python files)

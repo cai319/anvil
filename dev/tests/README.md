@@ -37,11 +37,13 @@ pytest tests/ -q
   见 `scripts/benchmarks/README.md` §11。
 - CLI 契约测试需要 `ANVIL_BIN`；`scripts/check_drift.py` 会自动回退到 checkout 的
   `dev/.venv/bin/anvil` 或 PATH 中的 `anvil`。
-- 质量门禁（#492）：`dev/scripts/quality-gate.sh` 或分别运行 `scripts/check_drift.py`、
-  `scripts/check_regression_coverage.py --check`、`scripts/flaky_governance.py --check`、
-  `scripts/test_shard.py --check`、`scripts/check_perf_gate.py`。Flaky 测试登记在
-  `contracts/flaky_tests.json`，默认不使用 pytest 插件即可工作（空登记表为 no-op，
-  `tests/conftest.py` 的 collection hook 只对登记项加非严格 `xfail`）。
+- 质量门禁（#492 / #493）：`dev/scripts/quality-gate.sh` 或分别运行 `scripts/check_drift.py`、
+  `scripts/check_docs_drift.py`、`scripts/check_regression_coverage.py --check`、
+  `scripts/flaky_governance.py --check`、`scripts/test_shard.py --check`、
+  `scripts/check_perf_gate.py`。文档门禁覆盖 README/CLI/CONFIG/API/state-machine 生成物、
+  冻结发布说明、废弃文档与本地文档 digest（`contracts/local_docs_digest.json`）。Flaky
+  测试登记在 `contracts/flaky_tests.json`，默认不使用 pytest 插件即可工作（空登记表为
+  no-op，`tests/conftest.py` 的 collection hook 只对登记项加非严格 `xfail`）。
 
 只跑某个模块：
 

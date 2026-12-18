@@ -34,8 +34,9 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **上下文自动修复（v1.87.1）**：ContextFitRemediation 按原因分类走 R0 整形重试、R1 工作方式切换、R2 预算阶梯与 R4 结构化人工升级；规划/划分问题只记录 PlanningFeedback 交给 Cindy，不自动拆步骤；提供 `GET /api/v1/context-fit/metrics`、`GET /api/v1/context-fit/replay/{run_id}` 与 planning-feedback 查询/状态接口（完整 runbook 见 [docs/context-fit-remediation.md](docs/context-fit-remediation.md)）。
 - **规划前澄清**：Cindy 首次规划前分轮提问（每轮 1–3 问，Cindy 主动提问最多 10 轮，第 10 轮后收束；human 的追问与修正不消耗轮次），产出可确认的任务简报；未确认或过期时服务端拒绝 workflow / workflow_revision 草案。v1.87.6/v1.87.7 起开放问题由 `BriefSession` 持久化（`dimension`/`blocking`、human 接受终态、按 id 收束），活跃澄清也拒绝 `task claim`/`task submit`/planner 启动，`plan_first` 且 `todo` 的任务 claim 需简报 `confirmed/skipped`。已有 workflow、已执行、非 `todo` 任务不进入澄清。
 - **任务与工作流**：任务板、认领/租约、多角色协作；Cindy 规划 workflow，人类批准后按依赖执行。角色建议必须先于 workflow 审批解决：pending 建议阻塞审批，`authorize` 建议批准后由 planner 创建/绑定角色，完成前审批保持锁定。
-- **切片闭环**：`plan_slices + loop`。Cindy 定义 loop 的角色/阶段；运行期切片只决定粒度与轮数，不能覆盖角色。
-- **Slice/Cycle/Loop 与 slice 级决策（v1.63.0）**：slice = 一个 step 实例/块；cycle = loop 的一次迭代（原 `slice_key` 分组）；loop = step 的规划模式，支持多个/嵌套 loop。每个 slice 独立上下文；角色用 `anvil task mention --to human --decision` 发起 slice 级决策，human 用 `--reply-to <decision_id>` 答复；pending 只阻塞该 slice 及其依赖后继。`GET /workflows/{wid}/slices` 查看 slice/cycle/loop，`GET /tasks/{tid}/decisions` 查询决策。后端重启不再把运行中 run 判成 agent 失败，自动恢复有上限。
+- **切片闭环**：Flat Step 直接实例化一个无 Cycle 的 Slice；Loop Step 由任务专属 Split Planner（`plan_slices` 生产步骤）在批准后发布 Cycle Split Plan，运行时按 Cycle × Logical Step 实例化 Slice。新 workflow 禁止静态/artifact Cycle；Split Plan 精确覆盖获批 Logical Step，`role_overrides` 仅限获批角色且与 verifier 分离。
+- **Slice/Cycle/Loop 与 slice 级决策（v1.63.0）**：slice = 唯一物理执行单元/块；cycle = loop 的一次迭代（物料共享边界，不是会话边界）；loop = step 的规划模式，支持多个/嵌套 loop。每个 slice 独立上下文；角色用 `anvil task mention --to human --decision` 发起 slice 级决策，human 用 `--reply-to <decision_id>` 答复；pending 只阻塞该 slice 及其依赖后继。`GET /workflows/{wid}/slices` 查看 slice/cycle/loop，`GET /tasks/{tid}/decisions` 查询决策。后端重启不再把运行中 run 判成 agent 失败，自动恢复有上限。
+- **执行内核与状态机（v1.88.0）**：持久化状态保持精简（Workflow `running/done/terminated`；Slice `pending/running/submitted/approved/skipped/failed/rejected`；Cycle `planned/published/rejected`），`ready` 与 `Blocked(reason)` 从不落库，由唯一 readiness 纯函数派生（`dependency`/`failed_dependency`/`lane_barrier`/`cycle_gate`/`retry_backoff`/`awaiting_human`/`role_busy`/`runtime_busy`/`budget`）。调度器按只读计划→单事务提交（`anvil workflow explain`），Lane 前序失败阻塞后续 Cycle 并自动恢复；等待事实由 Wait Catalog 单一来源；独立 verifier + Acceptance Evidence 候选版本绑定；Context Packet 为默认唯一路径（fail-closed）；统一 durable work queue 与 lease fence。完整定稿见 [docs/state-machine.md](docs/state-machine.md) 与 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 - **@ 请求身份与答复路由（v1.86.1）**：`mention_deliveries` 的每一行就是一个回复请求，带独立 `request_id`；多收件人 `@` 各自结算。答复使用 `--request-id` 精确结算指定请求，必须发给请求作者，并回到请求方提问时的 slice/cycle 上下文。不传 `request_id` 时只在唯一 open 请求下自动匹配；多条 open 时不猜测，写 `mention.reply.ambiguous` 审计并保持 pending。有 pending decision 时回复在写入前 409。阻塞等待只有人类本人回复请求发送者、或发送者以新的需回复请求重问才会解除，其他角色的讨论不会释放。
 - **任务工作区单写者（v1.86.1）**：同一任务工作区同一时刻只允许一个写入者，运行时以 `workspace:<task_id>` durable lease 串行化回合；同任务并发回合等待租约（`ANVIL_WORKSPACE_LEASE_WAIT`，默认 600 秒），不同任务互不阻塞，进程退出或被杀时释放。
 - **角色执行评价与发布快照（v1.85.x）**：run 终态按稳定 completion key 记录评价；角色演进以不可变发布快照固定到 workflow 与 run，unpinned 证据与 pinned 聚合隔离，审批摘要绑定 digest；终止任务不评分（`eligible=false`，UI 隐藏评分卡），正常任务评分卡默认折叠。
@@ -43,7 +44,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **升级与运行时可靠性（v1.64.0）**：数据库记录 `schema.version`，旧库迁移前自动备份、失败恢复；`anvil upgrade --check|--backup|--migrate|--doctor` 本地完成升级与自检。`anvil runtime matrix` 汇总 runtime × CLI 版本 × OS/沙箱后端的 canary 矩阵与发布门禁；治理页「运行态对账」展示过期 token、陈旧 run/workflow、缺失 runtime、旧上下文槽，并由 human 明确授权修复。打包版提供蓝绿升级脚本与容器升级 runbook。
 - **工作流入口/出口准则与简报覆盖（v1.65.0）**：Cindy 为每个静态步骤与 loop 阶段声明入口准则 `entry` 与出口准则 `acceptance`；阶段准则自动合并进每个生成切片，切片只能追加、不能弱化。已确认简报的验收必须在 workflow 草案层被出口准则覆盖，或在根级 `deferred` 写明理由；未覆盖的草案在创建、编辑、审批与模板直接套用时返回 409。plan gate 将 workflow 层覆盖计入矩阵（`source=workflow`），并识别根级延期与 human 明确知会。
 - **HITL 等待与角色状态修复（v1.64.1）**：知会式 `@human` 之后若角色又收到新的 `@` 工作请求，legacy 等待自动解除，不再压住后续 run；角色状态优先采用 workflow 步骤 run，避免已 approved 的步骤被后来失败的 mention run 误显示为失败。
-- **Cindy 规划链路 v2（v1.66.0）**：提示词外置为随包 Markdown 模板；冷唤醒使用单次上下文包（warm 只给增量，`CLAUDE.md` 只留契约，简报实时读取）；loop 新增 kind/roles、默认 body 与 3/2/6/50/200 上限；cycle 必填交付物/验收，支持 blocked_by DAG 与迭代准则；新简报使用 `plan_shape = flat/loop/auto`，`plan_slices` 降级为运行时 cycles 生产者，消费者 loop 用 `cycles.from_step` 展开；澄清任意 mention 计轮；新定义 `schema_version=2` 严格校验。开关：`ANVIL_PLANNING_V2` 及子开关。
+- **Cindy 规划链路 v2（v1.66.0）**：提示词外置为随包 Markdown 模板；冷唤醒使用单次上下文包（warm 只给增量，`CLAUDE.md` 只留契约，简报实时读取）；loop 新增 kind/roles、默认 body 与 3/2/6/50/200 上限；cycle 必填交付物/验收，支持 blocked_by DAG 与迭代准则；新简报使用 `plan_shape = flat/loop/auto`，`plan_slices` 作为任务专属 Split Planner 的运行时 Cycle 生产步骤（消费者 loop 用 `cycles.from_step`）；新 workflow 禁止静态/artifact Cycle（仅旧数据只读兼容），Split Plan 发布为单事务并精确覆盖获批 Logical Step。澄清任意 mention 计轮；新定义 `schema_version=2` 严格校验。开关：`ANVIL_PLANNING_V2` 及子开关。
 - **项目清障与 cycle_key 契约（v1.67.0）**：修复进程退出 CAS、读接口授权、UTC 时间、租约/wake note/reset；前端消费 slices 读模型、展示并行 cycle、拆分 TaskDetail、类型从 OpenAPI 派生；运行状态/知识卡/归一化/环境变量收敛，删除死代码；`slice_key → cycle_key` 完成 expand–migrate–contract，公开契约只留 `cycle_key`（v1.71 起停止接受 `slice_key` 输入；DB `slice_key` 仅作 legacy 兼容别名保留）。
 - **任务交付件与问题板（v1.68.0；v1.87.7 收敛启用方式）**：每个任务新增「交付件」页签，自动聚合工作流证据、切片声明与设计产物，并支持执行角色显式登记（`anvil task deliverable add|list|update|remove`）；页面只读展示，文件经鉴权端点打开，URL 直达；最终评审收件箱/抽屉可深链到交付件页面。交付件按属性分类登记（源码/设计/问题清单/测试/产物/证据/配置，5–15 类，每任务最多 50 条），不逐文件堆叠。问题板**只在创建任务时**启用（Web 新建任务默认勾选，可取消；`anvil task create --issue-board`）；human 只负责开板，reviewer 由 Cindy 按现有角色规划，审查者独立于实现者/发现问题者；reviewer 落库后按 workflow 阶段唤醒（结果评审立即，运行中等到对应步骤，步骤已过则立即）。v1.87.7 移除了任务创建后的动态「后启用问题板」入口与 API，历史已启用任务继续可读可写。
 - **Windows 沙箱与修订 409 修复（v1.68.1）**：源码/pip Windows 安装改用绝对脚本路径启动 Job Object launcher，任务 cwd 不再需要 `import anvil`；冻结 exe 无独立 launcher 脚本时明确报错，不再静默起第二个 server。严格档标记为可选（普通任务派发只需标准档金丝雀），并补充 WSL2 一次性 provisioning 步骤。工作流修订 `requires_restart` 的 `blocked_by` 按 step_id 去重；前端把修订 409 渲染为可操作提示并自动刷新，任务详情不再因审批 409 整页卸载。
@@ -289,8 +290,7 @@ Windows 补充：
   由后端问题生命周期记录持有（`open_questions` 是只读兼容投影，不再属于简报内容字段）。
   流程强度与计划形态在简报卡确认，影响本次 workflow；工作流页只保留「高级：调整流程强度」；
   legacy `slices`（`plan_slices + 顶层 loop`）只读兼容，新确认不再产生；
-- 大型任务用 `plan_slices + loop`：切片计划步骤只产出“这一片做什么、多少轮”，不写角色；
-  v1.63.0 起新规划优先使用 step 级 loop（见 [docs/v1.63.0-release.md](docs/v1.63.0-release.md)）；`plan_slices + loop` 作为 legacy 兼容继续可用；
+- 小任务规划为 Flat Step 工作流；大型任务声明 Loop Step（Loop Body 为 Logical Step）并由任务专属 Split Planner 在运行时发布 Cycle Split Plan。`plan_slices` 是生产步骤，只产出 Cycle 划分、准入物料与首片，不写角色；新 workflow 禁止静态/显式 Cycle 列表或 artifact Cycle 预展开（仅旧数据只读兼容）。发布前精确校验每个 Cycle 覆盖全部获批 Logical Step、依赖顺序、首片、物料与 `role_overrides` 授权，发布与 Slice 实例化单事务原子完成；
 - 任务绑定的**每个角色**都必须出现在静态步骤或 loop 阶段中；
 - 执行角色需要调整 loop 结构时，执行：
 
@@ -300,7 +300,7 @@ Windows 补充：
 
   Cindy 重新提交草案；新草案待审期间，旧 loop 下的 `step plan` 会被拒绝。
 
-**v1.62 切片验收链**（`plan_slices + loop`，按依赖顺序）：
+**v1.62 切片验收链**（Flat/Loop Slice，按依赖顺序；Loop Slice 由 Split Plan 实例化）：
 
 1. **plan 门（可选）**：`plan_slices` 可设为人工门。提交后只保存 `plan_json` 并生成评审包，
    展示切片表、Brief 覆盖矩阵（每条 Brief acceptance 被切片覆盖或被显式 deferred）、
@@ -660,7 +660,7 @@ anvil runtime export <RTP-id>
 已移除或格式错误的 `ANVIL_*` 键。通过 `ANVIL_PROFILE=interactive|autonomous|ci` 选择配置档
 （显式环境变量始终优先于 profile 默认值）；旧的 shadow/no-op/deprecated 开关
 （如 `ANVIL_DISPATCH_CIRCUIT_BREAKER`、`ANVIL_INTERRUPT_POLICY_*`、`ANVIL_ROLE_RSI_EVALUATION`、
-`ANVIL_ROLE_RSI_REPLAY_L2`）已删除，设置它们会启动失败并给出迁移提示。常用项：
+`ANVIL_ROLE_RSI_REPLAY_L2`、`ANVIL_HUMAN_TODO_WRITE`）已删除，设置它们会启动失败并给出迁移提示。常用项：
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
@@ -693,7 +693,7 @@ anvil runtime export <RTP-id>
 | `ANVIL_RUN_DEAD_GRACE_SECONDS` | `60` | 常驻进程死亡后，卡在 running 的 run 回收宽限期 |
 | `ANVIL_RUN_PHASE_STALL_SECONDS` | `60` | run 卡在 `projecting` 时重新投递的宽限期 |
 | `ANVIL_AUTO_RECOVER` | `1` | 技术性失败是否自动退避重试（不 @human）；`0`=关闭 |
-| `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS` | `10` | 单步骤自动恢复次数上限 |
+| `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS` | `3` | 单步骤自动恢复次数上限（#370 收紧，避免同一 Slice 反复重读上下文） |
 | `ANVIL_AUTO_RECOVER_BACKOFF_SECONDS` | `120` | 自动恢复首次退避秒数（之后指数增长） |
 | `ANVIL_AUTO_RECOVER_MAX_BACKOFF_SECONDS` | `1800` | 自动恢复退避上限（秒） |
 | `ANVIL_DEFAULT_CONTEXT_WINDOW` | `200000` | 无法识别模型时的默认窗口 |
@@ -717,7 +717,7 @@ anvil runtime export <RTP-id>
 
 ### 4.1 工具治理 → 功能开关
 
-功能开关共 **43 项**（与配置项同源于 typed registry，含 owner/scope/consumer/test）：
+功能开关共 **42 项**（与配置项同源于 typed registry，含 owner/scope/consumer/test）：
 知识、上下文、任务隔离、工作流、协作与派遣、角色演化 / 运行时提案。以下为常用项，
 完整列表、默认值与关闭影响见 [`docs/CONFIG.md`](docs/CONFIG.md) 与「工具治理 → 功能开关」。
 
@@ -1005,8 +1005,16 @@ anvil init
 > 内部规划、设计、ADR、实现状态与问题分析文档仅本地保留，不随仓库发布
 > （`.gitignore` 已排除 `docs/adr/`、`docs/superpowers/`、`docs/design/` 等）；
 > 发布说明、CLI 参考、运维、故障排查与问题板文档随仓库发布；GLOSSARY 是本地开发者契约，不随仓库发布。
+> 本地文档通过 `dev/contracts/local_docs_digest.json` 记录版本与 SHA-256 digest（存在时校验，
+> 编辑后运行 `python dev/scripts/local_docs.py --write`）；文档/生成物漂移由
+> `python dev/scripts/check_docs_drift.py` 与 `dev/scripts/check-contracts.sh` 门禁。
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：模块边界、分层与依赖（自动生成）
+- [docs/MODULES.md](docs/MODULES.md)：模块 owner/interface/invariant 注册表（自动生成）
+- [docs/state-machine.md](docs/state-machine.md)：v1.8x 持久化最小状态、派生 readiness 与状态转换（自动生成）
+- [docs/CONFIG.md](docs/CONFIG.md)：全部 `ANVIL_*` 环境变量、profiles、功能开关与已移除开关（自动生成）
+- [docs/api-reference.md](docs/api-reference.md)：按 tag 生成的 API 参考、错误 schema 与状态转换（自动生成）
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
 - [docs/v1.87.7-release.md](docs/v1.87.7-release.md)：v1.87.7 任务执行门控、问题板收口与收件箱收敛（claim/submit/planner 门禁、创建时启用问题板、空板自动放行/人工安全结单、H6/5B、独立 board 桶与最终汇总卡、终审反馈路由）
 - [docs/v1.87.6-release.md](docs/v1.87.6-release.md)：v1.87.6 澄清问题生命周期与简报确认闭环（BriefSession、持久化接受、原子确认、结构化提问/收束、覆盖度可度量性）

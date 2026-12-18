@@ -814,7 +814,8 @@
         "tests/test_perf_soak_gate.py::test_evaluate_gate_passes_and_flags_each_regression",
         "tests/test_perf_soak_gate.py::test_v18x_context_packet_profile_is_recorded_and_gated",
         "tests/test_perf_soak_gate.py::test_run_gate_uses_injectable_runners_and_reports_checks",
-        "tests/test_perf_soak_gate.py::test_cli_validate_only_and_list"
+        "tests/test_perf_soak_gate.py::test_cli_validate_only_and_list",
+        "tests/test_perf_soak_gate.py::test_subprocess_env_isolates_runtime_data_from_workspace"
       ]
     },
     {

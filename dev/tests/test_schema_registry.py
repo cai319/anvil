@@ -7,6 +7,7 @@ seam directly and through ``db.connect``.
 from __future__ import annotations
 
 import sqlite3
+import threading
 
 import pytest
 
@@ -91,6 +92,86 @@ def test_repeated_init_schema_is_idempotent(tmp_path):
     finally:
         conn.close()
     assert state_after == state_before
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_concurrent_connect_serializes_schema_bootstrap(tmp_path, existing):
+    """Concurrent connect() calls must not race on schema creation/migration."""
+    path = str(tmp_path / "concurrent-connect.db")
+    if existing:
+        db.connect(path).close()
+    barrier = threading.Barrier(4)
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            barrier.wait(timeout=5)
+            conn = db.connect(path)
+            try:
+                assert conn.execute(
+                    "SELECT value FROM settings WHERE key='schema.version'"
+                ).fetchone() is not None
+            finally:
+                conn.close()
+        except BaseException as exc:  # noqa: BLE001 - surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert all(not thread.is_alive() for thread in threads)
+    assert errors == []
+    conn = db.connect(path)
+    try:
+        assert registry_module.migration_report(conn)["state"] == "up_to_date"
+    finally:
+        conn.close()
+
+
+def test_concurrent_init_schema_waits_on_write_lock_instead_of_failing(tmp_path):
+    """Direct init_schema() callers use immediate transactions, not lock upgrades."""
+    path = str(tmp_path / "concurrent-init.db")
+    db.connect(path).close()
+    barrier = threading.Barrier(4)
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            barrier.wait(timeout=5)
+            report = db.schema.init_schema(conn)
+            assert report["state"] == "up_to_date"
+        except BaseException as exc:  # noqa: BLE001 - surfaced below
+            errors.append(exc)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert all(not thread.is_alive() for thread in threads)
+    assert errors == []
+
+
+def test_steady_state_bootstrap_paths_do_not_open_write_transactions(tmp_path):
+    """No-op migration/expand checks must not hold SQLite write locks."""
+    path = str(tmp_path / "steady-state.db")
+    db.connect(path).close()
+    from anvil.db.v18x_expand import ensure_execution_expand
+
+    conn = db.connect(path)
+    try:
+        assert not conn.in_transaction
+        ensure_execution_expand(conn)
+        assert not conn.in_transaction
+    finally:
+        conn.close()
 
 
 def test_custom_registry_is_ordered_and_skips_applied_migrations():

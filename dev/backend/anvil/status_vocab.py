@@ -65,6 +65,27 @@ STEP_DONE_STATUSES: tuple[str, ...] = (
 )
 
 
+class CycleStatus(str, Enum):
+    """cycles.state（v1.8x Split Plan 发布时创建的物理轮次）。
+
+    ``planned`` / ``rejected`` 为只读兼容/防御态；Split Plan 发布事务只会写入
+    ``published``。Cycle 是否可执行由 readiness 派生，不落库。
+    """
+
+    planned = "planned"
+    published = "published"
+    rejected = "rejected"
+
+
+class SplitPlanStatus(str, Enum):
+    """cycle_split_plans.state（v1.8x Cycle Split Plan 生命周期）。"""
+
+    planned = "planned"
+    validated = "validated"
+    published = "published"
+    rejected = "rejected"
+
+
 class ClaimStatus(str, Enum):
     """task_role_claims.status（见 db.py 列注释）。"""
 
@@ -262,6 +283,10 @@ RUN_STATUSES: tuple[str, ...] = tuple(status.value for status in RunStatus)
 WORKFLOW_STATUSES: tuple[str, ...] = tuple(status.value for status in WorkflowStatus)
 WORKFLOW_STEP_STATUSES: tuple[str, ...] = tuple(
     status.value for status in WorkflowStepStatus)
+CYCLE_STATUSES: tuple[str, ...] = tuple(
+    status.value for status in CycleStatus)
+SPLIT_PLAN_STATUSES: tuple[str, ...] = tuple(
+    status.value for status in SplitPlanStatus)
 CLAIM_STATUSES: tuple[str, ...] = tuple(status.value for status in ClaimStatus)
 ROLE_RUNTIME_STATUSES: tuple[str, ...] = tuple(
     status.value for status in RoleRuntimeStatus)

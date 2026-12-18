@@ -118,6 +118,11 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
 | `anvil workflow explain <wf>` | 只读解释调度计划：每个 pending Slice 的 dispatch / Blocked(reason) 与资源容量分配（`dispatch-plan` 同义） |
 | `anvil slice list` / `slice show` | 只读查看 canonical Slice 生命周期与派生阻塞原因 |
 | `anvil workflow split-plan` | Split Planner 提交/发布 Cycle Split Plan；`split-context`/`split-plans` 只读契约 |
+| `anvil workflow approve` | human 批准最新 workflow revision |
+| `anvil memory ...` | 角色记忆：`append` / `search` / `compact` |
+| `anvil job ...` | 后台作业：`list` / `status` / `wait` / `retry` |
+| `anvil eval planning ...` | 离线规划评测：`snapshot` / `run` / `metrics`（本地 DB，不调真实模型） |
+| `anvil init` | 首启引导：发现运行时并确保 Cindy 助理存在 |
 | `anvil check ...` | 引擎执行的验收检查：template/run/list/show/result/logs/artifacts/cancel |
 | `anvil finding ...` | 问题板：安全 finding 的填写/提交/完成（reviewer） |
 | `anvil knowledge ...` | 角色知识：检索/索引/补全/仓库/知识卡 |
@@ -548,6 +553,9 @@ agent 会话中用以下命令填写安全 finding；human 在 Web 任务详情�
 anvil finding template                                  # 输出 finding JSON 模板 + 枚举
 anvil finding add --file finding.json [--task <id>] [--submit]
 anvil finding update <fid> --file finding.json [--task <id>]
+anvil finding withdraw <fid> [--note "..."] [--task <id>]
+anvil finding contest <fid> --note "..." [--task <id>]
+anvil finding resubmit <fid> [--task <id>]
 anvil finding submit <fid> [--task <id>]
 anvil finding list [--task <id>] [--status ...] [--severity ...] [--json]
 anvil finding show <fid> [--task <id>] [--json]
@@ -560,6 +568,9 @@ anvil finding delete <fid> [--task <id>]
 - `--task` 默认取 `ANVIL_TASK_ID`；只有 `task_reviewers` 能写入，human 也不能代填。
 - `add` 默认保存草稿；`submit` 会校验全部必填字段（风险类型/严重等级/模块/函数/文件与行号/
   前置条件/推理链/风险描述/攻击路径/触发点/PoC 状态/技术证明/修复优先级/修复建议/置信度）。
+- 作者可在 human 处置前 `withdraw` 自己 submitted 的 finding（终态 `withdrawn`，
+  不计入门禁）；reviewer 可用 `contest --note` 对他人 submitted finding 提异议并唤醒作者；
+  作者在 `changes_requested` 后用 `resubmit` 重新提交。
 - `poc_status=provided` 时 `poc` 填可复现证明；`not_verified` / `not_applicable` 时
   `poc` 必须写明豁免原因。其余 finding 字段一律必填。
 - **空问题板自动放行（v1.87.7）**：启用问题板且 0 条有效 finding（排除 `withdrawn`）、
@@ -652,6 +663,7 @@ anvil note write notes/<path>.md --content-file <file> \
 
 ```bash
 anvil role list [--json]        # 查找系统已有角色（slug/名称/状态/画像）
+anvil role gc <slug> [--retention-days N] [--limit N] [--dry-run] [--json]  # human 回收无引用发布快照
 anvil role propose --task <id> --file roles.json [--goal "..."] [--json]
 anvil role expand --brief "需要一个安全评审角色" --slug <已批准 slug> [--task <id>] [--json]
 anvil role export <slug> --version <n> [--out role-<slug>-v<n>.anvil.zip] [--json]
@@ -857,10 +869,25 @@ harness 错误红占比、可机械化占比（按 test / command / file_assert 
 ## 10. 其他命令
 
 ```bash
+anvil init [--json]                                # 首启引导：发现运行时并确保 Cindy 存在
 anvil self show | anvil whoami
 anvil self reset-context --task <id> [--reason "..."]
 anvil self edit-instruction --file instruction.md
 anvil self propose --field <field> --file proposal.json
+
+anvil memory append "<内容>" [--practice-task <id>] [--practice-run <id>] [--outcome "..."]
+  [--tags a,b] [--kind personal_lesson] [--repo <repo>] [--durable] [--force] [--json]
+anvil memory search "<关键词>" [--json]
+anvil memory compact [--role <slug>] [--dry-run] [--json]   # human 压缩角色记忆
+
+anvil job list [--kind <kind>] [--status <status>] [--task <id>] [--limit 50] [--json]
+anvil job status <job-id> [--json]
+anvil job wait <job-id> [--interval 0.5] [--timeout 300] [--json]
+anvil job retry <job-id> [--json]                  # 仅 owner 或 human
+
+anvil eval planning snapshot [--label baseline] [--json]
+anvil eval planning run --fixtures <path> | --suite <suite-id> [--db <path>] [--json]
+anvil eval planning metrics [--db <path>] [--json] # 只读本地 DB，不调真实模型
 
 anvil lesson propose "..." [--tags a,b] [--repo shared] \
   [--title "一句话结论"] [--tldr "摘要"] \
@@ -885,10 +912,15 @@ anvil lease reserve <path>... [--task <id>] [--ttl 600]
 anvil lease release <path>... [--task <id>]
 
 anvil template validate --file template.json
+anvil template create --name "..." --file template.json [--description "..."]
+anvil board validate --task <id> --tree-file wf.json [--kind workflow|role_suggestion|tasks]
 anvil board draft --task <id> --goal "..." --tree-file wf.json --kind workflow
 anvil board drafts [--task <id>]
+anvil workflow approve <workflow-id> [--json]
 anvil workflow bind-roles <workflow-id> --file binding.json
 anvil workflow contract <workflow-id> [--json]
+anvil workflow slices <workflow-id> [--json]
+anvil workflow explain <workflow-id> [--json]     # dispatch-plan 同义
 anvil workflow split-context <workflow-id> [--json]
 anvil workflow split-plan <workflow-id> --file plan.json [--publish] [--json]
 anvil workflow split-plans <workflow-id> [--json]

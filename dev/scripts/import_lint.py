@@ -41,6 +41,14 @@ from pathlib import Path
 MAX_INIT_SUBMODULES = 8
 
 # Longest matching prefix wins. Anything else under ``anvil`` is core (0).
+LAYER_NAMES: dict[int, str] = {
+    0: "core",
+    1: "infra",
+    2: "services",
+    3: "graph",
+    4: "api",
+    5: "compose",
+}
 LAYER_BY_PREFIX: dict[str, int] = {
     "anvil": 0,
     "anvil.prompts": 0,

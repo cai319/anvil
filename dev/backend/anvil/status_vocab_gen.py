@@ -12,6 +12,7 @@ from pathlib import Path
 from .status_vocab import (
     BACKGROUND_JOB_STATUSES,
     CLAIM_STATUSES,
+    CYCLE_STATUSES,
     DISPATCH_STATUSES,
     FINDING_STATUSES,
     INBOX_KIND_META,
@@ -20,6 +21,7 @@ from .status_vocab import (
     ROLE_RUNTIME_STATUSES,
     RUN_STATUSES,
     SANDBOX_JOB_STATUSES,
+    SPLIT_PLAN_STATUSES,
     TASK_ROLE_STATES,
     TASK_STATUSES,
     TERMINAL_BACKGROUND_JOB_STATUSES,
@@ -47,6 +49,8 @@ _VOCABULARIES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("RUN_STATUSES", "RunStatus", RUN_STATUSES, "run"),
     ("WORKFLOW_STATUSES", "WorkflowStatus", WORKFLOW_STATUSES, "workflow"),
     ("WORKFLOW_STEP_STATUSES", "WorkflowStepStatus", WORKFLOW_STEP_STATUSES, "step"),
+    ("CYCLE_STATUSES", "CycleStatus", CYCLE_STATUSES, "cycle"),
+    ("SPLIT_PLAN_STATUSES", "SplitPlanStatus", SPLIT_PLAN_STATUSES, "splitPlan"),
     ("CLAIM_STATUSES", "ClaimStatus", CLAIM_STATUSES, "claim"),
     (
         "ROLE_RUNTIME_STATUSES",
