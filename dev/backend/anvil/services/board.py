@@ -275,13 +275,11 @@ def _pending_draft_rows(conn: sqlite3.Connection, *, source_task: str | None,
 def _resolve_draft_todo(conn: sqlite3.Connection, draft_id: str, *, by: str,
                         now: str | None = None) -> bool:
     """Resolve the open approval todo of a draft that reached a terminal state."""
-    from . import human_todos
+    from . import human_todo_sources
 
-    todo = human_todos.get(conn, ("board_draft", draft_id, "approve"))
-    if todo is None or todo.state.value != "open":
-        return False
-    human_todos.resolve(conn, todo.id, by=by, now=now)
-    return True
+    return bool(human_todo_sources.close_open(
+        conn, object_type="board_draft", object_id=draft_id,
+        actions=("approve",), by=by, note="draft_decided", now=now))
 
 
 def _supersede_draft_todos(conn: sqlite3.Connection, draft_ids: list[str], *,
@@ -291,17 +289,16 @@ def _supersede_draft_todos(conn: sqlite3.Connection, draft_ids: list[str], *,
     Missing or already closed todos are left alone; the materialized state is
     still reconciled by ``human_todos.sync`` when the write flag is on.
     """
-    from . import human_todos
+    from . import human_todo_sources
 
     changed = 0
     for did in draft_ids:
-        todo = human_todos.get(conn, ("board_draft", did, "approve"))
-        if todo is None or todo.state.value != "open":
-            continue
-        human_todos.supersede(
-            conn, todo.id,
-            by_key=("board_draft", new_draft_id, "approve"), now=now)
-        changed += 1
+        if human_todo_sources.supersede_open(
+                conn, object_type="board_draft", object_id=did,
+                action="approve",
+                successor_key=("board_draft", new_draft_id, "approve"),
+                now=now):
+            changed += 1
     return changed
 
 

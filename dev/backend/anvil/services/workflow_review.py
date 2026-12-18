@@ -1114,8 +1114,8 @@ def gates(conn: sqlite3.Connection) -> list[dict]:
     Detection is centralised in ``services.human_wait`` (#286); the kind scope
     preserves the original inbox/caller behaviour.
     """
-    from . import human_wait
-    return human_wait.submitted_gate_steps(
+    from . import wait_catalog
+    return wait_catalog.submitted_gate_steps(
         conn, kinds=("task", "plan_slices"))
 
 

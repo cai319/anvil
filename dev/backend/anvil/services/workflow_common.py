@@ -215,9 +215,9 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
         for step in d["steps"]:
             step["accepts_task"] = str(step.get("step_id")) in accepts_ids
     # WaitFacts (#433): human_wait owns the step and workflow wait read model.
-    from . import human_wait
-    human_wait.attach_wait_facts(conn, wid, d["steps"])
-    d.update(human_wait.workflow_wait_fact(
+    from . import wait_catalog
+    wait_catalog.attach_wait_facts(conn, wid, d["steps"])
+    d.update(wait_catalog.workflow_wait_fact(
         conn, wid, task_id=str(d.get("task_id") or "")).as_fields())
     from . import slice_state
     d.update(slice_state.progress_for(conn, wid, [
@@ -308,10 +308,12 @@ def _summary_steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
         if step.get("role_slug")
         and str(step.get("status") or "") in ("running", "submitted")
     }
-    verdicts = readiness.evaluate(out, role_busy=role_busy)
+    verdicts = readiness.evaluate(
+        out, role_busy=role_busy,
+        awaiting_human=readiness.awaiting_human_ids(conn, wid, out))
     readiness.annotate_steps(out, verdicts)
-    from . import human_wait
-    human_wait.attach_wait_facts(conn, wid, out)
+    from . import wait_catalog
+    wait_catalog.attach_wait_facts(conn, wid, out)
     return out
 
 
@@ -344,8 +346,8 @@ def get_summary(conn: sqlite3.Connection, wid: str) -> dict | None:
             d[key] = str(d[key])
     steps = _summary_steps(conn, wid)
     d["steps"] = steps
-    from . import human_wait, slice_state
-    d.update(human_wait.workflow_wait_fact(
+    from . import wait_catalog, slice_state
+    d.update(wait_catalog.workflow_wait_fact(
         conn, wid, task_id=str(d.get("task_id") or "")).as_fields())
     d.update(slice_state.progress_for(conn, wid, [
         step.get("status") for step in steps

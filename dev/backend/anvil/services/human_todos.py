@@ -510,6 +510,21 @@ def expire(conn: sqlite3.Connection, key_or_id: Any = None, *, by: str | None = 
     return expired
 
 
+def expire_for_task(conn: sqlite3.Connection, task_id: str, *,
+                    by: str = "system", note: str | None = None,
+                    now: str | None = None) -> int:
+    """Expire every open HumanTodo attached to a terminal task."""
+    rows = conn.execute(
+        _SELECT + "WHERE state=? AND task_id=? ORDER BY id",
+        (HumanTodoState.OPEN.value, str(task_id))).fetchall()
+    stamp = now or now_iso()
+    expired = 0
+    for row in rows:
+        if expire(conn, row["id"], by=by, note=note, now=stamp):
+            expired += 1
+    return expired
+
+
 def list_todos(conn: sqlite3.Connection, *,
                kinds: Sequence[str | HumanTodoKind] | None = None,
                states: Sequence[str | HumanTodoState] | None = None,

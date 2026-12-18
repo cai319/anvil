@@ -22,7 +22,7 @@ logger = logging.getLogger("anvil.closeout")
 
 MAX_RECOVERY_ATTEMPTS = 3
 
-HUMAN_CODES = frozenset({"findings_not_decided"})
+HUMAN_CODES = frozenset({"findings_not_decided", "awaiting_human"})
 RECOVER_CODES = frozenset({
     "issue_board_not_completed", "deliverables_missing", "deliverables_stale",
 })

@@ -15,7 +15,7 @@ from ..util import jdumps, now_iso
 from . import context_window_policy, context_router, ledger
 from . import dispatch as dispatch_service
 from . import findings as findings_service
-from . import human_wait
+from . import wait_catalog
 from . import roles as roles_service
 from . import runs as runs_service
 from . import step_less_admission
@@ -192,7 +192,7 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
             # 非人类 mention 不能借 resume 绕过 HITL：保留 wake_note 并继续等待，
             # 等人工回复后由人工路径唤醒。显式 human 回复/mention 仍可 resume。
             if (sender not in (None, "human")
-                    and human_wait.run_wait_fact(conn, active).waiting_for_human):
+                    and wait_catalog.run_wait_fact(conn, active).waiting_for_human):
                 waiting_note = (
                     f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
                     f"{request_note}\n\n"

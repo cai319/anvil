@@ -371,6 +371,16 @@ def _atomic(conn: sqlite3.Connection):
         conn.execute(f"RELEASE {name}")
 
 
+def _close_clarification_todo(conn: sqlite3.Connection, task_id: str, *,
+                              actor: str, note: str, now: str | None = None) -> int:
+    """Close the clarification wait card through the catalogue seam."""
+    from . import human_todo_sources
+
+    return human_todo_sources.close_open(
+        conn, object_type="clarification", object_id=task_id,
+        actions=("confirm_brief", "skip_brief"), by=actor, note=note, now=now)
+
+
 # ---- 投影 -----------------------------------------------------------------
 
 
@@ -1635,6 +1645,8 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
             actor_type="human", actor=actor,
             payload={"version": version, "weight": weight_value,
                      "plan_shape": normalized.get("plan_shape")})
+        _close_clarification_todo(
+            conn, task_id, actor=actor, note="clarification_confirmed", now=now)
     conn.commit()
     project_brief(conn, task_id, normalized)
     return get_state(conn, task_id)
@@ -1689,6 +1701,8 @@ def skip(conn: sqlite3.Connection, task_id: str, *,
             payload={"version": version, "reason": reason,
                      "open_questions": unresolved_texts,
                      "unresolved_not_approved": bool(unresolved)})
+        _close_clarification_todo(
+            conn, task_id, actor=actor, note="clarification_skipped", now=now)
     conn.commit()
     return get_state(conn, task_id)
 
