@@ -62,6 +62,8 @@
 | `build_version` | `1.86.1` |
 | `conversion_required` | v4/更早为 `true`；v5 为 `false` |
 | `conversion_status` | `requires-1.8x-conversion` / `up-to-date` |
+| `migration_state` | schema/migration registry 状态：`up_to_date` / `pending` / `failed` / `requires_conversion` / `newer` |
+| `migration` | registry 摘要：`state`、`schema_version`、`current_version`、`target_version`、`applied`、`pending`、`failed` |
 
 ### 2.1 输入
 
@@ -194,10 +196,10 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 | 命令 | 1.86.1 行为 |
 |---|---|
 | `anvil --version` | `anvil 1.86.1` |
-| `anvil upgrade --check` | 报告 `current/expected/target`、`pending/newer`、`conversion_status`；v4 退出 3 并显示 `requires-1.8x-conversion` |
+| `anvil upgrade --check` | 报告 `current/expected/target`、`pending/newer`、`conversion_status`、`migration_state`；v4 退出 3 并显示 `requires-1.8x-conversion` |
 | `anvil upgrade --backup` | 仍在线的只读备份（不改 schema） |
-| `anvil upgrade --migrate` | **仅 v5 可用**；v4/更早退出 3，提示离线转换，不写库 |
-| `anvil upgrade --doctor` | integrity/schema/备份目录/运行态对账 |
+| `anvil upgrade --migrate` | **仅 v5 可用**；v4/更早退出 3，提示离线转换，不写库；报告迁移状态 |
+| `anvil upgrade --doctor` | integrity/schema/migrations/备份目录/运行态对账 |
 | `anvil migrate-1.8x` | 离线 v4→v5：`--from/--to/--dry-run/--report/--quarantine/--reconcile/--no-reconcile/--import-native-sessions/--verify-native-sessions/--json` |
 | `anvil task mention --to human` | 1.81.8 默认仅通知；执行期先角色协商/本地重试，只有真实 gating 才加 `--need-reply`（非 gating 会被降级为通知/本地恢复/角色协商，不生成阻塞待办）；正式 slice 决策用 `--decision`（仅 slice run 执行角色，L1 永不降级）；草案/审批就绪用 `--park` |
 | `anvil task mention --to a --to b --to c` | 1.83.3 `--to` 可重复：一次请求只写一条消息，每个收件人一行 delivery |
@@ -227,11 +229,11 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 | 维度 | 行为 |
 |---|---|
 | 源库 | 只读（`mode=ro` + `query_only`），转换前后校验 SHA-256 |
-| 目标库 | 独立 v5 文件；单事务写入；可丢弃重建 |
-| 版本 | 源 `schema.version<=4`；目标 `schema.version=5` + `migrate.v18x.target_version=5` |
+| 目标库 | 独立 v5 文件；单事务写入；可丢弃重建；已有无效/异源目标 fail-closed 不改写 |
+| 版本 | 源 `schema.version<=4`；目标 `schema.version=5` + `migrate.v18x.target_version=5` + `migrate.v18x.state=applied` + 源指纹 |
 | 幂等 | 重跑按源指纹 + native session 策略收敛，不重复行 |
 | 歧义 | 写入 `migration_quarantine`，不猜测 |
-| 对账 | 行数/关系/逻辑摘要；mismatch 非零退出 |
+| 对账 | 行数/关系/逻辑摘要/目标版本与迁移状态；新目标事务内对账，mismatch 回滚并清理新建目标 |
 | 凭证 | `sessions.token`、`mcp_servers.env_json` 等永不复制 |
 | native session | 默认不导入；可选 best-effort，活跃会话需 `--verify-native-sessions` |
 | Windows | UTF-8、POSIX 分隔符归一化、空格/`#`/Unicode 路径、只读 URI |
@@ -249,7 +251,8 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 
 - 契约：`tests/test_canonical_contract.py`、`tests/test_api_models_split.py`、
   `tests/api/test_task_api_split.py`、`tests/test_openapi_contract.py`
-- 迁移：`tests/test_v18x_migrate.py`、`tests/test_schema_version.py`、`tests/cli/`
+- 迁移：`tests/test_v18x_migrate.py`、`tests/test_v18x_rollback_boundary.py`、
+  `tests/test_schema_registry.py`、`tests/test_schema_version.py`、`tests/cli/`
 - 读模型：`tests/test_v18x_execution_read_model.py`、
   `tests/api/test_v18x_execution_read_model_api.py`、
   `tests/test_v18x_slices_read_model.py`

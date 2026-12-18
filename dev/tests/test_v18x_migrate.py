@@ -782,3 +782,143 @@ def test_conversion_skips_fts_dependent_triggers(tmp_path: Path):
     finally:
         check.close()
     assert "notes_fts_ai" not in names
+
+
+# ---------------------------------------------------------------------------
+# #475: fail-closed target validation, migration state, atomic reconciliation
+# ---------------------------------------------------------------------------
+
+
+def _file_bytes(path: Path) -> bytes:
+    return path.read_bytes() if path.exists() else b""
+
+
+def test_invalid_non_anvil_target_fails_closed_without_mutating_source(tmp_path):
+    source = _seed_v4(tmp_path / "v4.db")
+    target = tmp_path / "invalid-target.db"
+    conn = sqlite3.connect(str(target))
+    try:
+        conn.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY, note TEXT)")
+        conn.execute("INSERT INTO unrelated (id, note) VALUES (1, 'keep')")
+        conn.commit()
+    finally:
+        conn.close()
+    source_before = _sha(source)
+    target_before = _sha(target)
+
+    with pytest.raises(db.MigrationError, match="target"):
+        db.migrate_offline(str(source), str(target))
+
+    assert _sha(source) == source_before
+    assert _sha(target) == target_before
+    check = sqlite3.connect(str(target))
+    try:
+        assert check.execute(
+            "SELECT note FROM unrelated WHERE id=1").fetchone()[0] == "keep"
+    finally:
+        check.close()
+
+
+def test_invalid_non_sqlite_target_fails_closed(tmp_path):
+    source = _seed_v4(tmp_path / "v4.db")
+    target = tmp_path / "not-a-db.bin"
+    target.write_bytes(b"this is not a sqlite database")
+    source_before = _sha(source)
+    target_before = _sha(target)
+
+    with pytest.raises(db.MigrationError, match="target"):
+        db.migrate_offline(str(source), str(target))
+
+    assert _sha(source) == source_before
+    assert _sha(target) == target_before
+
+
+def test_target_from_a_different_source_fails_closed(tmp_path):
+    source_a = _seed_v4(tmp_path / "source-a.db")
+    source_b = _seed_v4(tmp_path / "source-b.db")
+    conn = sqlite3.connect(str(source_b))
+    try:
+        conn.execute("UPDATE tasks SET title='另一份源数据' WHERE id='T1'")
+        conn.commit()
+    finally:
+        conn.close()
+    target = tmp_path / "v5.db"
+    db.migrate_offline(str(source_b), str(target))
+    target_before = _logical_digest(target)
+    source_before = _sha(source_a)
+
+    with pytest.raises(db.MigrationError, match="target"):
+        db.migrate_offline(str(source_a), str(target))
+
+    assert _sha(source_a) == source_before
+    assert _logical_digest(target) == target_before
+
+
+def test_migration_records_state_and_reports_offline_status(tmp_path):
+    source = _seed_v4(tmp_path / "v4.db")
+    target = tmp_path / "v5.db"
+    fingerprint = _sha(source)
+
+    summary = db.migrate_offline(str(source), str(target))
+    assert summary["ok"] is True
+    state = summary["migration_state"]
+    assert state["status"] == "applied"
+    assert state["source_sha256"] == fingerprint
+    assert state["target_version"] == 5
+    assert summary["reconciliation"]["target_schema_version"] == 5
+    assert summary["reconciliation"]["migration_state"] == "applied"
+
+    conn = _connect(target)
+    try:
+        settings = {
+            row["key"]: row["value"]
+            for row in conn.execute(
+                "SELECT key, value FROM settings WHERE key LIKE 'migrate.v18x.%'")
+        }
+    finally:
+        conn.close()
+    assert settings["migrate.v18x.state"] == "applied"
+    assert settings["migrate.v18x.source_sha256"] == fingerprint
+    assert settings["migrate.v18x.target_version"] == "5"
+
+    report = v18x_migrate.offline_migration_state(target)
+    assert report["state"] == "applied"
+    assert report["source_sha256"] == fingerprint
+    assert report["target_version"] == 5
+    assert report["ok"] is True
+
+
+def test_reconciliation_failure_on_fresh_target_fails_closed(
+        tmp_path, monkeypatch):
+    source = _seed_v4(tmp_path / "v4.db")
+    target = tmp_path / "v5.db"
+    source_before = _sha(source)
+
+    monkeypatch.setattr(
+        v18x_migrate, "_apply", lambda conn, plan: {})
+    with pytest.raises(db.MigrationError, match="reconcil"):
+        db.migrate_offline(str(source), str(target))
+
+    assert _sha(source) == source_before
+    assert not target.exists()
+
+
+def test_crash_after_clone_rolls_back_target_and_rerun_converges(
+        tmp_path, monkeypatch):
+    source = _seed_v4(tmp_path / "v4.db")
+    fresh = tmp_path / "fresh.db"
+    target = tmp_path / "v5.db"
+    db.migrate_offline(str(source), str(fresh))
+
+    def boom(conn, plan):
+        raise RuntimeError("crash before derive")
+
+    monkeypatch.setattr(v18x_migrate, "_apply", boom)
+    with pytest.raises(RuntimeError, match="crash before derive"):
+        db.migrate_offline(str(source), str(target))
+    assert not target.exists()
+
+    monkeypatch.undo()
+    summary = db.migrate_offline(str(source), str(target), reconcile=True)
+    assert summary["ok"] is True
+    assert _table_snapshot(target) == _table_snapshot(fresh)

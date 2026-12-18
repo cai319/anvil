@@ -12,6 +12,7 @@ from pathlib import Path
 from .constants import (
     SCHEMA_VERSION,
     SCHEMA_VERSION_KEY,
+    TARGET_SCHEMA_VERSION,
     V18X_MIGRATE_COMMAND,
     ConversionRequiredError,
     SchemaVersionError,
@@ -403,6 +404,16 @@ def connect(path: str) -> sqlite3.Connection:
                     "reads alias them to 'terminated' (no rewrite)", legacy_failed)
             _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
             conn.commit()
+            try:
+                report = schema.migration_report(conn)
+                logger.info(
+                    "schema ready: version=%s target=%s "
+                    "migration_state=%s applied=%d pending=%d failed=%d",
+                    SCHEMA_VERSION, TARGET_SCHEMA_VERSION,
+                    report["state"], len(report["applied"]),
+                    len(report["pending"]), len(report["failed"]))
+            except Exception:  # noqa: BLE001 —— diagnostics must not block startup
+                logger.exception("failed to report schema migration state")
         except BaseException:
             try:
                 conn.rollback()

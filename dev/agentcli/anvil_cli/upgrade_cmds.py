@@ -43,6 +43,30 @@ def _upgrade_read_version(db_module, path: Path) -> int | None:
         conn.close()
 
 
+def _upgrade_migration_report(db_module, path: Path) -> dict:
+    """Read-only schema/migration report for CLI diagnostics."""
+    try:
+        report = db_module.migration_report(path)
+    except Exception as exc:  # noqa: BLE001 —— corrupt/unreadable DB reported
+        return {
+            "state": "error", "migration_state": "error",
+            "schema_version": db_module.SCHEMA_VERSION,
+            "current_version": None,
+            "target_version": getattr(
+                db_module, "TARGET_SCHEMA_VERSION", db_module.SCHEMA_VERSION),
+            "conversion_required": False,
+            "conversion_status": "error",
+            "applied": [], "pending": [], "failed": [],
+            "error": str(exc),
+        }
+    summary_keys = (
+        "state", "migration_state", "schema_version", "current_version",
+        "database_schema_version", "target_version", "conversion_required",
+        "conversion_status", "applied", "pending", "failed", "total",
+    )
+    return {key: report.get(key) for key in summary_keys}
+
+
 def _upgrade_emit(payload: dict, as_json: bool, lines: list[str]) -> None:
     if as_json:
         typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -98,6 +122,7 @@ def upgrade_cmd(
                     "requires-1.8x-conversion")
             if conversion_required else
             getattr(db_module, "V18X_CONVERSION_UP_TO_DATE", "up-to-date"))
+        migration = _upgrade_migration_report(db_module, path)
         payload = {
             "command": "check", "db": str(path), "exists": path.exists(),
             "current_version": current, "expected_version": expected,
@@ -105,6 +130,8 @@ def upgrade_cmd(
             "pending": pending, "newer": newer,
             "conversion_required": conversion_required,
             "conversion_status": conversion_status,
+            "migration_state": migration["state"],
+            "migration": migration,
             "ok": not pending and not newer,
         }
         lines = [
@@ -116,6 +143,10 @@ def upgrade_cmd(
                "migration pending" if pending else "up to date"),
             f"conversion: {conversion_status} "
             f"(schema v{current if current is not None else '?'} -> v{target})",
+            f"migrations: {migration['state']} "
+            f"(applied={len(migration['applied'])}, "
+            f"pending={len(migration['pending'])}, "
+            f"failed={len(migration['failed'])})",
         ]
         _upgrade_emit(payload, json_out, lines)
         raise typer.Exit(0 if payload["ok"] else 3)
@@ -149,11 +180,14 @@ def upgrade_cmd(
         except Exception as exc:  # noqa: BLE001 —— 迁移失败已回滚
             typer.echo(f"error: 迁移失败: {exc}", err=True)
             raise typer.Exit(1)
+        migration = _upgrade_migration_report(db_module, path)
         _upgrade_emit(
             {"command": "migrate", "db": str(path), "before": before,
-             "current_version": current, "ok": True},
+             "current_version": current, "migration_state": migration["state"],
+             "migration": migration, "ok": True},
             json_out, [f"schema: {before if before is not None else 'missing'} "
-                       f"-> {current}"])
+                       f"-> {current}",
+                       f"migrations: {migration['state']}"])
         return
 
     if doctor:
@@ -161,6 +195,7 @@ def upgrade_cmd(
         integrity = None
         current = None
         reconciliation = None
+        migration = _upgrade_migration_report(db_module, path)
         if not path.exists():
             checks.append({"name": "database", "ok": False,
                            "detail": f"missing: {path}"})
@@ -182,6 +217,13 @@ def upgrade_cmd(
                 checks.append({
                     "name": "schema", "ok": not pending and not newer,
                     "detail": f"current={current} expected={expected}"})
+                checks.append({
+                    "name": "migrations",
+                    "ok": migration["state"] == "up_to_date",
+                    "detail": (
+                        f"{migration['state']} applied={len(migration['applied'])} "
+                        f"pending={len(migration['pending'])} "
+                        f"failed={len(migration['failed'])}")})
                 try:
                     from anvil.services import reconcile as reconcile_service
                     conn = sqlite3.connect(str(path))
@@ -213,6 +255,8 @@ def upgrade_cmd(
             "command": "doctor", "db": str(path), "ok": ok,
             "integrity": integrity, "current_version": current,
             "expected_version": db_module.SCHEMA_VERSION,
+            "migration_state": migration["state"],
+            "migration": migration,
             "backups_dir": str(backups), "checks": checks,
             "reconciliation": reconciliation,
         }
