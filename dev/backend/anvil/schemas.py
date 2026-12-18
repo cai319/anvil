@@ -481,6 +481,10 @@ class WorkflowStepOut(BaseModel):
     # #33 设计步骤产物门禁：artifact spec 与最近一次共享分支校验结果。
     artifact: dict | None = None
     artifact_verification: dict | None = None
+    # #469: derived readiness for pending Slices (never persisted).
+    ready: bool = False
+    blocked_reason: str | None = None
+    blocked: dict | None = None
     # #37 可观测性：仍阻塞本 step 的委派（含 artifact 血缘）。
     blocked_by: list[StepDelegationBlockOut] = Field(default_factory=list)
     diff_stats: dict = Field(default_factory=dict)
@@ -538,6 +542,10 @@ class WorkflowSliceOut(BaseModel):
     waiting_for_human: bool = False
     waiting_reason: str | None = None
     waiting_since: str | None = None
+    # #469: derived readiness for pending Slices (Blocked(reason) oracle).
+    ready: bool = False
+    blocked_reason: str | None = None
+    blocked: dict | None = None
 
 
 class WorkflowCycleOut(BaseModel):
@@ -670,6 +678,10 @@ class WorkflowStepSummaryOut(BaseModel):
     waiting_for_human: bool = False
     waiting_reason: str | None = None
     waiting_since: str | None = None
+    # #469: derived readiness for pending Slices (never persisted).
+    ready: bool = False
+    blocked_reason: str | None = None
+    blocked: dict | None = None
 
 
 class WorkflowSummaryOut(BaseModel):

@@ -200,6 +200,7 @@ describe("buildTaskDetailWorkflowViewModel", () => {
           risk_level: "normal", updated_at: "2026-12-15T00:00:00Z",
           waiting_for_human: true, waiting_reason: "gate",
           waiting_since: "2026-12-15T01:00:00Z",
+          ready: false, blocked_reason: null, blocked: null,
         },
         {
           workflow_id: "W1", step_id: "S2", title: "验证", role_slug: "qa",
@@ -212,6 +213,7 @@ describe("buildTaskDetailWorkflowViewModel", () => {
           risk_level: "normal", updated_at: "2026-12-15T00:00:00Z",
           waiting_for_human: false, waiting_reason: null,
           waiting_since: null,
+          ready: false, blocked_reason: null, blocked: null,
         },
       ],
       done_count: 0,

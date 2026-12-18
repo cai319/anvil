@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from .. import config, run_status
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
+from ..services import durable_recovery
 from ..services import failure_taxonomy
 from ..services import leases
 from ..services import ledger
@@ -44,6 +45,23 @@ class AdvancePhases:
                 conn, row["workflow_id"], row["step_id"],
                 "lease_expired", "environment", failure_class="lease_expired",
                 daemon=self._get_daemon())
+        # #469: generic durable recovery scan for failed Slices (backoff retry
+        # or aggregated escalation + failure-closure cleanup).
+        try:
+            recovered = durable_recovery.scan_failed_slices(
+                conn, daemon=self._get_daemon())
+            if recovered.get("retried") or recovered.get("escalated"):
+                logger.info(
+                    "durable recovery retried=%s escalated=%s skipped=%s",
+                    len(recovered.get("retried") or []),
+                    len(recovered.get("escalated") or []),
+                    len(recovered.get("skipped") or []))
+        except Exception:  # noqa: BLE001 — recovery scan cannot kill advance
+            logger.exception("durable recovery scan failed")
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
         for wf in conn.execute(
                 "SELECT w.id FROM workflows w JOIN tasks t ON t.id=w.task_id "
                 "WHERE w.status='running' "

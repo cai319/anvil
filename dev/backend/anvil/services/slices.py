@@ -346,7 +346,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "SELECT rowid AS ordinal, slice_id, step_id, logical_step_id, "
             "cycle_id, cycle_key, loop_item_id, slice_kind, slice_index, "
             "is_entry_slice, title, role_slug, status, run_id, updated_at, "
-            "entry_json, acceptance_json, cycle_blocked_by_json "
+            "entry_json, acceptance_json, cycle_blocked_by_json, "
+            "depends_on_json "
             "FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
             (wid,))
     ]
@@ -360,6 +361,18 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     cycle_key_by_id = {
         str(cid): str(crow["cycle_key"])
         for cid, crow in cycle_rows.items()
+    }
+    from . import readiness
+    verdict_rows = [dict(row) for row in rows]
+    verdicts = readiness.workflow_slice_readiness(conn, wid, verdict_rows)
+    readiness.annotate_steps(verdict_rows, verdicts)
+    verdict_fields = {
+        str(row["slice_id"]): {
+            "ready": row.get("ready", False),
+            "blocked_reason": row.get("blocked_reason"),
+            "blocked": row.get("blocked"),
+        }
+        for row in verdict_rows
     }
     pending = slice_decisions.pending_for_workflow(conn, wid)
     criteria_by_step = slice_criteria.for_slices(
@@ -447,6 +460,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "cycle_spec": cycle_spec,
             # T16：slice 首轮结构化 comment 里细化后的 entry/acceptance；缺失只提醒。
             "criteria": criteria_by_step.get(slice_id),
+            **verdict_fields.get(slice_id, {
+                "ready": False, "blocked_reason": None, "blocked": None}),
             **((wait_facts.get(slice_id)
                 or wait_facts.get(str(row["step_id"] or ""))
                 or human_wait.NOT_WAITING_FACT).as_fields()),

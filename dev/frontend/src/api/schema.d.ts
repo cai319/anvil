@@ -17851,6 +17851,17 @@ export interface components {
             waiting_reason?: string | null;
             /** Waiting Since */
             waiting_since?: string | null;
+            /**
+             * Ready
+             * @default false
+             */
+            ready: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
+            /** Blocked */
+            blocked?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** WorkflowSlicesOut */
         WorkflowSlicesOut: {
@@ -18028,6 +18039,17 @@ export interface components {
             artifact_verification?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Ready
+             * @default false
+             */
+            ready: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
+            /** Blocked */
+            blocked?: {
+                [key: string]: unknown;
+            } | null;
             /** Blocked By */
             blocked_by?: components["schemas"]["StepDelegationBlockOut"][];
             /** Diff Stats */
@@ -18160,6 +18182,17 @@ export interface components {
             waiting_reason?: string | null;
             /** Waiting Since */
             waiting_since?: string | null;
+            /**
+             * Ready
+             * @default false
+             */
+            ready: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
+            /** Blocked */
+            blocked?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * WorkflowSummaryOut
