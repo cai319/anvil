@@ -23,15 +23,25 @@ export interface BoardDraftLogicalStep {
   logical_step_id?: string;
   step_id?: string;
   title?: string;
+  kind?: string;
   role?: string;
   role_slug?: string;
   meeple_slot?: string;
+  verifier_meeple?: string;
+  reviewer_meeple?: string;
   instructions?: string;
   depends_on?: string[];
   entry?: string[];
   acceptance?: string[];
   gate?: boolean;
   reviewer?: string;
+  subagent_hint?: boolean;
+}
+
+export interface BoardDraftMeepleSlot {
+  meeple_key: string;
+  label?: string;
+  description?: string;
 }
 
 /** Step-level loop 的迭代来源：from_step 或 artifact，运行时 Split Plan 产出。 */
@@ -48,6 +58,9 @@ export interface BoardDraft {
   role_suggestion_blockers?: RoleSuggestionBlocker[];
   created_by: string;
   source_task: string | null;
+  template_mode?: boolean;
+  meeple_role_binding?: Record<string, string>;
+  meeple_slots?: BoardDraftMeepleSlot[];
   tree: {
     base_workflow_id?: string;
     base_execution_no?: number;
@@ -56,10 +69,13 @@ export interface BoardDraft {
     intent?: Record<string, unknown>;
     impact?: RevisionImpact;
     leader?: string;
+    schema_version?: number;
+    meeple_slots?: BoardDraftMeepleSlot[];
+    meeple_role_binding?: Record<string, string>;
     tags?: string[];
     knowledge_repos?: (string | { repo: string; reason?: string })[];
     feedback_rules?: string[];
-    verification?: { cell: string; method: string; verifier_role?: string }[];
+    verification?: { cell: string; method: string; verifier_role?: string; verifier_meeple?: string }[];
     assessment?: string;
     missing_capabilities?: string[];
     apply_mode?: "create_bind" | "authorize";
@@ -74,8 +90,13 @@ export interface BoardDraft {
     }[];
     steps?: {
       id?: string;
+      step_id?: string;
       title?: string;
       role?: string;
+      role_slug?: string;
+      meeple_slot?: string;
+      verifier_meeple?: string;
+      reviewer_meeple?: string;
       kind?: string;
       depends_on?: string[];
       entry?: string[];
@@ -86,10 +107,13 @@ export interface BoardDraft {
       contract?: string;
       subagent_hint?: boolean;
       max_rework?: number;
+      split_plan_producer_step_id?: string;
       // step-level loop（schema_version=2）：审批页展示每个 cycle 的交付物/验收，
       // 以及该任务自定义的 loop.body Logical Step 序列。
       loop?: {
         kind?: string;
+        loop_kind?: string;
+        loop_key?: string;
         cycles?: (string | BoardDraftCycleSpec)[] | BoardDraftLoopCycles;
         concurrency?: string;
         body?: BoardDraftLogicalStep[];

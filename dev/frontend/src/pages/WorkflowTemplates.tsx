@@ -3,9 +3,11 @@ import type { WorkflowTemplate } from "../api/client";
 import { PageHeader } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { DraftDiffDialog, ImportDialog, VersionDialog } from "./workflowTemplates/WorkflowDialogs";
+import { DraftWorkflowView } from "../components/DraftWorkflowView";
 import { WorkflowEditor } from "./workflowTemplates/WorkflowEditor";
 import { WorkflowInspector } from "./workflowTemplates/WorkflowInspector";
 import { useWorkflowTemplatesWorkspace } from "./workflowTemplates/useWorkflowTemplatesWorkspace";
+import type { BoardDraft } from "../api/board";
 
 export function WorkflowTemplates() {
   const ws = useWorkflowTemplatesWorkspace();
@@ -84,11 +86,16 @@ export function WorkflowTemplates() {
           <section className="wft-canvas-wrap">
             <div className="wft-canvas" style={{ padding: 24 }}>
               <p className="error">
-                该模板使用 schema_version=2（Meeple / Logical Step），当前前端已不再支持 v2 模板。
+                该模板使用 schema_version=2（Meeple / Logical Step）；v2 模板在此页只读展示。
               </p>
               <p className="muted">
-                请改用图形模板（v1）重新导入；现有 v1 模板不受影响。v2 数据不会被自动改写。
+                请在任务审批页审阅并批准/驳回 Template 草案；v2 数据不会被自动改写。
               </p>
+              <div className="card" style={{ marginTop: 12 }}>
+                <DraftWorkflowView
+                  tree={(ws.draftSource?.tree ?? ws.definition) as unknown as BoardDraft["tree"]}
+                />
+              </div>
             </div>
           </section>
         ) : <WorkflowEditor ws={ws} />}
