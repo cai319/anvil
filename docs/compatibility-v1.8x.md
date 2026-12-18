@@ -189,6 +189,23 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 - 不变量：`anvil invariants` / `GET /system/invariants` 新增
   `slice_projection_drift`，检测 canonical Slice 与兼容投影的生命周期/坐标漂移。
 
+### 2.8 调度内核 plan→commit 与 explain（#478）
+
+- 调度器对每个 running workflow 先执行只读 `dispatch plan`（批量预取 Work Item
+  Graph、显式边、活跃 run/Slice、角色/运行时/系统容量、等待与 lease 事实），再在
+  单事务/savepoint 中提交 CAS + lease/fence + run + 事件；重复提交或竞争幂等。
+- 同一角色容量默认 1（遵守角色定义 `concurrency.max_parallel`）；独立角色/Lane/Cycle
+  在容量允许时并行；重试中的 Slice 优先于新 Slice；Lane 前置失败/待重试显式阻塞后续
+  Cycle。所有 pending 项暴露固定枚举 `Blocked(reason)`。
+- 模式：`ANVIL_SCHEDULER_DISPATCH_MODE=plan`（默认，已通过影子比对零差异后切换）、
+  `shadow`（旧调度实际执行 + 新计划只读比对，差异写入 `audit` / `scheduler.dispatch.shadow*`）、
+  `legacy`（回退旧内联调度）；布尔回滚开关 `ANVIL_SCHEDULER_PLAN_COMMIT=0` 强制回退。
+- 解释接口（只读）：`GET /api/v1/workflows/{wid}/dispatch-plan`（别名 `/explain`）
+  与 `anvil workflow explain <wf> [--json]`（别名 `workflow dispatch-plan`）；
+  `GET /workflows/{wid}` 的 `dispatch.pending` 与 `anvil step show` 复用同一计划。
+- 批量预取后查询数与 pending Slice 数无关，消除逐 Slice N+1 读取；诊断输出包含
+  dispatch 顺序、逐项原因、资源分配与影子比对报告。
+
 ## 3. CLI
 
 | 命令 | 1.86.1 行为 |

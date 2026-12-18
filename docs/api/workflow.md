@@ -8,7 +8,7 @@
 
 工作流定义、步骤/Slice 推进、修订审批、暂停/终止与上下文包。
 
-- Operations: 52
+- Operations: 54
 
 ## State transitions
 
@@ -1296,6 +1296,40 @@ Success status: `200`, content type `application/json`, schema `object`
 |---|---|---|
 | `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
+### `GET /api/v1/workflows/{wid}/dispatch-plan` — Get Dispatch Plan
+
+- Operation ID: `get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get`
+- Tags: `workflow`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+Read-only plan→commit explanation for every pending Slice (#478).
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `wid` | path | yes | `string` | - |
+
+#### Request
+
+No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `object`
+
+**Response example**
+
+```json
+{}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
 ### `GET /api/v1/workflows/{wid}/dossier` — Get Dossier
 
 - Operation ID: `get_dossier_api_v1_workflows__wid__dossier_get`
@@ -1398,6 +1432,40 @@ Success status: `200`, content type `application/json`, schema `DossierOut`
 | `status` | query | no | `string \| null` | - |
 | `limit` | query | no | `integer \| null` | - |
 | `offset` | query | no | `integer` | - |
+
+#### Request
+
+No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `object`
+
+**Response example**
+
+```json
+{}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `GET /api/v1/workflows/{wid}/explain` — Get Dispatch Plan
+
+- Operation ID: `get_dispatch_plan_api_v1_workflows__wid__explain_get`
+- Tags: `workflow`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+Read-only plan→commit explanation for every pending Slice (#478).
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `wid` | path | yes | `string` | - |
 
 #### Request
 

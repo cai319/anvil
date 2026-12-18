@@ -124,7 +124,8 @@ def emit(conn: sqlite3.Connection, event_type: str, *,
          activity_role: str | None = None,
          visibility: str | None = None,
          mirror_audit: bool = False,
-         audit_action: str | None = None) -> int:
+         audit_action: str | None = None,
+         coords_resolved: bool = False) -> int:
     """写入一条事件；可选同步写 activities 旧投影。
 
     The published surface is canonical: ``slice_id``/``cycle_id``/
@@ -132,13 +133,27 @@ def emit(conn: sqlite3.Connection, event_type: str, *,
     legacy ``step_id``/``slice_key`` arguments are only mapped into
     compatibility columns. ``strict=True`` (or :func:`publish_event`) runs the
     full catalog validation (required coordinates + payload schema).
+
+    ``coords_resolved=True`` tells the writer that the caller already resolved
+    canonical coordinates (including an intentional ``None`` cycle/loop for a
+    flat Slice), so no per-event lookup is needed (batch dispatch commit).
     """
     if correlation_id is None:
         correlation_id = request_context.get_request_id()
-    coords = _resolve_event_coords(
-        conn, workflow_id=workflow_id, step_id=step_id, slice_id=slice_id,
-        cycle_id=cycle_id, loop_item_id=loop_item_id, run_id=run_id,
-        attempt_id=attempt_id)
+    if coords_resolved:
+        coords = {
+            "slice_id": slice_id or step_id,
+            "cycle_id": cycle_id,
+            "loop_item_id": loop_item_id,
+            "attempt_id": attempt_id,
+        }
+        if coords["attempt_id"] is None and run_id:
+            coords["attempt_id"] = run_id
+    else:
+        coords = _resolve_event_coords(
+            conn, workflow_id=workflow_id, step_id=step_id, slice_id=slice_id,
+            cycle_id=cycle_id, loop_item_id=loop_item_id, run_id=run_id,
+            attempt_id=attempt_id)
     spec = event_catalog.spec_for(event_type)
     if spec is not None and spec.surface == "definition":
         # Definition events keep step_id (a definition node) but must not

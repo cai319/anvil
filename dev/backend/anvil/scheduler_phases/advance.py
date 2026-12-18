@@ -72,13 +72,13 @@ class AdvancePhases:
             wf_request_id = wf["request_id"]
 
             def starter(role, task_id, prompt, step, _wid=wid,
-                        _request_id=wf_request_id):
+                        _request_id=wf_request_id, commit=True):
                 return runs_service.create_run(
                     conn, role, task_id, prompt=prompt,
                     step_id=step["step_id"], workflow_id=_wid,
                     slice_key=step.get("cycle_key"),
                     stage=step.get("stage"), origin="step",
-                    request_id=_request_id)
+                    request_id=_request_id, commit=commit)
 
             try:
                 with request_context.request_scope(wf_request_id):

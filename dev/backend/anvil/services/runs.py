@@ -12,6 +12,7 @@ import codecs
 import hashlib
 import sqlite3
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -130,6 +131,13 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     """
     policy = str(completion_policy or (
         "turn" if origin == "rsi_reflect" else "submit"))
+    if commit:
+        # A plan commit owns the transaction; a starter that calls create_run
+        # without commit=False must not commit mid-plan.  Check sys.modules so
+        # ordinary run creation does not import the planner.
+        _planner = sys.modules.get("anvil.services.dispatch_plan")
+        if _planner is not None and _planner.in_plan_commit():
+            commit = False
     effective_cycle = cycle_key if cycle_key is not None else slice_key
     from . import role_space
 

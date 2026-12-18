@@ -155,6 +155,8 @@ export type ApiOperationId =
   | "get_default_runtime_api_v1_runtimes_default_get"
   | "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get"
   | "get_dispatch_decision_api_v1_control_dispatch_decision_get"
+  | "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get"
+  | "get_dispatch_plan_api_v1_workflows__wid__explain_get"
   | "get_dossier_api_v1_workflows__wid__dossier_get"
   | "get_draft_api_v1_board_drafts__did__get"
   | "get_entry_materials_api_v1_slices__sid__entry_materials_get"
@@ -668,6 +670,8 @@ export interface OperationRequestBodies {
   "get_default_runtime_api_v1_runtimes_default_get": never;
   "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get": never;
   "get_dispatch_decision_api_v1_control_dispatch_decision_get": never;
+  "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get": never;
+  "get_dispatch_plan_api_v1_workflows__wid__explain_get": never;
   "get_dossier_api_v1_workflows__wid__dossier_get": never;
   "get_draft_api_v1_board_drafts__did__get": never;
   "get_entry_materials_api_v1_slices__sid__entry_materials_get": never;
@@ -1169,6 +1173,8 @@ export interface OperationResponses {
   "get_default_runtime_api_v1_runtimes_default_get": components["schemas"]["DefaultRuntimeOut"];
   "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get": components["schemas"]["DeliverableCompletenessOut"];
   "get_dispatch_decision_api_v1_control_dispatch_decision_get": components["schemas"]["DispatchDecisionOut"];
+  "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get": Record<string, unknown>;
+  "get_dispatch_plan_api_v1_workflows__wid__explain_get": Record<string, unknown>;
   "get_dossier_api_v1_workflows__wid__dossier_get": components["schemas"]["DossierOut"];
   "get_draft_api_v1_board_drafts__did__get": components["schemas"]["BoardDraftOut"];
   "get_entry_materials_api_v1_slices__sid__entry_materials_get": Record<string, unknown>;
@@ -1670,6 +1676,8 @@ export interface OperationPathParams {
   "get_default_runtime_api_v1_runtimes_default_get": Record<string, never>;
   "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get": { "tid": string; };
   "get_dispatch_decision_api_v1_control_dispatch_decision_get": Record<string, never>;
+  "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get": { "wid": string; };
+  "get_dispatch_plan_api_v1_workflows__wid__explain_get": { "wid": string; };
   "get_dossier_api_v1_workflows__wid__dossier_get": { "wid": string; };
   "get_draft_api_v1_board_drafts__did__get": { "did": string; };
   "get_entry_materials_api_v1_slices__sid__entry_materials_get": { "sid": string; };
@@ -2171,6 +2179,8 @@ export interface OperationQueryParams {
   "get_default_runtime_api_v1_runtimes_default_get": Record<string, never>;
   "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get": Record<string, never>;
   "get_dispatch_decision_api_v1_control_dispatch_decision_get": { "task_id": string; "role": string; "now"?: string | null; };
+  "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get": Record<string, never>;
+  "get_dispatch_plan_api_v1_workflows__wid__explain_get": Record<string, never>;
   "get_dossier_api_v1_workflows__wid__dossier_get": { "format"?: string; };
   "get_draft_api_v1_board_drafts__did__get": Record<string, never>;
   "get_entry_materials_api_v1_slices__sid__entry_materials_get": { "attempt_id"?: string | null; };
@@ -3570,6 +3580,20 @@ export const API_OPERATIONS = {
     path: "/api/v1/control/dispatch-decision",
     tags: ["governance"],
     summary: "Get Dispatch Decision",
+    idempotency: "idempotent",
+  },
+  "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get": {
+    method: "get",
+    path: "/api/v1/workflows/{wid}/dispatch-plan",
+    tags: ["workflow"],
+    summary: "Get Dispatch Plan",
+    idempotency: "idempotent",
+  },
+  "get_dispatch_plan_api_v1_workflows__wid__explain_get": {
+    method: "get",
+    path: "/api/v1/workflows/{wid}/explain",
+    tags: ["workflow"],
+    summary: "Get Dispatch Plan",
     idempotency: "idempotent",
   },
   "get_dossier_api_v1_workflows__wid__dossier_get": {

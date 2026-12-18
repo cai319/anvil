@@ -112,6 +112,16 @@ def get_workflow(wid: str, conn=Depends(get_db),
     return _attach_pending_revision(conn, wf)
 
 
+@router.get("/workflows/{wid}/dispatch-plan", response_model=dict)
+@router.get("/workflows/{wid}/explain", response_model=dict)
+def get_dispatch_plan(wid: str, conn=Depends(get_db),
+                      auth: Auth = Depends(get_auth)):
+    """Read-only plan→commit explanation for every pending Slice (#478)."""
+    _assert_workflow_task(conn, wid, auth)
+    from ..services import dispatch_plan
+    return dispatch_plan.explain(conn, wid)
+
+
 @router.get("/workflows/{wid}/slices", response_model=WorkflowSlicesOut)
 def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     _assert_workflow_task(conn, wid, auth)
