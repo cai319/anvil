@@ -171,6 +171,13 @@ function toExecutionSliceView(slice: ExecutionSlice): ExecutionSliceView {
       detail: textOrNull(blockedSource.detail),
     } : null,
     runId: textOrNull(slice.run_id),
+    reworkInProgress: slice.rework_in_progress === true
+      && (text(slice.status) || "pending") === "pending",
+    reworkRound: numberOr(slice.rework_round, 0),
+    lastCause: textOrNull(slice.last_cause),
+    reworkCount: numberOr(slice.rework_count, 0),
+    feedback: textOrNull(slice.feedback),
+    everDone: slice.ever_done === true || isDoneStatus(slice.status),
     workingSet: workingSetView(slice),
     evidence: evidenceView(slice),
     candidate: candidateView(slice),
@@ -190,6 +197,10 @@ function toExecutionCycleView(
   const serverSliceCount = countOrNull(cycle.slice_count);
   const doneCount = serverDone
     ?? slices.filter((slice) => isDoneStatus(slice.status)).length;
+  const reworkCount = countOrNull(cycle.rework_in_progress_count)
+    ?? slices.filter((slice) => slice.reworkInProgress).length;
+  const everDoneCount = countOrNull(cycle.ever_done_count)
+    ?? slices.filter((slice) => slice.everDone).length;
   return {
     cycleId: text(cycle.cycle_id),
     cycleKey: textOrNull(cycle.cycle_key),
@@ -199,6 +210,11 @@ function toExecutionCycleView(
     status: text(cycle.status) || "pending",
     sliceCount: serverSliceCount ?? slices.length,
     doneCount,
+    everDoneCount,
+    reworkInProgressCount: reworkCount,
+    reworkRound: countOrNull(cycle.rework_round)
+      ?? slices.reduce((top, slice) => Math.max(top, slice.reworkRound), 0),
+    reworkInProgress: cycle.rework_in_progress === true || reworkCount > 0,
     entrySliceId: textOrNull(cycle.entry_slice_id),
     entryLogicalStepId: textOrNull(cycle.entry_logical_step_id),
     delivers: textList(cycle.delivers),
@@ -225,7 +241,9 @@ function executionSummary(
   if (!isRecord(data.summary)) return undefined;
   return {
     done_count: numberOr(data.summary.done_count, 0),
+    ever_done_count: countOrNull(data.summary.ever_done_count),
     total_count: numberOr(data.summary.total_count, 0),
+    rework_in_progress_count: countOrNull(data.summary.rework_in_progress_count),
     aggregate_status: text(data.summary.aggregate_status) || "pending",
   };
 }
@@ -242,6 +260,10 @@ function parseExecutionCycle(raw: Record<string, unknown>): ExecutionCycle | nul
     status: text(raw.status) || "pending",
     slice_count: numberOr(raw.slice_count, 0),
     done_count: numberOr(raw.done_count, 0),
+    ever_done_count: countOrNull(raw.ever_done_count),
+    rework_in_progress_count: countOrNull(raw.rework_in_progress_count),
+    rework_round: countOrNull(raw.rework_round),
+    rework_in_progress: raw.rework_in_progress === true,
     entry_slice_id: textOrNull(raw.entry_slice_id),
     entry_logical_step_id: textOrNull(raw.entry_logical_step_id),
     delivers: textList(raw.delivers),
@@ -268,6 +290,9 @@ function parseExecutionLoop(
     status: text(raw.status) || "pending",
     slice_count: numberOr(raw.slice_count, 0),
     done_count: numberOr(raw.done_count, 0),
+    ever_done_count: countOrNull(raw.ever_done_count),
+    rework_in_progress_count: countOrNull(raw.rework_in_progress_count),
+    rework_round: countOrNull(raw.rework_round),
     cycle_count: numberOr(raw.cycle_count, 0),
   };
 }
@@ -303,6 +328,12 @@ function parseExecutionSlice(raw: Record<string, unknown>): ExecutionSlice | nul
     recovery_count: numberOr(raw.recovery_count, 0),
     failure_reason: textOrNull(raw.failure_reason),
     next_retry_at: textOrNull(raw.next_retry_at),
+    rework_in_progress: raw.rework_in_progress === true,
+    rework_round: countOrNull(raw.rework_round),
+    last_cause: textOrNull(raw.last_cause),
+    rework_count: countOrNull(raw.rework_count),
+    feedback: textOrNull(raw.feedback),
+    ever_done: raw.ever_done === true,
     working_set_id: textOrNull(raw.working_set_id),
     working_set_version: countOrNull(raw.working_set_version),
     evidence_status: textOrNull(raw.evidence_status),
@@ -423,6 +454,16 @@ function enrichExecutionBoard(
       waitingReason: waitSource?.waiting_reason ?? null,
       waitingSince: waitSource?.waiting_since ?? null,
       cyclePhase: primaryCycle?.phase ?? null,
+      reworkInProgress: primarySlice
+        ? primarySlice.rework_in_progress
+        : slice.reworkInProgress,
+      reworkRound: primarySlice
+        ? primarySlice.rework_round
+        : slice.reworkRound,
+      lastCause: primarySlice ? primarySlice.last_cause : slice.lastCause,
+      reworkCount: primarySlice ? primarySlice.rework_count : slice.reworkCount,
+      feedback: primarySlice ? primarySlice.feedback : slice.feedback,
+      everDone: primarySlice ? primarySlice.ever_done : slice.everDone,
     };
   };
   const cycles = board.cycles.map((cycle) => {
@@ -430,6 +471,12 @@ function enrichExecutionBoard(
     return {
       ...cycle,
       phase: primaryCycle?.phase ?? null,
+      everDoneCount: primaryCycle?.ever_done_count ?? cycle.everDoneCount,
+      reworkInProgressCount: primaryCycle?.rework_in_progress_count
+        ?? cycle.reworkInProgressCount,
+      reworkRound: primaryCycle?.rework_round ?? cycle.reworkRound,
+      reworkInProgress: primaryCycle?.rework_in_progress
+        ?? cycle.reworkInProgress,
       pendingDecisionCount: primaryCycle?.pending_decision_count ?? 0,
       waitingForHuman: primaryCycle?.waiting_for_human ?? false,
       waitingReason: primaryCycle?.waiting_reason ?? null,
@@ -480,6 +527,9 @@ export function buildExecutionBoard(
     status: text(loop.status) || "pending",
     sliceCount: numberOr(loop.slice_count, 0),
     doneCount: numberOr(loop.done_count, 0),
+    everDoneCount: numberOr(loop.ever_done_count, 0),
+    reworkInProgressCount: numberOr(loop.rework_in_progress_count, 0),
+    reworkRound: numberOr(loop.rework_round, 0),
     cycleCount: numberOr(loop.cycle_count, 0),
   }));
   const summary = slicesResponse?.summary ?? cyclesResponse?.summary;

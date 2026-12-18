@@ -1504,14 +1504,22 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         if step.get("kind") == "decision" \
                 and step.get("failure_reason") == "rework_exhausted":
             by_id = {s["step_id"]: s for s in wf["steps"]}
-            for tid in step.get("on_reject") or []:
+            rework_target_ids = [str(tid) for tid in (step.get("on_reject") or [])]
+            for tid in rework_target_ids:
                 target = by_id.get(tid) or {}
                 if (target.get("status") or "") == "running":
                     raise ConflictError(
                         f"rework target {tid} is running; wait for it to finish")
+            from .rework_observability import next_rework_round
+            rework_round = next_rework_round(
+                conn, wid, rework_target_ids,
+                floor=max(
+                    (int((by_id.get(tid) or {}).get("rework_round") or 0)
+                     for tid in rework_target_ids), default=0))
+            for tid in rework_target_ids:
                 step_recovery.requeue_step(
                     conn, wid, tid, cause=step_recovery.REWORK_TARGET,
-                    now=now)
+                    rework_round=rework_round, now=now)
         requeued = step_recovery.requeue_step(
             conn, wid, step_id, cause=step_recovery.HUMAN_RETRY, now=now)
         if not requeued:

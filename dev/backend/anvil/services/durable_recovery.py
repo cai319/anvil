@@ -659,7 +659,7 @@ def reopen_closure_after_retry(
         if str(unit.get("failure_reason") or "") != UPSTREAM_FAILED:
             continue
         if step_recovery.requeue_step(
-                conn, wid, sid, cause=step_recovery.REWORK_TARGET, now=stamp):
+                conn, wid, sid, cause=step_recovery.CLOSURE_REOPEN, now=stamp):
             reopened.append(sid)
     return reopened
 

@@ -34,6 +34,9 @@ _PROJECTION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("on_reject_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("max_rework", "INTEGER NOT NULL DEFAULT 2"),
     ("rework_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_cause", "TEXT"),
+    ("rework_round", "INTEGER NOT NULL DEFAULT 0"),
+    ("ever_done", "INTEGER NOT NULL DEFAULT 0"),
     ("feedback", "TEXT"),
     ("source_step_id", "TEXT"),
     ("parent_slice_id", "TEXT"),
@@ -71,7 +74,8 @@ _SHARED_COLUMNS: tuple[str, ...] = (
     "title", "role_slug", "instructions", "depends_on_json",
     "acceptance_json", "gate", "reviewer", "contract", "failure_reason",
     "last_nudge_at", "nudge_count", "recovery_count", "next_retry_at",
-    "kind", "on_reject_json", "max_rework", "rework_count", "feedback",
+    "kind", "on_reject_json", "max_rework", "rework_count", "last_cause",
+    "rework_round", "ever_done", "feedback",
     "source_step_id", "parent_slice_id", "slice_index", "plan_json",
     "cycle_spec_json", "slice_spec_json", "slice_lock_json",
     "slice_replan_json", "diff_stats_json", "artifact_json",
@@ -119,7 +123,9 @@ def _step_sync_trigger_sql() -> str:
             definition_depends_on_json = CASE
                 WHEN workflow_slices.slice_kind='flat'
                 THEN NEW.depends_on_json
-                ELSE workflow_slices.definition_depends_on_json END
+                ELSE workflow_slices.definition_depends_on_json END,
+            ever_done = CASE WHEN NEW.status IN ('approved','skipped')
+                THEN 1 ELSE workflow_slices.ever_done END
         WHERE workflow_id=NEW.workflow_id AND slice_id=NEW.step_id;
     END
     """
@@ -149,7 +155,9 @@ def _slice_sync_trigger_sql() -> str:
             body_step_id = CASE WHEN NEW.slice_kind='loop_slice'
                 THEN NEW.logical_step_id ELSE body_step_id END,
             cycle_key = CASE WHEN NEW.slice_kind='loop_slice'
-                THEN NEW.cycle_key ELSE cycle_key END
+                THEN NEW.cycle_key ELSE cycle_key END,
+            ever_done = CASE WHEN NEW.status IN ('approved','skipped')
+                THEN 1 ELSE ever_done END
         WHERE workflow_id=NEW.workflow_id AND step_id=NEW.slice_id;
     END
     """
@@ -157,11 +165,12 @@ def _slice_sync_trigger_sql() -> str:
 
 def _ensure_sync_triggers(conn: sqlite3.Connection) -> None:
     try:
-        if _setting(conn, "schema.v18x_slice_triggers_v1") is None:
+        if _setting(conn, "schema.v18x_slice_triggers_v2") is None:
             for name in _SYNC_TRIGGERS:
                 conn.execute(f"DROP TRIGGER IF EXISTS {name}")
             conn.execute(_step_sync_trigger_sql())
             conn.execute(_slice_sync_trigger_sql())
+            _set_setting(conn, "schema.v18x_slice_triggers_v2", "1")
             if _setting(conn, "schema.v18x_slice_ssot_v1") is not None:
                 _set_setting(conn, "schema.v18x_slice_triggers_v1", "1")
         else:
@@ -307,6 +316,14 @@ def ensure_execution_expand(conn: sqlite3.Connection) -> None:
                     "cycle_blocked_by_json TEXT NOT NULL DEFAULT '[]'")
     if not _has_column(conn, "workflow_slices", "cycle_key"):
         _add_column(conn, "workflow_slices", "cycle_key TEXT")
+    if _has_column(conn, "workflow_steps", "step_id"):
+        for column, ddl in (
+            ("last_cause", "TEXT"),
+            ("rework_round", "INTEGER NOT NULL DEFAULT 0"),
+            ("ever_done", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if not _has_column(conn, "workflow_steps", column):
+                _add_column(conn, "workflow_steps", f"{column} {ddl}")
     for column, ddl in _PROJECTION_COLUMNS:
         if not _has_column(conn, "workflow_slices", column):
             _add_column(conn, "workflow_slices", f"{column} {ddl}")
@@ -427,6 +444,11 @@ def _slice_values_for_step(workflow_id: str, row: dict) -> dict:
         "max_rework": int(row.get("max_rework") if row.get("max_rework")
                           is not None else 2),
         "rework_count": int(row.get("rework_count") or 0),
+        "last_cause": row.get("last_cause"),
+        "rework_round": int(row.get("rework_round") or 0),
+        "ever_done": int(row.get("ever_done") or (
+            1 if str(row.get("status") or "") in ("approved", "skipped")
+            else 0)),
         "feedback": row.get("feedback"),
         "source_step_id": row.get("source_step_id"),
         "parent_slice_id": row.get("parent_slice_id"),
@@ -948,6 +970,9 @@ def backfill_execution_expand(conn: sqlite3.Connection, *,
         old_count += report["old_count"]
         new_count += report["new_count"]
 
+    from .v18x_rework import backfill_rework_observability
+    if _has_column(conn, "workflow_steps", "candidate_version_id"):
+        backfill_rework_observability(conn, force=True)
     _set_setting(conn, marker, str(len(workflows)))
     return {
         "skipped": False,
@@ -1092,7 +1117,8 @@ _PARITY_FIELDS: tuple[str, ...] = (
     "status", "run_id", "lease_id", "fence_token", "recovery_count",
     "failure_reason", "next_retry_at", "failure_note", "decision_authority",
     "submitted_at", "started_at", "ended_at", "kind", "slice_index",
-    "parent_slice_id", "candidate_version_id",
+    "parent_slice_id", "candidate_version_id", "last_cause", "rework_round",
+    "ever_done",
 )
 
 

@@ -165,6 +165,9 @@ async def test_loop_step_expands_to_header_and_slices(client, app):
         "concurrency": "serial",
         "slice_count": 6,
         "done_count": 0,
+        "ever_done_count": 0,
+        "rework_in_progress_count": 0,
+        "rework_round": 0,
         "pending_decision_count": 0,
     }]
 
@@ -246,6 +249,9 @@ async def test_v2_default_body_expands_to_header_and_twelve_slices(client, app):
         "concurrency": "serial",
         "slice_count": 12,
         "done_count": 0,
+        "ever_done_count": 0,
+        "rework_in_progress_count": 0,
+        "rework_round": 0,
         "pending_decision_count": 0,
     }]
     assert [c["cycle_key"] for c in body["cycles"]] == ["c1", "c2", "c3"]

@@ -8,6 +8,7 @@ import {
   cycleDisplayMeta,
   displayStepMeta,
   loopDisplayMeta,
+  reworkProgressLabel,
   waitingFactTitle,
   type WorkflowViewModelLoop,
   type WorkflowViewModelSlice,
@@ -121,7 +122,9 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               </span>
             )}
             <span className={`status tone-${tone}`}
-              title={waitingFactTitle(slice)}>{label}</span>
+              title={slice.rework_in_progress
+                ? reworkProgressLabel(slice.rework_round)
+                : waitingFactTitle(slice)}>{label}</span>
           </div>
           {slice.waiting_for_human && slice.waiting_reason && (
             <div className="muted wf-deps">
@@ -207,6 +210,12 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
           {loop.pending_decision_count > 0 && (
             <span className="muted">待决策 {loop.pending_decision_count}</span>
           )}
+          {loop.rework_in_progress_count > 0 && (
+            <span className="badge wf-rework"
+              title={`该${LOOP_TERM}有 ${loop.rework_in_progress_count} 个返工中 ${SLICE_TERM}`}>
+              {reworkProgressLabel(loop.rework_round)}
+            </span>
+          )}
           {currentCycle && (
             <span className="muted">
               当前{CYCLE_TERM} {currentCycle.title ?? currentCycle.cycle_key} · {loop.current_phase}（{loop.current_progress}）
@@ -231,6 +240,12 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                   {g.pending_decision_count > 0
                     ? ` · 待决策 ${g.pending_decision_count}` : ""}
                 </span>
+                {g.rework_in_progress_count > 0 && (
+                  <span className="badge wf-rework"
+                    title={`该迭代有 ${g.rework_in_progress_count} 个返工中 ${SLICE_TERM}`}>
+                    {reworkProgressLabel(g.rework_round)}
+                  </span>
+                )}
               </summary>
               <div className="wf-steps">{g.slices.map(renderStepRow)}</div>
             </details>

@@ -29,7 +29,9 @@ function WorkflowSummaryImpl({ workflow, taskStatus, metrics, diff, viewModel }:
   // 进度与状态计数只消费唯一 WorkflowViewModel；loop header 已排除。
   const total = viewModel.total_count;
   const done = viewModel.done_count;
-  const percent = total ? Math.round((done / total) * 100) : 0;
+  const everDone = viewModel.ever_done_count;
+  // Monotonic progress bar: historical ever-done never regresses on rework.
+  const percent = total ? Math.round((everDone / total) * 100) : 0;
   const stateLabel = workflowStatusLabel(workflow.status, taskStatus);
   const loopConcurrency = loopConcurrencyEntries(viewModel);
   const parallelLoops = loopConcurrency.filter((entry) => entry.parallel);
@@ -79,15 +81,24 @@ function WorkflowSummaryImpl({ workflow, taskStatus, metrics, diff, viewModel }:
             待决策 {viewModel.pending_decision_count}
           </span>
         )}
+        {viewModel.rework_in_progress_count > 0 && (
+          <span className="chip wf-summary-rework"
+            title="当前处于返工中的 Slice 数量（待重新执行）">
+            返工中 {viewModel.rework_in_progress_count}
+          </span>
+        )}
         {viewModel.waiting_for_human && (
           <span className="chip wf-summary-waiting"
             title={waitingFactTitle(viewModel)}>
             {WAITING_HUMAN_META.label}
           </span>
         )}
-        <div className="wf-summary-progress">
+        <div className="wf-summary-progress"
+          title={`当前完成 ${done}/${total} · 历史已执行 ${everDone}/${total}（返工重置不回退）`}>
           <span className="wf-summary-bar"><i style={{ width: `${percent}%` }} /></span>
-          <span className="wf-summary-count"><strong>{done}</strong> / {total} 步完成</span>
+          <span className="wf-summary-count">
+            当前完成 <strong>{done}</strong> / {total} 步 · 历史已执行 <strong>{everDone}</strong> / {total} 步
+          </span>
         </div>
         <div className="wf-summary-pills">
           {counts.map(({ status, count }) => (

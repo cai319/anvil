@@ -16,7 +16,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 | [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 26 | `core_contracts` |
 | [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
 | [`api`](MODULES.md#api) | HTTP API routers | API surface | 56 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
-| [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 231 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
+| [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 232 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
 | [`graph`](MODULES.md#graph) | Execution graph & orchestrator | Execution kernel | 6 | `compose`, `core_contracts`, `prompts`, `runtime_platform`, `services`, `storage` |
 | [`scheduler`](MODULES.md#scheduler) | Scheduler & maintenance phases | Scheduling | 16 | `api`, `compose`, `core_contracts`, `runtime_platform`, `services`, `storage` |
 | [`runtime_platform`](MODULES.md#runtime_platform) | Runtime, daemon & sandbox | Runtime & sandbox | 27 | `core_contracts`, `services` |
@@ -90,7 +90,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
   - Experience/knowledge scopes (repo/role/task) and quality gates are enforced before writes.
 - **Dependencies**: `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage`
 - **Dependents**: `api`, `cli`, `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`
-- **Source files**: `backend/anvil/services` (231 Python files)
+- **Source files**: `backend/anvil/services` (232 Python files)
 - **Description**: Largest domain layer: use-case logic, execution kernel and persisted state transitions behind API adapters.
 
 ## `graph` — Execution graph & orchestrator

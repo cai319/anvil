@@ -18,6 +18,9 @@ from dataclasses import dataclass
 from .. import slo_metrics
 from ..util import ConflictError
 from . import canonical_steps, leases, workflow_state
+from .rework_observability import (
+    REWORK_DECISION_CAUSE, REWORK_RESET_CAUSE, REWORK_TARGET_CAUSE,
+)
 
 # Cause constants (all recovery paths clustered by #422).
 DISPATCH_ABORTED = "dispatch_aborted"
@@ -27,10 +30,12 @@ FAILED_AUTO_RETRY = "failed_auto_retry"
 CONTEXT_REMEDIATION = "context_remediation"
 PROVIDER_AUTOHEAL = "provider_autoheal"
 HUMAN_RETRY = "human_retry"
-REWORK_DECISION = "rework_decision"
-REWORK_RESET = "rework_reset"
-REWORK_TARGET = "rework_target"
+REWORK_DECISION = REWORK_DECISION_CAUSE
+REWORK_RESET = REWORK_RESET_CAUSE
+REWORK_TARGET = REWORK_TARGET_CAUSE
 REVISION_RESTART = "revision_restart"
+# Non-rework: reopening skipped failure-closure Slices after a manual retry.
+CLOSURE_REOPEN = "closure_reopen"
 
 RELEASE = "release"
 REQUEUE = "requeue"
@@ -108,6 +113,9 @@ CAUSE_POLICIES: dict[str, CausePolicy] = {
     REWORK_TARGET: CausePolicy(
         kind=REQUEUE, status_exclude=("running",),
         allow_terminal_source=True),
+    CLOSURE_REOPEN: CausePolicy(
+        kind=REQUEUE, status_exclude=("running",),
+        allow_terminal_source=True),
     REVISION_RESTART: CausePolicy(
         kind=REQUEUE, allow_any_status=True, allow_terminal_source=True),
 }
@@ -120,10 +128,17 @@ def _fields_for_cause(
     retry: object | None,
     feedback: str | None,
     rework_count: int | None,
+    rework_round: int | None = None,
 ) -> dict[str, object]:
     if policy.kind == RELEASE:
-        return dict(_RELEASE_FIELDS)
+        fields = dict(_RELEASE_FIELDS)
+        fields["last_cause"] = cause
+        return fields
     fields = dict(_REQUEUE_FIELDS)
+    fields["last_cause"] = cause
+    if cause in (REWORK_DECISION, REWORK_RESET, REWORK_TARGET) \
+            and rework_round is not None:
+        fields["rework_round"] = max(0, int(rework_round))
     if policy.requires_retry:
         if not isinstance(retry, RetrySchedule):
             raise ValueError(
@@ -253,6 +268,7 @@ def requeue_step(
     retry: object | None = None,
     feedback: str | None = None,
     rework_count: int | None = None,
+    rework_round: int | None = None,
     details: dict | None = None,
 ) -> bool:
     """CAS one step back to ``pending`` according to the cause policy.
@@ -264,7 +280,7 @@ def requeue_step(
     policy = _policy_for(cause)
     fields = _fields_for_cause(
         cause, policy, retry=retry, feedback=feedback,
-        rework_count=rework_count)
+        rework_count=rework_count, rework_round=rework_round)
     step_row = canonical_steps.get_step_row(conn, workflow_id, step_id)
     row = None
     if step_row is not None:
