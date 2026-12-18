@@ -8,9 +8,61 @@
 
 系统元信息、版本兼容面与运维健康检查。
 
-- Operations: 4
+- Operations: 5
 
 ## Operations
+
+### `GET /api/v1/system/invariants` — Get Invariants
+
+- Operation ID: `get_invariants_api_v1_system_invariants_get`
+- Tags: `system`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+Read-only execution invariant audit (#468).
+
+Reports violating Slice/Cycle/Loop/HumanTodo objects and reasons without
+writing business state. Global across tasks, so it shares the human-only
+visibility boundary with ``GET /system/reconcile``.
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `workflow_id` | query | no | `string \| null` | filter to one workflow id |
+| `task_id` | query | no | `string \| null` | filter to one task id |
+
+#### Request
+
+No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `InvariantAuditOut`
+
+**Response example**
+
+```json
+{
+  "ok": true,
+  "checked_at": "string",
+  "filters": {
+    "key": "string"
+  },
+  "counts": {
+    "key": 1
+  },
+  "total": 1,
+  "audited": {
+    "key": 1
+  }
+}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；FastAPI 校验错误使用 `HTTPValidationError`。 |
 
 ### `GET /api/v1/system/meta` — Get Meta
 

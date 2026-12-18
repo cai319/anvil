@@ -169,6 +169,7 @@ export type ApiOperationId =
   | "get_hitl_metrics_api_v1_hitl_metrics_get"
   | "get_human_todo_api_v1_human_todos__todo_id__get"
   | "get_inbox_api_v1_inbox_get"
+  | "get_invariants_api_v1_system_invariants_get"
   | "get_issue_tracker_api_v1_tooling_issue_tracker_get"
   | "get_job_api_v1_jobs__job_id__get"
   | "get_knowledge_api_v1_me_knowledge__note_id__get"
@@ -678,6 +679,7 @@ export interface OperationRequestBodies {
   "get_hitl_metrics_api_v1_hitl_metrics_get": never;
   "get_human_todo_api_v1_human_todos__todo_id__get": never;
   "get_inbox_api_v1_inbox_get": never;
+  "get_invariants_api_v1_system_invariants_get": never;
   "get_issue_tracker_api_v1_tooling_issue_tracker_get": never;
   "get_job_api_v1_jobs__job_id__get": never;
   "get_knowledge_api_v1_me_knowledge__note_id__get": never;
@@ -1175,6 +1177,7 @@ export interface OperationResponses {
   "get_hitl_metrics_api_v1_hitl_metrics_get": components["schemas"]["HitlMetricsOut"];
   "get_human_todo_api_v1_human_todos__todo_id__get": components["schemas"]["HumanTodoOut"];
   "get_inbox_api_v1_inbox_get": components["schemas"]["InboxOut"];
+  "get_invariants_api_v1_system_invariants_get": components["schemas"]["InvariantAuditOut"];
   "get_issue_tracker_api_v1_tooling_issue_tracker_get": components["schemas"]["IssueTrackerSettingsOut"];
   "get_job_api_v1_jobs__job_id__get": components["schemas"]["BackgroundJobOut"];
   "get_knowledge_api_v1_me_knowledge__note_id__get": components["schemas"]["NoteOut"];
@@ -1672,6 +1675,7 @@ export interface OperationPathParams {
   "get_hitl_metrics_api_v1_hitl_metrics_get": Record<string, never>;
   "get_human_todo_api_v1_human_todos__todo_id__get": { "todo_id": string; };
   "get_inbox_api_v1_inbox_get": Record<string, never>;
+  "get_invariants_api_v1_system_invariants_get": Record<string, never>;
   "get_issue_tracker_api_v1_tooling_issue_tracker_get": Record<string, never>;
   "get_job_api_v1_jobs__job_id__get": { "job_id": string; };
   "get_knowledge_api_v1_me_knowledge__note_id__get": { "note_id": string; };
@@ -2169,6 +2173,7 @@ export interface OperationQueryParams {
   "get_hitl_metrics_api_v1_hitl_metrics_get": { "now"?: string | null; "since"?: string | null; "until"?: string | null; "task_id"?: string | null; };
   "get_human_todo_api_v1_human_todos__todo_id__get": Record<string, never>;
   "get_inbox_api_v1_inbox_get": Record<string, never>;
+  "get_invariants_api_v1_system_invariants_get": { "workflow_id"?: string | null; "task_id"?: string | null; };
   "get_issue_tracker_api_v1_tooling_issue_tracker_get": Record<string, never>;
   "get_job_api_v1_jobs__job_id__get": Record<string, never>;
   "get_knowledge_api_v1_me_knowledge__note_id__get": { "task_id"?: string | null; "role"?: string | null; };
@@ -3648,6 +3653,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/inbox",
     tags: ["inbox"],
     summary: "Get Inbox",
+    idempotency: "idempotent",
+  },
+  "get_invariants_api_v1_system_invariants_get": {
+    method: "get",
+    path: "/api/v1/system/invariants",
+    tags: ["system"],
+    summary: "Get Invariants",
     idempotency: "idempotent",
   },
   "get_issue_tracker_api_v1_tooling_issue_tracker_get": {

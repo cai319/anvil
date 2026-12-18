@@ -16,13 +16,13 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 | [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 22 | `core_contracts` |
 | [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
 | [`api`](MODULES.md#api) | HTTP API routers | API surface | 54 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
-| [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 200 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
+| [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 201 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
 | [`graph`](MODULES.md#graph) | Execution graph & orchestrator | Execution kernel | 6 | `compose`, `core_contracts`, `prompts`, `runtime_platform`, `services`, `storage` |
 | [`scheduler`](MODULES.md#scheduler) | Scheduler & maintenance phases | Scheduling | 16 | `api`, `compose`, `core_contracts`, `runtime_platform`, `services`, `storage` |
 | [`runtime_platform`](MODULES.md#runtime_platform) | Runtime, daemon & sandbox | Runtime & sandbox | 27 | `core_contracts`, `services` |
 | [`prompts`](MODULES.md#prompts) | Prompt templates | Prompt / context design | 1 | none |
 | [`compose`](MODULES.md#compose) | Composition root & server | Platform composition | 5 | `api`, `core_contracts`, `graph`, `scheduler`, `services`, `storage` |
-| [`cli`](MODULES.md#cli) | Anvil CLI | CLI | 30 | `core_contracts`, `services`, `storage` |
+| [`cli`](MODULES.md#cli) | Anvil CLI | CLI | 31 | `core_contracts`, `services`, `storage` |
 
 ## `core_contracts` — Core contracts & configuration
 
@@ -88,7 +88,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
   - Experience/knowledge scopes (repo/role/task) and quality gates are enforced before writes.
 - **Dependencies**: `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage`
 - **Dependents**: `api`, `cli`, `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`
-- **Source files**: `backend/anvil/services` (200 Python files)
+- **Source files**: `backend/anvil/services` (201 Python files)
 - **Description**: Largest domain layer: all use-case logic and persisted state transitions behind API adapters.
 
 ## `graph` — Execution graph & orchestrator
@@ -166,5 +166,5 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
   - CLI mutations call the same HTTP API as the UI; no private DB shortcuts.
 - **Dependencies**: `core_contracts`, `services`, `storage`
 - **Dependents**: `core_contracts`
-- **Source files**: `agentcli/anvil_cli` (30 Python files)
+- **Source files**: `agentcli/anvil_cli` (31 Python files)
 - **Description**: Command line interface package shipped with the backend.
