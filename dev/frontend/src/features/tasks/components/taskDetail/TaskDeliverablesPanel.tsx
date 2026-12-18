@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   DeliverableCompleteness, DeliverableEntries, TaskDeliverables,
 } from "../../../../app/api";
@@ -12,6 +12,10 @@ import {
   copyText, openDeliverableFile, openSafeUrl,
 } from "../../model/deliverableActions";
 import { loadPhase } from "../../../../shared/data/loadState";
+import { createRequestScope } from "../../../../shared/data/requestScope";
+import { isAbortError } from "../../../../shared/api/requestControl";
+import { useMutationGuard } from "../../../../shared/data/useMutationGuard";
+import { classifyActionFailure } from "../../../../shared/domain/actionOutcomes";
 
 const KIND_ICONS: Record<string, IconName> = {
   file: "file-text",
@@ -169,21 +173,33 @@ export function TaskDeliverablesPanel({
   const [entriesById, setEntriesById] = useState<Record<string, DeliverableEntries>>({});
   const [openEntriesId, setOpenEntriesId] = useState<string | null>(null);
 
-  const loadCompleteness = async () => {
+  const completenessScope = useRef(createRequestScope());
+  const entriesScope = useRef(createRequestScope());
+  const mutation = useMutationGuard();
+
+  const loadCompleteness = useCallback(async () => {
+    const request = completenessScope.current.begin();
     try {
-      setCompleteness(await api.getDeliverableCompleteness(taskId));
+      const next = await api.getDeliverableCompleteness(taskId, { signal: request.signal });
+      if (!request.isCurrent()) return;
+      setCompleteness(next);
     } catch (e) {
+      if (!request.isCurrent() || isAbortError(e)) return;
       setError(String(e));
     }
-  };
+  }, [taskId]);
 
   useEffect(() => {
     void loadCompleteness();
-  }, [taskId]);
+    return () => { completenessScope.current.cancel(); };
+  }, [loadCompleteness]);
+
+  useEffect(() => () => entriesScope.current.cancel(), []);
 
   const refreshAll = () => {
     onRefresh();
     void loadCompleteness();
+    entriesScope.current.cancel();
     setEntriesById({});
     setOpenEntriesId(null);
   };
@@ -191,12 +207,15 @@ export function TaskDeliverablesPanel({
   const staleRefs = new Set((completeness?.stale ?? []).map((item) => item.ref));
 
   const openFile = async (item: DeliverableViewItem) => {
+    if (mutation.isBusy(`open:${item.id}`)) return;
     setBusyId(item.id);
     setError(null);
     try {
-      await openDeliverableFile(taskId, item.id);
-    } catch (e) {
-      setError(String(e));
+      const result = await mutation.run(`open:${item.id}`, () => openDeliverableFile(taskId, item.id));
+      if (result.status === "failed") {
+        const failure = classifyActionFailure(result.error);
+        if (failure.severity !== "silent") setError(failure.message);
+      }
     } finally {
       setBusyId(null);
     }
@@ -204,27 +223,38 @@ export function TaskDeliverablesPanel({
 
   const browse = async (item: DeliverableViewItem) => {
     if (openEntriesId === item.id) {
+      entriesScope.current.cancel();
       setOpenEntriesId(null);
       return;
     }
     setOpenEntriesId(item.id);
     if (entriesById[item.id]) return;
+    setError(null);
+    const request = entriesScope.current.begin();
     try {
-      const entries = await api.listDeliverableEntries(taskId, item.id);
+      const entries = await api.listDeliverableEntries(
+        taskId, item.id, { signal: request.signal });
+      if (!request.isCurrent()) return;
       setEntriesById((prev) => ({ ...prev, [item.id]: entries }));
     } catch (e) {
+      if (!request.isCurrent() || isAbortError(e)) return;
       setError(String(e));
     }
   };
 
   const archive = async (item: DeliverableViewItem) => {
+    if (mutation.isBusy(`archive:${item.id}`)) return;
     setBusyId(item.id);
     setError(null);
     try {
-      const blob = await api.downloadDeliverableArchive(taskId, item.id);
-      saveBlob(blob, `${item.title || "deliverable"}.zip`);
-    } catch (e) {
-      setError(String(e));
+      const result = await mutation.run(
+        `archive:${item.id}`, () => api.downloadDeliverableArchive(taskId, item.id));
+      if (result.status === "ran") {
+        saveBlob(result.value, `${item.title || "deliverable"}.zip`);
+      } else if (result.status === "failed") {
+        const failure = classifyActionFailure(result.error);
+        if (failure.severity !== "silent") setError(failure.message);
+      }
     } finally {
       setBusyId(null);
     }

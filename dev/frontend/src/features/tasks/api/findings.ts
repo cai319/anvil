@@ -201,25 +201,37 @@ export type FindingSchema = Required<Schemas["FindingSchemaOut"]>;
 
 export const findingsApi = {
   // issue board / findings
-  getFindingSchema: (taskId: string): Promise<FindingSchema> =>
-    authFetch(`${BASE}/tasks/${taskId}/findings/schema`).then((r) => json<FindingSchema>(r)),
-  getFindingSummary: (taskId: string): Promise<FindingSummary> =>
-    authFetch(`${BASE}/tasks/${taskId}/findings/summary`).then((r) => json<FindingSummary>(r)),
+  getFindingSchema: (taskId: string, opts?: { signal?: AbortSignal }): Promise<FindingSchema> =>
+    authFetch(`${BASE}/tasks/${taskId}/findings/schema`, { signal: opts?.signal })
+      .then((r) => json<FindingSchema>(r)),
+  getFindingSummary: (
+    taskId: string, opts?: { signal?: AbortSignal },
+  ): Promise<FindingSummary> =>
+    authFetch(`${BASE}/tasks/${taskId}/findings/summary`, { signal: opts?.signal })
+      .then((r) => json<FindingSummary>(r)),
   listFindings: (taskId: string, params?: {
     status?: string; severity?: string; risk_type?: string; q?: string;
+    signal?: AbortSignal;
   }): Promise<FindingSummary & { items: Finding[] }> => {
+    const { signal, ...filters } = params ?? {};
     const qs = new URLSearchParams();
-    for (const [k, v] of Object.entries(params || {})) {
+    for (const [k, v] of Object.entries(filters)) {
       if (v) qs.set(k, String(v));
     }
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return authFetch(`${BASE}/tasks/${taskId}/findings${suffix}`).then((r) => json(r));
+    return authFetch(`${BASE}/tasks/${taskId}/findings${suffix}`, { signal })
+      .then((r) => json(r));
   },
-  getFinding: (taskId: string, fid: string): Promise<Finding> =>
-    authFetch(`${BASE}/tasks/${taskId}/findings/${fid}`).then((r) => json<Finding>(r)),
+  getFinding: (
+    taskId: string, fid: string, opts?: { signal?: AbortSignal },
+  ): Promise<Finding> =>
+    authFetch(`${BASE}/tasks/${taskId}/findings/${fid}`, { signal: opts?.signal })
+      .then((r) => json<Finding>(r)),
   /** finding 关联产物：显式 `finding_id` 交付件 + 该 finding 的 POC artifacts。 */
-  getFindingArtifacts: (taskId: string, fid: string): Promise<FindingArtifacts> =>
-    authFetch(`${BASE}/tasks/${taskId}/findings/${fid}/artifacts`)
+  getFindingArtifacts: (
+    taskId: string, fid: string, opts?: { signal?: AbortSignal },
+  ): Promise<FindingArtifacts> =>
+    authFetch(`${BASE}/tasks/${taskId}/findings/${fid}/artifacts`, { signal: opts?.signal })
       .then((r) => json<FindingArtifacts>(r)),
   createFinding: (taskId: string, body: FindingInput & { title: string }): Promise<Finding> =>
     req("POST", `/tasks/${taskId}/findings`, body).then((r) => json<Finding>(r)),

@@ -17,6 +17,8 @@ import { RoleAvatar } from "../../../shared/ui/RoleAvatar";
 import { Icon } from "../../../shared/ui/Icon";
 import { runStatusLabel } from "../../../shared/domain/statusPresentation";
 import { CYCLE_TERM } from "../../workflow/model/sliceModel";
+import { isAbortError } from "../../../shared/api/requestControl";
+import { createRequestScope } from "../../../shared/data/requestScope";
 
 /** 任务详情「子任务」页签：每个参与角色当前的会话状态 + 执行日志 + 历史上下文。 */
 
@@ -50,6 +52,16 @@ export function RoleSessions({
 }) {
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [runsLoaded, setRunsLoaded] = useState(false);
+  const [runsError, setRunsError] = useState<string | null>(null);
+  const [runtimesError, setRuntimesError] = useState<string | null>(null);
+  const [subagentsError, setSubagentsError] = useState<string | null>(null);
+  const [timelineErrors, setTimelineErrors] = useState<Record<string, string>>({});
+  const [manifestErrors, setManifestErrors] = useState<Record<string, string>>({});
+  const loadScopes = useRef({
+    runs: createRequestScope(), runtimes: createRequestScope(),
+    subagents: createRequestScope(), logs: createRequestScope(),
+    timelines: createRequestScope(), manifests: createRequestScope(),
+  }).current;
   const [expanded, setExpanded] = useState<string | null>(null);
   // 没有本任务 run 时仍允许展开运行时上下文（角色可能正在别的 task/slice 工作）。
   const [expandedCtx, setExpandedCtx] = useState<string | null>(null);
@@ -75,26 +87,47 @@ export function RoleSessions({
   const terminal = isTerminalTaskStatus(task.status);
   // 一次批量拉取全部角色运行时；通过共享查询缓存与任务详情/大厅去重 (#450)。
   const loadRuntimes = () => {
-    queries.roleRuntimes()
+    const request = loadScopes.runtimes.begin();
+    queries.roleRuntimes({ signal: request.signal })
       .then((rows) => {
+        if (!request.isCurrent()) return;
         const next: Record<string, RoleRuntimeStatus> = {};
         for (const rt of rows) next[rt.role_slug] = rt;
         setRuntimes((prev) => ({ ...prev, ...next }));
+        setRuntimesError(null);
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (!request.isCurrent() || isAbortError(error)) return;
+        setRuntimesError(String(error));
+      });
   };
   const load = () => {
     if (expanded) {
-      api.listRunSubagents(expanded)
-        .then((rows) => setSubagentHistory((prev) => ({ ...prev, [expanded]: rows })))
-        .catch(() => {});
+      const request = loadScopes.subagents.begin();
+      setSubagentsError(null);
+      api.listRunSubagents(expanded, { signal: request.signal })
+        .then((rows) => {
+          if (!request.isCurrent()) return;
+          setSubagentHistory((prev) => ({ ...prev, [expanded]: rows }));
+        })
+        .catch((error) => {
+          if (!request.isCurrent() || isAbortError(error)) return;
+          setSubagentsError(String(error));
+        });
     }
-    queries.taskRuns(task.id)
+    const runsRequest = loadScopes.runs.begin();
+    queries.taskRuns(task.id, { signal: runsRequest.signal })
       .then((r) => {
+        if (!runsRequest.isCurrent()) return;
         setRuns(r);
         setRunsLoaded(true);
+        setRunsError(null);
       })
-      .catch(() => setRunsLoaded(true));
+      .catch((error) => {
+        if (!runsRequest.isCurrent() || isAbortError(error)) return;
+        setRunsLoaded(true);
+        setRunsError(String(error));
+      });
     // run 列表可能带出被 @ 提到、但不在 assignees 里的角色，批量拉一次覆盖它们。
     loadRuntimes();
   };
@@ -103,10 +136,21 @@ export function RoleSessions({
     // 后台页签不发请求：切回前台后由 useLiveRefresh 的可见性补拉接管。
     if (!isPageVisible()) return;
     lastLogAtRef.current = Date.now();
-    api.getRunLog(expanded)
-      .then((r) => setLogs((prev) => ({ ...prev, [expanded]: r.exists ? r.content : "（该会话暂无日志）" })))
-      .catch(() => {});
+    const request = loadScopes.logs.begin();
+    api.getRunLog(expanded, { signal: request.signal })
+      .then((r) => {
+        if (!request.isCurrent()) return;
+        setLogs((prev) => ({ ...prev, [expanded]: r.exists ? r.content : "（该会话暂无日志）" }));
+      })
+      .catch((error) => {
+        if (!request.isCurrent() || isAbortError(error)) return;
+        setLogs((prev) => ({ ...prev, [expanded]: "（日志读取失败）" }));
+      });
   };
+
+  useEffect(() => () => {
+    for (const scope of Object.values(loadScopes)) scope.cancel();
+  }, [loadScopes]);
 
   useEffect(() => {
     if (isPageVisible()) load();
@@ -150,19 +194,52 @@ export function RoleSessions({
   const loadRunContext = (run: RunSummary) => {
     setSubTab("log");
     if (!(run.id in logs)) {
-      api.getRunLog(run.id)
-        .then((r) => setLogs((prev) => ({ ...prev, [run.id]: r.exists ? r.content : "（该会话暂无日志）" })))
-        .catch(() => setLogs((prev) => ({ ...prev, [run.id]: "（日志读取失败）" })));
+      const request = loadScopes.logs.begin();
+      api.getRunLog(run.id, { signal: request.signal })
+        .then((r) => {
+          if (!request.isCurrent()) return;
+          setLogs((prev) => ({ ...prev, [run.id]: r.exists ? r.content : "（该会话暂无日志）" }));
+        })
+        .catch((error) => {
+          if (!request.isCurrent() || isAbortError(error)) return;
+          setLogs((prev) => ({ ...prev, [run.id]: "（日志读取失败）" }));
+        });
     }
     if (!(run.id in timelines)) {
-      api.getRunTimeline(run.id)
-        .then((t) => setTimelines((prev) => ({ ...prev, [run.id]: t })))
-        .catch(() => setTimelines((prev) => ({ ...prev, [run.id]: [] })));
+      const request = loadScopes.timelines.begin();
+      api.getRunTimeline(run.id, { signal: request.signal })
+        .then((t) => {
+          if (!request.isCurrent()) return;
+          setTimelines((prev) => ({ ...prev, [run.id]: t }));
+          setTimelineErrors((prev) => {
+            if (!(run.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[run.id];
+            return next;
+          });
+        })
+        .catch((error) => {
+          if (!request.isCurrent() || isAbortError(error)) return;
+          setTimelineErrors((prev) => ({ ...prev, [run.id]: String(error) }));
+        });
     }
     if (!(run.id in manifests)) {
-      api.getRunContextManifest(run.id)
-        .then((m) => setManifests((prev) => ({ ...prev, [run.id]: m })))
-        .catch(() => setManifests((prev) => ({ ...prev, [run.id]: [] })));
+      const request = loadScopes.manifests.begin();
+      api.getRunContextManifest(run.id, undefined, { signal: request.signal })
+        .then((m) => {
+          if (!request.isCurrent()) return;
+          setManifests((prev) => ({ ...prev, [run.id]: m }));
+          setManifestErrors((prev) => {
+            if (!(run.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[run.id];
+            return next;
+          });
+        })
+        .catch((error) => {
+          if (!request.isCurrent() || isAbortError(error)) return;
+          setManifestErrors((prev) => ({ ...prev, [run.id]: String(error) }));
+        });
     }
   };
 
@@ -203,6 +280,9 @@ export function RoleSessions({
 
   return (
     <div className="role-sessions">
+      {runsError && <p className="error">会话列表加载失败：{runsError}</p>}
+      {runtimesError && <p className="error">角色运行时加载失败：{runtimesError}</p>}
+      {subagentsError && <p className="error">子代理历史加载失败：{subagentsError}</p>}
       {visibleSlugs.length === 0 && <p className="muted">该任务还没有参与角色。可在新建任务时选择成员。</p>}
       {visibleSlugs.length > 0 && (
         <>
@@ -324,7 +404,9 @@ export function RoleSessions({
                   {runStatusLabel(run.status)} · {formatClock(run.started_at)}
                 </span>
               ) : (
-                <span className="rs-run muted">{runsLoaded ? "尚无会话" : "加载中…"}</span>
+                <span className="rs-run muted">
+                  {runsError ? "会话加载失败" : runsLoaded ? "尚无会话" : "加载中…"}
+                </span>
               )}
               <span className="rs-chevron">{isOpen ? <Icon name="chevron-down" size={14} /> : <Icon name="chevron-right" size={14} />}</span>
             </button>
@@ -445,9 +527,21 @@ export function RoleSessions({
                   <button className={`small ${subTab === "timeline" ? "primary" : ""}`} onClick={() => setSubTab("timeline")}>历史上下文（时间线）</button>
                   <button className={`small ${subTab === "manifest" ? "primary" : ""}`} onClick={() => setSubTab("manifest")}>上下文来源</button>
                   <button className="small" onClick={() => {
-                    api.getRunLog(run.id)
-                      .then((r) => setLogs((prev) => ({ ...prev, [run.id]: r.exists ? r.content : "（该会话暂无日志）" })))
-                      .catch(() => {});
+                    const request = loadScopes.logs.begin();
+                    setLogs((prev) => {
+                      const next = { ...prev };
+                      delete next[run.id];
+                      return next;
+                    });
+                    api.getRunLog(run.id, { signal: request.signal })
+                      .then((r) => {
+                        if (!request.isCurrent()) return;
+                        setLogs((prev) => ({ ...prev, [run.id]: r.exists ? r.content : "（该会话暂无日志）" }));
+                      })
+                      .catch((error) => {
+                        if (!request.isCurrent() || isAbortError(error)) return;
+                        setLogs((prev) => ({ ...prev, [run.id]: "（日志读取失败）" }));
+                      });
                   }}>刷新日志</button>
                 </div>
                 {subTab === "log" && (
@@ -464,7 +558,12 @@ export function RoleSessions({
                 )}
                 {subTab === "timeline" && (
                   <ul className="rs-timeline">
-                    {(timelines[run.id] ?? []).length === 0 && <li className="muted">暂无上下文事件。</li>}
+                    {timelineErrors[run.id] && (
+                      <li className="error">上下文事件加载失败：{timelineErrors[run.id]}</li>
+                    )}
+                    {!timelineErrors[run.id] && (timelines[run.id] ?? []).length === 0 && (
+                      <li className="muted">暂无上下文事件。</li>
+                    )}
                     {(timelines[run.id] ?? []).map((ev) => (
                       <li key={ev.key}>
                         <span className="muted mono">{formatClock(ev.ts)}</span>{" "}
@@ -476,7 +575,10 @@ export function RoleSessions({
                 )}
                 {subTab === "manifest" && (
                   <div className="rs-manifest">
-                    {(manifests[run.id] ?? []).length === 0 && (
+                    {manifestErrors[run.id] && (
+                      <li className="error">上下文清单加载失败：{manifestErrors[run.id]}</li>
+                    )}
+                    {!manifestErrors[run.id] && (manifests[run.id] ?? []).length === 0 && (
                       <p className="muted">暂无上下文清单（历史 run 可能未记录）。</p>
                     )}
                     {(manifests[run.id] ?? []).map((m) => (

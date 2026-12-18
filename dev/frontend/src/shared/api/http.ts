@@ -225,7 +225,10 @@ export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Pro
   return response;
 }
 
-export function req(method: string, path: string, body?: unknown, role?: string): Promise<Response> {
+export function req(
+  method: string, path: string, body?: unknown, role?: string,
+  opts?: { signal?: AbortSignal },
+): Promise<Response> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = getSessionToken();
   if (token) headers["X-Anvil-Session"] = token;
@@ -234,6 +237,7 @@ export function req(method: string, path: string, body?: unknown, role?: string)
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal: opts?.signal,
   }).then((response) => {
     // Successful mutations invalidate the shared lists they can change, so the
     // page's own post-mutation refresh cannot read a stale cached value.

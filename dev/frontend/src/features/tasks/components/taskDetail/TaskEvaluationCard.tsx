@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api, type Role, type RoleEvaluation, type TaskEvaluations,
 } from "../../../../app/api";
 import { Icon } from "../../../../shared/ui/Icon";
+import { isAbortError } from "../../../../shared/api/requestControl";
+import { createRequestScope } from "../../../../shared/data/requestScope";
 import { RoleAvatar } from "../../../../shared/ui/RoleAvatar";
 import {
   HUMAN_COMMENT_MAX, HUMAN_SCORE_ANCHORS, annotationSubmission,
@@ -289,29 +291,41 @@ export function TaskEvaluationCard({
   const [data, setData] = useState<TaskEvaluations | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [flagsError, setFlagsError] = useState<string | null>(null);
+  const flagsScope = useRef(createRequestScope());
+  const loadScope = useRef(createRequestScope());
 
   useEffect(() => {
-    let cancelled = false;
-    api.listFeatureFlags()
+    const request = flagsScope.current.begin();
+    setFlagsError(null);
+    api.listFeatureFlags({ signal: request.signal })
       .then((result) => {
-        if (!cancelled) setFlags(result.flags);
+        if (!request.isCurrent()) return;
+        setFlags(result.flags);
       })
-      .catch(() => {
-        // Flag lookup failed: stay off rather than exposing an unrequested UI.
-        if (!cancelled) setFlags([]);
+      .catch((err) => {
+        if (!request.isCurrent() || isAbortError(err)) return;
+        // Flag lookup failed: stay off rather than exposing an unrequested UI,
+        // but keep an explicit error instead of silently pretending "off".
+        setFlags([]);
+        setFlagsError(String(err));
       });
-    return () => { cancelled = true; };
+    return () => { flagsScope.current.cancel(); };
   }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const request = loadScope.current.begin();
     try {
-      setData(await api.getTaskEvaluations(taskId));
+      const result = await api.getTaskEvaluations(taskId, { signal: request.signal });
+      if (!request.isCurrent()) return;
+      setData(result);
     } catch (e) {
+      if (!request.isCurrent() || isAbortError(e)) return;
       setError(String(e));
     } finally {
-      setLoading(false);
+      if (request.isCurrent()) setLoading(false);
     }
   }, [taskId]);
 
@@ -325,9 +339,17 @@ export function TaskEvaluationCard({
     void load();
   }, [uiEnabled, load]);
 
+  useEffect(() => () => {
+    flagsScope.current.cancel();
+    loadScope.current.cancel();
+  }, []);
+
   // Loading the flags, the read-only UI flag being off, or a terminated task
   // renders nothing. Termination is not a completion, so there is no score to
   // show (the backend reports eligible=false and returns no rows).
+  if (flagsError && flags === null) {
+    return <p className="error eval-error">功能开关加载失败：{flagsError}</p>;
+  }
   if (!uiEnabled) return null;
   if (data && data.eligible === false) return null;
   // Do not reserve vertical space while the first read is in flight.

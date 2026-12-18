@@ -3,6 +3,8 @@ export * from "./vocabulary";
 export * from "./transitions";
 export * from "./labels";
 export * from "./readiness";
+export * from "./actionOutcomes";
+export * from "./gateReview";
 export {
   DECISION_LABELS,
   TASK_REVIEW_BADGE,

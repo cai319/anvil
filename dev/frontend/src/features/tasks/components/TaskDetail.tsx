@@ -81,7 +81,12 @@ export function TaskDetail({ id }: { id: string }) {
         />
       )}
       {tab === "subtasks" && (
-        <SubtasksPanel items={model.children} onChanged={() => { void model.refreshChildren(); }} />
+        <SubtasksPanel
+          items={model.children}
+          error={model.childrenError}
+          onChanged={() => { void model.refreshChildren(); }}
+          onRetry={() => { void model.refreshChildren(); }}
+        />
       )}
       {tab === "runtime" && (
         <div className="task-runtime-tab">

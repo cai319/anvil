@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../../../app/api";
 import { queries } from "../../../../app/queries";
 import { isAbortError } from "../../../../shared/api/requestControl";
@@ -6,6 +6,9 @@ import type { WorkflowContract } from "../../../workflow/api/workflows";
 import { Icon } from "../../../../shared/ui/Icon";
 import { formatDateTime } from "../../../../shared/ui/time";
 import { shouldShowContractPanel, workflowContractView } from "../../../workflow/model/workflowContract";
+import { createRequestScope } from "../../../../shared/data/requestScope";
+import { useMutationGuard } from "../../../../shared/data/useMutationGuard";
+import { classifyActionFailure } from "../../../../shared/domain/actionOutcomes";
 import type { TaskDetailModel } from "../../hooks/useTaskDetailData";
 
 /**
@@ -28,16 +31,27 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
   ), [roles]);
 
   const taskId = model.id;
-  const loadContract = useCallback(async (signal?: AbortSignal): Promise<void> => {
+  const contractScope = useRef(createRequestScope());
+  const mutation = useMutationGuard();
+  const loadContract = useCallback(async (
+    force = false,
+  ): Promise<void> => {
     if (!wid) return;
     setLoading(true);
     setLoadError(null);
+    const request = contractScope.current.begin();
     try {
-      setContract(await queries.workflowContract(taskId, wid, { signal }));
+      const next = await queries.workflowContract(taskId, wid, {
+        signal: request.signal,
+        maxAgeMs: force ? -1 : undefined,
+      });
+      if (!request.isCurrent()) return;
+      setContract(next);
     } catch (error) {
-      if (!isAbortError(error)) setLoadError(String(error));
+      if (!request.isCurrent() || isAbortError(error)) return;
+      setLoadError(String(error));
     } finally {
-      setLoading(false);
+      if (request.isCurrent()) setLoading(false);
     }
   }, [taskId, wid]);
 
@@ -46,10 +60,12 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
     setLoadError(null);
     setActionError(null);
     setRejectReason("");
-    if (!wid || isViewingHistory) return undefined;
-    const controller = new AbortController();
-    void loadContract(controller.signal);
-    return () => controller.abort();
+    if (!wid || isViewingHistory) {
+      contractScope.current.cancel();
+      return undefined;
+    }
+    void loadContract();
+    return () => contractScope.current.cancel();
   }, [wid, isViewingHistory, loadContract]);
 
   const view = useMemo(() => workflowContractView(contract), [contract]);
@@ -61,31 +77,33 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
     void refreshWorkflow();
   };
 
-  const approve = async (): Promise<void> => {
-    setBusy("approve");
+  const act = async (
+    kind: "approve" | "reject",
+    fn: () => Promise<WorkflowContract>,
+  ): Promise<void> => {
+    if (mutation.isBusy("contract")) return;
+    setBusy(kind);
     setActionError(null);
     try {
-      applyResult(await api.approveWorkflowRevision(wid));
-    } catch (error) {
-      setActionError(`批准失败：${String(error)}`);
+      const result = await mutation.run("contract", fn);
+      if (result.status === "skipped") return;
+      if (result.status === "failed") {
+        const failure = classifyActionFailure(result.error);
+        if (failure.severity !== "silent") {
+          setActionError(`${kind === "approve" ? "批准" : "驳回"}失败：${failure.message}`);
+        }
+        return;
+      }
+      applyResult(result.value);
+      if (kind === "reject") setRejectReason("");
     } finally {
       setBusy(null);
     }
   };
 
-  const reject = async (): Promise<void> => {
-    setBusy("reject");
-    setActionError(null);
-    try {
-      applyResult(await api.rejectWorkflowRevision(
-        wid, rejectReason.trim() || undefined));
-      setRejectReason("");
-    } catch (error) {
-      setActionError(`驳回失败：${String(error)}`);
-    } finally {
-      setBusy(null);
-    }
-  };
+  const approve = (): Promise<void> => act("approve", () => api.approveWorkflowRevision(wid));
+  const reject = (): Promise<void> => act("reject", () => api.rejectWorkflowRevision(
+    wid, rejectReason.trim() || undefined));
 
   // 历史执行视图只读；契约只属于当前 revision。
   if (!displayWorkflow || isViewingHistory) return null;
@@ -127,7 +145,7 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
         {loadError && (
           <p className="error" data-testid="contract-load-error">
             契约加载失败：{loadError}
-            <button className="small" onClick={() => void loadContract()}>重试</button>
+            <button className="small" onClick={() => void loadContract(true)}>重试</button>
           </p>
         )}
         {actionError && (

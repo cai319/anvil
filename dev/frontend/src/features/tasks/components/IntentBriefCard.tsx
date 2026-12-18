@@ -28,6 +28,8 @@ import {
   type ClarificationLedgerDeltas,
 } from "../model/clarifyLedger";
 import { CoverageWarningNotice } from "./ClarificationScopeControls";
+import { isAbortError } from "../../../shared/api/requestControl";
+import { createRequestScope } from "../../../shared/data/requestScope";
 
 const WEIGHT_LABEL: Record<WorkflowWeight, string> = {
   light: "轻量",
@@ -225,6 +227,9 @@ export function IntentBriefCard({
   const lastScope = useRef("");
   // 简报展开时才取字段 diff；只用来高亮 assumptions/risks，不展示问答记录。
   const [briefDeltas, setBriefDeltas] = useState<ClarificationBriefDelta[]>([]);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
+  const ledgerScope = useRef(createRequestScope());
+  const validationScope = useRef(createRequestScope());
   // 编辑时由后端 validate 返回权威门控；前端只做 JSON 语法预检。
   const [draftValidation, setDraftValidation] = useState<{
     key: string;
@@ -237,17 +242,21 @@ export function IntentBriefCard({
 
   useEffect(() => {
     if (!state || !expanded) return;
-    let cancelled = false;
-    api.getClarificationLedger(state.task_id)
+    const request = ledgerScope.current.begin();
+    setLedgerError(null);
+    api.getClarificationLedger(state.task_id, { signal: request.signal })
       .then((ledger: ClarificationLedgerDeltas) => {
-        if (cancelled) return;
+        if (!request.isCurrent()) return;
         setBriefDeltas([
           ...(ledger.unattached_brief_changes ?? []),
           ...ledger.rounds.flatMap((round) => round.brief_changes ?? []),
         ]);
       })
-      .catch(() => { if (!cancelled) setBriefDeltas([]); });
-    return () => { cancelled = true; };
+      .catch((error) => {
+        if (!request.isCurrent() || isAbortError(error)) return;
+        setLedgerError(String(error));
+      });
+    return () => { ledgerScope.current.cancel(); };
   }, [expanded, state?.task_id, state?.brief_version]);
 
   useEffect(() => {
@@ -268,7 +277,7 @@ export function IntentBriefCard({
       return;
     }
     if (!isJsonObject(draftText)) return;
-    let cancelled = false;
+    const request = validationScope.current.begin();
     const timer = setTimeout(() => {
       let parsed: IntentBrief;
       try {
@@ -279,21 +288,22 @@ export function IntentBriefCard({
       api.validateClarificationDraft(state.task_id, briefContentOnly(parsed), {
         weight,
         plan_shape: planShape,
+        signal: request.signal,
       })
         .then((result) => {
-          if (cancelled) return;
+          if (!request.isCurrent()) return;
           setDraftValidation({ key: draftKey, state: result });
           setDraftValidationError(null);
         })
         .catch((e) => {
-          if (cancelled) return;
+          if (!request.isCurrent() || isAbortError(e)) return;
           setDraftValidation(null);
           setDraftValidationError({ key: draftKey, message: String(e) });
         });
     }, 150);
     return () => {
-      cancelled = true;
       clearTimeout(timer);
+      validationScope.current.cancel();
     };
   }, [editing, state?.task_id, draftKey]);
 
@@ -656,6 +666,9 @@ export function IntentBriefCard({
             highlightAssumptions={changedBriefItems(briefDeltas, "assumptions")}
             highlightRisks={changedBriefItems(briefDeltas, "risks")}
           />
+          {ledgerError && (
+            <p className="error small">简报变更记录加载失败：{ledgerError}</p>
+          )}
 
           {/* #462：覆盖缺口只在展开的澄清记录详情中展示，不占顶部与最终稿并排。 */}
           <CoverageWarningNotice
