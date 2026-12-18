@@ -69,6 +69,13 @@ def _candidate(*, content, title="标题", tldr="摘要", repo="repo-a",
     return item
 
 
+@pytest.fixture(autouse=True)
+def _shadow_default(monkeypatch):
+    # These tests pin the shadow decision contract; default enforce is covered
+    # by test_lesson_intake / test_lesson_consolidation_pool / #484 tests.
+    monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "shadow")
+
+
 @pytest.fixture
 def conn(tmp_path):
     c = db.connect(str(tmp_path / "consolidation.db"))

@@ -681,8 +681,8 @@ KNOWLEDGE_BINDING_GAP = float(_env("ANVIL_KNOWLEDGE_BINDING_GAP", "0.15"))
 # 共享经验软阈值：只统计 approved + active + ready；达到后仅提示复审，不阻断批准。
 SHARED_LESSON_SOFT_CAP = int(_env("ANVIL_SHARED_LESSON_SOFT_CAP", "80"))
 # 共享经验检索模式：legacy（旧选法）| shadow（注入旧结果、记录新候选）| relevance（注入新结果）。
-# 首版默认 shadow；人工对比候选集后仅改配置即可切到 relevance。
-LESSON_RETRIEVAL_MODE = _env("ANVIL_LESSON_RETRIEVAL_MODE", "shadow").strip().lower()
+# v1.88.0 默认 relevance（作用域/质量门修好后默认开启）；设为 shadow/legacy 可回滚。
+LESSON_RETRIEVAL_MODE = _env("ANVIL_LESSON_RETRIEVAL_MODE", "relevance").strip().lower()
 LESSON_RETRIEVAL_LIMIT = int(_env("ANVIL_LESSON_RETRIEVAL_LIMIT", "4"))
 LESSON_RETRIEVAL_BUDGET_CHARS = int(
     _env("ANVIL_LESSON_RETRIEVAL_BUDGET_CHARS", "1500"))
@@ -693,11 +693,12 @@ LESSON_RETRIEVAL_MIN_SCORE = float(
 LESSON_RETRIEVAL_EVENT_RETENTION_DAYS = int(
     _env("ANVIL_LESSON_RETRIEVAL_EVENT_RETENTION_DAYS", "30"))
 # 共享经验整合（#322 L2）：shadow 只做决策与审计，enforce 才会由薄 apply 写库。
-# 回滚方式：环境变量 ANVIL_LESSON_CONSOLIDATION_MODE=shadow + 重启。
+# v1.88.0 默认 enforce（作用域/质量门修好后默认开启）；回滚方式：
+# 环境变量 ANVIL_LESSON_CONSOLIDATION_MODE=shadow + 重启。
 # 不登记到 services.features.FLAGS：该表只接受布尔开关，而这里是
 # shadow|enforce 字符串模式，布尔转换会把模式误写成 True/False。
 LESSON_CONSOLIDATION_MODE = _env(
-    "ANVIL_LESSON_CONSOLIDATION_MODE", "shadow").strip().lower()
+    "ANVIL_LESSON_CONSOLIDATION_MODE", "enforce").strip().lower()
 # 工具页「功能开关」的动态布尔镜像：默认跟随上面的环境变量模式；开关切换时
 # features 会同步回 LESSON_CONSOLIDATION_MODE，避免两个来源分叉。
 LESSON_CONSOLIDATION_ENFORCE = (
@@ -749,8 +750,9 @@ PLANNING_V2 = _env("ANVIL_PLANNING_V2", "1") != "0"
 CLARIFY_ROUNDS_ANY_MENTION = PLANNING_V2 and _env(
     "ANVIL_CLARIFY_ROUNDS_ANY_MENTION", "0") == "1"
 
-# v1.50 角色 RSI：默认全关，按角色试点后开启（见 docs/v1.50-role-rsi.md）。
-ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "0") == "1"
+# v1.50 角色 RSI：v1.88.0 起默认开启（仍需角色 definition.rsi.enabled）；
+# 设置为 ANVIL_ROLE_RSI=0 可整体回滚。
+ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "1") == "1"
 # v1.85 ticket 03: shadow role execution evaluation (compute + persist).
 # Default off; opening it never changes task status or review behavior.
 ROLE_EVALUATION_ENABLED = _env("ANVIL_ROLE_EVALUATION", "0") == "1"
@@ -888,13 +890,12 @@ CONTEXT_HANDOFF_MAX_CHARS = max(
 # v1.8x #291：显式验收步骤（accepts_task）。默认关闭：批准终止 decision 步骤
 # 仍按旧路径收口到任务级最终评审。
 ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"
-# #337 migration switch: pinned snapshot read path. Publish an initial snapshot
-# for each Role (#331) before enabling; then every run resolves and records one
+# #337/#484: pinned snapshot read path. Every run resolves and records one
 # published snapshot at creation and fails closed if it is missing or its
-# digest does not match. Default off: unmigrated deployments keep the current
-# live-file read path.
+# digest does not match. Default on in v1.88.0; set ANVIL_ROLE_SNAPSHOT_PINNING=0
+# only as a rollback switch. Existing unpinned records are migration-only.
 ROLE_SNAPSHOT_PINNING_ENABLED = _env(
-    "ANVIL_ROLE_SNAPSHOT_PINNING", "0") == "1"
+    "ANVIL_ROLE_SNAPSHOT_PINNING", "1") == "1"
 # #345: a published snapshot stores a bounded retrieval index of the Role's
 # notes and the shared lessons visible to it. The cap keeps snapshot storage
 # bounded on very large knowledge bases; rows are ordered deterministically and

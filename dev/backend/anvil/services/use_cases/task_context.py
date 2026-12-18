@@ -7,18 +7,27 @@ from .principal import Principal
 
 
 def auth_run_context(conn, principal: Principal | None, tid: str) -> dict:
-    """Current run-level session's run/slice/step, or empty for humans."""
-    empty = {"run_id": None, "slice_key": None, "step_id": None}
+    """Current run-level session's run/slice/step, or empty for humans.
+
+    ``stage`` / ``origin`` / ``workflow_id`` describe the run phase so callers
+    can separate pre-execution L1 interaction (clarify/planning) from
+    execution-period autonomy (#479).
+    """
+    empty = {"run_id": None, "slice_key": None, "step_id": None,
+             "stage": None, "origin": None, "workflow_id": None}
     if principal is None or principal.test_bypass or not principal.run_id:
         return empty
     row = conn.execute(
-        "SELECT task_id, cycle_key, step_id FROM runs WHERE id=?",
-        (principal.run_id,)).fetchone()
+        "SELECT task_id, cycle_key, step_id, stage, origin, workflow_id "
+        "FROM runs WHERE id=?", (principal.run_id,)).fetchone()
     if row is None or row["task_id"] != tid:
         return empty
     return {"run_id": principal.run_id,
             "slice_key": row["cycle_key"],
-            "step_id": row["step_id"]}
+            "step_id": row["step_id"],
+            "stage": row["stage"],
+            "origin": row["origin"],
+            "workflow_id": row["workflow_id"]}
 
 
 def held_conflict(conn, tid: str, principal: Principal | None,

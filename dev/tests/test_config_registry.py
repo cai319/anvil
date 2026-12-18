@@ -233,7 +233,7 @@ def test_profiles_switch_effective_defaults_and_explicit_env_wins():
     assert interactive["auto_dispatch"] is False
     assert interactive["backup"] is True
     assert interactive["sandbox"] == "enforce"
-    assert interactive["lesson_mode"] == "shadow"
+    assert interactive["lesson_mode"] == "enforce"
 
     autonomous = _run_config({"ANVIL_PROFILE": "autonomous"})
     assert autonomous["profile"] == "autonomous"

@@ -36,7 +36,10 @@ def env(tmp_path, monkeypatch):
     conn.close()
 
 
-def test_task_to_repo_to_channel_to_shared(env):
+def test_task_to_repo_to_channel_to_shared(env, monkeypatch):
+    # Isolate the harvest seam from the default consolidation=enforce
+    # auto-approval so the shared lesson stays pending until human approval.
+    monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "shadow")
     conn, data = env
     draft = experience_capture.capture_failure(
         conn, "T1", run_id="r1", step_id="S2", failure_class="test_failure",

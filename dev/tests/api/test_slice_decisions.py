@@ -248,6 +248,28 @@ async def test_decision_requires_slice_run_context(client, seeded):
     assert r.status_code == 400, r.text
 
 
+async def test_decision_forbidden_for_non_executing_role(client, seeded):
+    """#479: a session bound to another role cannot request decision on a slice."""
+    app = seeded
+    setup = await _setup_slice(client, app)
+    conn = _open(app)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, run_id, task_id, created_at) "
+            "VALUES (?,?,?,?,?)",
+            ("tok-mismatch", "qa", setup["run_id"], setup["task_id"],
+             now_iso()))
+        conn.commit()
+    finally:
+        conn.close()
+    r = await client.post(
+        f"{API}/tasks/{setup['task_id']}/mention",
+        headers={"X-Anvil-Session": "tok-mismatch"},
+        json={"target": "human", "message": _message(), "decision": True})
+    assert r.status_code == 403, r.text
+    assert await _decisions(client, setup["task_id"]) == []
+
+
 async def test_new_decision_supersedes_previous_pending(client, seeded):
     app = seeded
     setup = await _setup_slice(client, app)
