@@ -1,4 +1,4 @@
-import type { WorkflowStep } from "./api/client";
+import type { WorkflowStep } from "./app/api";
 
 /** 构造测试用 WorkflowStep：只填 step_id，其余字段按 pending 默认。
  *

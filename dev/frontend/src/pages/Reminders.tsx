@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { api, type Reminder, type Role } from "../api/client";
-import { queries } from "../queries";
-import { formatDateTime } from "../time";
-import { EmptyState, InlineNotice, LoadingState, PageHeader } from "../components/ui";
-import { confirmDialog } from "../components/dialogs";
-import { useLiveRefresh } from "../useLiveRefresh";
+import { api, type Reminder, type Role } from "../app/api";
+import { queries } from "../app/queries";
+import { formatDateTime } from "../shared/ui/time";
+import { EmptyState, InlineNotice, LoadingState, PageHeader } from "../shared/ui/ui";
+import { confirmDialog } from "../shared/ui/dialogs";
+import { useLiveRefresh } from "../shared/live/useLiveRefresh";
 
 const KIND_LABEL: Record<string, string> = { cron: "定时", at: "延时", when: "条件" };
 const STATUS_LABEL: Record<string, string> = {

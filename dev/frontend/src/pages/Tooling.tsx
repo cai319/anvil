@@ -1,10 +1,10 @@
 import { useCallback, useState } from "react";
-import { PageHeader } from "../components/ui";
+import { PageHeader } from "../shared/ui/ui";
 import { ConfigTab } from "./tooling/ConfigTab";
 import { FlagsTab } from "./tooling/FlagsTab";
 import { ImportTab } from "./tooling/ImportTab";
 import { ProposalsTab } from "./tooling/ProposalsTab";
-import { TOOLING_TABS, readToolingRoute, writeToolingRoute, type ToolingTab } from "./tooling/toolingRoute";
+import { TOOLING_TABS, readToolingRoute, writeToolingRoute, type ToolingTab } from "../shared/domain/toolingRoute";
 
 export function Tooling() {
   const initial = readToolingRoute();
