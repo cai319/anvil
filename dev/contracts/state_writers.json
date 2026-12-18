@@ -139,7 +139,9 @@
     "clarification_question_records",
     "run_deliveries",
     "background_jobs",
-    "lesson_consolidation_shadow"
+    "lesson_consolidation_shadow",
+    "rework_packets",
+    "rework_packet_targets"
   ],
   "schema_version": 1,
   "writers": {
@@ -612,6 +614,47 @@
         "tests/test_lesson_consolidation_apply.py"
       ],
       "writer": "anvil.services.memory"
+    },
+    "rework_packet_targets": {
+      "columns": [
+        "status",
+        "previous_run_id",
+        "attempt_run_id"
+      ],
+      "fact": "affected physical Slice target and its new rework Attempt run",
+      "guard": "one row per packet/slice; pending -> dispatched when the fresh_with_handoff work Attempt starts; never rewrites workflow structure",
+      "modules": [
+        "anvil.services.rework"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_rework_packet.py",
+        "tests/api/test_review_feedback_routing_api.py"
+      ],
+      "writer": "anvil.services.rework.start_attempts"
+    },
+    "rework_packets": {
+      "columns": [
+        "status",
+        "verified_at",
+        "resolved_at",
+        "superseded_by"
+      ],
+      "fact": "persisted structured ReworkPacket (round, brief/acceptance/deliverable/gating/evidence gaps, feedback, targets, status)",
+      "guard": "append/supersede by task and round; status only pending -> verified -> resolved/superseded through rework service; one transaction with target reset and audit",
+      "modules": [
+        "anvil.services.rework"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_rework_packet.py",
+        "tests/api/test_review_feedback_routing_api.py"
+      ],
+      "writer": "anvil.services.rework.persist_packet"
     },
     "role_evaluation_annotations": {
       "columns": [

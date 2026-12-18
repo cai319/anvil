@@ -371,12 +371,11 @@ def test_final_review_does_not_check_task_status(conn):
     assert readiness.ready is True
 
 
-def test_acceptance_excludes_current_workflow_and_accepts_task_step(conn, monkeypatch):
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
+def test_acceptance_excludes_current_workflow(conn):
     _task(conn)
     _workflow(conn, "W1", status="running",
-              definition={"steps": [{"id": "S1", "accepts_task": True}]})
-    _step(conn, "W1", "S1", status="pending")
+              definition={"steps": [{"id": "S1"}]})
+    _step(conn, "W1", "S1", status="approved")
 
     readiness = evaluate_task_readiness(
         conn, "T1", ReadinessPhase.ACCEPTANCE,
@@ -385,18 +384,14 @@ def test_acceptance_excludes_current_workflow_and_accepts_task_step(conn, monkey
     assert readiness.ready is True
 
 
-def test_acceptance_siblings_fall_back_when_slices_lag_steps(conn, monkeypatch):
+def test_acceptance_siblings_fall_back_when_slices_lag_steps(conn):
     """A stale Slice mirror must not unblock acceptance: fall back to steps."""
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
     _task(conn)
     _workflow(conn, "W1", status="running",
-              definition={"steps": [{"id": "S3", "accepts_task": True}]})
+              definition={"steps": [{"id": "S1"}, {"id": "S2"}, {"id": "S3"}]})
     _step(conn, "W1", "S1", status="approved")
     _step(conn, "W1", "S2", status="approved")
-    _step(conn, "W1", "S3", status="pending")
-    _slice(conn, "W1", "S1", status="running")
-    _slice(conn, "W1", "S2", status="approved")
-    _slice(conn, "W1", "S3", status="pending")
+    _step(conn, "W1", "S3", status="approved")
 
     readiness = evaluate_task_readiness(
         conn, "T1", ReadinessPhase.ACCEPTANCE,
@@ -405,13 +400,11 @@ def test_acceptance_siblings_fall_back_when_slices_lag_steps(conn, monkeypatch):
     assert _codes(readiness) == []
 
 
-def test_acceptance_siblings_use_canonical_slices_without_step_rows(
-        conn, monkeypatch):
+def test_acceptance_siblings_use_canonical_slices_without_step_rows(conn):
     """Converted v5 rows keep readiness truthful after workflow_steps removal."""
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
     _task(conn)
     _workflow(conn, "W1", status="running",
-              definition={"steps": [{"id": "S3", "accepts_task": True}]})
+              definition={"steps": [{"id": "S1"}, {"id": "S2"}, {"id": "S3"}]})
     _slice(conn, "W1", "S1", status="running")
     _slice(conn, "W1", "S2", status="approved")
     _slice(conn, "W1", "S3", status="pending")
@@ -424,14 +417,12 @@ def test_acceptance_siblings_use_canonical_slices_without_step_rows(
     assert "S1 (running)" in readiness.blockers[0].message
 
 
-def test_acceptance_reports_incomplete_sibling_steps(conn, monkeypatch):
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
+def test_acceptance_reports_incomplete_sibling_steps(conn):
     _task(conn)
     _workflow(conn, "W1", status="running",
-              definition={"steps": [{"id": "S3", "accepts_task": True}]})
+              definition={"steps": [{"id": "S1"}, {"id": "S2"}]})
     _step(conn, "W1", "S1", status="pending")
     _step(conn, "W1", "S2", status="approved")
-    _step(conn, "W1", "S3", status="pending")
 
     readiness = evaluate_task_readiness(
         conn, "T1", ReadinessPhase.ACCEPTANCE,
@@ -446,8 +437,7 @@ def test_acceptance_reports_incomplete_sibling_steps(conn, monkeypatch):
     }
 
 
-def test_acceptance_treats_skipped_steps_as_done(conn, monkeypatch):
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
+def test_acceptance_treats_skipped_steps_as_done(conn):
     _task(conn)
     _workflow(conn, "W1", status="running")
     _step(conn, "W1", "S1", status="skipped")
@@ -499,8 +489,7 @@ def test_final_review_blocker_order(conn):
     ]
 
 
-def test_acceptance_blocker_order(conn, monkeypatch):
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
+def test_acceptance_blocker_order(conn):
     _task(conn, board=True)
     _board(conn, status="completed")
     _finding(conn, "F1", status="submitted")

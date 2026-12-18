@@ -144,7 +144,7 @@ def test_aggregation_scope_is_the_roles_own_final_step_not_task_deliverables(tmp
             definition={"steps": [
                 {"id": "EXEC", "role": "exec", "kind": "task"},
                 {"id": "RELEASE", "role": "agg", "kind": "decision",
-                 "accepts_task": True, "deliverables": [{"kind": "report"}]},
+                 "deliverables": [{"kind": "report"}]},
             ]})
         _step(conn, "W2", "EXEC", "exec")
         _step(conn, "W2", "RELEASE", "agg", kind="decision", run_id="RA",

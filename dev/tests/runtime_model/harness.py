@@ -71,7 +71,6 @@ def _stub_config(monkeypatch, data: Path, db_path: Path) -> None:
         "SANDBOX_ENABLED": False,
         "AUTO_HEAL_ENABLED": False,
         "ROLE_SNAPSHOT_PINNING_ENABLED": False,
-        "ACCEPTANCE_STEP_ENABLED": False,
         "STEP_NUDGE_SECONDS": 3600.0,
         "STEP_MAX_NUDGES": 100,
         "STEP_WAKE_BUDGET": 1000,

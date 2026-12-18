@@ -320,39 +320,15 @@ def check_metadata(node: Any, *, kind: str = "task",
             path=location, node_id=node_id, field="subagent_hint",
             value=raw_hint, reason="not_bool"))
 
-    # ---- accepts_task ------------------------------------------------------
-    raw_accepts = node.get(ACCEPTS_TASK_FIELD)
-    accepts = False
-    if in_loop_body and raw_accepts:
+    # ---- accepts_task (removed in v1.88.0 #481) ----------------------------
+    if node.get(ACCEPTS_TASK_FIELD) is not None:
         issues.append(_issue(
-            code="accepts_task_loop_body",
-            message=f"{text_label} 位于 loop body，不能声明 accepts_task",
+            code="accepts_task_removed",
+            message=(
+                f"{text_label} 的 accepts_task 已移除：验收统一为独立 verifier "
+                "复验 + 人工最终评审"),
             path=location, node_id=node_id, field=ACCEPTS_TASK_FIELD,
-            value=raw_accepts, reason="loop_body"))
-    if raw_accepts is None:
-        accepts = False
-    elif not isinstance(raw_accepts, bool):
-        issues.append(_issue(
-            code="accepts_task_boolean",
-            message=f"{text_label} 的 accepts_task 必须是布尔值",
-            path=location, node_id=node_id, field=ACCEPTS_TASK_FIELD,
-            value=raw_accepts, reason="not_bool"))
-        accepts = False
-    else:
-        accepts = raw_accepts
-    if accepts:
-        if not is_decision:
-            issues.append(_issue(
-                code="accepts_task_requires_decision",
-                message=f"{text_label} 只有 decision 步骤才能声明 accepts_task",
-                path=location, node_id=node_id, field=ACCEPTS_TASK_FIELD,
-                value=raw_accepts, reason="requires_decision"))
-        if authority not in ("human", "joint"):
-            issues.append(_issue(
-                code="accepts_task_authority",
-                message=f"{text_label} 的 accepts_task 需要 human 或 joint authority",
-                path=location, node_id=node_id, field=ACCEPTS_TASK_FIELD,
-                value=raw_accepts, reason="requires_human_authority"))
+            value=node.get(ACCEPTS_TASK_FIELD), reason="removed"))
 
     # ---- gate + authority interactions ------------------------------------
     if gate_is_true and explicit_ai:

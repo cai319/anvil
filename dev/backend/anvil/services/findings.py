@@ -1065,32 +1065,6 @@ def reopen_board(conn: sqlite3.Connection, task_id: str, by: str,
     return ensure_board(conn, task_id)
 
 
-def _only_acceptance_step_open(conn: sqlite3.Connection, workflow_id: str) -> bool:
-    """#291：验收步骤是唯一未完成步骤时，允许先收口问题板。
-
-    ``complete_board`` 原本禁止 workflow 仍在 running 时收口，避免后续 slice
-    继续写 finding。验收步骤（accepts_task）必须先完成问题板才能被人工批准，
-    因此对“只剩验收步骤”的 workflow 放开；开关关闭时保持旧行为。
-    """
-    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        return False
-    from .workflow_common import definition_accepts_task_ids
-    row = conn.execute(
-        "SELECT definition_json FROM workflows WHERE id=?", (workflow_id,)
-    ).fetchone()
-    if row is None:
-        return False
-    accepts = definition_accepts_task_ids(
-        jloads(row["definition_json"] or "{}", {}))
-    if not accepts:
-        return False
-    open_steps = conn.execute(
-        "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
-        "AND status NOT IN ('approved','skipped')", (workflow_id,)).fetchall()
-    return bool(open_steps) and all(
-        str(step["step_id"]) in accepts for step in open_steps)
-
-
 def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
                    summary: str) -> dict:
     """Complete the issue board; reviewer flow unchanged, safe human fallback.
@@ -1136,7 +1110,7 @@ def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
         "SELECT id FROM workflows WHERE task_id=? AND status='running' "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)
     ).fetchone()
-    if running is not None and not _only_acceptance_step_open(conn, running["id"]):
+    if running is not None:
         raise ConflictError(
             "workflow is still running; keep recording findings and complete the issue "
             "board only after all slices/steps finish")

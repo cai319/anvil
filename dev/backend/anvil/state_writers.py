@@ -98,6 +98,9 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "run_deliveries",
     "background_jobs",
     "lesson_consolidation_shadow",
+    # #481: structured ReworkPacket and affected physical Slice targets.
+    "rework_packets",
+    "rework_packet_targets",
 )
 
 # table -> canonical writer(s).
@@ -797,6 +800,36 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "tests": (
             "tests/test_lesson_consolidation_shadow_dedupe.py",
             "tests/test_history_retention.py",
+        ),
+    },
+    # #481: final-review rejection ReworkPacket and its target Slices.
+    "rework_packets": {
+        "writer": "anvil.services.rework.persist_packet",
+        "modules": ("anvil.services.rework",),
+        "columns": ("status", "verified_at", "resolved_at", "superseded_by"),
+        "state_columns": ("status",),
+        "fact": "persisted structured ReworkPacket (round, brief/acceptance/"
+                "deliverable/gating/evidence gaps, feedback, targets, status)",
+        "guard": "append/supersede by task and round; status only pending -> "
+                 "verified -> resolved/superseded through rework service; "
+                 "one transaction with target reset and audit",
+        "tests": (
+            "tests/test_rework_packet.py",
+            "tests/api/test_review_feedback_routing_api.py",
+        ),
+    },
+    "rework_packet_targets": {
+        "writer": "anvil.services.rework.start_attempts",
+        "modules": ("anvil.services.rework",),
+        "columns": ("status", "previous_run_id", "attempt_run_id"),
+        "state_columns": ("status",),
+        "fact": "affected physical Slice target and its new rework Attempt run",
+        "guard": "one row per packet/slice; pending -> dispatched when the "
+                 "fresh_with_handoff work Attempt starts; never rewrites "
+                 "workflow structure",
+        "tests": (
+            "tests/test_rework_packet.py",
+            "tests/api/test_review_feedback_routing_api.py",
         ),
     },
 }

@@ -1012,11 +1012,13 @@ class DeliveryQueueMixin:
                 continue
             target_key = context_key(item.task_id, item.slice_key,
                                      stage=item.stage, slice_id=item.slice_id)
+            force_fresh = self._run_forces_fresh(conn, item.run_id)
             same_context = (
                 r.proc is not None
                 and r.proc.poll() is None
                 and r.context_key == target_key
                 and r.sandbox_policy_digest == item.spec.sandbox_policy_digest
+                and not force_fresh
             )
             try:
                 if same_context:
@@ -1080,7 +1082,18 @@ class DeliveryQueueMixin:
         """在 turn 边界切换任务上下文：保存当前槽 → 重开进程 → 恢复目标槽。"""
         target_key = context_key(item.task_id, item.slice_key,
                                  stage=item.stage, slice_id=item.slice_id)
-        # 1) 保存当前上下文
+        rework_info = self._run_rework_info(conn, item.run_id)
+        force_fresh = bool(
+            rework_info and rework_info.get("mode") == "fresh_with_handoff")
+        # 1) 保存当前上下文；rework 新 Attempt 与当前槽是同一切片时，旧原生
+        #    会话必须丢弃而非回写持久化。
+        if force_fresh and r.context_key == target_key:
+            r.session_id = None
+            r.context_tokens = 0
+            r.cic_pending = True
+            r.handoff_pending = ""
+            r.handoff_selected_ids = []
+            r.handoff_seen_intervals = []
         if r.context_key:
             self._slot_persist(r, status="idle", conn=conn)
         # 2) 计划内切换：旧进程退出不能触发 on_exit / 自动判失败。
@@ -1161,7 +1174,10 @@ class DeliveryQueueMixin:
         r.handoff_pending = ""
         r.handoff_selected_ids = []
         r.handoff_seen_intervals = []
-        resume = bool(row and row["session_id"])
+        rework_info = self._run_rework_info(conn, item.run_id)
+        force_fresh = bool(
+            rework_info and rework_info.get("mode") == "fresh_with_handoff")
+        resume = bool(row and row["session_id"]) and not force_fresh
         rotate_reason = None
         if resume:
             old_cwd = str(row["cwd"] or "")
@@ -1191,7 +1207,15 @@ class DeliveryQueueMixin:
             # 新会话/CIC 的上下文从 0 重新计量；不能沿用旧槽的 context_tokens，
             # 否则首个无 usage 的 synthetic/API 事件会再次触发硬阈值轮换，形成死循环。
             r.context_tokens = 0
-        if resume:
+        if force_fresh:
+            # #481: business rework creates a new Attempt with an explicit handoff;
+            # never resume the old Slice conversation.
+            r.session_id = None
+            r.cic_pending = True
+            r.handoff_pending = str(rework_info.get("handoff") or "")
+            r.handoff_selected_ids = []
+            r.handoff_seen_intervals = []
+        elif resume:
             target_task_id = context_parts(target_key)[0]
             from .context_engine import _parse_handoff_intervals
             loaded = (row["handoff_seen_intervals"]
@@ -1250,6 +1274,45 @@ class DeliveryQueueMixin:
         row = conn.execute("SELECT wake_note FROM runs WHERE id=?",
                            (run_id,)).fetchone()
         return row["wake_note"] if row else None
+
+    @staticmethod
+    def _run_rework_info(conn, run_id: str | None) -> dict | None:
+        """#481: return fresh_with_handoff + packet text for rework Attempts."""
+        if not run_id:
+            return None
+        try:
+            row = conn.execute(
+                "SELECT rework_packet_id, requested_session_mode FROM runs "
+                "WHERE id=?", (run_id,)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if row is None:
+            return None
+        packet_id = str(row["rework_packet_id"] or "").strip()
+        mode = str(row["requested_session_mode"] or "").strip() or None
+        if not packet_id and mode != "fresh_with_handoff":
+            return None
+        text = ""
+        if packet_id:
+            try:
+                from . import rework
+                packet = rework.get_packet(conn, packet_id)
+                if packet is not None:
+                    text = rework.render_packet_text(packet)
+            except Exception:  # noqa: BLE001 —— handoff render failure must not kill delivery
+                text = ""
+        return {
+            "packet_id": packet_id or None,
+            "mode": mode or "fresh_with_handoff",
+            "handoff": text,
+        }
+
+    @classmethod
+    def _run_forces_fresh(cls, conn, run_id: str | None) -> bool:
+        info = cls._run_rework_info(conn, run_id)
+        return bool(info and info.get("mode") == "fresh_with_handoff")
+
+
 
     @staticmethod
     def _refresh_unread_block(conn, r: _Role, item: _Queued, text: str) -> str:
@@ -1325,6 +1388,12 @@ class DeliveryQueueMixin:
             task_prefix += (f"当前切片：{item.slice_key}\n"
                             "（本切片的会话上下文与其他切片隔离）\n\n")
         rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
+        rework_info = self._run_rework_info(conn, item.run_id)
+        rework_fresh = bool(
+            rework_info and rework_info.get("mode") == "fresh_with_handoff")
+        handoff_text = r.handoff_pending
+        if rework_fresh and not handoff_text:
+            handoff_text = str(rework_info.get("handoff") or "")
         # Canonical Context Packet path (#482): handoff embedding and the
         # single manifest write live in the ContextDelivery facade.
         delivery = context_delivery.ContextDelivery().build(
@@ -1336,11 +1405,17 @@ class DeliveryQueueMixin:
                 cycle_key=item.slice_key,
                 slice_id=item.slice_id,
                 stage=item.stage or None,
-                native_session_id=r.session_id,
-                cic_pending=r.cic_pending,
+                native_session_id=(None if rework_fresh else r.session_id),
+                cic_pending=(True if rework_fresh else r.cic_pending),
                 wake_note=rendered_note,
-                handoff=r.handoff_pending,
+                handoff=handoff_text,
                 handoff_selected_ids=tuple(r.handoff_selected_ids or ()),
+                requested_session_mode=(
+                    "fresh_with_handoff" if rework_fresh else None),
+                actual_session_mode=(
+                    "fresh_with_handoff" if rework_fresh else None),
+                recovery_point_verified=(False if rework_fresh else None),
+                degrade_reason=(None if rework_fresh else None),
                 memo=memo,
                 projection_written=bool(
                     item.run_id is not None

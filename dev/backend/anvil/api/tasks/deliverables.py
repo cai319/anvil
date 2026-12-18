@@ -37,6 +37,17 @@ def get_deliverable_completeness(tid: str, conn=Depends(get_db),
     return deliverables.completeness(conn, tid)
 
 
+@router.get("/{tid}/rework-packets", response_model=dict)
+def list_task_rework_packets(tid: str, conn=Depends(get_db),
+                             auth: Auth = Depends(get_auth)):
+    """#481: persisted structured ReworkPackets for the task (newest first)."""
+    access.assert_task_read(conn, auth, tid)
+    if services.tasks.get(conn, tid) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    from ...services import rework
+    return {"task_id": tid, "packets": rework.list_packets(conn, task_id=tid)}
+
+
 @router.post("/{tid}/deliverables", status_code=201)
 def create_task_deliverable(tid: str, body: DeliverableIn,
                             conn=Depends(get_db),

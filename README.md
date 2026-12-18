@@ -717,7 +717,7 @@ anvil runtime export <RTP-id>
 
 ### 4.1 工具治理 → 功能开关
 
-功能开关共 **43 项**（与配置项同源于 typed registry，含 owner/scope/consumer/test）：
+功能开关共 **42 项**（与配置项同源于 typed registry，含 owner/scope/consumer/test）：
 知识、上下文、任务隔离、工作流、协作与派遣、角色演化 / 运行时提案。以下为常用项，
 完整列表、默认值与关闭影响见 [`docs/CONFIG.md`](docs/CONFIG.md) 与「工具治理 → 功能开关」。
 

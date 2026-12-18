@@ -586,14 +586,15 @@ anvil finding delete <fid> [--task <id>]
   风险时 gating；low/info 不阻断，可批量确认/已阅）。`enter_review` 允许 submitted
   findings；`final_review` 要求问题板就绪 + 未决 gating findings 为空 + 交付件完整。
 - **workflow 仍在 running 时不要 complete**：工作流步骤 run 只记录本步骤 findings，
-  等所有切片/步骤结束后系统会唤醒收口 run；提前 complete 返回 409。**验收步骤例外**
-  （`ANVIL_ACCEPTANCE_STEP` 开启且只剩终止 `accepts_task` 验收步骤待处理时允许提前
-  complete）。若问题板被提前完成，后续切片写入 finding 会自动重开问题板，不会阻断执行。
+  等所有切片/步骤结束后系统会唤醒收口 run；提前 complete 返回 409。若问题板被提前
+  完成，后续切片写入 finding 会自动重开问题板，不会阻断执行。
 - **终审驳回反馈**：`POST /tasks/{id}/review {approve:false, feedback?, target_slice_id?,
-  target_step_id?}` 不重置 workflow 步骤；feedback 默认路由到最新 workflow 最后物理
-  切片会话（可指定物理 slice/step；loop 需指定具体 cycle 的物理 slice），目标角色按
-  补充/最短路径返工/`task dispatch` 处理后回流；反馈 run 活跃期间非 human `task submit`
-  返回 409。无 workflow/无物理切片时回退 assignee 返工通知。
+  target_step_id?, rework_targets?}` 持久化结构化 `ReworkPacket`，把受影响物理切片
+  重置为 pending 并在同一 workflow 上创建新 Attempt（`fresh_with_handoff`），不改变
+  workflow 结构、不重新澄清、不新建主任务；目标映射显式指定优先，其次按反馈/交付件/
+  路径/验收项匹配，兜底最后可执行物理切片（loop 需指定具体物理切片，歧义 fail-closed）。
+  修复后重新验证并记录新的 Acceptance Evidence 前，任务就绪检查阻止再次进入最终评审；
+  连续多次驳回按既有升级策略处理。无 workflow/无物理切片时回退 assignee 返工通知。
 - human 在页面「要求重新评估」后，reviewer 会收到 `[anvil:findings]` run：
   用 `finding list/show` 读取意见，`finding update` 补证后 `finding submit`，再 `finding complete`。
 - 收件箱中问题板确认位于独立 `board` 桶（「问题板确认」），不在「全部」主决策列表；

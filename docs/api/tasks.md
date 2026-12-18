@@ -8,7 +8,7 @@
 
 任务创建、生命周期、澄清简报、工作流、委派/派遣、问题板与时间线。
 
-- Operations: 80
+- Operations: 81
 
 ## State transitions
 
@@ -3504,6 +3504,40 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
   "created_at": "string",
   "updated_at": "string"
 }
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `GET /api/v1/tasks/{tid}/rework-packets` — List Task Rework Packets
+
+- Operation ID: `list_task_rework_packets_api_v1_tasks__tid__rework_packets_get`
+- Tags: `tasks`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+#481: persisted structured ReworkPackets for the task (newest first).
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `tid` | path | yes | `string` | - |
+
+#### Request
+
+No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `object`
+
+**Response example**
+
+```json
+{}
 ```
 
 #### Errors

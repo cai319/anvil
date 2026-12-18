@@ -39,17 +39,6 @@ def latest_workflow(conn: sqlite3.Connection, task_id: str) -> dict | None:
     return dict(row) if row is not None else None
 
 
-def _accepts_task_step_ids(conn: sqlite3.Connection, wid: str) -> set[str]:
-    row = conn.execute(
-        "SELECT definition_json FROM workflows WHERE id=?", (wid,)).fetchone()
-    if row is None:
-        return set()
-    from .workflow_common import definition_accepts_task_ids
-
-    return definition_accepts_task_ids(
-        jloads(row["definition_json"] or "{}", {}))
-
-
 def _physical_rows(conn: sqlite3.Connection, wid: str) -> list[dict]:
     """All physical slice rows of one workflow, in definition order.
 
@@ -59,7 +48,6 @@ def _physical_rows(conn: sqlite3.Connection, wid: str) -> list[dict]:
     canonical ``workflow_slices`` projection when a workflow has not been
     mirrored into ``workflow_steps``.
     """
-    accepts = _accepts_task_step_ids(conn, wid)
     rows = [dict(r) for r in conn.execute(
         "SELECT step_id, title, role_slug, kind, slice_kind, cycle_key, "
         "loop_id, body_step_id, slice_index, depends_on_json "
@@ -70,8 +58,6 @@ def _physical_rows(conn: sqlite3.Connection, wid: str) -> list[dict]:
             row["cycle_id"] = row.get("cycle_key")
             row["loop_item_id"] = row.get("loop_id")
             row["logical_step_id"] = row.get("body_step_id")
-            row["accepts_task"] = (
-                str(row.get("step_id") or "") in accepts)
         return rows
     rows = [dict(r) for r in conn.execute(
         "SELECT slice_id AS step_id, title, role_slug, slice_kind, "
@@ -81,8 +67,6 @@ def _physical_rows(conn: sqlite3.Connection, wid: str) -> list[dict]:
     for row in rows:
         row.setdefault("kind", None)
         row["cycle_id"] = row.get("cycle_id") or row.get("cycle_key")
-        row["accepts_task"] = (
-            str(row.get("step_id") or "") in accepts)
     return rows
 
 
@@ -107,8 +91,6 @@ def _is_executable(row: dict) -> bool:
         return False
     kind = str(row.get("kind") or "").strip()
     if kind in ("decision", "plan_slices"):
-        return False
-    if row.get("accepts_task"):
         return False
     return bool(str(row.get("role_slug") or "").strip())
 
@@ -437,6 +419,21 @@ def feedback_route_state(
     rejected_at: str | None,
 ) -> FeedbackRouteState:
     """Derive whether routed feedback is active or has converged."""
+    # #481: workflow rework creates a fresh work Attempt on the affected Slice
+    # instead of a reply run; it is active until targets + new Acceptance
+    # Evidence are verified.
+    try:
+        from . import rework
+        packet = rework.latest_packet(
+            conn, task_id=task_id, ignore_superseded=True)
+    except Exception:  # noqa: BLE001 —— legacy fixtures without rework tables
+        packet = None
+    if packet is not None and packet.get("target_slices"):
+        if packet.get("status") == "resolved":
+            return FeedbackRouteState(routed=True, completed=True)
+        verified = bool(rework.verification_state(conn, packet)["verified"])
+        return FeedbackRouteState(
+            routed=True, active=not verified, completed=verified)
     payload = _routed_payload(conn, task_id, rejected_at)
     if payload is None:
         return FeedbackRouteState()
@@ -480,11 +477,20 @@ def rework_completed_after_rejection(
 ) -> bool:
     """Unified rework-convergence predicate shared by closeout and migration.
 
-    When this rejection routed feedback to a slice run, convergence is owned
-    solely by that routed run's completion (a board/workflow completing during
-    an active routed run cannot converge early). For non-routed legacy flows
-    the board (when enabled) or latest workflow must complete after rejection.
+    #481: when a structured ReworkPacket targets physical Slices, convergence is
+    owned by target-Slice completion plus new verified Acceptance Evidence. When
+    this rejection routed legacy reply-run feedback, convergence is owned by
+    that routed run's completion. For non-routed legacy flows the board (when
+    enabled) or latest workflow must complete after rejection.
     """
+    try:
+        from . import rework
+        packet_result = rework.rework_completed_after_rejection(
+            conn, task_id, rejected_at)
+    except Exception:  # noqa: BLE001 —— legacy fixtures without rework tables
+        packet_result = None
+    if packet_result is not None:
+        return bool(packet_result)
     state = feedback_route_state(conn, task_id, rejected_at)
     if state.routed:
         return state.completed

@@ -930,6 +930,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/rework-packets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Task Rework Packets
+         * @description #481: persisted structured ReworkPackets for the task (newest first).
+         */
+        get: operations["list_task_rework_packets_api_v1_tasks__tid__rework_packets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/deliverables/{did}": {
         parameters: {
             query?: never;
@@ -2775,6 +2795,26 @@ export interface paths {
         };
         /** Get Slices */
         get: operations["get_slices_api_v1_workflows__wid__slices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/rework-packets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Rework Packets
+         * @description #481: structured ReworkPackets targeting physical Slices of this workflow.
+         */
+        get: operations["get_rework_packets_api_v1_workflows__wid__rework_packets_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -18655,11 +18695,6 @@ export interface components {
              * @default task
              */
             kind: string;
-            /**
-             * Accepts Task
-             * @default false
-             */
-            accepts_task: boolean;
             /** On Reject */
             on_reject?: string[];
             /**
@@ -21580,6 +21615,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeliverableCompletenessOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_task_rework_packets_api_v1_tasks__tid__rework_packets_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -25631,6 +25702,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowSlicesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_rework_packets_api_v1_workflows__wid__rework_packets_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

@@ -26,7 +26,6 @@ from typing import Any
 
 from . import failure_attribution
 from . import role_eval_common as common
-from .workflow_common import definition_accepts_task_ids
 
 POLICY_EXECUTOR = "executor"
 POLICY_AGGREGATION = "aggregation"
@@ -110,11 +109,9 @@ def _dependents(steps: list[dict]) -> dict[str, set[str]]:
     return out
 
 
-def _is_aggregation_step(step: dict, accepts_ids: set[str],
+def _is_aggregation_step(step: dict,
                          dependents: dict[str, set[str]]) -> bool:
     sid = str(step["step_id"])
-    if sid in accepts_ids:
-        return True
     kind = str(step.get("kind") or "")
     if kind not in ("decision", "external"):
         return False
@@ -130,10 +127,8 @@ def _policy_kind(conn: sqlite3.Connection, task: dict, role_slug: str,
         return explicit
     if str(task.get("planner") or "") == role_slug:
         return POLICY_PLANNER
-    accepts_ids = definition_accepts_task_ids(
-        _loads((workflow or {}).get("definition_json"), {}))
     dependents = _dependents(workflow_steps)
-    if any(_is_aggregation_step(step, accepts_ids, dependents)
+    if any(_is_aggregation_step(step, dependents)
            for step in owned_steps):
         return POLICY_AGGREGATION
     return POLICY_EXECUTOR

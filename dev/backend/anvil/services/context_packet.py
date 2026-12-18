@@ -670,6 +670,46 @@ def _fetch_run(conn: sqlite3.Connection, run_id: str) -> dict | None:
     return dict(row) if row is not None else None
 
 
+def _rework_packet_block(conn: sqlite3.Connection,
+                         run_id: str | None) -> "_Block | None":
+    """#481: render the structured ReworkPacket handoff for a rework Attempt."""
+    if not run_id:
+        return None
+    try:
+        run = _fetch_run(conn, run_id)
+    except sqlite3.OperationalError:
+        return None
+    if not run:
+        return None
+    packet_id = str(run.get("rework_packet_id") or "").strip()
+    if not packet_id:
+        try:
+            row = conn.execute(
+                "SELECT packet_id FROM rework_packet_targets "
+                "WHERE attempt_run_id=? ORDER BY rowid DESC LIMIT 1",
+                (run_id,)).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        packet_id = str(row["packet_id"]) if row is not None else ""
+    if not packet_id:
+        return None
+    try:
+        from . import rework
+        packet = rework.get_packet(conn, packet_id)
+        if packet is None:
+            return None
+        text = rework.render_packet_text(packet)
+    except Exception:  # noqa: BLE001 —— packet rendering failure must not leak
+        return None
+    if not str(text or "").strip():
+        return None
+    return _Block(
+        "rework_packet", text, required=False, kind="handoff",
+        scope="slice", source=packet_id,
+        version=f"round:{packet.get('round') or 1}",
+        priority=8, order=0, min_chars=40)
+
+
 def _slice_row(conn: sqlite3.Connection, *, workflow_id: str | None,
                slice_id: str | None) -> dict | None:
     if not slice_id:
@@ -782,7 +822,12 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
         stage=stage or "work",
         role_slug=role_slug,
         run_id=run_id,
-        attempt_id=(run or {}).get("attempt_id"),
+        attempt_id=(
+            (run or {}).get("attempt_id")
+            or ((run or {}).get("id")
+                if run and run.get("step_id")
+                and str(run.get("run_kind") or "work") != "reply"
+                else None)),
         reply_run_id=reply_run_id,
         is_entry_slice=bool(int((row or {}).get("is_entry_slice") or 0)),
         cycle_key=cycle_key,
@@ -1584,6 +1629,9 @@ def build_context_packet(
                 version=str((task or {}).get("updated_at") or "") or None,
                 priority=OPTIONAL_SOURCE_PRIORITY["task_state"],
                 order=OPTIONAL_SOURCE_ORDER["task_state"], min_chars=40))
+        rework_block = _rework_packet_block(conn, address.run_id)
+        if rework_block is not None:
+            blocks.append(rework_block)
         parts, delivered, omitted, _required_chars = _allocate_blocks(
             blocks, budget)
         text = "\n\n".join(parts)
@@ -1959,6 +2007,9 @@ def build_context_packet(
             read_only=True))
 
     # Optional status/knowledge/timeline blocks (trimmed with a reason).
+    rework_block = _rework_packet_block(conn, address.run_id)
+    if rework_block is not None:
+        blocks.append(rework_block)
     status_text = _workflow_status_block(conn, address.workflow_id)
     if status_text:
         blocks.append(_Block(

@@ -34,7 +34,6 @@ describe("derived awaiting-human copy", () => {
     expect(awaitingHumanReasonLabel("mention")).toBe("待回复");
     expect(awaitingHumanReasonLabel("slice_decision")).toBe("待决策");
     expect(awaitingHumanReasonLabel("findings")).toBe("待确认发现");
-    expect(awaitingHumanReasonLabel("acceptance")).toBe("待最终验收");
   });
 
   it("falls back to a generic label for an unknown or missing reason", () => {
@@ -76,18 +75,6 @@ describe("dual-copy card classification", () => {
     expect(showsTaskReviewActions(derived)).toBe(false);
   });
 
-  it("never offers a second task review for an acceptance-step wait (#292)", () => {
-    const acceptance = task({
-      status: "in_progress",
-      awaiting_human: true,
-      awaiting_human_reason: "acceptance",
-    });
-    // The acceptance step is the sign-off: approve there, no task-review banner.
-    expect(isDerivedWaiting(acceptance)).toBe(true);
-    expect(showsTaskReviewActions(acceptance)).toBe(false);
-    expect(lobbyColumnFor(acceptance)).toBe("in_review");
-    expect(awaitingHumanBadge("acceptance")).toBe("待人工确认 · 待最终验收");
-  });
 });
 
 describe("derived cards are not draggable to 完成", () => {
@@ -132,7 +119,7 @@ describe("「去确认」 target", () => {
   });
 
   it("routes decision, gate and slice waits to the inbox", () => {
-    for (const reason of ["decision", "gate", "slice_decision", "acceptance"] as const) {
+    for (const reason of ["decision", "gate", "slice_decision"] as const) {
       expect(awaitingHumanActionHref(
         task({ awaiting_human: true, awaiting_human_reason: reason })))
         .toBe("/inbox");

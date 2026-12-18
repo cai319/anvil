@@ -17,7 +17,7 @@ from typing import Any
 
 from .. import config
 from ..util import jloads
-from .workflow_common import STEP_DONE, definition_accepts_task_ids
+from .workflow_common import STEP_DONE
 
 
 class ReadinessPhase(str, Enum):
@@ -173,10 +173,6 @@ def _sibling_steps_blocker(conn: sqlite3.Connection, workflow_id: str):
     ).fetchone()
     if wf is None:
         return None
-    accepts_ids: set[str] = set()
-    if getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        accepts_ids = definition_accepts_task_ids(
-            jloads(wf["definition_json"] or "{}", {}))
     from . import slice_state
     statuses = slice_state.readiness_statuses(conn, workflow_id)
     if statuses is None:
@@ -189,7 +185,7 @@ def _sibling_steps_blocker(conn: sqlite3.Connection, workflow_id: str):
         ]
     remaining = [
         step for step in statuses
-        if step["step_id"] not in accepts_ids and step["status"] not in STEP_DONE
+        if step["status"] not in STEP_DONE
     ]
     if not remaining:
         return None
@@ -211,6 +207,24 @@ def _has_confirmed_brief_acceptance(conn: sqlite3.Connection,
         return False
     brief = jloads(row["intent_brief_json"] or "", {})
     return isinstance(brief, dict) and bool(brief.get("acceptance"))
+
+
+def _rework_verification_blocker(conn: sqlite3.Connection, task_id: str,
+                                 workflow_id: str | None):
+    """#481: after final-review rejection, block return to final review until
+    every targeted physical Slice is re-done and new passing engine Acceptance
+    Evidence is bound to the latest immutable candidate version."""
+    try:
+        from . import rework
+        info = rework.readiness_blocker(conn, task_id, workflow_id)
+    except Exception:  # noqa: BLE001 —— legacy fixtures without rework tables
+        return None
+    if info is None:
+        return None
+    evidence = dict(info.get("evidence") or {})
+    evidence.setdefault("task_id", task_id)
+    evidence.setdefault("workflow_id", workflow_id)
+    return _blocker(info["code"], info["message"], **evidence)
 
 
 def _verifier_acceptance_blocker(conn: sqlite3.Connection, task_id: str,
@@ -331,6 +345,10 @@ def evaluate_task_readiness(
                 task_id=task_id, workflow_id=latest["id"],
                 status=latest["status"]))
         elif latest is not None:
+            rework_blocker = _rework_verification_blocker(
+                conn, task_id, str(latest["id"]))
+            if rework_blocker is not None:
+                blockers.append(rework_blocker)
             verified = _verifier_acceptance_blocker(
                 conn, task_id, str(latest["id"]))
             if verified is not None:
@@ -343,6 +361,10 @@ def evaluate_task_readiness(
         blockers.extend(_child_and_board_blockers(
             conn, task_id, scoped_id, require_decided=True))
         if phase in (ReadinessPhase.FINAL_REVIEW, ReadinessPhase.ACCEPTANCE):
+            rework_blocker = _rework_verification_blocker(
+                conn, task_id, scoped_id)
+            if rework_blocker is not None:
+                blockers.append(rework_blocker)
             verified = _verifier_acceptance_blocker(conn, task_id, scoped_id)
             if verified is not None:
                 blockers.append(verified)

@@ -346,7 +346,6 @@
 
 | Key | 环境变量 | 默认 | 作用域 | 分类 | Owner | Consumer | Test | 摘要 |
 |---|---|---|---|---|---|---|---|---|
-| `acceptance_step` | `ANVIL_ACCEPTANCE_STEP` | `false` | `runtime` | `workflow` | `platform` | `anvil.services.features` | `tests/api/test_feature_flags.py` | 终止 decision 步骤声明 accepts_task；人工批准即任务验收，直接 done。 |
 | `aux_fresh_context` | `ANVIL_AUX_FRESH_CONTEXT` | `true` | `runtime` | `context` | `context` | `anvil.services.features` | `tests/api/test_feature_flags.py` | 每日复盘、提醒、lesson/note 补齐等无任务 Run 各自使用 aux:<run_id> 短会话。 |
 | `channel_knowledge` | `ANVIL_CHANNEL_KNOWLEDGE` | `false` | `runtime` | `knowledge` | `knowledge` | `anvil.services.features` | `tests/api/test_feature_flags.py` | 让绑定频道的任务在上下文与规划阶段读取频道知识。 |
 | `cindy_clarification` | `ANVIL_CINDY_CLARIFICATION` | `true` | `runtime` | `workflow` | `workflow` | `anvil.services.features` | `tests/api/test_feature_flags.py` | Cindy 首次规划任务前先澄清意图、确认任务简报与流程强度。 |
@@ -404,9 +403,11 @@
 | `ANVIL_ROLE_RSI_EVALUATION` | removed in v1.88.0: compatibility no-op; evaluation follows the RSI master switch and auto-enqueue is controlled by ANVIL_ROLE_RSI_EVAL_AUTO. Delete the variable and the persisted feature.role_rsi_evaluation row. |
 | `ANVIL_ROLE_RSI_REPLAY_L2` | removed in v1.88.0: reserved no-op switch; hidden replay evaluation is controlled by ANVIL_ROLE_RSI_EVAL_AUTO. Delete the variable and the persisted feature.role_rsi_replay_l2 row. |
 | `ANVIL_HUMAN_TODO_WRITE` | removed in v1.88.0: no-op test switch (never read by the backend). Delete the variable. |
+| `ANVIL_ACCEPTANCE_STEP` | removed in v1.88.0 (#481): accepts_task dual path is removed; acceptance is unified as independent verifier acceptance + human final review. Delete the variable and the persisted feature.acceptance_step row. |
 
 已移除的持久化功能开关：
 
 - `feature.dispatch_circuit_breaker` — removed in v1.88.0: dispatch circuit decisions are always enforced; delete the feature.dispatch_circuit_breaker setting.
 - `feature.role_rsi_evaluation` — removed in v1.88.0: compatibility no-op; delete the feature.role_rsi_evaluation setting.
 - `feature.role_rsi_replay_l2` — removed in v1.88.0: reserved no-op; delete the feature.role_rsi_replay_l2 setting.
+- `feature.acceptance_step` — removed in v1.88.0 (#481): accepts_task dual path is removed; delete the feature.acceptance_step setting.

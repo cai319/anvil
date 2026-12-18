@@ -378,8 +378,8 @@ FINDING_EPILOG = """\b
   · 所有字段提交时必填；缺字段返回 422 与 missing_fields。
   · 工作流步骤 run 只记录本步骤 findings，不要执行 finding complete；
     等整个 workflow（所有切片/步骤）完成后系统会唤醒问题板收口 run。
-  · workflow 仍在 running 时 complete 返回 409（仅当只剩终止 accepts_task 验收步骤
-    且功能开启时可提前完成）；后续切片写入已提前完成的问题板会自动重开。
+  · workflow 仍在 running 时 complete 返回 409；后续切片写入已提前完成的问题板
+    会自动重开。
   · 空问题板且无绑定 reviewer 时终审自动放行，无需显式 complete；无 reviewer 的非空
     问题板在全部 finding 已决后可由 human 在页面安全结单。
   · 最终评审只被未决阻断级（gating）finding 阻断；low/info 不阻断但仍在最终汇总展示。

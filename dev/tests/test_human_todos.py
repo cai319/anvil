@@ -389,8 +389,6 @@ def _shadow_mention(conn, tid, role, message, *, reply_required):
 
 
 def _seed_all_shadow_sources(conn, monkeypatch):
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
-
     # S5 slice decision
     _shadow_task(conn, "T-SLICE")
     _shadow_workflow(conn, "W-SLICE", "T-SLICE")
@@ -401,13 +399,6 @@ def _seed_all_shadow_sources(conn, monkeypatch):
     _shadow_workflow(conn, "W-DEC", "T-DEC")
     _shadow_step(conn, "W-DEC", "STEP-D", status="running", kind="decision")
     _shadow_packet(conn, "P-DEC", "W-DEC", "T-DEC", "STEP-D")
-
-    # S8 acceptance packet
-    _shadow_task(conn, "T-ACC")
-    _shadow_workflow(conn, "W-ACC", "T-ACC", definition={
-        "steps": [{"id": "STEP-A", "accepts_task": True}]})
-    _shadow_step(conn, "W-ACC", "STEP-A", status="running", kind="decision")
-    _shadow_packet(conn, "P-ACC", "W-ACC", "T-ACC", "STEP-A")
 
     # S2 submitted gate
     _shadow_task(conn, "T-GATE")

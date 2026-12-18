@@ -591,7 +591,14 @@ def record_acceptance_evidence(
     row = conn.execute(
         "SELECT * FROM acceptance_evidence WHERE evidence_id=?",
         (evidence_id,)).fetchone()
-    return _evidence_dict(row)
+    result = _evidence_dict(row)
+    try:
+        from . import rework
+        rework.on_evidence_recorded(
+            conn, workflow_id, result, now=result.get("verified_at"))
+    except sqlite3.OperationalError:
+        pass
+    return result
 
 
 def _rule_token(value) -> str | None:

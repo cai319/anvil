@@ -7,7 +7,12 @@
     "config_end_heading": "### 4.1",
     "feature_heading": "### 4.1",
     "feature_count_pattern": "功能开关共 \\*\\*(\\d+)\\s*项\\*\\*",
-    "flag_default_labels": {"开": true, "关": false, "true": true, "false": false}
+    "flag_default_labels": {
+      "开": true,
+      "关": false,
+      "true": true,
+      "false": false
+    }
   },
   "env_allowlist": {
     "ANVIL_": "wildcard/incomplete token used in prose (e.g. ANVIL_* env family)",
@@ -20,7 +25,9 @@
     "ANVIL_INTERRUPT_POLICY_": "wildcard prose token for removed family (paired with removal notice)",
     "ANVIL_SLO_": "wildcard prose token for ANVIL_SLO_* threshold family"
   },
-  "env_prefix_allowlist": ["CONTEXT_FIT_"],
+  "env_prefix_allowlist": [
+    "CONTEXT_FIT_"
+  ],
   "removed_env_paragraph_markers": [
     "已删除",
     "已移除",
@@ -28,24 +35,29 @@
     "deprecated"
   ],
   "default_aliases": {
-    "ANVIL_DATA_DIR": {"<项目根>/data": "<ROOT_DIR>/../data"},
-    "ANVIL_AUTH_TOKEN_FILE": {"<data>/auth-token": "<DATA_DIR>/auth-token"},
-    "ANVIL_AUTH_TOKEN": {"自动生成": ""},
-    "ANVIL_WSL_DISTRO": {"WSL 默认发行版": null}
+    "ANVIL_DATA_DIR": {
+      "<项目根>/data": "<ROOT_DIR>/../data"
+    },
+    "ANVIL_AUTH_TOKEN_FILE": {
+      "<data>/auth-token": "<DATA_DIR>/auth-token"
+    },
+    "ANVIL_AUTH_TOKEN": {
+      "自动生成": ""
+    },
+    "ANVIL_WSL_DISTRO": {
+      "WSL 默认发行版": null
+    }
   },
   "frozen_docs": {
     "manifest": "dev/contracts/frozen_docs.json",
-    "patterns": ["docs/v*-release.md", "docs/v*-acceptance.md"],
+    "patterns": [
+      "docs/v*-release.md",
+      "docs/v*-acceptance.md"
+    ],
     "marker": "FROZEN-HISTORICAL",
     "banner": "> **Frozen historical snapshot (已冻结历史快照)**：本文记录发布/验收当时的状态，不再随当前实现更新；当前行为以 [README](../README.md)、[docs/CONFIG.md](CONFIG.md)、[docs/ARCHITECTURE.md](ARCHITECTURE.md)、[docs/state-machine.md](state-machine.md) 与代码为准。"
   },
-  "deprecated_docs": [
-    {
-      "path": "docs/hitl-acceptance-step.md",
-      "marker": "历史文档",
-      "note": "accepts_task / 任务级终审双路径已被 v1.88 独立 verifier 验收替代，移除由 #481 跟踪；本文仅作历史设计记录保留。"
-    }
-  ],
+  "deprecated_docs": [],
   "local_docs": {
     "manifest": "dev/contracts/local_docs_digest.json",
     "patterns": [
@@ -58,8 +70,16 @@
   },
   "cli_docs": {
     "path": "docs/cli-reference.md",
-    "removed_option_patterns": ["--slice(?![-\\w])", "--cycle(?![-\\w])"],
-    "canonical_options": ["--slice-id", "--cycle-id", "--loop-item-id", "--logical-step-id"]
+    "removed_option_patterns": [
+      "--slice(?![-\\w])",
+      "--cycle(?![-\\w])"
+    ],
+    "canonical_options": [
+      "--slice-id",
+      "--cycle-id",
+      "--loop-item-id",
+      "--logical-step-id"
+    ]
   },
   "stale_claims": [
     {

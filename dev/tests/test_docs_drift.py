@@ -217,7 +217,7 @@ def test_deprecated_docs_require_historical_marker(tmp_path):
 def test_committed_registry_exposes_expected_defaults_flags_and_removed():
     registry = check_docs_drift.load_registry(ROOT)
     assert registry["env"]["ANVIL_AUTO_RECOVER_MAX_ATTEMPTS"]["default"] == 3
-    assert len(registry["flags"]) == 43
+    assert len(registry["flags"]) == 42
     removed = set(registry["removed"])
     assert {
         "ANVIL_DISPATCH_CIRCUIT_BREAKER",
@@ -228,6 +228,7 @@ def test_committed_registry_exposes_expected_defaults_flags_and_removed():
         "ANVIL_ROLE_RSI_EVALUATION",
         "ANVIL_ROLE_RSI_REPLAY_L2",
         "ANVIL_HUMAN_TODO_WRITE",
+        "ANVIL_ACCEPTANCE_STEP",
     } <= removed
 
 

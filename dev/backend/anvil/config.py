@@ -899,9 +899,8 @@ CONTEXT_HANDOFF_MAX_ITEMS = max(
     1, int(_env("ANVIL_CONTEXT_HANDOFF_MAX_ITEMS", "10")))
 CONTEXT_HANDOFF_MAX_CHARS = max(
     120, int(_env("ANVIL_CONTEXT_HANDOFF_MAX_CHARS", "2000")))
-# v1.8x #291：显式验收步骤（accepts_task）。默认关闭：批准终止 decision 步骤
-# 仍按旧路径收口到任务级最终评审。
-ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"
+# v1.88.0 #481: accepts_task dual path removed; final review is unified as
+# independent verifier acceptance -> human final review.
 # #337/#484: pinned snapshot read path. Every run resolves and records one
 # published snapshot at creation and fails closed if it is missing or its
 # digest does not match. Default on in v1.88.0; set ANVIL_ROLE_SNAPSHOT_PINNING=0

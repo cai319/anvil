@@ -7,7 +7,7 @@ drafts, clarification and rework escalation. Each source yields a
 ``HumanTodo`` draft; ``human_todo_sources``, ``human_todos.sync``, the inbox,
 the task read model, readiness and closeout all consume this one catalogue.
 
-Signals covered (spec ticket 2 / S1-S8):
+Signals covered (spec ticket 2 / S1-S7, S9):
 
 S1  ``gate_packets.status='pending_human'`` on a running workflow, decision step
 S2  gate step (``gate=1``) in ``submitted`` status
@@ -18,11 +18,7 @@ S6  legacy role->human mention with no human activity after it
 S7  issue board genuinely waiting on a human: completed board with gating
     submitted findings, or a no-reviewer enabled board awaiting human
     completion/decision (empty no-reviewer boards auto-pass and never wait)
-S8  acceptance step (``accepts_task``) waiting on a pending human packet
 S9  failed step escalated after exhausting reworks (``rework_escalated``)
-
-S8 takes precedence over the generic decision reason for the same packet, so the
-display reads 「待最终验收」 instead of 「待决策」.
 
 The signal catalogue at the bottom of this module is the only place that knows
 a signal's id, reason, precedence, scope and reconcile eligibility. The scalar
@@ -37,7 +33,7 @@ WaitFacts (#424 / #433)
 ------------------------
 ``WaitFact`` is the per-step / per-run read model consumed by workflow/slices
 APIs and the workflow UI.  ``waiting_reason`` is a stable enum equal to the
-matching ``SIGNALS`` id: ``acceptance``, ``decision_packet``, ``gate``,
+matching ``SIGNALS`` id: ``decision_packet``, ``gate``,
 ``suspended``, ``slice_decision``, ``legacy_mention``, ``findings``,
 ``rework_escalation``.  ``waiting_since`` is always a stable anchor
 (packet/decision/mention/board ``created_at``, gate ``submitted_at``, step
@@ -54,7 +50,6 @@ from .. import config
 from ..util import jloads
 
 # --- Signal ids (selector keys for callers that only care about a subset) ----
-SIGNAL_ACCEPTANCE = "acceptance"             # S8 (before generic decision)
 SIGNAL_DECISION_PACKET = "decision_packet"   # S1 + S3
 SIGNAL_GATE = "gate"                         # S2
 SIGNAL_SUSPENDED = "suspended"               # S4
@@ -74,7 +69,6 @@ REASON_GATE = "gate"
 REASON_MENTION = "mention"
 REASON_SLICE_DECISION = "slice_decision"
 REASON_FINDINGS = "findings"
-REASON_ACCEPTANCE = "acceptance"
 REASON_CLARIFICATION = "clarification"
 REASON_PLAN_DRAFT = "draft"
 REASON_REVIEW = "review"
@@ -182,7 +176,7 @@ def pending_decision_packets(conn: sqlite3.Connection, *,
         "p.artifact_json, p.evidence_digest, p.sla_seconds, p.deadline_at, "
         "p.created_by, p.created_at, p.superseded_by, "
         "s.title, s.role_slug, s.status AS step_status, s.kind AS step_kind, "
-        "t.title AS task_title, w.definition_json AS workflow_definition_json "
+        "t.title AS task_title "
         + _PENDING_DECISION_JOINS
         + "LEFT JOIN tasks t ON t.id=p.task_id "
         + _PENDING_DECISION_WHERE
@@ -193,37 +187,16 @@ def pending_decision_packets(conn: sqlite3.Connection, *,
         params.append(workflow_id)
     sql += " ORDER BY p.created_at"
     out: list[dict] = []
-    acceptance_enabled = getattr(config, "ACCEPTANCE_STEP_ENABLED", False)
-    accepts_by_workflow: dict[str, set[str]] = {}
     for row in conn.execute(sql, params).fetchall():
         d = dict(row)
         for key in ("options", "acceptance", "evidence", "upstream", "risks"):
             d[key] = jloads(d.pop(key + "_json"), [])
         for key in ("recommendation", "plan_review"):
             d[key] = jloads(d.pop(key + "_json"), {})
-        definition_json = d.pop("workflow_definition_json", None)
-        wid = str(d.get("workflow_id") or "")
-        if wid not in accepts_by_workflow:
-            # ``accepts_task`` lives in the workflow definition JSON (ADR-0010),
-            # never on ``workflow_steps``.
-            from .workflow_common import definition_accepts_task_ids
-            accepts_by_workflow[wid] = definition_accepts_task_ids(
-                jloads(definition_json, {}))
-        # Additive evidence for the S8 probe and the inbox copy. Flag off keeps
-        # accepts_task inert so the UI does not promise 「通过即结项」 while the
-        # approval still follows the old task-level review path.
-        d["accepts_task"] = (
-            acceptance_enabled
-            and str(d.get("step_id") or "") in accepts_by_workflow[wid])
         out.append(d)
     return out
 
 
-def pending_acceptance_packets(conn: sqlite3.Connection, *,
-                               workflow_id: str | None = None) -> list[dict]:
-    """S8: pending human packet on a step declared ``accepts_task``."""
-    return [p for p in pending_decision_packets(conn, workflow_id=workflow_id)
-            if p.get("accepts_task")]
 
 
 def submitted_gate_steps(conn: sqlite3.Connection, *,
@@ -367,50 +340,28 @@ def _ids_from_evidence(items: list[SignalEvidence]) -> set[str]:
 def _pending_packet_evidence(
         conn: sqlite3.Connection,
         workflow_ids: list[str],
-) -> list[tuple[SignalEvidence, bool]]:
-    """S1/S3/S8: pending human packets on running decision steps."""
+) -> list[SignalEvidence]:
+    """S1/S3: pending human packets on running decision steps."""
     ids = [str(w) for w in workflow_ids]
     if not ids:
         return []
     rows = conn.execute(
-        "SELECT p.workflow_id, p.step_id, p.created_at, w.definition_json "
+        "SELECT p.workflow_id, p.step_id, p.created_at "
         + _PENDING_DECISION_JOINS
         + _PENDING_DECISION_WHERE
         + f" AND p.workflow_id IN ({_placeholders(ids)}) "
         "ORDER BY p.created_at", ids).fetchall()
-    acceptance_enabled = getattr(config, "ACCEPTANCE_STEP_ENABLED", False)
-    accepts: dict[str, set[str]] = {}
-    out: list[tuple[SignalEvidence, bool]] = []
-    for row in rows:
-        wid = str(row["workflow_id"])
-        sid = str(row["step_id"]) if row["step_id"] else None
-        accepted = False
-        if acceptance_enabled and sid:
-            if wid not in accepts:
-                # ``accepts_task`` lives in the workflow definition JSON
-                # (ADR-0010), never on ``workflow_steps``.
-                from .workflow_common import definition_accepts_task_ids
-                accepts[wid] = definition_accepts_task_ids(
-                    jloads(row["definition_json"], {}))
-            accepted = sid in accepts[wid]
-        out.append((SignalEvidence(wid, sid, row["created_at"]), accepted))
-    return out
-
-
-def _acceptance_evidence(conn: sqlite3.Connection,
-                         workflow_ids: list[str]) -> list[SignalEvidence]:
-    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        return []
     return [
-        hit for hit, accepted in _pending_packet_evidence(conn, workflow_ids)
-        if accepted
+        SignalEvidence(str(row["workflow_id"]),
+                       str(row["step_id"]) if row["step_id"] else None,
+                       row["created_at"])
+        for row in rows
     ]
 
 
 def _decision_packet_evidence(conn: sqlite3.Connection,
                               workflow_ids: list[str]) -> list[SignalEvidence]:
-    return [hit for hit, _accepted in _pending_packet_evidence(
-        conn, workflow_ids)]
+    return _pending_packet_evidence(conn, workflow_ids)
 
 
 def _gate_evidence(conn: sqlite3.Connection,
@@ -572,11 +523,6 @@ def _rework_escalation_evidence(
 
 
 # Detectors fold the same evidence probes to the matching ids.
-def _detect_acceptance(conn: sqlite3.Connection,
-                       workflow_ids: list[str]) -> set[str]:
-    return _ids_from_evidence(_acceptance_evidence(conn, workflow_ids))
-
-
 def _detect_decision_packet(conn: sqlite3.Connection,
                             workflow_ids: list[str]) -> set[str]:
     return _ids_from_evidence(_decision_packet_evidence(conn, workflow_ids))
@@ -623,7 +569,7 @@ class SignalDef:
     id: str
     reason: str
     precedence: int
-    scope: str            # "workflow" (S1-S6, S8) or "task" (S7 findings)
+    scope: str            # "workflow" (S1-S6, S9) or "task" (S7 findings)
     reconcile: bool       # may a waiting workflow be exempt from reconcile?
     detect: Callable[[sqlite3.Connection, list[str]], set[str]]
     evidence: Callable[
@@ -631,27 +577,23 @@ class SignalDef:
 
 
 SIGNALS: tuple[SignalDef, ...] = (
-    # S8 must precede S1/S3 or an acceptance packet would read as a generic
-    # decision wait.
-    SignalDef(SIGNAL_ACCEPTANCE, REASON_ACCEPTANCE, 0, "workflow", True,
-              _detect_acceptance, _acceptance_evidence),
-    SignalDef(SIGNAL_DECISION_PACKET, REASON_DECISION, 1, "workflow", True,
+    SignalDef(SIGNAL_DECISION_PACKET, REASON_DECISION, 0, "workflow", True,
               _detect_decision_packet, _decision_packet_evidence),
-    SignalDef(SIGNAL_GATE, REASON_GATE, 2, "workflow", True, _detect_gate,
+    SignalDef(SIGNAL_GATE, REASON_GATE, 1, "workflow", True, _detect_gate,
               _gate_evidence),
-    SignalDef(SIGNAL_SUSPENDED, REASON_MENTION, 3, "workflow", True,
+    SignalDef(SIGNAL_SUSPENDED, REASON_MENTION, 2, "workflow", True,
               _detect_suspended, _suspended_evidence),
-    SignalDef(SIGNAL_SLICE_DECISION, REASON_SLICE_DECISION, 4, "workflow",
+    SignalDef(SIGNAL_SLICE_DECISION, REASON_SLICE_DECISION, 3, "workflow",
               True, _detect_slice_decision, _slice_decision_evidence),
-    SignalDef(SIGNAL_LEGACY_MENTION, REASON_MENTION, 5, "workflow", True,
+    SignalDef(SIGNAL_LEGACY_MENTION, REASON_MENTION, 4, "workflow", True,
               _detect_legacy_mention, _legacy_mention_evidence),
     # S7 is board/task-level: a completed board waits on a human even after
     # the workflow finished, and it never applies to a running workflow.
-    SignalDef(SIGNAL_FINDINGS, REASON_FINDINGS, 6, "task", False,
+    SignalDef(SIGNAL_FINDINGS, REASON_FINDINGS, 5, "task", False,
               _detect_findings, _findings_evidence),
     # S9: a rework-exhausted failed step is a human decision gate, not an
     # execution failure that should keep the lobby badge red.
-    SignalDef(SIGNAL_REWORK_ESCALATION, REASON_DECISION, 7, "workflow", True,
+    SignalDef(SIGNAL_REWORK_ESCALATION, REASON_DECISION, 6, "workflow", True,
               _detect_rework_escalation, _rework_escalation_evidence),
 )
 
@@ -744,7 +686,7 @@ def task_awaiting_human(
         require_in_progress: bool = True) -> HumanWait:
     """Is the task's latest workflow waiting on a human?
 
-    By default workflow signals (S1-S6, S8/S9) only exist for ``in_progress``
+    By default workflow signals (S1-S6, S9) only exist for ``in_progress``
     tasks whose latest workflow is still running. S7 (board/finding waiting)
     is final-review scoped: it applies to ``in_review`` tasks (and is already
     restricted to actionable board states by :mod:`services.board_facts`),
@@ -948,7 +890,6 @@ def _collect_wait_evidence(conn: sqlite3.Connection, workflow_id: str,
     """
     evidence: list[_WaitEvidence] = []
     step_ids: set[str] = set()
-    accepted_packets: set[tuple[str, str | None]] = set()
     for sig in SIGNALS:
         if sig.evidence is None:
             continue
@@ -959,15 +900,6 @@ def _collect_wait_evidence(conn: sqlite3.Connection, workflow_id: str,
         if not ids:
             continue
         hits = sig.evidence(conn, ids)
-        if sig.id == SIGNAL_ACCEPTANCE:
-            accepted_packets.update(
-                (hit.item_id, hit.step_id) for hit in hits)
-        elif sig.id == SIGNAL_DECISION_PACKET and accepted_packets:
-            # An acceptance packet is reported as S8, not also as S1/S3.
-            hits = [
-                hit for hit in hits
-                if (hit.item_id, hit.step_id) not in accepted_packets
-            ]
         for hit in hits:
             if hit.item_id != ids[0]:
                 continue
@@ -1311,33 +1243,23 @@ def _board_draft_entries(conn: sqlite3.Connection, *,
     return out
 
 
-def _decision_packet_entries(conn: sqlite3.Connection, *, accepts: bool,
-                             task_ids=None, workflow_ids=None) -> list[WaitEntry]:
+def _decision_packet_entries(conn: sqlite3.Connection,
+                             task_ids=None,
+                             workflow_ids=None) -> list[WaitEntry]:
     out: list[WaitEntry] = []
     tasks = ({str(t) for t in task_ids if str(t)}
              if task_ids is not None else None)
     flows = ({str(w) for w in workflow_ids if str(w)}
              if workflow_ids is not None else None)
     for packet in pending_decision_packets(conn):
-        if bool(packet.get("accepts_task")) != accepts:
-            continue
         if tasks is not None and str(packet.get("task_id") or "") not in tasks:
             continue
         if flows is not None and str(packet.get("workflow_id") or "") not in flows:
             continue
-        action = "approve_acceptance" if accepts else "review"
         recommendation = packet.get("recommendation") or {}
-        if accepts:
-            title = (f"最终验收（通过即结项）："
-                     f"{packet.get('title') or packet['step_id']}")
-            detail = (
-                "通过即结项：批准后任务直接完成，不再进行任务级最终评审。 "
-                + (packet.get("question")
-                   or f"{packet.get('role_slug')} 的最终验收等待人工确认"))
-        else:
-            title = f"待决策：{packet.get('title') or packet['step_id']}"
-            detail = (packet.get("question")
-                      or f"{packet.get('role_slug')} 的决策等待人工确认")
+        title = f"待决策：{packet.get('title') or packet['step_id']}"
+        detail = (packet.get("question")
+                  or f"{packet.get('role_slug')} 的决策等待人工确认")
         if recommendation.get("decision"):
             detail += f" · AI 建议：{recommendation['decision']}"
             if recommendation.get("feedback"):
@@ -1347,7 +1269,6 @@ def _decision_packet_entries(conn: sqlite3.Connection, *, accepts: bool,
                    "packet_id": packet.get("id"),
                    "role_slug": packet.get("role_slug"),
                    "question": packet.get("question") or "",
-                   "accepts_task": accepts,
                    "authority": packet.get("authority") or "human",
                    "deadline_at": packet.get("deadline_at"),
                    "recommendation": recommendation,
@@ -1355,12 +1276,12 @@ def _decision_packet_entries(conn: sqlite3.Connection, *, accepts: bool,
                    "waiting_seconds": _waiting_seconds(packet.get("created_at")),
                    "detail": detail}
         out.append(_entry(
-            source="acceptance" if accepts else "decision",
-            signal=SIGNAL_ACCEPTANCE if accepts else SIGNAL_DECISION_PACKET,
-            reason=REASON_ACCEPTANCE if accepts else REASON_DECISION,
+            source="decision",
+            signal=SIGNAL_DECISION_PACKET,
+            reason=REASON_DECISION,
             object_type="workflow_step",
             object_id=f"{packet['workflow_id']}:{packet['step_id']}",
-            action=action, kind="l1_gate", title=title,
+            action="review", kind="l1_gate", title=title,
             task_id=packet.get("task_id"),
             workflow_id=packet.get("workflow_id"),
             step_id=packet.get("step_id"),
@@ -1368,7 +1289,7 @@ def _decision_packet_entries(conn: sqlite3.Connection, *, accepts: bool,
             context=context,
             expected_action="通过或驳回该决策",
             sweep=True, derived_awaiting=True,
-            precedence=0 if accepts else 1,
+            precedence=1,
         ))
     return out
 
@@ -1955,7 +1876,6 @@ def _suspended_entries(conn: sqlite3.Connection, *, task_ids=None,
 WAIT_SOURCES: tuple[WaitSourceDef, ...] = (
     WaitSourceDef("slice_decision", "slice-level pending decision requests"),
     WaitSourceDef("decision", "pending human decision packets"),
-    WaitSourceDef("acceptance", "pending acceptance packets"),
     WaitSourceDef("gate", "submitted human gate steps"),
     WaitSourceDef("finding_board", "issue-board human confirmation"),
     WaitSourceDef("board_draft", "pending planning/workflow drafts"),
@@ -1981,12 +1901,7 @@ def entries_for_source(conn: sqlite3.Connection, source_id: str, *,
             conn, task_ids=task_ids, workflow_ids=workflow_ids)
     if source_id == "decision":
         return _decision_packet_entries(
-            conn, accepts=False, task_ids=task_ids,
-            workflow_ids=workflow_ids)
-    if source_id == "acceptance":
-        return _decision_packet_entries(
-            conn, accepts=True, task_ids=task_ids,
-            workflow_ids=workflow_ids)
+            conn, task_ids=task_ids, workflow_ids=workflow_ids)
     if source_id == "gate":
         return _gate_entries(
             conn, task_ids=task_ids, workflow_ids=workflow_ids)
@@ -2046,7 +1961,7 @@ def all_entries(conn: sqlite3.Connection, *, task_ids=None,
 
 def _entry_is_workflow_scoped(entry: WaitEntry) -> bool:
     if entry.source in (
-            "decision", "acceptance", "gate", "slice_decision", "suspended"):
+            "decision", "gate", "slice_decision", "suspended"):
         return True
     if entry.source == "rework_escalation" \
             and entry.object_type == "workflow_step":
@@ -2222,7 +2137,7 @@ def task_wait_facts(conn: sqlite3.Connection, task_id: str) -> list[WaitEntry]:
 
 __all__ = [
     "ALL_SIGNALS", "HumanWait", "NOT_WAITING", "NOT_WAITING_FACT",
-    "RECONCILE_SIGNALS", "SIGNALS", "SIGNAL_ACCEPTANCE",
+    "RECONCILE_SIGNALS", "SIGNALS",
     "SIGNAL_CLARIFICATION", "SIGNAL_DELEGATION", "SIGNAL_DECISION_PACKET",
     "SIGNAL_FINDINGS", "SIGNAL_GATE", "SIGNAL_LEGACY_MENTION",
     "SIGNAL_PLAN_DRAFT", "SIGNAL_REWORK_ESCALATION", "SIGNAL_SLICE_DECISION",
@@ -2232,7 +2147,7 @@ __all__ = [
     "attach_awaiting_human", "awaiting_human_step_ids",
     "attach_wait_facts", "catalog", "completed_boards_with_submitted_findings",
     "drafts", "entries_for_source", "evaluate_task_signals",
-    "evaluate_workflow_signals", "latest_workflow", "pending_acceptance_packets",
+    "evaluate_workflow_signals", "latest_workflow",
     "pending_decision_packets", "pending_slice_decision_ids",
     "pending_slice_decisions", "run_wait_fact", "step_wait_facts",
     "submitted_gate_steps", "suspended_waiting_human_ids", "task_awaiting_human",

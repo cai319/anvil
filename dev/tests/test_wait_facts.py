@@ -20,10 +20,6 @@ from anvil.services import tasks as tasks_service
 
 OLD = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
 NOW = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-ACCEPTS_TASK_DEF = {
-    "steps": [{"id": "S1", "title": "最终验收", "accepts_task": True,
-               "kind": "decision"}],
-}
 
 
 @pytest.fixture
@@ -161,13 +157,6 @@ def _seed_s6(conn):
     _human_mention(conn)
 
 
-def _seed_s8(conn):
-    _task(conn)
-    _workflow(conn, definition=ACCEPTS_TASK_DEF)
-    _step(conn, status="submitted", kind="decision")
-    _packet(conn)
-
-
 def _seed_s9(conn):
     _task(conn); _workflow(conn)
     _step(conn, status="failed")
@@ -185,7 +174,6 @@ STEP_SIGNAL_CASES = [
                  id="S3-submitted-decision-packet"),
     pytest.param(_seed_s4, "suspended", None, id="S4-suspended-waiting-human"),
     pytest.param(_seed_s5, "slice_decision", OLD, id="S5-slice-decision"),
-    pytest.param(_seed_s8, "acceptance", OLD, id="S8-acceptance-packet"),
     pytest.param(_seed_s9, "rework_escalation", OLD, id="S9-rework-escalation"),
 ]
 
@@ -193,8 +181,6 @@ STEP_SIGNAL_CASES = [
 @pytest.mark.parametrize("seed,signal,since", STEP_SIGNAL_CASES)
 def test_step_wait_facts_expose_signal_and_stable_anchor(
         conn, seed, signal, since):
-    if signal == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
 
     facts = human_wait.step_wait_facts(conn, "W1")
@@ -347,7 +333,6 @@ WORKFLOW_SIGNAL_CASES = [
     pytest.param(_seed_s4, "suspended", None, id="S4"),
     pytest.param(_seed_s5, "slice_decision", OLD, id="S5"),
     pytest.param(_seed_s6, "legacy_mention", "mention", id="S6"),
-    pytest.param(_seed_s8, "acceptance", OLD, id="S8"),
     pytest.param(_seed_s9, "rework_escalation", OLD, id="S9"),
 ]
 
@@ -355,8 +340,6 @@ WORKFLOW_SIGNAL_CASES = [
 @pytest.mark.parametrize("seed,signal,since", WORKFLOW_SIGNAL_CASES)
 def test_workflow_wait_fact_agrees_with_predicate_for_every_signal(
         conn, seed, signal, since):
-    if signal == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     if since == "mention":
         since = conn.execute(
@@ -507,12 +490,9 @@ def _seed_s7(conn):
     pytest.param(_seed_s5, "slice_decision", id="S5"),
     pytest.param(_seed_s6, "legacy_mention", id="S6"),
     pytest.param(_seed_s7, "findings", id="S7"),
-    pytest.param(_seed_s8, "acceptance", id="S8"),
     pytest.param(_seed_s9, "rework_escalation", id="S9"),
 ])
 def test_signal_evidence_matches_detector_and_wait_facts(conn, seed, signal):
-    if signal == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     sig = next(item for item in human_wait.SIGNALS if item.id == signal)
     assert sig.evidence is not None
@@ -528,8 +508,6 @@ def test_signal_evidence_matches_detector_and_wait_facts(conn, seed, signal):
         conn, "W1", "T1")
     collected_signals = {item.signal for item in collected}
     assert signal in collected_signals
-    if signal == "acceptance":
-        assert collected_signals == {"acceptance"}
     if sig.scope == "workflow":
         assert step_ids
         winner = min(
@@ -553,20 +531,13 @@ def test_signal_evidence_matches_detector_and_wait_facts(conn, seed, signal):
 @pytest.mark.parametrize("case,expected_signal,expected_kind", [
     ("gate", "gate", "gate"),
     ("decision_packet", "decision_packet", "decision"),
-    ("acceptance", "acceptance", "decision"),
     ("findings", "findings", "finding_board"),
 ])
 def test_inbox_and_workflow_wait_agree_for_wait_signals(
         conn, case, expected_signal, expected_kind):
     from tests.inbox_support import collect_inbox
 
-    if case == "acceptance":
-        config.ACCEPTANCE_STEP_ENABLED = True
-        _task(conn)
-        _workflow(conn, definition=ACCEPTS_TASK_DEF)
-        _step(conn, status="submitted", kind="decision")
-        _packet(conn)
-    elif case == "gate":
+    if case == "gate":
         _task(conn); _workflow(conn)
         _step(conn, status="submitted", gate=1)
     elif case == "decision_packet":
@@ -583,10 +554,7 @@ def test_inbox_and_workflow_wait_agree_for_wait_signals(
     assert fact.waiting_for_human is True
     assert fact.waiting_reason == expected_signal
     items = collect_inbox(conn)["items"]
-    if case == "acceptance":
-        assert any(i["kind"] in ("decision", "gate") for i in items)
-    else:
-        assert any(i["kind"] == expected_kind for i in items)
+    assert any(i["kind"] == expected_kind for i in items)
 
 
 def test_inbox_workflow_and_step_facts_agree_for_gate(conn):
