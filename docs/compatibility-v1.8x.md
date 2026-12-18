@@ -257,6 +257,36 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 - #494 继续跟踪清理：兼容执行表/镜像列、legacy 模板字段、废弃开关与 dead code；
   当前 `state_writers.json` 的兼容例外均显式登记并带移除计划。
 
+### 2.11 遗留清理、移除到期门禁与回滚边界（#494）
+
+- **已删除的兼容空开关**：`ANVIL_CONTEXT_PACKET_V18X`、
+  `ANVIL_CONTEXT_ASSEMBLER_V2`、`ANVIL_WARM_DELTA_GENERIC`（removed in
+  v1.88.0 #494），以及无运行期消费者的死配置
+  `ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS`。前三个均已是 no-op：canonical
+  Context Packet 是唯一上下文路径，通用热唤醒只走 canonical 增量投递。
+  启动校验对它们失败关闭并给出迁移提示；`docs/CONFIG.md` 的 removed 列表
+  保留说明。
+- **CI 门禁**：`dev/backend/anvil/contract_audit.py` 与
+  `tests/test_canonical_contract.py` 现在校验：
+  - 每个 legacy allowlist 项必须有开放移除 ticket 与 `due_version`，或显式的
+    永久豁免前缀 `n/a (...)`；已关闭 ticket（`#242`/`#275`）、未知 ticket、
+    closed 状态或已到期版本都会失败；
+  - `forbidden_paths` 中的已删除旧路径不得重新出现；
+  - 源码中的 `ANVIL_*` 环境变量读取必须全部登记在 typed config registry。
+- **仍保留的兼容面（延期到 #467，due 1.89.0）**：
+  - `workflow_steps` 投影表与双向兼容触发器、各表 `slice_key`/`source_slice_key`/
+    `current_slice_key` 镜像列：调度、任务、API 与既有迁移/legacy 读兼容测试仍
+    直接读写它们；删除需要同步迁移所有读模型与契约测试，超出 #494 安全范围。
+  - legacy v1 模板字段/别名（`role_slots`/`role_slot`/`role_mapping`/`bound_role`）
+    与 offline 迁移读取层：v1 存量模板仍可读取、校验与显式迁移到 v2；迁移读取层
+    不需要删除。
+  - 旧公共名称的输入拒绝/输出剥离守卫与事件 denylist 属于永久边界守卫（`n/a`），
+    不再作为“待移除兼容代码”。
+- **回滚边界**：本 ticket 不执行破坏性 schema 变更，v5 库可继续由旧构建打开所需
+  数据；回滚到旧构建时旧环境变量会被旧构建重新接受，但新构建下这些变量会被拒绝，
+  必须删除。`workflow_steps`/`slice_key` 的最终 contract 删除需另行备份并按
+  `docs/migration-v1.8x.md` 的回退边界执行，不能与新构建双向回滚混用。
+
 ## 3. CLI
 
 | 命令 | 行为 |
@@ -285,9 +315,9 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 ## 5. Context Manifest / CIC
 
 - `manifest_schema_version=2`。
-- v1.88.0（#482）：v1.8x Context Packet 是默认且唯一的上下文收集路径；
-  `ANVIL_CONTEXT_PACKET_V18X` 默认 `true`（兼容变量设为 `0` 也不会恢复 legacy
-  CIC/WakePacket 回退）。
+- v1.88.0（#482）：v1.8x Context Packet 是默认且唯一的上下文收集路径。
+  removed in v1.88.0（#494）：兼容空开关 `ANVIL_CONTEXT_PACKET_V18X` 已删除，
+  启动校验会拒绝该变量并提示删除；不存在恢复 legacy CIC/WakePacket 回退的开关。
 - 非法/跨 Workflow/Task 地址（`InvalidContextAddress`）、禁止块
   （`ForbiddenBlockIncluded`）与缺失必选块（`MissingRequiredInput`）均 fail-closed，
   返回可操作原因并写入 `context_manifests(kind=context_packet, delivery_status=blocked)`

@@ -358,7 +358,6 @@ ENTRIES: tuple[ConfigEntry, ...] = (
     _f('ANVIL_AUX_FRESH_CONTEXT', 'AUX_FRESH_CONTEXT', 'bool', True, FeatureMeta(key='aux_fresh_context', title='后台 Run 独立 aux 上下文（v1.87）', summary='每日复盘、提醒、lesson/note 补齐等无任务 Run 各自使用 aux:<run_id> 短会话。', description='开启（默认）：无任务 aux Run 分配独立的 __global__::stage::aux:<run_id> 上下文槽，不再续跑共享的 __global__ 长会话；每次分配写 context.aux_slot_allocated 审计。关闭：aux 调用方回退到旧 __global__ 槽，行为与 v1.86 一致。RSI 反思使用自己的 __rsi_reflect__ 槽，不受此开关影响。', category='context'), owner='context', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='v1.87 #364 无任务 aux Run 使用独立的 aux:<run_id> 会话槽，不再续跑 几个月未更换的 __global__ 会话（每日复盘、提醒、lesson/note 补齐）。 关闭后 aux 调用方回退到旧 __global__ 槽；默认开启，可一键回滚。'),
     _f('ANVIL_CHANNEL_KNOWLEDGE', 'CHANNEL_KNOWLEDGE_ENABLED', 'bool', False, FeatureMeta(key='channel_knowledge', title='频道知识注入', summary='让绑定频道的任务在上下文与规划阶段读取频道知识。', description='开启后：绑定频道的任务在 CIC 和规划阶段会读取该频道已批准的频道知识。关闭后：频道知识仍可创建、审批和存储，但不会进入任务上下文。', category='knowledge'), owner='knowledge', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='v1.30 频道/任务知识作用域。频道知识默认关闭，先按试点指标验证。'),
     _e('ANVIL_CHANNEL_KNOWLEDGE_CIC_CHARS', 'ANVIL_CHANNEL_KNOWLEDGE_CIC_CHARS', 'CHANNEL_KNOWLEDGE_CIC_CHARS', 'int', 1200, choices=(), owner='knowledge', scope='process', consumer='anvil.services.knowledge', test='tests/test_config_registry.py', summary='channel knowledge cic chars'),
-    _e('ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS', 'ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS', 'CHANNEL_KNOWLEDGE_PLANNING_CHARS', 'int', 2200, choices=(), owner='knowledge', scope='process', consumer='anvil.services.knowledge', test='tests/test_config_registry.py', summary='channel knowledge planning chars'),
     _f('ANVIL_TASK_KNOWLEDGE', 'TASK_KNOWLEDGE_ENABLED', 'bool', True, FeatureMeta(key='task_knowledge', title='任务知识注入', summary='把当前任务的任务共享知识注入角色上下文。', description='开启后：当前任务的任务共享知识会进入 CIC / one-shot 上下文，任务参与角色可读写。关闭后：已有任务知识保留，但不再注入新上下文；写入与审批数据不受影响。', category='knowledge'), owner='knowledge', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='task knowledge enabled'),
     _f('ANVIL_TASK_WORKSPACE', 'TASK_WORKSPACE_ENABLED', 'bool', True, FeatureMeta(key='task_workspace', title='任务独立工作空间', summary='每个任务使用独立目录，隔离代码、产物和任务级知识草稿。', description='开启后：每个任务使用独立 data/task-workspaces/<task-id>/，代码、产物和任务级知识草稿互不串扰。关闭后：回退角色 home，多个任务共享目录和投影文件。仅影响后续新任务/新 run，已有工作空间不会删除。', category='workspace'), owner='task', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='Phase 0：任务工作空间 / 延迟投影 / 上下文清单 / 角色准则。'),
     _e('ANVIL_TASK_WORKSPACE_RETENTION_DAYS', 'ANVIL_TASK_WORKSPACE_RETENTION_DAYS', 'TASK_WORKSPACE_RETENTION_DAYS', 'int', 30, choices=(), owner='task', scope='process', consumer='anvil.services.task_workspace', test='tests/test_config_registry.py', summary='task workspace retention days'),
@@ -366,11 +365,8 @@ ENTRIES: tuple[ConfigEntry, ...] = (
     _f('ANVIL_DEFERRED_PROJECTION', 'DEFERRED_PROJECTION', 'bool', True, FeatureMeta(key='deferred_projection', title='延迟投影', summary='持久会话在实际投递前才写 CLAUDE.md，避免任务间互相覆盖。', description='开启后：持久会话在实际投递前才写 CLAUDE.md / .claude，避免任务 B 的投影覆盖正在执行的任务 A。关闭后：回到 run 创建时投影，任务并行时可能出现跨任务文件覆盖，不建议关闭。', category='context'), owner='context', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='deferred projection'),
     _f('ANVIL_CONTEXT_MANIFEST', 'CONTEXT_MANIFEST_ENABLED', 'bool', True, FeatureMeta(key='context_manifest', title='上下文来源清单', summary='记录每次上下文注入了哪些知识、来源和字符数。', description='开启后：每次 CIC 和运行时投影都会记录上下文块（层级、来源 ID、字符数、是否注入、丢弃原因），用于回答“为什么这条知识进入了上下文”以及审计跨任务污染。关闭后：不写清单，少量减少数据库写入，但失去上下文可观测性。', category='context'), owner='context', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='context manifest enabled'),
     _f('ANVIL_PROJECTION_STABLE_ONLY', 'PROJECTION_STABLE_ONLY', 'bool', False, FeatureMeta(key='projection_stable_only', title='冻结 L0 指令前缀', summary='指令文件只保留会话内稳定的 L0 前缀，易变知识改由消息投递。', description='开启后：工作区指令文件（CLAUDE.md/AGENTS.md）的 managed block 只写入系统提示、职责、instruction、工作流与角色准则等会话内稳定内容；任务/频道/主题知识、笔记、共享经验与任务正文改为通过 Context Packet 与唤醒增量投递，保证 prompt cache 前缀字节稳定。无任务后台 Run 不再把整段 prompt 抄进指令文件。关闭后：恢复旧的完整投影。', category='context'), owner='context', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='#363：工作区指令文件只写 L0 稳定前缀（系统提示/职责/instruction/workflow/原则）， 易变的任务/频道/主题知识、笔记、经验与任务正文改由 Context Packet 与唤醒增量投递， 保证 prompt cache 前缀在会话内字节稳定。默认关闭（保守上线），关闭即恢复旧投影。'),
-    _e('ANVIL_CONTEXT_ASSEMBLER_V2', 'ANVIL_CONTEXT_ASSEMBLER_V2', 'CONTEXT_ASSEMBLER_V2', 'bool', True, choices=(), owner='context', scope='process', consumer='anvil.services.context_engine', test='tests/test_config_registry.py', summary='单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。'),
-    _e('ANVIL_WARM_DELTA_GENERIC', 'ANVIL_WARM_DELTA_GENERIC', 'WARM_DELTA_GENERIC', 'bool', True, choices=(), owner='context', scope='process', consumer='anvil.services.context_engine', test='tests/test_config_registry.py', summary='#373：已有 Native Session 的非阶段 run（task/findings）热唤醒只发增量 （wake note / 未读 / 状态），不再重发通用协议、任务正文与时间线。默认开启， 设为 0 可回退到旧的完整 prompt 路径。'),
     _f('ANVIL_RECITATION', 'RECITATION_ENABLED', 'bool', False, FeatureMeta(key='recitation', title='唤醒进度便签（v1.87）', summary='每次唤醒在上下文末尾注入 5 行进度便签（目标/已完成/下一步/阻塞/文件）。', description='开启：冷唤醒与热唤醒增量末尾都会注入 5 行进度便签，内容由任务/工作流持久状态确定性重建，并写入 notes 存储（kind=recitation），因此轮换或换会话后仍可恢复，不必重新探索。便签不计入知识检索，不会重复注入。关闭（默认）：唤醒布局与 v1.86 一致，用于一键回滚；可用环境变量 ANVIL_RECITATION=1/0 设置默认值。', category='context'), owner='context', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='#377：每次唤醒在上下文末尾注入 5 行进度便签（目标/已完成/下一步/阻塞/文件）， 并从任务状态重建后写入 notes 存储，使轮换/换会话后仍可恢复。默认关闭（先 shadow）；设 ANVIL_RECITATION=1 开启，设为 0 即回退到 v1.86 的唤醒布局。'),
     _e('ANVIL_CONTEXT_PACKET_DEDUPE', 'ANVIL_CONTEXT_PACKET_DEDUPE', 'CONTEXT_PACKET_DEDUPE', 'bool', True, choices=(), owner='context', scope='process', consumer='anvil.services.context_engine', test='tests/test_config_registry.py', summary='#373：冷包投递时投影只写 L0 稳定层，并在包内跳过投影已注入的原则；reply 触发消息只保留在阶段输入里。设为 0 可回退到旧投影 + 完整包。'),
-    _e('ANVIL_CONTEXT_PACKET_V18X', 'ANVIL_CONTEXT_PACKET_V18X', 'CONTEXT_PACKET_V18X', 'bool', True, choices=(), owner='context', scope='process', consumer='anvil.services.context_delivery', test='tests/test_config_registry.py', summary='v1.88.0 #482：v1.8x Context Packet 是默认且唯一的上下文收集路径；legacy fallback 已删除（兼容变量值为 0 也不会恢复旧路径）。非法/跨 Workflow 地址、FORBIDDEN_BLOCKS 与缺失必选块 fail-closed。'),
     _f('ANVIL_JIT_MEMORY_TIERS', 'JIT_MEMORY_TIERS', 'bool', False, FeatureMeta(key='jit_memory_tiers', title='JIT 知识检索 + 记忆分层（v1.87）', summary='notes/lessons/频道/任务/主题知识改为 L0–L3 分层与 top-k 指针注入。', description='开启：L0 常驻合同永不裁剪；L1 每次唤醒工作集（前次摘要、未读、决策/阻塞、top-3 笔记）≤2K token；L2 每个来源只给 top-3 条、每条 ≤300 token，并附文件/检索命令指针；L3 归档（完整日志/动作）只给指针，绝不批量注入。零相关命中时只保留知识索引与搜索命令。Context Manifest 记录每个区块的 tier、来源与字符数。关闭（默认）：恢复 v1.86 的批量注入，用于一键回滚；预算可用 ANVIL_MEMORY_L1_TOKEN_BUDGET、ANVIL_MEMORY_L2_MAX_ITEMS、ANVIL_MEMORY_L2_ITEM_TOKEN_BUDGET 调整。', category='context'), owner='context', scope='runtime', consumer='anvil.services.features', test='tests/api/test_feature_flags.py', summary='#374：JIT 知识检索 + L0–L3 记忆分层。开启后 notes/lessons/channel/task/topic 的批量注入改为分层预算：L0 常驻合同、L1 每次唤醒工作集 ≤2K token、L2 每个 来源 top-3 条 ×300 token 并带路径/命令指针、L3 归档只给指针；零相关命中时 只保留知识索引与检索命令。默认关闭（保守上线），关闭即恢复 v1.86 的批量注入。'),
     _e('ANVIL_MEMORY_L1_TOKEN_BUDGET', 'ANVIL_MEMORY_L1_TOKEN_BUDGET', 'MEMORY_L1_TOKEN_BUDGET', 'int', 2000, choices=(), owner='context', scope='process', consumer='anvil.services.context_engine', test='tests/test_config_registry.py', summary='memory l1 token budget'),
     _e('ANVIL_MEMORY_L2_MAX_ITEMS', 'ANVIL_MEMORY_L2_MAX_ITEMS', 'MEMORY_L2_MAX_ITEMS', 'int', 3, choices=(), owner='context', scope='process', consumer='anvil.services.context_engine', test='tests/test_config_registry.py', summary='memory l2 max items'),
@@ -414,6 +410,7 @@ ENTRIES: tuple[ConfigEntry, ...] = (
     _e('ANVIL_BIN', 'ANVIL_BIN', 'BIN', 'path', 'anvil', choices=(), owner='platform', scope='test', consumer='anvil.agentcli', test='tests/cli/test_cli_contract.py', summary='CLI 契约测试使用的 anvil 可执行文件'),
     _e('ANVIL_COLLAB_EVAL_CMD', 'ANVIL_COLLAB_EVAL_CMD', 'COLLAB_EVAL_CMD', 'str', '', choices=(), owner='platform', scope='test', consumer='tests.test_collaboration_eval', test='tests/test_collaboration_eval.py', summary='模型协作评测命令（仅在显式设置时运行）'),
     _e('ANVIL_PERF', 'ANVIL_PERF', 'PERF', 'bool', False, choices=(), owner='platform', scope='test', consumer='tests.test_historical_fixture', test='tests/test_historical_fixture.py', summary='性能门禁开关（ANVIL_PERF=1）'),
+    _e('ANVIL_FLAKY_MANIFEST', 'ANVIL_FLAKY_MANIFEST', 'FLAKY_MANIFEST', 'path', 'contracts/flaky_tests.json', choices=(), owner='platform', scope='test', consumer='scripts.flaky_governance', test='tests/test_config_registry.py', summary='CI flaky quarantine manifest path override'),
     _e('ANVIL_SANDBOX_IT', 'ANVIL_SANDBOX_IT', 'SANDBOX_IT', 'bool', False, choices=(), owner='sandbox', scope='test', consumer='tests.test_sandbox_docker', test='tests/test_sandbox_docker.py', summary='Docker 严格档集成测试开关（ANVIL_SANDBOX_IT=1）'),
     _e('ANVIL_VERIFY_CLAUDE_BIN', 'ANVIL_VERIFY_CLAUDE_BIN', 'VERIFY_CLAUDE_BIN', 'path', 'claude', choices=(), owner='platform', scope='test', consumer='scripts.verify_subagent_hint', test='tests/test_config_registry.py', summary='真实运行时验证脚本的 CLI 路径'),
     _e('ANVIL_VERIFY_KEEP', 'ANVIL_VERIFY_KEEP', 'VERIFY_KEEP', 'bool', False, choices=(), owner='platform', scope='test', consumer='scripts.verify_subagent_hint', test='tests/test_config_registry.py', summary='真实运行时验证脚本保留临时目录'),
@@ -470,6 +467,25 @@ REMOVED_ENTRIES: tuple[RemovedEntry, ...] = (
         "acceptance is unified as independent verifier acceptance + human "
         "final review. Delete the variable and the persisted "
         "feature.acceptance_step row."),
+    RemovedEntry(
+        "ANVIL_CONTEXT_PACKET_V18X", "CONTEXT_PACKET_V18X",
+        "removed in v1.88.0 (#494): v1.8x Context Packet is the only context "
+        "collection path; the compatibility no-op switch was removed. "
+        "Delete the variable."),
+    RemovedEntry(
+        "ANVIL_CONTEXT_ASSEMBLER_V2", "CONTEXT_ASSEMBLER_V2",
+        "removed in v1.88.0 (#494): compatibility no-op; the canonical "
+        "Context Packet replaced the legacy CIC/WakePacket fallback. "
+        "Delete the variable."),
+    RemovedEntry(
+        "ANVIL_WARM_DELTA_GENERIC", "WARM_DELTA_GENERIC",
+        "removed in v1.88.0 (#494): compatibility no-op; generic warm wakes "
+        "always use the canonical delta delivery path. Delete the variable."),
+    RemovedEntry(
+        "ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS",
+        "CHANNEL_KNOWLEDGE_PLANNING_CHARS",
+        "removed in v1.88.0 (#494): unused dead config (no runtime consumer). "
+        "Delete the variable."),
 )
 
 REMOVED_FEATURE_KEYS: dict[str, str] = {
@@ -515,7 +531,6 @@ PROFILES: dict[str, dict[str, str]] = {
         "ANVIL_LESSON_CONSOLIDATION_ENFORCE": "1",
         "ANVIL_RUN_TOKEN_BUDGET_MODE": "enforce",
         "ANVIL_STEP_TOKEN_BUDGET_MODE": "enforce",
-        "ANVIL_CONTEXT_PACKET_V18X": "1",
         "ANVIL_RUNTIME_PROPOSAL_DETECTOR": "1",
         "ANVIL_DISPATCH_AUTO_FROM_MENTION": "1",
     },

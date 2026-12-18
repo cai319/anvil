@@ -49,8 +49,6 @@ def env(tmp_path, monkeypatch):
     (data / "agents").mkdir(parents=True)
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "DATA_DIR", data)
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", True)
-    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", True)
     monkeypatch.setattr(config, "CONTEXT_PACKET_DEDUPE", True)
     monkeypatch.setattr(config, "CONTEXT_MANIFEST_ENABLED", True)
     c = connect(str(tmp_path / "delivery.db"))
@@ -180,10 +178,17 @@ def test_planning_uses_canonical_packet_without_legacy(env):
     assert payload["address_type"] == context_packet.ADDRESS_TASK_CLARIFY
 
 
-def test_legacy_flags_do_not_change_the_canonical_path(env, monkeypatch):
+def test_legacy_flags_do_not_change_the_canonical_path(env):
+    from anvil import config_registry
+
     conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", False)
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", False)
+    for env_name in (
+        "ANVIL_CONTEXT_PACKET_V18X",
+        "ANVIL_CONTEXT_ASSEMBLER_V2",
+        "ANVIL_WARM_DELTA_GENERIC",
+    ):
+        with pytest.raises(config_registry.ConfigValidationError):
+            config_registry.validate_env({env_name: "0"})
     run_id = _make_run(conn, task_id, run_id="R-PLAN", stage="planning")
     result = _delivery().build(conn, _request(
         run_id=run_id, task_id=task_id, cic_pending=True))
@@ -218,11 +223,8 @@ def test_warm_slice_path_injects_handoff_once(env):
     assert rows[0]["kind"] == "context_packet"
 
 
-@pytest.mark.parametrize("generic_enabled", [True, False])
-def test_warm_generic_task_is_delta_only_under_both_flags(
-        env, monkeypatch, generic_enabled):
+def test_warm_generic_task_is_delta_only(env):
     conn, task_id = env
-    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", generic_enabled)
     run_id = _make_run(
         conn, task_id, run_id="R-TASK-WARM", stage="task",
         native_session_id="sess-warm",

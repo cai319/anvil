@@ -81,7 +81,7 @@ def _wake_finding_reviewer(request: Request, conn, tid: str, role: str,
         return
     orch = getattr(request.app.state, "orchestrator", None)
     # 问题板是 task 级工作：只能复用 task-level run，绝不 resume 某个 slice step run。
-    active = services.runs.find_active_run(conn, tid, role, slice_key=None)
+    active = services.runs.find_active_run(conn, tid, role, cycle_key=None)
     # 只有同角色的 findings run 才值得 resume/review；旧的 mention/reply/step run
     # 不能吞掉问题板请求（真实案例：suspended 的 mention run 让 reviewer 永不被唤醒）。
     active_is_findings = bool(active) and str(

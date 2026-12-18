@@ -132,12 +132,13 @@
       ]
     },
     "canonical-name": {
-      "description": "v1.8x canonical name registry and legacy-name allowlists across text/OpenAPI/DB/SSE/CLI.",
+      "description": "v1.8x canonical name registry, legacy-name allowlists, removal-ticket expiry, forbidden legacy paths and typed env registry guards across text/OpenAPI/DB/SSE/CLI.",
       "checks": [
         {
           "kind": "pytest",
           "targets": [
-            "tests/test_canonical_contract.py"
+            "tests/test_canonical_contract.py",
+            "tests/test_config_registry.py"
           ]
         }
       ]

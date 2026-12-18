@@ -196,3 +196,121 @@ def test_registry_allowlist_paths_exist_and_are_live():
                     text):
                 stale.append(f"{name}:{rel} (no occurrence)")
     assert stale == [], f"stale legacy allowlist entries: {stale}"
+
+
+# --- #494 removal ticket expiry, legacy paths and env registry guards -----
+
+
+def _removal_registry(**override) -> dict:
+    registry = {
+        "version": 1,
+        "canonical": {"slice_id": {"layer": "E", "kind": "id"}},
+        "legacy": {
+            "slice_key": {
+                "replacement": "slice_id",
+                "allowlist": [
+                    {
+                        "surface": "db",
+                        "name": "slice_key",
+                        "reason": "retired ticket",
+                        "remove_in": "#242",
+                    },
+                    {
+                        "surface": "db",
+                        "name": "slice_key",
+                        "reason": "not yet due",
+                        "remove_in": "#467",
+                    },
+                    {
+                        "surface": "db",
+                        "name": "slice_key",
+                        "reason": "unknown ticket",
+                        "remove_in": "#999",
+                    },
+                ],
+            },
+        },
+        "surfaces": {},
+        "removal_policy": {
+            "tickets": {
+                "#467": {
+                    "state": "open",
+                    "due_version": "1.89.0",
+                    "description": "v1.8x residual cleanup",
+                },
+            },
+            "retired_tickets": ["#242"],
+            "permanent_prefixes": ["n/a ("],
+        },
+    }
+    registry.update(override)
+    return registry
+
+
+def test_real_registry_removal_tickets_are_open_and_not_expired():
+    findings = contract_audit.audit_removal_policy()
+    assert findings == [], contract_audit.format_findings(findings)
+
+
+def test_removal_policy_rejects_retired_unknown_and_expired_tickets():
+    registry = _removal_registry()
+    before_due = contract_audit.audit_removal_policy(
+        registry, current_version="1.88.0")
+    text = "\n".join(f.detail or "" for f in before_due)
+    assert "#242" in text and "retired" in text
+    assert "#999" in text and "unknown" in text
+    assert "#467" not in text
+
+    on_due = contract_audit.audit_removal_policy(
+        registry, current_version="1.89.0")
+    due_text = "\n".join(f.detail or "" for f in on_due)
+    assert "#467" in due_text and "expired" in due_text
+
+
+def test_removal_policy_requires_metadata_and_allows_permanent_exemptions():
+    registry = _removal_registry()
+    registry["legacy"]["slice_key"]["allowlist"].append({
+        "surface": "api",
+        "path": "backend/anvil/api/cycle_input.py",
+        "reason": "non-emitting boundary guard",
+        "remove_in": "n/a (boundary guard)",
+    })
+    registry["legacy"]["slice_key"]["allowlist"].append({
+        "surface": "api",
+        "path": "backend/anvil/api/other.py",
+        "reason": "missing ticket",
+    })
+    findings = contract_audit.audit_removal_policy(
+        registry, current_version="1.88.0")
+    missing = [f for f in findings if "missing" in (f.detail or "")]
+    assert len(missing) == 1
+    assert "backend/anvil/api/other.py" in (missing[0].path or "")
+
+
+def test_forbidden_legacy_paths_do_not_reappear():
+    assert contract_audit.audit_forbidden_paths() == []
+
+
+def test_forbidden_legacy_path_guard_is_not_vacuous(tmp_path):
+    target = tmp_path / "backend" / "anvil" / "db.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("# legacy module\n", encoding="utf-8")
+    findings = contract_audit.audit_forbidden_paths(dev_root=tmp_path)
+    assert len(findings) == 1
+    assert "backend/anvil/db.py" in (findings[0].path or "")
+
+
+def test_no_unregistered_env_keys_in_source():
+    findings = contract_audit.audit_unregistered_env_keys()
+    assert findings == [], contract_audit.format_findings(findings)
+
+
+def test_unregistered_env_key_guard_is_not_vacuous(tmp_path):
+    target = tmp_path / "backend" / "anvil" / "probe.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        '_env("ANVIL_NEW_UNREGISTERED_FLAG", "1")\n', encoding="utf-8")
+    findings = contract_audit.audit_unregistered_env_keys(dev_root=tmp_path)
+    assert [(f.name, f.path) for f in findings] == [
+        ("ANVIL_NEW_UNREGISTERED_FLAG", "backend/anvil/probe.py"),
+    ]

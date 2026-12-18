@@ -167,6 +167,23 @@ def test_removed_switches_are_rejected_with_migration_hint():
         assert "Delete the variable" in message or "delete" in message.lower()
 
 
+def test_context_compat_noop_switches_are_removed():
+    """#494: legacy context compatibility switches are gone, not dormant."""
+    removed_envs = {entry.env for entry in config_registry.removed_entries()}
+    for env, attr in (
+        ("ANVIL_CONTEXT_PACKET_V18X", "CONTEXT_PACKET_V18X"),
+        ("ANVIL_CONTEXT_ASSEMBLER_V2", "CONTEXT_ASSEMBLER_V2"),
+        ("ANVIL_WARM_DELTA_GENERIC", "WARM_DELTA_GENERIC"),
+    ):
+        assert config_registry.entry_for_env(env) is None, env
+        assert env in removed_envs, env
+        assert not hasattr(config, attr), attr
+        with pytest.raises(config_registry.ConfigValidationError) as exc:
+            config_registry.validate_env({env: "0"})
+        assert env in str(exc.value)
+        assert "Delete the variable" in str(exc.value)
+
+
 @pytest.mark.parametrize("env,value,needle", [
     ("ANVIL_PORT", "abc", "integer"),
     ("ANVIL_BACKUP", "maybe", "boolean"),

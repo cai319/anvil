@@ -358,7 +358,7 @@ requires_restart 时请改交完整 workflow 草案，由 human 决定是否重�
 """
 
 FINDING_EPILOG = """\b
-问题板流程（仅 task_reviewers 写入；human 做真实性确认与最终评审）:
+问题板流程（仅 task_board_reviewers 写入；human 做真实性确认与最终评审）:
   1. anvil finding template > finding.json     生成模板并补全所有必填字段
   2. anvil finding add --file finding.json --submit
   3. anvil finding list                        检查是否还有 draft/missing 字段

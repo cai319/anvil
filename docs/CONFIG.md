@@ -15,7 +15,7 @@
 | Profile | 说明 | 覆盖项数 |
 |---|---|---|
 | `interactive` | 本地交互默认档：保守、可回滚，与历史默认值一致。 | 0 |
-| `autonomous` | 无人值守执行档：自动派发/恢复/自愈、上下文 v1.8x/分层记忆/摘要接力、经验 relevance 检索与自动整合、预算 enforce。 | 19 |
+| `autonomous` | 无人值守执行档：自动派发/恢复/自愈、上下文 v1.8x/分层记忆/摘要接力、经验 relevance 检索与自动整合、预算 enforce。 | 18 |
 | `ci` | CI/测试档：关闭沙箱、备份、历史清理、自动派发/自愈/每日复盘与评估 UI，使用确定性短调度间隔与 WARNING 日志。 | 18 |
 
 各配置档覆盖项：
@@ -39,7 +39,6 @@
 | `autonomous` | `ANVIL_LESSON_CONSOLIDATION_ENFORCE` | `1` | 工具页「功能开关」的动态布尔镜像：默认跟随上面的环境变量模式（v1.88.0 默认 enforce）；开关切换时 features 会同步回 LESSON_CONSOLIDATION_MODE，避免两个来源分叉。 |
 | `autonomous` | `ANVIL_RUN_TOKEN_BUDGET_MODE` | `enforce` | shadow（默认）：只写 warning/exceeded 审计；enforce：失败 Run、跳过自动恢复并 创建 l3_ops HumanTodo，由人决定提高预算或拆分 Slice。 |
 | `autonomous` | `ANVIL_STEP_TOKEN_BUDGET_MODE` | `enforce` | step token budget mode |
-| `autonomous` | `ANVIL_CONTEXT_PACKET_V18X` | `1` | v1.88.0 #482：v1.8x Context Packet 是默认且唯一的上下文收集路径；legacy fallback 已删除（兼容变量值为 0 也不会恢复旧路径）。非法/跨 Workflow 地址、FORBIDDEN_BLOCKS 与缺失必选块 fail-closed。 |
 | `autonomous` | `ANVIL_RUNTIME_PROPOSAL_DETECTOR` | `1` | runtime proposal detector |
 | `autonomous` | `ANVIL_DISPATCH_AUTO_FROM_MENTION` | `1` | dispatch auto from mention |
 | `ci` | `ANVIL_SANDBOX` | `host-unsafe` | ---- v1.60 执行沙箱 --------------------------------------------------------- enforce：按平台首选后端（macOS Seatbelt / Windows 命名 Job）；host-unsafe：显式关闭沙箱。 |
@@ -87,7 +86,6 @@
 | `ANVIL_BIN` | `BIN` | `path` | `anvil` | `test` | `platform` | `anvil.agentcli` | `tests/cli/test_cli_contract.py` | CLI 契约测试使用的 anvil 可执行文件 |
 | `ANVIL_CHANNELS_DIR` | `CHANNELS_DIR` | `path` | `<DATA_DIR>/channels` | `process` | `platform` | `anvil.config` | `tests/test_config_registry.py` | channels dir |
 | `ANVIL_CHANNEL_KNOWLEDGE_CIC_CHARS` | `CHANNEL_KNOWLEDGE_CIC_CHARS` | `int` | `1200` | `process` | `knowledge` | `anvil.services.knowledge` | `tests/test_config_registry.py` | channel knowledge cic chars |
-| `ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS` | `CHANNEL_KNOWLEDGE_PLANNING_CHARS` | `int` | `2200` | `process` | `knowledge` | `anvil.services.knowledge` | `tests/test_config_registry.py` | channel knowledge planning chars |
 | `ANVIL_CHANNEL_ROOT` | `CHANNEL_ROOT` | `path` | `<CHANNELS_DIR>` | `agent` | `knowledge` | `anvil.services.knowledge` | `tests/test_config_registry.py` | Agent 子进程频道知识根目录 |
 | `ANVIL_CIC_COLD_BUDGET_CHARS` | `CIC_COLD_BUDGET_CHARS` | `int` | `32000` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 冷唤醒 CIC 首屏字符预算（Raft 借鉴：只注入有限摘要，其余走拉模式）。 |
 | `ANVIL_CIC_RESET_RATIO` | `CIC_RESET_RATIO` | `float` | `0.8` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | cic reset ratio |
@@ -101,14 +99,12 @@
 | `ANVIL_CLEANER` | `CLEANER_ENABLED` | `bool` | `true` | `process` | `runtime` | `anvil.services.runtime` | `tests/test_config_registry.py` | Cleaner：本地检查角色 MEMORY.md 体积（零 token），超限时给该角色排一次自修剪提醒（每天至多一次）。 |
 | `ANVIL_CLEANER_MAX_BYTES` | `CLEANER_MAX_BYTES` | `int` | `12000` | `process` | `runtime` | `anvil.services.runtime` | `tests/test_config_registry.py` | cleaner max bytes |
 | `ANVIL_COLLAB_EVAL_CMD` | `COLLAB_EVAL_CMD` | `str` | `` | `test` | `platform` | `tests.test_collaboration_eval` | `tests/test_collaboration_eval.py` | 模型协作评测命令（仅在显式设置时运行） |
-| `ANVIL_CONTEXT_ASSEMBLER_V2` | `CONTEXT_ASSEMBLER_V2` | `bool` | `true` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。 |
 | `ANVIL_CONTEXT_HANDOFF_MAX_CHARS` | `CONTEXT_HANDOFF_MAX_CHARS` | `int` | `2000` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | context handoff max chars |
 | `ANVIL_CONTEXT_HANDOFF_MAX_ITEMS` | `CONTEXT_HANDOFF_MAX_ITEMS` | `int` | `10` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 恢复会话 handoff 预算：按最新事件反向选取，条目与总字符双上限。 |
 | `ANVIL_CONTEXT_HARD_RESET_RATIO` | `CONTEXT_HARD_RESET_RATIO` | `float` | `0.9` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 单轮工具循环内的硬保护：assistant 实测上下文达到该比例时，Anvil 主动终止本次会话， 下次唤醒用 CIC 新会话重投当前 run（0=关闭）。之所以需要它，是因为一次唤醒可以连续 跑几百次工具调用（实测 1 小时 714 次），模型/CLI 的自动压缩只在轮次边界生效， 期间上下文会一路涨到 API 的“prompt is too long”。 |
 | `ANVIL_CONTEXT_HINT_RATIO` | `CONTEXT_HINT_RATIO` | `float` | `0.5` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 唤醒时向角色提示“上下文将满”的比例；达到该比例时角色可自行决定是否 reset-context。 |
 | `ANVIL_CONTEXT_OUTPUT_RESERVE` | `CONTEXT_OUTPUT_RESERVE_TOKENS` | `int` | `32000` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 给单次响应预留的 output 额度；API 的上下文上限是 input+max_tokens， 只按窗口算会留下正好一个 max_tokens 的溢出空间。 |
 | `ANVIL_CONTEXT_PACKET_DEDUPE` | `CONTEXT_PACKET_DEDUPE` | `bool` | `true` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | #373：冷包投递时投影只写 L0 稳定层，并在包内跳过投影已注入的原则；reply 触发消息只保留在阶段输入里。设为 0 可回退到旧投影 + 完整包。 |
-| `ANVIL_CONTEXT_PACKET_V18X` | `CONTEXT_PACKET_V18X` | `bool` | `true` | `process` | `context` | `anvil.services.context_delivery` | `tests/test_config_registry.py` | v1.88.0 #482：v1.8x Context Packet 是默认且唯一的上下文收集路径；legacy fallback 已删除（兼容变量值为 0 也不会恢复旧路径）。非法/跨 Workflow 地址、FORBIDDEN_BLOCKS 与缺失必选块 fail-closed。 |
 | `ANVIL_CONTEXT_RESET_MAX_RETRIES` | `CONTEXT_RESET_MAX_RETRIES` | `int` | `3` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 同一 run 因上下文溢出自动换会话的最大次数；超过则交给步骤自动恢复队列 （指数退避重排队，不 @human）。主动水位轮换不计入此预算。 |
 | `ANVIL_CONTEXT_RETURN_BACKOFF_SECONDS` | `CONTEXT_RETURN_BACKOFF_SECONDS` | `float` | `30.0` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | context return backoff seconds |
 | `ANVIL_CONTEXT_RETURN_MAX_ATTEMPTS` | `CONTEXT_RETURN_MAX_ATTEMPTS` | `int` | `5` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | context return max attempts |
@@ -140,6 +136,7 @@
 | `ANVIL_ENDPOINT` | `ENDPOINT` | `str` | `` | `agent` | `platform` | `anvil.agentcli` | `tests/test_config_registry.py` | Agent 子进程访问后端地址 |
 | `ANVIL_EVAL_KEY` | `EVAL_KEY` | `str` | `` | `agent` | `rsi` | `anvil.services.eval_runner` | `tests/test_config_registry.py` | 评估子进程密钥（仅内存注入） |
 | `ANVIL_EVAL_MODE` | `EVAL_MODE` | `bool` | `false` | `agent` | `rsi` | `anvil.services.eval_runner` | `tests/test_config_registry.py` | 评估子进程标记 |
+| `ANVIL_FLAKY_MANIFEST` | `FLAKY_MANIFEST` | `path` | `contracts/flaky_tests.json` | `test` | `platform` | `scripts.flaky_governance` | `tests/test_config_registry.py` | CI flaky quarantine manifest path override |
 | `ANVIL_GRAPH_DB_PATH` | `GRAPH_DB_PATH` | `path` | `<DATA_DIR>/anvil-graph.db` | `process` | `platform` | `anvil.config` | `tests/test_config_registry.py` | LangGraph 检查点独立文件（与 anvil.db 隔离，见 graph/__init__.py）。 |
 | `ANVIL_HISTORY_AUDIT_RETENTION_DAYS` | `HISTORY_AUDIT_RETENTION_DAYS` | `int` | `180` | `process` | `runtime` | `anvil.services.runtime` | `tests/test_config_registry.py` | history audit retention days |
 | `ANVIL_HISTORY_BACKGROUND_JOB_RETENTION_DAYS` | `HISTORY_BACKGROUND_JOB_RETENTION_DAYS` | `int` | `30` | `process` | `runtime` | `anvil.services.runtime` | `tests/test_config_registry.py` | history background job retention days |
@@ -331,7 +328,6 @@
 | `ANVIL_VERIFY_TIMEOUT` | `VERIFY_TIMEOUT` | `int` | `240` | `test` | `platform` | `scripts.verify_subagent_hint` | `tests/test_config_registry.py` | 真实运行时验证脚本超时（秒） |
 | `ANVIL_WAKE_REQUEST_LEASE_SECONDS` | `WAKE_REQUEST_LEASE_SECONDS` | `float` | `120.0` | `process` | `runtime` | `anvil.services.runtime` | `tests/test_config_registry.py` | 唤醒队列在 processing 状态的租约：调度器崩溃后超过该时长重新排队。 |
 | `ANVIL_WAKE_REQUEST_MAX_ATTEMPTS` | `WAKE_REQUEST_MAX_ATTEMPTS` | `int` | `24` | `process` | `runtime` | `anvil.services.runtime` | `tests/test_config_registry.py` | 目标仍 running/pump 失败时的最大重试次数；超过后保留 wake_note 并放弃本次请求。 |
-| `ANVIL_WARM_DELTA_GENERIC` | `WARM_DELTA_GENERIC` | `bool` | `true` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | #373：已有 Native Session 的非阶段 run（task/findings）热唤醒只发增量 （wake note / 未读 / 状态），不再重发通用协议、任务正文与时间线。默认开启， 设为 0 可回退到旧的完整 prompt 路径。 |
 | `ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE` | `WORKFLOW_LOCK_PREPARE_OUTSIDE` | `bool` | `true` | `process` | `workflow` | `anvil.services.workflow` | `tests/test_config_registry.py` | v1.70 P1-6 / #162：把只读准备（git/文件系统校验等）移到全局锁外执行。 置 0 回到旧的“锁内校验+写”路径，用于回退与前后对比基准。 |
 | `ANVIL_WORKFLOW_LOCK_SCOPE` | `WORKFLOW_LOCK_SCOPE` | `choice` | `task` | `process` | `workflow` | `anvil.services.workflow` | `tests/test_config_registry.py` | #186/#187：生命周期锁的进程内作用域。task = 按 task_id 分桶，无关任务可并行， 跨进程 per-task DB lease 不变（v1.71 默认）；global = 单个进程级锁 （v1.70 行为，保留一个 release 作为显式回退）。 |
 | `ANVIL_WORKFLOW_LOCK_TTL` | `WORKFLOW_LOCK_TTL_SECONDS` | `float` | `120.0` | `process` | `workflow` | `anvil.services.workflow` | `tests/test_config_registry.py` | workflow 生命周期锁：task 级互斥，覆盖 advance/apply/finalize/create 等跨进程写路径。 |
@@ -404,6 +400,10 @@
 | `ANVIL_ROLE_RSI_REPLAY_L2` | removed in v1.88.0: reserved no-op switch; hidden replay evaluation is controlled by ANVIL_ROLE_RSI_EVAL_AUTO. Delete the variable and the persisted feature.role_rsi_replay_l2 row. |
 | `ANVIL_HUMAN_TODO_WRITE` | removed in v1.88.0: no-op test switch (never read by the backend). Delete the variable. |
 | `ANVIL_ACCEPTANCE_STEP` | removed in v1.88.0 (#481): accepts_task dual path is removed; acceptance is unified as independent verifier acceptance + human final review. Delete the variable and the persisted feature.acceptance_step row. |
+| `ANVIL_CONTEXT_PACKET_V18X` | removed in v1.88.0 (#494): v1.8x Context Packet is the only context collection path; the compatibility no-op switch was removed. Delete the variable. |
+| `ANVIL_CONTEXT_ASSEMBLER_V2` | removed in v1.88.0 (#494): compatibility no-op; the canonical Context Packet replaced the legacy CIC/WakePacket fallback. Delete the variable. |
+| `ANVIL_WARM_DELTA_GENERIC` | removed in v1.88.0 (#494): compatibility no-op; generic warm wakes always use the canonical delta delivery path. Delete the variable. |
+| `ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS` | removed in v1.88.0 (#494): unused dead config (no runtime consumer). Delete the variable. |
 
 已移除的持久化功能开关：
 
