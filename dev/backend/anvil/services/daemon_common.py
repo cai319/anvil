@@ -269,6 +269,25 @@ def stage_of(key: str | None) -> str | None:
     return context_parts_full(key)[2]
 
 
+def rebase_role_session_after_stall(
+    conn: sqlite3.Connection,
+    role_slug: str,
+    *,
+    busy_since: str | None,
+    updated_at: str | None,
+) -> bool:
+    """Discount scheduler/host suspension from a busy role clock.
+
+    Canonical ``role_sessions`` writer helper for the scheduler stall rebase;
+    never called from the API adapter layer.
+    """
+    cur = conn.execute(
+        "UPDATE role_sessions SET busy_since=?, updated_at=? "
+        "WHERE role_slug=?",
+        (busy_since, updated_at, role_slug))
+    return cur.rowcount == 1
+
+
 def clear_session(conn, role: str, note: str = "session reset",
                   task_key_value=_ALL_SLOTS, all_slices: bool = False,
                   task_id: str | None = None, slice_id: str | None = None,

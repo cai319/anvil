@@ -12,7 +12,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
 
 | Module | Title | Owner | Files | Dependencies |
 |---|---|---|---:|---|
-| [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 27 | `cli`, `services`, `storage` |
+| [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 27 | `api_models`, `cli`, `services`, `storage` |
 | [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 26 | `core_contracts` |
 | [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
 | [`api`](MODULES.md#api) | HTTP API routers | API surface | 56 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
@@ -33,7 +33,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
   - Canonical v1.8x names are enforced by contract_audit.py; legacy names require an explicit allowlist with a removal ticket.
   - Core modules have no import-time side effects on services/api/db; sanctioned lazy edges are contract_audit -> anvil_cli (CLI audit), workflow_payload -> services.weights (normalization) and perf_metrics -> db.connection (pool stats); no eager upward imports.
   - All runtime configuration and feature flags are registered in typed config_registry.py (owner/scope/default/consumer/test) with profiles and startup validation; docs/CONFIG.md is generated from it.
-- **Dependencies**: `cli`, `services`, `storage`
+- **Dependencies**: `api_models`, `cli`, `services`, `storage`
 - **Dependents**: `api`, `api_models`, `cli`, `compose`, `graph`, `runtime_platform`, `scheduler`, `services`, `storage`
 - **Source files**: `backend/anvil/__init__.py`, `backend/anvil/config.py`, `backend/anvil/config_registry.py`, `backend/anvil/contract_audit.py`, `backend/anvil/definition_contract_rules.py`, `backend/anvil/definition_schema.py`, `backend/anvil/deps.py`, `backend/anvil/event_catalog.py`, `backend/anvil/lesson_files.py`, `backend/anvil/lesson_identity.py`, `backend/anvil/logging_setup.py`, `backend/anvil/perf_metrics.py`, `backend/anvil/public_contract.py`, `backend/anvil/request_context.py`, `backend/anvil/run_status.py`, `backend/anvil/schemas.py`, `backend/anvil/slo_metrics.py`, `backend/anvil/source_ids.py`, `backend/anvil/sql_utils.py`, `backend/anvil/sse_events.py`, `backend/anvil/state_writers.py`, `backend/anvil/status_vocab.py`, `backend/anvil/status_vocab_gen.py`, `backend/anvil/util.py`, `backend/anvil/version.py`, `backend/anvil/workflow_limits.py`, `backend/anvil/workflow_payload.py` (27 Python files)
 - **Description**: Lowest backend layer: configuration, contracts, vocabularies, audit and helpers; only documented lazy edges leave the layer.
@@ -60,7 +60,7 @@ Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFI
   - Legacy flat anvil.api_models entry point re-exports all domain models.
   - Domain modules stay below the 700-line limit; response model registry has no stale endpoint names.
 - **Dependencies**: `core_contracts`
-- **Dependents**: `api`
+- **Dependents**: `api`, `core_contracts`
 - **Source files**: `backend/anvil/api_models` (27 Python files)
 - **Description**: Public HTTP model package and response-model registry.
 

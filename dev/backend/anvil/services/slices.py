@@ -27,7 +27,9 @@ from typing import Iterable
 from ..util import jloads
 from . import cycle_attention, rework_observability, slice_criteria
 from . import slice_decisions
-from .slice_state import DONE_STATUSES as STEP_DONE, aggregate_status, progress
+from .slice_state import (
+    DONE_STATUSES as STEP_DONE, aggregate_status, progress, select_slice_rows,
+)
 
 # loop kind 的公开词表；读侧只透传已知值，避免历史/脏数据让响应校验失败。
 LOOP_KINDS = ("delivery", "verification", "integration", "refactor")
@@ -341,8 +343,6 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     loop_ids = list(loop_nodes)
     parents, depths = _loop_hierarchy(loop_ids)
 
-    obs_columns = ("rework_count, last_cause, rework_round, ever_done, "
-                   "feedback, recovery_count, failure_reason, next_retry_at")
     base_columns = (
         "rowid AS ordinal, slice_id, step_id, logical_step_id, "
         "cycle_id, cycle_key, loop_item_id, slice_kind, slice_index, "
@@ -350,29 +350,10 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         "entry_json, acceptance_json, cycle_blocked_by_json, "
         "depends_on_json"
     )
-    try:
-        raw_rows = conn.execute(
-            f"SELECT {base_columns}, {obs_columns} "
-            "FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
-            (wid,)).fetchall()
-        has_obs_columns = True
-    except sqlite3.OperationalError:
-        raw_rows = conn.execute(
-            f"SELECT {base_columns} "
-            "FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
-            (wid,)).fetchall()
-        has_obs_columns = False
-    rows = []
-    for raw in raw_rows:
-        row = dict(raw)
-        if not has_obs_columns:
-            row.update({
-                "rework_count": 0, "last_cause": None, "rework_round": 0,
-                "ever_done": 0, "feedback": None,
-                "recovery_count": 0, "failure_reason": None,
-                "next_retry_at": None,
-            })
-        rows.append(row)
+    rows, _has_obs_columns = select_slice_rows(
+        conn, base_columns,
+        where_sql="WHERE workflow_id=?", order_sql="ORDER BY rowid",
+        params=(wid,))
     fallback_order = len(def_order) + 1_000_000
     # Definition order is authoritative for logical presentation; rowid keeps
     # insertion order for runtime-generated Slices not present in the definition.

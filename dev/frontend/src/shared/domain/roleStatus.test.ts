@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Task, Workflow, WorkflowStep } from "../../app/api";
 import type { WorkflowSummary } from "../../features/workflow/api/workflows";
-import { roleStatusFromServer, taskRoleState } from "./roleStatus";
+import {
+  roleLiveDetail, roleLiveIdentity, roleStatusFromServer, taskRoleState,
+} from "./roleStatus";
 
 const task = { id: "T1", status: "in_progress", role_claims: [] } as unknown as Task;
 
@@ -194,5 +196,36 @@ describe("taskRoleState cycle focus", () => {
     expect(other.label).toBe("在其它迭代执行");
     expect(other.detail).toContain("迭代 A");
     expect(other.detail).toContain("步骤 A.execute");
+  });
+
+  it("shares working cycle/step resolution and detail append for live rows", () => {
+    const working = roleStatusFromServer({
+      state: "working", queued: 0, working_here: true, busy_elsewhere: false,
+      working_cycle_key: "A", working_step_id: "A.execute",
+    });
+    const identity = roleLiveIdentity({
+      state: working,
+      serverState: { working_cycle_key: "B", working_step_id: "B.step" },
+      runtime: { current_cycle_key: "C", current_step_id: "C.step" },
+    });
+    expect(identity).toEqual({ workingCycle: "A", workingStep: "A.execute" });
+    const detail = roleLiveDetail({
+      detail: "正在本任务工作",
+      state: working,
+      serverState: { working_cycle_key: "A", working_step_id: "A.execute" },
+    });
+    expect(detail).toBe("正在本任务工作 · 迭代 A · 步骤 A.execute");
+
+    const other = roleStatusFromServer({
+      state: "busy_other_cycle", queued: 0, working_here: false,
+      busy_elsewhere: false, busy_other_cycle: true,
+      working_cycle_key: "A", working_step_id: "A.execute",
+    });
+    const otherDetail = roleLiveDetail({
+      detail: "在其它迭代执行", state: other,
+      serverState: { working_cycle_key: "A", working_step_id: "A.execute" },
+    });
+    expect(otherDetail).toContain("迭代 A");
+    expect(otherDetail).toContain("步骤 A.execute");
   });
 });

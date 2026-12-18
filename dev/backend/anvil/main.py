@@ -37,6 +37,7 @@ from .db import PoolTimeoutError, close_pool, connect, open_conn
 from .deps import close_request_conn, token_is_valid
 from .api.errors import error_body, install_error_handlers
 from .services import background_jobs as background_jobs_service
+from .services import cycle_split_plan as cycle_split_plan_service
 from .services import daemon as daemon_service
 from .services import eval_runner as eval_runner_service
 from .services import features as features_service
@@ -380,6 +381,17 @@ def create_app(
     # migrations so missing tables are never silently degraded.
     from .services import clarification as clarification_service
     clarification_service.backfill_ledger_once(_init)
+    # #495: repair pre-fix runtime Split Plans through the canonical service
+    # writer (marker-guarded, idempotent; db/ only owns schema/bootstrap).
+    try:
+        cycle_split_plan_service.ensure_runtime_split_plans(_init)
+        _init.commit()
+    except Exception:  # noqa: BLE001 —— repair retries on next startup
+        logger.exception("startup runtime split plan repair failed")
+        try:
+            _init.rollback()
+        except Exception:  # noqa: BLE001
+            pass
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)
     # #452: 启动时一次幂等孤儿清理（checkpoint 线程、workspace/run home/日志/

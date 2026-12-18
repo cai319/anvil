@@ -190,6 +190,42 @@ describe("Blocked(reason) presentation (#499)", () => {
     expect(loopSummary!.tooltip).toContain("cycle_blocked_by=cyc_gate_1");
   });
 
+  it("prefers the actual blocked reason over rework when summarizing blocked rework slices", () => {
+    const view = buildWorkflowViewModel(payloadFor([
+      blockedSlice("role_busy", {
+        rework_in_progress: true,
+        rework_round: 2,
+        last_cause: "rework_reset",
+        blocked: {
+          state: "blocked", reason: "role_busy",
+          object_id: "developer", detail: "role_busy=developer",
+        },
+      }),
+      blockedSlice("lane_barrier", {
+        step_id: "L1.c1.lane",
+        rework_in_progress: true,
+        rework_round: 1,
+        last_cause: "rework_reset",
+        attention_kind: "lane_queued",
+        blocked_predecessor: PREDECESSOR,
+        blocked: {
+          state: "blocked", reason: "lane_barrier",
+          object_id: "C0", detail: "lane_barrier=C0",
+        },
+      }),
+    ]), null);
+    const cycle = view.loops[0].cycles[0];
+    const summary = cycleBlockedSummary(cycle);
+
+    expect(summary).not.toBeNull();
+    expect(summary!.labels).toEqual([
+      "角色忙碌", "Lane 排队（前驱失败）",
+    ]);
+    expect(summary!.label).not.toContain("返工中");
+    expect(summary!.tooltip).toContain("role_busy=developer");
+    expect(summary!.tooltip).toContain("C2 / deliver.C2.verify");
+  });
+
   it("exposes one shared presentation helper for all consumers", () => {
     const presentation = blockedReasonPresentation("role_busy", {
       objectId: "developer",

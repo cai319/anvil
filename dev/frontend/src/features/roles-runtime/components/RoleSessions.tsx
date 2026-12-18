@@ -8,7 +8,9 @@ import type { WorkflowHeaderInput } from "../../workflow/api/workflows";
 import { isPageVisible, useLiveRefresh } from "../../../shared/live/useLiveRefresh";
 import { matchesTaskEvent } from "../../../shared/live/refreshCoordinator";
 import { queries } from "../../../app/queries";
-import { roleStatusFromServer, taskRoleState } from "../../../shared/domain/roleStatus";
+import {
+  roleLiveDetail, roleStatusFromServer, taskRoleState,
+} from "../../../shared/domain/roleStatus";
 import { isTerminalTaskStatus, refreshCadence } from "../../tasks/model/taskRefreshPlan";
 import { formatClock, formatShort } from "../../../shared/ui/time";
 import { stripInternalMarkers } from "../../../shared/domain/internalMarkers";
@@ -400,24 +402,14 @@ export function RoleSessions({
         const runOpen = expanded === run?.id && !!run;
         const ctxOpen = expandedCtx === slug;
         const isOpen = runOpen || ctxOpen;
-        let detail = state.detail;
-        if (state.key === "working") {
-          const workingCycle = state.workingCycleKey
-            ?? serverState?.working_cycle_key
-            ?? serverState?.current_cycle_key
-            ?? rt?.current_cycle_key
-            ?? null;
-          const workingStep = state.workingStepId
-            ?? serverState?.working_step_id
-            ?? rt?.current_step_id
-            ?? null;
-          if (workingCycle && !detail.includes(`${CYCLE_TERM} ${workingCycle}`)) {
-            detail += ` · ${CYCLE_TERM} ${workingCycle}`;
-          }
-          if (workingStep && !detail.includes(`步骤 ${workingStep}`)) {
-            detail += ` · 步骤 ${workingStep}`;
-          }
-        } else if (state.key === "idle" && ctxHere?.last_active_at) {
+        let detail = roleLiveDetail({
+          detail: state.detail,
+          state,
+          serverState,
+          runtime: rt,
+          cycleTerm: CYCLE_TERM,
+        });
+        if (state.key === "idle" && ctxHere?.last_active_at) {
           detail += ` · ${formatShort(ctxHere.last_active_at)}`;
         } else if (state.key === "queued" && queuedHere > 0) {
           detail += ` · 当前${CYCLE_TERM} ${wfSlice ?? "task 级"} ${queuedHere} 条`;

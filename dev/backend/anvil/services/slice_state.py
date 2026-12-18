@@ -58,27 +58,95 @@ def progress(statuses, *, ever_done=None, rework_flags=None) -> dict:
     }
 
 
-def _obs_columns_available(conn: sqlite3.Connection) -> bool:
+#: Read-observability columns added on ``workflow_slices`` by #496/#497.
+#: Older databases may lack them; every reader goes through
+#: :func:`select_slice_rows` instead of duplicating fallback probes.
+SLICE_OBS_COLUMNS: tuple[str, ...] = (
+    "rework_count", "last_cause", "rework_round", "ever_done",
+    "feedback", "recovery_count", "failure_reason", "next_retry_at",
+)
+SLICE_OBS_DEFAULTS: dict[str, object] = {
+    "rework_count": 0,
+    "last_cause": None,
+    "rework_round": 0,
+    "ever_done": 0,
+    "feedback": None,
+    "recovery_count": 0,
+    "failure_reason": None,
+    "next_retry_at": None,
+}
+
+
+def _slice_table_columns(conn: sqlite3.Connection) -> set[str]:
     try:
-        columns = {
+        return {
             str(row[1]) for row in conn.execute(
                 "PRAGMA table_info(workflow_slices)").fetchall()
         }
     except sqlite3.OperationalError:
-        return False
-    return {"ever_done", "last_cause"}.issubset(columns)
+        return set()
+
+
+def slice_obs_columns(
+    conn: sqlite3.Connection,
+    columns: tuple[str, ...] | list[str] = SLICE_OBS_COLUMNS,
+) -> tuple[str, ...]:
+    """Return the requested observability columns present in this database."""
+    available = _slice_table_columns(conn)
+    return tuple(str(column) for column in columns if str(column) in available)
+
+
+def select_slice_rows(
+    conn: sqlite3.Connection,
+    base_columns: str,
+    *,
+    obs_columns: tuple[str, ...] | list[str] = SLICE_OBS_COLUMNS,
+    source_sql: str = "workflow_slices",
+    alias: str = "",
+    where_sql: str = "",
+    order_sql: str = "",
+    params: tuple | list = (),
+) -> tuple[list[dict], bool]:
+    """Select Slice rows with observability-column fallback in one place.
+
+    Returns ``(rows, has_obs)``. Missing observability columns degrade to
+    ``SLICE_OBS_DEFAULTS`` for every row and ``has_obs=False``; callers never
+    need their own ``try/except OperationalError`` probing.
+    """
+    wanted = tuple(str(column) for column in obs_columns)
+    available = slice_obs_columns(conn, wanted)
+    has_obs = len(available) == len(wanted)
+    prefix = f"{alias}." if alias else ""
+    obs_sql = "".join(f", {prefix}{column}" for column in available)
+    sql = f"SELECT {base_columns}{obs_sql} FROM {source_sql}"
+    if where_sql:
+        sql += f" {where_sql}"
+    if order_sql:
+        sql += f" {order_sql}"
+    rows = []
+    for raw in conn.execute(sql, tuple(params)).fetchall():
+        row = dict(raw)
+        if not has_obs:
+            for column in wanted:
+                row[column] = SLICE_OBS_DEFAULTS.get(column)
+        rows.append(row)
+    return rows, has_obs
+
+
+def _obs_columns_available(conn: sqlite3.Connection) -> bool:
+    return len(slice_obs_columns(conn, ("ever_done", "last_cause"))) == 2
 
 
 def summary(conn: sqlite3.Connection, workflow_id: str) -> dict:
     """Done/total/aggregate (+ historical/rework) for one execution."""
     from .rework_observability import rework_in_progress
 
-    has_obs = _obs_columns_available(conn)
-    cols = "status, ever_done, last_cause" if has_obs else "status"
-    rows = conn.execute(
-        f"SELECT {cols} FROM workflow_slices WHERE workflow_id=? "
-        "AND COALESCE(slice_kind,'')!='loop_header'",
-        (workflow_id,)).fetchall()
+    rows, has_obs = select_slice_rows(
+        conn, "status",
+        obs_columns=("ever_done", "last_cause"),
+        where_sql="WHERE workflow_id=? "
+                  "AND COALESCE(slice_kind,'')!='loop_header'",
+        params=(workflow_id,))
     statuses = [row["status"] for row in rows]
     ever = [bool(row["ever_done"]) for row in rows] if has_obs else None
     rework = [
@@ -100,14 +168,16 @@ def summaries(conn: sqlite3.Connection,
     statuses: dict[str, list[str]] = {wid: [] for wid in ids}
     ever: dict[str, list[bool]] = {wid: [] for wid in ids}
     rework: dict[str, list[bool]] = {wid: [] for wid in ids}
-    cols = ("status, ever_done, last_cause" if has_obs else "status")
     for start in range(0, len(ids), 500):
         chunk = ids[start:start + 500]
         marks = ",".join("?" for _ in chunk)
-        for row in conn.execute(
-                f"SELECT workflow_id, {cols} FROM workflow_slices "
-                f"WHERE workflow_id IN ({marks}) "
-                "AND COALESCE(slice_kind,'')!='loop_header'", chunk).fetchall():
+        rows, _ = select_slice_rows(
+            conn, "workflow_id, status",
+            obs_columns=("ever_done", "last_cause"),
+            where_sql=f"WHERE workflow_id IN ({marks}) "
+                      "AND COALESCE(slice_kind,'')!='loop_header'",
+            params=chunk)
+        for row in rows:
             wid = str(row["workflow_id"])
             statuses.setdefault(wid, []).append(row["status"])
             if has_obs:

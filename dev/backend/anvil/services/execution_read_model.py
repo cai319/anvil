@@ -16,7 +16,8 @@ from collections import defaultdict
 from ..util import jloads
 from . import cycle_attention, rework_observability
 from .slice_state import (
-    DONE_STATUSES as STEP_DONE, aggregate_status, summary as state_summary,
+    DONE_STATUSES as STEP_DONE, aggregate_status, select_slice_rows,
+    summary as state_summary,
 )
 
 _MAX_PAGE_LIMIT = 1000
@@ -43,27 +44,17 @@ _CYCLE_SLICE_BASE_COLUMNS = (
     "gate, decision_authority, depends_on_json, cycle_blocked_by_json, "
     "recovery_count, failure_reason, next_retry_at"
 )
-_CYCLE_SLICE_OBS_COLUMNS = "ever_done, last_cause, rework_round, rework_count"
+_CYCLE_SLICE_OBS_COLUMNS = ("ever_done", "last_cause", "rework_round",
+                            "rework_count")
 
 
 def _cycle_slice_rows(conn: sqlite3.Connection, workflow_id: str
                       ) -> tuple[list[dict], bool]:
-    try:
-        rows = conn.execute(
-            "SELECT " + _CYCLE_SLICE_BASE_COLUMNS + ", "
-            + _CYCLE_SLICE_OBS_COLUMNS +
-            " FROM workflow_slices WHERE workflow_id=? "
-            "AND cycle_id IS NOT NULL ORDER BY rowid",
-            (workflow_id,)).fetchall()
-        has_obs = True
-    except sqlite3.OperationalError:
-        rows = conn.execute(
-            "SELECT " + _CYCLE_SLICE_BASE_COLUMNS +
-            " FROM workflow_slices WHERE workflow_id=? "
-            "AND cycle_id IS NOT NULL ORDER BY rowid",
-            (workflow_id,)).fetchall()
-        has_obs = False
-    return [dict(row) for row in rows], has_obs
+    return select_slice_rows(
+        conn, _CYCLE_SLICE_BASE_COLUMNS,
+        obs_columns=_CYCLE_SLICE_OBS_COLUMNS,
+        where_sql="WHERE workflow_id=? AND cycle_id IS NOT NULL",
+        order_sql="ORDER BY rowid", params=(workflow_id,))
 
 
 def _cycle_slice_snapshot(conn: sqlite3.Connection, workflow_id: str
@@ -146,19 +137,12 @@ def _loop_summaries(conn: sqlite3.Connection, workflow_id: str,
                     loop_item_id: str | None = None, *,
                     cycle_outputs: list[dict] | None = None,
                     parallel_by_loop: dict[str, bool] | None = None) -> list[dict]:
-    try:
-        rows = conn.execute(
-            "SELECT loop_item_id, cycle_id, status, ever_done, last_cause, "
-            "rework_round FROM workflow_slices "
-            "WHERE workflow_id=? AND loop_item_id IS NOT NULL "
-            "AND COALESCE(slice_kind,'')!='loop_header'", (workflow_id,))
-        has_obs = True
-    except sqlite3.OperationalError:
-        rows = conn.execute(
-            "SELECT loop_item_id, cycle_id, status FROM workflow_slices "
-            "WHERE workflow_id=? AND loop_item_id IS NOT NULL "
-            "AND COALESCE(slice_kind,'')!='loop_header'", (workflow_id,))
-        has_obs = False
+    rows, has_obs = select_slice_rows(
+        conn, "loop_item_id, cycle_id, status",
+        obs_columns=("ever_done", "last_cause", "rework_round"),
+        where_sql="WHERE workflow_id=? AND loop_item_id IS NOT NULL "
+                  "AND COALESCE(slice_kind,'')!='loop_header'",
+        params=(workflow_id,))
     statuses: dict[str, list[str]] = defaultdict(list)
     cycles: dict[str, set[str]] = defaultdict(set)
     ever: dict[str, int] = defaultdict(int)
@@ -376,12 +360,8 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
         "SELECT COUNT(*) FROM workflow_slices ws" + where, params).fetchone()[0]
     limit, offset = _page(limit, offset)
     limit_sql, limit_params = _limit_clause(limit, offset)
-    obs_select = (
-        ", ws.rework_count, ws.last_cause, ws.rework_round, ws.ever_done, "
-        "ws.feedback"
-    )
     base_select = (
-        "SELECT ws.slice_id, ws.step_id, ws.logical_step_id, ws.cycle_id, "
+        "ws.slice_id, ws.step_id, ws.logical_step_id, ws.cycle_id, "
         "COALESCE(c.cycle_key, ws.cycle_key) AS cycle_key, "
         "ws.loop_item_id, ws.is_entry_slice, ws.status, "
         "ws.role_slug, ws.title, ws.slice_kind, ws.slice_index, "
@@ -390,22 +370,16 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
         "ws.next_retry_at, ws.summary, ws.started_at, ws.ended_at, "
         "ws.updated_at, ws.depends_on_json, ws.cycle_blocked_by_json"
     )
-    order_sql = (
-        "FROM workflow_slices ws LEFT JOIN cycles c ON c.cycle_id=ws.cycle_id"
-        + where
-        + " ORDER BY (ws.cycle_id IS NOT NULL), c.cycle_key, "
-          "COALESCE(ws.slice_index, 0), ws.slice_id" + limit_sql
-    )
-    try:
-        rows = conn.execute(
-            base_select + obs_select + " " + order_sql,
-            params + limit_params).fetchall()
-        has_obs = True
-    except sqlite3.OperationalError:
-        rows = conn.execute(
-            base_select + " " + order_sql,
-            params + limit_params).fetchall()
-        has_obs = False
+    rows, has_obs = select_slice_rows(
+        conn, base_select,
+        obs_columns=("rework_count", "last_cause", "rework_round",
+                     "ever_done", "feedback"),
+        source_sql=("workflow_slices ws LEFT JOIN cycles c "
+                    "ON c.cycle_id=ws.cycle_id"),
+        alias="ws", where_sql=where,
+        order_sql=("ORDER BY (ws.cycle_id IS NOT NULL), c.cycle_key, "
+                   "COALESCE(ws.slice_index, 0), ws.slice_id" + limit_sql),
+        params=params + limit_params)
     slices = []
     for row in rows:
         status = row["status"]

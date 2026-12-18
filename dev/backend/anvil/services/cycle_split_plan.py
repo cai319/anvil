@@ -33,6 +33,92 @@ def _plan_hash(plan: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+#: Canonical Split Plan lifecycle. ``published`` is terminal apart from being
+#: superseded by a newer plan (``rejected``); an explicit repair may re-issue
+#: the same deterministic plan hash from ``rejected`` back through ``planned``.
+PLAN_STATE_TRANSITIONS: dict[str, frozenset[str]] = {
+    "planned": frozenset({"validated", "published", "rejected"}),
+    "validated": frozenset({"published", "rejected"}),
+    "published": frozenset({"rejected"}),
+    "rejected": frozenset({"planned"}),
+}
+
+
+def _transition_plan_state(
+    conn: sqlite3.Connection,
+    plan_id: str,
+    target: str,
+    *,
+    from_states: tuple[str, ...] | None = None,
+    rejection_reason: str | None = None,
+    published_at: str | None = None,
+) -> bool:
+    """CAS a Split Plan state through the canonical transition table."""
+    row = conn.execute(
+        "SELECT state FROM cycle_split_plans WHERE plan_id=?",
+        (plan_id,)).fetchone()
+    if row is None:
+        return False
+    current = str(row["state"] or "")
+    if current == target:
+        return True
+    allowed_from = tuple(from_states) if from_states is not None else tuple(
+        PLAN_STATE_TRANSITIONS.get(current, ()))
+    if (current not in allowed_from
+            or target not in PLAN_STATE_TRANSITIONS.get(current, ())):
+        raise ConflictError(
+            f"cycle split plan {plan_id} cannot transition "
+            f"{current or '?'} -> {target}")
+    sets = ["state=?"]
+    params: list[object] = [target]
+    if rejection_reason is not None:
+        sets.append("rejection_reason=?")
+        params.append(rejection_reason)
+    if published_at is not None:
+        sets.append("published_at=?")
+        params.append(published_at)
+    cur = conn.execute(
+        f"UPDATE cycle_split_plans SET {', '.join(sets)} "
+        "WHERE plan_id=? AND state=?",
+        (*params, plan_id, current))
+    return cur.rowcount == 1
+
+
+def _persist_cycle_materials(
+    conn: sqlite3.Connection,
+    *,
+    plan_id: str,
+    cycle_id: str,
+    materials: list | None,
+    stamp: str,
+) -> None:
+    """Attach the plan's entry materials to one Cycle (idempotent)."""
+    conn.execute(
+        "DELETE FROM cycle_materials WHERE cycle_id=? AND plan_id<>?",
+        (cycle_id, plan_id))
+    seen: set[str] = set()
+    for material in materials or []:
+        if not isinstance(material, dict):
+            continue
+        kind = str(material.get("kind") or "file")
+        ref = str(material.get("ref") or "").strip()
+        if not ref:
+            continue
+        digest = material.get("digest")
+        archived_path = material.get("archived_path")
+        material_id = _hid("mat_", cycle_id, kind, ref, digest or "")
+        if material_id in seen:
+            continue
+        seen.add(material_id)
+        conn.execute(
+            "INSERT OR IGNORE INTO cycle_materials "
+            "(material_id, plan_id, cycle_id, kind, ref, digest, "
+            " archived_path, must_read, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (material_id, plan_id, cycle_id, kind, ref, digest,
+             archived_path, 1 if material.get("must_read") else 0, stamp))
+
+
 def _workflow_definition(conn: sqlite3.Connection, workflow_id: str) -> dict:
     try:
         row = conn.execute(
@@ -878,42 +964,35 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
                  str(cycle.get("entry_logical_step_id")
                      or (order[0] if order else "") or "") or None, now),
             )
-            for material in cycle.get("materials") or []:
-                ref = str(material.get("ref") or "")
-                material_id = _hid(
-                    "mat_", cycle_id, material.get("kind") or "file", ref,
-                    material.get("digest") or "")
-                conn.execute(
-                    "INSERT OR IGNORE INTO cycle_materials "
-                    "(material_id, plan_id, cycle_id, kind, ref, digest, "
-                    "archived_path, must_read, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (material_id, plan_id, cycle_id,
-                     str(material.get("kind") or "file"), ref,
-                     material.get("digest"), material.get("archived_path"),
-                     1 if material.get("must_read") else 0, now),
-                )
-        conn.execute(
-            "UPDATE cycle_split_plans SET state='published', published_at=? "
-            "WHERE plan_id=?", (now, plan_id))
+            _persist_cycle_materials(
+                conn, plan_id=plan_id, cycle_id=cycle_id,
+                materials=cycle.get("materials") or [], stamp=now)
+        _transition_plan_state(
+            conn, plan_id, "published",
+            from_states=("planned", "validated"), published_at=now)
         # Every other plan for this loop is stale: a revised plan replaced its
         # cycles, and older planned revisions would now conflict. Never leave
         # one permanently in ``planned`` or claiming to own deleted cycles.
         alias_marks = ",".join("?" for _ in loop_aliases)
-        conn.execute(
-            "UPDATE cycle_split_plans SET state='rejected', rejection_reason=? "
+        stale_rows = conn.execute(
+            "SELECT plan_id, state FROM cycle_split_plans "
             f"WHERE workflow_id=? AND loop_item_id IN ({alias_marks}) "
             "AND plan_id<>? AND state IN ('planned','validated','published')",
-            (f"superseded by {plan_id}", row["workflow_id"],
-             *loop_aliases, plan_id))
+            (row["workflow_id"], *loop_aliases, plan_id)).fetchall()
+        for stale in stale_rows:
+            _transition_plan_state(
+                conn, str(stale["plan_id"]), "rejected",
+                from_states=(str(stale["state"]),),
+                rejection_reason=f"superseded by {plan_id}")
         from .loop_slices import instantiate_cycle_slices
         instantiate_cycle_slices(conn, plan_id)
         conn.commit()
     except ConflictError as exc:
         conn.rollback()
-        conn.execute(
-            "UPDATE cycle_split_plans SET state='rejected', rejection_reason=? "
-            "WHERE plan_id=? AND state IN ('planned','validated')",
-            (str(exc), plan_id))
+        _transition_plan_state(
+            conn, plan_id, "rejected",
+            from_states=("planned", "validated"),
+            rejection_reason=str(exc))
         conn.commit()
         raise
     except BaseException:
@@ -943,6 +1022,178 @@ def _published(conn: sqlite3.Connection, plan_id: str) -> dict:
 
 # ---- runtime Split Plan producer (step-level loop ``cycles.from_step``) -----
 
+RUNTIME_SPLIT_PLAN_REPAIR_MARKER = "schema.v18x_runtime_split_plans_v2"
+
+
+def _load_list(value: object) -> list:
+    if isinstance(value, list):
+        return list(value)
+    if value is None:
+        return []
+    try:
+        parsed = json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        return []
+    return list(parsed) if isinstance(parsed, list) else []
+
+
+def _load_dict(value: object) -> dict:
+    if isinstance(value, dict):
+        return dict(value)
+    if not isinstance(value, str) or not value.strip():
+        return {}
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _coerce_material(value: object) -> dict | None:
+    if isinstance(value, str):
+        ref = value.strip()
+        if not ref:
+            return None
+        return {"kind": "note", "ref": ref, "must_read": False}
+    if not isinstance(value, dict):
+        return None
+    ref = str(value.get("ref") or value.get("path")
+              or value.get("label") or "").strip()
+    if not ref:
+        return None
+    return {
+        "kind": str(value.get("kind") or "file"),
+        "ref": ref,
+        "digest": value.get("digest") or value.get("sha256"),
+        "archived_path": value.get("archived_path"),
+        "must_read": bool(value.get("must_read")),
+    }
+
+
+def _as_material_dicts(value: object) -> list[dict]:
+    if isinstance(value, list):
+        out: list[dict] = []
+        for item in value:
+            material = _coerce_material(item)
+            if material is not None:
+                out.append(material)
+        return out
+    material = _coerce_material(value)
+    return [material] if material is not None else []
+
+
+def _materials_for_cycle_value(value: object, cycle_key: str) -> list[dict]:
+    if isinstance(value, dict):
+        if any(key in value for key in ("ref", "path", "label")):
+            return _as_material_dicts(value)
+        keyed = value.get(cycle_key)
+        return _as_material_dicts(keyed) if keyed is not None else []
+    if isinstance(value, list):
+        keyed_entries = [
+            item for item in value
+            if isinstance(item, dict) and str(
+                item.get("cycle_key") or item.get("key") or "").strip()
+        ]
+        if keyed_entries:
+            matched = [
+                item for item in keyed_entries
+                if str(item.get("cycle_key") or item.get("key") or "").strip()
+                == cycle_key
+            ]
+            return _as_material_dicts(matched)
+        return _as_material_dicts(value)
+    return _as_material_dicts(value)
+
+
+def _definition_materials_for_cycle(
+        conn: sqlite3.Connection, workflow_id: str, raw_loop_id: str,
+        cycle_key: str) -> list[dict]:
+    definition = _workflow_definition(conn, workflow_id)
+    steps = definition.get("steps") or definition.get("children") or []
+    for step in steps if isinstance(steps, list) else []:
+        if not isinstance(step, dict):
+            continue
+        loop = step.get("loop")
+        if not isinstance(loop, dict):
+            continue
+        step_id = str(step.get("id") or step.get("step_id") or "").strip()
+        loop_key = str(loop.get("loop_key") or "").strip()
+        if raw_loop_id not in (step_id, loop_key):
+            continue
+        candidates: list[object] = [loop.get("materials"), step.get("materials")]
+        for spec in loop.get("body") or []:
+            if isinstance(spec, dict):
+                candidates.append(spec.get("materials"))
+        for value in candidates:
+            materials = _materials_for_cycle_value(value, cycle_key)
+            if materials:
+                return materials
+    return _materials_for_cycle_value(definition.get("materials"), cycle_key)
+
+
+def _existing_cycle_context(
+        conn: sqlite3.Connection, workflow_id: str, loop_item_id: str
+) -> tuple[dict[str, dict], dict[str, list[dict]]]:
+    cycles: dict[str, dict] = {}
+    try:
+        rows = conn.execute(
+            "SELECT * FROM cycles WHERE workflow_id=? AND loop_item_id=?",
+            (workflow_id, loop_item_id)).fetchall()
+    except sqlite3.Error:
+        return {}, {}
+    for row in rows:
+        key = str(row["cycle_key"] or "")
+        if key:
+            cycles[key] = dict(row)
+    materials: dict[str, list[dict]] = {}
+    for key, row in cycles.items():
+        try:
+            rows = conn.execute(
+                "SELECT * FROM cycle_materials WHERE cycle_id=? "
+                "ORDER BY material_id", (row["cycle_id"],)).fetchall()
+        except sqlite3.Error:
+            rows = []
+        if rows:
+            materials[key] = [dict(item) for item in rows]
+    return cycles, materials
+
+
+def _recover_cycle_materials(
+    conn: sqlite3.Connection,
+    *,
+    workflow_id: str,
+    raw_loop_id: str,
+    cycle_key: str,
+    raw: dict,
+    existing_row: dict | None,
+    existing_materials: list[dict],
+) -> list[dict]:
+    raw_materials = raw.get("materials")
+    if raw_materials is not None:
+        materials = _materials_for_cycle_value(raw_materials, cycle_key)
+        if materials:
+            return materials
+    if existing_materials:
+        materials = _as_material_dicts(
+            [dict(row) for row in existing_materials])
+        if materials:
+            return materials
+    definition_materials = _definition_materials_for_cycle(
+        conn, workflow_id, raw_loop_id, cycle_key)
+    if definition_materials:
+        return definition_materials
+    # Real pre-fix plan_json lost materials but kept the cycle entry criteria;
+    # keep those as non-blocking note materials so cycle_materials and the
+    # context packet entry_materials block are restored where possible.
+    entries = raw.get("entry")
+    if not isinstance(entries, list) or not entries:
+        entries = _load_list((existing_row or {}).get("entry_json"))
+    return [
+        {"kind": "note", "ref": str(item).strip(), "must_read": False}
+        for item in entries or []
+        if str(item or "").strip()
+    ]
+
 
 def _runtime_loop_identity(
         conn: sqlite3.Connection, workflow_id: str,
@@ -971,15 +1222,31 @@ def _runtime_loop_identity(
 
 def _runtime_cycle_plan_payload(
         conn: sqlite3.Connection, workflow_id: str, loop_item_id: str,
-        cycles: list[dict], *, rationale: str | None = None) -> dict:
+        cycles: list[dict], *, rationale: str | None = None,
+        raw_loop_id: str | None = None) -> dict:
     """Build the canonical Split Plan shape from runtime ``plan_json`` cycles.
 
     Runtime cycles carry the Loop Body Logical Steps from the consumer loop; the
     approved body is the single source of truth, so the payload is enriched via
-    ``_normalize_plan`` exactly like a submitted Split Plan.
+    ``_normalize_plan`` exactly like a submitted Split Plan. Pre-fix rows that
+    lost materials recover them from the producer plan, loop definition or the
+    cycle entry criteria.
     """
     strict = _strict_loop_context(conn, workflow_id, loop_item_id)
     body_order = list(strict["body_order"]) if strict is not None else []
+    if raw_loop_id is None:
+        raw_loop_id = ""
+        for item in _definition_loops(conn, workflow_id):
+            if _hid("loop_", workflow_id, item["step_id"]) == loop_item_id:
+                raw_loop_id = item["step_id"]
+                break
+    existing_cycles, existing_materials = _existing_cycle_context(
+        conn, workflow_id, loop_item_id)
+    id_to_key = {
+        str(row.get("cycle_id")): key
+        for key, row in existing_cycles.items()
+        if row.get("cycle_id")
+    }
     prepared: list[dict] = []
     for raw in cycles or []:
         if not isinstance(raw, dict):
@@ -987,19 +1254,49 @@ def _runtime_cycle_plan_payload(
         key = str(raw.get("key") or raw.get("cycle_key") or "").strip()
         if not key:
             continue
-        materials = raw.get("materials")
+        existing_row = existing_cycles.get(key)
+
+        def _text_list(field: str, json_field: str) -> list:
+            value = raw.get(field)
+            if isinstance(value, list):
+                return list(value)
+            return _load_list((existing_row or {}).get(json_field))
+
+        raw_blocked = raw.get("blocked_by")
+        if isinstance(raw_blocked, list):
+            blocked_by = list(raw_blocked)
+        elif existing_row is not None:
+            blocked_by = [
+                id_to_key.get(str(item), str(item))
+                for item in _load_list(existing_row.get("blocked_by_json"))
+            ]
+        else:
+            blocked_by = []
+        raw_overrides = raw.get("role_overrides")
+        if isinstance(raw_overrides, dict):
+            role_overrides = dict(raw_overrides)
+        elif existing_row is not None:
+            role_overrides = _load_dict(
+                existing_row.get("role_overrides_json"))
+        else:
+            role_overrides = {}
         item: dict = {
             "cycle_key": key,
-            "title": str(raw.get("title") or key),
-            "delivers": list(raw.get("delivers") or []),
-            "acceptance": list(raw.get("acceptance") or []),
-            "entry": list(raw.get("entry") or []),
-            "blocked_by": list(raw.get("blocked_by") or []),
-            "materials": (copy.deepcopy(materials)
-                          if isinstance(materials, list) else []),
+            "title": str(raw.get("title")
+                         or (existing_row or {}).get("title") or key),
+            "delivers": _text_list("delivers", "delivers_json"),
+            "acceptance": _text_list("acceptance", "acceptance_json"),
+            "entry": _text_list("entry", "entry_json"),
+            "blocked_by": blocked_by,
+            "materials": _recover_cycle_materials(
+                conn, workflow_id=workflow_id, raw_loop_id=raw_loop_id,
+                cycle_key=key, raw=raw, existing_row=existing_row,
+                existing_materials=existing_materials.get(key, [])),
         }
+        if role_overrides:
+            item["role_overrides"] = role_overrides
         for field in ("slice_order", "logical_steps",
-                      "entry_logical_step_id", "role_overrides"):
+                      "entry_logical_step_id"):
             if raw.get(field) is not None:
                 item[field] = copy.deepcopy(raw[field])
         if body_order:
@@ -1013,6 +1310,11 @@ def _runtime_cycle_plan_payload(
                 order = list(body_order)
             if not item.get("entry_logical_step_id"):
                 item["entry_logical_step_id"] = order[0]
+        if not item.get("entry_logical_step_id"):
+            existing_entry = str(
+                (existing_row or {}).get("entry_logical_step_id") or "").strip()
+            if existing_entry:
+                item["entry_logical_step_id"] = existing_entry
         prepared.append(item)
     payload: dict = {"schema_version": 2, "cycles": prepared}
     if rationale:
@@ -1020,9 +1322,17 @@ def _runtime_cycle_plan_payload(
     return _normalize_plan(conn, workflow_id, loop_item_id, payload)
 
 
-def _ensure_loop_item_row(conn: sqlite3.Connection, workflow_id: str,
-                          loop_item_id: str, raw_loop_id: str,
-                          *, now: str) -> None:
+def ensure_loop_item(
+    conn: sqlite3.Connection,
+    workflow_id: str,
+    loop_item_id: str,
+    raw_loop_id: str,
+    *,
+    now: str | None = None,
+    loop_kind: str | None = None,
+) -> None:
+    """Canonical ``loop_items`` writer for runtime-produced Split Plan loops."""
+    stamp = now or now_iso()
     try:
         row = conn.execute(
             "SELECT status, created_at FROM workflow_steps "
@@ -1030,14 +1340,15 @@ def _ensure_loop_item_row(conn: sqlite3.Connection, workflow_id: str,
             (workflow_id, raw_loop_id)).fetchone()
     except sqlite3.Error:
         row = None
-    loop_def = next(
-        (item for item in _definition_loops(conn, workflow_id)
-         if item["step_id"] == raw_loop_id), None)
-    loop_kind = str(
-        ((loop_def or {}).get("loop") or {}).get("kind") or "delivery")
+    if loop_kind is None:
+        loop_def = next(
+            (item for item in _definition_loops(conn, workflow_id)
+             if item["step_id"] == raw_loop_id), None)
+        loop_kind = str(
+            ((loop_def or {}).get("loop") or {}).get("kind") or "delivery")
     status = str(row["status"] or "pending") if row is not None else "pending"
     created_at = str(
-        (row["created_at"] if row is not None else "") or now)
+        (row["created_at"] if row is not None else "") or stamp)
     loop_key = raw_loop_id.rsplit(".", 1)[-1]
     conn.execute(
         "INSERT OR IGNORE INTO loop_items "
@@ -1045,31 +1356,26 @@ def _ensure_loop_item_row(conn: sqlite3.Connection, workflow_id: str,
         " parent_slice_id, depth, loop_key, loop_kind, path, status, created_at) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (loop_item_id, workflow_id, None, None, None, 1, loop_key,
-         loop_kind, f"loop/{raw_loop_id}", status, created_at or now))
+         loop_kind or "delivery", f"loop/{raw_loop_id}", status,
+         created_at or stamp))
 
 
-def persist_runtime_split_plan(
-        conn: sqlite3.Connection, workflow_id: str, loop_id: str,
-        producer_slice_id: str, cycles: list[dict], *,
-        rationale: str | None = None, created_by: str = "role",
-        now: str | None = None) -> dict | None:
-    """Persist the canonical published plan for a runtime-produced loop.
-
-    Used by ``anvil step plan`` runtime cycle production (and its repair pass):
-    the consumer loop's runtime expansion already owns the legacy step-backed
-    Slice ids, so this attaches one coherent published Split Plan, its entry
-    materials and loop item to those existing Cycles without changing Slice
-    identity. No commit; callers own the transaction.
-    """
-    loop_item_id, raw_loop_id = _runtime_loop_identity(
-        conn, workflow_id, loop_id)
-    payload = _runtime_cycle_plan_payload(
-        conn, workflow_id, loop_item_id, cycles, rationale=rationale)
-    if not payload.get("cycles"):
+def _persist_runtime_plan(
+    conn: sqlite3.Connection,
+    *,
+    workflow_id: str,
+    loop_item_id: str,
+    raw_loop_id: str,
+    producer_slice_id: str,
+    payload: dict,
+    created_by: str,
+    stamp: str,
+    loop_kind: str | None = None,
+) -> dict | None:
+    if not isinstance(payload, dict) or not payload.get("cycles"):
         return None
     plan_hash = _plan_hash(payload)
     plan_id = _hid("plan_", workflow_id, loop_item_id, plan_hash)
-    stamp = now or now_iso()
     plan_json = json.dumps(payload, ensure_ascii=False)
     existing = conn.execute(
         "SELECT state FROM cycle_split_plans WHERE plan_id=?",
@@ -1079,22 +1385,30 @@ def persist_runtime_split_plan(
             "INSERT INTO cycle_split_plans "
             "(plan_id, workflow_id, loop_item_id, producer_slice_id, plan_hash, "
             " state, plan_json, created_by, created_at, published_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "VALUES (?,?,?,?,?,?,?,?,?,NULL)",
             (plan_id, workflow_id, loop_item_id,
-             str(producer_slice_id or ""), plan_hash, "published", plan_json,
-             created_by, stamp, stamp))
+             str(producer_slice_id or ""), plan_hash, "planned", plan_json,
+             created_by, stamp))
     else:
+        state = str(existing["state"] or "")
+        if state == "rejected":
+            _transition_plan_state(
+                conn, plan_id, "planned", from_states=("rejected",))
         conn.execute(
             "UPDATE cycle_split_plans SET loop_item_id=?, producer_slice_id=?, "
-            "plan_hash=?, state='published', plan_json=?, "
-            "published_at=COALESCE(published_at, ?) WHERE plan_id=?",
+            "plan_hash=?, plan_json=? WHERE plan_id=?",
             (loop_item_id, str(producer_slice_id or ""), plan_hash, plan_json,
-             stamp, plan_id))
-    conn.execute(
-        "UPDATE cycle_split_plans SET state='rejected', rejection_reason=? "
+             plan_id))
+    others = conn.execute(
+        "SELECT plan_id, state FROM cycle_split_plans "
         "WHERE workflow_id=? AND loop_item_id=? AND plan_id<>? "
         "AND state IN ('planned','validated','published')",
-        (f"superseded by {plan_id}", workflow_id, loop_item_id, plan_id))
+        (workflow_id, loop_item_id, plan_id)).fetchall()
+    for row in others:
+        _transition_plan_state(
+            conn, str(row["plan_id"]), "rejected",
+            from_states=(str(row["state"]),),
+            rejection_reason=f"superseded by {plan_id}")
     cycle_rows = {
         str(row["cycle_key"]): dict(row) for row in conn.execute(
             "SELECT * FROM cycles WHERE workflow_id=? AND loop_item_id=?",
@@ -1120,43 +1434,198 @@ def persist_runtime_split_plan(
              plan_id,
              str(cycle.get("entry_logical_step_id") or "") or None,
              cycle_id))
-        conn.execute(
-            "DELETE FROM cycle_materials WHERE cycle_id=? AND plan_id<>?",
-            (cycle_id, plan_id))
-        seen: set[str] = set()
-        for material in cycle.get("materials") or []:
-            if not isinstance(material, dict):
-                continue
-            kind = str(material.get("kind") or "file")
-            ref = str(material.get("ref") or "").strip()
-            if not ref:
-                continue
-            digest = material.get("digest")
-            archived_path = material.get("archived_path")
-            material_id = _hid("mat_", cycle_id, kind, ref, digest or "")
-            if material_id in seen:
-                continue
-            seen.add(material_id)
-            conn.execute(
-                "INSERT OR IGNORE INTO cycle_materials "
-                "(material_id, plan_id, cycle_id, kind, ref, digest, "
-                " archived_path, must_read, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
-                (material_id, plan_id, cycle_id, kind, ref, digest,
-                 archived_path, 1 if material.get("must_read") else 0, stamp))
-    _ensure_loop_item_row(conn, workflow_id, loop_item_id, raw_loop_id,
-                          now=stamp)
+        _persist_cycle_materials(
+            conn, plan_id=plan_id, cycle_id=cycle_id,
+            materials=cycle.get("materials") or [], stamp=stamp)
+    ensure_loop_item(
+        conn, workflow_id, loop_item_id, raw_loop_id,
+        now=stamp, loop_kind=loop_kind)
+    _transition_plan_state(
+        conn, plan_id, "published",
+        from_states=("planned", "validated"), published_at=stamp)
     return _published(conn, plan_id)
+
+
+def persist_runtime_split_plan(
+        conn: sqlite3.Connection, workflow_id: str, loop_id: str,
+        producer_slice_id: str, cycles: list[dict], *,
+        rationale: str | None = None, created_by: str = "role",
+        now: str | None = None) -> dict | None:
+    """Persist the canonical published plan for a runtime-produced loop.
+
+    Used by ``anvil step plan`` runtime cycle production (and its repair pass):
+    the consumer loop's runtime expansion already owns the legacy step-backed
+    Slice ids, so this attaches one coherent published Split Plan, its entry
+    materials and loop item to those existing Cycles without changing Slice
+    identity. No commit; callers own the transaction.
+    """
+    loop_item_id, raw_loop_id = _runtime_loop_identity(
+        conn, workflow_id, loop_id)
+    payload = _runtime_cycle_plan_payload(
+        conn, workflow_id, loop_item_id, cycles, rationale=rationale,
+        raw_loop_id=raw_loop_id)
+    if not payload.get("cycles"):
+        return None
+    return _persist_runtime_plan(
+        conn, workflow_id=workflow_id, loop_item_id=loop_item_id,
+        raw_loop_id=raw_loop_id, producer_slice_id=producer_slice_id,
+        payload=payload, created_by=created_by, stamp=now or now_iso())
+
+
+def _runtime_loop_plan_cycles(conn: sqlite3.Connection,
+                              plan_id: str) -> dict[str, dict]:
+    row = conn.execute(
+        "SELECT plan_json FROM cycle_split_plans WHERE plan_id=?",
+        (plan_id,)).fetchone()
+    if row is None:
+        return {}
+    data = _load_dict(row["plan_json"] or "{}")
+    out: dict[str, dict] = {}
+    for cycle in data.get("cycles") or []:
+        if not isinstance(cycle, dict):
+            continue
+        key = str(cycle.get("cycle_key") or cycle.get("key") or "")
+        if key:
+            out[key] = cycle
+    return out
+
+
+def _runtime_loop_needs_material_repair(
+        conn: sqlite3.Connection, cycle_rows: list[dict],
+        plan_cycles: dict[str, dict]) -> bool:
+    """Detect pre-fix published plans whose materials/entry block were lost."""
+    for row in cycle_rows:
+        cycle_id = str(row["cycle_id"])
+        key = str(row["cycle_key"] or "")
+        count = conn.execute(
+            "SELECT COUNT(*) FROM cycle_materials WHERE cycle_id=?",
+            (cycle_id,)).fetchone()[0]
+        raw_materials = (plan_cycles.get(key) or {}).get("materials")
+        has_plan_materials = isinstance(raw_materials, list) and bool(
+            raw_materials)
+        has_entry = bool(_load_list(row.get("entry_json")))
+        if count == 0 and (has_plan_materials or has_entry):
+            return True
+        if raw_materials is not None and not has_plan_materials and count > 0:
+            return True
+    return False
 
 
 def repair_runtime_split_plans(
         conn: sqlite3.Connection, workflow_id: str | None = None) -> int:
     """Heal runtime-produced loops whose Cycles lack a canonical Split Plan.
 
-    Delegates to the DB-layer repair implementation so startup migrations and
-    service callers share one implementation without violating layering.
-    Idempotent; callers own the transaction.
+    Service-layer canonical repair (db/ only keeps schema/bootstrap):
+    rebuilds missing/pre-fix published plans through the same normalized
+    payload and state transitions as ``persist_runtime_split_plan``. Idempotent;
+    callers own the transaction.
     """
-    from ..db.v18x_split_plan import repair_runtime_split_plans as db_repair
+    repaired = 0
+    wids = ([str(workflow_id)] if workflow_id else [
+        str(row[0]) for row in conn.execute(
+            "SELECT DISTINCT workflow_id FROM cycles ORDER BY workflow_id")
+    ])
+    for wid in wids:
+        loops = _definition_loops(conn, wid)
+        loop_defs = {
+            _hid("loop_", wid, item["step_id"]): item for item in loops
+        }
+        header_ids: dict[str, str] = {}
+        try:
+            for row in conn.execute(
+                    "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
+                    "AND slice_kind='loop_header'", (wid,)):
+                sid = str(row["step_id"] or "")
+                if sid:
+                    header_ids.setdefault(_hid("loop_", wid, sid), sid)
+        except sqlite3.Error:
+            pass
+        groups = [str(row[0]) for row in conn.execute(
+            "SELECT DISTINCT loop_item_id FROM cycles WHERE workflow_id=? "
+            "ORDER BY loop_item_id", (wid,))]
+        for loop_item_id in groups:
+            cycle_rows = [dict(row) for row in conn.execute(
+                "SELECT * FROM cycles WHERE workflow_id=? AND loop_item_id=?",
+                (wid, loop_item_id)).fetchall()]
+            plan_ids = {str(row["split_plan_id"] or "") for row in cycle_rows}
+            published = {str(row["plan_id"]) for row in conn.execute(
+                "SELECT plan_id FROM cycle_split_plans WHERE workflow_id=? "
+                "AND loop_item_id=? AND state='published'",
+                (wid, loop_item_id)).fetchall()}
+            has_loop_item = conn.execute(
+                "SELECT 1 FROM loop_items WHERE workflow_id=? AND loop_item_id=?",
+                (wid, loop_item_id)).fetchone() is not None
+            if len(plan_ids) == 1 and plan_ids <= published and has_loop_item:
+                plan_id = next(iter(plan_ids))
+                plan_cycles = _runtime_loop_plan_cycles(conn, plan_id)
+                if not _runtime_loop_needs_material_repair(
+                        conn, cycle_rows, plan_cycles):
+                    continue
+            loop_def = loop_defs.get(loop_item_id)
+            raw_loop_id = (
+                loop_def["step_id"] if loop_def is not None
+                else header_ids.get(loop_item_id))
+            if not raw_loop_id:
+                continue
+            loop_spec = loop_def["loop"] if loop_def is not None else {}
+            raw_cycles = (loop_spec.get("cycles")
+                          if isinstance(loop_spec, dict) else None)
+            producer = (str(raw_cycles.get("from_step") or "").strip()
+                        if isinstance(raw_cycles, dict) else "")
+            loop_kind = str(
+                (loop_spec.get("kind") if isinstance(loop_spec, dict) else "")
+                or "delivery")
+            if not producer:
+                ensure_loop_item(
+                    conn, wid, loop_item_id, raw_loop_id,
+                    now=now_iso(), loop_kind=loop_kind)
+                continue
+            step_row = conn.execute(
+                "SELECT plan_json FROM workflow_steps WHERE workflow_id=? "
+                "AND step_id=?", (wid, producer)).fetchone()
+            if step_row is None:
+                try:
+                    step_row = conn.execute(
+                        "SELECT plan_json FROM workflow_slices "
+                        "WHERE workflow_id=? AND slice_id=?",
+                        (wid, producer)).fetchone()
+                except sqlite3.Error:
+                    step_row = None
+            if step_row is None:
+                continue
+            stored = _load_dict(step_row["plan_json"] or "{}")
+            cycles = stored.get("cycles")
+            if not isinstance(cycles, list) or not cycles:
+                continue
+            payload = _runtime_cycle_plan_payload(
+                conn, wid, loop_item_id, cycles,
+                rationale=(stored.get("rationale")
+                           if isinstance(stored, dict) else None),
+                raw_loop_id=raw_loop_id)
+            if not payload.get("cycles"):
+                continue
+            _persist_runtime_plan(
+                conn, workflow_id=wid, loop_item_id=loop_item_id,
+                raw_loop_id=raw_loop_id, producer_slice_id=producer,
+                payload=payload, created_by="repair", stamp=now_iso(),
+                loop_kind=loop_kind)
+            repaired += 1
+    return repaired
 
-    return db_repair(conn, workflow_id)
+
+def ensure_runtime_split_plans(conn: sqlite3.Connection) -> int:
+    """Startup repair entry (service layer, marker-guarded, idempotent).
+
+    Replaces the former db-layer repair migration: ``connect()`` only creates
+    schema; the compose/startup layer calls this canonical service entry so
+    canonical tables are never rewritten from ``db/``.
+    """
+    from ..db import _setting, set_setting
+    from ..db.v18x_split_plan import ensure_split_plan_expand
+
+    ensure_split_plan_expand(conn)
+    if _setting(conn, RUNTIME_SPLIT_PLAN_REPAIR_MARKER) is not None:
+        return 0
+    repaired = repair_runtime_split_plans(conn)
+    set_setting(conn, RUNTIME_SPLIT_PLAN_REPAIR_MARKER, "1")
+    return repaired

@@ -12,7 +12,7 @@ Related generated docs: [Modules](MODULES.md) · [Configuration](CONFIG.md) · [
 
 | Module | Title | Owner | Files | Dependencies |
 |---|---|---|---:|---|
-| [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 27 | `cli`, `services`, `storage` |
+| [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 27 | `api_models`, `cli`, `services`, `storage` |
 | [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 26 | `core_contracts` |
 | [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
 | [`api`](MODULES.md#api) | HTTP API routers | API surface | 56 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
@@ -62,9 +62,9 @@ including the sanctioned legacy lazy imports listed above.
 
 | Module | Depends on | Depended on by |
 |---|---|---|
-| `core_contracts` | `cli`, `services`, `storage` | `api`, `api_models`, `cli`, `compose`, `graph`, `runtime_platform`, `scheduler`, `services`, `storage` |
+| `core_contracts` | `api_models`, `cli`, `services`, `storage` | `api`, `api_models`, `cli`, `compose`, `graph`, `runtime_platform`, `scheduler`, `services`, `storage` |
 | `storage` | `core_contracts` | `api`, `cli`, `compose`, `core_contracts`, `graph`, `scheduler`, `services` |
-| `api_models` | `core_contracts` | `api` |
+| `api_models` | `core_contracts` | `api`, `core_contracts` |
 | `api` | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` | `compose`, `scheduler` |
 | `services` | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` | `api`, `cli`, `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler` |
 | `graph` | `compose`, `core_contracts`, `prompts`, `runtime_platform`, `services`, `storage` | `compose`, `services` |
@@ -85,7 +85,7 @@ including the sanctioned legacy lazy imports listed above.
   - Canonical v1.8x names are enforced by contract_audit.py; legacy names require an explicit allowlist with a removal ticket.
   - Core modules have no import-time side effects on services/api/db; sanctioned lazy edges are contract_audit -> anvil_cli (CLI audit), workflow_payload -> services.weights (normalization) and perf_metrics -> db.connection (pool stats); no eager upward imports.
   - All runtime configuration and feature flags are registered in typed config_registry.py (owner/scope/default/consumer/test) with profiles and startup validation; docs/CONFIG.md is generated from it.
-- **Dependencies**: `cli`, `services`, `storage`
+- **Dependencies**: `api_models`, `cli`, `services`, `storage`
 - **Description**: Lowest backend layer: configuration, contracts, vocabularies, audit and helpers; only documented lazy edges leave the layer.
 
 ### `storage` — SQLite storage

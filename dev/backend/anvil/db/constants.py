@@ -60,12 +60,19 @@ def _setting(conn: sqlite3.Connection, key: str) -> str | None:
         return None
 
 
-def _set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+def set_setting(conn: sqlite3.Connection, key: str, value: str, *,
+                updated_at: str | None = None) -> None:
+    """Canonical settings KV upsert (explicit timestamp for injected clocks)."""
+    stamp = updated_at or datetime.now(timezone.utc).isoformat()
     conn.execute(
         "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-        (key, value, datetime.now(timezone.utc).isoformat()),
+        (key, value, stamp),
     )
+
+
+def _set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    set_setting(conn, key, value)
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:

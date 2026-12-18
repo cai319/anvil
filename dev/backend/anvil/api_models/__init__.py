@@ -94,6 +94,7 @@ _EXPORTS: dict[str, str] = {
     "InstantiateCycleSlicesOut": ".workflow",
     "ReworkPacketsOut": ".workflow",
     "SplitPlanContextOut": ".workflow",
+    "WorkflowBlockedPredecessorOut": ".workflow",
     "CheckLedgerRatioOut": ".workflow",
     "CheckLedgerReportOut": ".workflow",
     "CheckLedgerRowOut": ".workflow",
