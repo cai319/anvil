@@ -1290,7 +1290,8 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.execute("DELETE FROM decision_requests WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM workflow_dossiers WHERE task_id=?", (tid,))
     for wf_id in workflow_ids:
-        for table in ("workflow_steps", "workflow_slices", "workflow_nodes"):
+        for table in ("workflow_steps", "workflow_slices", "workflow_nodes",
+                      "work_item_edges"):
             try:
                 conn.execute(
                     f"DELETE FROM {table} WHERE workflow_id=?", (wf_id,))

@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 
 from .constants import _add_column, _has_column
+from .v18x_edges import ensure_edge_expand
 
 
 _SPLIT_PLAN_SCHEMA = (
@@ -70,3 +71,4 @@ def ensure_split_plan_expand(conn: sqlite3.Connection) -> None:
     if not _has_column(conn, "cycles", "role_overrides_json"):
         _add_column(conn, "cycles",
                     "role_overrides_json TEXT NOT NULL DEFAULT '{}'")
+    ensure_edge_expand(conn)
