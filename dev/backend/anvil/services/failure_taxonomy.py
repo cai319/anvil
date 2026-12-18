@@ -32,6 +32,18 @@ FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED = "logical_step_token_budget_exceeded"
 #: exhausted the cap. A human decides how to unstick the Slice; retrying the
 #: same step would only produce more wakes.
 FAILURE_STEP_WAKE_BUDGET_EXHAUSTED = "step_wake_budget_exhausted"
+#: Deterministic context/input failures (#495 follow-up). Retrying the same
+#: delivery or respawning the same Slice cannot fix missing/invalid context
+#: data; these fail fast and never consume the auto-recovery wake budget.
+FAILURE_CONTEXT_INPUT_MISSING = "context_input_missing"
+FAILURE_CONTEXT_INPUT_INVALID = "context_input_invalid"
+FAILURE_CONTEXT_PACKET_FORBIDDEN = "context_packet_forbidden"
+
+CONTEXT_INPUT_FAILURE_CLASSES = frozenset({
+    FAILURE_CONTEXT_INPUT_MISSING,
+    FAILURE_CONTEXT_INPUT_INVALID,
+    FAILURE_CONTEXT_PACKET_FORBIDDEN,
+})
 
 #: Provider limit failures that automatic recovery must not retry.
 PROVIDER_LIMIT_FAILURE_CLASSES = frozenset({
@@ -97,6 +109,26 @@ def _evidence_text(log_tail: str | None,
     elif structured_evidence is not None:
         parts.append(str(structured_evidence))
     return "\n".join(parts)[-MAX_EVIDENCE_CHARS:]
+
+
+def context_packet_failure_class(error: BaseException | None) -> str | None:
+    """Return the deterministic context/input failure class for ``error``.
+
+    These errors describe missing/invalid data or configuration rather than a
+    transient delivery fault; retrying them cannot succeed until an operator
+    or upstream step provides the missing input.
+    """
+    if error is None:
+        return None
+    from . import context_packet
+
+    if isinstance(error, context_packet.MissingRequiredInput):
+        return FAILURE_CONTEXT_INPUT_MISSING
+    if isinstance(error, context_packet.InvalidContextAddress):
+        return FAILURE_CONTEXT_INPUT_INVALID
+    if isinstance(error, context_packet.ForbiddenBlockIncluded):
+        return FAILURE_CONTEXT_PACKET_FORBIDDEN
+    return None
 
 
 def provider_limit_failure(log_tail: str | None,

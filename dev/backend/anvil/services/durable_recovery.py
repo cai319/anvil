@@ -30,7 +30,8 @@ from . import (
     step_failure, step_recovery, workflow_state,
 )
 from .failure_taxonomy import (
-    NON_RETRYABLE_FAILURE_CLASSES, PROVIDER_LIMIT_FAILURE_CLASSES,
+    CONTEXT_INPUT_FAILURE_CLASSES, NON_RETRYABLE_FAILURE_CLASSES,
+    PROVIDER_LIMIT_FAILURE_CLASSES,
 )
 
 AUDIT_ESCALATED = "step.recovery_escalated"
@@ -81,7 +82,7 @@ SEMANTIC_FAILURE_CLASSES = frozenset({
     "terminated", "plan_error", "planning_rejected", "plan_rejected",
     "validation_failed", "verification_failed", "acceptance_rejected",
     "gate_blocked", "manual_stop",
-})
+}) | CONTEXT_INPUT_FAILURE_CLASSES
 
 
 @dataclass(frozen=True)

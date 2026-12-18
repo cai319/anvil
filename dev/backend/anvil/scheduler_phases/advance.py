@@ -134,17 +134,20 @@ class AdvancePhases:
             if not run_id:
                 continue
             run = conn.execute(
-                "SELECT status, failure_class FROM runs WHERE id=?",
-                (run_id,)).fetchone()
+                "SELECT status, failure_class, failure_message FROM runs "
+                "WHERE id=?", (run_id,)).fetchone()
             if run is None or str(run["status"]) not in ("failed", "abandoned"):
                 continue
             rs = str(run["status"])
             fc = str(run["failure_class"] or rs)
+            # Preserve the concrete delivery/context error for escalation and
+            # step summaries instead of collapsing it to the class name.
+            reason = str(run["failure_message"] or "").strip() or fc
             category = (
                 "environment"
                 if fc in ("platform_timeout", "spawn_error", "runtime_env_error")
                 else "agent_error")
-            workflow_service.fail_step(conn, wid, sid, fc, category,
+            workflow_service.fail_step(conn, wid, sid, reason, category,
                                        failure_class=fc, daemon=self._get_daemon())
         self._nudge_stalled(conn)
 
