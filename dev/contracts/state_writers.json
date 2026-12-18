@@ -150,7 +150,7 @@
         "invalidated_at"
       ],
       "fact": "engine Acceptance Evidence and release binding",
-      "guard": "engine-only write; older evidence invalidated on new candidate",
+      "guard": "engine-only write; independent verifier; older evidence invalidated on new candidate or deliverable change",
       "modules": [
         "anvil.services.evidence_release"
       ],

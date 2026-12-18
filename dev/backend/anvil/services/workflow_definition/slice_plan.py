@@ -578,7 +578,8 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
         metadata_values = definition_contract.normalize_metadata(
             raw_step, kind=kind)
         reviewer = _validated_verifier(
-            conn, raw_step.get("reviewer"), raw_step.get("role"),
+            conn, raw_step.get("verifier_role") or raw_step.get("reviewer"),
+            raw_step.get("role"),
             where=f"generated step {raw_step.get('id') or '?'}")
         step_row = {
             "workflow_id": wid,
@@ -694,7 +695,8 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
         if not sid:
             raise ConflictError("runtime loop expansion produced a step without id")
         reviewer = _validated_verifier(
-            conn, raw.get("reviewer"), raw.get("role"),
+            conn, raw.get("verifier_role") or raw.get("reviewer"),
+            raw.get("role"),
             where=f"runtime loop step {sid}")
         meta = _loop_body_metadata(
             raw, where=f"runtime loop step {sid}")

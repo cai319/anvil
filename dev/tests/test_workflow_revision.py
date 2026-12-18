@@ -10,6 +10,7 @@ from anvil import config
 from anvil.db import connect
 from anvil.services import board as board_service
 from anvil.services import leases as leases_service
+from anvil.services import roles as roles_service
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
@@ -997,8 +998,10 @@ def _brief_revision_env(tmp_path, tid="T-BRIEF-REV", *, static_acceptance=()):
     steps = [dict(step) for step in WF["steps"]]
     steps[1] = {
         **steps[1], "kind": "decision", "on_reject": ["P1"],
+        "verifier_role": "qa",
         "acceptance": list(static_acceptance),
     }
+    roles_service.create(conn, slug="qa", display_name="qa", definition={})
     wf = wf_service.create_workflow(conn, tid, {**WF, "steps": steps})
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
     wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", BRIEF_PLAN)

@@ -337,11 +337,163 @@ def _node_role(node: dict) -> str:
     return str(node.get("role") or node.get("role_slug") or "").strip()
 
 
+def _node_verifier_role(node: dict) -> str:
+    """Canonical/legacy verifier declaration on a step.
+
+    ``verifier_role`` is the canonical workflow-layer name; ``reviewer`` and
+    ``verifier`` remain accepted aliases on concrete definitions. Template v2
+    drafts compile ``verifier_meeple`` into ``reviewer``.
+    """
+    for key in ("verifier_role", "reviewer", "verifier"):
+        value = str(node.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def _is_structural_verifier(node: dict) -> bool:
-    """结构信号：decision kind；gate 且有 reviewer。"""
+    """结构信号：decision kind；gate 且有 reviewer；显式 verifier_role。"""
     if str(node.get("kind") or "task") == "decision":
         return True
+    if _node_verifier_role(node):
+        return True
     return bool(node.get("gate") and str(node.get("reviewer") or "").strip())
+
+
+def _is_static_slice_verifier(node: dict) -> bool:
+    """Expanded legacy static-slice verify/decision rows carry ``slice_key``.
+
+    ``_expand_slices`` already enforces ``verify_role != execute_role`` and
+    ``decision_role != execute/fix``; the node's own role is its verifier role.
+    """
+    sid = str(node.get("id") or "")
+    if not node.get("slice_key"):
+        return False
+    return (sid.endswith(".verify") or sid.endswith(".verify2")
+            or sid.endswith(".decide"))
+
+
+def _legacy_loop_verifier_role(node: dict, label: str, tree: dict) -> str:
+    if not label.startswith("loop."):
+        return ""
+    loop = tree.get("loop")
+    if not isinstance(loop, dict):
+        return ""
+    execute = loop.get("execute")
+    execute_role = ""
+    if isinstance(execute, dict):
+        execute_role = str(execute.get("role") or execute.get("role_slug")
+                           or "").strip()
+    role = _node_role(node)
+    if role and role != execute_role:
+        return role
+    return ""
+
+
+def _slice_executor_roles(node: dict, by_id: dict) -> set[str]:
+    """Executor roles of the same legacy static slice (execute/fix rows)."""
+    slice_key = str(node.get("slice_key") or "")
+    if not slice_key:
+        return set()
+    roles: set[str] = set()
+    for other in by_id.values():
+        if str(other.get("slice_key") or "") != slice_key:
+            continue
+        sid = str(other.get("id") or "")
+        rel = sid[len(slice_key):].lstrip(".") if sid.startswith(slice_key) else sid
+        if rel.startswith("execute") or rel == "fix":
+            role = _node_role(other)
+            if role:
+                roles.add(role)
+    return roles
+
+
+def _dependency_implementer_roles(node: dict, by_id: dict) -> set[str]:
+    """Roles of upstream dependency nodes that are not themselves verifiers."""
+    roles: set[str] = set()
+    seen: set[str] = set()
+    stack = [str(dep) for dep in _as_list(node.get("depends_on"))]
+    while stack:
+        sid = stack.pop()
+        if sid in seen:
+            continue
+        seen.add(sid)
+        dep = by_id.get(sid)
+        if dep is None:
+            continue
+        if not _is_structural_verifier(dep) and not _is_static_slice_verifier(dep):
+            role = _node_role(dep)
+            if role:
+                roles.add(role)
+        stack.extend(str(x) for x in _as_list(dep.get("depends_on")))
+    return roles
+
+
+def _verifier_problem(node: dict, label: str, tree: dict,
+                      by_id: dict) -> str | None:
+    """Return why ``node`` is not an independent AI verifier (None = ok)."""
+    from .. import roles as roles_service
+
+    node_role = _node_role(node)
+    verifier = _node_verifier_role(node)
+    legacy = _legacy_loop_verifier_role(node, label, tree)
+    is_static = _is_static_slice_verifier(node)
+    if not verifier:
+        if legacy:
+            verifier = legacy
+        elif is_static:
+            verifier = node_role
+            if not verifier:
+                return "missing independent verifier_role (no verifier role)"
+            executors = _slice_executor_roles(node, by_id)
+            if verifier in executors:
+                return (f"verifier_role {verifier!r} equals the slice executor "
+                        "role")
+        else:
+            return (
+                "missing independent verifier_role; declare `verifier_role` "
+                "(template: `verifier_meeple`) different from the executor")
+    if not verifier:
+        return "missing independent verifier_role"
+    if (node_role and verifier == node_role
+            and not is_static and not legacy):
+        return (f"verifier_role {verifier!r} equals the step executor role "
+                f"{node_role!r}")
+    if verifier in roles_service.RESERVED_SLUGS:
+        return (f"verifier_role {verifier!r} is a natural person/system actor, "
+                "not an independent AI Role")
+    if (not is_static and not legacy
+            and verifier in _dependency_implementer_roles(node, by_id)):
+        return (f"verifier_role {verifier!r} is an executor role of an upstream "
+                "implementation step")
+    return None
+
+
+def _node_lands_acceptance(node: dict, label: str, tree: dict,
+                           by_id: dict) -> tuple[bool, str | None]:
+    """Whether a covering node is a valid independent verification landing."""
+    explicit = bool(_node_verifier_role(node))
+    legacy = bool(_legacy_loop_verifier_role(node, label, tree))
+    static = _is_static_slice_verifier(node)
+    structural = _is_structural_verifier(node)
+    try:
+        signal = _text_hint_signal(node)
+    except ConflictError:
+        if explicit or legacy or static:
+            signal = None
+        else:
+            raise
+    if not (explicit or legacy or static or structural
+            or signal in ("verify", "decide")):
+        return False, "not a verification or decision node"
+    problem = _verifier_problem(node, label, tree, by_id)
+    if problem is not None:
+        return False, problem
+    if not explicit and not legacy and not static:
+        disallowed = _text_candidate_disallowed(node, by_id)
+        if disallowed:
+            return False, disallowed
+    return True, None
 
 
 def _text_hint_signal(node: dict) -> str | None:
@@ -438,49 +590,48 @@ def _landing_failures(items: list[tuple[int, str]], tree: dict, *,
                       strict: bool = True) -> list[str]:
     """返回未落地的验收（可读字符串）；歧义文本节点在严格模式下抛错。
 
-    结构信号优先：只要有一个覆盖该验收的结构节点，就不再拿文本候选判歧义。
+    每条任务级验收必须落在一个带独立 ``verifier_role``（≠执行者）的验证/
+    决策步骤上；只声明在实现步骤、缺少 verifier_role、或 verifier 与执行者
+    相同都算未落地。
     """
     candidates, by_id = _verification_candidates(tree)
     failures: list[str] = []
     for index, text in items:
-        covering = [(node, structural)
-                    for node, structural, _label in candidates
-                    if _node_covers(node, text, index)]
-        if any(structural for _node, structural in covering):
-            continue
+        covering = [
+            (node, structural, label)
+            for node, structural, label in candidates
+            if _node_covers(node, text, index)
+        ]
         landed = False
-        for node, _structural in covering:
+        reasons: list[str] = []
+        for node, _structural, label in covering:
             try:
-                signal = _text_hint_signal(node)
+                ok, problem = _node_lands_acceptance(
+                    node, label, tree, by_id)
             except ConflictError:
                 if strict:
                     raise
                 continue
-            if not signal:
-                continue
-            disallowed = _text_candidate_disallowed(node, by_id)
-            if disallowed:
-                if not strict:
-                    continue
-                label = str(node.get("id") or node.get("title") or "?").strip()
-                raise ConflictError(
-                    f"brief verification: node «{label}» is only recognized as a "
-                    f"verifier by text hints, but {disallowed}.")
-            landed = True
-            break
-        if not landed:
-            labels = sorted({
-                str(node.get("id") or node.get("title") or "?").strip()
-                for node, _structural in covering})
-            detail = (" (declared by non-verification node(s): "
-                      + ", ".join(labels) + ")") if labels else ""
-            failures.append(f"#{index} {text}{detail}")
+            if ok:
+                landed = True
+                break
+            if problem:
+                reasons.append(f"{label}: {problem}")
+        if landed:
+            continue
+        if reasons:
+            detail = " (" + "; ".join(dict.fromkeys(reasons)) + ")"
+        elif covering:
+            detail = " (declared by a node that is not an independent verifier)"
+        else:
+            detail = " (no step declares this acceptance)"
+        failures.append(f"#{index} {text}{detail}")
     return failures
 
 
 def _has_any_verification_candidate(tree: dict) -> bool:
     candidates, by_id = _verification_candidates(tree)
-    for node, structural, _label in candidates:
+    for node, structural, label in candidates:
         if structural:
             return True
         try:
@@ -525,7 +676,8 @@ def enforce_brief_verification(conn: sqlite3.Connection, task_id: str | None,
 
     uncovered: list[str] = []
     for index, text in items:
-        if not _landing_failures([(index, text)], tree):
+        failures = _landing_failures([(index, text)], tree)
+        if not failures:
             continue
         entry = _deferred_match(deferred, index, text)
         if entry is not None:
@@ -540,23 +692,29 @@ def enforce_brief_verification(conn: sqlite3.Connection, task_id: str | None,
                     "workflow genuinely does not do the item; give a specific scope "
                     "or dependency reason")
             continue
-        uncovered.append(f"#{index} {text}")
+        uncovered.append(failures[0])
     if not uncovered:
         return
+    weight = str(tree.get("weight") or brief.get("weight") or "").strip().lower()
+    strength = " (standard/strict requires an independent AI verifier)" if weight in (
+        "standard", "strict") else ""
     message = (
         "brief verification: confirmed brief acceptance is not landed on a "
-        "verification or decision node: " + "; ".join(uncovered)
+        "step with an independent verifier_role" + strength + ": "
+        + "; ".join(uncovered)
         + ". Each task-level acceptance must appear in the acceptance of a static "
-          "verification node recognized structurally (`kind=decision`, `gate` with "
-          "a `reviewer`, or a legacy loop `verify`/`verify2`/`decide` phase) or by "
-          "text hints with role separation. Loop-level acceptance and loop body "
-          "nodes may carry only cycle/slice requirements, not task-level acceptance. "
-          "A root-level `deferred` entry is exempt only with a specific scope reason.")
+          "verification/decision step that declares `verifier_role` (or legacy "
+          "`reviewer`, template `verifier_meeple`) different from its executor role; "
+          "`kind=decision`, `gate` with a `reviewer`, and legacy loop "
+          "`verify`/`verify2`/`decide` phases are recognized structurally. Loop-level "
+          "acceptance and loop body nodes may carry only cycle/slice requirements, "
+          "not task-level acceptance. A root-level `deferred` entry is exempt only "
+          "with a specific scope reason.")
     if not _has_any_verification_candidate(tree):
         message += (
             " This flat/light workflow has no verification node: add a static "
-            "`kind=decision` step with human authority, or a static `gate` step "
-            "with a `reviewer`.")
+            "`kind=decision` step with an independent verifier_role, or a static "
+            "`gate` step with a `reviewer`.")
     raise ConflictError(message)
 
 
