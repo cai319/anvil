@@ -230,6 +230,13 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
   （`trims`）、来源/版本/digest、会话模式（resume/fresh）、恢复位置与
   `degrade_reason`（含 `session_mode_downgraded` / `missing_required` 等）。
 - 必需块不裁剪；可选块裁剪必须记录原因。
+- v1.88.0（#483）：可选块按来源逐项保留（不再合并成一个 knowledge/timeline
+  大块），预算不足时按来源优先级（数值越小越优先）裁剪/省略，并在
+  `blocks`/`omitted`/`trims` 中逐项记录 `priority`、`order`、`source`、
+  `source_ids`、`version` 与裁剪原因；必需块始终完整交付。
+- 依赖（Slice + 最新 run / Working Set run）、Cycle 物料与 Agent Evidence 均
+  批量加载（查询数与行数无关），并跳过已由 `task_shared` / 显式块交付的
+  重复 `task_knowledge` 组装。
 - 地址类型在原有 6 类之外补充 `task_wake`（任务级普通唤醒）与 `global`
   （无任务全局/辅助唤醒），后者携带 `stage_input` 中的队列输入。
 - 同一 Slice 的后续轮次绑定已发布 Working Set，不自动追随最新版本。

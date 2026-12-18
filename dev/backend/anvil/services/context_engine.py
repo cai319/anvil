@@ -1264,7 +1264,8 @@ class ContextEngineMixin:
                         slice_key: str | None = None, memo=None, *,
                         slice_id: str | None = None,
                         run_id: str | None = None,
-                        home=None) -> list[dict]:
+                        home=None,
+                        skip_names=frozenset()) -> list[dict]:
         """构建 CIC 与上下文包共用的原始块（任务头、知识、时间线、准则）。
 
         只产出块，不做预算打包：CIC 与上下文装配器各自决定如何分节、
@@ -1375,16 +1376,17 @@ class ContextEngineMixin:
                     "min": 200, "text": channel_knowledge,
                     "name": "channel_knowledge", "layer": "L1", "kind": "channel_knowledge",
                 })
-            task_shared = wake_context.cached(
-                memo, wake_context.task_knowledge_key(task_id, 800),
-                lambda: task_knowledge_service.render_for_task(
-                    conn, task_id, budget_chars=800))
-            if task_shared:
-                blocks.append({
-                    "priority": 42, "order": 36, "cap": 800, "min": 150, "text": task_shared,
-                    "name": "task_knowledge", "layer": "L1", "kind": "task_knowledge",
-                    "scope": "task", "source_ids": [task_id] if task_id else [],
-                })
+            if "task_knowledge" not in {str(n) for n in (skip_names or ())}:
+                task_shared = wake_context.cached(
+                    memo, wake_context.task_knowledge_key(task_id, 800),
+                    lambda: task_knowledge_service.render_for_task(
+                        conn, task_id, budget_chars=800))
+                if task_shared:
+                    blocks.append({
+                        "priority": 42, "order": 36, "cap": 800, "min": 150, "text": task_shared,
+                        "name": "task_knowledge", "layer": "L1", "kind": "task_knowledge",
+                        "scope": "task", "source_ids": [task_id] if task_id else [],
+                    })
             # 主题知识库：任务绑定的共享 repo 已批准卡片（只读，不复制文件）。
             try:
                 scope = knowledge_binding_service.retrieval_scope(conn, dict(task))
@@ -1760,13 +1762,17 @@ def build_context_blocks(conn, role: str, task_id: str | None,
                          *, slice_key: str | None = None,
                          memo=None, slice_id: str | None = None,
                          run_id: str | None = None,
-                         home=None) -> list[dict]:
+                         home=None,
+                         skip_names=frozenset()) -> list[dict]:
     """模块级入口：上下文装配器复用同一份 CIC 块构建逻辑（知识/时间线）。
 
     ``memo`` 让同一次唤醒的投影复用这里已算出的知识/原则块；``slice_id``
     启用 #222 的 per-Slice 可见性投影。``home`` 是 run 固定的快照 home。
+    ``skip_names`` 跳过已由调用方单独组装/等价交付的来源（如 Context Packet
+    task_shared 已渲染的 task_knowledge），避免重复查询与重复交付。
     """
     mixin = ContextEngineMixin()
     return mixin._context_blocks(
         conn, role, task_id, slice_key=slice_key, memo=memo,
-        slice_id=slice_id, run_id=run_id, home=home)
+        slice_id=slice_id, run_id=run_id, home=home,
+        skip_names=skip_names)

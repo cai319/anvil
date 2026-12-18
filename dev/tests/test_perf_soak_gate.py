@@ -123,6 +123,38 @@ def test_evaluate_gate_passes_and_flags_each_regression():
     assert "soak" in failures_for(stuck_soak)
 
 
+def test_v18x_context_packet_profile_is_recorded_and_gated():
+    manifest = gate.load_manifest()
+    baseline = gate.load_baseline()
+    reports = _passing_reports(baseline)
+    reports["v18x"]["context_packet"] = {
+        "baseline": dict(v18x_perf.CONTEXT_PACKET_BASELINE),
+        "targets": dict(v18x_perf.CONTEXT_PACKET_TARGETS),
+        "comparison": {"assembly_queries_reduction_pct": 40.0},
+        "gate": {"packet_size": True, "token_cost": True,
+                 "assembly_queries": True, "assembly_time": True},
+        "metrics": {
+            "packet_chars": {"mean_ms": 538.45},
+            "packet_tokens": {"mean_ms": 196.9},
+            "assembly_queries": {"mean_ms": 48.75},
+        },
+        "cold_packet_p95_ms": 0.60,
+    }
+    recorded = gate.extract_v18x_recorded(reports["v18x"])
+    context = recorded["context_packet"]
+    assert context["metrics"]["assembly_queries"]["mean"] == 48.75
+    assert context["targets"] == v18x_perf.CONTEXT_PACKET_TARGETS
+
+    result = gate.evaluate_gate(reports, baseline, manifest)
+    assert result["ok"] is True, result["failures"]
+
+    reports["v18x"]["context_packet"]["gate"]["assembly_queries"] = False
+    failed = gate.evaluate_gate(reports, baseline, manifest)
+    assert failed["ok"] is False
+    assert any("context_packet gate failed: assembly_queries" in msg
+               for msg in failed["failures"])
+
+
 def test_run_gate_uses_injectable_runners_and_reports_checks(tmp_path):
     manifest = gate.load_manifest()
     baseline = gate.load_baseline()

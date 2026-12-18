@@ -230,13 +230,37 @@ def extract_v18x_recorded(report: dict) -> dict:
         for name, summary in (report.get("metrics") or {}).items()
     }
     isolation = report.get("isolation") or {}
-    return {
+    recorded = {
         "metrics": metrics,
         "isolation": {
             "leaks": int(isolation.get("leaks") or 0),
             "slices_checked": int(isolation.get("slices_checked") or 0),
         },
     }
+    context = report.get("context_packet") or {}
+    if context:
+        profile = context.get("metrics") or {}
+
+        def _mean(name: str) -> dict:
+            summary = profile.get(name) or {}
+            value = summary.get("mean")
+            if value is None:
+                value = summary.get("mean_ms")
+            return {"mean": float(value or 0.0)}
+
+        recorded["context_packet"] = {
+            "baseline": dict(context.get("baseline") or {}),
+            "targets": dict(context.get("targets") or {}),
+            "comparison": dict(context.get("comparison") or {}),
+            "gate": dict(context.get("gate") or {}),
+            "metrics": {
+                name: _mean(name)
+                for name in ("packet_chars", "packet_tokens",
+                             "assembly_queries")
+            },
+            "cold_packet_p95_ms": context.get("cold_packet_p95_ms"),
+        }
+    return recorded
 
 
 def extract_soak_recorded(report: dict) -> dict:
@@ -272,6 +296,10 @@ def _evaluate_v18x(report: dict, manifest: dict) -> list[str]:
     for key, ok in gate.items():
         if not ok:
             failures.append(f"v18x gate failed: {key}")
+    context = report.get("context_packet") or {}
+    for key, ok in (context.get("gate") or {}).items():
+        if not ok:
+            failures.append(f"v18x context_packet gate failed: {key}")
     isolation = report.get("isolation") or {}
     if "leaks" in isolation and int(isolation.get("leaks") or 0) != 0:
         failures.append(
