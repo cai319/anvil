@@ -1,0 +1,170 @@
+<!-- AUTO-GENERATED FILE - DO NOT EDIT BY HAND. -->
+<!-- Source: dev/contracts/module_registry.json + actual Python imports -->
+<!-- Regenerate: run: cd dev && .venv/bin/python scripts/gen_module_docs.py -->
+
+# Anvil Module Registry
+
+> Generated from `dev/contracts/module_registry.json` and actual Python imports. Do not edit by hand.
+
+Related generated docs: [Architecture](ARCHITECTURE.md) · [Configuration](CONFIG.md) · [API reference](api-reference.md)
+
+## Summary
+
+| Module | Title | Owner | Files | Dependencies |
+|---|---|---|---:|---|
+| [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 24 | `cli`, `services`, `storage` |
+| [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 22 | `core_contracts` |
+| [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
+| [`api`](MODULES.md#api) | HTTP API routers | API surface | 54 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
+| [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 200 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
+| [`graph`](MODULES.md#graph) | Execution graph & orchestrator | Execution kernel | 6 | `compose`, `core_contracts`, `prompts`, `runtime_platform`, `services`, `storage` |
+| [`scheduler`](MODULES.md#scheduler) | Scheduler & maintenance phases | Scheduling | 16 | `api`, `compose`, `core_contracts`, `runtime_platform`, `services`, `storage` |
+| [`runtime_platform`](MODULES.md#runtime_platform) | Runtime, daemon & sandbox | Runtime & sandbox | 27 | `core_contracts`, `services` |
+| [`prompts`](MODULES.md#prompts) | Prompt templates | Prompt / context design | 1 | none |
+| [`compose`](MODULES.md#compose) | Composition root & server | Platform composition | 5 | `api`, `core_contracts`, `graph`, `scheduler`, `services`, `storage` |
+| [`cli`](MODULES.md#cli) | Anvil CLI | CLI | 30 | `core_contracts`, `services`, `storage` |
+
+## `core_contracts` — Core contracts & configuration
+
+- **Owner**: Platform / API contracts
+- **Interface**: Environment configuration, shared Pydantic schema enums, status vocabulary, SSE/event contracts, canonical-name audit and shared utilities.
+- **Invariants**:
+  - Status vocabularies have a single definition in status_vocab.py; schemas and generated frontend/CLI consumers derive from it.
+  - Canonical v1.8x names are enforced by contract_audit.py; legacy names require an explicit allowlist with a removal ticket.
+  - Core modules stay dependency-light and are importable without services/api side effects.
+  - Configuration defaults are static, env-driven expressions in config.py; runtime feature flags live in services/features.py.
+- **Dependencies**: `cli`, `services`, `storage`
+- **Dependents**: `api`, `api_models`, `cli`, `compose`, `graph`, `runtime_platform`, `scheduler`, `services`, `storage`
+- **Source files**: `backend/anvil/__init__.py`, `backend/anvil/config.py`, `backend/anvil/contract_audit.py`, `backend/anvil/definition_contract_rules.py`, `backend/anvil/definition_schema.py`, `backend/anvil/deps.py`, `backend/anvil/event_catalog.py`, `backend/anvil/lesson_files.py`, `backend/anvil/lesson_identity.py`, `backend/anvil/logging_setup.py`, `backend/anvil/perf_metrics.py`, `backend/anvil/public_contract.py`, `backend/anvil/run_status.py`, `backend/anvil/schemas.py`, `backend/anvil/source_ids.py`, `backend/anvil/sql_utils.py`, `backend/anvil/sse_events.py`, `backend/anvil/state_writers.py`, `backend/anvil/status_vocab.py`, `backend/anvil/status_vocab_gen.py`, `backend/anvil/util.py`, `backend/anvil/version.py`, `backend/anvil/workflow_limits.py`, `backend/anvil/workflow_payload.py` (24 Python files)
+- **Description**: Lowest backend layer: configuration, contracts, vocabularies, audit and helpers.
+
+## `storage` — SQLite storage
+
+- **Owner**: Platform storage
+- **Interface**: Connection helpers, bounded connection pool, schema versioning and migrations, transaction/PRAGMA policy.
+- **Invariants**:
+  - Schema version changes are explicit and fail closed on unsupported versions.
+  - Single-writer manifest (state_writers.json) is the source for direct table/column writes.
+  - Pool timeouts surface as retryable errors; WAL/connection PRAGMAs stay centralized.
+- **Dependencies**: `core_contracts`
+- **Dependents**: `api`, `cli`, `compose`, `core_contracts`, `graph`, `scheduler`, `services`
+- **Source files**: `backend/anvil/db` (22 Python files)
+- **Description**: SQLite connection, pool and schema migration layer.
+
+## `api_models` — API request/response models
+
+- **Owner**: API contracts
+- **Interface**: Typed Pydantic request/response models split by domain, ContractRouter response binding and RESPONSE_MODELS registry.
+- **Invariants**:
+  - Every JSON success response has an explicit response model (#172).
+  - Legacy flat anvil.api_models entry point re-exports all domain models.
+  - Domain modules stay below the 700-line limit; response model registry has no stale endpoint names.
+- **Dependencies**: `core_contracts`
+- **Dependents**: `api`
+- **Source files**: `backend/anvil/api_models` (27 Python files)
+- **Description**: Public HTTP model package and response-model registry.
+
+## `api` — HTTP API routers
+
+- **Owner**: API surface
+- **Interface**: FastAPI routers mounted under /api/v1 with auth dependencies and typed responses; CLI/HTTP adapters only.
+- **Invariants**:
+  - Handlers stay thin: permission checks and transaction boundaries live in services.
+  - Human-only gates require the human session; agent tokens are rejected with 403.
+  - Public input rejects legacy execution names with stable 422 hints.
+- **Dependencies**: `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage`
+- **Dependents**: `compose`, `scheduler`
+- **Source files**: `backend/anvil/api` (54 Python files)
+- **Description**: HTTP adapter layer exposing tasks, workflow, inbox, roles, knowledge and governance surfaces.
+
+## `services` — Domain services / use cases
+
+- **Owner**: Domain services
+- **Interface**: Use-case orchestration: task/workflow lifecycle, runs, recovery, HITL/inbox, knowledge, roles/RSI, scheduling support and persistence transactions.
+- **Invariants**:
+  - Transaction boundaries belong to services, not HTTP handlers.
+  - State machines have a single writer; mutations use CAS/lease/fence guards where required.
+  - Acceptance evidence, human waits and recovery decisions are derived from canonical state.
+  - Experience/knowledge scopes (repo/role/task) and quality gates are enforced before writes.
+- **Dependencies**: `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage`
+- **Dependents**: `api`, `cli`, `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`
+- **Source files**: `backend/anvil/services` (200 Python files)
+- **Description**: Largest domain layer: all use-case logic and persisted state transitions behind API adapters.
+
+## `graph` — Execution graph & orchestrator
+
+- **Owner**: Execution kernel
+- **Interface**: LangGraph run lifecycle, orchestrator projection/pump, prompt rendering and checkpoint helpers.
+- **Invariants**:
+  - Run status transitions go through CAS-aware helpers and ledger events.
+  - Workflow execution advances engine-owned steps; role submissions follow the same state machine.
+  - Graph checkpoints stay isolated in a separate database file.
+- **Dependencies**: `compose`, `core_contracts`, `prompts`, `runtime_platform`, `services`, `storage`
+- **Dependents**: `compose`, `services`
+- **Source files**: `backend/anvil/graph` (6 Python files)
+- **Description**: LangGraph runtime for run lifecycle and prompt/context rendering.
+
+## `scheduler` — Scheduler & maintenance phases
+
+- **Owner**: Scheduling
+- **Interface**: Scheduler tick orchestration and phase modules (monitor, advance, dispatch, recovery, governance, maintenance, reconcile, wake, etc.).
+- **Invariants**:
+  - Scheduler phases are idempotent and dirty-marked for retry after failure.
+  - Reconcile is read-mostly; automatic repair requires an explicit flag.
+  - Maintenance/history-retention phases preserve ADR-0020 audit data and active task facts.
+- **Dependencies**: `api`, `compose`, `core_contracts`, `runtime_platform`, `services`, `storage`
+- **Dependents**: `compose`, `services`
+- **Source files**: `backend/anvil/scheduler.py`, `backend/anvil/scheduler_dirty.py`, `backend/anvil/scheduler_phases` (16 Python files)
+- **Description**: Periodic scheduler tick composed of focused phases.
+
+## `runtime_platform` — Runtime, daemon & sandbox
+
+- **Owner**: Runtime & sandbox
+- **Interface**: Runtime definition loading, persistent role daemon/process management, platform process factories and OS-level sandbox backends.
+- **Invariants**:
+  - Human auth tokens are stripped from agent subprocess environments.
+  - Sandbox mode validates platform support and fails closed in strict paths.
+  - Role processes are managed per role; crashes release leases and surface recovery signals.
+- **Dependencies**: `core_contracts`, `services`
+- **Dependents**: `api`, `graph`, `scheduler`, `services`
+- **Source files**: `backend/anvil/platform`, `backend/anvil/runtimes`, `backend/anvil/sandbox` (27 Python files)
+- **Description**: Host integration: runtimes, role process daemon and sandbox boundaries.
+
+## `prompts` — Prompt templates
+
+- **Owner**: Prompt / context design
+- **Interface**: Versioned Markdown prompt templates for planning, execution and shared role protocols.
+- **Invariants**:
+  - Human L1 gates and tool/permission boundaries cannot be downgraded by prompts.
+  - Untrusted retrieved content is explicitly fenced from instructions.
+  - Template wording changes are reviewable in the same repository as the code.
+- **Dependencies**: none
+- **Dependents**: `graph`
+- **Source files**: `backend/anvil/prompts` (1 Python files)
+- **Description**: Prompt assets loaded by context assembly and role execution.
+
+## `compose` — Composition root & server
+
+- **Owner**: Platform composition
+- **Interface**: create_app wiring, ASGI server entrypoint, graceful shutdown and background worker lifecycle.
+- **Invariants**:
+  - Only the composition layer may import across all lower layers.
+  - Background workers start and stop with the app lifespan and shut down cleanly.
+  - Import-time side effects on the database are avoided; app creation fails closed on incompatible schema.
+- **Dependencies**: `api`, `core_contracts`, `graph`, `scheduler`, `services`, `storage`
+- **Dependents**: `graph`, `scheduler`, `services`
+- **Source files**: `backend/anvil/main.py`, `backend/anvil/server.py`, `backend/anvil/shutdown.py`, `backend/dump_openapi.py`, `backend/run_server.py` (5 Python files)
+- **Description**: Application factory, server bootstrap and shutdown orchestration.
+
+## `cli` — Anvil CLI
+
+- **Owner**: CLI
+- **Interface**: Typer command groups, shared CLI client helpers, epilogs and generated status vocabulary.
+- **Invariants**:
+  - Public execution flags use canonical names (--slice-id/--cycle-id/--loop-item-id/--logical-step-id).
+  - Exit codes stay stable: 0 success, 1 failure, 2 usage, 3 conflict, 4 permission.
+  - CLI mutations call the same HTTP API as the UI; no private DB shortcuts.
+- **Dependencies**: `core_contracts`, `services`, `storage`
+- **Dependents**: `core_contracts`
+- **Source files**: `agentcli/anvil_cli` (30 Python files)
+- **Description**: Command line interface package shipped with the backend.
