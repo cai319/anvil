@@ -255,3 +255,23 @@ describe("template v2 Meeple draft view", () => {
     ]);
   });
 });
+
+describe("legacy cycle sources are read-only in new planning UI", () => {
+  it("marks literal and artifact cycle sources as legacy read-only", () => {
+    const literal = stepLoopView({
+      loop: { cycles: ["c1"], body: [{ id: "impl" }] },
+    })!.cycles;
+    expect(literal.legacyReadOnly).toBe(true);
+    expect(literal.note).toContain("legacy");
+    expect(literal.note).toContain("Split Plan");
+
+    const artifact = stepLoopView({
+      loop: { cycles: { artifact: "latest" }, body: [{ id: "impl" }] },
+    })!.cycles;
+    expect(artifact.legacyReadOnly).toBe(true);
+    expect(artifact.note).toContain("legacy");
+
+    const fromStep = stepLoopView(sampleTree.steps[1])!.cycles;
+    expect(fromStep.legacyReadOnly).toBe(false);
+  });
+});

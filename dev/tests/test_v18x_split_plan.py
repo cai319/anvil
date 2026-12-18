@@ -65,8 +65,12 @@ def _loop_conn(tmp_path):
              "kind": "plan_slices"},
             {"id": "deliver", "title": "交付循环",
              "loop": {"cycles": ["seed"],
-                      "body": [{"id": "impl", "title": "实现",
-                                "role": "developer"}]}},
+                      "body": [
+                          {"id": "impl", "title": "实现",
+                           "role": "developer"},
+                          {"id": "verify", "title": "验证",
+                           "role": "tester", "depends_on": ["impl"]},
+                      ]}},
         ],
     })
     return c, wf["id"]
@@ -281,7 +285,7 @@ def test_cycle_entry_and_acceptance_round_trip_without_double_encoding(tmp_path)
             "entry": ["read brief", "open baseline"],
             "acceptance": ["tests pass", "no regressions"],
             "materials": [{"kind": "note", "ref": "brief"}],
-            "slice_order": ["impl"],
+            "slice_order": ["impl", "verify"],
         }],
     }
     try:

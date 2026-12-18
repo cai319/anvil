@@ -112,6 +112,7 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
 | `anvil task ...` | 任务：列表/创建/澄清/委派工单/验收/认领/评论/提交/归档/任务知识/交付件 |
 | `anvil step ...` | 工作流步骤：show/plan/submit/decide/escalate/replan/packet |
 | `anvil workflow ledger` | 工作流检查台账与指标报告（N_total、有效红、harness 比例等） |
+| `anvil workflow split-plan` | Split Planner 提交/发布 Cycle Split Plan；`split-context`/`split-plans` 只读契约 |
 | `anvil check ...` | 引擎执行的验收检查：template/run/list/show/result/logs/artifacts/cancel |
 | `anvil finding ...` | 问题板：安全 finding 的填写/提交/完成（reviewer） |
 | `anvil knowledge ...` | 角色知识：检索/索引/补全/仓库/知识卡 |
@@ -488,6 +489,30 @@ anvil workflow revise <wf> --file revision.json             # 创建修订草案
 - 同一 workflow 同时只允许一个待审修订；有待审完整 workflow 草案时也会 409。
 - 详细设计见本地设计文档（不随仓库发布）。
 
+## 5.1.1 Split Plan 与 Split Planner：`anvil workflow split-plan`
+
+小任务走 Flat Step 工作流，不需要 Split Planner；含 Loop Step 的新 workflow 必须由
+任务专属 Split Planner 在运行时产出 Cycle Split Plan。新计划禁止静态/显式 Cycle 列表
+或 artifact Cycle 预展开（仅旧数据只读兼容）。
+
+```bash
+anvil workflow split-plan <wf> --file plan.json \
+  [--loop-item-id <loop-step-id|loop-key|loop-item-id>] \
+  [--producer-slice-id <split-plan-step>] [--publish] [--json]
+anvil workflow split-context <wf> [--json]       # 获批 Loop Body Logical Steps 契约
+anvil workflow split-plans <wf> [--loop-item-id <id>] [--json]
+```
+
+规则：
+
+- `split-context` 只读输出每个 Loop Step 的生产步骤与获批 Logical Steps（顺序与依赖）。
+- 提交与发布都精确校验：每个 Cycle 覆盖全部获批 Logical Step 各一次（缺失/多出/重复拒绝）；
+  `depends_on` 与获批 Loop Body 一致且 `slice_order` 依赖在前；`entry_logical_step_id`
+  必须是首片且首片无同 Cycle 依赖；每个 Cycle 至少一个物料，`must_read` 需 `digest` 或
+  `archived_path`；最多 50 cycles / 200 slices；`role_overrides` 只能引用获批 Logical Step
+  且角色必须在获批 workflow/roster 授权内并与 verifier 分离。
+- 发布是单事务：Cycles、Materials 与 Slices 一起出现，失败回滚无部分写入；重复提交/发布幂等。
+
 ## 5.2 问题板：`anvil finding`
 
 任务**创建时**启用问题板（`anvil task create --issue-board`）后，由任务 reviewer 在
@@ -838,6 +863,9 @@ anvil board draft --task <id> --goal "..." --tree-file wf.json --kind workflow
 anvil board drafts [--task <id>]
 anvil workflow bind-roles <workflow-id> --file binding.json
 anvil workflow contract <workflow-id> [--json]
+anvil workflow split-context <workflow-id> [--json]
+anvil workflow split-plan <workflow-id> --file plan.json [--publish] [--json]
+anvil workflow split-plans <workflow-id> [--json]
 
 anvil subagent list --run <run-id> | --task <task-id> | --role <slug> \
   [--status running|completed|interrupted] [--limit 50] [--json]

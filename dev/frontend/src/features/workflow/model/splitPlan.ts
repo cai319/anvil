@@ -33,6 +33,7 @@ export interface SplitPlanCycleDraft {
   /** 入口 Logical Step；缺省时取 slice_order 第一项。 */
   entryLogicalStepId: string | null;
   sliceOrder: string[];
+  roleOverrides: Record<string, string>;
 }
 
 export interface SplitPlanDraft {
@@ -42,6 +43,22 @@ export interface SplitPlanDraft {
 export interface SplitPlanDraftResult {
   draft: SplitPlanDraft | null;
   errors: string[];
+}
+
+/** 获批 Loop Body Logical Step（Split Planner 契约）。 */
+export interface ApprovedLogicalStep {
+  id: string;
+  title?: string;
+  dependsOn: string[];
+  roleSlug?: string | null;
+  verifierRole?: string | null;
+}
+
+export interface SplitPlanValidationOptions {
+  /** 获批 Loop Body；提供时启用 #473 精确覆盖/依赖/首片/角色覆盖校验。 */
+  logicalSteps?: ApprovedLogicalStep[];
+  maxCycles?: number;
+  maxSlices?: number;
 }
 
 export interface CycleCardMaterial {
@@ -97,6 +114,8 @@ export interface SplitPlanView {
   preview: CycleCard[];
   summary: SplitPlanSummary;
   publishedAt: string | null;
+  /** 获批 Loop Body Logical Steps（提供上下文时）。 */
+  logicalSteps: ApprovedLogicalStep[];
 }
 
 const MAX_CYCLES = 50;
@@ -175,12 +194,39 @@ function cycleLabel(cycle: Record<string, unknown>, index: number): string {
   return key || `cycles[${index}]`;
 }
 
+function roleOverrideMap(value: unknown): Record<string, string> {
+  const map: Record<string, string> = {};
+  if (!isRecord(value)) return map;
+  for (const [key, raw] of Object.entries(value)) {
+    if (key.trim()) map[key.trim()] = text(raw);
+  }
+  return map;
+}
+
+function logicalEntriesById(value: Record<string, unknown>): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  const raw = value.logical_steps;
+  if (!Array.isArray(raw)) return out;
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const lid = text(item.logical_step_id ?? item.id ?? item.step_id);
+    if (lid && !(lid in out)) out[lid] = item;
+  }
+  return out;
+}
+
 /**
- * 解析并校验计划 JSON（镜像后端 #216 的规则，提交前先给出行内错误）。
+ * 解析并校验计划 JSON（镜像后端 #216/#473 的规则，提交前先给出行内错误）。
  * 结构不可用时 draft 为 null；结构可用但有校验错误时 draft 仍返回，便于预览。
+ * 传入获批 Loop Body 时，进一步校验精确覆盖、依赖、首片与 role_overrides。
  */
-export function parseSplitPlanDraft(source: string): SplitPlanDraftResult {
+export function parseSplitPlanDraft(
+  source: string,
+  options: SplitPlanValidationOptions = {},
+): SplitPlanDraftResult {
   const errors: string[] = [];
+  const maxCycles = options.maxCycles ?? MAX_CYCLES;
+  const maxSlices = options.maxSlices ?? MAX_SLICES;
   if (!source.trim()) {
     return { draft: null, errors: ["计划 JSON 不能为空"] };
   }
@@ -200,9 +246,14 @@ export function parseSplitPlanDraft(source: string): SplitPlanDraftResult {
   if (!Array.isArray(cycleList) || cycleList.length === 0) {
     return { draft: null, errors: ["计划至少需要一个 cycle"] };
   }
-  if (cycleList.length > MAX_CYCLES) {
-    errors.push(`计划包含 ${cycleList.length} 个 cycle，超过上限 ${MAX_CYCLES}`);
+  if (cycleList.length > maxCycles) {
+    errors.push(`计划包含 ${cycleList.length} 个 cycle，超过上限 ${maxCycles}`);
   }
+
+  const approved = options.logicalSteps ?? [];
+  const approvedOrder = approved.map((step) => step.id);
+  const approvedById = new Map(approved.map((step) => [step.id, step]));
+  const approvedIds = new Set(approvedOrder);
 
   const draftCycles: SplitPlanCycleDraft[] = [];
   const keys: string[] = [];
@@ -247,14 +298,101 @@ export function parseSplitPlanDraft(source: string): SplitPlanDraftResult {
       if (sliceOrder.length === 0) {
         errors.push(`${label} 的 slice_order 不能为空`);
       }
+      const seen = new Set<string>();
+      for (const lid of sliceOrder) {
+        if (seen.has(lid)) {
+          errors.push(`${label} 的 slice_order 重复 Logical Step：${lid}`);
+        }
+        seen.add(lid);
+      }
       sliceTotal += sliceOrder.length;
     }
 
-    if (value.role_overrides != null && !isRecord(value.role_overrides)) {
-      errors.push(`${label} 的 role_overrides 必须是对象`);
+    let roleOverrides: Record<string, string> = {};
+    if (value.role_overrides != null) {
+      if (!isRecord(value.role_overrides)) {
+        errors.push(`${label} 的 role_overrides 必须是对象`);
+      } else {
+        roleOverrides = roleOverrideMap(value.role_overrides);
+        for (const [lid, role] of Object.entries(roleOverrides)) {
+          if (!role) {
+            errors.push(`${label} 的 role_overrides.${lid} 必须是非空角色 slug`);
+          }
+        }
+      }
     }
     if (value.blocked_by != null && !Array.isArray(value.blocked_by)) {
       errors.push(`${label} 的 blocked_by 必须是数组`);
+    }
+
+    const explicitEntry = textOrNull(
+      value.entry_logical_step_id ?? value.entryLogicalStepId,
+    );
+    if (approvedIds.size > 0 && sliceOrder.length > 0) {
+      const missing = approvedOrder.filter((lid) => !sliceOrder.includes(lid));
+      const extra = sliceOrder.filter((lid) => !approvedIds.has(lid));
+      if (missing.length > 0) {
+        errors.push(`${label} 缺少获批 Loop Body Logical Step：${missing.join(", ")}`);
+      }
+      if (extra.length > 0) {
+        errors.push(`${label} 多出非获批 Loop Body Logical Step：${extra.join(", ")}`);
+      }
+      const positions = new Map(sliceOrder.map((lid, pos) => [lid, pos]));
+      for (const lid of sliceOrder) {
+        const spec = approvedById.get(lid);
+        if (!spec) continue;
+        for (const dep of spec.dependsOn) {
+          if (!approvedIds.has(dep)) {
+            errors.push(`${label} 的获批依赖 ${dep} 不在 Loop Body 内`);
+          } else if ((positions.get(dep) ?? -1) > (positions.get(lid) ?? -1)) {
+            errors.push(`${label} 的 slice_order 依赖顺序非法：${dep} 必须在 ${lid} 之前`);
+          }
+        }
+      }
+      const first = sliceOrder[0];
+      if ((approvedById.get(first)?.dependsOn.length ?? 0) > 0) {
+        errors.push(`${label} 的首片 ${first} 不能依赖同 cycle 其他 Logical Step`);
+      }
+      const entries = logicalEntriesById(value);
+      for (const [lid, item] of Object.entries(entries)) {
+        const spec = approvedById.get(lid);
+        if (!spec || !("depends_on" in item)) continue;
+        const declaredRaw = item.depends_on;
+        if (!Array.isArray(declaredRaw)) {
+          errors.push(`${label} 的 logical_steps ${lid}.depends_on 必须是数组`);
+          continue;
+        }
+        const declared = declaredRaw.map(text).filter(Boolean);
+        const expected = spec.dependsOn;
+        if (declared.length !== expected.length
+          || [...declared].sort().join("|") !== [...expected].sort().join("|")) {
+          errors.push(
+            `${label} 的 logical_steps ${lid}.depends_on 必须与获批依赖一致：`
+            + `expected [${expected.join(", ")}] got [${declared.join(", ")}]`,
+          );
+        }
+      }
+      for (const [lid, role] of Object.entries(roleOverrides)) {
+        if (!approvedIds.has(lid)) {
+          errors.push(`${label} 的 role_overrides.${lid} 不是获批 Logical Step`);
+          continue;
+        }
+        if (role) {
+          const verifier = approvedById.get(lid)?.verifierRole;
+          if (verifier && role === verifier) {
+            errors.push(
+              `${label} 的 role_overrides.${lid} 不得与 verifier 相同：${role}`,
+            );
+          }
+        }
+      }
+      if (explicitEntry) {
+        if (!approvedIds.has(explicitEntry)) {
+          errors.push(`${label} 的 entry_logical_step_id ${explicitEntry} 不是获批 Logical Step`);
+        } else if (explicitEntry !== first) {
+          errors.push(`${label} 的 entry_logical_step_id 必须是首片 ${first}`);
+        }
+      }
     }
 
     draftCycles.push({
@@ -265,22 +403,30 @@ export function parseSplitPlanDraft(source: string): SplitPlanDraftResult {
       entry: textList(value.entry),
       blockedBy: textList(value.blocked_by),
       materials,
-      entryLogicalStepId: textOrNull(value.entry_logical_step_id ?? value.entryLogicalStepId)
-        || sliceOrder[0]
-        || null,
+      entryLogicalStepId: explicitEntry || sliceOrder[0] || null,
       sliceOrder,
+      roleOverrides,
     });
   });
 
-  if (sliceTotal > MAX_SLICES) {
-    errors.push(`计划展开为 ${sliceTotal} 个切片，超过上限 ${MAX_SLICES}`);
+  if (sliceTotal > maxSlices) {
+    errors.push(`计划展开为 ${sliceTotal} 个切片，超过上限 ${maxSlices}`);
   }
   const known = new Set(keys.filter(Boolean));
-  draftCycles.forEach((cycle) => {
+  const keyIndex = new Map(keys.map((key, index) => [key, index]));
+  draftCycles.forEach((cycle, index) => {
+    const seen = new Set<string>();
     for (const dep of cycle.blockedBy) {
       if (!known.has(dep)) {
         errors.push(`${cycle.key || "cycle"} 的 blocked_by 不在计划内：${dep}`);
+      } else if (dep === cycle.key) {
+        errors.push(`${cycle.key || "cycle"} 的 blocked_by 不能引用自身`);
+      } else if ((keyIndex.get(dep) ?? -1) >= index) {
+        errors.push(`${cycle.key || "cycle"} 的 blocked_by 必须引用更早的 cycle：${dep}`);
+      } else if (seen.has(dep)) {
+        errors.push(`${cycle.key || "cycle"} 的 blocked_by 重复：${dep}`);
       }
+      seen.add(dep);
     }
   });
 
@@ -382,7 +528,9 @@ function summarize(cards: CycleCard[]): SplitPlanSummary {
 export function splitPlanView(
   row: CycleSplitPlanRow | null | undefined,
   slicesByCycle?: Record<string, CycleSliceRow[]>,
+  options: SplitPlanValidationOptions = {},
 ): SplitPlanView {
+  const logicalSteps = options.logicalSteps ?? [];
   if (!row) {
     return {
       phase: "empty",
@@ -396,11 +544,12 @@ export function splitPlanView(
       preview: [],
       summary: { cycleCount: 0, materialCount: 0, sliceCount: 0 },
       publishedAt: null,
+      logicalSteps,
     };
   }
 
   const state = text(row.state);
-  const parsed = parseSplitPlanDraft(text(row.plan_json));
+  const parsed = parseSplitPlanDraft(text(row.plan_json), options);
   const preview = parsed.draft ? draftCards(parsed.draft, state || "planned") : [];
   let cycles: CycleCard[] = [];
   if (state === "published") {
@@ -431,5 +580,29 @@ export function splitPlanView(
     preview,
     summary: summarize(cycles.length > 0 ? cycles : preview),
     publishedAt: textOrNull(row.published_at),
+    logicalSteps,
   };
+}
+
+/** 从 GET /workflows/{wid}/split-plan-context 提取获批 Loop Body Logical Steps。 */
+export function approvedLogicalStepsFromContext(
+  context: unknown,
+  loopItemId?: string | null,
+): ApprovedLogicalStep[] {
+  if (!isRecord(context)) return [];
+  const loops = Array.isArray(context.loops) ? context.loops : [];
+  const records = loops.filter(isRecord);
+  const match = (loopItemId
+    ? records.find((loop) => text(loop.loop_item_id) === text(loopItemId)
+      || text(loop.step_id) === text(loopItemId)
+      || text(loop.loop_key) === text(loopItemId))
+    : null) ?? records.find((loop) => !loop.legacy_cycle_source) ?? records[0];
+  if (!match || !Array.isArray(match.logical_steps)) return [];
+  return match.logical_steps.filter(isRecord).map((step) => ({
+    id: text(step.logical_step_id ?? step.id),
+    title: text(step.title) || undefined,
+    dependsOn: textList(step.depends_on),
+    roleSlug: textOrNull(step.role_slug),
+    verifierRole: textOrNull(step.verifier_role),
+  })).filter((step) => step.id);
 }
