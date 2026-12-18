@@ -74,15 +74,15 @@
     "address_type": {"type": ["string", "null"]},
     "blocks": {
       "type": "array",
-      "description": "Actual delivered blocks only: name/scope/source/version/digest/delivery/chars/reason. Never carries block body text."
+      "description": "Actual delivered blocks only: name/kind/scope/source/source_ids/version/digest/priority/order/required/read_only/delivery/chars/reason/truncated. Never carries block body text."
     },
     "omitted": {
       "type": "array",
-      "description": "Blocks not delivered (budget/rejected) with the reason recorded."
+      "description": "Per-source blocks not delivered (budget/rejected) with priority/order/source/version and the reason recorded."
     },
     "trims": {
       "type": "array",
-      "description": "Subset of delivered (truncated) or omitted (budget) blocks trimmed by budget."
+      "description": "Per-source subset of delivered (truncated) or omitted (budget) blocks trimmed by budget; retains priority/order/source/version."
     },
     "degrade_reason": {
       "type": ["string", "null"],

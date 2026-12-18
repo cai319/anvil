@@ -1,6 +1,6 @@
 {
   "meta": {
-    "generated_at": "2026-12-18T01:36:30Z",
+    "generated_at": "2026-12-18T03:55:22Z",
     "parent_spec": 467,
     "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
     "python": "3.14.5",
@@ -93,28 +93,68 @@
       "ticks_per_round": 3
     },
     "v18x": {
+      "context_packet": {
+        "baseline": {
+          "assembly_queries_mean": 82.0,
+          "cold_packet_p95_ms": 0.6353,
+          "packet_chars_mean": 538.45,
+          "packet_tokens_mean": 196.9
+        },
+        "cold_packet_p95_ms": 0.6332666438538581,
+        "comparison": {
+          "assembly_queries_ratio": 0.5945,
+          "assembly_queries_reduction_pct": 40.55,
+          "cold_packet_p95_ms_ratio": 0.9968,
+          "packet_chars_ratio": 1.0,
+          "packet_tokens_ratio": 1.0
+        },
+        "gate": {
+          "assembly_queries": true,
+          "assembly_time": true,
+          "packet_size": true,
+          "token_cost": true
+        },
+        "metrics": {
+          "assembly_queries": {
+            "mean": 48.75
+          },
+          "packet_chars": {
+            "mean": 538.45
+          },
+          "packet_tokens": {
+            "mean": 196.9
+          }
+        },
+        "targets": {
+          "assembly_queries_mean_max": 53.0,
+          "cold_packet_p95_ms_baseline_max_ratio": 1.1,
+          "cold_packet_p95_ms_max": 25.0,
+          "packet_chars_mean_max": 565.0,
+          "packet_tokens_mean_max": 206.5
+        }
+      },
       "isolation": {
         "leaks": 0,
         "slices_checked": 200
       },
       "metrics": {
         "cold_packet": {
-          "p95_ms": 0.6353295291773975
+          "p95_ms": 0.6332666438538581
         },
         "recovery": {
-          "p95_ms": 0.011376990005373955
+          "p95_ms": 0.011379201896488665
         },
         "resume": {
-          "p95_ms": 0.01083601382561028
+          "p95_ms": 0.010008417302742597
         },
         "rework": {
-          "p95_ms": 0.6277045293245463
+          "p95_ms": 0.49132716958411027
         },
         "spawn": {
-          "p95_ms": 0.04258507979102433
+          "p95_ms": 0.04212915082462132
         },
         "warm_packet": {
-          "p95_ms": 0.5896523769479244
+          "p95_ms": 4.033049975987524
         }
       }
     }

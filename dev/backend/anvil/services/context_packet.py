@@ -571,6 +571,34 @@ class ContextPacket:
         }
 
 
+#: Optional blocks without an explicit source priority sort last.
+DEFAULT_OPTIONAL_PRIORITY = 100
+
+#: Lower numbers are more important (matches context_engine raw priorities).
+#: Packet-level optional sources use the same convention so budget trimming
+#: can order every optional source uniformly.
+OPTIONAL_SOURCE_PRIORITY: dict[str, int] = {
+    "handoff": 10,
+    "wake_note": 10,
+    "stage_input": 15,
+    "unread": 30,
+    "task_state": 40,
+    "workflow_status": 50,
+}
+
+#: Canonical output order for packet-level optional sources; raw context
+#: blocks keep their own ``order`` (>= 5) so status blocks stay ahead of the
+#: knowledge/timeline sections as before.
+OPTIONAL_SOURCE_ORDER: dict[str, int] = {
+    "handoff": 1,
+    "wake_note": 2,
+    "stage_input": 3,
+    "workflow_status": 4,
+    "unread": 5,
+    "task_state": 6,
+}
+
+
 @dataclass
 class _Block:
     name: str
@@ -583,12 +611,29 @@ class _Block:
     version: str | None = None
     digest: str | None = None
     read_only: bool = False
+    priority: int | None = None
+    order: int | None = None
+    min_chars: int = 0
+    truncate: str = "head"
+    layer: str | None = None
+    tags: tuple = ()
+    score: float | None = None
+    path: str | None = None
+
+    @property
+    def source_priority(self) -> int:
+        if self.required:
+            return 0
+        if self.priority is None:
+            return OPTIONAL_SOURCE_PRIORITY.get(
+                self.name, DEFAULT_OPTIONAL_PRIORITY)
+        return int(self.priority)
 
     def manifest(self, *, injected: bool, chars: int, reason: str,
                  truncated: bool = False) -> dict:
         ids = list(self.source_ids) if self.source_ids else (
             [self.source] if self.source is not None else [])
-        return {
+        entry = {
             "name": self.name,
             "kind": self.kind,
             "scope": self.scope,
@@ -598,12 +643,23 @@ class _Block:
             "digest": self.digest,
             "required": self.required,
             "read_only": self.read_only,
+            "priority": self.source_priority,
+            "order": self.order,
             "chars": chars,
             "injected": injected,
             "reason": reason,
             "truncated": truncated,
             "delivery": "inline" if injected else "none",
         }
+        if self.layer:
+            entry["layer"] = self.layer
+        if self.tags:
+            entry["tags"] = list(self.tags)
+        if self.score is not None:
+            entry["score"] = self.score
+        if self.path:
+            entry["path"] = self.path
+        return entry
 
 
 # ---- 地址解析 -------------------------------------------------------------
@@ -764,9 +820,23 @@ def _cycle(conn: sqlite3.Connection, cycle_id: str | None) -> dict | None:
 def _materials(conn: sqlite3.Connection, cycle_id: str | None) -> list[dict]:
     if not cycle_id:
         return []
-    return [dict(row) for row in conn.execute(
-        "SELECT * FROM cycle_materials WHERE cycle_id=? ORDER BY material_id",
-        (cycle_id,))]
+    return _materials_by_cycle(conn, [cycle_id]).get(cycle_id, [])
+
+
+def _materials_by_cycle(
+        conn: sqlite3.Connection, cycle_ids) -> dict[str, list[dict]]:
+    """Batch-load materials for one or more cycles in a single query."""
+    ids = [str(cid) for cid in dict.fromkeys(cycle_ids or []) if cid]
+    out: dict[str, list[dict]] = {cid: [] for cid in ids}
+    if not ids:
+        return out
+    marks = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT * FROM cycle_materials WHERE cycle_id IN ({marks}) "
+        "ORDER BY material_id", ids)
+    for row in rows:
+        out.setdefault(str(row["cycle_id"]), []).append(dict(row))
+    return out
 
 
 def _split_plan(conn: sqlite3.Connection, cycle: dict | None) -> dict | None:
@@ -792,9 +862,33 @@ def _candidate(conn: sqlite3.Connection, *, workflow_id: str | None,
 def _agent_evidence(conn: sqlite3.Connection, *,
                     workflow_id: str | None,
                     slice_id: str | None) -> list[dict]:
-    return [dict(row) for row in conn.execute(
-        "SELECT * FROM agent_evidence WHERE workflow_id=? AND slice_id=? "
-        "ORDER BY submitted_at DESC LIMIT 10", (workflow_id, slice_id))]
+    if not slice_id:
+        return []
+    return _agent_evidence_batch(
+        conn, workflow_id=workflow_id, slice_ids=[slice_id]).get(slice_id, [])
+
+
+def _agent_evidence_batch(conn: sqlite3.Connection, *,
+                          workflow_id: str | None,
+                          slice_ids, per_slice_limit: int = 10
+                          ) -> dict[str, list[dict]]:
+    """Batch-load newest agent evidence for multiple Slices in one query."""
+    ids = [str(sid) for sid in dict.fromkeys(slice_ids or []) if sid]
+    out: dict[str, list[dict]] = {sid: [] for sid in ids}
+    if not ids:
+        return out
+    marks = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT * FROM agent_evidence WHERE workflow_id=? "
+        f"AND slice_id IN ({marks}) ORDER BY submitted_at DESC, rowid DESC",
+        (workflow_id, *ids))
+    limit = max(1, int(per_slice_limit or 10))
+    for row in rows:
+        sid = str(row["slice_id"])
+        bucket = out.setdefault(sid, [])
+        if len(bucket) < limit:
+            bucket.append(dict(row))
+    return out
 
 
 def _prior_findings(conn: sqlite3.Connection, *, task_id: str | None,
@@ -809,22 +903,76 @@ def _prior_findings(conn: sqlite3.Connection, *, task_id: str | None,
 
 
 def _dependency_rows(conn: sqlite3.Connection, row: dict | None) -> list[dict]:
-    deps = jloads((row or {}).get("depends_on_json"), [])
-    out: list[dict] = []
-    for dep_id in deps:
-        dep = conn.execute(
-            "SELECT * FROM workflow_slices WHERE workflow_id=? AND slice_id=?",
-            ((row or {}).get("workflow_id"), dep_id)).fetchone()
-        if dep is None:
-            out.append({"slice_id": dep_id, "missing": True})
+    if not row or not row.get("slice_id"):
+        return []
+    return _dependency_rows_batch(conn, [row]).get(str(row["slice_id"]), [])
+
+
+def _dependency_rows_batch(conn: sqlite3.Connection, rows) -> dict[str, list[dict]]:
+    """Batch-load dependency Slices and their latest runs (no per-dep queries).
+
+    Returns ``{slice_id: [dependency entries]}``. Every dependency carries its
+    ``run`` (latest by ``started_at``) and ``working_set_run`` (latest run with
+    a non-empty ``working_set_hash``) so both dependency evidence and Working
+    Set resolution are served from two queries regardless of dependency count.
+    """
+    parsed: dict[str, list[str]] = {}
+    dep_ids: list[str] = []
+    workflow_id = None
+    for row in rows or []:
+        if not row:
             continue
-        d = dict(dep)
-        run = conn.execute(
-            "SELECT id, status, working_set_hash FROM runs "
-            "WHERE workflow_id=? AND step_id=? ORDER BY started_at DESC LIMIT 1",
-            (d["workflow_id"], dep_id)).fetchone()
-        d["run"] = dict(run) if run is not None else None
-        out.append(d)
+        sid = str(row.get("slice_id") or "")
+        if not sid:
+            continue
+        workflow_id = workflow_id or row.get("workflow_id")
+        deps = [str(dep) for dep in jloads(row.get("depends_on_json"), [])]
+        parsed[sid] = deps
+        for dep in deps:
+            if dep not in dep_ids:
+                dep_ids.append(dep)
+    out: dict[str, list[dict]] = {sid: [] for sid in parsed}
+    if not dep_ids:
+        return out
+    marks = ",".join("?" for _ in dep_ids)
+    dep_rows: dict[str, dict] = {}
+    latest_run: dict[str, dict] = {}
+    latest_ws_run: dict[str, dict] = {}
+    if workflow_id:
+        for dep_row in conn.execute(
+                f"SELECT * FROM workflow_slices WHERE workflow_id=? "
+                f"AND slice_id IN ({marks})", (workflow_id, *dep_ids)):
+            dep_rows[str(dep_row["slice_id"])] = dict(dep_row)
+        run_rows = conn.execute(
+            "SELECT id, step_id, status, working_set_hash, started_at, "
+            "ended_at FROM runs WHERE workflow_id=? "
+            f"AND step_id IN ({marks}) ORDER BY started_at DESC, rowid DESC",
+            (workflow_id, *dep_ids)).fetchall()
+        for raw_run in run_rows:
+            run = dict(raw_run)
+            sid = str(run.get("step_id") or "")
+            if sid not in latest_run:
+                latest_run[sid] = run
+            if run.get("working_set_hash"):
+                previous = latest_ws_run.get(sid)
+                current_key = (run.get("ended_at") or run.get("started_at") or "")
+                previous_key = (
+                    (previous.get("ended_at") or previous.get("started_at") or "")
+                    if previous else "")
+                if previous is None or current_key >= previous_key:
+                    latest_ws_run[sid] = run
+    for sid, deps in parsed.items():
+        entries: list[dict] = []
+        for dep_id in deps:
+            dep = dep_rows.get(dep_id)
+            if dep is None:
+                entries.append({"slice_id": dep_id, "missing": True})
+                continue
+            entry = dict(dep)
+            entry["run"] = latest_run.get(dep_id)
+            entry["working_set_run"] = latest_ws_run.get(dep_id)
+            entries.append(entry)
+        out[sid] = entries
     return out
 
 
@@ -1111,59 +1259,180 @@ def _workflow_status_block(conn: sqlite3.Connection,
     return f"## 工作流状态\n- workflow_id：{workflow_id}\n- 状态：{row['status']}"
 
 
-def _optional_context(conn: sqlite3.Connection, role: str,
-                      task_id: str | None, slice_key: str | None,
-                      *, slice_id: str | None = None
-                      ) -> tuple[str, str, tuple, tuple]:
-    """知识/时间线可选块：复用 CIC 的块构建逻辑并保留来源 ids。"""
+def _optional_blocks(conn: sqlite3.Connection, role: str,
+                     task_id: str | None, slice_key: str | None,
+                     *, slice_id: str | None = None,
+                     include_timeline: bool = True,
+                     skip_names=frozenset()) -> list[_Block]:
+    """Per-source optional blocks preserving raw priority/order metadata.
+
+    Raw blocks from ``context_engine`` carry ``priority``/``order``/``min`` and
+    source ids. Keeping them as separate optional blocks (instead of merging
+    everything into one knowledge/timeline blob) lets budget trimming cut the
+    lowest-priority sources first and record each source item in the manifest.
+    """
     from .context_engine import build_context_blocks
+    skip = {"current_task", *{str(name) for name in (skip_names or ())}}
     try:
         raw = build_context_blocks(conn, role, task_id, slice_key=slice_key,
-                                   slice_id=slice_id)
+                                   slice_id=slice_id, skip_names=frozenset(skip))
     except Exception:  # noqa: BLE001 —— 可选块失败不阻断包
-        return "", "", (), ()
-    knowledge: list[str] = []
-    timeline: list[str] = []
-    knowledge_ids: list = []
-    timeline_ids: list = []
+        return []
     timeline_kinds = {"dispatch", "workflow", "inbox", "messages", "actions"}
+    out: list[_Block] = []
     for block in raw:
-        if block.get("name") == "current_task":
+        name = str(block.get("name") or "").strip()
+        if not name or name in skip:
+            continue
+        kind = block.get("kind")
+        is_timeline = kind in timeline_kinds
+        if is_timeline and not include_timeline:
             continue
         text = str(block.get("text") or "").strip()
         if not text:
             continue
-        ids = list(block.get("source_ids") or ())
-        if block.get("kind") in timeline_kinds:
-            timeline.append(text)
-            timeline_ids.extend(ids)
-        else:
-            knowledge.append(text)
-            knowledge_ids.extend(ids)
-    return ("\n\n".join(knowledge), "\n\n".join(timeline),
-            tuple(dict.fromkeys(knowledge_ids)),
-            tuple(dict.fromkeys(timeline_ids)))
+        ids = tuple(block.get("source_ids") or ())
+        raw_order = block.get("order")
+        out.append(_Block(
+            name,
+            text,
+            required=False,
+            kind=kind,
+            scope=block.get("scope"),
+            source=block.get("source") or name,
+            source_ids=ids,
+            version=block.get("version"),
+            digest=block.get("digest"),
+            priority=int(block.get("priority", DEFAULT_OPTIONAL_PRIORITY)),
+            order=int(raw_order) if raw_order is not None else None,
+            min_chars=int(block.get("min") or 0),
+            truncate=str(block.get("truncate") or "head"),
+            layer=block.get("layer"),
+            tags=tuple(block.get("tags") or ()),
+            score=block.get("score"),
+            path=block.get("path"),
+        ))
+    return out
 
 
 # ---- 组装 -----------------------------------------------------------------
 
 
-def _fit_optional(block: _Block, remaining: int) -> tuple[dict, int]:
-    """可选块按剩余预算裁剪；返回 (manifest, 实际消耗字符)。"""
+def _truncate_optional_text(text: str, take: int, mode: str,
+                            minimum: int) -> str:
+    if take >= len(text):
+        return text
+    if take <= 0:
+        return ""
+    if mode == "tail":
+        first, sep, rest = text.partition("\n")
+        if not sep:
+            return text[-take:]
+        keep = max(1, take - len(first) - 1)
+        tail = rest[-keep:] if len(rest) > keep else rest
+        cut = tail.find("\n")
+        if cut >= 0:
+            tail = tail[cut + 1:]
+        if not tail:
+            return first[:take]
+        return (first + "\n" + tail)[:take]
+    cut = text.rfind("\n", 0, take)
+    if cut < minimum:
+        cut = take
+    return text[:cut]
+
+
+def _fit_optional(block: _Block, available: int) -> tuple[dict, str]:
+    """Fit one optional source into ``available`` chars; returns (manifest, text).
+
+    Blocks with a source-specific ``min`` are omitted whole when the remaining
+    budget cannot hold them; larger blocks are truncated head/tail to the
+    remaining budget. Every outcome carries the source priority.
+    """
     text = block.text
     if not text:
-        return block.manifest(injected=False, chars=0, reason="empty"), 0
-    if remaining <= 0:
-        return block.manifest(injected=False, chars=0, reason="budget"), 0
-    if len(text) <= remaining:
-        return block.manifest(
-            injected=True, chars=len(text), reason="included"), len(text) + 2
-    cut = text.rfind("\n", 0, remaining)
-    if cut <= 0:
-        cut = remaining
-    return block.manifest(
-        injected=True, chars=cut, reason="truncated",
-        truncated=True), cut + 2
+        return block.manifest(injected=False, chars=0, reason="empty"), ""
+    if available <= 0:
+        return (block.manifest(
+            injected=False, chars=0, reason="budget"), "")
+    minimum = min(int(block.min_chars or 0), len(text))
+    if available < minimum:
+        return (block.manifest(
+            injected=False, chars=0, reason="budget"), "")
+    take = min(len(text), available)
+    chosen = _truncate_optional_text(
+        text, take, block.truncate, minimum)
+    if not chosen:
+        return (block.manifest(
+            injected=False, chars=0, reason="budget"), "")
+    if len(chosen) < len(text):
+        return (
+            block.manifest(
+                injected=True, chars=len(chosen), reason="truncated",
+                truncated=True),
+            chosen,
+        )
+    return (
+        block.manifest(
+            injected=True, chars=len(chosen), reason="included"),
+        chosen,
+    )
+
+
+def _allocate_blocks(blocks: list[_Block], budget: int
+                     ) -> tuple[list[str], list[dict], list[dict], int]:
+    """Required blocks first, then optional sources by ascending priority.
+
+    Allocation order is ``(priority, order, insertion)`` so higher-priority
+    sources survive budget pressure regardless of where they were appended.
+    Delivered optional text is emitted in ``order`` order to keep canonical
+    section layout; omitted items keep the same per-source priority record.
+    The budget counts the actual rendered text, including the ``"\n\n"``
+    separators only where they appear (no phantom trailing separator).
+    """
+    parts: list[str] = []
+    delivered: list[dict] = []
+    omitted: list[tuple[int, int, dict]] = []
+    required_parts: list[str] = []
+    for block in blocks:
+        if not block.text or not block.required:
+            continue
+        required_parts.append(block.text)
+        delivered.append(block.manifest(
+            injected=True, chars=len(block.text), reason="included"))
+    parts.extend(required_parts)
+    required_chars = (
+        sum(len(text) for text in required_parts)
+        + 2 * max(0, len(required_parts) - 1)
+    )
+    used_total = required_chars
+
+    def _order(block: _Block, index: int) -> int:
+        return block.order if block.order is not None else 1000 + index
+
+    candidates = [
+        (index, block)
+        for index, block in enumerate(blocks)
+        if not block.required and block.text
+    ]
+    candidates.sort(key=lambda pair: (
+        pair[1].source_priority, _order(pair[1], pair[0]), pair[0]))
+    selected: list[tuple[int, int, dict, str]] = []
+    for index, block in candidates:
+        separator = 2 if parts or selected else 0
+        available = budget - used_total - separator
+        entry, text = _fit_optional(block, available)
+        if entry["injected"]:
+            selected.append((_order(block, index), index, entry, text))
+            used_total += separator + len(text)
+        else:
+            omitted.append((_order(block, index), index, entry))
+    selected.sort(key=lambda item: (item[0], item[1]))
+    for _order_value, _index, entry, text in selected:
+        delivered.append(entry)
+        parts.append(text)
+    omitted.sort(key=lambda item: (item[0], item[1]))
+    return parts, delivered, [entry for _o, _i, entry in omitted], required_chars
 
 
 def _resolve_working_set(conn: sqlite3.Connection, row: dict | None,
@@ -1187,8 +1456,17 @@ def _resolve_working_set(conn: sqlite3.Connection, row: dict | None,
             return (str(bound["version"]),
                     f"working_set:{bound['working_set_id']}")
     # Legacy compatibility: pre-#223 runs recorded a Working Set hash.
-    dep_ids = [d.get("slice_id") for d in deps if not d.get("missing")]
-    for dep_id in dep_ids:
+    # Batch-loaded dependency entries carry ``working_set_run``; only fall
+    # back to a query for callers that supplied raw dependency dicts.
+    for dep in deps:
+        if dep.get("missing"):
+            continue
+        dep_id = dep.get("slice_id")
+        if "working_set_run" in dep:
+            run = dep.get("working_set_run") or {}
+            if run.get("working_set_hash"):
+                return run["working_set_hash"], f"run:{run['id']}"
+            continue
         run = conn.execute(
             "SELECT id, working_set_hash FROM runs WHERE workflow_id=? "
             "AND step_id=? AND COALESCE(working_set_hash,'')<>'' "
@@ -1259,6 +1537,7 @@ def build_context_packet(
 
     blocks: list[_Block] = []
     missing: list[str] = []
+    optional_skip: set[str] = set()
     candidate_ref = candidate_version_id
     slice_row = _slice_row(conn, workflow_id=address.workflow_id,
                            slice_id=address.slice_id)
@@ -1275,11 +1554,16 @@ def build_context_packet(
                     handoff_text.rstrip()
                     + f"\n当前任务 ID：{address.task_id}")
             blocks.append(_Block(
-                "handoff", handoff_text, kind="timeline"))
+                "handoff", handoff_text, kind="timeline",
+                source="delivery",
+                priority=OPTIONAL_SOURCE_PRIORITY["handoff"],
+                order=OPTIONAL_SOURCE_ORDER["handoff"], min_chars=20))
         if wake_note and str(wake_note).strip():
             blocks.append(_Block(
                 "wake_note", "## 回到原切片上下文\n" + str(wake_note).strip(),
-                kind="stage"))
+                kind="stage", source="delivery",
+                priority=OPTIONAL_SOURCE_PRIORITY["wake_note"],
+                order=OPTIONAL_SOURCE_ORDER["wake_note"], min_chars=20))
         # Handoff already carries the bounded newest progress; don't also dump
         # the cursor-based unread list (it may include older events).
         if not handoff_text:
@@ -1289,40 +1573,50 @@ def build_context_packet(
             if unread:
                 blocks.append(_Block(
                     "unread", unread, kind="unread",
-                    source=address.task_id or "inbox"))
+                    source=address.task_id or "inbox",
+                    priority=OPTIONAL_SOURCE_PRIORITY["unread"],
+                    order=OPTIONAL_SOURCE_ORDER["unread"], min_chars=40))
         state = warm_state_block(conn, task, address.task_id)
         if state:
             blocks.append(_Block(
                 "task_state", state, kind="state",
                 source=address.task_id or role,
-                version=str((task or {}).get("updated_at") or "") or None))
-        text = "\n\n".join(b.text for b in blocks if b.text)
-        manifests = tuple(
-            b.manifest(injected=True, chars=len(b.text), reason="included")
-            for b in blocks if b.text)
+                version=str((task or {}).get("updated_at") or "") or None,
+                priority=OPTIONAL_SOURCE_PRIORITY["task_state"],
+                order=OPTIONAL_SOURCE_ORDER["task_state"], min_chars=40))
+        parts, delivered, omitted, _required_chars = _allocate_blocks(
+            blocks, budget)
+        text = "\n\n".join(parts)
         return ContextPacket(
-            address=address, role_slug=role, text=text, blocks=manifests,
-            budget_chars=budget, warm=True,
+            address=address, role_slug=role, text=text,
+            blocks=tuple(delivered), budget_chars=budget, warm=True,
             requested_session_mode=requested_mode,
             actual_session_mode=actual_mode,
             recovery_point_verified=bool(recovery_point_verified),
             recovery_location=recovery_location,
             overrun_chars=max(0, len(text) - budget),
+            omitted=tuple(omitted),
             degrade_reason=degrade_reason,
         )
 
     # Cold wake: pending handoff / wake note are delivered as recorded blocks
     # (never silently prefixed outside the manifest).
     if handoff and str(handoff).strip():
-        blocks.append(_Block("handoff", str(handoff).strip(), kind="timeline",
-                             source="delivery"))
+        blocks.append(_Block(
+            "handoff", str(handoff).strip(), kind="timeline",
+            source="delivery",
+            priority=OPTIONAL_SOURCE_PRIORITY["handoff"],
+            order=OPTIONAL_SOURCE_ORDER["handoff"], min_chars=20))
     if wake_note and str(wake_note).strip():
         blocks.append(_Block(
             "wake_note", "## 回到原切片上下文\n" + str(wake_note).strip(),
-            kind="stage", source="delivery"))
+            kind="stage", source="delivery",
+            priority=OPTIONAL_SOURCE_PRIORITY["wake_note"],
+            order=OPTIONAL_SOURCE_ORDER["wake_note"], min_chars=20))
 
     if address.address_type == ADDRESS_TASK_WAKE:
         if task:
+            optional_skip.add("task_knowledge")
             blocks.append(_Block(
                 "task_shared",
                 _render_task_shared(task, conn, address.task_id),
@@ -1343,7 +1637,9 @@ def build_context_packet(
             blocks.append(_Block(
                 "stage_input", prompt_text, required=False, kind="stage",
                 scope="task",
-                source=address.run_id or address.task_id))
+                source=address.run_id or address.task_id,
+                priority=OPTIONAL_SOURCE_PRIORITY["stage_input"],
+                order=OPTIONAL_SOURCE_ORDER["stage_input"], min_chars=20))
 
     elif address.address_type == ADDRESS_GLOBAL:
         run_row = _fetch_run(conn, address.run_id) if address.run_id else None
@@ -1352,10 +1648,13 @@ def build_context_packet(
         if prompt_text:
             blocks.append(_Block(
                 "stage_input", prompt_text, required=False, kind="stage",
-                scope="global", source=address.run_id or "delivery"))
+                scope="global", source=address.run_id or "delivery",
+                priority=OPTIONAL_SOURCE_PRIORITY["stage_input"],
+                order=OPTIONAL_SOURCE_ORDER["stage_input"], min_chars=20))
 
     elif address.address_type == ADDRESS_FLAT_SLICE:
         if task:
+            optional_skip.add("task_knowledge")
             blocks.append(_Block(
                 "task_shared",
                 _render_task_shared(task, conn, address.task_id),
@@ -1385,6 +1684,7 @@ def build_context_packet(
 
     elif address.address_type == ADDRESS_LOOP_FIRST_SLICE:
         if task:
+            optional_skip.add("task_knowledge")
             blocks.append(_Block(
                 "task_shared",
                 _render_task_shared(task, conn, address.task_id),
@@ -1400,7 +1700,8 @@ def build_context_packet(
                 version=str(cycle.get("split_plan_id") or "") or None))
         else:
             missing.append("cycle_spec")
-        materials = _materials(conn, address.cycle_id)
+        materials = _materials_by_cycle(
+            conn, [address.cycle_id]).get(address.cycle_id or "", [])
         entry_text = _render_entry_materials(materials, cycle)
         if entry_text:
             blocks.append(_Block(
@@ -1469,8 +1770,9 @@ def build_context_packet(
             required=True, kind="acceptance_rules", scope="slice",
             source=address.slice_id,
             version=str((slice_row or {}).get("updated_at") or "") or None))
-        evidence = _agent_evidence(
-            conn, workflow_id=address.workflow_id, slice_id=address.slice_id)
+        evidence = _agent_evidence_batch(
+            conn, workflow_id=address.workflow_id,
+            slice_ids=[address.slice_id]).get(address.slice_id or "", [])
         if evidence:
             blocks.append(_Block(
                 "agent_evidence", _render_agent_evidence(evidence),
@@ -1589,6 +1891,7 @@ def build_context_packet(
                 conn, address.task_id, budget_chars=1200)
         except Exception:  # noqa: BLE001
             shared = ""
+        optional_skip.add("task_knowledge")
         if shared:
             blocks.append(_Block(
                 "task_knowledge", shared, required=False,
@@ -1660,28 +1963,18 @@ def build_context_packet(
     if status_text:
         blocks.append(_Block(
             "workflow_status", status_text, required=False,
-            kind="status", scope="workflow", source=address.workflow_id))
+            kind="status", scope="workflow", source=address.workflow_id,
+            priority=OPTIONAL_SOURCE_PRIORITY["workflow_status"],
+            order=OPTIONAL_SOURCE_ORDER["workflow_status"], min_chars=40))
     if address.address_type != ADDRESS_REPLY_RUN:
-        knowledge_text, timeline_text, knowledge_ids, timeline_ids = (
-            _optional_context(
-                conn, role, address.task_id, optional_slice_key,
-                slice_id=address.slice_id))
-        # Verify/loop 片禁止注入兄弟/实现者原始对话；只保留结构化知识。
-        if address.address_type in (
-                ADDRESS_LOOP_FIRST_SLICE, ADDRESS_LOOP_SUBSEQUENT_SLICE,
-                ADDRESS_VERIFY_SLICE):
-            timeline_text = ""
-            timeline_ids = ()
-        if knowledge_text:
-            blocks.append(_Block(
-                "knowledge", knowledge_text, required=False,
-                kind="knowledge", scope="task", source="knowledge",
-                source_ids=knowledge_ids))
-        if timeline_text:
-            blocks.append(_Block(
-                "timeline", timeline_text, required=False,
-                kind="timeline", scope="slice", source="timeline",
-                source_ids=timeline_ids))
+        include_timeline = address.address_type not in (
+            ADDRESS_LOOP_FIRST_SLICE, ADDRESS_LOOP_SUBSEQUENT_SLICE,
+            ADDRESS_VERIFY_SLICE)
+        blocks.extend(_optional_blocks(
+            conn, role, address.task_id, optional_slice_key,
+            slice_id=address.slice_id,
+            include_timeline=include_timeline,
+            skip_names=optional_skip))
 
     # Forbidden-block policy is a hard fail-closed boundary: never allow
     # cross-address content into the packet, even with allow_blocked=True.
@@ -1703,29 +1996,9 @@ def build_context_packet(
     if missing and not allow_blocked:
         raise MissingRequiredInput(address, missing)
 
-    parts: list[str] = []
-    delivered: list[dict] = []
-    omitted: list[dict] = []
-    required_chars = 0
-    for block in blocks:
-        if not block.text:
-            continue
-        if block.required:
-            parts.append(block.text)
-            delivered.append(block.manifest(
-                injected=True, chars=len(block.text), reason="included"))
-            required_chars += len(block.text) + 2
-    remaining = max(0, budget - required_chars)
-    for block in blocks:
-        if block.required or not block.text:
-            continue
-        entry, used = _fit_optional(block, remaining)
-        if entry["injected"]:
-            delivered.append(entry)
-            parts.append(block.text[:entry["chars"]])
-            remaining = max(0, remaining - used)
-        else:
-            omitted.append(entry)
+    parts, delivered, omitted_list, _required_chars = _allocate_blocks(
+        blocks, budget)
+    omitted = omitted_list
     if missing:
         note = "## 缺失的必选输入\n" + "\n".join(f"- {m}" for m in missing)
         parts.append(note)

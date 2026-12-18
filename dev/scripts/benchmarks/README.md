@@ -344,6 +344,24 @@ cycle × 4 个逻辑步骤；无网络、无真实模型），测量并输出 JS
 足以容忍共享 CI runner 抖动，同时仍能拦住 N+1 / 二次方级别的数量级回归。
 **性能通过不能抵消隔离失败**：`gate.isolation` 是独立键，单独断言。
 
+#483 起报告还包含 `context_packet` 段：在固定 200-Slice fixture 上测量每个
+Slice 冷包的字符数、估算 token 数（`memory_tiers.estimate_tokens`）与 SQL
+语句数（trace callback），并与固定基线比较：
+
+| 指标 | 基线（#483 优化前） | 约定目标 | gate 键 |
+|---|---|---|---|
+| `packet_chars` mean | 538.45 chars | ≤ 565.0（≤ +5%） | `packet_size` |
+| `packet_tokens` mean | 196.9 tokens | ≤ 206.5（≤ +5%） | `token_cost` |
+| `assembly_queries` mean | 82.0 SQL/packet | ≤ 53.0（≥ 35% 更少） | `assembly_queries` |
+| `cold_packet` p95 | 0.635 ms（#492 基线） | ≤ 25 ms 硬预算或 ≤1.10× 基线 | `assembly_time` |
+
+基线、目标与理由在 `v18x_perf.CONTEXT_PACKET_BASELINE` /
+`CONTEXT_PACKET_TARGETS` / `CONTEXT_PACKET_TARGET_RATIONALE`，报告中的
+`context_packet.comparison` 给出比值与查询数下降百分比。字符/token/查询数是
+确定性的，故门禁严格；冷包耗时遵循 spec Appendix I（硬预算或 ≤1.10× 基线）。
+本地实测（2026-12-18）查询数从 82.0 降至 48.75（-40.6%），冷包 p95 从
+0.73 ms 降至 0.60 ms；包大小与 token 成本保持不变。
+
 运行：
 
 ```bash
@@ -440,7 +458,9 @@ Loop/Cycle 失败重放），测试见 `tests/test_invariant_audit.py`、
 
 `dev/scripts/check_perf_gate.py` 按 `dev/contracts/perf_soak_gate.json` 运行固定门禁：
 
-- `v18x_perf`：200-Slice fixture 的 p95 预算（25/20/15/10/10/25 ms）与独立隔离门禁（leaks=0）；
+- `v18x_perf`：200-Slice fixture 的 p95 预算（25/20/15/10/10/25 ms）、独立隔离门禁（leaks=0）
+  以及 Context Packet 大小/token/查询数/耗时目标（`packet_size`、`token_cost`、
+  `assembly_queries`、`assembly_time`）；
 - `execution`：20 runs / 80 steps / 3 samples 的调度 tick、Context 组装、读接口、只读审计
   基线比较（相对容差；查询数单独 1.25x 上限；seed digest 必须一致；invariant audit 必须为 0 违规）；
 - `slo`：20 runs / 80 steps / 3 samples 的 #491 SLO 基线比较；零基线指标严格（lease fence、
