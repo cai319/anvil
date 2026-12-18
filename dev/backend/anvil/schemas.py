@@ -1730,6 +1730,10 @@ class TaskRoleStateOut(BaseModel):
     queued: int
     working_here: bool
     busy_elsewhere: bool
+    busy_other_cycle: bool = False
+    working_cycle_key: str | None = None
+    current_cycle_key: str | None = None
+    working_step_id: str | None = None
 
 
 class TaskRoleStatesOut(BaseModel):
