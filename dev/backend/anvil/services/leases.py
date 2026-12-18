@@ -195,6 +195,72 @@ def renew(conn: sqlite3.Connection, lease_id: str,
     return _row(conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()) or {}
 
 
+def reconcile_after_stall(conn: sqlite3.Connection, lease_id: str,
+                          ttl_seconds: float | None = None, *,
+                          owner: str | None = None, holder: str | None = None,
+                          run_id: str | None = None, fence: int | None = None,
+                          fence_token: int | None = None,
+                          commit: bool = True) -> dict:
+    """Re-activate an expired lease after a scheduler/host suspension stall.
+
+    Normal :func:`renew` must reject expired leases. This explicit recovery
+    path is only for a lease that is still the latest fence for its resource
+    and is still bound to the same running step/run: a later holder could not
+    have acquired it (no active lease and no higher fence), so re-granting the
+    same fence preserves fencing invariants. Callers must supply evidence that
+    the process/scheduler was suspended rather than the holder simply dying.
+    """
+    row = conn.execute(
+        "SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+    if row is None:
+        raise ConflictError("lease_not_active")
+    if str(row["status"]) not in ("active", "expired"):
+        raise ConflictError(f"lease_not_active: {lease_id}")
+    _credentials(row, owner=owner, holder=holder, run_id=run_id,
+                 fence=fence, fence_token=fence_token)
+    max_fence = conn.execute(
+        "SELECT COALESCE(MAX(fence), 0) AS f FROM leases "
+        "WHERE resource_type=? AND resource_key=?",
+        (row["resource_type"], row["resource_key"])).fetchone()["f"]
+    if int(max_fence) != int(row["fence"]):
+        slo_metrics.note_lease(
+            "fence_violation", resource_type=row["resource_type"],
+            resource_key=row["resource_key"], kind="stall_reconcile_superseded")
+        raise ConflictError(
+            f"lease_fenced: {row['resource_type']} {row['resource_key']} "
+            "fence superseded")
+    other = conn.execute(
+        "SELECT id FROM leases WHERE resource_type=? AND resource_key=? "
+        "AND status='active' AND id<>? LIMIT 1",
+        (row["resource_type"], row["resource_key"], lease_id)).fetchone()
+    if other is not None:
+        slo_metrics.note_lease(
+            "conflict", resource_type=row["resource_type"],
+            resource_key=row["resource_key"], kind="stall_reconcile_held")
+        raise ConflictError(
+            f"lease_held: {row['resource_type']} {row['resource_key']} "
+            "is active")
+    now = now_iso()
+    try:
+        cur = conn.execute(
+            "UPDATE leases SET status='active', renewed_at=?, expires_at=? "
+            "WHERE id=? AND fence=? AND status IN ('active','expired')",
+            (now, _expiry(_ttl(ttl_seconds)), lease_id, int(row["fence"])))
+    except sqlite3.IntegrityError as exc:
+        raise ConflictError(
+            f"lease_held: {row['resource_type']} {row['resource_key']} "
+            "was acquired concurrently") from exc
+    if not cur.rowcount:
+        raise ConflictError(f"lease_fenced: {lease_id} changed while reconciling")
+    if commit:
+        conn.commit()
+    slo_metrics.note_lease(
+        "renewed", resource_type=row["resource_type"],
+        resource_key=row["resource_key"], kind="stall_reconcile")
+    return _row(conn.execute(
+        "SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()) or {}
+
+
 def release(conn: sqlite3.Connection, lease_id: str | None,
             status: str = "released", *,
             owner: str | None = None, holder: str | None = None,

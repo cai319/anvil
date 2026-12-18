@@ -22,6 +22,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Iterable
 
 from .. import config
 from ..util import now_iso, now_utc, parse_utc
@@ -62,6 +63,21 @@ CATEGORY_RESTART = "restart"
 CATEGORY_BUDGET = "budget"
 CATEGORY_SEMANTIC = "semantic"
 CATEGORY_TECHNICAL = "technical"
+CATEGORY_INFRASTRUCTURE = "infrastructure"
+
+#: Transient infrastructure/outage classes: retryable, bounded by the normal
+#: attempt budget, but exempt from the step wake budget (like restarts). A
+#: host sleep or DNS/connectivity outage must not turn into terminal
+#: ``step_wake_budget_exhausted`` before connectivity can return.
+TRANSIENT_INFRASTRUCTURE_FAILURE_CLASSES = frozenset({
+    "lease_expired",
+    failure_taxonomy.FAILURE_NETWORK_OUTAGE,
+    "platform_env",
+    "platform_timeout",
+    "runtime_env_error",
+    "spawn_error",
+    "environment",
+})
 
 CONTEXT_FIT_FAILURE_CLASSES = frozenset({
     "context_overflow",
@@ -101,6 +117,7 @@ class RecoveryPolicy:
     cold_session: bool
     delay_seconds: float
     reason: str
+    wake_budget_exempt: bool = False
 
 
 def failure_category(failure_class: str | None,
@@ -109,6 +126,8 @@ def failure_category(failure_class: str | None,
     sk = str(suspend_kind or "").strip()
     if sk == "system_restart" or fc in ("system_restart", "restart"):
         return CATEGORY_RESTART
+    if fc in TRANSIENT_INFRASTRUCTURE_FAILURE_CLASSES:
+        return CATEGORY_INFRASTRUCTURE
     if fc in NON_RETRYABLE_FAILURE_CLASSES or "budget" in fc:
         return CATEGORY_BUDGET
     if (fc in SEMANTIC_FAILURE_CLASSES
@@ -155,7 +174,15 @@ def recovery_policy(failure_class: str | None, *,
             failure_class=fc, category=category, retryable=True,
             consume_budget=False, cold_session=False,
             delay_seconds=retry_backoff_seconds(attempt),
-            reason="system_restart_is_not_agent_failure")
+            reason="system_restart_is_not_agent_failure",
+            wake_budget_exempt=True)
+    if category == CATEGORY_INFRASTRUCTURE:
+        return RecoveryPolicy(
+            failure_class=fc, category=category, retryable=True,
+            consume_budget=True, cold_session=True,
+            delay_seconds=retry_backoff_seconds(attempt),
+            reason="transient_infrastructure_backoff",
+            wake_budget_exempt=True)
     if category == CATEGORY_BUDGET:
         return RecoveryPolicy(
             failure_class=fc, category=category, retryable=False,
@@ -194,6 +221,7 @@ def classifier_metadata(failure_class: str | None) -> dict:
         "retryable": policy.retryable,
         "consume_budget": policy.consume_budget,
         "cold_session": policy.cold_session,
+        "wake_budget_exempt": policy.wake_budget_exempt,
         "reason": policy.reason,
     }
 
@@ -303,7 +331,7 @@ def _closure_pending(conn: sqlite3.Connection, workflow_id: str,
     by_id = {str(unit["id"]): unit for unit in units}
     order = readiness.load_cycle_order(conn, workflow_id)
     descendants = readiness.downstream_ids(
-        units, failed_ids, cycle_order=order)
+        units, failed_ids, cycle_order=order, include_lane=False)
     return [
         sid for sid in descendants
         if str((by_id.get(sid) or {}).get("status") or "") == "pending"
@@ -545,7 +573,10 @@ def cleanup_failed_closure(
     """Mark pending Slices in the failure closure ``skipped``.
 
     The terminal failed Slice stays ``failed`` (so the Loop/Cycle aggregate is
-    failed, never done); only unreachable pending descendants are closed.
+    failed, never done); only genuinely unreachable pending descendants are
+    closed. Same-Lane predecessor edges are scheduling barriers, so later
+    Cycles queued behind a failed Lane stay pending/recoverable instead of
+    being permanently auto-skipped as ``upstream_failed``.
     """
     wid = str(wf["id"])
     stamp = _now_iso(now)
@@ -553,7 +584,7 @@ def cleanup_failed_closure(
     by_id = {str(unit["id"]): unit for unit in units}
     order = readiness.load_cycle_order(conn, wid)
     descendants = readiness.downstream_ids(
-        units, failed_ids, cycle_order=order)
+        units, failed_ids, cycle_order=order, include_lane=False)
     skipped: list[str] = []
     label = ", ".join(failed_ids[:2])
     for sid in descendants:
@@ -640,29 +671,52 @@ def schedule_automatic_retry(
     return True
 
 
-def reopen_closure_after_retry(
-    conn: sqlite3.Connection, wf: dict, step_id: str, *,
+def reopen_lane_queue_skips(
+    conn: sqlite3.Connection, wf: dict, *,
     now: str | None = None,
+    exclude_failed_ids: Iterable[str] = (),
 ) -> list[str]:
-    """Reopen skipped failure-closure Slices after a failed Slice is retried."""
+    """Reopen ``upstream_failed`` Slices that are not explicitly unreachable.
+
+    Explicit same-Cycle/dependency closure is still the only reason to auto
+    skip work. Slices skipped earlier because they sat behind a failed
+    same-Lane predecessor (old semantics) are returned to ``pending`` so the
+    Lane barrier can hold them without discarding the Cycle.
+    """
     wid = str(wf["id"])
     stamp = _now_iso(now)
     units = _workflow_units(conn, wid)
     order = readiness.load_cycle_order(conn, wid)
-    descendants = readiness.downstream_ids(
-        units, [str(step_id)], cycle_order=order)
-    by_id = {str(unit["id"]): unit for unit in units}
+    excluded = {str(item) for item in exclude_failed_ids if str(item)}
+    failed_roots = [
+        str(unit["id"]) for unit in units
+        if str(unit.get("status") or "") in readiness.FAILED_STATUSES
+        and str(unit["id"]) not in excluded
+    ]
+    blocked_closure = set(readiness.downstream_ids(
+        units, failed_roots, cycle_order=order, include_lane=False))
     reopened: list[str] = []
-    for sid in descendants:
-        unit = by_id.get(sid)
-        if unit is None or unit.get("status") != "skipped":
+    for unit in units:
+        sid = str(unit["id"])
+        if str(unit.get("status") or "") != "skipped":
             continue
         if str(unit.get("failure_reason") or "") != UPSTREAM_FAILED:
+            continue
+        if sid in blocked_closure:
             continue
         if step_recovery.requeue_step(
                 conn, wid, sid, cause=step_recovery.CLOSURE_REOPEN, now=stamp):
             reopened.append(sid)
     return reopened
+
+
+def reopen_closure_after_retry(
+    conn: sqlite3.Connection, wf: dict, step_id: str, *,
+    now: str | None = None,
+) -> list[str]:
+    """Reopen skipped failure-closure Slices after a failed Slice is retried."""
+    return reopen_lane_queue_skips(
+        conn, wf, now=now, exclude_failed_ids=(str(step_id),))
 
 
 def resolve_escalation_for_group(
@@ -854,10 +908,13 @@ def _refine_failure_class(conn: sqlite3.Connection, wid: str, step: dict,
             run_row.get("log_path"), limit=32_000)
     except Exception:  # noqa: BLE001 — evidence read must not block recovery
         tail = ""
-    evidence = failure_taxonomy.provider_limit_failure(
-        "\n".join((str(step.get("summary") or ""),
-                   str(run_row.get("failure_message") or ""), tail)))
-    return evidence or fc
+    evidence_text = "\n".join((str(step.get("summary") or ""),
+                              str(run_row.get("failure_message") or ""), tail))
+    evidence = failure_taxonomy.provider_limit_failure(evidence_text)
+    if evidence:
+        return evidence
+    outage = failure_taxonomy.network_outage_failure(evidence_text)
+    return outage or fc
 
 
 def _note_provider_retry(conn: sqlite3.Connection, wf: dict, step: dict,
@@ -920,7 +977,8 @@ def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
         "   AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
         " ORDER BY sort_ts, workflow_id, step_id LIMIT ?",
         (max(1, int(limit)),)).fetchall()
-    report = {"retried": [], "escalated": [], "deduped": [], "skipped": []}
+    report = {"retried": [], "escalated": [], "deduped": [], "skipped": [],
+              "reopened": []}
     for raw in rows:
         wid = str(raw["workflow_id"])
         sid = str(raw["step_id"])
@@ -947,6 +1005,8 @@ def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
                 _note_provider_retry(
                     conn, wf, step, failure_class=fc,
                     reason=str(step.get("summary") or fc), now=stamp)
+            report["reopened"].extend(
+                reopen_lane_queue_skips(conn, wf, now=stamp))
             continue
         if str(step.get("failure_reason") or "") != fc:
             workflow_state.update_step_fields(
@@ -959,20 +1019,24 @@ def scan_failed_slices(conn: sqlite3.Connection, *, now: str | None = None,
         else:
             report["escalated"].append(f"{wid}:{sid}")
         report["skipped"].extend(outcome.get("skipped") or [])
+        report["reopened"].extend(
+            reopen_lane_queue_skips(conn, wf, now=stamp))
     return report
 
 
 __all__ = [
     "AUDIT_ESCALATED", "CATEGORY_BUDGET", "CATEGORY_CONTEXT_FIT",
-    "CATEGORY_PROVIDER", "CATEGORY_RESTART", "CATEGORY_SEMANTIC",
-    "CATEGORY_TECHNICAL", "CONTEXT_FIT_FAILURE_CLASSES", "OPTION_LABELS",
+    "CATEGORY_INFRASTRUCTURE", "CATEGORY_PROVIDER", "CATEGORY_RESTART",
+    "CATEGORY_SEMANTIC", "CATEGORY_TECHNICAL", "CONTEXT_FIT_FAILURE_CLASSES",
+    "OPTION_LABELS", "TRANSIENT_INFRASTRUCTURE_FAILURE_CLASSES",
     "OPTION_ORDER", "OPTION_RETRY_CYCLE", "OPTION_RETRY_SLICE",
     "OPTION_REVISE_WITH_CINDY", "OPTION_SKIP_SLICE", "RecoveryPolicy",
     "SEMANTIC_FAILURE_CLASSES", "UPSTREAM_FAILED",
     "apply_escalation_option", "classifier_metadata", "cleanup_failed_closure",
     "escalation_group", "failure_category", "is_retryable_class",
     "max_recovery_attempts", "on_manual_retry", "record_terminal_failure",
-    "recovery_policy", "reopen_closure_after_retry", "request_cindy_revision",
+    "recovery_policy", "reopen_closure_after_retry",
+    "reopen_lane_queue_skips", "request_cindy_revision",
     "resolve_escalation_for_group", "retry_backoff_seconds", "retry_cycle",
     "scan_failed_slices", "schedule_automatic_retry", "skip_failed_slice",
 ]

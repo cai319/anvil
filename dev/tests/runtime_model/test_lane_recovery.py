@@ -321,12 +321,13 @@ def test_recovery_budget_exhaustion_creates_one_aggregate_escalation_and_cleanup
         assert statuses["deliver.C1.implement"] == "approved"
         assert statuses["deliver.C1.verify"] == "approved"
         assert statuses["deliver.C2.implement"] == "failed"
-        for cycle in ("C2", "C3", "C4", "C5", "C6"):
+        # Same-cycle explicit downstream closes; queued later Cycles stay
+        # pending behind the failed Lane barrier.
+        assert statuses["deliver.C2.verify"] == "skipped"
+        for cycle in ("C3", "C4", "C5", "C6"):
             for logical in ("implement", "verify"):
                 sid = f"deliver.{cycle}.{logical}"
-                if sid == "deliver.C2.implement":
-                    continue
-                assert statuses[sid] == "skipped", (sid, statuses[sid])
+                assert statuses[sid] == "pending", (sid, statuses[sid])
 
         todos = [
             todo for todo in human_todos.list_open(conn=harness.conn)
@@ -348,10 +349,15 @@ def test_recovery_budget_exhaustion_creates_one_aggregate_escalation_and_cleanup
         assert "重试整 Cycle" in todo.expected_action
         assert "@Cindy 修订" in todo.expected_action
 
-        # No unexplained dangling pending slices; the loop stays failed.
+        # Explicit closure is closed; later-cycles remain queued, not skipped.
         slices = execution_read_model.list_slices(harness.conn, wid)["slices"]
-        pending = [row for row in slices if row["status"] == "pending"]
-        assert pending == []
+        pending = {row["slice_id"] for row in slices
+                   if row["status"] == "pending"}
+        assert pending == {
+            f"deliver.{cycle}.{logical}"
+            for cycle in ("C3", "C4", "C5", "C6")
+            for logical in ("implement", "verify")
+        }
         cycles = execution_read_model.list_cycles(harness.conn, wid)
         c2 = next(c for c in cycles["cycles"] if c["cycle_key"] == "C2")
         assert c2["status"] == "failed"
@@ -611,3 +617,105 @@ def test_skip_and_retry_cycle_options_are_actionable(
     finally:
         harness.close()
 
+
+
+def test_terminal_failure_keeps_later_cycle_lane_slices_pending(
+        tmp_path, monkeypatch):
+    """Fix 3: later-cycle Lane Slices are independent shards, not skipped."""
+    harness = ScenarioHarness(
+        tmp_path, monkeypatch, auto_recover=True,
+        config_overrides={"AUTO_RECOVER_MAX_ATTEMPTS": 1})
+    try:
+        task_id = harness.create_task("T-1")
+        wf = harness.create_workflow(
+            task_id,
+            _multi_cycle_definition(("C1", "C2", "C3", "C4", "C5", "C6"),
+                                    blocked_by=False))
+        wid = wf["id"]
+        harness.executor.script(
+            "deliver.C1.implement",
+            RoleAction(kind="fail", reason="boom",
+                       failure_class="agent_exit_1"))
+
+        _drive_until_settled(harness, wid)
+
+        statuses = _step_statuses(harness, wid)
+        assert statuses["deliver.C1.implement"] == "failed"
+        # Same-cycle explicit downstream is genuinely unreachable and closes.
+        assert statuses["deliver.C1.verify"] == "skipped"
+        # Later cycles stay recoverable/blocked instead of auto-skipped.
+        for cycle in ("C2", "C3", "C4", "C5", "C6"):
+            for logical in ("implement", "verify"):
+                sid = f"deliver.{cycle}.{logical}"
+                assert statuses[sid] == "pending", (sid, statuses[sid])
+        slices = {
+            row["slice_id"]: row
+            for row in execution_read_model.list_slices(harness.conn, wid)["slices"]
+        }
+        for cycle in ("C2", "C3", "C4", "C5", "C6"):
+            assert slices[f"deliver.{cycle}.implement"]["blocked_reason"] == (
+                "lane_barrier")
+        started = [
+            row["step_id"] for row in
+            harness.conn.execute(
+                "SELECT step_id FROM activities WHERE task_id='T-1' "
+                "AND kind='step'").fetchall()
+        ]
+        assert not any("C2" in sid or "C3" in sid for sid in started)
+        audit = invariant_audit.audit(harness.conn)
+        assert audit["ok"] is True, audit["violations"]
+
+        # Human retry of the failed predecessor lets all queued cycles proceed.
+        harness.executor.script_sequence(
+            "deliver.C1.implement",
+            [RoleAction(kind="submit", summary="fixed")])
+        wf_service.retry_step(harness.conn, wid, "deliver.C1.implement")
+        harness.clock.advance(seconds=1)
+        _drive_until_settled(harness, wid)
+        statuses = _step_statuses(harness, wid)
+        assert all(
+            statuses[f"deliver.{cycle}.{logical}"] == "approved"
+            for cycle in ("C1", "C2", "C3", "C4", "C5", "C6")
+            for logical in ("implement", "verify")), statuses
+    finally:
+        harness.close()
+
+
+def test_old_lane_skipped_later_cycles_reopen_during_failure_recovery(
+        tmp_path, monkeypatch):
+    """Old-semantics upstream_failed lane skips are repaired to pending."""
+    harness = ScenarioHarness(
+        tmp_path, monkeypatch, auto_recover=True,
+        config_overrides={"AUTO_RECOVER_MAX_ATTEMPTS": 1})
+    try:
+        task_id = harness.create_task("T-1")
+        wf = harness.create_workflow(
+            task_id, _multi_cycle_definition(("C1", "C2"), blocked_by=False))
+        wid = wf["id"]
+        now = harness.clock.now_iso()
+        harness.conn.execute(
+            "UPDATE workflow_steps SET status='failed', "
+            "failure_reason='agent_exit_1', recovery_count=1, ended_at=? "
+            "WHERE workflow_id=? AND step_id='deliver.C1.implement'",
+            (now, wid))
+        harness.conn.execute(
+            "UPDATE workflow_steps SET status='skipped', "
+            "failure_reason='upstream_failed', ended_at=? "
+            "WHERE workflow_id=? AND step_id IN (?, ?, ?)",
+            (now, wid, "deliver.C1.verify", "deliver.C2.implement",
+             "deliver.C2.verify"))
+        harness.conn.commit()
+
+        durable_recovery.scan_failed_slices(
+            harness.conn, now=now)
+        harness.conn.commit()
+
+        statuses = _step_statuses(harness, wid)
+        assert statuses["deliver.C1.implement"] == "failed"
+        assert statuses["deliver.C1.verify"] == "skipped"
+        assert statuses["deliver.C2.implement"] == "pending"
+        assert statuses["deliver.C2.verify"] == "pending"
+        audit = invariant_audit.audit(harness.conn)
+        assert audit["ok"] is True, audit["violations"]
+    finally:
+        harness.close()

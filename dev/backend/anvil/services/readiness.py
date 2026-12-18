@@ -221,7 +221,8 @@ def _cycle_members(units: list[dict]) -> dict[str, list[str]]:
 
 
 def _graph(units: list[dict], cycle_order: Iterable[str] | None = None, *,
-           lane_pred_override: Mapping[str, str] | None = None
+           lane_pred_override: Mapping[str, str] | None = None,
+           include_lane: bool = True
            ) -> tuple[dict[str, dict], dict[str, list[str]], dict[str, str]]:
     by_id = {str(unit["id"]): unit for unit in units}
     if lane_pred_override is not None:
@@ -246,9 +247,10 @@ def _graph(units: list[dict], cycle_order: Iterable[str] | None = None, *,
             for member in cycle_members.get(str(cycle_id), []):
                 if member != sid and member not in deps:
                     deps.append(member)
-        pred = lane_pred.get(sid)
-        if pred and pred != sid and pred not in deps:
-            deps.append(pred)
+        if include_lane:
+            pred = lane_pred.get(sid)
+            if pred and pred != sid and pred not in deps:
+                deps.append(pred)
         edges[sid] = deps
     return by_id, edges, lane_pred
 
@@ -751,18 +753,21 @@ def workflow_slice_readiness(
 
 def downstream_ids(units: Iterable[Mapping], roots: Iterable[str], *,
                    cycle_order: Iterable[str] | None = None,
-                   graph: Mapping | None = None) -> list[str]:
+                   graph: Mapping | None = None,
+                   include_lane: bool = True) -> list[str]:
     """Return every unit reachable downstream of ``roots`` (BFS order).
 
-    Edges include explicit ``depends_on``, ``cycle_blocked_by`` and same-Lane
-    predecessor edges, so the result is the failure closure used for cleanup
-    and retry reopening.
+    Edges include explicit ``depends_on``, ``cycle_blocked_by`` and, when
+    ``include_lane`` is true, same-Lane predecessor edges. Callers that own
+    failure-closure cleanup pass ``include_lane=False``: a Lane edge is a
+    scheduling barrier across Cycles, not proof that an independent later
+    Cycle is unreachable when an earlier Cycle fails.
     """
     normalized = [normalize_unit(unit) for unit in units]
     lane_override = _apply_explicit_graph(normalized, graph)
     by_id, edges, _lane = _graph(
         normalized, cycle_order=cycle_order,
-        lane_pred_override=lane_override)
+        lane_pred_override=lane_override, include_lane=include_lane)
     reverse: dict[str, list[str]] = {sid: [] for sid in by_id}
     for sid, deps in edges.items():
         for dep in deps:

@@ -105,6 +105,9 @@ class Scheduler(
         self.interval = interval if interval is not None else config.SCHEDULER_INTERVAL
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._last_advance_wall = None
+        self._heartbeat_persisted_at = None
+        self._heartbeat_changes = 0
         # 每日备份走独立线程：备份 I/O 不再占用调度线程（v1.70 P1-2 / #152）。
         self._backup_thread: threading.Thread | None = None
         self.backup_interval = float(
@@ -392,6 +395,7 @@ class Scheduler(
         self.last_tick_metrics = {}
         self._state_dirty = False
         cadence_now = self._monotonic()
+        self._heartbeat_changes = 0
         # 每日备份已移出调度线程（见 _backup_loop），tick 不再同步执行备份 I/O。
         # 调度 tick 可能跨多个慢 phase 长时间持连接；使用独立连接，避免占用
         # 请求路径的共享连接池槽位（#446）。
@@ -461,7 +465,12 @@ class Scheduler(
                         dirty_run.append(key)
         finally:
             # 状态变化来源：本连接提交的行变更，或 orchestrator pump 推进的运行态。
-            changed = self._state_dirty or conn.total_changes != changes_before
+            # The scheduler-internal stall heartbeat is bookkeeping, not a
+            # domain state change; do not wake SSE subscribers for it.
+            effective_changes = (
+                conn.total_changes - changes_before
+                - int(getattr(self, "_heartbeat_changes", 0) or 0))
+            changed = self._state_dirty or effective_changes != 0
             conn.close()
         self.last_tick_ms = (time.perf_counter() - tick_started) * 1000.0
         self.last_tick_changed = changed
