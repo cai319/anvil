@@ -213,8 +213,12 @@ def test_fail_step_auto_requeues_without_human(conn):
         "SELECT 1 FROM activities WHERE task_id='T1' AND kind='mention'").fetchone() is None
 
 
-def test_fail_step_ends_bound_run_so_advance_can_redispatch(conn):
+def test_fail_step_ends_bound_run_so_advance_can_redispatch(conn, monkeypatch):
     """失败重排必须结束关联 run：残留 running 会占住角色，advance 永远不重派。"""
+    # v1.88.0 (#471): the task-role transient backoff is enforced separately
+    # from the step's next_retry_at. Neutralize that independent gate so this
+    # test isolates step-level retry gating after the old run is ended.
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "x", "role": "dev"}]})
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
@@ -1947,6 +1951,9 @@ def test_technical_failure_clears_slice_session_and_injects_failure_note(
         conn, tmp_path, monkeypatch):
     """#368: a technical failure clears the Slice session and retries cold."""
     monkeypatch.setattr(config, "AUTO_RECOVER_BACKOFF_SECONDS", 1.0)
+    # v1.88.0 (#471): the failed run also arms the enforced task-role backoff;
+    # neutralize it so the step-level next_retry_at gate is what's exercised.
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
     wf, step = _start_failed_step(conn, tmp_path)
     key = _insert_slice_session(conn, "T1", step)
     mgr = _FreshContextManager()
