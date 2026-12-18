@@ -394,7 +394,7 @@
 | 环境变量 | 迁移说明 |
 |---|---|
 | `ANVIL_DISPATCH_CIRCUIT_BREAKER` | removed in v1.88.0: dispatch circuit decisions are always enforced (provider quota/rate-limit and transient task/role circuits). Delete the variable and the persisted feature.dispatch_circuit_breaker row. |
-| `ANVIL_INTERRUPT_POLICY_MENTION_ENFORCE` | removed in v1.88.0: L2 mention interrupt governance is always on (non-gating help becomes notify/local recovery; L1 gates never downgrade). Delete the variable. |
+| `ANVIL_INTERRUPT_POLICY_MENTION_ENFORCE` | removed in v1.88.0: L2 mention interrupt governance is always on (non-gating help becomes notify/local recovery/peer negotiation; L1 gates never downgrade). Delete the variable. |
 | `ANVIL_INTERRUPT_POLICY_REPLAN_ENFORCE` | removed in v1.88.0: L2 replan interrupt governance is always on (reversible retries stay local; weakening replans stay human gates). Delete the variable. |
 | `ANVIL_INTERRUPT_POLICY_REVISION_ENFORCE` | removed in v1.88.0: L2 workflow-revision interrupt governance is always on (local replan handles pure appends; destructive changes stay human gates). Delete the variable. |
 | `ANVIL_INTERRUPT_POLICY_SLICE_DECISION_ENFORCE` | removed in v1.88.0: this switch was a deprecated no-op; --decision is always an L1 human gate. Delete the variable. |

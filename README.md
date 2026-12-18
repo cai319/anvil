@@ -348,13 +348,23 @@ Windows 补充：
 
 所有审批必须由自然人完成；Agent 调用审批端点会被拒绝。
 
+**执行期自治与 HITL 边界（v1.88.0 #479）**：只保留关键 L1 门禁（Intent Brief 确认、
+Workflow 草案审批、最终评审、真实风险门与 `--decision` 正式 slice 决策）为
+human-only 且永不降级；执行期非 gating 的 `@human --need-reply` 先向责任角色协商或
+本地重试，无 gating 时降级为通知/本地恢复/角色协商，不生成阻塞待办。`--decision`
+仅允许 slice run 中的执行角色对 `--to human` 单收件人发起；人类或非 slice run 调用返回
+400，非执行角色返回 403。简报确认/澄清/规划（pre-execution）阶段的提问不受 L2 降级
+影响；真实 gating 的 `--need-reply`、`--decision` 与显式 gate/decision/验收步骤仍是
+收件箱决策条目。
+
 同一任务多个角色各自 `@human` 时分别保留最新一条提醒；只有该提醒之后 `role_slug=human`
 的回复/审批才算回应，agent/system/workflow 的评论不会清除提醒。简报确认/跳过、board
 草案批准/驳回、任务关闭/归档后，对应提醒自动隐藏；简报更新会补发任务 SSE。
 
 任务进入 `in_review` 后，最终评审或问题板最终汇总卡是该任务的主要收件箱待办；agent 的
 普通评审说明 / 交付件路径仍保留在任务时间线，但不再单独生成 `@human` 通知条目；显式
-workflow gate/decision/验收步骤与 `@human --decision/--need-reply` 等正式决策请求仍各自成项。
+workflow gate/decision/验收步骤与真实 gating 的 `@human --need-reply` / `--decision`
+等正式决策请求仍各自成项。
 
 角色建议必须先于 workflow 审批解决：pending 建议会阻塞审批；`authorize` 建议批准后
 planner 才创建/绑定角色，完成前 workflow 审批保持锁定。

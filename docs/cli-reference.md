@@ -171,7 +171,8 @@ anvil task mention <id> --to <role|human> "正文"  # 也可 --message
   [--need-reply] [--notify] [--park] [--decision] [--reply-to <decision-id>]
   [--request-id <request-id>]
   # @human 默认仅通知（L4；不进收件箱，保留在 /human-todos 与时间线，可手动已阅）；
-  # 需要人类回复/推进时必须加 --need-reply（普通问答）或 --decision（正式拍板）。
+  # 执行期先向责任角色协商或本地重试；只有真实 gating（不可逆/高风险/验收口径冲突/
+  # 正式门禁）才用 --need-reply；正式 slice 决策用 --decision（L1，永不降级）。
   # --to 可重复：`--to a --to b --to c` 只写一条消息，每个收件人独立投递；
   # 多个收件人时不要用逗号分隔。
 anvil task clarify <id> --file <brief.json>      # 更新规划前澄清简报草稿（不确认/不跳过）
@@ -200,21 +201,29 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   slice 切回该槽；`--context-mode` 可显式覆盖（`reuse/switch/dispatch`）。
 - `--cycle-id` 标记来源迭代（`--slice-id` / `--loop-item-id` / `--logical-step-id` 为其他 canonical 坐标）；跨 task/跨迭代的请求会通过一次性 wake_note 带入目标
   上下文，避免只 resume 旧 prompt 而看不到新消息。
-- **slice 级人工决策（v1.63.0）**：角色在 slice run 里用
-  `anvil task mention <id> --to human --decision "..."` 发起（可附 `anvil-questions`
-  块；非法块 400；无块生成通用回复卡）。human 用
-  `anvil task mention <id> --to <role> --reply-to <decision-id> "答复"` 精确答复；
+- **slice 级人工决策（v1.63.0 / v1.88.0 #479）**：仅 **workflow slice run 中的执行
+  角色**可用 `anvil task mention <id> --to human --decision "..."` 发起（必须单独
+  `--to human`；可附 `anvil-questions` 块，非法块 400，无块生成通用回复卡；人类身份、
+  非 slice run、非执行角色或非 human 目标会被拒绝）。`--decision` 是正式 **L1 人工
+  决策门禁，永不降级**——打断必要性策略只做审计，不会把它变成通知/本地恢复/角色协商。
+  human 用 `anvil task mention <id> --to <role> --reply-to <decision-id> "答复"` 精确答复；
   不传 `--reply-to` 时只在唯一 pending 时自动匹配。pending 只阻塞该 slice 及其
   `depends_on` 后继；agent/system mention 不清除；同一 slice 新决策 supersede 旧决策。
   查询：`GET /api/v1/tasks/{tid}/decisions`；slice/cycle/loop 读模型：
   `GET /api/v1/workflows/{wid}/slices`。
-- **@human 回复语义（v1.82 / v1.87.7）**：默认仅通知；v1.87.7 起 L4 通知（普通
-  `@human` 通知、SLA 提醒等）**不进入 `/inbox` items**，仍保留在 `/human-todos`、
-  时间线与审计中，可通过 `POST /inbox/ack` 或 `/human-todos/{id}/ack` 已阅；
-  `notice_count` 保留兼容值 0。需要人类回复时加 `--need-reply`，正式拍板用
-  `--decision`；草案就绪但不需要文字回复时用 `--park` 让 run 继续停住等待审批。
-  显式 `--decision`/`--need-reply` 是收件箱决策条目，`in_review` 期间也保留；
-  默认仅通知的评审说明只留在时间线（见下方澄清与门控规则）。
+- **@human 回复语义（v1.82 / v1.87.7 / v1.88.0 #479）**：默认仅通知；v1.87.7 起 L4
+  通知（普通 `@human` 通知、SLA 提醒等）**不进入 `/inbox` items**，仍保留在
+  `/human-todos`、时间线与审计中，可通过 `POST /inbox/ack` 或 `/human-todos/{id}/ack`
+  已阅；`notice_count` 保留兼容值 0。执行期 L2 求助按打断治理收敛：**先向责任角色
+  协商或本地重试**；无 gating 的 `--need-reply` 会被降级为通知/本地恢复/角色协商
+  （409 提示重试或 @ 责任角色），**不生成阻塞待办**；只有真实 gating（DB 步骤不可逆/
+  critical、hint 标记不可逆/核心交付件、验收未满足/证据过期等）才保留或升级为需要
+  回复的 mention。简报确认、Workflow 草案审批、最终评审与真实风险门是 **L1
+  human-only 门禁**，永不降级；澄清/规划（pre-execution）阶段的提问不受 L2 降级影响。
+  草案/审批就绪但不需要文字回复时用 `--park` 让 run 继续停住等待审批。真实 gating
+  的 `--need-reply`、显式 workflow gate/decision/验收步骤与 `--decision` 是收件箱决策
+  条目（`in_review` 期间真实 gating 的 `--need-reply` 也保留）；默认仅通知的评审说明
+  只留在时间线（见下方澄清与门控规则）。
 - **@ 请求身份与答复路由（v1.86.1）**：每个收件人的 delivery 行是一个独立请求，
   系统在 @ 提示与 wake note 中给出 `request_id`。答复用
   `anvil task mention <id> --to <请求作者> --request-id <request-id> "答复"`：
@@ -226,7 +235,8 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   发送者以新的需回复请求重问才会解除。
 - **规划前澄清**：只有 Cindy 的首次规划阶段会触发。Cindy 用
   `anvil task clarify <id> --file brief.json` 更新简报草稿，再用
-  `anvil task mention <id> --to human --need-reply` 通知。`--file` 只接受任务简报 JSON，
+  `anvil task mention <id> --to human` 通知（结构化 `anvil-questions` 块自动视为需要
+  回复；普通进度默认仅通知）。`--file` 只接受任务简报 JSON，
   只更新草稿，不会确认或跳过；确认/跳过是 human-only 的 Web 动作（`POST
   /tasks/{tid}/clarification/confirm|skip|questions/accept`），CLI 不提供。
   - 结构化问题（#458）：`anvil-questions` 每题必须带固定枚举 `dimension`（不含
