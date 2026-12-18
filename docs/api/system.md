@@ -8,9 +8,62 @@
 
 系统元信息、版本兼容面与运维健康检查。
 
-- Operations: 5
+- Operations: 6
 
 ## Operations
+
+### `POST /api/v1/system/frontend-metrics` — Post Frontend Metrics
+
+- Operation ID: `post_frontend_metrics_api_v1_system_frontend_metrics_post`
+- Tags: `system`
+- **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
+
+Ingest a frontend request-chain batch for ``/system/metrics`` (#491).
+
+Human-only like the rest of the system metrics surface; bounded by the
+typed request model (max 1000 latency samples / 100 samples per batch).
+
+#### Parameters
+
+No endpoint-specific parameters (global auth headers apply).
+
+#### Request
+
+Request body: **required**, content type `application/json`, schema `FrontendChainMetricsIn`
+
+**Request example**
+
+```json
+{
+  "client_id": "client-1",
+  "captured_at": "string",
+  "requests_total": 1,
+  "errors_total": 1,
+  "latencies_ms": [
+    1.0
+  ],
+  "first_load_ms": 1.0
+}
+```
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `FrontendChainReportOut`
+
+**Response example**
+
+```json
+{
+  "ok": true,
+  "reports": 1
+}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `GET /api/v1/system/invariants` — Get Invariants
 
@@ -115,9 +168,13 @@ Human-visible process/database performance readings (#446/#455).
 Exposes RSS, SQLite connection pool state (limit/open/active/idle/waiters),
 request concurrency, scheduler last-tick timings/counts, SSE subscriber and
 backpressure counters, role delivery queue depth/retries, and main/graph
-database + WAL sizes. Agent tokens are rejected (403): these process-level
-readings are not task-scoped. The handler reads the in-process snapshot and
-file metadata only; it never opens a database connection.
+database + WAL sizes. The additive ``slo`` section (#491) exposes
+scheduler phase failures/durations, recovery success rate/MTTR, retry/
+backoff, lease, human-wait, Context Packet, workflow/queue histograms,
+frontend chain metrics, thresholds and alerts. Agent tokens are rejected
+(403): these process-level readings are not task-scoped. The handler reads
+the in-process snapshot, file metadata and read-only DB aggregates for the
+persisted SLO sections on the request connection.
 
 #### Parameters
 

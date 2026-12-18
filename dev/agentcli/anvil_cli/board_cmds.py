@@ -37,6 +37,9 @@ def board_validate(
         _emit(out, True)
     else:
         typer.echo("草案校验通过（未写入）。现在可以执行 anvil board draft。")
+        summary = _template_binding_summary(tree)
+        if summary:
+            typer.echo(summary)
 
 
 @board_app.command("draft")
@@ -60,6 +63,35 @@ def board_draft(
         _emit(out, True)
     else:
         typer.echo(f"草案已创建：{out['id']}（pending，等待人工批准）")
+        summary = _template_binding_summary(out.get("tree") or {})
+        if summary:
+            typer.echo(summary)
+
+
+def _template_binding_summary(tree: dict) -> str:
+    """Human-readable Meeple -> Role mapping for Template-layer drafts."""
+    slots = [
+        slot for slot in (tree.get("meeple_slots") or [])
+        if isinstance(slot, dict) and str(slot.get("meeple_key") or "").strip()
+    ]
+    mapping = {
+        str(key): str(value)
+        for key, value in (tree.get("meeple_role_binding") or {}).items()
+        if str(key).strip() and str(value).strip()
+    }
+    if not slots and not mapping:
+        return ""
+    parts = []
+    seen = set()
+    for slot in slots:
+        key = str(slot["meeple_key"])
+        seen.add(key)
+        role = mapping.get(key)
+        label = str(slot.get("label") or key)
+        parts.append(f"{key}（{label}）→ {role or '未绑定'}")
+    for key in sorted(set(mapping) - seen):
+        parts.append(f"{key} → {mapping[key]}")
+    return "Meeple→Role 绑定：" + "；".join(parts)
 
 
 @board_app.command("drafts")
@@ -67,7 +99,7 @@ def board_drafts(
     task: str = typer.Option("", "--task", help="按关联任务过滤"),
     json_out: bool = typer.Option(False, "--json"),
 ):
-    """列出工作流草案。"""
+    """列出工作流草案（Template 草案同时显示 Meeple→Role 绑定）。"""
     params = {"source_task": task} if task else None
     drafts = _call("GET", "/api/v1/board/drafts", params=params)
     if json_out:
@@ -82,3 +114,6 @@ def board_drafts(
         typer.echo(
             f"{d['id']}  {d['status']:9s}  {kind:15s}  task={src}  "
             f"{d['goal']}  by={d['created_by']}")
+        summary = _template_binding_summary(d.get("tree") or {})
+        if summary:
+            typer.echo("  " + summary)

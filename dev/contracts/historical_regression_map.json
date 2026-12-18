@@ -443,8 +443,8 @@
         "tests/test_clarify_invariants_e2e.py::test_confirmed_acceptance_survives_refresh_stale_reentry_and_in_progress",
         "tests/test_clarify_invariants_e2e.py::test_model_written_accepted_prefix_is_not_human_acceptance",
         "tests/api/test_clarify_invariants_api.py::test_accept_all_refresh_non_human_and_confirm_persist",
-        "frontend/src/components/IntentBriefCard.test.ts",
-        "frontend/src/clarifyBrief.test.ts"
+        "frontend/src/features/tasks/components/IntentBriefCard.test.ts",
+        "frontend/src/features/tasks/model/clarifyBrief.test.ts"
       ]
     },
     {
@@ -466,8 +466,8 @@
         "tests/test_clarify_replay_fixtures.py::test_offline_replay_injects_structured_question_state_and_coverage",
         "tests/test_context_assembler.py::test_clarify_packet_injects_measurable_coverage_gaps",
         "tests/test_context_assembler.py::test_clarify_packet_skips_gaps_for_unmeasurable_history",
-        "frontend/src/intentBriefCard.coverage.test.ts",
-        "frontend/src/clarifyLedger.test.ts"
+        "frontend/src/features/tasks/components/IntentBriefCard.coverage.test.ts",
+        "frontend/src/features/tasks/model/clarifyLedger.test.ts"
       ]
     },
     {
@@ -490,7 +490,7 @@
         "tests/test_brief_session.py::test_resolved_question_evidence_retained_in_confirmed_snapshot_and_planner",
         "tests/test_clarify_replay_fixtures.py::test_replay_script_parses_structured_questions_and_never_accepts_prefix",
         "tests/test_context_assembler.py::test_clarify_packet_injects_remaining_questions_from_server_state",
-        "frontend/src/components/ClarifyQuestions.test.ts"
+        "frontend/src/features/tasks/components/ClarifyQuestions.test.ts"
       ]
     },
     {
@@ -512,9 +512,9 @@
         "tests/api/test_clarify_invariants_api.py::test_accept_empty_ids_is_noop_and_expected_version_is_enforced",
         "tests/test_clarification.py::test_clarify_protocol_direct_planning_records_unapproved_facts",
         "tests/test_state_writer_map.py::test_question_record_deletes_only_go_through_brief_session",
-        "frontend/src/components/IntentBriefCard.test.ts",
-        "frontend/src/clarifyBrief.edit.test.ts",
-        "frontend/src/api/tasks.test.ts"
+        "frontend/src/features/tasks/components/IntentBriefCard.test.ts",
+        "frontend/src/features/tasks/model/clarifyBrief.edit.test.ts",
+        "frontend/src/features/tasks/api/tasks.test.ts"
       ]
     },
     {
@@ -587,8 +587,8 @@
         "tests/test_human_wait.py::test_inbox_legacy_task_without_board_summarizes_only_at_final_review",
         "tests/test_status_vocab.py::test_inbox_kind_metadata_pins_label_and_bucket",
         "tests/test_status_vocab.py::test_generated_frontend_inbox_kind_metadata_is_checked_in_and_current",
-        "frontend/src/inboxLayout.test.ts",
-        "frontend/src/issueBoard.test.ts"
+        "frontend/src/features/inbox/model/inboxLayout.test.ts",
+        "frontend/src/features/tasks/model/issueBoard.test.ts"
       ]
     },
     {
@@ -606,7 +606,7 @@
         "tests/api/test_review_feedback_routing_api.py::test_direct_task_reject_keeps_assignee_rework_fallback",
         "tests/api/test_task_state_review.py::test_review_reject_records_rework_targets_and_acceptance_criteria",
         "tests/api/test_task_state_review.py::test_rejected_task_stays_in_progress_while_rework_workflow_running",
-        "frontend/src/api/tasks.test.ts"
+        "frontend/src/features/tasks/api/tasks.test.ts"
       ]
     }
   ]

@@ -11,21 +11,21 @@ import {
   type Role,
   type Task,
   type WorkspaceKnowledge,
-} from "../api/client";
-import { queries } from "../queries";
-import { EmptyState, LoadingState, PageHeader } from "../components/ui";
-import { Icon } from "../components/Icon";
-import { useModalA11y } from "../components/useModalA11y";
-import { NewTaskModal } from "./NewTaskModal";
-import { useLiveRefresh } from "../useLiveRefresh";
-import { confirmDialog } from "../components/dialogs";
+} from "../app/api";
+import { queries } from "../app/queries";
+import { EmptyState, LoadingState, PageHeader } from "../shared/ui/ui";
+import { Icon } from "../shared/ui/Icon";
+import { useModalA11y } from "../shared/ui/useModalA11y";
+import { NewTaskModal } from "../features/tasks/components/NewTaskModal";
+import { useLiveRefresh } from "../shared/live/useLiveRefresh";
+import { confirmDialog } from "../shared/ui/dialogs";
 import {
   UNBOUND_CHANNEL_VIEW,
   channelSelectionSearch,
   parseChannelSelection,
   type ChannelSelectionPatch,
-} from "../channelView";
-import { createLatestRequestGate } from "../requestSequence";
+} from "../features/tasks/model/channelView";
+import { createLatestRequestGate } from "../shared/data/requestSequence";
 import {
   AUTHORITY_LABEL,
   KNOWLEDGE_CARD_FIELDS,
@@ -34,9 +34,9 @@ import {
   KNOWLEDGE_KINDS,
   KNOWLEDGE_KIND_LABEL,
   KNOWLEDGE_STATUS_LABEL,
-} from "../knowledgeCard";
-import { KnowledgeFieldList } from "./knowledge/KnowledgeDetail";
-import { TASK_STATUS_META } from "../statusPresentation";
+} from "../features/knowledge/model/knowledgeCard";
+import { KnowledgeFieldList } from "../features/knowledge/components/knowledge/KnowledgeDetail";
+import { TASK_STATUS_META } from "../shared/domain/statusPresentation";
 
 type Tab = "overview" | "tasks" | "knowledge" | "assets" | "participants" | "settings";
 

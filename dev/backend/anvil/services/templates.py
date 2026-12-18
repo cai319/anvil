@@ -132,10 +132,11 @@ def used_slot_keys(definition: dict) -> set[str]:
 
 
 def _slot_role_name(slot: dict) -> str:
-    role = str(slot.get("role") or "").strip()
+    role = str(slot.get("role") or slot.get("default_role")
+               or slot.get("bound_role") or "").strip()
     if role:
         return role
-    key = str(slot.get("key") or "")
+    key = str(slot.get("key") or slot.get("meeple_key") or "")
     if key.startswith("role_"):
         return key[5:]
     suggested = slot.get("suggested_roles") or []
@@ -1315,6 +1316,14 @@ def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
     except (LookupError, ConflictError):
         return ""
     definition = ver["definition"]
+    # #472: legacy v1 seed templates are converted to the v2 Template view for
+    # the planner prompt only; the stored template stays untouched.
+    if definition.get("schema_version") != 2:
+        try:
+            from .template_v2 import migrate_legacy_template
+            definition = migrate_legacy_template(definition, warnings=[])
+        except ConflictError:
+            pass
     # #293: flag off keeps the marker out of the planner's template skeleton,
     # even if a pre-created template already carries it.
     if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
@@ -1323,14 +1332,15 @@ def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
     slot_lines: list[str] = []
     for key, slot in slots.items():
         role_name = _slot_role_name(slot)
-        parts = [f"  - {key}（{slot.get('label') or key}；role={role_name}）"]
-        if slot.get("bound_role"):
-            bound = str(slot["bound_role"])
+        parts = [f"  - {key}（{slot.get('label') or key}；建议角色={role_name}）"]
+        bound = slot.get("default_role") or slot.get("bound_role")
+        if bound:
+            bound = str(bound)
             bound_row = roles_service.get(conn, bound)
             if bound_row and bound_row.get("enabled", True):
-                parts.append(f"预绑定角色：{bound}（优先使用；可能带定制 skill）")
+                parts.append(f"建议绑定角色：{bound}（仍须写入 meeple_role_binding）")
             else:
-                parts.append(f"预绑定角色：{bound}（当前不可用，需重新匹配）")
+                parts.append(f"建议绑定角色：{bound}（当前不可用，需重新匹配）")
         if slot.get("description"):
             parts.append(f"描述：{slot['description']}")
         context = _slot_binding_context(definition, key)
@@ -1346,17 +1356,20 @@ def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
         f"- 模板：{seed.get('name') or ver.get('name')}（v{ver['version']}）",
         "- 模板是建议骨架，必须结合任务的实际 Roster、scope 与知识仓库调整；"
         "不要照抄不适合的步骤，也不要虚构角色。",
-        "- Meeple 是一类角色的代表，不是现成角色。先读取 Roster 中每个角色的 "
-        "description / responsibilities / capabilities，再按 Meeple 的 role 名、描述、"
+        "- Meeple 是模板中的逻辑角色，不是现成 Role。先读取 Roster 中每个角色的 "
+        "description / responsibilities / capabilities，再按 Meeple 的描述、"
         "绑定步骤上下文进行能力匹配；不要只看 Meeple 中文名或旧模板的建议角色。",
         "- Meeple 契约：",
         *slot_lines,
-        "- 若 Meeple 有预绑定角色且该角色可用，优先绑定它（可能带定制 skill）；"
-        "否则按 role 名与绑定步骤上下文匹配现有角色；仍无法覆盖时提交 role_suggestion 说明缺失能力，"
+        "- 若 Meeple 有建议角色且该角色可用，优先在 `meeple_role_binding` 中绑定它；"
+        "否则按 Meeple 描述与绑定步骤上下文匹配现有角色；仍无法覆盖时提交 role_suggestion 说明缺失能力，"
         "等待 human 批准，不要虚构角色或把多个 Meeple 硬塞给同一角色。",
-        "- 模板骨架（role_slot 需要你映射为 Roster 中的实际角色）：",
+        "- 模板骨架（v2 Template：步骤用 meeple_slot 引用 Meeple；提交时根级写 "
+        "meeple_role_binding 为每个 Meeple 绑定具体 role_slug）：",
         json.dumps(definition, ensure_ascii=False, indent=2)[:12000],
-        "- 最终仍按正常 workflow 草案提交；不要输出 role_slot 字段，必须写实际角色。",
+        "- 最终按 Template → Meeple → Workflow 主链路提交：保留 meeple_slots/meeple_slot，"
+        "不写具体 role/role_slug/role_slots/role_mapping；根级 meeple_role_binding 必须覆盖"
+        "每个 Meeple（body role_slug 只是编译后的只读投影）。",
     ]
     return "\n".join(lines)
 

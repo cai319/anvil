@@ -180,7 +180,6 @@ def test_replay_runner_reports_forbidden_changes(tmp_path, monkeypatch):
 def test_eval_worker_consumes_queued_run(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "ROLE_EVAL_DIR", tmp_path / "eval")
     monkeypatch.setattr(config, "ROLE_RSI_ENABLED", True)
-    monkeypatch.setattr(config, "ROLE_RSI_EVALUATION", True)
     conn = db.connect(str(tmp_path / "worker.db"))
     try:
         runtime_service.register(

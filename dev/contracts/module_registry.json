@@ -11,12 +11,13 @@
         "Status vocabularies have a single definition in status_vocab.py; schemas and generated frontend/CLI consumers derive from it.",
         "Canonical v1.8x names are enforced by contract_audit.py; legacy names require an explicit allowlist with a removal ticket.",
         "Core modules stay dependency-light and are importable without services/api side effects.",
-        "Configuration defaults are static, env-driven expressions in config.py; runtime feature flags live in services/features.py."
+        "All runtime configuration and feature flags are registered in typed config_registry.py (owner/scope/default/consumer/test) with profiles and startup validation; docs/CONFIG.md is generated from it."
       ],
       "description": "Lowest backend layer: configuration, contracts, vocabularies, audit and helpers.",
       "paths": [
         "backend/anvil/__init__.py",
         "backend/anvil/config.py",
+        "backend/anvil/config_registry.py",
         "backend/anvil/contract_audit.py",
         "backend/anvil/definition_contract_rules.py",
         "backend/anvil/definition_schema.py",
@@ -27,8 +28,10 @@
         "backend/anvil/logging_setup.py",
         "backend/anvil/perf_metrics.py",
         "backend/anvil/public_contract.py",
+        "backend/anvil/request_context.py",
         "backend/anvil/run_status.py",
         "backend/anvil/schemas.py",
+        "backend/anvil/slo_metrics.py",
         "backend/anvil/source_ids.py",
         "backend/anvil/sql_utils.py",
         "backend/anvil/sse_events.py",
@@ -52,7 +55,9 @@
         "Pool timeouts surface as retryable errors; WAL/connection PRAGMAs stay centralized."
       ],
       "description": "SQLite connection, pool and schema migration layer.",
-      "paths": ["backend/anvil/db"]
+      "paths": [
+        "backend/anvil/db"
+      ]
     },
     {
       "id": "api_models",
@@ -65,7 +70,9 @@
         "Domain modules stay below the 700-line limit; response model registry has no stale endpoint names."
       ],
       "description": "Public HTTP model package and response-model registry.",
-      "paths": ["backend/anvil/api_models"]
+      "paths": [
+        "backend/anvil/api_models"
+      ]
     },
     {
       "id": "api",
@@ -78,7 +85,9 @@
         "Public input rejects legacy execution names with stable 422 hints."
       ],
       "description": "HTTP adapter layer exposing tasks, workflow, inbox, roles, knowledge and governance surfaces.",
-      "paths": ["backend/anvil/api"]
+      "paths": [
+        "backend/anvil/api"
+      ]
     },
     {
       "id": "services",
@@ -92,7 +101,9 @@
         "Experience/knowledge scopes (repo/role/task) and quality gates are enforced before writes."
       ],
       "description": "Largest domain layer: all use-case logic and persisted state transitions behind API adapters.",
-      "paths": ["backend/anvil/services"]
+      "paths": [
+        "backend/anvil/services"
+      ]
     },
     {
       "id": "graph",
@@ -105,7 +116,9 @@
         "Graph checkpoints stay isolated in a separate database file."
       ],
       "description": "LangGraph runtime for run lifecycle and prompt/context rendering.",
-      "paths": ["backend/anvil/graph"]
+      "paths": [
+        "backend/anvil/graph"
+      ]
     },
     {
       "id": "scheduler",
@@ -152,7 +165,9 @@
         "Template wording changes are reviewable in the same repository as the code."
       ],
       "description": "Prompt assets loaded by context assembly and role execution.",
-      "paths": ["backend/anvil/prompts"]
+      "paths": [
+        "backend/anvil/prompts"
+      ]
     },
     {
       "id": "compose",
@@ -184,7 +199,9 @@
         "CLI mutations call the same HTTP API as the UI; no private DB shortcuts."
       ],
       "description": "Command line interface package shipped with the backend.",
-      "paths": ["agentcli/anvil_cli"]
+      "paths": [
+        "agentcli/anvil_cli"
+      ]
     }
   ]
 }

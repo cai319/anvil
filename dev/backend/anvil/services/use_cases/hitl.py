@@ -61,6 +61,7 @@ def get_draft(conn, principal: Principal | None, did: str) -> dict:
 
 def draft_participants(conn, principal: Principal | None, did: str) -> dict:
     require_human(principal, "viewing draft participants")
+    from .. import template_workflow
     from .. import workflow as workflow_service
 
     draft = board_service.get_draft(conn, did)
@@ -71,8 +72,17 @@ def draft_participants(conn, principal: Principal | None, did: str) -> dict:
     source_task = draft.get("source_task")
     if not source_task:
         raise ValidationFailed("draft has no source_task")
-    return workflow_service.preview_participant_sync(
-        conn, source_task, draft.get("tree") or {})
+    tree = draft.get("tree") or {}
+    if template_workflow.is_template_draft(tree):
+        try:
+            tree = template_workflow.compile_workflow_draft(
+                conn, tree, source_task=source_task,
+                created_by=draft.get("created_by") or "human",
+                require_subagent_decisions=False,
+                enforce_role_coverage=True)
+        except ConflictError as exc:
+            raise Conflict(str(exc)) from exc
+    return workflow_service.preview_participant_sync(conn, source_task, tree)
 
 
 def decompose(conn, body) -> dict:

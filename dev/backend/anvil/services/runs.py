@@ -15,7 +15,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config, run_status
+from .. import config, request_context, run_status, slo_metrics
 from ..public_contract import strip_deprecated_cycle_fields
 from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
                     now_iso, now_utc, parse_utc, safe_repo_segment,
@@ -111,7 +111,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                completion_policy: str | None = None,
                snapshot: ExecutionSnapshotRef | None = None,
                workflow_snapshot_map: dict | None = None,
-               aux_context: bool = False) -> dict:
+               aux_context: bool = False,
+               request_id: str | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
@@ -215,6 +216,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     )
 
     rid = new_id()
+    trace_id = (request_context.sanitize_request_id(request_id)
+                or request_context.get_request_id())
     # #364: taskless background aux runs get a fresh aux:<run_id> stage so they
     # do not resume the long-lived shared __global__ session. Explicit stages
     # and RSI reflection (which never passes aux_context) are left untouched.
@@ -229,7 +232,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     if not log_path.exists():
         log_path.write_text(
             f"# run {rid}  role={role_slug}  task={task_id}  "
-            f"cycle={effective_cycle or '-'}  started={now_iso()}\n", encoding="utf-8")
+            f"cycle={effective_cycle or '-'}  started={now_iso()}"
+            f"  request_id={trace_id or '-'}\n", encoding="utf-8")
     # #340 #337: performance/soak attribution follows the snapshot the run
     # actually read; only a legacy/unpinned run falls back to the live active
     # evolution version.
@@ -252,14 +256,14 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         "log_path, prompt, step_id, workflow_id, cycle_key, stage, dispatch_id, origin, "
         "role_space_version, working_set_hash, brief_version, completion_policy, "
         "role_snapshot_version, role_snapshot_digest, role_snapshot_status, "
-        "failure_class, failure_message, started_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "failure_class, failure_message, started_at, request_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rid, role_slug, task_id, initial_status, digest, str(worktree), str(log_path),
          prompt, step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
          role_space_version, working_set_hash, brief_version, policy,
          snapshot_version, snapshot_digest, snapshot_status,
          "role_snapshot_unavailable" if snapshot_error else None,
-         snapshot_error, now_iso()),
+         snapshot_error, now_iso(), trace_id),
     )
     if commit:
         conn.commit()
@@ -476,6 +480,35 @@ def find_running_step_run(conn: sqlite3.Connection, task_id: str,
     return dict(r) if r else None
 
 
+def _note_run_recovery_outcome(conn: sqlite3.Connection, prev, status: str,
+                               run_id: str, ended_at: str | None,
+                               failure_class: str | None) -> None:
+    """Record process-level recovery success/failure for recovered Runs."""
+    if prev is None:
+        return
+    recovery_of = str(prev["recovery_of_run_id"] or "").strip() or None
+    recovery_count = int(prev["recovery_count"] or 0)
+    if not recovery_of and recovery_count <= 0:
+        return
+    key = recovery_of or run_id
+    if status == "completed":
+        duration = None
+        if recovery_of and ended_at:
+            parent = conn.execute(
+                "SELECT ended_at FROM runs WHERE id=?", (recovery_of,)).fetchone()
+            if parent is not None and parent["ended_at"]:
+                parent_dt = parse_utc(parent["ended_at"])
+                end_dt = parse_utc(ended_at)
+                if parent_dt is not None and end_dt is not None:
+                    duration = max(0.0, (end_dt - parent_dt).total_seconds())
+        slo_metrics.note_recovery_success(
+            kind="run", cause="recovered", key=key,
+            duration_seconds=duration)
+    elif status in ("failed", "abandoned"):
+        slo_metrics.note_recovery_failed(
+            kind="run", cause=failure_class or status, key=key)
+
+
 def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str | None = None,
                failure_class: str | None = None,
                from_statuses: tuple[str, ...] | list[str] | None = None,
@@ -514,7 +547,8 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     prev = conn.execute(
         "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key, "
         "ended_at, failure_class, failure_message, failure_log_tail_ref, "
-        "suspend_kind, idle_suspend_count FROM runs WHERE id=?",
+        "suspend_kind, idle_suspend_count, recovery_count, recovery_of_run_id "
+        "FROM runs WHERE id=?",
         (run_id,),
     ).fetchone()
     if prev is None:
@@ -651,6 +685,11 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
             except sqlite3.OperationalError:
                 # Pre-migration database: additive table is created on startup.
                 pass
+    try:
+        _note_run_recovery_outcome(conn, prev, status, run_id, ended_at,
+                                   failure_class)
+    except Exception:  # noqa: BLE001 —— telemetry must not break run lifecycle
+        pass
     if status == "completed" and prev and prev["role_slug"]:
         # #308: a successful run ends the runtime's provider-limit incident
         # (the same fact the dispatch decision derives from run history).

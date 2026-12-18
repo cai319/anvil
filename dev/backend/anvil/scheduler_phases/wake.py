@@ -9,7 +9,7 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config
+from .. import config, request_context
 from ..services import dispatch as dispatch_service
 from ..services import knowledge_completion
 from ..services import runs as runs_service
@@ -35,9 +35,12 @@ class WakePhases:
             conn.commit()
         for req in wake_service.pending(conn):
             try:
-                self._deliver_wake_request(conn, req)
+                with request_context.request_scope(req.get("request_id")):
+                    self._deliver_wake_request(conn, req)
             except Exception:  # noqa: BLE001 —— 单条失败不阻断其它请求
-                logger.exception("wake request delivery failed id=%s", req.get("id"))
+                logger.exception(
+                    "wake request delivery failed id=%s request_id=%s",
+                    req.get("id"), req.get("request_id") or "-")
                 try:
                     conn.rollback()
                     wake_service.requeue(conn, int(req["id"]), "delivery error")
@@ -58,6 +61,10 @@ class WakePhases:
             conn.commit()
             return
         marker = f"wake-request #{req_id}"
+        logger.debug(
+            "wake request claimed id=%s workflow=%s step=%s request_id=%s",
+            req_id, req.get("workflow_id"), req.get("step_id"),
+            request_context.get_request_id() or "-")
         if req.get("workflow_id") and req.get("step_id"):
             self._deliver_step_wake(conn, req, marker)
         else:

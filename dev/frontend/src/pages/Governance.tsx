@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { api, type SandboxSelfCheck, type SandboxStatus } from "../api/client";
-import { formatDateTime } from "../time";
-import { InlineNotice, LoadingState, PageHeader } from "../components/ui";
-import { confirmDialog } from "../components/dialogs";
-import { useLiveRefresh } from "../useLiveRefresh";
-import { queries } from "../queries";
+import { api, type SandboxSelfCheck, type SandboxStatus } from "../app/api";
+import { parseHitlMetrics, type HitlMetrics } from "../shared/api/governance";
+import { formatDateTime } from "../shared/ui/time";
+import { InlineNotice, LoadingState, PageHeader } from "../shared/ui/ui";
+import { confirmDialog } from "../shared/ui/dialogs";
+import { useLiveRefresh } from "../shared/live/useLiveRefresh";
+import { queries } from "../app/queries";
 
 interface AuditRow {
   created_at: string;
@@ -54,47 +55,6 @@ interface TokenSummary {
 const fmt = (n: number) => n.toLocaleString();
 const pct = (ratio: number) => `${(ratio * 100).toFixed(1)}%`;
 
-interface HitlSnapshot {
-  open: {
-    total: number;
-    blocking: number;
-    by_kind: Record<string, number>;
-  };
-  duplicate: { rate: number; extra_open: number };
-  transfer: { rate: number; l3_ops: number; human_actions: number };
-  autonomy: { rate: number; resolved: number; autonomous: number };
-  orphan: { rate: number; open: number };
-  noise: { rate: number; l4_open_notices: number; l4_in_main: number };
-  sla: {
-    rate: number;
-    due: number;
-    overdue: number;
-    overdue_by_kind: Record<string, number>;
-  };
-}
-
-interface NoiseProducer {
-  producer: string;
-  count: number;
-  open: number;
-  resolved: number;
-}
-
-interface HitlOps {
-  id: string;
-  object_type: string;
-  object_id: string;
-  action: string;
-  title?: string;
-  task_id?: string | null;
-  created_at?: string | null;
-}
-
-interface HitlMetrics {
-  metrics: HitlSnapshot;
-  noise: { total: number; by_producer: NoiseProducer[] };
-  l3_ops: HitlOps[];
-}
 
 export function Governance() {
   const [frozen, setFrozen] = useState(false);
@@ -127,7 +87,7 @@ export function Governance() {
       setTokens(t as TokenSummary);
       setSandbox(s);
       setReconcile(r);
-      setHitl(h as unknown as HitlMetrics);
+      setHitl(parseHitlMetrics(h));
       const bb = b as BudgetInfo;
       setLimits({
         max_parallel_system: bb.max_parallel_system ?? 6,

@@ -340,6 +340,12 @@ def create_app(
     避免依赖进程级 `daemon_service.get_manager()` 或启动真实后台线程。
     """
     cfg = cfg or {}
+    try:
+        profile = config.validate_config()
+    except Exception as exc:  # ConfigValidationError: fail closed at startup
+        logger.error("configuration validation failed: %s", exc)
+        raise
+    logger.info("anvil config profile=%s", profile)
     path = _db_path(cfg.get("db_url"))
     graph_db_path = _graph_db_path(path)
     if path != ":memory:":

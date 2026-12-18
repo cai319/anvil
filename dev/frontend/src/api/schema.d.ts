@@ -5397,13 +5397,40 @@ export interface paths {
          *     Exposes RSS, SQLite connection pool state (limit/open/active/idle/waiters),
          *     request concurrency, scheduler last-tick timings/counts, SSE subscriber and
          *     backpressure counters, role delivery queue depth/retries, and main/graph
-         *     database + WAL sizes. Agent tokens are rejected (403): these process-level
-         *     readings are not task-scoped. The handler reads the in-process snapshot and
-         *     file metadata only; it never opens a database connection.
+         *     database + WAL sizes. The additive ``slo`` section (#491) exposes
+         *     scheduler phase failures/durations, recovery success rate/MTTR, retry/
+         *     backoff, lease, human-wait, Context Packet, workflow/queue histograms,
+         *     frontend chain metrics, thresholds and alerts. Agent tokens are rejected
+         *     (403): these process-level readings are not task-scoped. The handler reads
+         *     the in-process snapshot, file metadata and read-only DB aggregates for the
+         *     persisted SLO sections on the request connection.
          */
         get: operations["get_metrics_api_v1_system_metrics_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/frontend-metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Frontend Metrics
+         * @description Ingest a frontend request-chain batch for ``/system/metrics`` (#491).
+         *
+         *     Human-only like the rest of the system metrics surface; bounded by the
+         *     typed request model (max 1000 latency samples / 100 samples per batch).
+         */
+        post: operations["post_frontend_metrics_api_v1_system_frontend_metrics_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10999,6 +11026,79 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * FrontendChainMetricsIn
+         * @description Frontend request-chain delta batch posted by the UI (#491).
+         */
+        FrontendChainMetricsIn: {
+            /** Client Id */
+            client_id?: string | null;
+            /** Captured At */
+            captured_at?: string | null;
+            /**
+             * Requests Total
+             * @default 0
+             */
+            requests_total: number;
+            /**
+             * Errors Total
+             * @default 0
+             */
+            errors_total: number;
+            /** Latencies Ms */
+            latencies_ms?: number[];
+            /** First Load Ms */
+            first_load_ms?: number | null;
+            /** By Path */
+            by_path?: {
+                [key: string]: number;
+            };
+            /** Samples */
+            samples?: components["schemas"]["FrontendChainSampleIn"][];
+        };
+        /** FrontendChainReportOut */
+        FrontendChainReportOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /**
+             * Reports
+             * @default 0
+             */
+            reports: number;
+        };
+        /**
+         * FrontendChainSampleIn
+         * @description One frontend request sample for request_id chain correlation (#491).
+         */
+        FrontendChainSampleIn: {
+            /** Request Id */
+            request_id?: string | null;
+            /**
+             * Method
+             * @default GET
+             */
+            method: string;
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /** Status */
+            status?: number | null;
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+        };
         /** GatePacketOut */
         GatePacketOut: {
             /** Id */
@@ -14400,6 +14500,8 @@ export interface components {
              * @default 0
              */
             recovery_exhausted: number;
+            /** Request Id */
+            request_id?: string | null;
             /**
              * Context Return Attempts
              * @default 0
@@ -14499,6 +14601,8 @@ export interface components {
              * @default 0
              */
             recovery_exhausted: number;
+            /** Request Id */
+            request_id?: string | null;
             /**
              * Context Return Attempts
              * @default 0
@@ -15891,6 +15995,7 @@ export interface components {
             scheduler?: components["schemas"]["SystemSchedulerOut"];
             sse?: components["schemas"]["SystemSseOut"];
             delivery_queue?: components["schemas"]["SystemDeliveryQueueOut"];
+            slo?: components["schemas"]["SystemSloOut"];
             database?: components["schemas"]["SystemDbFileOut"];
             graph_database?: components["schemas"]["SystemDbFileOut"];
             /** Pool Limit */
@@ -16012,6 +16117,110 @@ export interface components {
             metrics?: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * SystemSloAlertOut
+         * @description One threshold alert evaluated from the SLO snapshot (#491).
+         */
+        SystemSloAlertOut: {
+            /** Code */
+            code: string;
+            /**
+             * Severity
+             * @default warning
+             */
+            severity: string;
+            /** Metric */
+            metric: string;
+            /**
+             * Value
+             * @default 0
+             */
+            value: number;
+            /**
+             * Threshold
+             * @default 0
+             */
+            threshold: number;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+        };
+        /**
+         * SystemSloOut
+         * @description Observability/SLO readings (#491): scheduler, recovery, lease, human
+         *     wait, Context Packet, workflow/queue histograms, frontend chain, alerts.
+         *
+         *     Process counters reset on restart (``reset_semantics`` states this
+         *     explicitly); persisted sections are derived from SQLite and survive
+         *     restarts.
+         */
+        SystemSloOut: {
+            /**
+             * Captured At
+             * @default
+             */
+            captured_at: string;
+            /**
+             * Process Started At
+             * @default
+             */
+            process_started_at: string;
+            /**
+             * Since
+             * @default
+             */
+            since: string;
+            /** Reset At */
+            reset_at?: string | null;
+            /** Reset Semantics */
+            reset_semantics?: {
+                [key: string]: unknown;
+            };
+            /** Scheduler */
+            scheduler?: {
+                [key: string]: unknown;
+            };
+            /** Recovery */
+            recovery?: {
+                [key: string]: unknown;
+            };
+            /** Retry Backoff */
+            retry_backoff?: {
+                [key: string]: unknown;
+            };
+            /** Lease */
+            lease?: {
+                [key: string]: unknown;
+            };
+            /** Human Wait */
+            human_wait?: {
+                [key: string]: unknown;
+            };
+            /** Context Packet */
+            context_packet?: {
+                [key: string]: unknown;
+            };
+            /** Workflow */
+            workflow?: {
+                [key: string]: unknown;
+            };
+            /** Queue */
+            queue?: {
+                [key: string]: unknown;
+            };
+            /** Frontend Chain */
+            frontend_chain?: {
+                [key: string]: unknown;
+            };
+            /** Thresholds */
+            thresholds?: {
+                [key: string]: number;
+            };
+            /** Alerts */
+            alerts?: components["schemas"]["SystemSloAlertOut"][];
         };
         /**
          * SystemSseOut
@@ -31354,6 +31563,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemMetricsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_frontend_metrics_api_v1_system_frontend_metrics_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FrontendChainMetricsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FrontendChainReportOut"];
                 };
             };
             /** @description Validation Error */

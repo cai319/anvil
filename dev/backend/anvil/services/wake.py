@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from .. import request_context
 from ..util import now_iso
 
 
@@ -21,6 +22,7 @@ def enqueue(conn: sqlite3.Connection, *, task_id: str, role_slug: str,
     if not task_id or not role_slug or not reason or not str(note or "").strip():
         return None
     note = str(note).strip()
+    trace_id = request_context.get_request_id()
     existing = conn.execute(
         "SELECT id, status FROM wake_requests WHERE status='pending' AND task_id=? "
         "AND role_slug=? AND COALESCE(workflow_id,'')=? AND COALESCE(step_id,'')=? "
@@ -29,15 +31,16 @@ def enqueue(conn: sqlite3.Connection, *, task_id: str, role_slug: str,
     if existing is not None:
         # 同一 pending 请求：用最新 note 覆盖（例如两次 reject 的不同 feedback）。
         conn.execute(
-            "UPDATE wake_requests SET note=? WHERE id=?", (note, existing["id"]))
+            "UPDATE wake_requests SET note=?, request_id=COALESCE(?, request_id) "
+            "WHERE id=?", (note, trace_id, existing["id"]))
         return int(existing["id"])
     try:
         cur = conn.execute(
             "INSERT INTO wake_requests (task_id, role_slug, workflow_id, step_id, "
-            "slice_key, reason, note, status, attempts, created_at) "
-            "VALUES (?,?,?,?,?,?,?,'pending',0,?)",
+            "slice_key, reason, note, status, attempts, created_at, request_id) "
+            "VALUES (?,?,?,?,?,?,?,'pending',0,?,?)",
             (task_id, role_slug, workflow_id, step_id, slice_key, reason,
-             note, now_iso()))
+             note, now_iso(), trace_id))
     except sqlite3.IntegrityError:
         # 并发 enqueue：复用刚插入的 pending 行并更新 note。
         row = conn.execute(
@@ -47,8 +50,9 @@ def enqueue(conn: sqlite3.Connection, *, task_id: str, role_slug: str,
             (task_id, role_slug, workflow_id or "", step_id or "", reason)).fetchone()
         if row is None:
             raise
-        conn.execute("UPDATE wake_requests SET note=? WHERE id=?",
-                     (note, row["id"]))
+        conn.execute(
+            "UPDATE wake_requests SET note=?, request_id=COALESCE(?, request_id) "
+            "WHERE id=?", (note, trace_id, row["id"]))
         return int(row["id"])
     return int(cur.lastrowid)
 

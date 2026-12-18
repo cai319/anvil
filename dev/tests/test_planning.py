@@ -203,3 +203,15 @@ def test_planning_protocol_handles_brief_commitments_and_blockers():
         assert needle in PLANNING_PROTOCOL, needle
     assert "[已接受]" not in PLANNING_PROTOCOL
     assert "[阻塞]" not in PLANNING_PROTOCOL
+
+
+def test_planning_protocol_teaches_template_meeple_workflow_chain():
+    """#472: Cindy outputs a v2 Template + meeple_role_binding, not concrete roles."""
+    from anvil.graph.render import PLANNING_PROTOCOL
+
+    for needle in (
+            "Workflow Template", "meeple_slots", "meeple_slot",
+            "meeple_role_binding", "Meeple", "只读投影",
+            "role_slots", "role_mapping"):
+        assert needle in PLANNING_PROTOCOL, needle
+    assert "绑定每个" in PLANNING_PROTOCOL or "每个 Meeple" in PLANNING_PROTOCOL

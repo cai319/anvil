@@ -252,3 +252,89 @@ async def test_sequential_http_requests_reuse_one_pooled_connection(client, app)
     assert after_second["open"] == 1
     assert after_second["acquired_total"] - after_first["acquired_total"] == 1
     assert path
+
+
+async def test_system_metrics_exposes_slo_sections_and_alerts(client, app):
+    from anvil import slo_metrics
+
+    slo_metrics.reset()
+    try:
+        slo_metrics.note_scheduler_phase(
+            "governance", "governance", duration_ms=12.0, failed=False)
+        slo_metrics.note_scheduler_tick(
+            duration_ms=13.0, phases_run=1, phases_skipped=0)
+        slo_metrics.note_lease("acquired", resource_type="step",
+                               resource_key="W:S")
+        r = await client.get(f"{API}/system/metrics", headers=human_headers())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        slo = body["slo"]
+        for key in ("captured_at", "reset_semantics", "scheduler", "recovery",
+                    "retry_backoff", "lease", "human_wait", "context_packet",
+                    "workflow", "queue", "frontend_chain", "thresholds",
+                    "alerts"):
+            assert key in slo, key
+        assert slo["reset_semantics"]["resets_on_restart"] is True
+        assert slo["scheduler"]["phases"]["governance.governance"]["runs"] == 1
+        assert slo["lease"]["acquired_total"] == 1
+        assert isinstance(slo["alerts"], list)
+
+        # Existing process/database sections stay backward compatible.
+        for key in ("rss_bytes", "pool", "requests", "scheduler", "sse",
+                    "delivery_queue", "database", "graph_database"):
+            assert key in body, key
+    finally:
+        slo_metrics.reset()
+
+
+async def test_frontend_chain_metrics_endpoint_reports_into_system_metrics(
+        client, app):
+    from anvil import slo_metrics
+
+    slo_metrics.reset()
+    try:
+        denied = await client.post(
+            f"{API}/system/frontend-metrics",
+            headers=auth_headers("worker"),
+            json={"requests_total": 1})
+        assert denied.status_code == 403, denied.text
+
+        report = {
+            "client_id": "browser-test",
+            "requests_total": 2,
+            "errors_total": 1,
+            "latencies_ms": [12.0, 300.0],
+            "first_load_ms": 180.0,
+            "by_path": {"/api/v1/tasks": 2},
+            "samples": [{
+                "request_id": "req-front-1",
+                "method": "GET",
+                "path": "/api/v1/tasks",
+                "status": 500,
+                "duration_ms": 300.0,
+                "ok": False,
+            }],
+        }
+        r = await client.post(
+            f"{API}/system/frontend-metrics",
+            headers=human_headers(), json=report)
+        assert r.status_code == 200, r.text
+        assert r.json()["ok"] is True
+
+        metrics = await client.get(
+            f"{API}/system/metrics", headers=human_headers())
+        assert metrics.status_code == 200, metrics.text
+        chain = metrics.json()["slo"]["frontend_chain"]
+        assert chain["reports"] == 1
+        assert chain["requests_total"] == 2
+        assert chain["errors_total"] == 1
+        assert chain["first_load_ms"] == 180.0
+        assert chain["by_path"]["/api/v1/tasks"] == 2
+        assert "req-front-1" in chain["recent_request_ids"]
+
+        invalid = await client.post(
+            f"{API}/system/frontend-metrics",
+            headers=human_headers(), json={"requests_total": -1})
+        assert invalid.status_code == 422, invalid.text
+    finally:
+        slo_metrics.reset()
