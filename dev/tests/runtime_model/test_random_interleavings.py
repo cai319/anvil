@@ -5,8 +5,8 @@ clock advances and simulated restarts) exercise the workflow state machine.
 They assert observable behavior only:
 
 * successful DAGs complete and leave a clean invariant audit;
-* failed steps never let dependent steps run/pass; failures stay explicit as
-  pending descendants reported by the read-only invariant audit;
+* failed steps never let dependent steps run/pass; their failed closure is
+  cleaned to terminal ``skipped`` descendants and the audit stays clean;
 * replaying the same seed produces identical traces and persisted statuses.
 """
 from __future__ import annotations
@@ -244,7 +244,7 @@ def test_randomized_failures_never_dispatch_dependents(
         assert failed <= first["scripted_failures"]
         expected_blocked = _descendants(first["definition"], failed)
         for step_id in expected_blocked:
-            assert statuses[step_id] == "pending", (step_id, statuses)
+            assert statuses[step_id] == "skipped", (step_id, statuses)
         for step_id, status in statuses.items():
             if status in ("running", "submitted", "approved"):
                 assert step_id not in expected_blocked
@@ -253,9 +253,8 @@ def test_randomized_failures_never_dispatch_dependents(
         for invariant in (
                 "slice_concurrent_attempts", "failed_barrier_violation",
                 "failed_loop_aggregated_done", "dangling_pending",
-                "wait_human_todo_mismatch"):
+                "failed_closure_pending", "wait_human_todo_mismatch"):
             assert not violations.get(invariant), (invariant, violations)
-        assert violations.get("failed_closure_pending", set()) == expected_blocked
         assert first["workflow_status"] != "done"
         # Same seed -> identical outcome, even with the restart interleaving.
         assert first["statuses"] == second["statuses"]
