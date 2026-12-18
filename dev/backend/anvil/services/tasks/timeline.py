@@ -502,6 +502,33 @@ def list_activities(conn: sqlite3.Connection, tid: str) -> list[dict]:
         out.append(d)
     return out
 
+def _close_settled_mention_todos(conn: sqlite3.Connection, tid: str, *,
+                                  by: str, note: str) -> int:
+    """Close reply cards whose mention lifecycle is no longer live (#477)."""
+    try:
+        from .. import human_todo_sources, wait_catalog
+        live = {
+            str(entry.object_id)
+            for entry in wait_catalog.entries_for_source(
+                conn, "mention_reply", task_ids=[tid])
+            if entry.signal
+        }
+        rows = conn.execute(
+            "SELECT object_id FROM human_todos WHERE state='open' "
+            "AND object_type='mention' AND action='reply' AND task_id=?",
+            (str(tid),)).fetchall()
+        closed = 0
+        for row in rows:
+            if str(row["object_id"]) in live:
+                continue
+            closed += human_todo_sources.close_open(
+                conn, object_type="mention", object_id=row["object_id"],
+                actions=("reply",), by=by, note=note)
+        return closed
+    except sqlite3.OperationalError:  # pragma: no cover - pre-H3 schema
+        return 0
+
+
 def comment(conn: sqlite3.Connection, tid: str, role: str, body: str,
             slice_key: str | None = None,
             step_id: str | None = None,
@@ -517,6 +544,9 @@ def comment(conn: sqlite3.Connection, tid: str, role: str, body: str,
         mirror_activity=True, activity_kind="comment",
         activity_role=role,
     )
+    if role == "human":
+        _close_settled_mention_todos(
+            conn, tid, by=role, note="human_comment")
     conn.commit()
     return get(conn, tid)
 
@@ -669,6 +699,9 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             clarification_service.record_human_answers(
                 conn, tid, target=target, answers=answers, free_text=free_text,
                 message=message, source_activity_id=int(activity["id"]))
+    if role == "human" and target != "human":
+        _close_settled_mention_todos(
+            conn, tid, by=role, note="human_mention_reply")
     from ... import scheduler_dirty  # lazy: keeps import graph flat
     scheduler_dirty.mark_human_todo_sync(conn)
     conn.commit()
@@ -817,18 +850,12 @@ def _refresh_mention_todos(conn: sqlite3.Connection, row: sqlite3.Row,
 def _resolve_mention_todos(conn: sqlite3.Connection, row: sqlite3.Row,
                            actor: str) -> None:
     """A withdrawal makes the related todo disappear, not just stale."""
-    from .. import human_todos
+    from .. import human_todo_sources
     from .. import mentions as mentions_service
 
-    try:
-        todos = conn.execute(
-            "SELECT id FROM human_todos WHERE object_type='mention' "
-            "AND object_id=? AND state='open'", (str(row["id"]),)).fetchall()
-    except sqlite3.OperationalError:  # pragma: no cover - pre-H3 schema
-        todos = []
-    for todo in todos:
-        human_todos.resolve(
-            conn, str(todo["id"]), by=actor, note="mention withdrawn")
+    human_todo_sources.close_open(
+        conn, object_type="mention", object_id=str(row["id"]),
+        by=actor, note="mention withdrawn")
     # L3 delivery-ops cards are aggregated per (task_id, role_slug); resolve
     # every recipient target's card for this withdrawn/cancelled mention.
     mentions_service.resolve_activity_delivery_ops(

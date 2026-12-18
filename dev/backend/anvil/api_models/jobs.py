@@ -24,6 +24,10 @@ class BackgroundJobOut(ApiModel):
     started_at: str | None = None
     finished_at: str | None = None
     updated_at: str | None = None
+    fence: int = 0
+    heartbeat_at: str | None = None
+    lease_expires_at: str | None = None
+    next_available_at: str | None = None
     retryable: bool | None = None
     reused: bool | None = None
     status_url: str | None = None

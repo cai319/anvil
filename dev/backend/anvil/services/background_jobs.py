@@ -25,6 +25,7 @@ import sqlite3
 import threading
 import time
 import uuid
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -33,7 +34,8 @@ from typing import Any, Callable
 from .. import config
 from ..db import connect, open_conn
 from ..status_vocab import BackgroundJobStatus, TERMINAL_BACKGROUND_JOB_STATUSES
-from ..util import now_iso
+from ..util import now_iso, parse_utc
+from . import work_queue
 
 logger = logging.getLogger("anvil.services.background_jobs")
 
@@ -70,7 +72,12 @@ _SCHEMA_SQL = (
         created_at       TEXT NOT NULL,
         started_at       TEXT,
         finished_at      TEXT,
-        updated_at       TEXT NOT NULL
+        updated_at       TEXT NOT NULL,
+        claim_token      TEXT,
+        fence            INTEGER NOT NULL DEFAULT 0,
+        heartbeat_at     TEXT,
+        lease_expires_at TEXT,
+        next_available_at TEXT
     )""",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_background_jobs_idempotency "
     "ON background_jobs(kind, idempotency_key) "
@@ -80,6 +87,37 @@ _SCHEMA_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_background_jobs_owner "
     "ON background_jobs(owner_role, created_at DESC)",
 )
+
+_CONTRACT_COLUMNS = (
+    "claim_token TEXT",
+    "fence INTEGER NOT NULL DEFAULT 0",
+    "heartbeat_at TEXT",
+    "lease_expires_at TEXT",
+    "next_available_at TEXT",
+)
+
+
+_MANAGERS: "weakref.WeakValueDictionary[str, BackgroundJobManager]" = (
+    weakref.WeakValueDictionary())
+_MANAGERS_LOCK = threading.Lock()
+
+
+def manager_for_path(db_path: str | None) -> "BackgroundJobManager | None":
+    """Return the live manager registered for ``db_path`` (scheduler wiring)."""
+    key = str(db_path or "")
+    with _MANAGERS_LOCK:
+        return _MANAGERS.get(key)
+
+
+def _register_manager(manager: "BackgroundJobManager") -> None:
+    with _MANAGERS_LOCK:
+        _MANAGERS[str(manager.db_path)] = manager
+
+
+def _unregister_manager(manager: "BackgroundJobManager") -> None:
+    with _MANAGERS_LOCK:
+        if _MANAGERS.get(str(manager.db_path)) is manager:
+            _MANAGERS.pop(str(manager.db_path), None)
 
 
 class BackgroundJobError(RuntimeError):
@@ -106,6 +144,18 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     """Idempotently ensure the additive background_jobs table exists."""
     for stmt in _SCHEMA_SQL:
         conn.execute(stmt)
+    existing = {str(row["name"]) for row in conn.execute(
+        "PRAGMA table_info(background_jobs)").fetchall()}
+    for ddl in _CONTRACT_COLUMNS:
+        if ddl.split()[0] not in existing:
+            conn.execute(f"ALTER TABLE background_jobs ADD COLUMN {ddl}")
+    conn.execute(
+        "UPDATE background_jobs SET next_available_at="
+        "COALESCE(next_available_at, created_at) "
+        "WHERE next_available_at IS NULL")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_background_jobs_queue_due "
+        "ON background_jobs(status, next_available_at, lease_expires_at)")
     conn.commit()
 
 
@@ -157,6 +207,29 @@ class JobContext:
     deadline_monotonic: float | None
     manager: "BackgroundJobManager"
     _backoff: Callable[[float], bool] | None = None
+    claim: work_queue.Claim | None = None
+    claim_token: str | None = None
+    fence: int = 0
+    worker_id: str = ""
+    lease_seconds: float | None = None
+    lost_event: threading.Event = field(default_factory=threading.Event)
+
+    def heartbeat(self) -> work_queue.Claim | None:
+        """Extend this attempt's lease; returns None once the claim is lost."""
+        if self.claim is None or self.manager is None:
+            return None
+        try:
+            with self.manager._db() as conn:
+                beat = work_queue.heartbeat(
+                    conn, self.claim,
+                    lease_seconds=self.lease_seconds, commit=True)
+            self.claim = beat
+            self.claim_token = beat.claim_token
+            self.fence = beat.fence
+            return beat
+        except work_queue.ClaimLostError:
+            self.lost_event.set()
+            return None
 
     def remaining_seconds(self) -> float | None:
         if self.deadline_monotonic is None:
@@ -198,6 +271,7 @@ class BackgroundJobManager:
         default_timeout: float | None = None,
         retry_delay: float | None = None,
         runtime_provider: Callable[[], Any] | None = None,
+        lease_seconds: float | None = None,
     ) -> None:
         path = str(db_path or config.SQLITE_PATH)
         self.db_path = path
@@ -213,11 +287,18 @@ class BackgroundJobManager:
         self.retry_delay = max(
             0.0, float(retry_delay if retry_delay is not None
                        else config.BACKGROUND_JOB_RETRY_DELAY_SECONDS))
+        self.lease_seconds = max(0.05, float(
+            lease_seconds if lease_seconds is not None
+            else getattr(config, "WORK_QUEUE_LEASE_SECONDS", 60.0)))
+        self.worker_id = f"bgjob:{uuid.uuid4().hex[:12]}"
         self._runtime_provider = runtime_provider
         self._handlers: dict[str, Callable[..., Any]] = {}
         self._shutdown = False
         self._memory: _MemoryStore | None = None
         self._pool_lock = threading.Lock()
+        self._sched_lock = threading.Lock()
+        self._scheduled: set[str] = set()
+        self._initialized = False
         if path == ":memory:":
             self._memory = _MemoryStore()
         else:
@@ -231,6 +312,12 @@ class BackgroundJobManager:
             thread_name_prefix="anvil-bgjob",
         )
         self._register_builtin_handlers()
+        # #487: a new process has no surviving workers. Requeue any in-flight
+        # claims from the previous process; queued jobs are scheduled once a
+        # handler for their kind is registered (builtins already are).
+        self._recover_startup()
+        self._initialized = True
+        _register_manager(self)
 
     # -- wiring -------------------------------------------------------------
 
@@ -249,6 +336,8 @@ class BackgroundJobManager:
 
     def register(self, kind: str, handler: Callable[..., Any]) -> None:
         self._handlers[str(kind)] = handler
+        if self._initialized:
+            self._schedule_pending_for_kind(str(kind))
 
     def _register_builtin_handlers(self) -> None:
         self.register(KIND_ISSUE_TRACKER_TEST, _handle_issue_tracker_test)
@@ -301,6 +390,13 @@ class BackgroundJobManager:
             "started_at": row["started_at"],
             "finished_at": row["finished_at"],
             "updated_at": row["updated_at"],
+            "claim_token": row["claim_token"] if "claim_token" in row.keys() else None,
+            "fence": int(row["fence"] or 0) if "fence" in row.keys() else 0,
+            "heartbeat_at": row["heartbeat_at"] if "heartbeat_at" in row.keys() else None,
+            "lease_expires_at": (
+                row["lease_expires_at"] if "lease_expires_at" in row.keys() else None),
+            "next_available_at": (
+                row["next_available_at"] if "next_available_at" in row.keys() else None),
             "retryable": status in RETRYABLE_STATUSES,
             "reused": False,
         }
@@ -353,10 +449,10 @@ class BackgroundJobManager:
                     "INSERT INTO background_jobs "
                     "(id, kind, status, idempotency_key, payload_json, attempts, "
                     " max_attempts, timeout_seconds, owner_role, owner_task_id, "
-                    " created_at, updated_at) "
-                    "VALUES (?,?,?,?,?,0,?,?,?,?,?,?)",
+                    " fence, next_available_at, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?,0,?,?,?,?,0,?,?,?)",
                     (job_id, kind, QUEUED, key, _dumps(payload), attempts_limit,
-                     timeout, owner_role, owner_task_id, now, now))
+                     timeout, owner_role, owner_task_id, now, now, now))
                 conn.commit()
             except sqlite3.IntegrityError:
                 conn.rollback()
@@ -372,15 +468,94 @@ class BackgroundJobManager:
             row = conn.execute(
                 "SELECT * FROM background_jobs WHERE id=?", (job_id,)).fetchone()
             view = self._view(row)
-        self._schedule(job_id)
+        self._schedule(job_id, raise_on_error=True)
         return view
 
-    def _schedule(self, job_id: str) -> None:
+    def _schedule(self, job_id: str, *, delay: float = 0.0,
+                  raise_on_error: bool = False) -> None:
+        job_id = str(job_id)
+        with self._sched_lock:
+            if self._shutdown or job_id in self._scheduled:
+                return
+            self._scheduled.add(job_id)
+        if delay and delay > 0:
+            timer = threading.Timer(
+                float(delay), self._submit_executor, args=(job_id,))
+            timer.daemon = True
+            timer.start()
+            return
+        self._submit_executor(job_id, raise_on_error=raise_on_error)
+
+    def _submit_executor(self, job_id: str, *, raise_on_error: bool = False) -> None:
+        if self._shutdown:
+            self._unschedule(job_id)
+            return
         try:
             self._executor.submit(self._run, job_id)
         except RuntimeError as exc:
+            self._unschedule(job_id)
             self._mark_failed(job_id, f"executor unavailable: {exc}")
-            raise BackgroundJobError("background job executor unavailable") from exc
+            if raise_on_error:
+                raise BackgroundJobError(
+                    "background job executor unavailable") from exc
+
+    def _unschedule(self, job_id: str) -> None:
+        with self._sched_lock:
+            self._scheduled.discard(str(job_id))
+
+    def _schedule_pending_for_kind(self, kind: str) -> None:
+        if self._shutdown:
+            return
+        try:
+            with self._db() as conn:
+                rows = conn.execute(
+                    "SELECT id, next_available_at, created_at FROM background_jobs "
+                    "WHERE status=? AND kind=? ORDER BY created_at, id",
+                    (QUEUED, kind)).fetchall()
+        except sqlite3.Error:
+            return
+        now_dt = parse_utc(now_iso())
+        for row in rows:
+            due = parse_utc(row["next_available_at"] or row["created_at"])
+            delay = 0.0
+            if due is not None and now_dt is not None:
+                delay = max(0.0, (due - now_dt).total_seconds())
+            self._schedule(row["id"], delay=delay)
+
+    def _schedule_due_pending(self) -> None:
+        for kind in list(self._handlers):
+            self._schedule_pending_for_kind(kind)
+
+    def _recover_startup(self) -> None:
+        """Reclaim prior-process claims and resume queued work for known kinds."""
+        try:
+            with self._db() as conn:
+                work_queue.reconcile_expired(
+                    conn, work_queue.QUEUE_BACKGROUND, force=True, commit=True)
+        except sqlite3.Error:
+            logger.debug("background job startup recovery skipped", exc_info=True)
+            return
+        self._schedule_due_pending()
+
+    def reconcile(self, conn: sqlite3.Connection | None = None) -> dict:
+        """Scheduler/periodic reconcile: reclaim expired leases, resume due work."""
+        if self._shutdown:
+            return {"requeued": 0, "superseded": 0, "scheduled": 0}
+        try:
+            if conn is not None:
+                report = work_queue.reconcile_expired(
+                    conn, work_queue.QUEUE_BACKGROUND, commit=True)
+            else:
+                with self._db() as own:
+                    report = work_queue.reconcile_expired(
+                        own, work_queue.QUEUE_BACKGROUND, commit=True)
+        except sqlite3.Error:
+            logger.debug("background job reconcile failed", exc_info=True)
+            report = {"requeued": 0, "superseded": 0}
+        self._schedule_due_pending()
+        report = dict(report)
+        report["scheduled"] = len(self._scheduled)
+        return report
 
     def get(self, job_id: str) -> dict | None:
         with self._db() as conn:
@@ -441,6 +616,7 @@ class BackgroundJobManager:
 
     def retry(self, job_id: str) -> dict:
         job_id = str(job_id)
+        stamp = now_iso()
         with self._db() as conn:
             row = conn.execute(
                 "SELECT * FROM background_jobs WHERE id=?", (job_id,)).fetchone()
@@ -455,21 +631,25 @@ class BackgroundJobManager:
             max_attempts = max(int(row["max_attempts"] or 1), attempts + 1)
             conn.execute(
                 "UPDATE background_jobs SET status=?, result_json=NULL, "
-                "error=NULL, finished_at=NULL, max_attempts=?, updated_at=? "
+                "error=NULL, finished_at=NULL, max_attempts=?, "
+                "claim_token=NULL, heartbeat_at=NULL, lease_expires_at=NULL, "
+                "next_available_at=?, fence=COALESCE(fence,0)+1, updated_at=? "
                 "WHERE id=? AND status=?",
-                (QUEUED, max_attempts, now_iso(), job_id, status))
+                (QUEUED, max_attempts, stamp, stamp, job_id, status))
             conn.commit()
             refreshed = conn.execute(
                 "SELECT * FROM background_jobs WHERE id=?", (job_id,)).fetchone()
             view = self._view(refreshed)
         if view["status"] == QUEUED:
+            self._unschedule(job_id)
             self._schedule(job_id)
         return view
 
     def cancel(self, job_id: str) -> dict:
         """Best-effort cancel: queued jobs never start; running handlers see
-        ``ctx.cancel_event`` (cooperative)."""
+        ``ctx.cancel_event`` (cooperative) and their late completion is fenced."""
         job_id = str(job_id)
+        stamp = now_iso()
         with self._db() as conn:
             row = conn.execute(
                 "SELECT * FROM background_jobs WHERE id=?", (job_id,)).fetchone()
@@ -480,8 +660,10 @@ class BackgroundJobManager:
                 return self._view(row)
             conn.execute(
                 "UPDATE background_jobs SET status=?, error=?, finished_at=?, "
-                "updated_at=? WHERE id=? AND status IN ('queued','running')",
-                (CANCELED, "canceled", now_iso(), now_iso(), job_id))
+                "claim_token=NULL, heartbeat_at=NULL, lease_expires_at=NULL, "
+                "fence=COALESCE(fence,0)+1, updated_at=? "
+                "WHERE id=? AND status IN ('queued','running')",
+                (CANCELED, "canceled", stamp, stamp, job_id))
             conn.commit()
             refreshed = conn.execute(
                 "SELECT * FROM background_jobs WHERE id=?", (job_id,)).fetchone()
@@ -490,28 +672,47 @@ class BackgroundJobManager:
     # -- worker loop --------------------------------------------------------
 
     def _run(self, job_id: str) -> None:
+        retry_delay_timer: float | None = None
+        timer: threading.Timer | None = None
+        hb_stop = threading.Event()
+        hb_thread: threading.Thread | None = None
         try:
+            with self._db() as conn:
+                claim = work_queue.claim_item(
+                    conn, work_queue.QUEUE_BACKGROUND, job_id,
+                    worker_id=self.worker_id,
+                    lease_seconds=self.lease_seconds)
+            if claim is None:
+                return
             with self._db() as conn:
                 row = conn.execute(
                     "SELECT * FROM background_jobs WHERE id=?", (job_id,)
                 ).fetchone()
-            if row is None or str(row["status"]) != QUEUED:
+            if row is None:
                 return
             kind = str(row["kind"])
             payload = _json(row["payload_json"], {})
             timeout = row["timeout_seconds"]
             timeout = float(timeout) if timeout is not None else None
             max_attempts = max(1, int(row["max_attempts"] or 1))
-            attempt = int(row["attempts"] or 0)
             handler = self._handlers.get(kind)
+            if claim.claim_token:
+                stamp = now_iso()
+                with self._db() as conn:
+                    conn.execute(
+                        "UPDATE background_jobs SET started_at=COALESCE(started_at,?), "
+                        "updated_at=? WHERE id=? AND status=? AND claim_token=?",
+                        (stamp, stamp, job_id, RUNNING, claim.claim_token))
+                    conn.commit()
         except Exception:  # noqa: BLE001
             logger.exception("background job %s bootstrap failed", job_id)
+            self._unschedule(job_id)
             return
 
         ctx = JobContext(
             job_id=job_id,
             kind=kind,
-            attempt=attempt,
+            attempt=claim.attempt,
             payload=payload,
             timeout_seconds=timeout,
             cancel_event=threading.Event(),
@@ -519,71 +720,102 @@ class BackgroundJobManager:
             deadline_monotonic=(
                 time.monotonic() + timeout if timeout is not None else None),
             manager=self,
+            claim=claim,
+            claim_token=claim.claim_token,
+            fence=claim.fence,
+            worker_id=self.worker_id,
+            lease_seconds=self.lease_seconds,
         )
-        timer: threading.Timer | None = None
         if timeout is not None and timeout > 0:
             timer = threading.Timer(timeout, self._expire_job, args=(job_id, ctx))
             timer.daemon = True
             timer.start()
+
+        def _heartbeat_loop() -> None:
+            interval = max(0.02, min(self.lease_seconds / 3.0, 5.0))
+            while not hb_stop.wait(interval):
+                if ctx.heartbeat() is None:
+                    return
+
+        hb_thread = threading.Thread(
+            target=_heartbeat_loop, daemon=True,
+            name=f"anvil-bgjob-hb-{job_id[:8]}")
+        hb_thread.start()
         try:
-            while attempt < max_attempts:
-                if ctx.expired():
-                    return
-                next_attempt = attempt + 1
-                now = now_iso()
-                with self._db() as conn:
-                    cur = conn.execute(
-                        "UPDATE background_jobs SET status=?, attempts=?, "
-                        "started_at=COALESCE(started_at, ?), updated_at=? "
-                        "WHERE id=? AND status=?",
-                        (RUNNING, next_attempt, now, now, job_id, QUEUED))
-                    conn.commit()
-                    if cur.rowcount != 1:
-                        return
-                ctx.attempt = next_attempt
-                attempt = next_attempt
-                if handler is None:
-                    self._finish_failed(
-                        job_id, next_attempt, max_attempts,
-                        f"no handler registered for kind {kind!r}", ctx)
-                    return
+            if handler is None:
                 try:
-                    result = self._invoke(handler, ctx, payload)
-                except Exception as exc:  # noqa: BLE001
-                    if (ctx.timed_out_event.is_set()
-                            or (ctx.deadline_monotonic is not None
-                                and time.monotonic() >= ctx.deadline_monotonic)):
-                        self._expire_job(job_id, ctx)
-                        return
-                    if self._finish_failed(
-                            job_id, next_attempt, max_attempts,
-                            f"{type(exc).__name__}: {exc}", ctx):
-                        # Transient failure and retries remain: loop again.
-                        if self.retry_delay > 0:
-                            if ctx.cancel_event.wait(self.retry_delay):
-                                return
-                        continue
-                    return
+                    with self._db() as conn:
+                        outcome = work_queue.fail(
+                            conn, claim,
+                            error=f"no handler registered for kind {kind!r}",
+                            max_attempts=max_attempts,
+                            retry_base=self.retry_delay,
+                            retry_cap=self.retry_delay, commit=True)
+                    retry_delay_timer = self._retry_delay_from(outcome)
+                except work_queue.ClaimLostError:
+                    logger.info("background job %s claim lost", job_id)
+                return
+            try:
+                result = self._invoke(handler, ctx, payload)
+            except Exception as exc:  # noqa: BLE001
                 if (ctx.timed_out_event.is_set()
                         or (ctx.deadline_monotonic is not None
                             and time.monotonic() >= ctx.deadline_monotonic)):
                     self._expire_job(job_id, ctx)
                     return
-                with self._db() as conn:
-                    conn.execute(
-                        "UPDATE background_jobs SET status=?, result_json=?, "
-                        "error=NULL, finished_at=?, updated_at=? "
-                        "WHERE id=? AND status=?",
-                        (SUCCEEDED, _dumps(result), now_iso(), now_iso(),
-                         job_id, RUNNING))
-                    conn.commit()
+                if ctx.cancel_event.is_set():
+                    return
+                error = f"{type(exc).__name__}: {exc}"
+                try:
+                    with self._db() as conn:
+                        outcome = work_queue.fail(
+                            conn, ctx.claim, error=error,
+                            max_attempts=max_attempts,
+                            retry_base=self.retry_delay,
+                            retry_cap=self.retry_delay, commit=True)
+                    retry_delay_timer = self._retry_delay_from(outcome)
+                except work_queue.ClaimLostError:
+                    logger.info(
+                        "background job %s claim lost before failure recorded",
+                        job_id)
                 return
+            if (ctx.timed_out_event.is_set()
+                    or (ctx.deadline_monotonic is not None
+                        and time.monotonic() >= ctx.deadline_monotonic)):
+                self._expire_job(job_id, ctx)
+                return
+            if ctx.lost_event.is_set():
+                return
+            try:
+                with self._db() as conn:
+                    work_queue.complete(
+                        conn, ctx.claim, status=SUCCEEDED, result=result,
+                        values={"error": None}, commit=True)
+            except work_queue.ClaimLostError:
+                logger.info(
+                    "background job %s late result ignored (claim lost)", job_id)
         except Exception:  # noqa: BLE001 —— worker must never die
             logger.exception("background job %s crashed", job_id)
             self._mark_failed(job_id, "background job worker crashed")
         finally:
+            hb_stop.set()
+            if hb_thread is not None:
+                hb_thread.join(timeout=1.0)
             if timer is not None:
                 timer.cancel()
+            self._unschedule(job_id)
+            if retry_delay_timer is not None and not self._shutdown:
+                self._schedule(job_id, delay=retry_delay_timer)
+
+    @staticmethod
+    def _retry_delay_from(outcome: dict | None) -> float | None:
+        if not outcome or str(outcome.get("status") or "") != QUEUED:
+            return None
+        due = parse_utc(outcome.get("next_available_at"))
+        now_dt = parse_utc(now_iso())
+        if due is None or now_dt is None:
+            return 0.0
+        return max(0.0, (due - now_dt).total_seconds())
 
     @staticmethod
     def _invoke(handler: Callable[..., Any], ctx: JobContext,
@@ -600,38 +832,13 @@ class BackgroundJobManager:
             return handler(*args)
         return handler(ctx, payload)
 
-    def _finish_failed(
-        self,
-        job_id: str,
-        attempt: int,
-        max_attempts: int,
-        error: str,
-        ctx: JobContext,
-    ) -> bool:
-        """Record a failed attempt. Returns True when a retry will follow."""
-        now = now_iso()
-        if ctx.timed_out_event.is_set():
-            return False
-        retry = attempt < max_attempts and not ctx.cancel_event.is_set()
-        status = QUEUED if retry else FAILED
-        with self._db() as conn:
-            cur = conn.execute(
-                "UPDATE background_jobs SET status=?, error=?, "
-                "result_json=CASE WHEN ?=? THEN NULL ELSE result_json END, "
-                "finished_at=CASE WHEN ?=? THEN NULL ELSE ? END, updated_at=? "
-                "WHERE id=? AND status IN ('queued','running')",
-                (status, error, status, QUEUED, status, QUEUED, now, now, job_id))
-            conn.commit()
-            if cur.rowcount == 0:
-                return False
-        return retry
-
     def _mark_failed(self, job_id: str, error: str) -> None:
         now = now_iso()
         try:
             with self._db() as conn:
                 conn.execute(
                     "UPDATE background_jobs SET status=?, error=?, finished_at=?, "
+                    "claim_token=NULL, heartbeat_at=NULL, lease_expires_at=NULL, "
                     "updated_at=? WHERE id=? AND status IN ('queued','running')",
                     (FAILED, error, now, now, job_id))
                 conn.commit()
@@ -643,21 +850,23 @@ class BackgroundJobManager:
             return
         ctx.timed_out_event.set()
         ctx.cancel_event.set()
-        now = now_iso()
         message = f"job timeout after {ctx.timeout_seconds}s"
+        if ctx.claim is None:
+            return
         try:
             with self._db() as conn:
-                conn.execute(
-                    "UPDATE background_jobs SET status=?, error=?, "
-                    "result_json=NULL, finished_at=?, updated_at=? "
-                    "WHERE id=? AND status IN ('queued','running')",
-                    (TIMED_OUT, message, now, now, job_id))
-                conn.commit()
+                work_queue.complete(
+                    conn, ctx.claim, status=TIMED_OUT, error=message,
+                    commit=True)
+        except work_queue.ClaimLostError:
+            logger.debug("job %s timeout could not override fenced row", job_id,
+                         exc_info=True)
         except sqlite3.Error:
             logger.debug("failed to mark job %s timed out", job_id, exc_info=True)
 
     def shutdown(self, *, wait: bool = False) -> None:
         self._shutdown = True
+        _unregister_manager(self)
         self._executor.shutdown(wait=wait, cancel_futures=False)
 
 

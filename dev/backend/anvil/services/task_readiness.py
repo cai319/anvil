@@ -90,6 +90,39 @@ def _board_blockers(conn: sqlite3.Connection, task_id: str, *,
     ]
 
 
+def _task_wait_blockers(conn: sqlite3.Connection,
+                        task_id: str) -> list[ReadinessBlocker]:
+    """Pre-execution human waits derived by the Wait Catalog (#477).
+
+    Clarification and pending planning drafts are human-only L1 gates: the task
+    must not enter final review while either is still waiting. Workflow and
+    final-review waits are handled by their own phases/read models.
+    """
+    from . import wait_catalog
+
+    blockers: list[ReadinessBlocker] = []
+    seen: set[str] = set()
+    for source, label in (("clarification", "clarification"),
+                          ("board_draft", "plan draft")):
+        for entry in wait_catalog.entries_for_source(
+                conn, source, task_ids=[task_id]):
+            if not entry.signal or not entry.derived_awaiting:
+                continue
+            if entry.signal in seen:
+                continue
+            seen.add(entry.signal)
+            blockers.append(_blocker(
+                "awaiting_human",
+                f"task {task_id} is waiting on human {label} "
+                f"({entry.signal})",
+                task_id=task_id,
+                source=entry.source,
+                signal=entry.signal,
+                waiting_since=entry.since,
+            ))
+    return blockers
+
+
 def _pending_child_blocker(conn: sqlite3.Connection, task_id: str,
                            workflow_id: str | None):
     child = _pending_child(conn, task_id, workflow_id)
@@ -203,6 +236,7 @@ def evaluate_task_readiness(
                 "task_not_in_progress",
                 f"task {task_id} is not in progress",
                 task_id=task_id, status=task["status"]))
+        blockers.extend(_task_wait_blockers(conn, task_id))
         blockers.extend(_child_and_board_blockers(
             conn, task_id, scoped_id, require_decided=False))
         if latest is not None and latest["status"] != "done":

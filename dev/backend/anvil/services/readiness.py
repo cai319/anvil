@@ -578,6 +578,20 @@ def _busy_role_occupancy(conn: sqlite3.Connection, units: list[dict], *,
     return role_busy
 
 
+def awaiting_human_ids(conn: sqlite3.Connection, workflow_id: str,
+                       units: Iterable[Mapping]) -> set[str]:
+    """Pending unit ids blocked by a human wait (unit authority + Wait Catalog)."""
+    normalized = [normalize_unit(unit) for unit in units]
+    ids = {str(unit["id"]) for unit in normalized if unit.get("awaiting_human")}
+    pending_ids = [str(unit["id"]) for unit in normalized
+                   if str(unit.get("status") or "pending") == "pending"]
+    from . import wait_catalog
+
+    ids |= wait_catalog.awaiting_human_step_ids(
+        conn, workflow_id, pending_ids)
+    return ids
+
+
 def workflow_readiness(conn: sqlite3.Connection, workflow_id: str, *,
                        steps: Iterable[Mapping] | None = None,
                        now: datetime | str | None = None,
@@ -600,8 +614,8 @@ def workflow_readiness(conn: sqlite3.Connection, workflow_id: str, *,
         conn, normalized, include_active_runs=include_active_runs)
     return evaluate(
         normalized, now=now, role_busy=role_busy,
-        awaiting_human={unit["id"] for unit in normalized
-                        if unit.get("awaiting_human")})
+        awaiting_human=awaiting_human_ids(conn, workflow_id, normalized))
+
 
 def load_cycle_order(conn: sqlite3.Connection, workflow_id: str) -> list[str]:
     """Cycle order for Lane sequencing: canonical insertion order first."""
@@ -639,8 +653,7 @@ def slice_readiness(conn: sqlite3.Connection, workflow_id: str,
     return evaluate(
         units, now=now, cycle_order=load_cycle_order(conn, workflow_id),
         role_busy=role_busy,
-        awaiting_human={unit["id"] for unit in units
-                        if unit.get("awaiting_human")})
+        awaiting_human=awaiting_human_ids(conn, workflow_id, units))
 
 
 def workflow_slice_readiness(
@@ -664,6 +677,7 @@ def workflow_slice_readiness(
         for key in (str(row.get("slice_id") or row.get("step_id")),)
         if key in verdicts
     }
+
 
 def downstream_ids(units: Iterable[Mapping], roots: Iterable[str], *,
                    cycle_order: Iterable[str] | None = None) -> list[str]:
@@ -723,8 +737,9 @@ __all__ = [
     "AWAITING_HUMAN", "BLOCKED_REASONS", "BUDGET", "Blocked",
     "CYCLE_GATE", "DEPENDENCY", "FAILED_DEPENDENCY", "FAILED_STATUSES",
     "LANE_BARRIER", "RETRY_BACKOFF", "ROLE_BUSY", "RUNTIME_BUSY", "Ready",
-    "Readiness", "active_busy_roles", "annotate_steps", "downstream_ids",
-    "evaluate", "lane_predecessors", "load_cycle_order", "load_slice_units", "load_step_units",
+    "Readiness", "active_busy_roles", "annotate_steps", "awaiting_human_ids",
+    "downstream_ids", "evaluate", "lane_predecessors", "load_cycle_order",
+    "load_slice_units", "load_step_units",
     "normalize_unit", "readiness", "slice_readiness", "workflow_readiness",
     "workflow_slice_readiness",
 ]

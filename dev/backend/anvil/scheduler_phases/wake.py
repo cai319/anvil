@@ -26,6 +26,23 @@ logger = logging.getLogger("anvil.scheduler")
 class WakePhases:
     def _flush_wake_requests(self, conn) -> None:
         """投递服务层登记的唤醒请求；目标解析与 spawn 能力都只在调度器里。"""
+        # #487: scheduler only drives periodic reconcile of every durable work
+        # queue (claim-token/lease expiry + due background jobs) once per tick.
+        try:
+            from ..services import work_queue
+            work_queue.reconcile_all(conn, commit=True)
+        except Exception:  # noqa: BLE001 —— reconcile failure must not block wake
+            logger.exception("durable work queue reconcile failed")
+        mgr = getattr(self, "background_jobs", None)
+        if mgr is None:
+            from ..services import background_jobs as background_jobs_service
+            mgr = background_jobs_service.manager_for_path(
+                getattr(self, "db_path", None))
+        if mgr is not None and hasattr(mgr, "reconcile"):
+            try:
+                mgr.reconcile()
+            except Exception:  # noqa: BLE001
+                logger.exception("background job reconcile failed")
         cutoff = (datetime.now(timezone.utc) - timedelta(
             seconds=max(1, int(config.WAKE_REQUEST_LEASE_SECONDS)))).isoformat()
         stale = wake_service.reset_stale(conn, cutoff)
@@ -43,21 +60,25 @@ class WakePhases:
                     req.get("id"), req.get("request_id") or "-")
                 try:
                     conn.rollback()
-                    wake_service.requeue(conn, int(req["id"]), "delivery error")
+                    wake_service.requeue(
+                        conn, int(req["id"]), "delivery error",
+                        claim=req.get("_claim"))
                     conn.commit()
                 except sqlite3.Error:
                     pass
 
     def _deliver_wake_request(self, conn, req: dict) -> None:
         req_id = int(req["id"])
-        cur = conn.execute(
-            "UPDATE wake_requests SET status='processing', claimed_at=? "
-            "WHERE id=? AND status='pending'", (now_iso(), req_id))
-        conn.commit()
-        if cur.rowcount != 1:
-            return  # 另一个调度器实例已领取
-        if int(req.get("attempts") or 0) >= config.WAKE_REQUEST_MAX_ATTEMPTS:
-            wake_service.mark(conn, req_id, "failed", "max delivery attempts")
+        claim = wake_service.claim(
+            conn, req_id, worker_id="scheduler",
+            lease_seconds=config.WAKE_REQUEST_LEASE_SECONDS)
+        if claim is None:
+            return  # 另一个调度器实例已领取或尚未到期
+        req["_claim"] = claim
+        req["attempts"] = claim.attempt
+        if claim.attempt > config.WAKE_REQUEST_MAX_ATTEMPTS:
+            wake_service.mark(
+                conn, req_id, "failed", "max delivery attempts", claim=claim)
             conn.commit()
             return
         marker = f"wake-request #{req_id}"
@@ -70,6 +91,19 @@ class WakePhases:
         else:
             self._deliver_task_wake(conn, req, marker)
 
+    @staticmethod
+    def _wake_mark(conn, req: dict, status: str,
+                   detail: str | None = None) -> bool:
+        return wake_service.mark(
+            conn, int(req["id"]), status, detail, claim=req.get("_claim"))
+
+    @staticmethod
+    def _wake_requeue(conn, req: dict, detail: str | None = None, *,
+                      next_available_at: str | None = None) -> bool:
+        return wake_service.requeue(
+            conn, int(req["id"]), detail, claim=req.get("_claim"),
+            next_available_at=next_available_at)
+
     def _retry_or_persist_note(self, conn, req: dict, run: dict,
                                marker: str) -> None:
         """目标仍 running：持久化 note，保留 pending 重试到可投递状态。
@@ -79,11 +113,11 @@ class WakePhases:
         req_id = int(req["id"])
         dispatch_service.append_wake_note(
             conn, run["id"], req["note"], once_marker=marker)
-        attempts = int(req.get("attempts") or 0) + 1
+        attempts = int(req.get("attempts") or 0)
         if attempts >= config.WAKE_REQUEST_MAX_ATTEMPTS:
-            wake_service.mark(conn, req_id, "done", "run running; note persisted")
+            self._wake_mark(conn, req, "done", "run running; note persisted")
         else:
-            wake_service.requeue(conn, req_id, "run running; retrying")
+            self._wake_requeue(conn, req, "run running; retrying")
         conn.commit()
 
     def _deliver_step_wake(self, conn, req: dict, marker: str) -> None:
@@ -91,7 +125,7 @@ class WakePhases:
         req_id = int(req["id"])
         wf = workflow_service.get_workflow(conn, req["workflow_id"])
         if wf is None or wf["status"] != "running":
-            wake_service.mark(conn, req_id, "skipped", "workflow not running")
+            self._wake_mark(conn, req, "skipped", "workflow not running")
             conn.commit()
             return
         task_row = conn.execute(
@@ -100,14 +134,14 @@ class WakePhases:
             (req["workflow_id"],)).fetchone()
         if (task_row is None or task_row["status"] in ("done", "closed")
                 or task_row["archived_at"]):
-            wake_service.mark(conn, req_id, "skipped", "task not active")
+            self._wake_mark(conn, req, "skipped", "task not active")
             conn.commit()
             return
         step = next((s for s in wf["steps"]
                      if s["step_id"] == req["step_id"]), None)
         if step is None or step["status"] not in ("pending", "running"):
-            wake_service.mark(
-                conn, req_id, "skipped",
+            self._wake_mark(
+                conn, req, "skipped",
                 f"step {req['step_id']} is {step['status'] if step else 'missing'}")
             conn.commit()
             return
@@ -116,8 +150,8 @@ class WakePhases:
         if slice_decisions.pending_for_slice(
                 conn, req["workflow_id"], req["step_id"]):
             self._persist_note_for_step(conn, wf, req["step_id"], req, marker)
-            wake_service.mark(conn, req_id, "done",
-                              "queued during pending decision")
+            self._wake_mark(conn, req, "done",
+                            "queued during pending decision")
             conn.commit()
             return
         if step["status"] == "pending":
@@ -128,11 +162,11 @@ class WakePhases:
             if retry is not None and retry["next_retry_at"]:
                 if str(retry["next_retry_at"]) > now_iso():
                     # advance would skip on backoff and the wake would be lost.
-                    wake_service.requeue(conn, req_id, "step retry backoff")
+                    self._wake_requeue(conn, req, "step retry backoff")
                     conn.commit()
                     return
             # 新 run 由 advance 创建，续跑头会带上 child task 等待状态。
-            wake_service.mark(conn, req_id, "done", "step pending; advance")
+            self._wake_mark(conn, req, "done", "step pending; advance")
             conn.commit()
             self._advance_workflows(conn)
             return
@@ -148,7 +182,7 @@ class WakePhases:
                 "ORDER BY started_at DESC LIMIT 1",
                 (req["workflow_id"], req["step_id"])).fetchone()
         if run is not None and run["status"] in ("submitted", "reviewing"):
-            wake_service.mark(conn, req_id, "skipped", "run is in HITL review")
+            self._wake_mark(conn, req, "skipped", "run is in HITL review")
             conn.commit()
             return
         if run is None or run["status"] not in (
@@ -158,7 +192,7 @@ class WakePhases:
             step_recovery.requeue_step(
                 conn, req["workflow_id"], req["step_id"],
                 cause=step_recovery.ORPHANED_RUN)
-            wake_service.mark(conn, req_id, "done", "step reset to pending")
+            self._wake_mark(conn, req, "done", "step reset to pending")
             conn.commit()
             self._advance_workflows(conn)
             return
@@ -168,25 +202,27 @@ class WakePhases:
         # 旧 workflow 的 role+slice_key 等待（#10 迁移前保留最小兼容）。
         # 新 slice 级决策优先，且等待只作用于当前 slice / 本次 execution。
         # 不唤醒（HITL 优先），但把结果 note 留在 run 上，human 回复后一起送达。
-        if tasks_service.waiting_for_human(
-                conn, wf["task_id"], req["role_slug"], req.get("slice_key"),
-                step_id=req.get("step_id"),
-                since=run["started_at"] if run is not None else None):
+        from ..services import wait_catalog
+        if run is not None and wait_catalog.run_wait_fact(
+                conn, {**dict(run), "task_id": run["task_id"] or wf["task_id"],
+                       "step_id": run["step_id"] or req.get("step_id"),
+                       "cycle_key": run["cycle_key"] or req.get("slice_key")}
+        ).waiting_for_human:
             if run is not None:
                 dispatch_service.append_wake_note(
                     conn, run["id"], req["note"], once_marker=marker)
-            wake_service.mark(conn, req_id, "done",
-                              "queued while waiting for human")
+            self._wake_mark(conn, req, "done",
+                            "queued while waiting for human")
             conn.commit()
             return
         dispatch_service.append_wake_note(
             conn, run["id"], req["note"], once_marker=marker)
         conn.commit()
         if not self._pump(run["id"], "wake" if run["status"] == "created" else "resume"):
-            wake_service.requeue(conn, req_id, "pump failed")
+            self._wake_requeue(conn, req, "pump failed")
             conn.commit()
             return
-        wake_service.mark(conn, req_id, "done", f"delivered to run {run['id']}")
+        self._wake_mark(conn, req, "done", f"delivered to run {run['id']}")
         conn.commit()
 
     def _persist_note_for_step(self, conn, wf: dict, step_id: str,
@@ -213,25 +249,25 @@ class WakePhases:
         req_id = int(req["id"])
         task = tasks_service.get(conn, req["task_id"])
         if task is None or task["status"] in ("done", "closed"):
-            wake_service.mark(conn, req_id, "skipped", "task not active")
+            self._wake_mark(conn, req, "skipped", "task not active")
             conn.commit()
             return
         # 先按任务状态门禁：in_review 的返工唤醒不能把 HITL run 拉回执行。
         if task["status"] not in ("todo", "in_progress"):
-            wake_service.mark(
-                conn, req_id, "skipped", f"task is {task['status']}")
+            self._wake_mark(
+                conn, req, "skipped", f"task is {task['status']}")
             conn.commit()
             return
         role = req["role_slug"]
         assignees = task.get("assignees") or []
         if role not in assignees and task.get("assignee") != role:
-            wake_service.mark(conn, req_id, "skipped", f"role {role} not assigned")
+            self._wake_mark(conn, req, "skipped", f"role {role} not assigned")
             conn.commit()
             return
         from ..services import roles as roles_service
         role_row = roles_service.get(conn, role)
         if role_row is None or not role_row.get("enabled", True):
-            wake_service.mark(conn, req_id, "skipped", f"role {role} disabled")
+            self._wake_mark(conn, req, "skipped", f"role {role} disabled")
             conn.commit()
             return
         task_id = req["task_id"]
@@ -242,8 +278,8 @@ class WakePhases:
                 status="running")
 
         def _mark_blocked(outcome):
-            wake_service.mark(
-                conn, req_id, "pending",
+            self._wake_requeue(
+                conn, req,
                 "deferred by governance: "
                 f"{outcome.reason or outcome.blocked_by or 'blocked'}")
             conn.commit()
@@ -251,7 +287,7 @@ class WakePhases:
         run = runs_service.find_active_run(conn, task_id, role)
         if run is not None:
             if run["status"] in ("submitted", "reviewing"):
-                wake_service.mark(conn, req_id, "skipped", "run is in HITL review")
+                self._wake_mark(conn, req, "skipped", "run is in HITL review")
                 conn.commit()
                 return
             if run["status"] == "running":
@@ -264,17 +300,16 @@ class WakePhases:
                         wake_note=req["note"], wake_note_once_marker=marker,
                     ),
                 )
-                attempts = int(req.get("attempts") or 0) + 1
+                attempts = int(req.get("attempts") or 0)
                 if attempts >= config.WAKE_REQUEST_MAX_ATTEMPTS:
-                    wake_service.mark(
-                        conn, req_id, "done", "run running; note persisted")
+                    self._wake_mark(
+                        conn, req, "done", "run running; note persisted")
                 else:
-                    wake_service.requeue(conn, req_id, "run running; retrying")
+                    self._wake_requeue(conn, req, "run running; retrying")
                 conn.commit()
                 return
-            if tasks_service.waiting_for_human(
-                    conn, task_id, role, run.get("cycle_key"),
-                    step_id=run.get("step_id"), since=run.get("started_at")):
+            from ..services import wait_catalog
+            if wait_catalog.run_wait_fact(conn, run).waiting_for_human:
                 step_less_admission.admit_and_wake(
                     conn,
                     step_less_admission.AdmissionRequest(
@@ -285,19 +320,19 @@ class WakePhases:
                         wake_note=req["note"], wake_note_once_marker=marker,
                     ),
                 )
-                wake_service.mark(conn, req_id, "done",
-                                  "queued while waiting for human")
+                self._wake_mark(conn, req, "done",
+                                "queued while waiting for human")
                 conn.commit()
                 return
             event = "wake" if run["status"] == "created" else "resume"
 
             def _reused_pumped(admitted, outcome):
-                wake_service.mark(
-                    conn, req_id, "done",
+                self._wake_mark(
+                    conn, req, "done",
                     f"delivered to run {admitted['id']}")
 
             def _reused_failed(admitted, outcome, exc):
-                wake_service.requeue(conn, req_id, "pump failed")
+                self._wake_requeue(conn, req, "pump failed")
 
             outcome = step_less_admission.admit_and_wake(
                 conn,
@@ -322,10 +357,10 @@ class WakePhases:
             detail = (f"delivered to run {admitted['id']}"
                       if outcome.reused
                       else f"created run {admitted['id']}")
-            wake_service.mark(conn, req_id, "done", detail)
+            self._wake_mark(conn, req, "done", detail)
 
         def _created_failed(admitted, outcome, exc):
-            wake_service.requeue(conn, req_id, "pump failed after create")
+            self._wake_requeue(conn, req, "pump failed after create")
 
         def _pump_admitted(admitted, _event):
             event = ("wake" if str(admitted.get("status") or "") == "created"

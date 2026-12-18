@@ -590,6 +590,8 @@ def create_app(
     if bg_manager is not None and hasattr(bg_manager, "set_runtime_provider"):
         bg_manager.set_runtime_provider(lambda: app.state)
     app.state.background_jobs = bg_manager
+    if scheduler is not None and hasattr(scheduler, "background_jobs"):
+        scheduler.background_jobs = bg_manager
 
     @app.exception_handler(PoolTimeoutError)
     async def _db_pool_timeout_handler(

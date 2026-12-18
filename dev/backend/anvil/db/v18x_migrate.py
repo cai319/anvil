@@ -216,7 +216,27 @@ def _ensure_target_schema(conn: sqlite3.Connection) -> None:
     if "workflows" in existing:
         _add_column(conn, "workflows", "request_id TEXT")
     if "wake_requests" in existing:
-        _add_column(conn, "wake_requests", "request_id TEXT")
+        for column in (
+                "request_id TEXT", "updated_at TEXT", "idempotency_key TEXT",
+                "max_attempts INTEGER NOT NULL DEFAULT 24",
+                "claim_token TEXT", "fence INTEGER NOT NULL DEFAULT 0",
+                "heartbeat_at TEXT", "lease_expires_at TEXT",
+                "next_available_at TEXT"):
+            _add_column(conn, "wake_requests", column)
+    if "run_deliveries" in existing:
+        for column in (
+                "idempotency_key TEXT",
+                "max_attempts INTEGER NOT NULL DEFAULT 3",
+                "claim_token TEXT", "fence INTEGER NOT NULL DEFAULT 0",
+                "heartbeat_at TEXT", "lease_expires_at TEXT",
+                "next_available_at TEXT"):
+            _add_column(conn, "run_deliveries", column)
+    if "background_jobs" in existing:
+        for column in (
+                "claim_token TEXT", "fence INTEGER NOT NULL DEFAULT 0",
+                "heartbeat_at TEXT", "lease_expires_at TEXT",
+                "next_available_at TEXT"):
+            _add_column(conn, "background_jobs", column)
     # v1.81 #281: draft brief version for approval compare (additive).
     if "board_drafts" in existing:
         _add_column(conn, "board_drafts", "brief_version INTEGER")

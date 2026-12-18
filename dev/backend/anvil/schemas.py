@@ -2269,6 +2269,7 @@ class SystemMetricsOut(BaseModel):
     sse: SystemSseOut = Field(default_factory=SystemSseOut)
     delivery_queue: SystemDeliveryQueueOut = Field(
         default_factory=SystemDeliveryQueueOut)
+    work_queue: dict[str, Any] = Field(default_factory=dict)
     slo: SystemSloOut = Field(default_factory=SystemSloOut)
     database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)
     graph_database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)

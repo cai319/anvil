@@ -359,12 +359,8 @@ def _return_state(conn: sqlite3.Connection, row: dict) -> tuple[bool | None, str
         return None, "return_run_busy"
     # 原 run 正在等人类确认时不能被派遣回切 resume，否则会绕过 HITL。
     # 新 slice 级 pending 决策优先；旧 role+cycle 等待按当前 slice/execution 收窄。
-    from . import slice_decisions as decision_service
-    if decision_service.pending_for_run(conn, dict(run)):
-        return False, "return_run_waiting_human"
-    if tasks_service.waiting_for_human(
-            conn, run["task_id"], run["role_slug"], run["cycle_key"],
-            step_id=run["step_id"], since=run["started_at"]):
+    from . import wait_catalog
+    if wait_catalog.run_wait_fact(conn, dict(run)).waiting_for_human:
         return False, "return_run_waiting_human"
     sid = str(run["native_session_id"] or "")
     if sid and not sid.startswith("rs:"):
@@ -900,12 +896,8 @@ def _context_return_valid(conn: sqlite3.Connection, ret: sqlite3.Row,
         (ret["role_slug"], ret_key)).fetchone()
     if slot is None:
         return False
-    from . import slice_decisions as decision_service
-    if decision_service.pending_for_run(conn, dict(ret)):
-        return False
-    if tasks_service.waiting_for_human(
-            conn, ret["task_id"], ret["role_slug"], ret["cycle_key"],
-            step_id=ret["step_id"], since=ret["started_at"]):
+    from . import wait_catalog
+    if wait_catalog.run_wait_fact(conn, dict(ret)).waiting_for_human:
         return False
     return True
 

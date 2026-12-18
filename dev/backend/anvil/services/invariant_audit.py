@@ -58,6 +58,8 @@ _WAIT_SWEPT_SOURCES: tuple[str, ...] = (
     "acceptance",
     "gate",
     "finding_board",
+    "board_draft",
+    "clarification",
     "mention_reply",
 )
 _WAIT_PRODUCER_SOURCES: tuple[str, ...] = ("rework_escalation",)
@@ -76,6 +78,10 @@ _SIGNAL_SOURCES: dict[str, frozenset[str]] = {
     "legacy_mention": frozenset({"mention_reply"}),
     "findings": frozenset({"finding_board"}),
     "rework_escalation": frozenset({"rework_escalation"}),
+    "clarification": frozenset({"clarification"}),
+    "plan_draft": frozenset({"board_draft"}),
+    "task_review": frozenset({"task_review"}),
+    "delegation": frozenset({"delegation"}),
 }
 
 _ACTIVE_ATTEMPT_STATUSES = frozenset(run_status.ACTIVE_RUN_STATUSES)
@@ -624,11 +630,13 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
                               task_id: str | None,
                               violations: list[dict],
                               audited: dict) -> None:
-    from . import human_todo_sources, human_wait
+    from . import human_todo_sources, wait_catalog
 
     has_filter = bool(workflow_id or task_id)
     scope_wids = {str(wf["id"]) for wf in workflows}
     scope_tids = {str(wf["task_id"]) for wf in workflows if wf.get("task_id")}
+    if task_id:
+        scope_tids.add(str(task_id))
     caches: dict = {}
 
     # 1) Derive the authoritative swept wait predicates.
@@ -722,6 +730,38 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
             reason=f"todo_without_wait_predicate:{source}:{todo['action']}",
             evidence={"todo_id": str(todo["id"]), "source": source}))
 
+    # 4b) Producer-owned Wait Catalog waits (rework escalation) must point at
+    # a matching open todo. Swept sources are already covered above through
+    # their derived drafts; suspended is a generic container without a card.
+    from . import wait_catalog
+
+    for entry in wait_catalog.entries_for_source(conn, "rework_escalation"):
+        if not entry.signal:
+            continue
+        if has_filter and not (
+                (entry.workflow_id and entry.workflow_id in scope_wids)
+                or (entry.task_id and entry.task_id in scope_tids)):
+            continue
+        key = (entry.object_type, str(entry.object_id), entry.action)
+        if key in open_by_key or key in derived:
+            continue
+        violations.append(_violation(
+            "wait_human_todo_mismatch",
+            object_type=entry.object_type,
+            object_id=str(entry.object_id),
+            workflow_id=entry.workflow_id,
+            task_id=entry.task_id,
+            reason=(
+                f"wait_fact_without_human_todo:{entry.signal}"),
+            evidence={
+                "source": entry.source,
+                "object_id": str(entry.object_id),
+                "action": entry.action,
+                "expected_key": (
+                    f"{entry.object_type}::{entry.object_id}::"
+                    f"{entry.action}"),
+            }))
+
     # 5) Waiting facts must point at a matching open HumanTodo.
     task_status: dict[str, str] = {}
     for wf in workflows:
@@ -739,8 +779,8 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
         if task_status[tid] not in ("in_progress", "in_review"):
             continue
         wid = str(wf["id"])
-        wf_fact = human_wait.workflow_wait_fact(conn, wid, task_id=tid)
-        step_facts = human_wait.step_wait_facts(conn, wid)
+        wf_fact = wait_catalog.workflow_wait_fact(conn, wid, task_id=tid)
+        step_facts = wait_catalog.step_wait_facts(conn, wid)
         if wf_fact.waiting_for_human:
             audited["wait_facts"] = audited.get("wait_facts", 0) + 1
             sources = _SIGNAL_SOURCES.get(

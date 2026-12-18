@@ -46,11 +46,11 @@ def _workflow_waiting_human(conn: sqlite3.Connection, workflow_id: str,
     故意不适用于 running workflow，因此不会豁免尾部 workflow。任务已结束或
     归档时不豁免，避免等待中的 workflow 永久残留。
     """
-    from . import human_wait
+    from . import wait_catalog
 
-    return human_wait.workflow_awaiting_human(
+    return wait_catalog.workflow_awaiting_human(
         conn, workflow_id, task_id,
-        signals=human_wait.RECONCILE_SIGNALS).awaiting
+        signals=wait_catalog.RECONCILE_SIGNALS).awaiting
 
 
 def _parse(value) -> datetime | None:
