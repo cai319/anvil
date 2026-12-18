@@ -35,6 +35,7 @@ from .v18x_expand import (
     _entry_from_cycle_spec,
     _hid,
     _json,
+    _slice_values_for_step,
     ensure_execution_expand,
 )
 from .v18x_inbox import ensure_inbox_expand
@@ -841,7 +842,8 @@ def _build_slices(index: _SourceIndex, plan: dict) -> None:
             if loop_id:
                 for blocker in spec.get("blocked_by") or []:
                     blocked_by.append(index.cycle_id(wid, loop_id, str(blocker)))
-            plan["slices"].append({
+            values = _slice_values_for_step(wid, row)
+            values.update({
                 "id": _hid("wfs_", wid, step_id),
                 "workflow_id": wid,
                 "slice_id": step_id,
@@ -853,32 +855,14 @@ def _build_slices(index: _SourceIndex, plan: dict) -> None:
                 "slice_kind": slice_kind,
                 "slice_index": slice_index,
                 "is_entry_slice": is_entry,
-                "title": str(row.get("title") or step_id),
-                "role_slug": str(row.get("role_slug") or ""),
-                "meeple_key": None,
-                "role_binding_source": "workflow",
-                "instructions": row.get("instructions"),
-                "entry_json": _entry_from_cycle_spec(row.get("cycle_spec_json")),
-                "acceptance_json": _json(row.get("acceptance_json"), []),
-                "depends_on_json": _json(row.get("depends_on_json"), []),
-                "definition_depends_on_json": _json(
-                    row.get("depends_on_json"), []),
                 "cycle_blocked_by_json": json.dumps(
                     blocked_by, ensure_ascii=False),
-                "verifier_role": row.get("reviewer"),
-                "contract": row.get("contract"),
-                "gate": int(row.get("gate") or 0),
-                "subagent_hint": int(row.get("subagent_hint") or 0),
-                "status": str(row.get("status") or "pending"),
-                "run_id": row.get("run_id"),
-                "lease_id": row.get("lease_id"),
-                "fence_token": int(row.get("fence_token") or 0),
                 "created_at": str(row.get("created_at")
                                   or row.get("updated_at") or _STABLE_TS),
                 "updated_at": str(row.get("updated_at")
                                   or row.get("created_at") or _STABLE_TS),
             })
-
+            plan["slices"].append(values)
 
 def _parse_ts(value: str) -> datetime | None:
     try:

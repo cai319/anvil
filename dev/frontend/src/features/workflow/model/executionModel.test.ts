@@ -326,3 +326,34 @@ describe("execution board shares slices read-model fields", () => {
     expect(view.execution.cycles).toEqual([]);
   });
 });
+
+describe("canonical Slice lifecycle and readiness (#474)", () => {
+  it("exposes derived ready/blocked reason and lifecycle fields", () => {
+    const view = board([], [slice({
+      slice_id: "S2",
+      step_id: "S2",
+      logical_step_id: null,
+      cycle_id: null,
+      cycle_key: null,
+      loop_item_id: null,
+      slice_kind: "flat",
+      status: "pending",
+      ready: false,
+      blocked_reason: "dependency",
+      blocked: {
+        state: "blocked", reason: "dependency",
+        object_id: "S1", detail: "dependency=S1:pending",
+      },
+      run_id: null,
+    })]);
+    const row = view.standalone[0];
+    expect(row.sliceId).toBe("S2");
+    expect(row.status).toBe("pending");
+    expect(row.ready).toBe(false);
+    expect(row.blockedReason).toBe("dependency");
+    expect(row.blocked).toMatchObject({
+      reason: "dependency", objectId: "S1",
+    });
+    expect(row.runId).toBeNull();
+  });
+});

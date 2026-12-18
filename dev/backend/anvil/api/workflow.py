@@ -1,6 +1,8 @@
 """Workflow endpoints: read models and thin mutation adapters (#486)."""
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from .. import services
@@ -435,12 +437,20 @@ def retry_step(wid: str, sid: str, request: Request, conn=Depends(get_db),
 @router.get("/workflows/{wid}/flat-slices", response_model=dict)
 def list_flat_slices(wid: str, conn=Depends(get_db),
                      auth: Auth = Depends(get_auth)):
-    rows = conn.execute(
+    rows = [dict(row) for row in conn.execute(
         "SELECT slice_id, step_id, title, role_slug, status, run_id, lease_id, "
-        "fence_token, cycle_id, logical_step_id, is_entry_slice "
-        "FROM workflow_slices WHERE workflow_id=? AND slice_kind='flat' "
-        "ORDER BY slice_id", (wid,)).fetchall()
-    return {"workflow_id": wid, "slices": [dict(row) for row in rows]}
+        "fence_token, cycle_id, logical_step_id, is_entry_slice, slice_kind, "
+        "kind, gate, decision_authority, recovery_count, failure_reason, "
+        "next_retry_at, depends_on_json, updated_at "
+        "FROM workflow_slices WHERE workflow_id=? AND cycle_id IS NULL "
+        "AND COALESCE(slice_kind,'')!='loop_header' ORDER BY slice_id",
+        (wid,)).fetchall()]
+    from ..services import readiness
+    readiness.annotate_steps(
+        rows, readiness.workflow_slice_readiness(conn, wid, rows))
+    for row in rows:
+        row["depends_on"] = json.loads(row.pop("depends_on_json", None) or "[]")
+    return {"workflow_id": wid, "slices": rows}
 
 
 @router.get("/workflows/{wid}/contract", response_model=dict)

@@ -242,6 +242,21 @@ export interface ExecutionSlice {
   depends_on: string[];
   /** Cycle 间阻塞（cycle_key）。 */
   cycle_blocked_by: string[];
+  /** #474: derived readiness for pending Slices (never persisted). */
+  ready?: boolean;
+  blocked_reason?: string | null;
+  blocked?: {
+    state?: string | null;
+    reason?: string | null;
+    object_id?: string | null;
+    detail?: string | null;
+  } | null;
+  /** #474: canonical Slice lifecycle fields. */
+  run_id?: string | null;
+  lease_id?: string | null;
+  recovery_count?: number;
+  failure_reason?: string | null;
+  next_retry_at?: string | null;
   /** #223/#226: 可用时展示，缺省为占位。 */
   working_set_id?: string | null;
   working_set_version?: number | null;

@@ -265,6 +265,16 @@ export function WorkflowGraphDetail({
                 <strong className="mono">{selectedSlice.pending_decision_id}</strong>
               </div>
             )}
+            {selectedSlice?.blocked_reason && (
+              <div className="wf-step-fact is-wide">
+                <span className="wf-step-label">阻塞原因</span>
+                <p data-blocked-reason={selectedSlice.blocked_reason}>
+                  {selectedSlice.blocked_reason}
+                  {selectedSlice.blocked?.detail
+                    ? ` · ${selectedSlice.blocked.detail}` : ""}
+                </p>
+              </div>
+            )}
             {(selectedStep.verifier_role ?? selectedStep.reviewer) && (
               <div className="wf-step-fact">
                 <span className="wf-step-label">验证者</span>

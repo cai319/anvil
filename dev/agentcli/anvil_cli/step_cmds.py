@@ -21,6 +21,106 @@ step_app = typer.Typer(help="工作流步骤（show/plan/submit/decide/escalate/
                        context_settings=HELP_CTX, epilog=STEP_EPILOG)
 app.add_typer(step_app, name="step")
 
+slice_app = typer.Typer(
+    help="只读查看 canonical Slice 生命周期与阻塞原因",
+    context_settings=HELP_CTX)
+app.add_typer(slice_app, name="slice")
+
+
+def _render_slices(out: dict) -> None:
+    slices = out.get("slices") or []
+    typer.echo(f"workflow {out.get('workflow_id') or '-'}: {len(slices)} slice(s)")
+    for sl in slices:
+        sid = sl.get("slice_id") or sl.get("step_id") or "?"
+        status = sl.get("status") or "pending"
+        ready = sl.get("ready")
+        blocked = sl.get("blocked_reason")
+        extra = ""
+        if ready is True:
+            extra = " ready=true"
+        elif blocked:
+            extra = f" ready=false blocked_reason={blocked}"
+            obj = (sl.get("blocked") or {}).get("object_id")
+            if obj:
+                extra += f" blocked_object={obj}"
+        kind = sl.get("slice_kind") or ""
+        role = sl.get("role_slug") or "-"
+        typer.echo(f"{sid:4s} {status:10s} role={role} kind={kind or '-'}{extra}")
+        details = []
+        if sl.get("cycle_id"):
+            details.append(f"cycle_id={sl.get('cycle_id')}")
+        if sl.get("logical_step_id"):
+            details.append(f"logical_step_id={sl.get('logical_step_id')}")
+        if sl.get("run_id"):
+            details.append(f"run_id={sl.get('run_id')}")
+        if details:
+            typer.echo("     " + " ".join(details))
+
+
+def _slice_query(*, cycle_id: str | None = None, slice_id: str | None = None,
+                 status: str | None = None, limit: int | None = None,
+                 offset: int | None = None) -> dict:
+    params: dict = {}
+    if cycle_id:
+        params["cycle_id"] = cycle_id
+    if slice_id:
+        params["slice_id"] = slice_id
+    if status:
+        params["status"] = status
+    if limit is not None:
+        params["limit"] = limit
+    if offset is not None:
+        params["offset"] = offset
+    return params
+
+
+@slice_app.command("list", epilog="""\b
+示例:
+  anvil slice list WF-1
+  anvil slice list WF-1 --cycle-id C1 --status pending --json
+""")
+def slice_list(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    cycle_id: str = typer.Option(None, "--cycle-id", help="按 canonical Cycle 过滤"),
+    status: str = typer.Option(None, "--status", help="按 Slice 生命周期状态过滤"),
+    limit: int = typer.Option(None, "--limit", help="分页大小"),
+    offset: int = typer.Option(None, "--offset", help="分页偏移"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """列出 canonical Slice 的生命周期与派生 readiness/阻塞原因。"""
+    out = _call(
+        "GET", f"/api/v1/workflows/{workflow_id}/execution-slices",
+        params=_slice_query(cycle_id=cycle_id, status=status,
+                            limit=limit, offset=offset))
+    if json_out:
+        _emit(out, True)
+        return
+    _render_slices(out or {})
+
+
+@slice_app.command("show", epilog="""\b
+示例:
+  anvil slice show WF-1 S1
+  anvil slice show WF-1 --slice-id S1 --json
+""")
+def slice_show(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    slice_id_arg: str = typer.Argument(None, help="Slice ID（也可用 --slice-id）"),
+    slice_id: str = typer.Option(None, "--slice-id", help="canonical Slice ID"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """查看单个 Slice 的生命周期与阻塞原因。"""
+    target = slice_id or slice_id_arg
+    if not target:
+        _usage_error("缺少 Slice ID", "传位置参数或 --slice-id。")
+    out = _call(
+        "GET", f"/api/v1/workflows/{workflow_id}/execution-slices",
+        params=_slice_query(slice_id=target))
+    if json_out:
+        _emit(out, True)
+        return
+    _render_slices(out or {})
+
 
 @step_app.command("submit", epilog="""\b
 示例:
@@ -368,6 +468,11 @@ def step_show(
         item["step_id"]: item.get("reasons") or []
         for item in dispatch.get("pending") or []
     }
+    blocked_by_step = {
+        item["step_id"]: item.get("blocked_reason")
+        for item in dispatch.get("pending") or []
+        if item.get("blocked_reason")
+    }
     for st in out.get("steps", []):
         gate = " [gate]" if st.get("gate") else ""
         kind = ""
@@ -388,5 +493,10 @@ def step_show(
             f"{st['title']}{gate}{kind}{slice_info}{rework}{on_reject}")
         if st.get("status") == "pending":
             reasons = reasons_by_step.get(st["step_id"]) or []
+            blocked = (blocked_by_step.get(st["step_id"])
+                       or st.get("blocked_reason"))
             if reasons:
-                typer.echo(f"     ↳ {'; '.join(reasons)}")
+                suffix = f"  blocked_reason={blocked}" if blocked else ""
+                typer.echo(f"     ↳ {'; '.join(reasons)}{suffix}")
+            elif blocked:
+                typer.echo(f"     ↳ blocked_reason={blocked}")

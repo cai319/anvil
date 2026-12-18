@@ -113,6 +113,24 @@ def workflow_ledger(
     typer.echo(f"replan: {replan.get('count')}  弱化: {replan.get('weakening')}")
 
 
+@workflow_app.command("slices")
+def workflow_slices(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    cycle_id: str = typer.Option(None, "--cycle-id", help="按 canonical Cycle 过滤"),
+    status: str = typer.Option(None, "--status", help="按 Slice 状态过滤"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """只读列出 canonical Slice 生命周期与阻塞原因。"""
+    from .step_cmds import _render_slices, _slice_query
+    out = _call(
+        "GET", f"/api/v1/workflows/{workflow_id}/execution-slices",
+        params=_slice_query(cycle_id=cycle_id, status=status))
+    if json_out:
+        _emit(out, True)
+        return
+    _render_slices(out or {})
+
+
 @workflow_app.command("bind-roles")
 def workflow_bind_roles(
     workflow_id: str = typer.Argument(..., help="工作流 ID"),

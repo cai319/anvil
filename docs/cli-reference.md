@@ -112,6 +112,7 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
 | `anvil task ...` | 任务：列表/创建/澄清/委派工单/验收/认领/评论/提交/归档/任务知识/交付件 |
 | `anvil step ...` | 工作流步骤：show/plan/submit/decide/escalate/replan/packet |
 | `anvil workflow ledger` | 工作流检查台账与指标报告（N_total、有效红、harness 比例等） |
+| `anvil slice list` / `slice show` | 只读查看 canonical Slice 生命周期与派生阻塞原因 |
 | `anvil workflow split-plan` | Split Planner 提交/发布 Cycle Split Plan；`split-context`/`split-plans` 只读契约 |
 | `anvil check ...` | 引擎执行的验收检查：template/run/list/show/result/logs/artifacts/cancel |
 | `anvil finding ...` | 问题板：安全 finding 的填写/提交/完成（reviewer） |
@@ -418,7 +419,13 @@ anvil step packet <wf> <step> [--json]
   `anvil task heartbeat`（它同时续租任务与当前步骤 lease）。
 - `anvil step show <wf>` 会在每个 `pending` 步骤下打印未激活原因：
   `dependency`、`retry_backoff_until`、`role_busy_step`、`active_run`、
-  `lease_held`、`governance`（冻结/预算/并发）；`ready` 表示下一轮调度即可派发。
+  `lease_held`、`governance`（冻结/预算/并发），并附带归一化的
+  `blocked_reason=<reason>`；`ready` 表示下一轮调度即可派发。
+- canonical Slice 生命周期与派生阻塞原因（`#474`，不落库）：
+  `anvil slice list <wf> [--cycle-id C1] [--status pending] [--json]`、
+  `anvil slice show <wf> <slice-id> [--json]`；`anvil workflow slices <wf>` 为等价入口。
+  Flat Step 的 Slice 无 `cycle_id`，pending 时输出 `ready=true` 或
+  `blocked_reason=<dependency|failed_dependency|lane_barrier|cycle_gate|retry_backoff|awaiting_human|role_busy|runtime_busy|budget>`。
 - `anvil step show <wf>` 还会显示待审批的增量修订（`pending_revision`）及影响摘要。
 - `plan_slices` 用 `step plan`，`decision` 用 `step decide`，普通步骤用 `step submit`。
 - 切片只描述范围/粒度/轮次，**不得指定角色或 loop 阶段**；角色由 Cindy 的 loop 模板定义。

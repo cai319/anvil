@@ -179,10 +179,6 @@ def _materialize_approved_binding(conn: sqlite3.Connection, wf: sqlite3.Row,
         if sid and role:
             workflow_state.update_step_fields(
                 conn, workflow_id, sid, {"role_slug": role}, now=now)
-            conn.execute(
-                "UPDATE workflow_slices SET role_slug=?, updated_at=? "
-                "WHERE workflow_id=? AND slice_id=?",
-                (role, now, workflow_id, sid))
         if sid and verifier:
             workflow_state.update_step_fields(
                 conn, workflow_id, sid, {"reviewer": verifier}, now=now)
@@ -202,10 +198,6 @@ def _materialize_approved_binding(conn: sqlite3.Connection, wf: sqlite3.Row,
                 workflow_state.update_steps_where(
                     conn, workflow_id, {"role_slug": body_role},
                     extra_where="body_step_id=?", extra_params=(bid,), now=now)
-                conn.execute(
-                    "UPDATE workflow_slices SET role_slug=?, updated_at=? "
-                    "WHERE workflow_id=? AND logical_step_id=?",
-                    (body_role, now, workflow_id, bid))
             if body_verifier:
                 workflow_state.update_steps_where(
                     conn, workflow_id, {"reviewer": body_verifier},
