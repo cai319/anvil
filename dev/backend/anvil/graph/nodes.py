@@ -864,13 +864,12 @@ def _deferred_to_cold_packet(conn: sqlite3.Connection, run: dict,
     if not _persistent_session(conn, effective):
         return False
     kind = _run_prompt_kind(conn, run, task)
-    if getattr(app_config, "CONTEXT_ASSEMBLER_V2", False):
-        from ..services import context_assembler
-        if kind in context_assembler.PACKET_STAGES:
-            return True
-    if getattr(app_config, "CONTEXT_PACKET_V18X", False):
-        return bool(str(run.get("step_id") or "").strip())
-    return False
+    from ..services import context_packet
+    if kind in (
+            context_packet.STAGE_PLANNING, context_packet.STAGE_CLARIFY,
+            context_packet.STAGE_STEP, context_packet.STAGE_REPLY):
+        return True
+    return bool(str(run.get("step_id") or "").strip())
 
 
 def _event_recovery_reason(state: dict | None) -> str | None:

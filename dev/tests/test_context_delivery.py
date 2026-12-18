@@ -1,12 +1,15 @@
-"""ContextDelivery facade: three builder paths, flags, handoff and manifest.
+"""ContextDelivery facade: canonical Context Packet is the only path (#482).
 
 Public seams under test:
 - ``ContextDelivery.build(conn, request)`` returns rendered text, one manifest
   result and a handoff acknowledgement;
-- legacy CIC, ``context_assembler`` and ``context_packet`` remain internal
-  adapters with existing flags/defaults and output;
-- pending handoff is injected exactly once and one manifest row is written per
-  delivery (including blocked-packet fallback).
+- every cold/warm delivery is built through ``context_packet`` by address;
+  there is no legacy CIC / assembler fallback;
+- missing required input, forbidden blocks and illegal/cross-workflow
+  addresses fail closed with an actionable error + blocked manifest/audit row;
+- pending handoff is injected exactly once and recorded as a manifest block;
+- the manifest records delivered/omitted blocks, trims, session mode,
+  recovery location and any downgrade reason.
 """
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.services import (
-    context_assembler, context_delivery, context_manifest, context_packet,
+    context_delivery, context_manifest, context_packet,
 )
 from anvil.services import roles as roles_service
 from anvil.services import tasks as tasks_service
@@ -46,7 +49,6 @@ def env(tmp_path, monkeypatch):
     (data / "agents").mkdir(parents=True)
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "DATA_DIR", data)
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", False)
     monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", True)
     monkeypatch.setattr(config, "WARM_DELTA_GENERIC", True)
     monkeypatch.setattr(config, "CONTEXT_PACKET_DEDUPE", True)
@@ -102,176 +104,16 @@ def _request(**overrides):
     return context_delivery.ContextDeliveryRequest(**base)
 
 
-# ---- legacy CIC path ------------------------------------------------------
+def _delivery():
+    return context_delivery.ContextDelivery()
 
 
-def test_legacy_cold_path_uses_cic_once_and_writes_one_manifest(
-        env, monkeypatch):
+# ---- canonical cold path --------------------------------------------------
+
+
+def test_cold_slice_path_matches_build_context_packet_and_writes_one_manifest(
+        env):
     conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", False)
-    run_id = "R-LEG"
-    task_prefix = f"当前任务 ID：{task_id}\n\n"
-    body = "LEGACYBODY 任务输入"
-
-    expected = ContextEngineMixin()._build_cic(
-        conn, "developer", task_id, run_id=run_id) + "\n\n" + task_prefix + body
-    conn.execute("DELETE FROM context_manifests")
-    conn.commit()
-
-    calls = []
-    original = context_manifest.record
-
-    def _spy(*args, **kwargs):
-        calls.append(kwargs.get("kind"))
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(context_manifest, "record", _spy)
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=run_id, task_id=task_id, cic_pending=True,
-        task_prefix=task_prefix, body=body))
-
-    assert result.path == "legacy"
-    assert result.rendered_text == expected
-    assert calls == ["cic"]
-    rows = _manifest_rows(conn)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == "cic"
-    assert result.manifest.id == rows[0]["id"]
-    assert result.manifest.status == "recorded"
-    assert result.handoff.injected is False
-    assert result.handoff.pending is False
-
-
-def test_legacy_cold_path_keeps_handoff_and_body_single_injection(env):
-    """Legacy prefix is not built by the caller: handoff injected once by facade."""
-    conn, task_id = env
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id="R-LEG-HO", task_id=task_id, cic_pending=True,
-        handoff=HANDOFF, handoff_selected_ids=(7, 8),
-        context_hint="HINT-CONTEXT\n", task_prefix="PREFIX-TASK\n",
-        body="BODY-TEXT"))
-
-    assert result.path == "legacy"
-    assert result.rendered_text.count("## 你离开任务期间的新进展") == 1
-    assert result.rendered_text.endswith("BODY-TEXT")
-    assert result.handoff.injected is True
-    assert result.handoff.pending is True
-    assert result.handoff.selected_ids == (7, 8)
-    assert len(_manifest_rows(conn)) == 1
-
-
-def test_assembler_flag_off_selects_legacy_path(env, monkeypatch):
-    conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", False)
-    _make_run(conn, task_id, run_id="R-PLAN", stage="planning")
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id="R-PLAN", task_id=task_id, cic_pending=True))
-    assert result.path == "legacy"
-    assert _manifest_rows(conn)[0]["kind"] == "cic"
-
-
-# ---- context_assembler path -----------------------------------------------
-
-
-def test_assembler_cold_path_matches_build_wake_packet(env):
-    conn, task_id = env
-    run_id = _make_run(conn, task_id, run_id="R-ASM", stage="planning")
-    kwargs = dict(
-        run_id=run_id, role="developer", task_id=task_id, stage="planning",
-        warm=False, slice_key=None, wake_note="WAKENOTE assembler")
-    expected = context_assembler.build_wake_packet(conn, **kwargs).render()
-
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=run_id, task_id=task_id, cic_pending=True,
-        wake_note="WAKENOTE assembler"))
-
-    assert result.path == "context_assembler"
-    assert result.rendered_text == expected
-    assert "WAKENOTE assembler" in result.rendered_text
-    rows = _manifest_rows(conn)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == "packet"
-    assert rows[0]["stage"] == "planning"
-    assert result.manifest.id == rows[0]["id"]
-
-
-def test_assembler_warm_path_injects_handoff_once(env):
-    conn, task_id = env
-    run_id = _make_run(
-        conn, task_id, run_id="R-WARM-ASM", stage="reply",
-        native_session_id="sess-warm")
-    expected = context_assembler.build_wake_packet(
-        conn, run_id=run_id, role="developer", task_id=task_id, stage="reply",
-        warm=True, slice_key=None, slice_id=None, wake_note="WAKENOTE warm",
-        handoff=HANDOFF).render()
-
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=run_id, task_id=task_id, cic_pending=False,
-        wake_note="WAKENOTE warm", handoff=HANDOFF,
-        handoff_selected_ids=(11, 12)))
-
-    assert result.path == "context_assembler"
-    assert result.warm is True
-    assert result.rendered_text == expected
-    assert result.rendered_text.count("## 你离开任务期间的新进展") == 1
-    assert result.handoff.injected is True
-    assert result.handoff.pending is True
-    assert result.handoff.selected_ids == (11, 12)
-    rows = _manifest_rows(conn)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == "packet"
-
-
-def test_warm_delta_generic_flag_off_falls_back_to_legacy_direct(env, monkeypatch):
-    conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", False)
-    _make_run(conn, task_id, run_id="R-WARM-LEG", stage="task",
-              native_session_id="sess-warm")
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id="R-WARM-LEG", task_id=task_id, cic_pending=False,
-        handoff=HANDOFF, context_hint="HINT\n", task_prefix="TASKPREFIX\n",
-        body="FULLPROMPT"))
-    assert result.path == "legacy"
-    assert result.rendered_text.count("## 你离开任务期间的新进展") == 1
-    assert result.rendered_text.endswith("FULLPROMPT")
-    rows = _manifest_rows(conn)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == "legacy"
-
-
-@pytest.mark.parametrize(
-    "generic_enabled, expected_path, expected_kind",
-    [(True, "context_assembler", "packet"), (False, "legacy", "legacy")])
-def test_warm_delta_generic_flag_selects_delta_or_full_prompt(
-        env, monkeypatch, generic_enabled, expected_path, expected_kind):
-    conn, task_id = env
-    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", generic_enabled)
-    run_id = _make_run(
-        conn, task_id, run_id="R-TASK-WARM", stage="task",
-        native_session_id="sess-warm")
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=run_id, task_id=task_id, cic_pending=False,
-        wake_note="WAKENOTE task", body="FULLPROMPT"))
-
-    assert result.path == expected_path
-    assert result.warm is True
-    if generic_enabled:
-        assert "WAKENOTE task" in result.rendered_text
-        assert "FULLPROMPT" not in result.rendered_text
-    else:
-        # Legacy full-prompt delivery carries the caller's rendered body.
-        assert "FULLPROMPT" in result.rendered_text
-    rows = _manifest_rows(conn)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == expected_kind
-
-
-# ---- context_packet path --------------------------------------------------
-
-
-def test_context_packet_cold_path_matches_build_context_packet(env, monkeypatch):
-    conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", True)
     wf = _flat_workflow(conn, task_id)
     run_id = _make_run(
         conn, task_id, run_id="R-PKT", stage="work",
@@ -279,9 +121,10 @@ def test_context_packet_cold_path_matches_build_context_packet(env, monkeypatch)
     expected = context_packet.build_context_packet(
         conn, run_id=run_id, task_id=task_id, role_slug="developer",
         slice_id="S1", stage=None, warm=False,
-        wake_note="WAKENOTE packet").render()
+        wake_note="WAKENOTE packet",
+        requested_session_mode="fresh", actual_session_mode="fresh").render()
 
-    result = context_delivery.ContextDelivery().build(conn, _request(
+    result = _delivery().build(conn, _request(
         run_id=run_id, task_id=task_id, slice_id="S1", cic_pending=True,
         wake_note="WAKENOTE packet"))
 
@@ -295,15 +138,70 @@ def test_context_packet_cold_path_matches_build_context_packet(env, monkeypatch)
     assert result.manifest.id == rows[0]["id"]
 
 
-def test_context_packet_warm_path_injects_handoff_once(env, monkeypatch):
+def test_cold_handoff_is_injected_once_and_recorded_as_manifest_block(env):
     conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", True)
+    wf = _flat_workflow(conn, task_id)
+    run_id = _make_run(
+        conn, task_id, run_id="R-CANON-COLD", stage="work",
+        workflow_id=wf["id"], step_id="S1")
+    result = _delivery().build(conn, _request(
+        run_id=run_id, task_id=task_id, slice_id="S1", cic_pending=True,
+        handoff=HANDOFF, handoff_selected_ids=(3,),
+        task_prefix="PREFIX-SHOULD-NOT-APPEAR\n", body="BODY-SHOULD-NOT-APPEAR"))
+
+    assert result.path == "context_packet"
+    assert result.replaces_body is True
+    assert result.rendered_text.count("## 你离开任务期间的新进展") == 1
+    assert "BODY-SHOULD-NOT-APPEAR" not in result.rendered_text
+    assert result.handoff.injected is True
+    assert result.handoff.pending is True
+    assert result.handoff.selected_ids == (3,)
+    rows = _manifest_rows(conn)
+    assert [r["kind"] for r in rows] == ["context_packet"]
+    blocks = json.loads(rows[0]["blocks_json"])
+    assert any(b["name"] == "handoff" for b in blocks)
+
+
+def test_planning_uses_canonical_packet_without_legacy(env):
+    conn, task_id = env
+    run_id = _make_run(
+        conn, task_id, run_id="R-CANON-PLAN", stage="planning",
+        prompt="[anvil:plan]\nEXTRA-CONSTRAINT-UNIQUE")
+    result = _delivery().build(conn, _request(
+        run_id=run_id, task_id=task_id, cic_pending=True))
+
+    assert result.path == "context_packet"
+    assert result.fallback_from is None
+    assert "EXTRA-CONSTRAINT-UNIQUE" in result.rendered_text
+    assert BRIEF["goal"] in result.rendered_text
+    rows = _manifest_rows(conn)
+    assert [r["kind"] for r in rows] == ["context_packet"]
+    payload = json.loads(rows[0]["context_packet_json"])
+    assert payload["address_type"] == context_packet.ADDRESS_TASK_CLARIFY
+
+
+def test_legacy_flags_do_not_change_the_canonical_path(env, monkeypatch):
+    conn, task_id = env
+    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", False)
+    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", False)
+    run_id = _make_run(conn, task_id, run_id="R-PLAN", stage="planning")
+    result = _delivery().build(conn, _request(
+        run_id=run_id, task_id=task_id, cic_pending=True))
+    assert result.path == "context_packet"
+    assert _manifest_rows(conn)[0]["kind"] == "context_packet"
+
+
+# ---- canonical warm path --------------------------------------------------
+
+
+def test_warm_slice_path_injects_handoff_once(env):
+    conn, task_id = env
     wf = _flat_workflow(conn, task_id)
     run_id = _make_run(
         conn, task_id, run_id="R-PKT-WARM", stage="work",
         workflow_id=wf["id"], step_id="S1",
         native_session_id="sess-warm")
-    result = context_delivery.ContextDelivery().build(conn, _request(
+    result = _delivery().build(conn, _request(
         run_id=run_id, task_id=task_id, slice_id="S1", cic_pending=False,
         wake_note="WAKENOTE warm", handoff=HANDOFF,
         handoff_selected_ids=(21,)))
@@ -312,6 +210,7 @@ def test_context_packet_warm_path_injects_handoff_once(env, monkeypatch):
     assert result.warm is True
     assert result.rendered_text.count("## 你离开任务期间的新进展") == 1
     assert "HANDOFFUNIQUE" in result.rendered_text
+    assert "WAKENOTE warm" in result.rendered_text
     assert result.handoff.injected is True
     assert result.handoff.selected_ids == (21,)
     rows = _manifest_rows(conn)
@@ -319,23 +218,73 @@ def test_context_packet_warm_path_injects_handoff_once(env, monkeypatch):
     assert rows[0]["kind"] == "context_packet"
 
 
-def test_context_packet_flag_off_selects_assembler(env, monkeypatch):
+@pytest.mark.parametrize("generic_enabled", [True, False])
+def test_warm_generic_task_is_delta_only_under_both_flags(
+        env, monkeypatch, generic_enabled):
     conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", False)
+    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", generic_enabled)
+    run_id = _make_run(
+        conn, task_id, run_id="R-TASK-WARM", stage="task",
+        native_session_id="sess-warm",
+        prompt="GENERICTASK 完整任务说明与协议")
+    result = _delivery().build(conn, _request(
+        run_id=run_id, task_id=task_id, cic_pending=False,
+        wake_note="WAKENOTE task", body="FULLPROMPT"))
+
+    assert result.path == "context_packet"
+    assert result.warm is True
+    assert "WAKENOTE task" in result.rendered_text
+    assert "FULLPROMPT" not in result.rendered_text
+    assert "GENERICTASK 完整任务说明与协议" not in result.rendered_text
+    rows = _manifest_rows(conn)
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "context_packet"
+
+
+def test_warm_manifest_records_session_and_recovery(env):
+    conn, task_id = env
     wf = _flat_workflow(conn, task_id)
     run_id = _make_run(
-        conn, task_id, run_id="R-PKT-OFF", stage="planning",
-        workflow_id=wf["id"], step_id="S1")
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=run_id, task_id=task_id, slice_id="S1", cic_pending=True))
-    assert result.path == "context_assembler"
-    assert _manifest_rows(conn)[0]["kind"] == "packet"
+        conn, task_id, run_id="R-WARM-META", stage="work",
+        workflow_id=wf["id"], step_id="S1",
+        native_session_id="sess-recovery-1")
+    result = _delivery().build(conn, _request(
+        run_id=run_id, task_id=task_id, slice_id="S1", cic_pending=False))
+
+    assert result.path == "context_packet"
+    row = _manifest_rows(conn)[0]
+    assert row["requested_session_mode"] == "resume"
+    assert row["actual_session_mode"] == "resume"
+    assert row["recovery_point_verified"] == 1
+    assert row["recovery_location"] == "sess-recovery-1"
+    payload = json.loads(row["context_packet_json"])
+    assert payload["degrade_reason"] is None
+    assert payload["session"]["requested_mode"] == "resume"
+    assert payload["session"]["actual_mode"] == "resume"
+    assert payload["session"]["recovery_point_verified"] is True
+    assert payload["session"]["recovery_location"] == "sess-recovery-1"
 
 
-def test_warm_context_packet_failure_falls_back_to_assembler_with_one_handoff(
-        env, monkeypatch):
+def test_warm_without_native_session_records_degrade_reason(env):
     conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", True)
+    wf = _flat_workflow(conn, task_id)
+    run_id = _make_run(
+        conn, task_id, run_id="R-WARM-DEGRADE", stage="work",
+        workflow_id=wf["id"], step_id="S1")
+    _delivery().build(conn, _request(
+        run_id=run_id, task_id=task_id, slice_id="S1", cic_pending=False))
+
+    row = _manifest_rows(conn)[0]
+    assert row["requested_session_mode"] == "resume"
+    assert row["actual_session_mode"] == "fresh"
+    assert row["recovery_point_verified"] == 0
+    payload = json.loads(row["context_packet_json"])
+    assert "session_mode_downgraded" in payload["degrade_reason"]
+    assert payload["session"]["reason"] == payload["degrade_reason"]
+
+
+def test_warm_packet_failure_does_not_fall_back(env, monkeypatch):
+    conn, task_id = env
     wf = _flat_workflow(conn, task_id)
     run_id = _make_run(
         conn, task_id, run_id="R-PKT-FAIL", stage="work",
@@ -346,86 +295,133 @@ def test_warm_context_packet_failure_falls_back_to_assembler_with_one_handoff(
         raise RuntimeError("packet build failed")
 
     monkeypatch.setattr(context_packet, "build_context_packet", _boom)
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=run_id, task_id=task_id, slice_id="S1", cic_pending=False,
-        wake_note="WAKENOTE fallback", handoff=HANDOFF))
-
-    assert result.path == "context_assembler"
-    assert result.rendered_text.count("## 你离开任务期间的新进展") == 1
-    assert result.handoff.injected is True
-    rows = _manifest_rows(conn)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == "packet"
+    with pytest.raises(RuntimeError, match="packet build failed"):
+        _delivery().build(conn, _request(
+            run_id=run_id, task_id=task_id, slice_id="S1", cic_pending=False,
+            wake_note="WAKENOTE fail", handoff=HANDOFF))
+    assert _manifest_rows(conn) == []
 
 
-# ---- blocked fallback + manifest single write -----------------------------
+# ---- fail-closed: missing required / illegal / cross-workflow -------------
 
 
-def test_blocked_packet_falls_back_and_writes_one_delivered_manifest(
-        env, monkeypatch):
+def test_missing_required_fails_closed_no_legacy(env):
     conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", True)
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=None, task_id=task_id, slice_id="S-MISSING",
-        cic_pending=True))
-    assert result.path == "legacy"
-    assert result.blocked is True
-    assert result.fallback_from == "context_packet"
-    assert "slice_contract" in result.missing_required
+    wf = _flat_workflow(conn, task_id)
+    run_id = _make_run(
+        conn, task_id, run_id="R-MISSING", stage="work",
+        workflow_id=wf["id"], step_id="S-MISSING")
+
+    with pytest.raises(context_packet.MissingRequiredInput) as exc:
+        _delivery().build(conn, _request(
+            run_id=run_id, task_id=task_id, slice_id="S-MISSING",
+            cic_pending=True))
+    assert "slice_contract" in str(exc.value)
+    assert "retry" in str(exc.value).lower()
     rows = _manifest_rows(conn)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == "cic"
+    assert [r["kind"] for r in rows] == ["context_packet"]
+    assert rows[0]["delivery_status"] == "blocked"
+    assert "slice_contract" in json.loads(rows[0]["missing_required_json"])
+    assert rows[0]["total_chars"] == 0
     audit = conn.execute(
         "SELECT payload_json FROM audit WHERE action='context_packet.blocked'"
     ).fetchone()
     assert audit is not None
-    assert "slice_contract" in json.loads(audit["payload_json"])["missing"]
+    payload = json.loads(audit["payload_json"])
+    assert "slice_contract" in payload["missing"]
+    assert "retry" in payload["reason"].lower()
 
 
-def test_blocked_packet_fallback_to_assembler_keeps_metadata(
-        env, monkeypatch):
+def test_cross_workflow_address_fails_closed(env):
     conn, task_id = env
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", True)
-    run_id = _make_run(conn, task_id, run_id="R-BLOCK-ASM", stage="planning")
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=run_id, task_id=task_id, slice_id="S-MISSING",
-        cic_pending=True))
-    assert result.path == "context_assembler"
-    assert result.blocked is True
-    assert result.fallback_from == "context_packet"
-    assert "slice_contract" in result.missing_required
+    other = tasks_service.create(conn, title="Other", description="x",
+                                 repo="openssl", acceptance=["ok"])
+    other_wf = wf_service.create_workflow(conn, other["id"], {
+        "steps": [{"id": "S-OTHER", "title": "other", "role": "developer",
+                   "acceptance": ["ok"]}]})
+    local_wf = _flat_workflow(conn, task_id)
+    run_id = _make_run(
+        conn, task_id, run_id="R-XWF", stage="work",
+        workflow_id=local_wf["id"], step_id="S-OTHER")
+
+    with pytest.raises(context_packet.InvalidContextAddress) as exc:
+        _delivery().build(conn, _request(
+            run_id=run_id, task_id=task_id, slice_id="S-OTHER",
+            cic_pending=True))
+    assert "rejected" in str(exc.value).lower()
+    assert other_wf["id"] in str(exc.value) or "S-OTHER" in str(exc.value)
     rows = _manifest_rows(conn)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == "packet"
+    assert [r["kind"] for r in rows] == ["context_packet"]
+    assert rows[0]["delivery_status"] == "blocked"
+    audit = conn.execute(
+        "SELECT payload_json FROM audit WHERE action='context_packet.blocked'"
+    ).fetchone()
+    assert audit is not None
+    assert "rejected" in json.loads(
+        audit["payload_json"])["reason"].lower()
 
 
-def test_no_run_warm_direct_legacy_writes_one_legacy_manifest(env):
+def test_forbidden_block_fails_closed_with_audit(env, monkeypatch):
+    conn, task_id = env
+    wf = _flat_workflow(conn, task_id)
+    run_id = _make_run(
+        conn, task_id, run_id="R-FORBIDDEN", stage="work",
+        workflow_id=wf["id"], step_id="S1")
+    monkeypatch.setitem(
+        context_packet.FORBIDDEN_BLOCKS,
+        context_packet.ADDRESS_FLAT_SLICE,
+        ("slice_contract",))
+    with pytest.raises(context_packet.ForbiddenBlockIncluded) as exc:
+        _delivery().build(conn, _request(
+            run_id=run_id, task_id=task_id, slice_id="S1", cic_pending=True))
+    assert "slice_contract" in str(exc.value)
+    rows = _manifest_rows(conn)
+    assert [r["kind"] for r in rows] == ["context_packet"]
+    assert rows[0]["delivery_status"] == "blocked"
+    audit = conn.execute(
+        "SELECT payload_json FROM audit WHERE action='context_packet.blocked'"
+    ).fetchone()
+    assert audit is not None
+    payload = json.loads(audit["payload_json"])
+    assert "slice_contract" in payload["forbidden"]
+
+
+def test_global_address_requires_role_and_delivers_queued_input(env):
     conn, _task_id = env
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=None, task_id=None, cic_pending=False,
-        handoff=HANDOFF, context_hint="HINT\n", body="DIRECT"))
-    assert result.path == "legacy"
-    assert result.rendered_text.count("## 你离开任务期间的新进展") == 1
-    assert result.rendered_text.endswith("DIRECT")
-    rows = _manifest_rows(conn)
-    assert len(rows) == 1
-    assert rows[0]["kind"] == "legacy"
+    with pytest.raises(context_packet.InvalidContextAddress) as exc:
+        _delivery().build(conn, _request(
+            role="", run_id=None, task_id=None, cic_pending=True))
+    assert "role_slug" in str(exc.value)
+
+    run_id = _make_run(conn, "T1", run_id="R-GLOBAL", stage=None,
+                       prompt="GLOBAL-PROMPT")
+    conn.execute(
+        "UPDATE runs SET task_id=NULL WHERE id=?", (run_id,))
+    conn.commit()
+    result = _delivery().build(conn, _request(
+        run_id=run_id, task_id=None, cic_pending=True, body="GLOBAL-INPUT"))
+    assert result.path == "context_packet"
+    assert "GLOBAL-INPUT" in result.rendered_text
+    row = _manifest_rows(conn)[0]
+    payload = json.loads(row["context_packet_json"])
+    assert payload["address_type"] == context_packet.ADDRESS_GLOBAL
 
 
-# ---- public builder signatures/defaults unchanged -------------------------
+# ---- manifest / public contract ------------------------------------------
 
 
 def test_manifest_disabled_returns_disabled_result(env, monkeypatch):
     conn, task_id = env
     monkeypatch.setattr(config, "CONTEXT_MANIFEST_ENABLED", False)
-    result = context_delivery.ContextDelivery().build(conn, _request(
+    result = _delivery().build(conn, _request(
         run_id="R-NOMANIFEST", task_id=task_id, cic_pending=True))
+    assert result.path == "context_packet"
     assert result.manifest.id is None
     assert result.manifest.status == "disabled"
     assert _manifest_rows(conn) == []
 
 
-def test_builder_public_signatures_and_flag_defaults_preserved():
+def test_builder_public_signatures_and_defaults_preserved():
     import inspect
 
     packet_defaults = inspect.signature(
@@ -433,12 +429,6 @@ def test_builder_public_signatures_and_flag_defaults_preserved():
     assert packet_defaults["warm"].default is False
     assert packet_defaults["handoff"].default is None
     assert packet_defaults["allow_blocked"].default is False
-
-    assembler_defaults = inspect.signature(
-        context_assembler.build_wake_packet).parameters
-    assert assembler_defaults["warm"].default is False
-    assert assembler_defaults["handoff"].default is None
-    assert assembler_defaults["dedupe_projection"].default is False
 
     cic_defaults = inspect.signature(ContextEngineMixin._build_cic).parameters
     assert cic_defaults["run_id"].default is None
@@ -452,19 +442,10 @@ def test_context_delivery_request_uses_canonical_fields_and_single_build_seam():
 
     assert not hasattr(context_delivery.ContextDelivery, "deliver")
     assert not hasattr(context_delivery, "build_context_delivery")
+    assert context_delivery.DELIVERY_PATHS == ("context_packet",)
     fields = {
         item.name
         for item in dataclasses.fields(context_delivery.ContextDeliveryRequest)
     }
     assert "cycle_key" in fields and "slice_id" in fields
     assert "slice_key" not in fields
-
-
-def test_legacy_manifest_maps_canonical_cycle_key_to_slice_key_column(env):
-    conn, _task_id = env
-    result = context_delivery.ContextDelivery().build(conn, _request(
-        run_id=None, task_id=None, cycle_key="CYC-AUTH", cic_pending=False,
-        context_hint="HINT\n", body="DIRECT"))
-    assert result.path == "legacy"
-    row = _manifest_rows(conn)[0]
-    assert row["cycle_key"] == "CYC-AUTH"

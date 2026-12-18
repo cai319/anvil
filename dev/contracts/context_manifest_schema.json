@@ -13,6 +13,7 @@
     "blocks",
     "omitted",
     "trims",
+    "degrade_reason",
     "session",
     "candidate_version",
     "missing_required",
@@ -59,7 +60,9 @@
             "loop_subsequent_slice",
             "verify_slice",
             "task_clarify",
+            "task_wake",
             "reply_run",
+            "global",
             null
           ]
         }
@@ -71,15 +74,19 @@
     "address_type": {"type": ["string", "null"]},
     "blocks": {
       "type": "array",
-      "description": "Delivered blocks: name/scope/source/version/digest/delivery. Never carries block body text."
+      "description": "Actual delivered blocks only: name/scope/source/version/digest/delivery/chars/reason. Never carries block body text."
     },
     "omitted": {
       "type": "array",
-      "description": "Trimmed/rejected blocks with the reason recorded."
+      "description": "Blocks not delivered (budget/rejected) with the reason recorded."
     },
     "trims": {
       "type": "array",
-      "description": "Subset of omitted/blocks trimmed for budget or truncation."
+      "description": "Subset of delivered (truncated) or omitted (budget) blocks trimmed by budget."
+    },
+    "degrade_reason": {
+      "type": ["string", "null"],
+      "description": "Why context/session was degraded (e.g. session_mode_downgraded, missing_required, rejected)."
     },
     "session": {
       "type": "object",
@@ -87,13 +94,15 @@
         "requested_mode",
         "actual_mode",
         "recovery_point_verified",
-        "recovery_location"
+        "recovery_location",
+        "reason"
       ],
       "properties": {
         "requested_mode": {"type": ["string", "null"]},
         "actual_mode": {"type": ["string", "null"]},
         "recovery_point_verified": {"type": "boolean"},
-        "recovery_location": {"type": ["string", "null"]}
+        "recovery_location": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]}
       }
     },
     "candidate_version": {"type": ["string", "null"]},

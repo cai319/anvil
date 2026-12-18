@@ -39,7 +39,7 @@
 | `autonomous` | `ANVIL_LESSON_CONSOLIDATION_ENFORCE` | `1` | 工具页「功能开关」的动态布尔镜像：默认跟随上面的环境变量模式（v1.88.0 默认 enforce）；开关切换时 features 会同步回 LESSON_CONSOLIDATION_MODE，避免两个来源分叉。 |
 | `autonomous` | `ANVIL_RUN_TOKEN_BUDGET_MODE` | `enforce` | shadow（默认）：只写 warning/exceeded 审计；enforce：失败 Run、跳过自动恢复并 创建 l3_ops HumanTodo，由人决定提高预算或拆分 Slice。 |
 | `autonomous` | `ANVIL_STEP_TOKEN_BUDGET_MODE` | `enforce` | step token budget mode |
-| `autonomous` | `ANVIL_CONTEXT_PACKET_V18X` | `1` | v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。 |
+| `autonomous` | `ANVIL_CONTEXT_PACKET_V18X` | `1` | v1.88.0 #482：v1.8x Context Packet 是默认且唯一的上下文收集路径；legacy fallback 已删除（兼容变量值为 0 也不会恢复旧路径）。非法/跨 Workflow 地址、FORBIDDEN_BLOCKS 与缺失必选块 fail-closed。 |
 | `autonomous` | `ANVIL_RUNTIME_PROPOSAL_DETECTOR` | `1` | runtime proposal detector |
 | `autonomous` | `ANVIL_DISPATCH_AUTO_FROM_MENTION` | `1` | dispatch auto from mention |
 | `ci` | `ANVIL_SANDBOX` | `host-unsafe` | ---- v1.60 执行沙箱 --------------------------------------------------------- enforce：按平台首选后端（macOS Seatbelt / Windows 命名 Job）；host-unsafe：显式关闭沙箱。 |
@@ -108,7 +108,7 @@
 | `ANVIL_CONTEXT_HINT_RATIO` | `CONTEXT_HINT_RATIO` | `float` | `0.5` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 唤醒时向角色提示“上下文将满”的比例；达到该比例时角色可自行决定是否 reset-context。 |
 | `ANVIL_CONTEXT_OUTPUT_RESERVE` | `CONTEXT_OUTPUT_RESERVE_TOKENS` | `int` | `32000` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 给单次响应预留的 output 额度；API 的上下文上限是 input+max_tokens， 只按窗口算会留下正好一个 max_tokens 的溢出空间。 |
 | `ANVIL_CONTEXT_PACKET_DEDUPE` | `CONTEXT_PACKET_DEDUPE` | `bool` | `true` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | #373：冷包投递时投影只写 L0 稳定层，并在包内跳过投影已注入的原则；reply 触发消息只保留在阶段输入里。设为 0 可回退到旧投影 + 完整包。 |
-| `ANVIL_CONTEXT_PACKET_V18X` | `CONTEXT_PACKET_V18X` | `bool` | `false` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。 |
+| `ANVIL_CONTEXT_PACKET_V18X` | `CONTEXT_PACKET_V18X` | `bool` | `true` | `process` | `context` | `anvil.services.context_delivery` | `tests/test_config_registry.py` | v1.88.0 #482：v1.8x Context Packet 是默认且唯一的上下文收集路径；legacy fallback 已删除（兼容变量值为 0 也不会恢复旧路径）。非法/跨 Workflow 地址、FORBIDDEN_BLOCKS 与缺失必选块 fail-closed。 |
 | `ANVIL_CONTEXT_RESET_MAX_RETRIES` | `CONTEXT_RESET_MAX_RETRIES` | `int` | `3` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | 同一 run 因上下文溢出自动换会话的最大次数；超过则交给步骤自动恢复队列 （指数退避重排队，不 @human）。主动水位轮换不计入此预算。 |
 | `ANVIL_CONTEXT_RETURN_BACKOFF_SECONDS` | `CONTEXT_RETURN_BACKOFF_SECONDS` | `float` | `30.0` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | context return backoff seconds |
 | `ANVIL_CONTEXT_RETURN_MAX_ATTEMPTS` | `CONTEXT_RETURN_MAX_ATTEMPTS` | `int` | `5` | `process` | `context` | `anvil.services.context_engine` | `tests/test_config_registry.py` | context return max attempts |

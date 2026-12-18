@@ -177,12 +177,14 @@ def test_required_blocks_never_trimmed_optional_trimmed_with_reason(conn):
     for block in required:
         assert block["injected"] is True
         assert block["truncated"] is False
-    # Budget is too small for optional blocks: at least one is dropped/trimmed
-    # with a reason recorded in the manifest.
-    optional = [b for b in packet.blocks if not b.get("required")]
-    assert optional
+    # Budget is too small for optional blocks: dropped blocks live in omitted
+    # (and trims) with a reason; packet.blocks is what was actually delivered.
+    assert packet.blocks
+    assert all(b["injected"] is True for b in packet.blocks)
+    assert packet.omitted
     assert any(b["injected"] is False and b["reason"] == "budget"
-               for b in optional)
+               for b in packet.omitted)
+    assert any(b["reason"] == "budget" for b in packet.trims)
     assert packet.budget_chars == 60
     # Required blocks survive even when their total exceeds the budget.
     assert packet.total_chars > packet.budget_chars or packet.overrun_chars >= 0
@@ -372,10 +374,14 @@ def test_manifest_records_address_blocks_trims_session_recovery_candidate(conn):
     payload = json.loads(row["context_packet_json"])
     assert payload["address"]["slice_id"] == "S1"
     blocks = json.loads(row["blocks_json"])
+    omitted = json.loads(row["omitted_json"])
     assert any(b.get("required") for b in blocks)
-    assert any(b.get("reason") == "budget" for b in blocks)
+    assert all(b.get("injected") is True for b in blocks)
+    assert any(b.get("reason") == "budget" for b in omitted)
+    assert any(b.get("reason") == "budget" for b in payload["trims"])
+    assert payload["omitted"] == omitted
     # Text bodies are never persisted.
-    assert all("text" not in b for b in blocks)
+    assert all("text" not in b for b in blocks + omitted)
 
 
 @pytest.mark.asyncio
@@ -414,3 +420,137 @@ async def test_context_packet_api_returns_public_packet(client, app):
     missing = await client.get(
         "/api/v1/runs/NOPE/context-packet", headers=human_headers())
     assert missing.status_code == 404
+
+
+# ---- #482: canonical address validation, forbidden blocks, fail-closed ----
+
+
+def test_context_address_validate_reports_illegal_coordinates():
+    flat = context_packet.ContextAddress(
+        address_type=context_packet.ADDRESS_FLAT_SLICE,
+        task_id="T1", workflow_id="W1", slice_id="S1",
+        cycle_id="C1", logical_step_id="LS")
+    errors = flat.validate()
+    assert any("cycle" in err or "loop" in err for err in errors)
+    assert any("logical_step_id" in err for err in errors)
+
+    verify = context_packet.ContextAddress(
+        address_type=context_packet.ADDRESS_VERIFY_SLICE, slice_id="S1")
+    errors = verify.validate()
+    assert any("task_id" in err for err in errors)
+    assert any("workflow_id" in err for err in errors)
+
+    unknown = context_packet.ContextAddress(address_type="mystery")
+    assert any("unknown address type" in err for err in unknown.validate())
+
+
+def test_cross_workflow_slice_address_is_rejected_with_actionable_error(conn):
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('T2','other','todo',?,?)", (now, now))
+    conn.commit()
+    wf_a = wf_service.create_workflow(conn, "T1", {
+        "steps": [{"id": "SA", "title": "a", "role": "developer",
+                   "acceptance": ["ok"]}]})
+    wf_b = wf_service.create_workflow(conn, "T2", {
+        "steps": [{"id": "SB", "title": "b", "role": "developer",
+                   "acceptance": ["ok"]}]})
+    # Run belongs to workflow A but claims a Slice from workflow B.
+    _run(conn, wf_a["id"], "SB", run_id="R-CROSS")
+    conn.commit()
+
+    with pytest.raises(context_packet.InvalidContextAddress) as exc:
+        context_packet.build_context_packet(
+            conn, run_id="R-CROSS", role_slug="developer")
+    message = str(exc.value)
+    assert "SB" in message and wf_b["id"] in message
+    assert "rejected" in message.lower()
+
+    with pytest.raises(context_packet.InvalidContextAddress):
+        context_packet.build_context_packet(
+            conn, task_id="T1", workflow_id=wf_a["id"], slice_id="SB",
+            role_slug="developer")
+
+
+def test_cross_task_and_cross_workflow_run_coordinates_are_rejected(conn):
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('T2','other','todo',?,?)", (now, now))
+    conn.commit()
+    wf_a = wf_service.create_workflow(conn, "T1", {
+        "steps": [{"id": "SA", "title": "a", "role": "developer",
+                   "acceptance": ["ok"]}]})
+    wf_b = wf_service.create_workflow(conn, "T2", {
+        "steps": [{"id": "SB", "title": "b", "role": "developer",
+                   "acceptance": ["ok"]}]})
+    with pytest.raises(context_packet.InvalidContextAddress) as exc:
+        context_packet.build_context_packet(
+            conn, task_id="T1", workflow_id=wf_b["id"], slice_id="SB",
+            role_slug="developer")
+    assert "T2" in str(exc.value) or "task" in str(exc.value).lower()
+    # Valid workflow on T1 still works.
+    packet = context_packet.build_context_packet(
+        conn, task_id="T1", workflow_id=wf_a["id"], slice_id="SA",
+        role_slug="developer")
+    assert packet.address.workflow_id == wf_a["id"]
+
+
+def test_forbidden_blocks_fail_closed(conn, monkeypatch):
+    wf = _flat(conn)
+    run = _run(conn, wf["id"], "S1")
+    monkeypatch.setitem(
+        context_packet.FORBIDDEN_BLOCKS,
+        context_packet.ADDRESS_FLAT_SLICE,
+        ("cycle_spec", "slice_contract"))
+    with pytest.raises(context_packet.ForbiddenBlockIncluded) as exc:
+        context_packet.build_context_packet(conn, run_id=run,
+                                            role_slug="developer")
+    message = str(exc.value)
+    assert "slice_contract" in message
+    assert "forbidden" in message.lower()
+
+
+def test_missing_required_error_is_actionable(conn):
+    wid, slices, _cycle = _loop(conn)
+    with pytest.raises(context_packet.MissingRequiredInput) as exc:
+        context_packet.build_context_packet(
+            conn, task_id="T1", workflow_id=wid, slice_id=slices["build"],
+            role_slug="developer")
+    message = str(exc.value)
+    assert "working_set" in message
+    assert "required" in message.lower()
+    assert "retry" in message.lower() or "provide" in message.lower()
+
+
+def test_manifest_explain_records_sources_versions_trims_and_degrade_reason(conn):
+    wf = _flat(conn)
+    run = _run(conn, wf["id"], "S1")
+    from anvil.services import memory
+    memory.write_note(
+        conn, "developer", "knowledge/T1/snapshot.md",
+        "MANIFEST-OPTIONAL " + "x" * 500, kind="task_snapshot",
+        scope="task", task_id="T1")
+    conn.commit()
+    packet = context_packet.build_context_packet(
+        conn, run_id=run, role_slug="developer", budget_chars=60,
+        requested_session_mode="resume", actual_session_mode="fresh")
+    manifest_id = context_packet.record(conn, packet)
+    rows = context_packet.list_for_run(conn, run)
+    row = next(r for r in rows if r["id"] == manifest_id)
+    doc = context_packet.explain_manifest(row)
+
+    # Delivered blocks record source + version; omitted/trims record budget.
+    blocks = {b["name"]: b for b in doc["blocks"]}
+    assert blocks["slice_contract"]["source"] == "S1"
+    assert blocks["slice_contract"]["version"]
+    assert blocks["task_shared"]["source"] == "T1"
+    assert doc["omitted"]
+    assert doc["trims"]
+    assert all(b["injected"] is True for b in doc["blocks"])
+    # Session degrade reason is recorded both top-level and inside session.
+    assert doc["degrade_reason"]
+    assert doc["session"]["reason"] == doc["degrade_reason"]
+    assert doc["session"]["requested_mode"] == "resume"
+    assert doc["session"]["actual_mode"] == "fresh"
