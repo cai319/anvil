@@ -21,6 +21,9 @@ import { globalRoleState, type StatusTone } from "../../../shared/domain/roleSta
 import { TASK_STATUS_META, runStatusLabel } from "../../../shared/domain/statusPresentation";
 import { isTaskCardDraggable, lobbyColumnFor } from "../model/awaitingHuman";
 import { isTaskReviewStateConflict } from "../../../shared/api/errors";
+import { classifyActionFailure } from "../../../shared/domain/actionOutcomes";
+import { createMutationGate } from "../../../shared/data/mutationGuard";
+import { createRequestScope } from "../../../shared/data/requestScope";
 import {
   TASK_STATUSES,
   type RunStatus,
@@ -139,6 +142,11 @@ export function Lobby() {
   const [activity, setActivity] = useState<Activity[]>([]);
   const [showNew, setShowNew] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [channelsError, setChannelsError] = useState<string | null>(null);
+  const [roleRuntimesError, setRoleRuntimesError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  const mutationGuardRef = useRef(createMutationGate());
   const [busy, setBusy] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [cardLimit, setCardLimit] = useState(DEFAULT_LIST_LIMIT);
@@ -256,14 +264,20 @@ export function Lobby() {
   const refresh = async () => {
     try {
       const currentView = viewRef.current;
-      const [page, r, n, cs, rt] = await Promise.all([
+      const [page, r, n, channelsResult, runtimesResult] = await Promise.all([
         queries.tasksPage(lobbyPageParams(currentView, {
           limit: refreshLobbyLimit(tasksRef.current.length),
         })),
         queries.roles({ includeDeleted: true }),
         queries.activeRuns(),
-        queries.channels().catch(() => [] as Channel[]),
-        queries.roleRuntimes().catch(() => [] as RoleRuntimeStatus[]),
+        queries.channels().then(
+          (value) => ({ value, error: null as string | null }),
+          (err) => ({ value: [] as Channel[], error: String(err) }),
+        ),
+        queries.roleRuntimes().then(
+          (value) => ({ value, error: null as string | null }),
+          (err) => ({ value: [] as RoleRuntimeStatus[], error: String(err) }),
+        ),
       ]);
       // A view switch during the request wins; stale data must not overwrite it.
       if (viewRef.current !== currentView) return;
@@ -278,8 +292,10 @@ export function Lobby() {
       setError(null);
       const activeSlugs = new Set(r.filter((role) => !role.deleted).map((role) => role.slug));
       setRuns(n.filter((run) => activeSlugs.has(run.role_slug)));
-      setChannels(cs);
-      setRoleRuntimes(rt);
+      setChannels(channelsResult.value);
+      setChannelsError(channelsResult.error);
+      setRoleRuntimes(runtimesResult.value);
+      setRoleRuntimesError(runtimesResult.error);
       setDetailEpoch((epoch) => epoch + 1);
     } catch (e) {
       setError(String(e));
@@ -299,22 +315,35 @@ export function Lobby() {
       setTaskRoleStates(new Map());
       return undefined;
     }
-    let cancelled = false;
     const ids = visibleTaskIds;
     const chunks: string[][] = [];
     for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200));
-    Promise.all([
-      Promise.all(chunks.map((chunk) =>
-        api.getTaskStatusSummaries(chunk).catch(() => []))),
-      Promise.all(chunks.map((chunk) =>
-        api.getTaskRoleStatesBatch(chunk)
-          .catch(() => ({ tasks: {} as Record<string, TaskRoleState[]> })))),
-    ]).then(([summariesGrouped, statesGrouped]) => {
-      if (cancelled) return;
+    const scope = createRequestScope();
+    const request = scope.begin();
+    const requests = [
+      ...chunks.map((chunk) => api.getTaskStatusSummaries(chunk)),
+      ...chunks.map((chunk) => api.getTaskRoleStatesBatch(chunk)),
+    ];
+    Promise.allSettled(requests).then((results) => {
+      if (!request.isCurrent()) return;
+      const failures = results.filter(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      setDetailError(failures.length
+        ? `任务状态摘要加载失败：${String(failures[0].reason)}`
+        : null);
       const allowed = new Set(ids);
-      const summaries = summariesGrouped.flat();
+      const summaries = results
+        .slice(0, chunks.length)
+        .flatMap((result) => result.status === "fulfilled"
+          ? result.value as import("../../../app/api").TaskRoleStatusSummary[]
+          : []);
       const roleStateTasks: Record<string, TaskRoleState[]> = {};
-      for (const group of statesGrouped) Object.assign(roleStateTasks, group.tasks);
+      for (const result of results.slice(chunks.length)) {
+        if (result.status !== "fulfilled") continue;
+        Object.assign(roleStateTasks,
+          (result.value as { tasks: Record<string, TaskRoleState[]> }).tasks);
+      }
       setTaskSummaries(new Map(
         summaries
           .filter((summary) => allowed.has(summary.task_id))
@@ -329,7 +358,7 @@ export function Lobby() {
       ));
     });
     return () => {
-      cancelled = true;
+      scope.cancel();
     };
     // visibleTaskIdsKey captures the id-set change; detailEpoch forces SSE refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -384,8 +413,11 @@ export function Lobby() {
 
   const refreshActivity = () =>
     api.listAudit({ limit: 200 })
-      .then((a) => setActivity((a as Record<string, unknown>[]).map(describe)))
-      .catch(() => {});
+      .then((a) => {
+        setActivity((a as Record<string, unknown>[]).map(describe));
+        setActivityError(null);
+      })
+      .catch((err) => setActivityError(String(err)));
 
   useEffect(() => {
     // Hidden tabs do not fetch; the coordinator's visibility restore pulls once
@@ -415,6 +447,7 @@ export function Lobby() {
   });
 
   const act = async (id: string, fn: () => Promise<unknown>) => {
+    if (!mutationGuardRef.current.begin(`lobby:${id}`)) return;
     setBusy(id);
     setError(null);
     try {
@@ -422,12 +455,13 @@ export function Lobby() {
       await refresh();
     } catch (e) {
       if (isTaskReviewStateConflict(e)) {
-        // 任务已从 in_review 推进（重复评审/另一入口已通过）：刷新看板即可。
         await refresh();
       } else {
-        setError(String(e));
+        const failure = classifyActionFailure(e, { taskId: id });
+        if (failure.severity !== "silent") setError(failure.message);
       }
     } finally {
+      mutationGuardRef.current.end(`lobby:${id}`);
       setBusy(null);
     }
   };
@@ -574,6 +608,10 @@ export function Lobby() {
       <p className="muted lobby-hint">{LOBBY_VIEW_META[view].hint}</p>
 
       {error && <p className="error">{error}</p>}
+      {channelsError && <p className="error">频道加载失败：{channelsError}</p>}
+      {roleRuntimesError && <p className="error">角色运行时加载失败：{roleRuntimesError}</p>}
+      {detailError && <p className="error">{detailError}</p>}
+      {activityError && <p className="error">活动记录加载失败：{activityError}</p>}
 
       <div
         className={`lobby ${panel.collapsed ? "panel-collapsed" : ""}`}

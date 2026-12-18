@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api, type TaskWeightAuthorities, type Workflow, type WorkflowWeight,
 } from "../../../app/api";
 import { Icon } from "../../../shared/ui/Icon";
 import { confirmDialog } from "../../../shared/ui/dialogs";
+import { createRequestScope } from "../../../shared/data/requestScope";
+import { isAbortError } from "../../../shared/api/requestControl";
 
 export const WEIGHT_META: Record<WorkflowWeight, { label: string; hint: string }> = {
   light: { label: "轻量", hint: "小范围、可逆、少量角色" },
@@ -23,14 +25,24 @@ export function WorkflowWeightDialog({ taskId, current, onClose, onApplied }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [authorities, setAuthorities] = useState<TaskWeightAuthorities | null>(null);
+  const [authorityError, setAuthorityError] = useState<string | null>(null);
+  const authorityScope = useRef(createRequestScope());
   const running = current?.status === "running";
 
   useEffect(() => {
-    let alive = true;
+    const request = authorityScope.current.begin();
+    setAuthorityError(null);
     api.getTaskWorkflowWeight(taskId)
-      .then((out) => { if (alive) setAuthorities(out); })
-      .catch(() => { /* 读权威失败不阻塞修改 */ });
-    return () => { alive = false; };
+      .then((out) => {
+        if (!request.isCurrent()) return;
+        setAuthorities(out);
+      })
+      .catch((error) => {
+        if (!request.isCurrent() || isAbortError(error)) return;
+        /* 读权威失败不阻塞修改，但保留显式错误态 */
+        setAuthorityError(String(error));
+      });
+    return () => { authorityScope.current.cancel(); };
   }, [taskId, result]);
 
   const requested = authorities?.requested?.weight;
@@ -92,6 +104,9 @@ export function WorkflowWeightDialog({ taskId, current, onClose, onApplied }: {
         </div>
         <div className="modal-flex-body">
         {error && <p className="error">{error}</p>}
+        {authorityError && (
+          <p className="error">流程强度权威状态加载失败：{authorityError}</p>
+        )}
         <p className="muted">
           请求强度：{requested ? WEIGHT_META[requested].label : "未指定（按定义/启发式）"}
           {" · "}
