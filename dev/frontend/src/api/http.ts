@@ -1,7 +1,8 @@
 import type { components } from "./schema";
 import { ENV_TOKEN } from "./env";
 import { ApiError } from "./errors";
-import { isRequestTimingEnabled, nowMs, recordRequest } from "./requestTiming";
+import { isRequestTimingEnabled, newRequestId, nowMs, recordRequest } from "./requestTiming";
+import { recordFrontendChainRequest } from "./frontendMetrics";
 import { createRequestSignal, shouldClearSession } from "./requestControl";
 import { invalidateForMutation, resetQueryCache } from "../queryCache";
 
@@ -145,15 +146,22 @@ const nativeFetch = typeof window !== "undefined" ? window.fetch.bind(window) : 
 /** 所有 /api/v1 请求统一带人类会话头；显式传入的 role 优先。 */
 export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  let clientRequestId = "";
   if (url.startsWith(BASE)) {
     const headers = new Headers(init.headers || {});
     const token = getSessionToken();
     if (!headers.has("X-Anvil-Session") && token) headers.set("X-Anvil-Session", token);
     if (!headers.has("X-Anvil-Role")) headers.set("X-Anvil-Role", "human");
+    const existingId = headers.get("X-Request-Id");
+    clientRequestId = existingId && /^[A-Za-z0-9._:-]{1,64}$/.test(existingId)
+      ? existingId
+      : newRequestId();
+    headers.set("X-Request-Id", clientRequestId);
     init = { ...init, headers };
   }
   const timingEnabled = isRequestTimingEnabled();
   const startedAt = timingEnabled ? nowMs() : 0;
+  const chainStartedAt = nowMs();
   const method = String(init.method || "GET").toUpperCase();
   // 统一超时 + 调用方取消：挂起的请求不会永久卡住页面。
   const { signal, cleanup } = createRequestSignal(init.signal);
@@ -161,20 +169,50 @@ export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Pro
   response.then(
     (res) => {
       if (url.startsWith(BASE) && shouldClearSession(res.status)) notifyUnauthorized();
+      const endedAt = nowMs();
+      const responseHeader = (res.headers as { get?: (name: string) => string | null } | undefined)
+        ?.get?.("X-Request-Id");
       if (timingEnabled) {
         // Measure until response headers arrive; body read time is not included.
         recordRequest({
           url,
           method,
           startedAt,
-          endedAt: nowMs(),
+          endedAt,
           status: res.status,
           ok: res.ok,
+          requestId: responseHeader || clientRequestId || null,
+        });
+      }
+      if (url.startsWith("/api/v1")) {
+        recordFrontendChainRequest({
+          requestId: clientRequestId || null,
+          responseRequestId: responseHeader || null,
+          url,
+          method,
+          status: res.status,
+          ok: res.ok,
+          durationMs: endedAt - chainStartedAt,
         });
       }
     },
     () => {
-      if (timingEnabled) recordRequest({ url, method, startedAt, endedAt: nowMs(), ok: false });
+      const endedAt = nowMs();
+      if (timingEnabled) {
+        recordRequest({
+          url, method, startedAt, endedAt, ok: false,
+          requestId: clientRequestId || null,
+        });
+      }
+      if (url.startsWith("/api/v1")) {
+        recordFrontendChainRequest({
+          requestId: clientRequestId || null,
+          url,
+          method,
+          ok: false,
+          durationMs: endedAt - chainStartedAt,
+        });
+      }
     },
   );
   return response;
