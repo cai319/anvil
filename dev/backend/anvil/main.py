@@ -177,7 +177,8 @@ def _cleanup_orphans(conn) -> None:
         "SELECT id FROM workflows WHERE task_id NOT IN (SELECT id FROM tasks)"
     ).fetchall()
     for wf in orphan_wfs:
-        for table in ("workflow_steps", "workflow_slices", "workflow_nodes"):
+        for table in ("workflow_steps", "workflow_slices", "workflow_nodes",
+                      "work_item_edges"):
             try:
                 conn.execute(
                     f"DELETE FROM {table} WHERE workflow_id=?", (wf["id"],))

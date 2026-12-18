@@ -62,6 +62,7 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "cycle_split_plans",
     "cycles",
     "cycle_materials",
+    "work_item_edges",
     "cycle_working_sets",
     "working_set_bindings",
     "entry_material_deliveries",
@@ -420,6 +421,18 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "guard": "insert-or-ignore keyed by stable material hash; published in "
                  "the Split Plan transaction",
         "tests": ("tests/test_v18x_split_plan.py", "tests/test_v18x_working_set.py"),
+    },
+    "work_item_edges": {
+        "writer": "anvil.services.work_item_graph.materialize_edges",
+        "modules": ("anvil.services.work_item_graph",),
+        "columns": (),
+        "fact": "explicit Work Item Graph edges (dependency / lane_sequence / "
+                "cycle_blocked_by / rework / failure_policy) for canonical "
+                "Slices",
+        "guard": "derived deterministically from canonical Slices + Cycles; "
+                 "replaced per workflow in the instantiation/publish "
+                 "transaction; UNIQUE(workflow_id, kind, source_id, target_id)",
+        "tests": ("tests/test_v18x_loop_slice_edges.py",),
     },
     "cycle_working_sets": {
         "writer": "anvil.services.working_set.publish_working_set",

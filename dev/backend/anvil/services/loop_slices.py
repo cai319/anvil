@@ -181,6 +181,19 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
             verifier = _validated_verifier(
                 conn, logical.get("verifier_role"), role,
                 where=f"logical step {lid}")
+            on_reject = _as_list(logical.get("on_reject"))
+            raw_max_rework = logical.get("max_rework")
+            try:
+                max_rework = (
+                    int(raw_max_rework) if raw_max_rework is not None else 2)
+            except (TypeError, ValueError):
+                max_rework = 2
+            raw_reversible = logical.get("reversible")
+            try:
+                reversible = (
+                    int(raw_reversible) if raw_reversible is not None else 1)
+            except (TypeError, ValueError):
+                reversible = 1
             values = (
                 _hid("wfs_", workflow_id, slice_id, lid),
                 workflow_id,
@@ -188,6 +201,7 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 loop_item_id,
                 lid,
                 cycle_id,
+                str(cycle.get("cycle_key") or ""),
                 loop_item_id,
                 "loop_slice",
                 index,
@@ -213,16 +227,38 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 "pending",
                 now,
                 now,
+                str(logical.get("kind") or "task"),
+                json.dumps(on_reject, ensure_ascii=False),
+                max_rework,
+                0,
+                str(logical.get("decision_authority") or ""),
+                str(logical.get("risk_level") or "normal"),
+                reversible,
+                json.dumps(_as_list(logical.get("escalate")),
+                           ensure_ascii=False),
+                logical.get("decision_question"),
+                json.dumps(_as_list(logical.get("decision_options")),
+                           ensure_ascii=False),
+                1 if logical.get("evidence_required") else 0,
+                json.dumps(_as_list(logical.get("deliverables")),
+                           ensure_ascii=False),
+                json.dumps(_as_list(logical.get("scope_paths")),
+                           ensure_ascii=False),
             )
             cur = conn.execute(
                 "INSERT OR IGNORE INTO workflow_slices "
                 "(id, workflow_id, slice_id, step_id, logical_step_id, cycle_id, "
-                "loop_item_id, slice_kind, slice_index, is_entry_slice, title, "
-                "role_slug, role_binding_source, instructions, entry_json, "
+                "cycle_key, loop_item_id, slice_kind, slice_index, is_entry_slice, "
+                "title, role_slug, role_binding_source, instructions, entry_json, "
                 "acceptance_json, depends_on_json, definition_depends_on_json, "
                 "cycle_blocked_by_json, verifier_role, contract, gate, "
-                "subagent_hint, status, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "subagent_hint, status, created_at, updated_at, kind, "
+                "on_reject_json, max_rework, rework_count, decision_authority, "
+                "risk_level, reversible, escalate_json, decision_question, "
+                "decision_options_json, evidence_required, deliverables_json, "
+                "scope_paths_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+                "?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 values,
             )
             if cur.rowcount:
@@ -234,6 +270,8 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                     "depends_on": deps,
                     "cycle_blocked_by": blocked_by,
                 })
+    from . import work_item_graph
+    work_item_graph.materialize_edges(conn, str(plan["workflow_id"]))
     return created
 
 
@@ -258,6 +296,14 @@ def discard_cycle_slices(conn: sqlite3.Connection, cycle_ids: list[str]) -> int:
     if not ids:
         return 0
     marks = ",".join("?" for _ in ids)
+    try:
+        conn.execute(
+            "DELETE FROM work_item_edges WHERE cycle_id IN (" + marks + ") "
+            "OR source_cycle_id IN (" + marks + ") "
+            "OR target_cycle_id IN (" + marks + ")",
+            (*ids, *ids, *ids))
+    except sqlite3.OperationalError:
+        pass
     cur = conn.execute(
         f"DELETE FROM workflow_slices WHERE cycle_id IN ({marks})", ids)
     return int(cur.rowcount or 0)

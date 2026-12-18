@@ -1641,8 +1641,9 @@ _V5_TARGET_ONLY_TABLES = frozenset({
     "entry_material_deliveries", "entry_material_reads", "evidence_releases",
     "loop_items", "workflow_meeple_bindings", "workflow_nodes",
     "workflow_revision_meeple_bindings", "workflow_revisions",
-    "workflow_shadow_quarantine", "workflow_slices", "working_set_bindings",
-    "context_slots", "context_inbox_cursors", QUARANTINE_TABLE,
+    "workflow_shadow_quarantine", "workflow_slices", "work_item_edges",
+    "working_set_bindings", "context_slots", "context_inbox_cursors",
+    QUARANTINE_TABLE,
 })
 
 _LOGICAL_TABLE_SPECS = (
