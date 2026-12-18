@@ -32,7 +32,7 @@ from .. import config, lesson_identity
 from ..lesson_identity import has_value as _has_value, text as _text
 from ..util import (ConflictError, jdumps, jloads, now_iso, parse_utc,
                     seconds_since)
-from . import knowledge_card, ledger
+from . import knowledge_card, knowledge_guard, ledger
 from .lesson_retrieval import lesson_similarity
 
 ACTIONS = ("duplicate", "update", "supersede", "new", "needs_review")
@@ -707,7 +707,12 @@ def quality_gate(lesson) -> tuple[bool, tuple[str, ...]]:
         "insight", title, tldr, content, fields)
     blocking = knowledge_card.evaluate_quality(
         "", title, tldr, content, fields).get("blocking") or []
-    reasons = tuple(dict.fromkeys([*errors, *blocking]))
+    reasons = list(dict.fromkeys([*errors, *blocking]))
+    # Retrieved knowledge is untrusted data: an injection/Charter override is
+    # a quality-gate failure, not something to auto-approve or auto-merge.
+    if not knowledge_guard.safe_content(title, tldr, content, *fields.values()):
+        reasons.append("unsafe_content")
+    reasons = tuple(dict.fromkeys(reasons))
     return (not reasons, reasons)
 
 
@@ -1442,6 +1447,21 @@ def apply_decision(conn: sqlite3.Connection, decision: ConsolidationDecision,
         if commit:
             conn.commit()
         return {"applied": False, "outcome": "shadow", "repos": []}
+
+    # Quality gate: incomplete or unsafe submissions are never auto-merged,
+    # auto-superseded or promoted into an exception cluster. They stay pending
+    # for the completion flow instead.
+    if decision.action in ("update", "supersede", "needs_review"):
+        ready, reasons = quality_gate(candidate)
+        if not ready:
+            result = {"applied": False, "outcome": "needs_completion",
+                      "warning": "; ".join(reasons), "repos": []}
+            record_decision(
+                conn, decision, candidate, outcome="needs_completion",
+                warning=result["warning"])
+            if commit:
+                conn.commit()
+            return result
 
     handler = _APPLY_HANDLERS.get(decision.action)
     if handler is not None:

@@ -9,20 +9,25 @@ from __future__ import annotations
 
 import pytest
 
+from anvil import config
 from tests.conftest import API, auth_headers, human_headers
 from tests.lesson_fixtures import LESSON_FIELDS
 
 
 @pytest.mark.usefixtures("client")
 async def test_apply_runs_enforce_mode_and_auto_approves_a_complete_card(
-        client):
+        client, monkeypatch):
+    # Simulate a legacy backlog card submitted during shadow intake: the
+    # production default is enforce, but this endpoint must still process an
+    # existing pending row in enforce mode.
+    monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "shadow")
     created = await client.post(f"{API}/lessons/pending", json={
         "title": "发布前演练回滚步骤", "content": "发布前演练数据库迁移的完整回滚步骤。",
         "tags": [], "repo": "repo-a", "fields": LESSON_FIELDS,
     }, headers=auth_headers())
     assert created.status_code == 201, created.text
     lid = created.json()["id"]
-    assert created.json()["status"] == "pending"  # default shadow intake
+    assert created.json()["status"] == "pending"
 
     response = await client.post(
         f"{API}/lessons/consolidation/apply",

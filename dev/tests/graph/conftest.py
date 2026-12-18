@@ -10,6 +10,7 @@ from anvil.db import connect, open_conn
 from anvil.graph import build_graph, get_checkpointer
 from anvil.graph.orchestrator import Orchestrator
 from anvil.platform import factory
+from anvil.services import role_space
 from anvil.services import roles as roles_service
 from anvil.services import runtime as runtime_service
 
@@ -57,6 +58,8 @@ def make_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                                      "rsi": {"enabled": True},
                                      "workspace": {"home": "agents/dev/", "repos": []},
                                      "tools": {}, "concurrency": {}})
+    # #484: graph execution tests run under default published-snapshot pinning.
+    role_space.publish(conn, "dev", actor="human")
     conn.close()
 
     fake = FakePM()

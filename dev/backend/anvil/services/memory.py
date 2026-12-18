@@ -1457,13 +1457,17 @@ def create_lesson(conn: sqlite3.Connection, content: str, tags: list[str],
                   repo: str | None = None, source_task: str | None = None,
                   source_role: str | None = None,
                   title: str | None = None, tldr: str | None = None,
-                  fields: dict | None = None) -> dict:
+                  fields: dict | None = None, *,
+                  require_complete: bool = False) -> dict:
     """Single lesson intake seam, routed through the consolidation decision.
 
-    Shadow (default) keeps the pre-#323 behaviour: the must-clauses are
+    Shadow (rollback) keeps the pre-#323 behaviour: the must-clauses are
     enforced and an exact duplicate still conflicts; the decision is audit-only.
-    Enforce applies the safe parts (duplicate dedupe + auto-approve) and leaves
-    merges/exceptions pending for later tickets.
+    Enforce (v1.88.0 default) applies the safe parts (duplicate dedupe +
+    auto-approve) and leaves merges/exceptions pending for later tickets.
+    ``require_complete`` enforces the submission must-clauses even in enforce
+    mode (the API submit boundary); internal completion-flow callers may keep
+    submitting incomplete drafts.
     """
     repo = _resolve_lesson_repo(conn, repo, source_task)
     text = str(content or "")
@@ -1471,11 +1475,13 @@ def create_lesson(conn: sqlite3.Connection, content: str, tags: list[str],
     title = str(title or "").strip()
     tldr = str(tldr or "").strip() or _derive_lesson_tldr(text)
     normalized_fields = _canonical_lesson_fields(fields)
-
-    if lesson_consolidation.mode() != "enforce":
+    enforce = lesson_consolidation.mode() == "enforce"
+    if require_complete or not enforce:
         # 共享经验按 insight 知识卡提交；缺字段即格式不合法（必须条款）。
         knowledge_card.assert_submittable(
             "insight", title, tldr, text, normalized_fields)
+
+    if not enforce:
         lid = new_id()
         try:
             _insert_lesson_row(

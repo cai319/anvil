@@ -187,7 +187,8 @@ def test_cic_isolates_task_scoped_knowledge(tmp_path, monkeypatch):
     assert "ROLEPATTERNUNIQUE" in cic_a
     assert "ROLEPATTERNUNIQUE" in cic_b
     assert "ROLEPATTERNUNIQUE" in cic_global
-    assert "## 共享经验（已批准）" in cic_a and "LESSONUNIQUE" in cic_a
+    assert "## 共享经验（已批准）" in cic_a
+    assert "先验证算法白名单" in cic_a
     assert "LEGACYUNIQUE" not in cic_a
     assert "## 知识库索引" in cic_a
     assert "重置" not in cic_a and "重置" not in cic_b  # 三负规则
@@ -228,9 +229,9 @@ def test_cic_never_injects_archived_or_superseded_lessons(tmp_path, monkeypatch)
 
     mgr = DaemonManager(str(tmp_path / "t.db"), enabled=False)
     cic = mgr._build_cic(conn, "dev", "T1")
-    assert "L-ACTIVEUNIQUE" in cic
-    assert "L-ARCHIVEDUNIQUE" not in cic
-    assert "L-SUPERSEDEDUNIQUE" not in cic
+    assert "经验 L-ACTIVE" in cic
+    assert "经验 L-ARCHIVED" not in cic
+    assert "经验 L-SUPERSEDED" not in cic
     conn.close()
 
 

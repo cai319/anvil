@@ -16,7 +16,7 @@ import sqlite3
 
 import pytest
 
-from anvil import db, lesson_identity
+from anvil import config, db, lesson_identity
 from anvil.services import memory
 from anvil.util import ConflictError
 from tests.lesson_fixtures import lesson_fields
@@ -124,7 +124,8 @@ def test_title_is_not_part_of_the_exact_key(tmp_path):
         conn.close()
 
 
-def test_duplicate_identity_in_same_repo_is_rejected(tmp_path):
+def test_duplicate_identity_in_same_repo_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "shadow")
     conn = db.connect(str(tmp_path / "dup.db"))
     try:
         _create(conn, "同一条经验", title="标题 A")
