@@ -3,7 +3,7 @@
 冷唤醒会先后走两条路径：
 
 - 投影（``memory.context_for_task`` → 工作区 CLAUDE.md）；
-- 投递（``context_engine.build_context_blocks`` → 上下文包）。
+- 投递（``context_blocks.build_context_blocks`` → 上下文包）。
 
 两条路径都要读取同一份耐久准则、能力清单、频道/任务/主题知识与共享经验。
 本模块提供按**调用参数** memoize 的 ``WakeMemo``：一次唤醒内相同参数的只读

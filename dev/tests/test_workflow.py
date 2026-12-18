@@ -31,6 +31,7 @@ from tests.mention_test_support import assert_mention_intent, last_mention_paylo
 pytest.importorskip("anvil.graph")
 
 WF = {
+    "weight": "light",
     "feedback_rules": ["阻塞 @pm"],
     "steps": [
         {"id": "S1", "title": "需求基线", "role": "pm", "depends_on": [], "gate": True,

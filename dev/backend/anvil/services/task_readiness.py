@@ -252,21 +252,32 @@ def _verifier_acceptance_blocker(conn: sqlite3.Connection, task_id: str,
     weight = weights_service.normalize(row["weight"])
     if weight not in ("standard", "strict"):
         return None
-    has_verifier = False
+    from . import roles as roles_service
+
+    declared_verifiers: set[str] = set()
     for table, column in (("workflow_steps", "reviewer"),
                           ("workflow_slices", "verifier_role")):
         try:
-            row = conn.execute(
-                f"SELECT 1 FROM {table} WHERE workflow_id=? "
-                f"AND {column} IS NOT NULL AND TRIM({column})<>'' LIMIT 1",
-                (workflow_id,)).fetchone()
+            rows = conn.execute(
+                f"SELECT DISTINCT {column} FROM {table} WHERE workflow_id=? "
+                f"AND {column} IS NOT NULL AND TRIM({column})<>''",
+                (workflow_id,)).fetchall()
         except sqlite3.OperationalError:
-            row = None
-        if row is not None:
-            has_verifier = True
-            break
-    if not has_verifier and not _has_confirmed_brief_acceptance(conn, task_id):
-        return None
+            rows = []
+        declared_verifiers.update(
+            str(row[column]).strip() for row in rows
+            if str(row[column] or "").strip())
+    has_verifier = bool({
+        slug for slug in declared_verifiers
+        if slug not in roles_service.RESERVED_SLUGS
+    })
+    if not has_verifier:
+        return _blocker(
+            "verifier_acceptance_missing",
+            f"{weight} workflow {workflow_id} requires an independent AI "
+            "verifier step before final review",
+            task_id=task_id, workflow_id=workflow_id, weight=weight,
+            reason="no_verifier_coverage")
     try:
         candidate = conn.execute(
             "SELECT candidate_version_id, slice_id FROM candidate_versions "

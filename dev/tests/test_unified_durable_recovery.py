@@ -294,6 +294,7 @@ def test_wrong_owner_or_fence_cannot_renew_release_or_complete_lease(tmp_path):
     for kwargs in (
         {"owner": "qa", "fence": fence},
         {"holder": "qa", "fence_token": fence},
+        {"owner": lease["holder_type"], "fence": fence},
         {"owner": "dev", "fence": fence + 1},
         {"run_id": "R2", "fence": fence},
     ):
@@ -308,6 +309,7 @@ def test_wrong_owner_or_fence_cannot_renew_release_or_complete_lease(tmp_path):
 
     for kwargs in (
         {"owner": "qa", "fence": fence},
+        {"owner": lease["holder_type"], "fence": fence},
         {"owner": "dev", "fence": fence + 1},
     ):
         with pytest.raises(ConflictError):

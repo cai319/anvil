@@ -61,17 +61,22 @@ export function KnowledgeRepoPanel({ task, onChanged }: { task: Task; onChanged:
     setState(task.knowledge_binding_state ?? null);
   }, [repoKey, task.knowledge_binding_locked, task.knowledge_binding_state]);
 
+  const loadMeta = useCallback(() => {
+    setError(null);
+    api.getTaskKnowledgeRepos(task.id)
+      .then((d) => apply(d))
+      .catch((e) => setError(String(e)));
+    api.listKnowledgeRepos()
+      .then((d) => setCatalog(d.repos ?? []))
+      .catch((e) => setError(String(e)));
+  }, [task.id, apply]);
+
   useEffect(() => {
     setRepos(task.knowledge_repos ?? []);
     setLocked(Boolean(task.knowledge_binding_locked));
     setState(task.knowledge_binding_state ?? null);
-    api.getTaskKnowledgeRepos(task.id)
-      .then((d) => apply(d))
-      .catch(() => {});
-    api.listKnowledgeRepos()
-      .then((d) => setCatalog(d.repos ?? []))
-      .catch(() => setCatalog([]));
-  }, [task.id, apply]);
+    loadMeta();
+  }, [task.id, apply, loadMeta]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -180,7 +185,12 @@ export function KnowledgeRepoPanel({ task, onChanged }: { task: Task; onChanged:
             </div>
           </div>
         )}
-        {error && <p className="error">{error}</p>}
+        {error && (
+          <p className="error" role="alert">
+            {error}{" "}
+            <button type="button" className="small" onClick={loadMeta}>重试</button>
+          </p>
+        )}
       </div>
     </>
   );
@@ -200,9 +210,13 @@ export function ChannelKnowledgePanel({ task, onChanged }: { task: Task; onChang
       setCards([]);
       return;
     }
+    setError(null);
     api.listWorkspaceKnowledge(workspaceId, { status: "approved" })
-      .then(setCards)
-      .catch(() => setCards([]));
+      .then((rows) => {
+        setCards(rows);
+        setError(null);
+      })
+      .catch((e) => setError(String(e)));
   }, [workspaceId]);
 
   useEffect(() => {
@@ -261,7 +275,12 @@ export function ChannelKnowledgePanel({ task, onChanged }: { task: Task; onChang
             </button>
           )}
           {note && <p className="muted hint">{note}</p>}
-          {error && <p className="error">{error}</p>}
+          {error && (
+            <p className="error" role="alert">
+              {error}{" "}
+              <button type="button" className="small" onClick={load}>重试</button>
+            </p>
+          )}
           {detail && (
             <KnowledgeDetailModal
               heading="频道知识详情"
@@ -298,12 +317,20 @@ export function TaskKnowledgePanel({ task }: { task: Task }) {
   const [fields, setFields] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [detail, setDetail] = useState<TaskKnowledge | null>(null);
 
-  const load = useCallback(
-    () => api.listTaskKnowledge(task.id, true).then(setCards).catch(() => setCards([])),
-    [task.id],
-  );
+  const load = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    return api.listTaskKnowledge(task.id, true)
+      .then((rows) => {
+        setCards(rows);
+        setError(null);
+      })
+      .catch((e) => setError(String(e)))
+      .finally(() => setLoading(false));
+  }, [task.id]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { setFields({}); }, [kind]);
@@ -402,7 +429,15 @@ export function TaskKnowledgePanel({ task }: { task: Task }) {
         ) : (
           <button type="button" className="small" onClick={() => setOpen(true)}>添加任务知识</button>
         )}
-        {error && <p className="error">{error}</p>}
+        {loading && <p className="muted hint">加载中…</p>}
+        {error && (
+          <p className="error" role="alert">
+            {error}{" "}
+            <button type="button" className="small" onClick={() => { void load(); }}>
+              重试
+            </button>
+          </p>
+        )}
         {detail && (
           <KnowledgeDetailModal
             heading="任务知识详情"

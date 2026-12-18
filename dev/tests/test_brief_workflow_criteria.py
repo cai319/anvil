@@ -302,7 +302,7 @@ def test_draft_deferred_with_reason_allowed(conn):
     _brief(conn, ["登录可用"])
     draft = _draft(conn, {
         "steps": [{"id": "S1", "title": "实现", "role": "dev",
-                   "acceptance": ["别的验收"]}],
+                   "verifier_role": "qa", "acceptance": ["别的验收"]}],
         "deferred": [{"acceptance": "登录可用", "reason": "由后续任务交付"}],
     })
     assert draft["status"] == "pending"

@@ -746,13 +746,13 @@ def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
 def declarations_for_workflow(conn: sqlite3.Connection,
                               workflow_id: str) -> list[dict]:
     """Canonical declarations for one execution, each annotated with its step."""
+    from . import canonical_steps
+
     out: list[dict] = []
-    for row in conn.execute(
-            "SELECT step_id, deliverables_json FROM workflow_steps "
-            "WHERE workflow_id=? ORDER BY rowid", (workflow_id,)).fetchall():
+    for row in canonical_steps.load_step_rows(conn, workflow_id):
         for decl in normalize_declarations(
-                jloads(row["deliverables_json"] or "[]", [])):
-            out.append({"step_id": str(row["step_id"]), **decl})
+                jloads(row.get("deliverables_json") or "[]", [])):
+            out.append({"step_id": str(row.get("step_id") or ""), **decl})
     return out
 
 

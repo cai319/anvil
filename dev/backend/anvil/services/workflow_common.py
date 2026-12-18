@@ -836,8 +836,12 @@ def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
             try:
                 if conn.in_transaction:
                     conn.rollback()
-                leases.release(conn, lease["id"] if lease else None, commit=True)
-            except sqlite3.Error:
+                leases.release(
+                    conn, lease["id"] if lease else None, commit=True,
+                    owner=(lease.get("holder") if lease else None),
+                    fence=(lease.get("fence") if lease else None),
+                    ignore_inactive=True)
+            except (sqlite3.Error, ConflictError):
                 pass
     finally:
         held_ms = (time.perf_counter() - body_started) * 1000.0

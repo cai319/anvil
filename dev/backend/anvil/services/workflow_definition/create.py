@@ -144,7 +144,10 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
                 pass
     for lease in leases.for_workflow(conn, wid):
         if lease.get("status") == "active":
-            leases.release(conn, lease["id"], commit=False)
+            leases.release(
+                conn, lease["id"], commit=False, ignore_inactive=True,
+                owner=lease.get("holder") or lease.get("run_id"),
+                fence=lease.get("fence"))
     workflow_state.transition_steps(
         conn, wid, "failed", from_statuses=("running", "submitted"),
         fields={"failure_reason": "terminated", "ended_at": now}, now=now)

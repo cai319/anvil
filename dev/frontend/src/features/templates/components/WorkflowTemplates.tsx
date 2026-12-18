@@ -51,7 +51,22 @@ export function WorkflowTemplates() {
         title="工作流模板"
         subtitle="从 Cindy 的 workflow 或草案导入，编辑步骤/依赖/loop，发布后用于任务规划或人工套用。"
       />
-      {ws.error && <p className="error">{ws.error}</p>}
+      {ws.error && (
+        <p className="error" role="alert">
+          {ws.error}{" "}
+          <button
+            type="button"
+            className="small"
+            onClick={() => {
+              ws.setError(null);
+              void ws.reloadRoles();
+              void ws.refresh().catch((e) => ws.setError(String(e)));
+            }}
+          >
+            重试
+          </button>
+        </p>
+      )}
       <div className="templates-studio">
         <aside className="wft-library">
           <div className="wft-library-head">

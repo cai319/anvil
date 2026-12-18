@@ -7,6 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from .. import services
 from ..api_models import ContractRouter
+from ..api_models.workflow import (
+    CycleSlicesOut, CycleSplitPlanOut, CycleSplitPlansOut, DispatchPlanOut,
+    InstantiateCycleSlicesOut, ReworkPacketsOut, SplitPlanContextOut,
+)
 from ..deps import Auth, get_auth, get_db, require_human
 from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
@@ -112,8 +116,8 @@ def get_workflow(wid: str, conn=Depends(get_db),
     return _attach_pending_revision(conn, wf)
 
 
-@router.get("/workflows/{wid}/dispatch-plan", response_model=dict)
-@router.get("/workflows/{wid}/explain", response_model=dict)
+@router.get("/workflows/{wid}/dispatch-plan", response_model=DispatchPlanOut)
+@router.get("/workflows/{wid}/explain", response_model=DispatchPlanOut)
 def get_dispatch_plan(wid: str, conn=Depends(get_db),
                       auth: Auth = Depends(get_auth)):
     """Read-only plan→commit explanation for every pending Slice (#478)."""
@@ -131,7 +135,7 @@ def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     return payload
 
 
-@router.get("/workflows/{wid}/rework-packets", response_model=dict)
+@router.get("/workflows/{wid}/rework-packets", response_model=ReworkPacketsOut)
 def get_rework_packets(wid: str, conn=Depends(get_db),
                        auth: Auth = Depends(get_auth)):
     """#481: structured ReworkPackets targeting physical Slices of this workflow."""
@@ -492,7 +496,7 @@ def bind_workflow_roles(wid: str, body: BindRolesIn, conn=Depends(get_db),
         conn, principal_of(auth), wid, body)
 
 
-@router.get("/workflows/{wid}/split-plan-context", response_model=dict)
+@router.get("/workflows/{wid}/split-plan-context", response_model=SplitPlanContextOut)
 def get_split_plan_context(wid: str, conn=Depends(get_db),
                            auth: Auth = Depends(get_auth)):
     """Read-only Split Planner context: approved Loop Body Logical Steps."""
@@ -500,7 +504,7 @@ def get_split_plan_context(wid: str, conn=Depends(get_db),
         conn, principal_of(auth), wid)
 
 
-@router.get("/workflows/{wid}/cycle-split-plans", response_model=dict)
+@router.get("/workflows/{wid}/cycle-split-plans", response_model=CycleSplitPlansOut)
 def list_cycle_split_plans(wid: str, loop_item_id: str | None = None,
                            conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     """List Split Plans for a workflow (newest first, with cycles/materials)."""
@@ -509,7 +513,7 @@ def list_cycle_split_plans(wid: str, loop_item_id: str | None = None,
 
 
 @router.post("/workflows/{wid}/cycle-split-plans", status_code=201,
-             response_model=dict)
+             response_model=CycleSplitPlanOut)
 def submit_cycle_split_plan(wid: str, body: CycleSplitPlanIn,
                             conn=Depends(get_db),
                             auth: Auth = Depends(get_auth)):
@@ -517,28 +521,28 @@ def submit_cycle_split_plan(wid: str, body: CycleSplitPlanIn,
         conn, principal_of(auth), wid, body)
 
 
-@router.post("/cycle-split-plans/{plan_id}/publish", response_model=dict)
+@router.post("/cycle-split-plans/{plan_id}/publish", response_model=CycleSplitPlanOut)
 def publish_cycle_split_plan(plan_id: str, conn=Depends(get_db),
                              auth: Auth = Depends(get_auth)):
     return workflow_use_cases.publish_cycle_split_plan(
         conn, principal_of(auth), plan_id)
 
 
-@router.get("/cycle-split-plans/{plan_id}", response_model=dict)
+@router.get("/cycle-split-plans/{plan_id}", response_model=CycleSplitPlanOut)
 def get_cycle_split_plan(plan_id: str, conn=Depends(get_db),
                          auth: Auth = Depends(get_auth)):
     return workflow_use_cases.get_cycle_split_plan(
         conn, principal_of(auth), plan_id)
 
 
-@router.post("/cycle-split-plans/{plan_id}/instantiate", response_model=dict)
+@router.post("/cycle-split-plans/{plan_id}/instantiate", response_model=InstantiateCycleSlicesOut)
 def instantiate_cycle_slices(plan_id: str, conn=Depends(get_db),
                              auth: Auth = Depends(get_auth)):
     return workflow_use_cases.instantiate_cycle_slices(
         conn, principal_of(auth), plan_id)
 
 
-@router.get("/workflows/{wid}/cycles/{cid}/slices", response_model=dict)
+@router.get("/workflows/{wid}/cycles/{cid}/slices", response_model=CycleSlicesOut)
 def get_cycle_slices(wid: str, cid: str, conn=Depends(get_db),
                      auth: Auth = Depends(get_auth)):
     return {"workflow_id": wid, "cycle_id": cid,

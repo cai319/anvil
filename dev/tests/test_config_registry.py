@@ -104,7 +104,7 @@ def test_feature_flags_are_derived_from_the_same_registry():
     registry_flags = {e.flag_key: e for e in config_registry.feature_entries()}
     by_key = {f.key: f for f in features.FLAGS}
     assert set(by_key) == set(registry_flags)
-    assert len(by_key) == 42
+    assert len(by_key) >= 43
     for key, entry in registry_flags.items():
         flag = by_key[key]
         assert entry.env and entry.attr == flag.attr

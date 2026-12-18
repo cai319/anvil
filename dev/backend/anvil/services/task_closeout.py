@@ -165,14 +165,13 @@ def _build_recovery(conn: sqlite3.Connection, task_id: str,
             ref = str(decl.get("ref") or "").strip()
             if ref:
                 refs.add(ref)
-        if steps:
-            placeholders = ",".join("?" for _ in steps)
-            rows = conn.execute(
-                "SELECT DISTINCT role_slug FROM workflow_steps "
-                f"WHERE workflow_id=? AND step_id IN ({placeholders})",
-                (wid, *sorted(steps))).fetchall()
+        if steps and wid:
+            from . import canonical_steps
             deliverable_roles.update(
-                str(r["role_slug"]) for r in rows if r["role_slug"])
+                str(row.get("role_slug"))
+                for row in canonical_steps.load_step_rows(conn, wid)
+                if str(row.get("step_id") or "") in steps
+                and row.get("role_slug"))
         if not deliverable_roles:
             row = conn.execute(
                 "SELECT assignee FROM tasks WHERE id=?", (task_id,)).fetchone()

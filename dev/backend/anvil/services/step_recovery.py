@@ -16,7 +16,8 @@ import sqlite3
 from dataclasses import dataclass
 
 from .. import slo_metrics
-from . import leases, workflow_state
+from ..util import ConflictError
+from . import canonical_steps, leases, workflow_state
 
 # Cause constants (all recovery paths clustered by #422).
 DISPATCH_ABORTED = "dispatch_aborted"
@@ -264,12 +265,24 @@ def requeue_step(
     fields = _fields_for_cause(
         cause, policy, retry=retry, feedback=feedback,
         rework_count=rework_count)
-    row = conn.execute(
-        "SELECT s.status AS prev_status, s.failure_reason, s.cycle_key, "
-        "s.role_slug, s.kind, s.lease_id, w.task_id, w.execution_no "
-        "FROM workflow_steps s LEFT JOIN workflows w ON w.id=s.workflow_id "
-        "WHERE s.workflow_id=? AND s.step_id=?",
-        (workflow_id, step_id)).fetchone()
+    step_row = canonical_steps.get_step_row(conn, workflow_id, step_id)
+    row = None
+    if step_row is not None:
+        wf = conn.execute(
+            "SELECT task_id, execution_no FROM workflows WHERE id=?",
+            (workflow_id,)).fetchone()
+        row = {
+            "prev_status": step_row.get("status"),
+            "failure_reason": step_row.get("failure_reason"),
+            "cycle_key": step_row.get("cycle_key"),
+            "role_slug": step_row.get("role_slug"),
+            "kind": step_row.get("kind"),
+            "lease_id": step_row.get("lease_id"),
+            "fence_token": step_row.get("fence_token"),
+            "run_id": step_row.get("run_id"),
+            "task_id": wf["task_id"] if wf is not None else None,
+            "execution_no": wf["execution_no"] if wf is not None else None,
+        }
     lease_id = str(row["lease_id"]) if row is not None and row["lease_id"] else None
     expressions = None
     if cause == REWORK_RESET:
@@ -289,7 +302,11 @@ def requeue_step(
     if not changed:
         return False
     if lease_id:
-        leases.release(conn, lease_id, commit=False)
+        leases.release(
+            conn, lease_id, commit=False, ignore_inactive=True,
+            owner=row.get("role_slug") or None,
+            fence=row.get("fence_token"),
+            run_id=row.get("run_id") or None)
     if row is not None:
         _apply_side_effects(
             conn, cause, workflow_id=workflow_id, step_id=step_id, row=row,

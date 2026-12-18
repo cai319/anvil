@@ -35,9 +35,9 @@ def _task(conn, tid: str = "T1", *, status: str = "in_progress",
 def _workflow(conn, tid: str = "T1", wid: str = "W1",
               status: str = "done", definition: dict | None = None) -> None:
     conn.execute(
-        "INSERT INTO workflows (id, task_id, definition_json, status, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?)",
-        (wid, tid, jdumps(definition or {}), status, NOW, NOW))
+        "INSERT INTO workflows (id, task_id, definition_json, status, weight, "
+        "created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (wid, tid, jdumps(definition or {}), status, "light", NOW, NOW))
 
 
 def _step(conn, wid: str = "W1", sid: str = "S3", *,

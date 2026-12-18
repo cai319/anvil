@@ -66,3 +66,77 @@ class StepPacketOut(ApiModel):
 class PacketRefreshOut(ApiModel):
     packet: GatePacketOut | None = None
     decisions: list[DecisionOut] = Field(default_factory=list)
+
+
+class DispatchPlanOut(ApiModel):
+    """#478 read-only dispatch plan / explain response (extra fields kept)."""
+
+    workflow_id: str | None = None
+    task_id: str | None = None
+    workflow_status: str | None = None
+    mode: str | None = None
+    generated_at: str | None = None
+    pending: list[dict[str, Any]] = Field(default_factory=list)
+    dispatches: list[dict[str, Any]] = Field(default_factory=list)
+    blocked: list[dict[str, Any]] = Field(default_factory=list)
+    actions: list[dict[str, Any]] = Field(default_factory=list)
+    deferred: list[dict[str, Any]] = Field(default_factory=list)
+    resources: dict[str, Any] = Field(default_factory=dict)
+    summary: dict[str, Any] = Field(default_factory=dict)
+    note: str | None = None
+
+
+class ReworkPacketsOut(ApiModel):
+    """#481 structured ReworkPackets for one workflow."""
+
+    workflow_id: str
+    packets: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SplitPlanContextOut(ApiModel):
+    """#473 approved Loop Body Logical Steps for Split Planners/UI."""
+
+    workflow_id: str
+    task_id: str | None = None
+    loops: list[dict[str, Any]] = Field(default_factory=list)
+    limits: dict[str, Any] = Field(default_factory=dict)
+
+
+class CycleSplitPlanOut(ApiModel):
+    """#473 one Cycle Split Plan row with optional cycles/materials."""
+
+    plan_id: str | None = None
+    workflow_id: str | None = None
+    loop_item_id: str | None = None
+    producer_slice_id: str | None = None
+    plan_hash: str | None = None
+    state: str | None = None
+    plan_json: Any = None
+    created_by: str | None = None
+    created_at: str | None = None
+    validated_at: str | None = None
+    published_at: str | None = None
+    rejection_reason: str | None = None
+    cycles: list[dict[str, Any]] = Field(default_factory=list)
+    materials: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CycleSplitPlansOut(ApiModel):
+    """#473 list of Cycle Split Plans for one workflow."""
+
+    workflow_id: str
+    plans: list[CycleSplitPlanOut] = Field(default_factory=list)
+
+
+class CycleSlicesOut(ApiModel):
+    """Canonical Loop Slices instantiated into one Cycle."""
+
+    workflow_id: str
+    cycle_id: str
+    slices: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class InstantiateCycleSlicesOut(ApiModel):
+    """#473 instantiate response."""
+
+    created: list[dict[str, Any]] = Field(default_factory=list)

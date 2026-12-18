@@ -623,10 +623,19 @@ def _declared_rule_ids(
 ) -> set[str]:
     raw_rules: list = _loads(revision["acceptance_json"], [])
     if slice_id:
-        step = conn.execute(
-            "SELECT acceptance_json FROM workflow_steps "
-            "WHERE workflow_id=? AND step_id=?",
-            (workflow_id, slice_id)).fetchone()
+        step = None
+        try:
+            step = conn.execute(
+                "SELECT acceptance_json FROM workflow_slices "
+                "WHERE workflow_id=? AND slice_id=? LIMIT 1",
+                (workflow_id, slice_id)).fetchone()
+        except sqlite3.OperationalError:
+            step = None
+        if step is None:
+            step = conn.execute(
+                "SELECT acceptance_json FROM workflow_steps "
+                "WHERE workflow_id=? AND step_id=?",
+                (workflow_id, slice_id)).fetchone()
         if step is not None:
             raw_rules = list(raw_rules) + list(
                 _loads(step["acceptance_json"], []))

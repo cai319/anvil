@@ -44,9 +44,9 @@ def _workflow(conn, wid, tid="T1", *, status="running", created_at=None,
               definition=None):
     now = now_iso()
     conn.execute(
-        "INSERT INTO workflows (id,task_id,definition_json,status,created_at,updated_at) "
-        "VALUES (?,?,?,?,?,?)",
-        (wid, tid, json.dumps(definition or {}), status,
+        "INSERT INTO workflows (id,task_id,definition_json,status,weight,"
+        "created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+        (wid, tid, json.dumps(definition or {}), status, "light",
          created_at or now, now),
     )
     conn.commit()

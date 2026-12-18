@@ -299,7 +299,11 @@ class RuntimeProcessMixin:
             return
         try:
             from . import leases
-            leases.release(conn, lease_id)
+            row = conn.execute(
+                "SELECT fence FROM leases WHERE id=?", (lease_id,)).fetchone()
+            fence = int(row["fence"]) if row is not None else None
+            leases.release(conn, lease_id, owner=r.role, fence=fence,
+                           ignore_inactive=True)
         except Exception:  # noqa: BLE001 —— 释放失败由 TTL 兜底
             logger.exception("workspace lease release failed role=%s", r.role)
 

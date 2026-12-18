@@ -194,7 +194,7 @@ from anvil import api_models
 # state + ledger summary (measurable coverage read model).
 # Re-captured for #468: additive GET /system/invariants with
 # InvariantAuditOut/InvariantViolationOut (read-only invariant audit).
-OPENAPI_SHA256 = "718a02e33f2690a0af88fbc4bbc6f480a70e348fa91eb57f45b9761b0b6d63b0"
+OPENAPI_SHA256 = "cd1c6da9cb165be06b01042c434f692143014b05401652bfe31a868ebbeadf3d"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

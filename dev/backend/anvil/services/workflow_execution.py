@@ -847,7 +847,8 @@ def _legacy_advance_locked(conn: sqlite3.Connection, wid: str, starter=None, *,
                     "next_retry_at": None, "lease_id": lease["id"],
                     "fence_token": int(lease["fence"])}, now=now)
         if not claimed:
-            leases.release(conn, lease["id"])
+            leases.release(conn, lease["id"], owner=role,
+                           fence=lease.get("fence"), ignore_inactive=True)
             _rec(s, "defer", "race")
             continue
         try:
@@ -923,18 +924,17 @@ def renew_step_lease_for_run(conn: sqlite3.Connection, run_id: str | None,
         "SELECT workflow_id, step_id FROM runs WHERE id=?", (run_id,)).fetchone()
     if row is None or not row["workflow_id"] or not row["step_id"]:
         return False
-    step = conn.execute(
-        "SELECT status, run_id, lease_id, role_slug, fence_token "
-        "FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-        (row["workflow_id"], row["step_id"])).fetchone()
-    if step is None or step["status"] != "running" \
-            or str(step["run_id"] or "") != str(run_id):
+    from . import canonical_steps
+    step = canonical_steps.get_step_row(
+        conn, str(row["workflow_id"]), str(row["step_id"]))
+    if step is None or step.get("status") != "running" \
+            or str(step.get("run_id") or "") != str(run_id):
         return False
     try:
         leases.renew(
-            conn, step["lease_id"], ttl_seconds=ttl_seconds,
-            owner=step["role_slug"], run_id=run_id,
-            fence=step["fence_token"])
+            conn, step.get("lease_id"), ttl_seconds=ttl_seconds,
+            owner=step.get("role_slug"), run_id=run_id,
+            fence=step.get("fence_token"))
     except ConflictError:
         return False
     return True
@@ -1578,7 +1578,11 @@ def rebind_run_to_step(conn: sqlite3.Connection, wid: str, step_id: str,
     # 继续把步骤当成“在等临时上下文”。
     from . import dispatch as dispatch_service
     dispatch_service.clear_inbound_context_returns(conn, step.get("run_id"))
-    leases.release(conn, step.get("lease_id"), commit=False)
+    leases.release(
+        conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+        owner=step.get("role_slug") or None,
+        fence=step.get("fence_token"),
+        run_id=step.get("run_id") or None)
     lease = leases.acquire(
         conn, "step", f"{wid}:{step_id}", holder_type="role",
         holder=step["role_slug"], run_id=run_id,
@@ -1959,7 +1963,11 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
             now=now)
     # 最终失败：关闭该 step 的 open 委派，避免自动恢复/后续评审被永久阻塞。
     close_step_delegations(conn, wid, step_id, reason="step_failed")
-    leases.release(conn, step.get("lease_id"), commit=False)
+    leases.release(
+        conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+        owner=step.get("role_slug") or None,
+        fence=step.get("fence_token"),
+        run_id=step.get("run_id") or None)
     # #469: aggregate one actionable escalation per Cycle/Loop and clean the
     # unreachable pending failure closure (retry/skip reopens it later).
     try:

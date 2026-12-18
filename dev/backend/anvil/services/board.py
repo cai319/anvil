@@ -200,6 +200,15 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
         from . import clarification
         from . import template_workflow
         from . import workflow as workflow_service
+        if (source_task
+                and str(created_by).startswith("agent:")
+                and not template_workflow.is_template_draft(tree)
+                and clarification.confirmed_brief(conn, source_task)):
+            raise ConflictError(
+                "main planning drafts must use the Template/Meeple chain: "
+                "submit schema_version=2 with meeple_slots, meeple_slot and "
+                "meeple_role_binding; concrete workflow drafts are legacy "
+                "read-only")
         if template_workflow.is_template_draft(tree):
             tree = template_workflow.prepare_workflow_draft(
                 conn, tree, source_task=source_task, created_by=created_by,
@@ -714,6 +723,15 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
         raise ConflictError(
             "this pending draft uses the Template/Meeple layer; "
             "keep schema_version=2 with meeple_slots and meeple_role_binding")
+    if (str(draft.get("created_by") or "").startswith("agent:")
+            and not template_workflow.is_template_draft(tree)):
+        from . import clarification as clarification_service
+        if clarification_service.confirmed_brief(conn, source_task):
+            raise ConflictError(
+                "main planning drafts must use the Template/Meeple chain: "
+                "keep schema_version=2 with meeple_slots, meeple_slot and "
+                "meeple_role_binding; concrete workflow drafts are legacy "
+                "read-only")
     if template_workflow.is_template_draft(tree):
         tree = template_workflow.prepare_workflow_draft(
             conn, tree, source_task=source_task, created_by=by,
