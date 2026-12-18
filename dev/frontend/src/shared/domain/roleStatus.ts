@@ -348,6 +348,69 @@ interface ServerRoleStateInput {
   currentStepId?: string | null;
 }
 
+interface RoleLiveStateFields {
+  key?: string | null;
+  workingCycleKey?: string | null;
+  workingStepId?: string | null;
+}
+
+interface RoleLiveServerStateFields {
+  working_cycle_key?: string | null;
+  current_cycle_key?: string | null;
+  working_step_id?: string | null;
+}
+
+interface RoleLiveRuntimeFields {
+  current_cycle_key?: string | null;
+  current_step_id?: string | null;
+}
+
+/**
+ * Resolve the real working Cycle/Step for a role live row.
+ * Server state wins over stale runtime context slots; both task-detail and
+ * RoleSessions consume this single projection.
+ */
+export function roleLiveIdentity(input: {
+  state: RoleLiveStateFields;
+  serverState?: RoleLiveServerStateFields | null;
+  runtime?: RoleLiveRuntimeFields | null;
+}): { workingCycle: string | null; workingStep: string | null } {
+  return {
+    workingCycle: input.state.workingCycleKey
+      ?? input.serverState?.working_cycle_key
+      ?? input.serverState?.current_cycle_key
+      ?? input.runtime?.current_cycle_key
+      ?? null,
+    workingStep: input.state.workingStepId
+      ?? input.serverState?.working_step_id
+      ?? input.runtime?.current_step_id
+      ?? null,
+  };
+}
+
+/** Append the live Cycle/Step identity to a working/busy-other-cycle detail. */
+export function roleLiveDetail(input: {
+  detail: string;
+  state: RoleLiveStateFields;
+  serverState?: RoleLiveServerStateFields | null;
+  runtime?: RoleLiveRuntimeFields | null;
+  cycleTerm?: string;
+}): string {
+  const { detail, state, cycleTerm = "迭代" } = input;
+  let out = detail;
+  if (state.key !== "working" && state.key !== "busy_other_cycle") {
+    return out;
+  }
+  const { workingCycle, workingStep } = roleLiveIdentity(input);
+  if (workingCycle && !out.includes(`${cycleTerm} ${workingCycle}`)) {
+    out += ` · ${cycleTerm} ${workingCycle}`;
+  }
+  if (workingStep && !out.includes(`步骤 ${workingStep}`)) {
+    out += ` · 步骤 ${workingStep}`;
+  }
+  return out;
+}
+
 /** 服务端 role-state 的展示映射：只做 label/tone/detail，不重新推导状态。 */
 export function roleStatusFromServer(input: ServerRoleStateInput): RoleStatus {
   const cycleKey = input.working_cycle_key ?? input.current_cycle_key ?? null;

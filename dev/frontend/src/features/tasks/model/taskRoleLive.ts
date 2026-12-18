@@ -7,7 +7,9 @@ import type {
   TaskRoleState,
   WorkflowHeaderInput,
 } from "../../../app/api";
-import { roleStatusFromServer, taskRoleState } from "../../../shared/domain/roleStatus";
+import {
+  roleLiveDetail, roleStatusFromServer, taskRoleState,
+} from "../../../shared/domain/roleStatus";
 import { CYCLE_TERM } from "../../workflow/model/sliceModel";
 import type { TaskRoleLive } from "./taskDetailModels";
 
@@ -87,25 +89,14 @@ export function buildTaskRoleLive(input: TaskRoleLiveInput): TaskRoleLive {
     };
   }
   const display = roles.find((role) => role.slug === slug)?.display_name ?? slug;
-  let detail = state.detail;
-  // Show the role's real working cycle/step, never a stale focus/context slot.
-  const workingCycle = state.workingCycleKey
-    ?? serverState?.working_cycle_key
-    ?? serverState?.current_cycle_key
-    ?? rt?.current_cycle_key
-    ?? null;
-  const workingStep = state.workingStepId
-    ?? serverState?.working_step_id
-    ?? rt?.current_step_id
-    ?? null;
-  if (state.key === "working" || state.key === "busy_other_cycle") {
-    if (workingCycle && !detail.includes(`${CYCLE_TERM} ${workingCycle}`)) {
-      detail += ` · ${CYCLE_TERM} ${workingCycle}`;
-    }
-    if (workingStep && !detail.includes(`步骤 ${workingStep}`)) {
-      detail += ` · 步骤 ${workingStep}`;
-    }
-  } else if (state.key === "queued" && state.queued > 0) {
+  let detail = roleLiveDetail({
+    detail: state.detail,
+    state,
+    serverState,
+    runtime: rt,
+    cycleTerm: CYCLE_TERM,
+  });
+  if (state.key === "queued" && state.queued > 0) {
     detail += ` · 本任务/子任务待处理 ${state.queued} 条`;
   }
   return {
