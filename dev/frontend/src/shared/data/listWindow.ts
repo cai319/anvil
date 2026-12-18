@@ -39,3 +39,75 @@ export function growWindowLimit(limit: number, total: number, step: number): num
   const advance = Math.max(1, normalizedLimit(step));
   return Math.min(cap, current + advance);
 }
+
+/** 滚动虚拟化的默认上下预渲染行数。 */
+export const DEFAULT_VIRTUAL_OVERSCAN = 4;
+
+export interface VirtualWindowInput {
+  total: number;
+  scrollTop: number;
+  viewportHeight: number;
+  /** Estimated fixed row height used to locate the viewport; rows keep natural height. */
+  itemHeight: number;
+  overscan?: number;
+}
+
+export interface VirtualWindow {
+  /** First rendered index (inclusive). */
+  start: number;
+  /** Last rendered index (exclusive). */
+  end: number;
+  /** Spacer height before the first rendered row. */
+  offsetTop: number;
+  /** Spacer height after the last rendered row. */
+  offsetBottom: number;
+  totalHeight: number;
+  hiddenBefore: number;
+  hiddenAfter: number;
+}
+
+function finiteNonNegative(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(0, value);
+}
+
+/**
+ * 计算滚动虚拟窗口：只渲染视口附近的行，其余用上下 spacer 占位。
+ *
+ * 纯函数，便于在 node 环境的 vitest 中覆盖；组件按 estimate 行高定位，
+ * 实际行高可变（聊天/回放事件高度不同）时仍保留自然高度。
+ */
+export function virtualWindow(input: VirtualWindowInput): VirtualWindow {
+  const total = normalizedLimit(input.total);
+  const itemHeight = input.itemHeight > 0 && Number.isFinite(input.itemHeight)
+    ? input.itemHeight
+    : 1;
+  const scrollTop = finiteNonNegative(input.scrollTop, 0);
+  const viewportHeight = finiteNonNegative(input.viewportHeight, 0);
+  const overscan = normalizedLimit(input.overscan ?? DEFAULT_VIRTUAL_OVERSCAN);
+  const totalHeight = total * itemHeight;
+  if (total === 0) {
+    return {
+      start: 0,
+      end: 0,
+      offsetTop: 0,
+      offsetBottom: 0,
+      totalHeight: 0,
+      hiddenBefore: 0,
+      hiddenAfter: 0,
+    };
+  }
+  const firstVisible = Math.floor(scrollTop / itemHeight);
+  const lastVisible = Math.ceil((scrollTop + viewportHeight) / itemHeight);
+  const start = Math.max(0, Math.min(total, firstVisible - overscan));
+  const end = Math.max(start, Math.min(total, lastVisible + overscan));
+  return {
+    start,
+    end,
+    offsetTop: start * itemHeight,
+    offsetBottom: (total - end) * itemHeight,
+    totalHeight,
+    hiddenBefore: start,
+    hiddenAfter: total - end,
+  };
+}

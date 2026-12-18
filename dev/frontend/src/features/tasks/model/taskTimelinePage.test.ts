@@ -8,6 +8,8 @@ import {
   applyTimelineDeltaPage,
   latestTimelineEventKey,
   mergeTimelineEvents,
+  timelineRenderWindow,
+  TIMELINE_RENDER_WINDOW,
   type TimelinePageState,
 } from "./taskTimelinePage";
 
@@ -175,5 +177,38 @@ describe("task timeline incremental delta (#450)", () => {
     ], null, false));
     expect(delta.events.map((e) => e.key)).toEqual(["activity-10"]);
     expect(delta.loadedEarlier).toBe(false);
+  });
+});
+
+describe("timelineRenderWindow", () => {
+  const events = Array.from({ length: 1000 }, (_, index) => ev(`activity-${index}`, `t${index}`));
+
+  it("bounds the chat timeline to the latest window", () => {
+    const window = timelineRenderWindow(events);
+    expect(TIMELINE_RENDER_WINDOW).toBeGreaterThan(0);
+    expect(window.visible).toHaveLength(TIMELINE_RENDER_WINDOW);
+    expect(window.hiddenBefore).toBe(1000 - TIMELINE_RENDER_WINDOW);
+    expect(window.visible[0].key).toBe(`activity-${1000 - TIMELINE_RENDER_WINDOW}`);
+    expect(window.visible[window.visible.length - 1].key).toBe("activity-999");
+  });
+
+  it("returns all rows when the list fits", () => {
+    const small = events.slice(0, 5);
+    expect(timelineRenderWindow(small)).toEqual({
+      visible: small, hiddenBefore: 0,
+    });
+  });
+
+  it("expands the window to include a deep-linked anchor older than the tail", () => {
+    const window = timelineRenderWindow(events, 120, "activity-10");
+    expect(window.hiddenBefore).toBe(10);
+    expect(window.visible[0].key).toBe("activity-10");
+    expect(window.visible).toHaveLength(990);
+  });
+
+  it("treats a non-positive limit as an empty window", () => {
+    const window = timelineRenderWindow(events, 0);
+    expect(window.visible).toHaveLength(0);
+    expect(window.hiddenBefore).toBe(1000);
   });
 });

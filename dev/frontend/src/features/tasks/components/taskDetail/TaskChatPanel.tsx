@@ -19,6 +19,10 @@ import {
   mentionChips, parseSystemNotice, renderMentionText,
 } from "./taskDetailHelpers";
 import type { TaskDetailModel } from "../../hooks/useTaskDetailData";
+import {
+  TIMELINE_RENDER_WINDOW,
+  timelineRenderWindow,
+} from "../../model/taskTimelinePage";
 
 /** 直接回复某条 @human：自动路由回发送者，不用用户手写 @。 */
 function HumanReplyBox({ taskId, target, requestId, onSent }: {
@@ -276,12 +280,20 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     scrollToBottom("smooth");
   };
 
-  const filteredTimeline = timeline.filter((ev) => {
+  const filteredTimeline = useMemo(() => timeline.filter((ev) => {
     if (tlKind === "all") return true;
     if (tlKind === "dialog") return ev.kind === "comment" || ev.kind === "mention";
     if (tlKind === "step") return ev.kind === "step" || ev.kind === "delegation";
     return ev.kind === tlKind;
-  });
+  }), [timeline, tlKind]);
+  const [timelineLimit, setTimelineLimit] = useState(TIMELINE_RENDER_WINDOW);
+  useEffect(() => {
+    setTimelineLimit(TIMELINE_RENDER_WINDOW);
+  }, [task.id, tlKind]);
+  // 只渲染最近窗口；用户显式展开/深链高亮时才渲染更早的已加载行。
+  const timelineWindow = useMemo(() => timelineRenderWindow(
+    filteredTimeline, timelineLimit, highlightKey),
+  [filteredTimeline, timelineLimit, highlightKey]);
   // Inbox「去回复」带 ?highlight=activity-<id>：先把目标消息纳入窗口，再滚动高亮。
   // 逐页加载更早历史由 hook 的游标分页负责，不再一次性扩充本地窗口。
   useEffect(() => {
@@ -658,7 +670,18 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 )}
               </div>
             )}
-            {filteredTimeline.map((ev) => {
+            {timelineWindow.hiddenBefore > 0 && (
+              <button
+                type="button"
+                className="small load-earlier"
+                onClick={() => setTimelineLimit((limit) => (
+                  limit + TIMELINE_RENDER_WINDOW
+                ))}
+              >
+                显示更早的 {timelineWindow.hiddenBefore} 条（已加载）
+              </button>
+            )}
+            {timelineWindow.visible.map((ev) => {
               const d = describe(ev, displayNameFor);
               const clarifyParsed = d.mention ? parseClarifyQuestions(d.text) : null;
               const decisionCard = d.decisionId

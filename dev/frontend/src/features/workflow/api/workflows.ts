@@ -574,8 +574,9 @@ function normalizeWorkflowSummary(
 }
 
 export const workflowsApi = {
-  getTaskWorkflow: (taskId: string): Promise<Workflow> =>
-    authFetch(`${BASE}/tasks/${taskId}/workflow`).then((r) => json<Workflow>(r)),
+  getTaskWorkflow: (taskId: string, opts?: { signal?: AbortSignal }): Promise<Workflow> =>
+    authFetch(`${BASE}/tasks/${taskId}/workflow`, { signal: opts?.signal })
+      .then((r) => json<Workflow>(r)),
   /** #448: compact summary polled by the task-detail workflow tab. */
   getTaskWorkflowSummary: async (
     taskId: string, opts?: { signal?: AbortSignal },
@@ -591,11 +592,15 @@ export const workflowsApi = {
         path: { wid },
       }),
     ),
-  getWorkflow: (wid: string): Promise<Workflow> =>
-    authFetch(`${BASE}/workflows/${wid}`).then((r) => json<Workflow>(r)),
-  getWorkflowSlices: async (wid: string): Promise<WorkflowSlices> => {
+  getWorkflow: (wid: string, opts?: { signal?: AbortSignal }): Promise<Workflow> =>
+    authFetch(`${BASE}/workflows/${wid}`, { signal: opts?.signal })
+      .then((r) => json<Workflow>(r)),
+  getWorkflowSlices: async (
+    wid: string, opts?: { signal?: AbortSignal },
+  ): Promise<WorkflowSlices> => {
     const raw = await callOperation("get_slices_api_v1_workflows__wid__slices_get", {
       path: { wid },
+      signal: opts?.signal,
     });
     return {
       ...raw,
@@ -605,15 +610,24 @@ export const workflowsApi = {
     };
   },
   /** Canonical Execution 层：cycle 分组（#230）。 */
-  getExecutionCycles: (wid: string, params?: ExecutionQuery): Promise<ExecutionCyclesResponse> =>
-    authFetch(`${BASE}/workflows/${wid}/cycles${executionQuery(params)}`)
-      .then((r) => json<ExecutionCyclesResponse>(r)),
+  getExecutionCycles: (
+    wid: string, params?: ExecutionQuery, opts?: { signal?: AbortSignal },
+  ): Promise<ExecutionCyclesResponse> =>
+    authFetch(`${BASE}/workflows/${wid}/cycles${executionQuery(params)}`, {
+      signal: opts?.signal,
+    }).then((r) => json<ExecutionCyclesResponse>(r)),
   /** Canonical Execution 层：slices（含平铺 slice，cycle_id=null）。 */
-  getExecutionSlices: (wid: string, params?: ExecutionQuery): Promise<ExecutionSlicesResponse> =>
-    authFetch(`${BASE}/workflows/${wid}/execution-slices${executionQuery(params)}`)
-      .then((r) => json<ExecutionSlicesResponse>(r)),
-  getWorkflowContract: (wid: string): Promise<WorkflowContract> =>
-    authFetch(`${BASE}/workflows/${wid}/contract`).then((r) => json<WorkflowContract>(r)),
+  getExecutionSlices: (
+    wid: string, params?: ExecutionQuery, opts?: { signal?: AbortSignal },
+  ): Promise<ExecutionSlicesResponse> =>
+    authFetch(`${BASE}/workflows/${wid}/execution-slices${executionQuery(params)}`, {
+      signal: opts?.signal,
+    }).then((r) => json<ExecutionSlicesResponse>(r)),
+  getWorkflowContract: (
+    wid: string, opts?: { signal?: AbortSignal },
+  ): Promise<WorkflowContract> =>
+    authFetch(`${BASE}/workflows/${wid}/contract`, { signal: opts?.signal })
+      .then((r) => json<WorkflowContract>(r)),
   bindWorkflowRoles: (wid: string,
     meepleRoleBinding: Record<string, string>): Promise<WorkflowContract> =>
     req("POST", `/workflows/${wid}/bind-roles`,
@@ -634,12 +648,19 @@ export const workflowsApi = {
   getCycleSlices: (wid: string, cid: string): Promise<{ slices: CycleSliceRow[] }> =>
     authFetch(`${BASE}/workflows/${wid}/cycles/${cid}/slices`)
       .then((r) => json<{ slices: CycleSliceRow[] }>(r)),
-  listTaskWorkflows: (taskId: string): Promise<WorkflowHistoryItem[]> =>
-    authFetch(`${BASE}/tasks/${taskId}/workflows`).then((r) => json<WorkflowHistoryItem[]>(r)),
-  getWorkflowMetrics: (wid: string): Promise<WorkflowMetrics> =>
-    authFetch(`${BASE}/workflows/${wid}/metrics`).then((r) => json<WorkflowMetrics>(r)),
-  getWorkflowGraph: (wid: string, mode: "planned" | "actual" | "diff"): Promise<WorkflowGraphResponse> =>
-    authFetch(`${BASE}/workflows/${wid}/graph?mode=${mode}`).then((r) => json<WorkflowGraphResponse>(r)),
+  listTaskWorkflows: (
+    taskId: string, opts?: { signal?: AbortSignal },
+  ): Promise<WorkflowHistoryItem[]> =>
+    authFetch(`${BASE}/tasks/${taskId}/workflows`, { signal: opts?.signal })
+      .then((r) => json<WorkflowHistoryItem[]>(r)),
+  getWorkflowMetrics: (wid: string, opts?: { signal?: AbortSignal }): Promise<WorkflowMetrics> =>
+    authFetch(`${BASE}/workflows/${wid}/metrics`, { signal: opts?.signal })
+      .then((r) => json<WorkflowMetrics>(r)),
+  getWorkflowGraph: (
+    wid: string, mode: "planned" | "actual" | "diff", opts?: { signal?: AbortSignal },
+  ): Promise<WorkflowGraphResponse> =>
+    authFetch(`${BASE}/workflows/${wid}/graph?mode=${mode}`, { signal: opts?.signal })
+      .then((r) => json<WorkflowGraphResponse>(r)),
   getWorkflowDossier: (wid: string): Promise<WorkflowDossier> =>
     authFetch(`${BASE}/workflows/${wid}/dossier`).then((r) => json<WorkflowDossier>(r)),
   rebuildWorkflowDossier: (wid: string): Promise<WorkflowDossier> =>

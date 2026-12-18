@@ -25,6 +25,7 @@ interface CacheEntry {
 interface InflightEntry {
   promise: Promise<unknown>;
   epoch: number;
+  signal?: AbortSignal;
 }
 
 const entries = new Map<QueryKey, CacheEntry>();
@@ -85,6 +86,29 @@ export interface TaskPageQueryParams {
   cursor?: string | null;
 }
 
+/** Query params for the canonical execution read model (`/workflows/{wid}/...`). */
+export interface ExecutionQueryParams {
+  cycle_id?: string;
+  slice_id?: string;
+  loop_item_id?: string;
+  status?: string;
+  limit?: number;
+  offset?: number;
+}
+
+function executionParamsSuffix(params?: ExecutionQueryParams): string {
+  if (!params) return "";
+  const parts: string[] = [];
+  for (const key of [
+    "cycle_id", "slice_id", "loop_item_id", "status", "limit", "offset",
+  ] as const) {
+    const value = params[key];
+    if (value === undefined || value === null || value === "") continue;
+    parts.push(`${key}=${String(value)}`);
+  }
+  return parts.length ? `:${parts.join("&")}` : "";
+}
+
 /** Explicit key builders. Keep every shared list's key here. */
 export const queryKeys = {
   roles: (opts?: { includeDeleted?: boolean }): QueryKey =>
@@ -123,7 +147,33 @@ export const queryKeys = {
   },
   taskRuns: (taskId: string): QueryKey => `task:${taskId}:runs`,
   taskWorkflowSummary: (taskId: string): QueryKey => `task:${taskId}:workflow-summary`,
+  taskWorkflowDetail: (taskId: string): QueryKey => `task:${taskId}:workflow-detail`,
+  taskWorkflowHistory: (taskId: string): QueryKey => `task:${taskId}:workflow-history`,
+  taskLeases: (taskId: string): QueryKey => `task:${taskId}:leases`,
   taskRoleStates: (taskId: string): QueryKey => `task:${taskId}:role-states`,
+  workflowDetail: (taskId: string, workflowId: string): QueryKey =>
+    `task:${taskId}:workflow:${workflowId}:detail`,
+  workflowContract: (taskId: string, workflowId: string): QueryKey =>
+    `task:${taskId}:workflow:${workflowId}:contract`,
+  workflowSlices: (taskId: string, workflowId: string): QueryKey =>
+    `task:${taskId}:workflow:${workflowId}:slices`,
+  workflowMetrics: (taskId: string, workflowId: string): QueryKey =>
+    `task:${taskId}:workflow:${workflowId}:metrics`,
+  workflowGraph: (
+    taskId: string, workflowId: string, mode: string,
+  ): QueryKey => `task:${taskId}:workflow:${workflowId}:graph:${mode}`,
+  executionCycles: (
+    taskId: string, workflowId: string, params?: ExecutionQueryParams,
+  ): QueryKey =>
+    `task:${taskId}:workflow:${workflowId}:cycles${executionParamsSuffix(params)}`,
+  executionSlices: (
+    taskId: string, workflowId: string, params?: ExecutionQueryParams,
+  ): QueryKey =>
+    `task:${taskId}:workflow:${workflowId}:execution-slices${executionParamsSuffix(params)}`,
+  checkJobs: (taskId: string): QueryKey => `job:task:${taskId}:check`,
+  pocJobs: (taskId: string, findingId: string): QueryKey =>
+    `job:task:${taskId}:poc:${findingId}`,
+  backgroundJob: (jobId: string): QueryKey => `job:${jobId}`,
   activeRuns: (): QueryKey => "runs:active",
   channels: (): QueryKey => "channels",
   inbox: (): QueryKey => "inbox",
@@ -133,7 +183,7 @@ export const queryKeys = {
 
 /** Root keys invalidated by a reconnection: everything shared. */
 const RECONNECT_ROOTS: QueryKey[] = [
-  "roles", "tasks", "task", "runs", "channels", "inbox", "system",
+  "roles", "tasks", "task", "runs", "channels", "inbox", "system", "job",
 ];
 
 /** A prefix `tasks` matches `tasks` and `tasks:*`, but not `tasksheet` or `task`. */
@@ -179,6 +229,13 @@ export function mutationInvalidations(method: string, path: string): QueryKey[] 
     add(...taskDetailKeys);
   }
   if (
+    pathname.startsWith("/jobs")
+    || pathname.startsWith("/check-jobs")
+    || pathname.startsWith("/poc-jobs")
+  ) {
+    keys.add("job");
+  }
+  if (
     pathname.startsWith("/action-cards")
     || pathname.startsWith("/lessons")
     || pathname.startsWith("/proposals")
@@ -198,9 +255,45 @@ export function mutationInvalidations(method: string, path: string): QueryKey[] 
   return [...keys];
 }
 
-/** Keys an SSE event can change. `tick` is high-frequency and must not invalidate. */
-export function eventInvalidations(topic: string): QueryKey[] {
-  if (topic === "task") return ["tasks", "inbox", "task", "runs", "roles:runtime"];
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+/** Canonical task id carried by a task SSE payload; prefers `task_id` over legacy `id`. */
+export function eventTaskId(payload: Record<string, unknown> | undefined): string | null {
+  if (!payload) return null;
+  return nonEmptyString(payload.task_id) ?? nonEmptyString(payload.id);
+}
+
+/**
+ * Keys an SSE event can change. `tick` is high-frequency and must not invalidate.
+ *
+ * Task events carrying a `task_id` invalidate only that task's detail/workflow
+ * cache (`task:<id>:*`) plus the global task lists, instead of evicting every
+ * other task's cached detail. Events without an id fall back to the broad
+ * `task` root for legacy publishers.
+ */
+export function eventInvalidations(
+  topic: string,
+  payload?: Record<string, unknown>,
+): QueryKey[] {
+  if (topic === "task") {
+    const taskId = eventTaskId(payload);
+    if (!taskId) {
+      return ["tasks", "inbox", "task", "runs", "roles:runtime", "job"];
+    }
+    const keys: QueryKey[] = [
+      "tasks",
+      "inbox",
+      `task:${taskId}`,
+      "runs",
+      "roles:runtime",
+      `job:task:${taskId}`,
+    ];
+    const workflowId = nonEmptyString(payload?.workflow_id);
+    if (workflowId) keys.push(`workflow:${workflowId}`);
+    return keys;
+  }
   if (topic === "proposal") return ["inbox"];
   if (topic === "connected") return [...RECONNECT_ROOTS];
   return [];
@@ -210,6 +303,8 @@ export function eventInvalidations(topic: string): QueryKey[] {
 export interface FetchOptions {
   /** Reuse a cached value if it is at most this old. Defaults to 0 (no reuse). */
   maxAgeMs?: number;
+  /** Caller cancellation; an aborted in-flight entry is never reused for new readers. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -237,19 +332,26 @@ export function queryFetch<T>(
   const running = inflight.get(key);
   // Only dedupe onto a request from the current epoch. A request that was
   // invalidated while running must not absorb readers that arrived after it.
-  if (running && running.epoch === startEpoch) {
+  if (running && running.epoch === startEpoch && !running.signal?.aborted) {
     stats.deduped += 1;
     return running.promise as Promise<T>;
   }
 
   stats.network += 1;
-  const record: InflightEntry = { promise: Promise.resolve(), epoch: startEpoch };
+  const record: InflightEntry = {
+    promise: Promise.resolve(),
+    epoch: startEpoch,
+    signal: options.signal,
+  };
   record.promise = fetcher().then(
     (value) => {
       // Do not delete a newer request that replaced this one after invalidation.
       if (inflight.get(key) === record) inflight.delete(key);
-      // Only cache if no invalidation happened while the request was running.
-      if ((epochs.get(key) ?? 0) === startEpoch) {
+      // Only cache if no invalidation/abort happened while the request was running.
+      if (
+        !record.signal?.aborted
+        && (epochs.get(key) ?? 0) === startEpoch
+      ) {
         entries.set(key, { value, updatedAt: Date.now() });
       }
       return value;
@@ -270,8 +372,11 @@ export function invalidateForMutation(method: string, path: string): void {
 }
 
 /** Invalidate everything an SSE event can affect. */
-export function invalidateForEvent(topic: string): void {
-  invalidateQuery(eventInvalidations(topic));
+export function invalidateForEvent(
+  topic: string,
+  payload?: Record<string, unknown>,
+): void {
+  invalidateQuery(eventInvalidations(topic, payload));
 }
 
 /** Drop cached values matching any of the given prefixes. */

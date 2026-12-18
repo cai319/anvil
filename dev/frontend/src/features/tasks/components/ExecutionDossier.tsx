@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type WorkflowDossier } from "../../../app/api";
+import { queries } from "../../../app/queries";
+import { isAbortError } from "../../../shared/api/requestControl";
 import { PageHeader } from "../../../shared/ui/ui";
 import { Icon } from "../../../shared/ui/Icon";
 import { formatDateTime, formatDuration } from "../../../shared/ui/time";
@@ -20,21 +22,24 @@ export function ExecutionDossier({ id }: { id: string }) {
 
   useEffect(() => {
     let alive = true;
+    const controller = new AbortController();
     const load = async () => {
       try {
         let target = wid;
         if (!target) {
-          const current = await api.getTaskWorkflow(id);
+          const current = await queries.taskWorkflowDetail(id, {
+            signal: controller.signal,
+          });
           target = current.id;
         }
         const data = await api.getWorkflowDossier(target);
         if (alive) setDossier(data);
       } catch (e) {
-        if (alive) setError(String(e));
+        if (alive && !isAbortError(e)) setError(String(e));
       }
     };
-    load();
-    return () => { alive = false; };
+    void load();
+    return () => { alive = false; controller.abort(); };
   }, [id, wid]);
 
   const download = async (format: "md" | "json") => {
