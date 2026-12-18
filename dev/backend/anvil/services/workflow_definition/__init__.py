@@ -51,6 +51,7 @@ from .loop import (  # noqa: F401
     _loop_step_phase, _loop_cycle_signature, _validate_delivery_loop_planning,
     _validate_consumer_loop_refs, _enforce_expanded_slice_budget,
     expand_step_loops, _require_loop_subagent_decisions,
+    reject_legacy_cycle_sources,
     _equal_decide_verify_allowed, _validate_loop, _cycle_requirements_block,
     _inject_cycle_requirements,
 )

@@ -25,7 +25,7 @@ from ._shared import (
     _apply_entry, _insert_workflow_step_row,
 )
 from .loop import (
-    _validate_loop, expand_step_loops,
+    _validate_loop, expand_step_loops, reject_legacy_cycle_sources,
 )
 from .normalize import (
     _plan_steps, normalize_definition, validate_accepts_task_definition,
@@ -265,6 +265,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             require_subagent_decisions=False,
             enforce_role_coverage=enforce_role_coverage)
     source_definition = copy.deepcopy(definition)
+    reject_legacy_cycle_sources(definition)
     definition = normalize_definition(conn, definition)
     # #251: keep the logical layer before cycle/slice expansion. Template applies
     # carry the original Meeple/Logical Step definition; other definitions use

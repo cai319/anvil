@@ -66,6 +66,21 @@ def _forbidden(node: dict, issues: list, *, node_id: str) -> None:
                 node_id=node_id))
 
 
+def _legacy_cycles_issue(node: dict, issues: list, *, where: str,
+                         node_id: str) -> None:
+    """#473: new plans cannot carry static/explicit or artifact Cycles."""
+    if "cycles" not in node:
+        return
+    raw = node.get("cycles")
+    source = "artifact" if isinstance(raw, dict) else "static/explicit list"
+    issues.append(_issue(
+        "error", "legacy_cycles_source",
+        f"{where} 不得声明静态/显式或 artifact cycles（{source} 仅 legacy "
+        "只读兼容）；新计划必须由 Split Planner 运行时产出 Cycle Split Plan，"
+        "改用 split_plan_producer_step_id / cycles.from_step",
+        node_id=node_id))
+
+
 def _field_text(node: dict, field: str) -> str:
     return str(node.get(field) or "").strip()
 
@@ -203,6 +218,8 @@ def validate_template_v2(definition: dict) -> list[dict]:
     if definition.get("schema_version") != 2:
         issues.append(_issue("error", "schema_version",
                              "v2 模板必须声明 schema_version=2"))
+    _legacy_cycles_issue(definition, issues, where="template",
+                         node_id="template")
     _forbidden(definition, issues, node_id="template")
     if "default_role" in definition or "bound_role" in definition:
         issues.append(_issue(
@@ -265,6 +282,7 @@ def validate_template_v2(definition: dict) -> list[dict]:
             issues.append(_issue("error", "duplicate_step", f"重复步骤: {sid}",
                                  node_id=sid))
         step_ids.add(sid)
+        _legacy_cycles_issue(raw, issues, where=f"步骤 {sid}", node_id=sid)
         _forbidden(raw, issues, node_id=sid)
         if "default_role" in raw or "bound_role" in raw:
             issues.append(_issue(
@@ -313,6 +331,9 @@ def validate_template_v2(definition: dict) -> list[dict]:
                 issues.append(_issue("error", "invalid_loop",
                                      f"步骤 {sid} 的 loop 必须是对象", node_id=sid))
                 continue
+            _legacy_cycles_issue(
+                loop, issues, where=f"步骤 {sid} 的 loop",
+                node_id=f"{sid}.loop")
             _forbidden(loop, issues, node_id=f"{sid}.loop")
             loop_key = str(loop.get("loop_key") or "")
             if not loop_key:
@@ -328,12 +349,22 @@ def validate_template_v2(definition: dict) -> list[dict]:
                 issues.append(_issue("error", "missing_split_plan_producer",
                                      f"步骤 {sid} 缺少 split_plan_producer_step_id",
                                      node_id=sid))
-            elif producer not in step_ids and producer not in {
-                    str(s.get("step_id") or s.get("id") or "")
-                    for s in steps if isinstance(s, dict)}:
-                issues.append(_issue("error", "unknown_split_plan_producer",
-                                     f"步骤 {sid} 的 producer {producer} 不存在",
-                                     node_id=sid))
+            else:
+                producer_step = next((
+                    s for s in steps if isinstance(s, dict)
+                    and str(s.get("step_id") or s.get("id") or "") == producer
+                ), None)
+                if producer_step is None:
+                    issues.append(_issue(
+                        "error", "unknown_split_plan_producer",
+                        f"步骤 {sid} 的 producer {producer} 不存在",
+                        node_id=sid))
+                elif str(producer_step.get("kind") or "flat") != "split_plan":
+                    issues.append(_issue(
+                        "error", "invalid_split_plan_producer",
+                        f"步骤 {sid} 的 split_plan_producer_step_id "
+                        f"{producer!r} 必须是 kind=split_plan 的 Split Planner 步骤",
+                        node_id=sid))
             body = loop.get("body")
             if not isinstance(body, list) or not (2 <= len(body) <= 6):
                 issues.append(_issue("error", "invalid_loop_body",

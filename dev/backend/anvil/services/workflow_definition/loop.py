@@ -981,3 +981,46 @@ def _inject_cycle_requirements(instructions, block: str) -> str:
     if not block or CYCLE_REQUIREMENTS_HEADER in text:
         return text
     return block + ("\n\n" + text if text else "")
+
+
+def reject_legacy_cycle_sources(definition: dict, *,
+                                where: str = "workflow") -> None:
+    """#473: new workflows must produce Cycles via a Split Planner runtime plan.
+
+    Only workflows created through the new Template/Meeple chain
+    (``meeple_role_binding``/``template`` marker) are subject to this rule.
+    Legacy concrete workflows with static/artifact Cyclet lists remain
+    read-compatible; a new loop step must reference its Split Planner producer
+    (`cycles.from_step`) and reject static/explicit or artifact Cycle lists.
+    """
+    if not isinstance(definition, dict):
+        return
+    is_new = bool(definition.get("meeple_role_binding")
+                  or isinstance(definition.get("template"), dict))
+    if not is_new:
+        return
+    if isinstance(definition.get("loop"), dict):
+        raise ConflictError(
+            f"{where}: new workflows must not declare a top-level legacy loop; "
+            "use a step-level Loop Step whose cycles come from a task-specific "
+            "Split Planner runtime Cycle Split Plan (cycles.from_step)")
+    steps = definition.get("steps") or definition.get("children") or []
+    for step in steps if isinstance(steps, list) else []:
+        if not isinstance(step, dict):
+            continue
+        loop = step.get("loop")
+        if not isinstance(loop, dict):
+            continue
+        sid = str(step.get("id") or step.get("step_id") or "?").strip()
+        raw = loop.get("cycles")
+        if isinstance(raw, dict) and str(raw.get("from_step") or "").strip():
+            continue
+        source = (
+            "artifact" if isinstance(raw, dict)
+            else "static/explicit" if isinstance(raw, list)
+            else "missing")
+        raise ConflictError(
+            f"{where}: loop {sid!r} declares {source} cycles; new workflows must "
+            "produce Cycles via a task-specific Split Planner runtime Cycle Split "
+            "Plan (cycles.from_step); static/artifact Cycle lists are legacy "
+            "read-only compatibility")
