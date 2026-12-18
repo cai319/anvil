@@ -1603,6 +1603,13 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
 
     savepoint = "dispatch_plan_commit"
     token = _PLAN_COMMIT_DEPTH.set(_PLAN_COMMIT_DEPTH.get() + 1)
+    # Acquire the SQLite write lock before any read inside this commit. In
+    # WAL mode a deferred transaction that reads first and upgrades later can
+    # fail immediately with SQLITE_BUSY_SNAPSHOT when another task commits in
+    # between; BEGIN IMMEDIATE serializes writers cleanly via busy_timeout.
+    started_tx = not conn.in_transaction
+    if started_tx:
+        conn.execute("BEGIN IMMEDIATE")
     conn.execute(f"SAVEPOINT {savepoint}")
     try:
         actions = list(plan.get("actions") or [])
@@ -1845,6 +1852,11 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
             conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
             conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         except sqlite3.Error:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+        if started_tx:
             try:
                 conn.rollback()
             except sqlite3.Error:

@@ -1,9 +1,9 @@
 {
   "meta": {
-    "generated_at": "2026-12-18T03:55:22Z",
+    "generated_at": "2026-12-18T07:02:25Z",
     "parent_spec": 467,
     "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
-    "python": "3.14.5",
+    "python": "3.13.10",
     "schema_version": 1,
     "ticket": 492
   },
@@ -100,11 +100,11 @@
           "packet_chars_mean": 538.45,
           "packet_tokens_mean": 196.9
         },
-        "cold_packet_p95_ms": 0.6332666438538581,
+        "cold_packet_p95_ms": 0.8825565455481409,
         "comparison": {
           "assembly_queries_ratio": 0.5945,
           "assembly_queries_reduction_pct": 40.55,
-          "cold_packet_p95_ms_ratio": 0.9968,
+          "cold_packet_p95_ms_ratio": 1.3892,
           "packet_chars_ratio": 1.0,
           "packet_tokens_ratio": 1.0
         },
@@ -139,22 +139,22 @@
       },
       "metrics": {
         "cold_packet": {
-          "p95_ms": 0.6332666438538581
+          "p95_ms": 0.8825565455481409
         },
         "recovery": {
-          "p95_ms": 0.011379201896488665
+          "p95_ms": 0.012006226461380718
         },
         "resume": {
-          "p95_ms": 0.010008417302742597
+          "p95_ms": 0.010547193232923744
         },
         "rework": {
-          "p95_ms": 0.49132716958411027
+          "p95_ms": 0.5559652636293322
         },
         "spawn": {
-          "p95_ms": 0.04212915082462132
+          "p95_ms": 0.04830664838664234
         },
         "warm_packet": {
-          "p95_ms": 4.033049975987524
+          "p95_ms": 12.898733286419883
         }
       }
     }
@@ -167,7 +167,7 @@
     },
     "historical": {
       "path": "scripts/benchmarks/results/historical-baseline.json",
-      "sha256": "6b84ae62e4428a02fb2b99e71b09f871cef2e7563ce1fcb27e56b951602857bd"
+      "sha256": "c1b818e720b9908d3b75d0b3a32764dbf22265830d1a39de67ad4f04bcfa6865"
     },
     "p1_gate": {
       "path": "scripts/benchmarks/results/p1-gate.json",

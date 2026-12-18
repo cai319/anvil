@@ -442,26 +442,23 @@ def _connect_locked(path: str) -> sqlite3.Connection:
             # 在失败关闭前不会被写入任何 schema/头部状态。
             conn.execute("PRAGMA journal_mode=WAL;")
         try:
-            # Already-initialized v5 databases skip the full migration pass:
-            # every migration is still declared in the registry, but re-running
-            # repair-capable migrations on every connection would take write
-            # locks and can race concurrent connects with SQLITE_BUSY_SNAPSHOT.
-            # New databases, deleted markers and failed runs still initialize.
-            report = schema.migration_report(conn) if current is not None else None
-            if current is None or (report and report.get("state") != "up_to_date"):
-                # Serialize concurrent initializations: without a write lock
-                # first, two connections that read schema_version then write
-                # can fail immediately with SQLITE_BUSY_SNAPSHOT in WAL mode.
-                conn.execute("BEGIN IMMEDIATE")
-                schema.init_schema(conn)
-                legacy_failed = count_legacy_failed_workflows(conn)
-                if legacy_failed:
-                    logger.warning(
-                        "found %d workflow row(s) with non-existent status='failed'; "
-                        "reads alias them to 'terminated' (no rewrite)", legacy_failed)
-                _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
-                conn.commit()
-                report = schema.migration_report(conn)
+            # Re-run the idempotent migration registry on every connect so
+            # repair-capable built-in migrations keep their documented restart
+            # semantics (recreating dropped indexes/tables, backfills, legacy
+            # precheck warnings). Serialize concurrent initializations with an
+            # immediate write lock; per-path locking above already serializes
+            # threads in this process while BEGIN IMMEDIATE covers cross-process
+            # writers in WAL mode.
+            conn.execute("BEGIN IMMEDIATE")
+            schema.init_schema(conn)
+            legacy_failed = count_legacy_failed_workflows(conn)
+            if legacy_failed:
+                logger.warning(
+                    "found %d workflow row(s) with non-existent status='failed'; "
+                    "reads alias them to 'terminated' (no rewrite)", legacy_failed)
+            _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
+            conn.commit()
+            report = schema.migration_report(conn)
             logger.info(
                 "schema ready: version=%s target=%s "
                 "migration_state=%s applied=%d pending=%d failed=%d",
