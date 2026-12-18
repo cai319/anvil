@@ -30,7 +30,8 @@ MAIN_EPILOG = """\b
   · 面向 human 的消息（@human、submit 摘要、评审说明）要让非技术读者看懂：
     先写结论与需要人类做什么，给选项/推荐/下一步；交付件列性质、内容简介与绝对路径，
     没有交付件就写「本次无具体交付件」。
-  · @human 默认仅通知；需要人类回复/决策时加 --need-reply 或 --decision。
+  · @human 默认仅通知；执行期先角色协商/本地重试，只有真实 gating 才加 --need-reply；
+    正式 slice 决策用 --decision（L1，永不降级）；草案/审批就绪用 --park。
   · 每个命令都支持 -h / --help，例如 anvil task -h。
   · 文件参数用当前目录相对路径或绝对路径；Windows 临时目录用 %TEMP%，
     不要写死 /tmp（macOS/Linux 的 /tmp 在 Windows 不存在）。
@@ -74,12 +75,15 @@ TASK_EPILOG = """\b
                                         （一条消息 + 每人一条投递；不按逗号拆分）
                                         自动复用/切换切片上下文
           [--cycle-id C1] [--context-mode auto|reuse|switch|dispatch]
-          [--need-reply]                标记 @human 需要人类回复（普通问答/确认）
-                                        不加 = 仅通知：L4 通知不进收件箱；保留在
-                                        /human-todos 与时间线，可手动已阅
+          [--need-reply]                仅真实 gating 的 L2 求助才标记需要人类回复
+                                        执行期非 gating 求助走角色协商/本地重试/
+                                        通知，不生成阻塞待办；进度与确认不要加；
+                                        不加 = 仅通知（L4 不进收件箱）
           [--notify]                    显式标记仅通知（默认；不能与 --need-reply 同用）
-          [--park]                      发送方 run 继续停住等待（草案就绪等审批用）
-          [--decision]                  在 slice 上请求人工决策（--to human）
+          [--park]                      发送方 run 继续停住等待（草案/审批就绪用；
+                                        不制造文字回复待办）
+          [--decision]                  正式 L1 人工决策门禁（仅 slice run 执行角色；
+                                        单独 --to human；永不降级；人类调用 400）
                                         可附 anvil-questions 块；无块=通用回复卡
           [--reply-to <decision-id>]    答复该 slice 的待决策（human）
           [--request-id <request-id>]   答复指定 @ 请求（提示里带的请求编号）：
@@ -133,7 +137,8 @@ TASK_EPILOG = """\b
   anvil task mention $ANVIL_TASK_ID --to tester "请复跑回归"        # 同切片复核：复用上下文
   anvil task mention $ANVIL_TASK_ID --to tester --to developer "请会签"  # 一次发给多个收件人
   anvil task mention $ANVIL_TASK_ID --to developer --cycle-id C1 "A 模块异常，请复核"
-  anvil task mention $ANVIL_TASK_ID --to human --decision "请确认方案"  # slice 级人工决策
+  anvil task mention $ANVIL_TASK_ID --to human --decision "请确认方案"  # L1 slice 人工决策（不可降级）
+  anvil task mention $ANVIL_TASK_ID --to human --park "草案已就绪，请在草案卡片审批"  # 仅告知并停住
   anvil task mention $ANVIL_TASK_ID --to developer --reply-to <decision-id> "同意方案"
     # 答复 slice 级人工决策；不带 --reply-to 时仅在唯一 pending 时自动匹配
   anvil task mention $ANVIL_TASK_ID --to pm --request-id <request-id> "接口确认"

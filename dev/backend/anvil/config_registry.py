@@ -433,8 +433,8 @@ REMOVED_ENTRIES: tuple[RemovedEntry, ...] = (
     RemovedEntry(
         "ANVIL_INTERRUPT_POLICY_MENTION_ENFORCE", "INTERRUPT_POLICY_MENTION_ENFORCE",
         "removed in v1.88.0: L2 mention interrupt governance is always on "
-        "(non-gating help becomes notify/local recovery; L1 gates never "
-        "downgrade). Delete the variable."),
+        "(non-gating help becomes notify/local recovery/peer negotiation; L1 "
+        "gates never downgrade). Delete the variable."),
     RemovedEntry(
         "ANVIL_INTERRUPT_POLICY_REPLAN_ENFORCE", "INTERRUPT_POLICY_REPLAN_ENFORCE",
         "removed in v1.88.0: L2 replan interrupt governance is always on "

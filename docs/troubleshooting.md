@@ -453,8 +453,8 @@ ORDER BY id DESC LIMIT 10;
 
 它们没有 `roles` 行、没有 `data/agents/<slug>/` home、没有 session/run，不会消耗 token。
 前端时间线显示“工作流引擎”/“系统”；系统通知属于 L4，**不进入 `/inbox` items**
-（v1.87.7 起），保留在 `/human-todos`、时间线与审计中；只有 `@human --need-reply` /
-`--decision` 等需要人决策的内容进入收件箱。
+（v1.87.7 起），保留在 `/human-todos`、时间线与审计中；只有真实 gating 的
+`@human --need-reply` / `--decision` 等需要人决策的内容进入收件箱。
 
 - 2026-10-23 起，`workflow` / `system` / `human` 是**保留 slug**：不能创建为角色；
   即使历史数据里有同名 role 行，`@workflow` / `@system` 也不会唤醒。
@@ -620,9 +620,12 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   的 `@human`、SLA 提醒、系统通知等 L4 **不再出现在 `/inbox` items**，`notice_count`
   恒为 0；它们仍保留在 `/human-todos`（可按 `kind=l4_notice` 查询/已阅）、时间线与审计中。
   这不是丢数据，也不需要刷新修复。
-- `@human --decision/--need-reply`、显式 workflow gate/decision 步骤、`accepts_task`
-  验收步骤等正式决策请求仍是收件箱条目（`in_review` 期间 `--need-reply` 也保留）；
-  普通评审说明（默认仅通知，无 `--need-reply`/`--decision`）不进入收件箱，只保留在
+- `@human --decision`、真实 gating 的 `@human --need-reply`、显式 workflow gate/
+  decision 步骤、`accepts_task` 验收步骤等正式决策请求仍是收件箱条目（`in_review`
+  期间真实 gating 的 `--need-reply` 也保留）；执行期**非 gating** 的 `--need-reply`
+  会按打断治理降级为通知/本地恢复（409 提示重试）或角色协商（409 提示 @ 责任角色），
+  不生成阻塞待办；简报确认、Workflow 草案审批、最终评审与真实风险门是 L1 human-only，
+  永不降级。普通评审说明（默认仅通知，无需要回复的请求）不进入收件箱，只保留在
   任务时间线。任务进入 `in_review` 后，最终评审 / 问题板最终汇总卡仍是该任务的主要
   收件箱待办，但显式决策请求不与之合并。
 - 以下情况会自动隐藏：
