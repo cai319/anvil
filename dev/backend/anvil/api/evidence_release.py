@@ -114,6 +114,7 @@ def record_acceptance_evidence(wid: str, body: dict, conn=Depends(get_db),
             source_evidence_ids=body.get("source_evidence_ids"),
             run_id=body.get("run_id"),
             attempt_id=body.get("attempt_id"),
+            verifier_role=body.get("verifier_role"),
             details=body.get("details"))
     except LookupError:
         raise HTTPException(status_code=404, detail="workflow not found")

@@ -476,7 +476,7 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "modules": ("anvil.services.evidence_release",),
         "columns": ("result", "release_id", "invalidated_at"),
         "fact": "engine Acceptance Evidence and release binding",
-        "guard": "engine-only write; older evidence invalidated on new candidate",
+        "guard": "engine-only write; independent verifier; older evidence invalidated on new candidate or deliverable change",
         "tests": ("tests/test_v18x_evidence_release.py",),
     },
     "evidence_releases": {

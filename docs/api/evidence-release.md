@@ -6,7 +6,7 @@
 
 [← API reference index](../api-reference.md)
 
-候选版本登记、验收证据记录、发布与放行校验。
+候选版本登记、验收证据记录、发布与放行校验；Acceptance Evidence 由引擎记录并绑定候选版本/获批修订/验收规则，验证者须独立于执行者，交付件变化使旧证据失效。
 
 - Operations: 9
 

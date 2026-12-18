@@ -1241,6 +1241,9 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
     else:
         # 已确认的意图简报是本次规划的意图源；模板直接套用同样不得静默漏项。
         workflow_service.enforce_brief_coverage(conn, task_id, resolved)
+    # #480: template apply must also land each brief acceptance on an
+    # independent verifier_role (human acknowledgement logs the bypass).
+    workflow_service.enforce_brief_verification(conn, task_id, resolved)
     resolved["template"] = {
         "id": template["id"], "version": ver["version"], "name": template["name"],
         "meeple_role_binding": role_mapping, "meeple_keys": required_meeple,
