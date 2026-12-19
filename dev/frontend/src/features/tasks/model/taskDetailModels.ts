@@ -64,9 +64,3 @@ export interface TaskDetailSideModel {
   setTask: Dispatch<SetStateAction<Task | null>>;
   selectTab: (next: TaskTab) => void;
 }
-
-/** 侧栏里的“问题板”小块只需要这四个入口。 */
-export type TaskIssueBoardModel = Pick<
-  TaskDetailSideModel,
-  "task" | "findingSummary" | "setTask" | "selectTab" | "refresh"
->;
