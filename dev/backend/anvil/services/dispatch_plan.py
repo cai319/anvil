@@ -1300,6 +1300,25 @@ def build_plan(conn: sqlite3.Connection, workflow_id: str, *,
                 reasons=reasons, priority=priority)
             continue
 
+        # #504 read-only Context Preflight: never allocate capacity or create
+        # a doomed run when required context/evidence is missing. Repair is
+        # owned by the remediation layer; the actual packet build stays the
+        # fail-closed last line.
+        from . import context_preflight
+        pf = context_preflight.preflight_step(
+            conn, workflow_id, unit,
+            task_id=str(wf.get("task_id") or "") or None,
+            role_slug=role, stage="work")
+        if context_preflight.should_intercept(pf):
+            defer_item(
+                unit, reason="context_preflight_missing",
+                blocked_reason=None, object_id=sid,
+                detail=",".join(pf.get("missing_blocks") or [])
+                or str(pf.get("strategy") or "missing_required"),
+                reasons=["context_preflight_missing"], priority=priority,
+                extra={"preflight": pf})
+            continue
+
         # Allocate capacity and emit a dispatch item.
         role_slot = role_used + 1
         runtime_slot = (
@@ -1599,6 +1618,8 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
     failed: list[str] = []
     deferred: list[str] = []
     skipped: list[str] = []
+    preflight_blocked: list[str] = []
+    preflight_results: dict[str, dict] = {}
     data_changed = False
 
     savepoint = "dispatch_plan_commit"
@@ -1632,6 +1653,18 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
                 current = _current_slice_status(conn, wid, sid)
                 if current != "pending":
                     skipped.append(sid)
+                    continue
+                from . import context_preflight
+                pf = context_preflight.preflight_slice(
+                    conn, workflow_id=wid, slice_id=sid,
+                    task_id=str(wf.get("task_id") or "") or None,
+                    role_slug=role)
+                if context_preflight.should_intercept(pf):
+                    # Re-checked inside the commit transaction so a plan built
+                    # before a context gap appeared cannot start a doomed run.
+                    preflight_blocked.append(sid)
+                    deferred.append(sid)
+                    preflight_results[sid] = pf
                     continue
                 try:
                     lease = leases.acquire(
@@ -1870,6 +1903,8 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
         "failed": failed,
         "deferred": deferred,
         "skipped": skipped,
+        "preflight_blocked": preflight_blocked,
+        "preflight_results": preflight_results,
         "changed": data_changed,
     }
 

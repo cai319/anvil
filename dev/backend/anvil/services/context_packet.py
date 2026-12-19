@@ -736,6 +736,47 @@ def _task_id_for_workflow(conn: sqlite3.Connection,
     return row["task_id"] if row is not None else None
 
 
+def _legacy_static_cycle_spec(conn: sqlite3.Connection,
+                             workflow_id: str | None,
+                             row: dict | None) -> dict | None:
+    """Compat cycle spec for old static loops without a canonical Split Plan.
+
+    Pre-#219 static loop expansion embeds ``cycle_spec_json`` on each Slice
+    row and never creates a ``cycle_split_plans`` row.  Legacy workflows without
+    structured evidence contracts keep delivering through a read-only compat
+    projection (split plan / entry materials / working set) instead of turning
+    every old loop Slice into a blocked packet.
+    """
+    if not isinstance(row, dict):
+        return None
+    try:
+        spec = jloads(row.get("cycle_spec_json"), {})
+    except Exception:  # noqa: BLE001
+        spec = {}
+    if not isinstance(spec, dict) or not spec:
+        return None
+    if not workflow_id:
+        return spec
+    try:
+        wf_row = conn.execute(
+            "SELECT definition_json FROM workflows WHERE id=?",
+            (workflow_id,)).fetchone()
+    except sqlite3.Error:
+        wf_row = None
+    if wf_row is not None and wf_row["definition_json"]:
+        try:
+            definition = jloads(wf_row["definition_json"], {})
+        except Exception:  # noqa: BLE001
+            definition = {}
+        try:
+            from . import evidence_contract
+            if evidence_contract.tree_has_contract_fields(definition):
+                return None
+        except Exception:  # noqa: BLE001
+            pass
+    return spec
+
+
 def _classify_slice(row: dict | None, *, stage: str) -> str:
     if stage in ("reply",):
         return ADDRESS_REPLY_RUN
@@ -1781,6 +1822,8 @@ def build_context_packet(
     cycle = _cycle(conn, address.cycle_id)
     deps = _dependency_rows(conn, slice_row)
     optional_slice_key = address.cycle_key or address.cycle_id
+    legacy_cycle_spec = _legacy_static_cycle_spec(
+        conn, address.workflow_id, slice_row)
 
     if warm:
         handoff_text = str(handoff or "").strip()
@@ -1949,6 +1992,16 @@ def build_context_packet(
                 kind="entry_materials", scope="cycle",
                 source=address.cycle_id,
                 version=str((cycle or {}).get("split_plan_id") or "") or None))
+        elif legacy_cycle_spec:
+            compat_entry = (
+                "## 入口物料（旧 workflow 兼容投影）\n"
+                "- 来源：静态循环周期兼容投影（未显式声明入口物料）\n"
+                "- cycle_key："
+                + str(legacy_cycle_spec.get("key") or address.cycle_key or ""))
+            blocks.append(_Block(
+                "entry_materials", compat_entry, required=True,
+                kind="entry_materials", scope="cycle",
+                source=address.cycle_id, version="legacy_static_compat"))
         else:
             missing.append("entry_materials")
         plan = _split_plan(conn, cycle)
@@ -1957,6 +2010,18 @@ def build_context_packet(
                 "split_plan", _render_split_plan(plan), required=True,
                 kind="split_plan", scope="cycle", source=plan.get("plan_id"),
                 version=str(plan.get("plan_hash") or "") or None))
+        elif legacy_cycle_spec:
+            compat_plan = {
+                "plan_id": str((cycle or {}).get("split_plan_id")
+                               or f"legacy:{address.cycle_id or ''}"),
+                "state": "legacy_compat",
+                "plan_hash": "legacy_static_compat",
+                "producer_slice_id": "",
+            }
+            blocks.append(_Block(
+                "split_plan", _render_split_plan(compat_plan), required=True,
+                kind="split_plan", scope="cycle",
+                source=address.cycle_id, version="legacy_static_compat"))
         else:
             missing.append("split_plan")
         _append_evidence_contract_block(conn, address, blocks)
@@ -1964,6 +2029,10 @@ def build_context_packet(
     elif address.address_type == ADDRESS_LOOP_SUBSEQUENT_SLICE:
         ws_version, ws_source = _resolve_working_set(
             conn, slice_row, deps, working_set_version)
+        if not ws_version and legacy_cycle_spec:
+            ws_version = (
+                f"legacy:{address.cycle_key or address.cycle_id or address.slice_id or 'static'}")
+            ws_source = "legacy_static_cycle"
         if ws_version:
             blocks.append(_Block(
                 "working_set", _render_working_set(

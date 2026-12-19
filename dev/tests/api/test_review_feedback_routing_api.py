@@ -17,6 +17,7 @@ import json
 import pytest
 
 from anvil.db import open_conn
+from anvil.db.v18x_evidence import shadow_agent_evidence, shadow_candidate_version
 from anvil.services import evidence_release as ev
 from anvil.services import rework
 from anvil.services import session_slots
@@ -311,6 +312,25 @@ async def test_workflow_reject_loop_targets_physical_cycle_slice(client, app):
     tid = "T-RF-LOOP"
     wf = await _seed(client, app, tid, LOOP_WF,
                      assignees=["dev", "tester"])
+    # #504: the legacy approved upstream Slices carry real evidence + an
+    # immutable candidate so the rework Attempt passes read-only preflight.
+    conn = open_conn(app.state.db_path)
+    try:
+        stamp = now_iso()
+        for cycle in ("c1", "c2"):
+            sid = f"deliver.{cycle}.implement"
+            shadow_agent_evidence(
+                conn, task_id=tid, workflow_id=wf["id"], slice_id=sid,
+                payload=[{"kind": "file", "ref": "reports/evidence.md",
+                          "requirement_id": "E1"}],
+                submitted_at=stamp)
+            shadow_candidate_version(
+                conn, workflow_id=wf["id"], slice_id=sid, kind="artifact",
+                ref="artifact:" + "a" * 64, digest="a" * 64,
+                created_at=stamp)
+        conn.commit()
+    finally:
+        conn.close()
 
     r = await client.post(
         f"{API}/tasks/{tid}/review",

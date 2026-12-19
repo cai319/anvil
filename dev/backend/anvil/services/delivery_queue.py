@@ -1032,6 +1032,15 @@ class DeliveryQueueMixin:
                 and not force_fresh
             )
             try:
+                if r.cic_pending or force_fresh:
+                    from . import context_preflight
+                    pf = context_preflight.preflight_context(
+                        conn, run_id=item.run_id, task_id=item.task_id,
+                        slice_id=item.slice_id, stage=item.stage or None,
+                        role_slug=r.role)
+                    if context_preflight.should_intercept(pf):
+                        raise context_preflight.missing_error(
+                            conn, pf, role_slug=r.role)
                 if same_context:
                     delivered = self._send_locked(conn, r, item)
                 else:
@@ -1377,6 +1386,15 @@ class DeliveryQueueMixin:
                 {"run_id": item.run_id})
             item.drop_reason = self._DROP_STALE_STEP_WAKE
             return False
+        if r.cic_pending:
+            from . import context_preflight
+            pf = context_preflight.preflight_context(
+                conn, run_id=item.run_id, task_id=item.task_id,
+                slice_id=item.slice_id, stage=item.stage or None,
+                role_slug=r.role)
+            if context_preflight.should_intercept(pf):
+                raise context_preflight.missing_error(
+                    conn, pf, role_slug=r.role)
         self._project_before_delivery(conn, r, item)
         memo = getattr(item, "wake_memo", None)
         spec = item.spec
