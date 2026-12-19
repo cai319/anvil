@@ -1099,8 +1099,11 @@ class DeliveryQueueMixin:
         """实际投递前投影当前任务；失败不阻断投递（spawn 仍可用旧投影）。"""
         if not item.run_id or self.on_project is None:
             return
+        if getattr(item, "_projection_done", False):
+            return
         if (r.last_projected_run_id == item.run_id
                 and self._projection_files_present(item)):
+            item._projection_done = True  # type: ignore[attr-defined]
             return
         try:
             self.on_project(
@@ -1108,6 +1111,7 @@ class DeliveryQueueMixin:
                 item.spec.workspace_path or item.spec.cwd,
                 memo=getattr(item, "wake_memo", None))
             r.last_projected_run_id = item.run_id
+            item._projection_done = True  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 —— 投影失败不阻断消息
             self._log(r.role, f"[anvil] projection failed for run {item.run_id}")
             try:
@@ -1277,7 +1281,7 @@ class DeliveryQueueMixin:
         self._project_before_delivery(conn, r, item)
         self._spawn(conn, r, item.spec)
         try:
-            return self._send_locked(conn, r, item, project=False)
+            return self._send_locked(conn, r, item)
         except _DeliveryError as exc:
             if not resume:
                 raise
@@ -1288,7 +1292,7 @@ class DeliveryQueueMixin:
                 r.role, run_id=item.run_id, task_id=item.task_id,
                 reason="resume_fallback")
             self._spawn(conn, r, item.spec)
-            return self._send_locked(conn, r, item, project=False)
+            return self._send_locked(conn, r, item)
 
     def _step_wake_is_stale(self, conn, item: _Queued) -> bool:
         """步骤已 approved/pending/rebound 时，排队中的旧唤醒不应再投递。"""
@@ -1385,8 +1389,7 @@ class DeliveryQueueMixin:
             "<!-- ANVIL:UNREAD_END -->")
         return text[:start] + block + text[end:]
 
-    def _send_locked(self, conn, r: _Role, item: _Queued, *,
-                     project: bool = True) -> bool:
+    def _send_locked(self, conn, r: _Role, item: _Queued) -> bool:
         # 状态门禁：队列项可能在排队期间被 scheduler/治理置为终态或 HITL 态。
         from . import runs as runs_service
         item.drop_reason = None
@@ -1415,8 +1418,7 @@ class DeliveryQueueMixin:
             if context_preflight.should_intercept(pf):
                 raise context_preflight.missing_error(
                     conn, pf, role_slug=r.role)
-        if project:
-            self._project_before_delivery(conn, r, item)
+        self._project_before_delivery(conn, r, item)
         memo = getattr(item, "wake_memo", None)
         spec = item.spec
         r.loaded_spec = spec

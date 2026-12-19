@@ -425,13 +425,13 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/workflowViewModel.test.ts",
-            "src/workflowViews.test.ts",
-            "src/pages/taskDetail/taskWorkflowViewModel.test.ts",
-            "src/executionModel.test.ts",
-            "src/sliceModel.test.ts",
-            "src/workflowGroups.test.ts",
-            "src/workflowView.test.ts"
+            "src/features/workflow/model/workflowViewModel.test.ts",
+            "src/features/workflow/components/workflowViews.test.ts",
+            "src/features/tasks/model/taskWorkflowViewModel.test.ts",
+            "src/features/workflow/model/executionModel.test.ts",
+            "src/features/workflow/model/sliceModel.test.ts",
+            "src/features/workflow/model/workflowGroups.test.ts",
+            "src/features/workflow/model/workflowView.test.ts"
           ]
         },
         {
@@ -704,10 +704,10 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/pages/taskDetail/taskTimelinePage.test.ts",
-            "src/api/tasks.test.ts",
+            "src/features/tasks/model/taskTimelinePage.test.ts",
+            "src/features/tasks/api/tasks.test.ts",
             "src/api/schemaTypes.test.ts",
-            "src/pages/taskDetail/taskRefreshPlan.test.ts"
+            "src/features/tasks/model/taskRefreshPlan.test.ts"
           ]
         }
       ],
@@ -852,9 +852,9 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/pages/lobby/lobbyWindow.test.ts",
-            "src/pages/lobby/lobbyBoard.test.ts",
-            "src/api/tasks.test.ts",
+            "src/features/tasks/components/lobby/lobbyWindow.test.ts",
+            "src/features/tasks/components/lobby/lobbyBoard.test.ts",
+            "src/features/tasks/api/tasks.test.ts",
             "src/api/schemaTypes.test.ts"
           ]
         }
@@ -894,14 +894,14 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/pages/taskDetail/taskWorkflowRefresh.test.ts",
-            "src/api/workflows.test.ts",
+            "src/features/tasks/model/taskWorkflowRefresh.test.ts",
+            "src/features/workflow/api/workflows.test.ts",
             "src/api/schemaTypes.test.ts",
-            "src/pages/taskDetail/taskWorkflowViewModel.test.ts",
-            "src/pages/taskDetail/taskRefreshPlan.test.ts",
-            "src/workflowViewModel.test.ts",
-            "src/workflowViews.test.ts",
-            "src/roleStatus.test.ts"
+            "src/features/tasks/model/taskWorkflowViewModel.test.ts",
+            "src/features/tasks/model/taskRefreshPlan.test.ts",
+            "src/features/workflow/model/workflowViewModel.test.ts",
+            "src/features/workflow/components/workflowViews.test.ts",
+            "src/shared/domain/roleStatus.test.ts"
           ]
         }
       ],
@@ -1027,7 +1027,7 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/api/jobs.test.ts"
+            "src/shared/api/jobs.test.ts"
           ]
         }
       ],
@@ -1133,13 +1133,13 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/refreshCoordinator.test.ts",
-            "src/queries.test.ts",
-            "src/queryCache.test.ts",
-            "src/api/tasks.test.ts",
-            "src/pages/taskDetail/taskTimelinePage.test.ts",
-            "src/pages/taskDetail/taskRefreshPlan.test.ts",
-            "src/api/sseEvents.test.ts"
+            "src/shared/live/refreshCoordinator.test.ts",
+            "src/app/queries.test.ts",
+            "src/shared/data/queryCache.test.ts",
+            "src/features/tasks/api/tasks.test.ts",
+            "src/features/tasks/model/taskTimelinePage.test.ts",
+            "src/features/tasks/model/taskRefreshPlan.test.ts",
+            "src/shared/live/sseEvents.test.ts"
           ]
         }
       ],
@@ -1260,11 +1260,11 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/refreshCoordinator.test.ts",
-            "src/pages/taskDetail/taskTimelinePage.test.ts",
-            "src/pages/taskDetail/taskWorkflowRefresh.test.ts",
-            "src/pages/lobby/lobbyWindow.test.ts",
-            "src/workflowViewModel.test.ts"
+            "src/shared/live/refreshCoordinator.test.ts",
+            "src/features/tasks/model/taskTimelinePage.test.ts",
+            "src/features/tasks/model/taskWorkflowRefresh.test.ts",
+            "src/features/tasks/components/lobby/lobbyWindow.test.ts",
+            "src/features/workflow/model/workflowViewModel.test.ts"
           ]
         }
       ],
@@ -1332,10 +1332,10 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/backgroundJobView.test.ts",
-            "src/api/jobs.test.ts",
-            "src/api/tasks.test.ts",
-            "src/queryCache.test.ts"
+            "src/features/tasks/model/backgroundJobView.test.ts",
+            "src/shared/api/jobs.test.ts",
+            "src/features/tasks/api/tasks.test.ts",
+            "src/shared/data/queryCache.test.ts"
           ]
         }
       ],
@@ -1395,13 +1395,13 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/components/IntentBriefCard.test.ts",
-            "src/clarifyBrief.test.ts",
-            "src/clarifyBrief.edit.test.ts",
-            "src/clarifyLedger.test.ts",
-            "src/components/ClarifyQuestions.test.ts",
-            "src/intentBriefCard.coverage.test.ts",
-            "src/api/tasks.test.ts"
+            "src/features/tasks/components/IntentBriefCard.test.ts",
+            "src/features/tasks/model/clarifyBrief.test.ts",
+            "src/features/tasks/model/clarifyBrief.edit.test.ts",
+            "src/features/tasks/model/clarifyLedger.test.ts",
+            "src/features/tasks/components/ClarifyQuestions.test.ts",
+            "src/features/tasks/components/IntentBriefCard.coverage.test.ts",
+            "src/features/tasks/api/tasks.test.ts"
           ]
         },
         {
@@ -1482,10 +1482,10 @@
           "kind": "script",
           "script": "dev/scripts/frontend-check.sh",
           "args": [
-            "src/inboxLayout.test.ts",
-            "src/issueBoard.test.ts",
-            "src/api/tasks.test.ts",
-            "src/reviewFeedback.test.ts"
+            "src/features/inbox/model/inboxLayout.test.ts",
+            "src/features/tasks/model/issueBoard.test.ts",
+            "src/features/tasks/api/tasks.test.ts",
+            "src/features/tasks/model/reviewFeedback.test.ts"
           ]
         }
       ],
