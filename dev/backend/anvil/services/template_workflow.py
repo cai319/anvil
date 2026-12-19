@@ -208,10 +208,12 @@ def _validate_and_compile(
         "meeple_role_binding": dict(mapping),
     }
 
-    # #501: report structured Evidence Contract failures before generic brief
-    # coverage/verifier gates so the planner gets actionable contract errors.
-    evidence_contract.validate_definition_contracts(
-        conn, source_task, compiled, role_mapping=mapping)
+    # #501: a contract-bearing draft reports structured Evidence Contract
+    # failures before generic brief gates; contract-less drafts are still
+    # enforced below (after brief/structural checks) by validate_definition.
+    if evidence_contract.tree_has_contract_fields(compiled):
+        evidence_contract.validate_definition_contracts(
+            conn, source_task, compiled, role_mapping=mapping)
 
     if source_task:
         workflow_service.reject_legacy_top_level_loop(
@@ -220,6 +222,8 @@ def _validate_and_compile(
         workflow_service.enforce_brief_coverage(conn, source_task, compiled)
         workflow_service.enforce_brief_verification(
             conn, source_task, compiled)
+    evidence_contract.validate_definition_contracts(
+        conn, source_task, compiled, role_mapping=mapping)
     workflow_service.validate_definition(
         conn, compiled, task_id=source_task,
         require_subagent_decisions=require_subagent_decisions)

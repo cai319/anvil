@@ -933,11 +933,10 @@ def validate_definition(conn: sqlite3.Connection, definition: dict, *,
     definition = normalize_definition(conn, definition)
     validate_accepts_task_definition(definition)
     reject_legacy_top_level_loop(conn, task_id, definition)
-    # #501: planning-time Evidence Contract hard validation (no-op for legacy
-    # definitions without contract fields).
-    from .. import evidence_contract
-    evidence_contract.validate_definition_contracts(
-        conn, task_id, definition)
+    # Validate structural/loop rules first; the Evidence Contract check on the
+    # unexpanded (logical step / static slice) layer runs last so existing
+    # actionable errors keep priority.
+    contract_definition = definition
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:
@@ -949,3 +948,6 @@ def validate_definition(conn: sqlite3.Connection, definition: dict, *,
     raw, _plan = _plan_steps(conn, steps, task_id=task_id)
     _validate_loop(conn, definition, raw, task_id=task_id,
                    allow_equal_decide_verify=allow_equal_decide_verify)
+    from .. import evidence_contract
+    evidence_contract.validate_definition_contracts(
+        conn, task_id, contract_definition)

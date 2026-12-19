@@ -578,9 +578,15 @@ def test_contract_immutable_after_approval_and_legacy_readable(conn):
          "acceptance": ["通过"]},
     ]}
     assert ec.tree_has_contract_fields(legacy) is False
-    analysis = ec.analyze_tree(legacy, task={"title": "普通任务"})
+    analysis = ec.analyze_tree(
+        legacy, task={"title": "普通任务"}, enforce_contracts=False)
     assert analysis["issues"] == []
     assert analysis["matrix"]["rows"] == []
+    # Historical read path is explicit; default planning validation rejects a
+    # contract-less new workflow definition instead.
+    analysis = ec.analyze_tree(legacy, task={"title": "普通任务"})
+    assert any(i["code"] == "missing_verification_contract"
+               for i in analysis["issues"])
 
 
 # ---- plan review Evidence Coverage Matrix ---------------------------------
@@ -702,3 +708,84 @@ def test_evidence_requirements_alias_is_canonicalized(conn):
     assert producer["evidence_contract"]["requirements"][0]["id"] == "E1"
     assert "evidence_requirements" not in producer
     assert "candidate_policy" not in producer
+
+
+# ---- default enforcement (not opt-in) -------------------------------------
+
+
+def test_contractless_new_workflow_draft_is_rejected(conn):
+    tree = _flat_tree()  # deliberately omits all contract fields
+    with pytest.raises(ConflictError) as exc:
+        _draft(conn, tree)
+    message = str(exc.value)
+    assert "missing_verification_contract" in message
+    assert "verification_contract" in message
+
+
+def test_contractless_new_workflow_creation_is_rejected(conn):
+    contractless = {"weight": "light", "steps": [
+        {"id": "S1", "title": "实现登录", "role": "dev", "depends_on": [],
+         "acceptance": ["登录可用"]},
+        {"id": "S2", "title": "独立验证", "role": "qa", "depends_on": ["S1"],
+         "acceptance": ["验证通过"]},
+    ]}
+    with pytest.raises(ConflictError) as exc:
+        wf_service.create_workflow(conn, "T1", contractless)
+    assert "missing_verification_contract" in str(exc.value)
+
+
+def test_verify_contract_without_upstream_evidence_requirement_rejected_by_default(conn):
+    tree = _flat_tree(
+        producer_contract=None,
+        verify_contract=_verify_contract())
+    with pytest.raises(ConflictError) as exc:
+        _draft(conn, tree)
+    assert "verify_upstream_missing_evidence_requirement" in str(exc.value)
+
+
+def test_historical_draft_read_matrix_remains_compatible(conn):
+    """Explicit legacy mode keeps historical definition reads non-blocking."""
+    legacy = {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev", "depends_on": [],
+         "acceptance": ["完成"]},
+        {"id": "S2", "title": "验证", "role": "qa", "depends_on": ["S1"],
+         "acceptance": ["通过"]},
+    ]}
+    matrix = ec.build_coverage_matrix(legacy, enforce_contracts=False)
+    assert matrix["ok"] is True
+    assert matrix["blocking"] == []
+
+
+def test_contractless_pending_draft_rejected_at_approval(conn):
+    from anvil.util import jdumps, new_id, now_iso
+
+    tree = _flat_tree()  # contract-less new workflow draft
+    did = new_id()
+    stamp = now_iso()
+    conn.execute(
+        "INSERT INTO board_drafts (id, workspace_id, goal, tree_json, status, "
+        "created_by, created_at, source_task, kind) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (did, None, "g", jdumps(tree), "pending", "human", stamp, "T1",
+         "workflow"))
+    conn.commit()
+    with pytest.raises(ConflictError) as exc:
+        board.approve(conn, [did], by="human")
+    assert "evidence contract validation failed" in str(exc.value)
+    assert board.get_draft(conn, did)["status"] == "pending"
+    assert wf_service.get_for_task(conn, "T1") is None
+
+
+def test_historical_explicit_legacy_create_path_stays_compatible(conn):
+    legacy = {"weight": "light", "steps": [
+        {"id": "S1", "title": "实现", "role": "dev", "depends_on": [],
+         "acceptance": ["完成"]},
+        {"id": "S2", "title": "验证", "role": "qa", "depends_on": ["S1"],
+         "acceptance": ["通过"]},
+    ]}
+    wf = wf_service.create_workflow(
+        conn, "T1", legacy, enforce_evidence_contracts=False)
+    assert wf["id"]
+    matrix = ec.matrix_for_definition(
+        conn, "T1", wf["definition"], enforce_contracts=False)
+    assert matrix["ok"] is True

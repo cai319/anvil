@@ -212,10 +212,31 @@ def test_create_workflow_accepts_template_layer_directly(tmp_path):
                  "instructions": "实现并自测",
                  "meeple_slot": "meeple_impl",
                  "verifier_meeple": "meeple_verify",
-                 "acceptance": ["实现完成"]},
+                 "acceptance": ["实现完成"],
+                 "evidence_contract": {
+                     "contract_version": 1,
+                     "requirements": [{
+                         "id": "E1", "kind": "file",
+                         "description": "实现与自测输出、文件:行号",
+                         "acceptance_refs": ["实现完成"],
+                         "deliverables": ["reports/impl.md"],
+                     }],
+                     "candidate_policy": {
+                         "required": True,
+                         "allowed_kinds": ["artifact", "manifest"],
+                         "preferred_kind": "artifact",
+                         "source": "deliverables",
+                     },
+                 }},
                 {"step_id": "S2", "kind": "flat", "title": "验证",
                  "meeple_slot": "meeple_verify", "depends_on": ["S1"],
-                 "acceptance": ["验证通过"]},
+                 "acceptance": ["验证通过"],
+                 "verification_contract": {
+                     "required_evidence_refs": [{
+                         "step_id": "S1", "requirement_id": "E1"}],
+                     "acceptance_refs": ["实现完成"],
+                     "method": "独立复现并打开交付件",
+                 }},
             ],
         }
         wf = wf_service.create_workflow(conn, "T1", template)

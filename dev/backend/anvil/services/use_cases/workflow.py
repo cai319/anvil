@@ -98,6 +98,9 @@ def restart_workflow(conn, principal: Principal | None, tid: str, body, *,
                 conn, tid, definition, created_by="human",
                 enforce_role_coverage=False, restart_running=True,
                 allow_equal_decide_verify=True,
+                # Restarting a stored (possibly historical) definition uses the
+                # explicit legacy/historical compatibility path.
+                enforce_evidence_contracts=False,
                 restart_reason=data.get("reason") or "人工调整流程强度后重新执行",
                 restart_note=data.get("note"))
             if hooks is not None:

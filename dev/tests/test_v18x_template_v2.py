@@ -43,10 +43,33 @@ VALID = {
                 "loop_kind": "delivery",
                 "body": [
                     {"logical_step_id": "L1_impl", "title": "实现",
-                     "meeple_slot": "meeple_impl", "subagent_hint": False},
+                     "meeple_slot": "meeple_impl", "subagent_hint": False,
+                     "acceptance": ["实现完成"],
+                     "evidence_contract": {
+                         "contract_version": 1,
+                         "requirements": [{
+                             "id": "E1", "kind": "file",
+                             "description": "实现与自测输出、复现依据与文件:行号",
+                             "acceptance_refs": ["实现完成"],
+                             "deliverables": ["reports/slice.md"],
+                         }],
+                         "candidate_policy": {
+                             "required": True,
+                             "allowed_kinds": ["artifact", "manifest"],
+                             "preferred_kind": "manifest",
+                             "source": "deliverables",
+                         },
+                     }},
                     {"logical_step_id": "L1_verify", "title": "验证",
                      "meeple_slot": "meeple_verify", "depends_on": ["L1_impl"],
-                     "subagent_hint": False},
+                     "acceptance": ["验证通过"],
+                     "subagent_hint": False,
+                     "verification_contract": {
+                         "required_evidence_refs": [{
+                             "step_id": "L1_impl", "requirement_id": "E1"}],
+                         "acceptance_refs": ["实现完成"],
+                         "method": "独立复现并打开交付件核对",
+                     }},
                 ],
             },
         },

@@ -1160,7 +1160,8 @@ def format_issues(issues: list[dict]) -> str:
 def analyze_tree(tree: dict, *, template: bool = False,
                  role_mapping: dict | None = None,
                  brief: dict | None = None,
-                 task: dict | None = None) -> dict:
+                 task: dict | None = None,
+                 enforce_contracts: bool = True) -> dict:
     """Validate contracts and build the Evidence Coverage Matrix."""
     role_mapping = dict(role_mapping or {})
     if template and not role_mapping and isinstance(tree, dict):
@@ -1191,7 +1192,9 @@ def analyze_tree(tree: dict, *, template: bool = False,
         seen_issue_keys.add(key)
         issues.append(issue)
 
-    contract_mode = any(_node_has_contract_fields(n["raw"]) for n in nodes)
+    contract_mode = (
+        tree_has_contract_fields(tree)
+        or any(_node_has_contract_fields(n["raw"]) for n in nodes))
     for node in nodes:
         label = node["qualified_id"]
         node["contract"] = parse_node_contract(
@@ -1240,9 +1243,9 @@ def analyze_tree(tree: dict, *, template: bool = False,
         if explicit:
             verify_nodes.append(node)
             node["verify"] = True
-        elif (contract_mode
+        elif ((enforce_contracts or contract_mode)
               and (_looks_like_verifier_node(node)
-                   or node.get("explicit_verifier"))
+                   or (contract_mode and node.get("explicit_verifier")))
               and not contract["has_evidence"]
               and not _is_synthetic_verify2(node)):
             node["verify"] = True
@@ -1403,7 +1406,8 @@ def analyze_tree(tree: dict, *, template: bool = False,
                 add_issue(_issue(
                     "verifier_not_independent",
                     f"verify {label} verifier_role {verifier_role!r} equals "
-                    "the step executor role; declare an independent verifier",
+                    "the step executor role; verifier must differ from the "
+                    "executor role",
                     f"{label}.verification_contract.verifier_role",
                     node=label))
             if verifier_role in upstream_roles:
@@ -1411,8 +1415,8 @@ def analyze_tree(tree: dict, *, template: bool = False,
                     "verifier_not_independent",
                     f"verify {label} verifier role {verifier_role!r} is also "
                     "an upstream producer/executor role "
-                    f"({', '.join(sorted(upstream_roles))}); a verifier must be "
-                    "independent from the work it verifies",
+                    f"({', '.join(sorted(upstream_roles))}); verifier must "
+                    "differ from executor/upstream producer roles",
                     f"{label}.verification_contract.verifier_role",
                     node=label))
             if _is_reserved_role(verifier_role):
@@ -1426,7 +1430,7 @@ def analyze_tree(tree: dict, *, template: bool = False,
                 add_issue(_issue(
                     "verifier_not_independent",
                     f"verify {label} verifier role {verifier_role!r} equals "
-                    "the step executor role",
+                    "the step executor role; verifier must differ from executor",
                     f"{label}.verifier_role",
                     node=label))
         else:
@@ -1443,8 +1447,8 @@ def analyze_tree(tree: dict, *, template: bool = False,
                     "verifier_not_independent",
                     f"verify {label} role {verifier_role!r} is also an "
                     "upstream producer/executor role "
-                    f"({', '.join(sorted(upstream_roles))}); use an "
-                    "independent verifier role",
+                    f"({', '.join(sorted(upstream_roles))}); verifier must "
+                    "differ from executor/upstream producer roles",
                     f"{label}.role",
                     node=label))
             elif _is_reserved_role(verifier_role):
@@ -1891,14 +1895,21 @@ def validate_definition_contracts(conn: sqlite3.Connection | None,
                                   template: bool = False,
                                   role_mapping: dict | None = None,
                                   brief: dict | None = None,
-                                  task: dict | None = None) -> dict | None:
-    """Hard-fail draft validation when contract fields are present."""
-    if not tree_has_contract_fields(definition):
+                                  task: dict | None = None,
+                                  enforce_contracts: bool = True) -> dict | None:
+    """Hard-fail new draft/definition validation; legacy callers opt out.
+
+    New planning drafts, approvals and new workflow creation enforce structured
+    evidence/verification contracts by default (a contract-less draft is
+    rejected). Historical replay/restart callers pass ``enforce_contracts=False``.
+    """
+    if not enforce_contracts and not tree_has_contract_fields(definition):
         return None
     analysis = analyze_tree(
         definition, template=template, role_mapping=role_mapping,
         brief=brief if brief is not None else _confirmed_brief(conn, task_id),
-        task=task if task is not None else _task_context(conn, task_id))
+        task=task if task is not None else _task_context(conn, task_id),
+        enforce_contracts=enforce_contracts)
     if analysis["issues"]:
         raise ConflictError(format_issues(analysis["issues"]))
     return analysis
@@ -1907,14 +1918,15 @@ def validate_definition_contracts(conn: sqlite3.Connection | None,
 def build_coverage_matrix(tree: dict, *, template: bool = False,
                           role_mapping: dict | None = None,
                           brief: dict | None = None,
-                          task: dict | None = None) -> dict:
+                          task: dict | None = None,
+                          enforce_contracts: bool = True) -> dict:
     """Build the Evidence Coverage Matrix for a draft/definition tree."""
     if not isinstance(tree, dict):
         return {"ok": True, "rows": [], "verifications": [],
                 "uncovered_acceptance": [], "blocking": [], "issues": []}
     analysis = analyze_tree(
         tree, template=template, role_mapping=role_mapping,
-        brief=brief, task=task)
+        brief=brief, task=task, enforce_contracts=enforce_contracts)
     return analysis["matrix"]
 
 
@@ -1922,11 +1934,13 @@ def matrix_for_definition(conn: sqlite3.Connection | None,
                           task_id: str | None, definition: dict, *,
                           template: bool = False,
                           role_mapping: dict | None = None,
-                          brief: dict | None = None) -> dict:
+                          brief: dict | None = None,
+                          enforce_contracts: bool = True) -> dict:
     return build_coverage_matrix(
         definition, template=template, role_mapping=role_mapping,
         brief=brief if brief is not None else _confirmed_brief(conn, task_id),
-        task=_task_context(conn, task_id))
+        task=_task_context(conn, task_id),
+        enforce_contracts=enforce_contracts)
 
 
 def validate_for_approval(conn: sqlite3.Connection | None,
@@ -1939,7 +1953,8 @@ def validate_for_approval(conn: sqlite3.Connection | None,
         if isinstance(binding, dict):
             role_mapping = dict(binding)
     return validate_definition_contracts(
-        conn, task_id, tree, template=template, role_mapping=role_mapping)
+        conn, task_id, tree, template=template, role_mapping=role_mapping,
+        enforce_contracts=True)
 
 
 def requirement_ids_for_step(step: dict) -> list[str]:

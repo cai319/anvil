@@ -228,10 +228,13 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
             # 展开 brief_refs 序号 → 验收原文并写回草案（D11），再跑覆盖与落点检查。
             tree = workflow_service.expand_brief_refs(conn, source_task, tree)
             from . import evidence_contract as evidence_contract_service
-            evidence_contract_service.validate_definition_contracts(
-                conn, source_task, tree)
+            if evidence_contract_service.tree_has_contract_fields(tree):
+                evidence_contract_service.validate_definition_contracts(
+                    conn, source_task, tree)
             workflow_service.enforce_brief_coverage(conn, source_task, tree)
             workflow_service.enforce_brief_verification(conn, source_task, tree)
+            evidence_contract_service.validate_definition_contracts(
+                conn, source_task, tree)
         workflow_service.validate_definition(
             conn, tree, task_id=source_task,
             require_subagent_decisions=not str(created_by).startswith("human"))
@@ -755,10 +758,13 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
         clarification_service.enforce_plan_shape(conn, source_task, tree)
         tree = workflow_service.expand_brief_refs(conn, source_task, tree)
         from . import evidence_contract as evidence_contract_service
-        evidence_contract_service.validate_definition_contracts(
-            conn, source_task, tree)
+        if evidence_contract_service.tree_has_contract_fields(tree):
+            evidence_contract_service.validate_definition_contracts(
+                conn, source_task, tree)
         workflow_service.enforce_brief_coverage(conn, source_task, tree)
         workflow_service.enforce_brief_verification(conn, source_task, tree)
+        evidence_contract_service.validate_definition_contracts(
+            conn, source_task, tree)
         workflow_service.validate_definition(conn, tree, task_id=source_task)
         workflow_service.validate_role_coverage(conn, source_task, tree)
     conn.execute(
@@ -1401,13 +1407,18 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             approval_tree = workflow_service.expand_brief_refs(
                 conn, draft["source_task"], approval_tree)
             # #501: contracts must be valid at the final human approval gate;
-            # the approved definition/hash snapshot includes them.
+            # the approved definition/hash snapshot includes them. Contract-
+            # bearing drafts surface contract errors first; contract-less
+            # drafts are still rejected after existing brief gates.
             from . import evidence_contract as evidence_contract_service
-            evidence_contract_service.validate_for_approval(
-                conn, draft["source_task"], approval_tree)
+            if evidence_contract_service.tree_has_contract_fields(approval_tree):
+                evidence_contract_service.validate_for_approval(
+                    conn, draft["source_task"], approval_tree)
             workflow_service.enforce_brief_coverage(
                 conn, draft["source_task"], approval_tree)
             workflow_service.enforce_brief_verification(
+                conn, draft["source_task"], approval_tree)
+            evidence_contract_service.validate_for_approval(
                 conn, draft["source_task"], approval_tree)
             if template_layer:
                 template_workflow.register_board_reviewers(
