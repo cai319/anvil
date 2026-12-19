@@ -13,6 +13,7 @@ unified without a second schema.
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 
 
@@ -52,6 +53,14 @@ def _normalize_slice(row: sqlite3.Row | dict, aliases: dict[str, str]) -> dict:
     d["reviewer"] = d.get("reviewer") or d.get("verifier_role")
     d.setdefault("acceptance_json", "[]")
     d.setdefault("depends_on_json", "[]")
+    raw_contract = d.get("slice_evidence_contract_json")
+    if raw_contract:
+        try:
+            d["slice_evidence_contract"] = json.loads(raw_contract)
+        except (TypeError, ValueError):
+            d["slice_evidence_contract"] = None
+    else:
+        d["slice_evidence_contract"] = None
     return d
 
 

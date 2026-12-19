@@ -66,6 +66,9 @@ _PROJECTION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("failure_note", "TEXT"),
     ("stage", "TEXT"),
     ("candidate_version_id", "TEXT"),
+    # #502: materialized Split Plan Slice Evidence Contract execution projection.
+    ("slice_evidence_contract_json", "TEXT"),
+    ("slice_evidence_contract_hash", "TEXT"),
 )
 
 # Shared scalar columns projected between ``workflow_steps`` and
@@ -252,6 +255,8 @@ _EXECUTION_SCHEMA = (
         fence_token INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
+        slice_evidence_contract_json TEXT,
+        slice_evidence_contract_hash TEXT,
         UNIQUE(workflow_id, slice_id)
     )
     """,

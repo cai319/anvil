@@ -374,7 +374,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         "cycle_id, cycle_key, loop_item_id, slice_kind, slice_index, "
         "is_entry_slice, title, role_slug, status, run_id, updated_at, "
         "entry_json, acceptance_json, cycle_blocked_by_json, "
-        "depends_on_json"
+        "depends_on_json, slice_evidence_contract_json, "
+        "slice_evidence_contract_hash"
     )
     rows, _has_obs_columns = select_slice_rows(
         conn, base_columns,
@@ -504,6 +505,12 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "recovery_count": int(row.get("recovery_count") or 0),
             # T15：loop body 行保存的所属 cycle 规格（含迭代准则/阶段/阻塞）。
             "cycle_spec": cycle_spec,
+            # #502：Split Plan 发布的 Slice Evidence Contract 执行投影与 hash。
+            "slice_evidence_contract": (
+                jloads(row.get("slice_evidence_contract_json"), None)
+                if row.get("slice_evidence_contract_json") else None),
+            "slice_evidence_contract_hash": row.get(
+                "slice_evidence_contract_hash"),
             # T16：slice 首轮结构化 comment 里细化后的 entry/acceptance；缺失只提醒。
             "criteria": criteria_by_step.get(slice_id),
             **verdict_fields.get(slice_id, {

@@ -537,6 +537,9 @@ class WorkflowSliceOut(BaseModel):
     updated_at: str | None = None
     # T15：所属 cycle 的规格（含交付物/验收/阶段/阻塞）。
     cycle_spec: dict | None = None
+    # #502：Split Plan 物化的 Slice Evidence Contract 执行投影与 hash。
+    slice_evidence_contract: dict | None = None
+    slice_evidence_contract_hash: str | None = None
     # T16：slice 自己细化后的入口/验收准则（缺失带非阻断 warning）。
     criteria: SliceCriteriaOut | None = None
     # WaitFacts (#433): per-slice human wait fact owned by human_wait.

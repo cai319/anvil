@@ -397,7 +397,8 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
         "ws.kind, ws.gate, ws.decision_authority, ws.run_id, ws.lease_id, "
         "ws.fence_token, ws.recovery_count, ws.failure_reason, "
         "ws.next_retry_at, ws.summary, ws.started_at, ws.ended_at, "
-        "ws.updated_at, ws.depends_on_json, ws.cycle_blocked_by_json"
+        "ws.updated_at, ws.depends_on_json, ws.cycle_blocked_by_json, "
+        "ws.slice_evidence_contract_json, ws.slice_evidence_contract_hash"
     )
     rows, has_obs = select_slice_rows(
         conn, base_select,
@@ -441,6 +442,11 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
             "updated_at": row["updated_at"],
             "depends_on": jloads(row["depends_on_json"], []),
             "cycle_blocked_by": jloads(row["cycle_blocked_by_json"], []),
+            "slice_evidence_contract": (
+                jloads(row.get("slice_evidence_contract_json"), None)
+                if row.get("slice_evidence_contract_json") else None),
+            "slice_evidence_contract_hash": row.get(
+                "slice_evidence_contract_hash"),
             "rework_in_progress": rework_observability.rework_in_progress(
                 status, last_cause),
             "rework_round": int(row["rework_round"] or 0) if has_obs else 0,

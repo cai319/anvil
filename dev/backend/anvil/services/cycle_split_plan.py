@@ -17,6 +17,7 @@ import re
 import sqlite3
 
 from ..util import ConflictError, now_iso
+from . import evidence_contract
 
 MAX_CYCLES = 50
 MAX_SLICES = 200
@@ -641,6 +642,13 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
                         f"{where}.logical_steps {lid}.verifier_role cannot be "
                         f"onboarding assistant: {verifier}")
 
+    if strict is not None:
+        errors.extend(evidence_contract.validate_cycle_contract_plan(
+            loop_step_id=str(strict.get("step_id") or ""),
+            body_order=approved_order,
+            body_by_id=body_by_id,
+            body_deps=body_deps,
+            cycles=cycles))
     if total > MAX_SLICES:
         errors.append(f"plan expands to {total} slices; max is {MAX_SLICES}")
     for index, cycle in enumerate(cycles):
@@ -711,6 +719,33 @@ def _normalize_plan(conn: sqlite3.Connection, workflow_id: str,
                     value = body.get(field)
                 if value is not None:
                     item[field] = copy.deepcopy(value)
+            cycle_key = str(cycle.get("cycle_key") or cycle.get("key")
+                            or "").strip()
+            contract_mode = (
+                evidence_contract.node_has_contract_fields(body)
+                or evidence_contract.node_has_contract_fields(source))
+            if contract_mode:
+                merged_node = evidence_contract.merge_cycle_contract_node(
+                    body, source)
+                for field in ("deliverables", "scope_paths"):
+                    if field in merged_node and merged_node.get(field) is not None:
+                        item[field] = copy.deepcopy(merged_node[field])
+                for field in ("evidence_contract", "verification_contract"):
+                    if field in merged_node and merged_node.get(field) is not None:
+                        item[field] = copy.deepcopy(merged_node[field])
+                projection = evidence_contract.materialize_slice_evidence_contract(
+                    body, source,
+                    workflow_id=workflow_id,
+                    loop_item_id=loop_item_id,
+                    loop_step_id=str(strict.get("step_id") or ""),
+                    cycle_key=cycle_key,
+                    logical_step_id=lid)
+                if projection is not None:
+                    item["slice_evidence_contract"] = projection
+                    item["slice_evidence_contract_hash"] = (
+                        evidence_contract.contract_hash(projection))
+                    if projection.get("requirements"):
+                        item["evidence_required"] = True
             role = str(body.get("role") or body.get("role_slug") or "").strip()
             if role:
                 item["role_slug"] = role
@@ -821,6 +856,10 @@ def split_plan_context(conn: sqlite3.Connection, workflow_id: str) -> dict:
                                  or (by_id.get(lid) or {}).get("role_slug") or "")
                 or None,
                 "verifier_role": _body_verifier(by_id.get(lid) or {}) or None,
+                # #502: approved template-level evidence contract (lower bound
+                # each cycle Slice inherits and may only refine, never weaken).
+                **evidence_contract.canonical_contract_fields(
+                    by_id.get(lid) or {}),
             } for lid in order],
         })
     return {
@@ -1319,6 +1358,19 @@ def _runtime_cycle_plan_payload(
     payload: dict = {"schema_version": 2, "cycles": prepared}
     if rationale:
         payload["rationale"] = rationale
+    if strict is not None:
+        body_deps = {
+            lid: _body_deps((strict.get("body_by_id") or {}).get(lid) or {})
+            for lid in body_order
+        }
+        errors = evidence_contract.validate_cycle_contract_plan(
+            loop_step_id=str(strict.get("step_id") or ""),
+            body_order=body_order,
+            body_by_id=strict.get("body_by_id") or {},
+            body_deps=body_deps,
+            cycles=prepared)
+        if errors:
+            raise ConflictError("; ".join(errors[:3]))
     return _normalize_plan(conn, workflow_id, loop_item_id, payload)
 
 
@@ -1360,6 +1412,51 @@ def ensure_loop_item(
          created_at or stamp))
 
 
+def _runtime_contract_projection_updates(
+        conn: sqlite3.Connection, workflow_id: str, loop_item_id: str,
+        payload: dict) -> list[tuple[str, str, str, str]]:
+    """Resolve runtime cycle Slice contract projections before any writes.
+
+    Existing published projections are immutable: a differing contract must
+    go through a new Split Plan version instead of being silently rewritten.
+    Returns ``(slice_id, cycle_key, logical_step_id, contract_json)`` updates.
+    """
+    updates: list[tuple[str, str, str, str]] = []
+    for cycle in payload.get("cycles") or []:
+        if not isinstance(cycle, dict):
+            continue
+        key = str(cycle.get("cycle_key") or cycle.get("key") or "")
+        for item in cycle.get("logical_steps") or []:
+            if not isinstance(item, dict):
+                continue
+            lid = str(item.get("logical_step_id") or item.get("id") or "")
+            projection = item.get("slice_evidence_contract")
+            if not lid or not isinstance(projection, dict):
+                continue
+            raw_json, contract_hash = (
+                evidence_contract.dump_slice_evidence_contract(projection))
+            rows = conn.execute(
+                "SELECT slice_id, slice_evidence_contract_json, "
+                "slice_evidence_contract_hash FROM workflow_slices "
+                "WHERE workflow_id=? AND loop_item_id=? AND cycle_key=? "
+                "AND logical_step_id=? AND slice_kind='loop_slice'",
+                (workflow_id, loop_item_id, key, lid)).fetchall()
+            for row in rows:
+                existing = row["slice_evidence_contract_json"]
+                if existing:
+                    existing_hash = row["slice_evidence_contract_hash"]
+                    if existing_hash != contract_hash:
+                        raise ConflictError(
+                            "slice "
+                            f"{row['slice_id']} published evidence contract "
+                            "is immutable; revise through a new Split Plan "
+                            f"version (cycle {key} logical step {lid})")
+                    continue
+                updates.append(
+                    (str(row["slice_id"]), key, lid, raw_json))
+    return updates
+
+
 def _persist_runtime_plan(
     conn: sqlite3.Connection,
     *,
@@ -1374,6 +1471,8 @@ def _persist_runtime_plan(
 ) -> dict | None:
     if not isinstance(payload, dict) or not payload.get("cycles"):
         return None
+    contract_updates = _runtime_contract_projection_updates(
+        conn, workflow_id, loop_item_id, payload)
     plan_hash = _plan_hash(payload)
     plan_id = _hid("plan_", workflow_id, loop_item_id, plan_hash)
     plan_json = json.dumps(payload, ensure_ascii=False)
@@ -1437,6 +1536,52 @@ def _persist_runtime_plan(
         _persist_cycle_materials(
             conn, plan_id=plan_id, cycle_id=cycle_id,
             materials=cycle.get("materials") or [], stamp=stamp)
+    if contract_updates:
+        from . import workflow_state
+        for slice_id, _key, _lid, raw_json in contract_updates:
+            projection = json.loads(raw_json)
+            contract_hash = evidence_contract.contract_hash(projection)
+            workflow_state.update_step_fields(
+                conn, workflow_id, slice_id,
+                {"slice_evidence_contract_json": raw_json,
+                 "slice_evidence_contract_hash": contract_hash},
+                now=stamp, touch_updated_at=False)
+    # #502: cycle-specific scope/deliverables from the Split Plan also refine
+    # the existing runtime-generated Slice fields (inherited values unchanged).
+    from . import workflow_state
+    for cycle in payload.get("cycles") or []:
+        if not isinstance(cycle, dict):
+            continue
+        key = str(cycle.get("cycle_key") or cycle.get("key") or "")
+        for item in cycle.get("logical_steps") or []:
+            if not isinstance(item, dict):
+                continue
+            if not isinstance(item.get("slice_evidence_contract"), dict):
+                continue
+            lid = str(item.get("logical_step_id") or item.get("id") or "")
+            if not lid:
+                continue
+            rows = conn.execute(
+                "SELECT slice_id FROM workflow_slices WHERE workflow_id=? "
+                "AND loop_item_id=? AND cycle_key=? AND logical_step_id=? "
+                "AND slice_kind='loop_slice'",
+                (workflow_id, loop_item_id, key, lid)).fetchall()
+            fields: dict[str, object] = {}
+            if item.get("scope_paths") is not None:
+                fields["scope_paths_json"] = json.dumps(
+                    list(item.get("scope_paths") or []), ensure_ascii=False)
+            if item.get("deliverables") is not None:
+                fields["deliverables_json"] = json.dumps(
+                    list(item.get("deliverables") or []), ensure_ascii=False)
+            if item.get("evidence_required") is not None:
+                fields["evidence_required"] = (
+                    1 if item.get("evidence_required") else 0)
+            if not fields:
+                continue
+            for row in rows:
+                workflow_state.update_step_fields(
+                    conn, workflow_id, str(row["slice_id"]), fields,
+                    now=stamp, touch_updated_at=False)
     ensure_loop_item(
         conn, workflow_id, loop_item_id, raw_loop_id,
         now=stamp, loop_kind=loop_kind)
