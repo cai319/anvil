@@ -172,6 +172,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
         {/* 左：会话流 */}
         <div className="task-main">
           <div className="session-actions">
+            <div className="session-actions-primary">
             {task.status === "todo" && !task.plan_first && !workflow
               && !drafts.some((d) => d.status === "pending") && (task.assignees?.length ?? 0) === 0
               && !plannerActive && (
@@ -246,33 +247,47 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 onClick={() => act(() => api.startClarification(id))}
               >重新澄清</button>
             )}
-            {task.status === "in_progress" && (
-              <>
-                <button onClick={() => act(() => api.unclaimTask(id))} disabled={busy}>放弃</button>
-                <button className="primary" disabled={busy} onClick={() => act(async () => {
-                  if (workflow?.status === "running") {
-                    const ok = await confirmDialog({
-                      title: "终止当前 workflow 并提交评审？",
-                      message: "当前工作流仍在执行。提交评审会先终止它，"
-                        + "正在跑的步骤和 run 会被放弃。",
-                      confirmLabel: "终止并提交",
-                      danger: true,
-                    });
-                    if (!ok) return;
-                    await api.submitTask(id, { force_terminate_workflow: true });
-                    return;
-                  }
-                  await api.submitTask(id);
-                })}>
-                  {workflow?.status === "running"
-                    ? "终止 workflow 并提交评审"
-                    : task.assignees?.length > 0 ? "人工收口并提交评审" : "提交评审"}
-                </button>
-              </>
-            )}
-            {task.status === "done" && <span className="muted">已完成。</span>}
-            {task.status === "closed" && (
-              <button onClick={() => act(() => api.reopenTask(id))} disabled={busy}>重新打开</button>
+            </div>
+            {(task.status === "in_progress" || task.status === "done"
+              || task.status === "closed") && (
+              <div className="session-actions-lifecycle" role="group"
+                aria-label="任务收尾操作">
+                <span className="session-actions-label">任务收尾</span>
+                {task.status === "in_progress" && (
+                  <>
+                    <button className="small" title="放弃当前认领，任务退回待启动"
+                      onClick={() => act(() => api.unclaimTask(id))}
+                      disabled={busy}>放弃</button>
+                    <button
+                      className={workflow?.status === "running" ? "danger" : "primary"}
+                      disabled={busy}
+                      onClick={() => act(async () => {
+                        if (workflow?.status === "running") {
+                          const ok = await confirmDialog({
+                            title: "终止当前 workflow 并提交评审？",
+                            message: "当前工作流仍在执行。提交评审会先终止它，"
+                              + "正在跑的步骤和 run 会被放弃。",
+                            confirmLabel: "终止并提交",
+                            danger: true,
+                          });
+                          if (!ok) return;
+                          await api.submitTask(id, { force_terminate_workflow: true });
+                          return;
+                        }
+                        await api.submitTask(id);
+                      })}>
+                      {workflow?.status === "running"
+                        ? "终止 workflow 并提交评审"
+                        : task.assignees?.length > 0 ? "人工收口并提交评审" : "提交评审"}
+                    </button>
+                  </>
+                )}
+                {task.status === "done" && <span className="muted">已完成。</span>}
+                {task.status === "closed" && (
+                  <button className="small" onClick={() => act(() => api.reopenTask(id))}
+                    disabled={busy}>重新打开</button>
+                )}
+              </div>
             )}
           </div>
 
@@ -401,7 +416,16 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
 
           <section className="session-thread session-thread-main" ref={threadRef} onScroll={onThreadScroll}>
             <div className="thread-head">
-              <h2 className="pane-title">会话 · {filteredTimeline.length} 条</h2>
+              <div className="thread-head-left">
+                <h2 className="pane-title">会话 · {filteredTimeline.length} 条</h2>
+                {timelineHasMore && (
+                  <button className="small thread-load-earlier"
+                    disabled={timelineLoadingEarlier}
+                    onClick={() => { void loadEarlierTimeline(); }}>
+                    {timelineLoadingEarlier ? "加载中…" : "加载更早消息"}
+                  </button>
+                )}
+              </div>
               <div className="thread-head-right">
                 <button className="small thread-jump" onClick={scrollToTop}
                   title="跳到最早一条消息">最早</button>
@@ -417,13 +441,6 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 </div>
               </div>
             </div>
-            {timelineHasMore && (
-              <button className="small load-earlier"
-                disabled={timelineLoadingEarlier}
-                onClick={() => { void loadEarlierTimeline(); }}>
-                {timelineLoadingEarlier ? "加载中…" : "加载更早消息"}
-              </button>
-            )}
             {model.timelineLoading && timeline.length === 0 && (
               <p className="muted">正在加载会话…</p>
             )}
