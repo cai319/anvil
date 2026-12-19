@@ -350,10 +350,19 @@ def test_task_clarify_packet_delivers_brief_roster_and_plan_shape(conn):
     assert BRIEF["goal"] in text and "loop" in text
 
 
-def test_task_clarify_is_blocked_when_brief_missing(conn):
+def test_task_clarify_first_run_allows_missing_draft_brief(conn):
+    packet = context_packet.build_context_packet(
+        conn, task_id="T1", role_slug="developer", stage="clarify")
+
+    assert packet.address.address_type == context_packet.ADDRESS_TASK_CLARIFY
+    assert "intent_brief" in _names(packet)
+    assert "尚无；本轮开始建立" in packet.render()
+
+
+def test_task_planning_is_blocked_when_brief_missing(conn):
     with pytest.raises(context_packet.MissingRequiredInput) as exc:
         context_packet.build_context_packet(
-            conn, task_id="T1", role_slug="developer", stage="clarify")
+            conn, task_id="T1", role_slug="developer", stage="planning")
     assert "intent_brief" in exc.value.missing
 
 

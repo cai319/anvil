@@ -2200,6 +2200,17 @@ def build_context_packet(
                 "intent_brief", _render_brief(brief, status), required=True,
                 kind="brief", scope="task", source=address.task_id,
                 version=f"v{int((task or {}).get('intent_brief_version') or 0)}"))
+        elif address.stage == "clarify" and status != "confirmed":
+            # Fresh tasks start clarification before any draft exists; the
+            # legacy clarify prompt carried the same "尚无" placeholder. Keep
+            # the required block present so the first clarify run can start.
+            blocks.append(_Block(
+                "intent_brief",
+                "## 当前简报草稿\n- 澄清状态：" + status
+                + "\n尚无；本轮开始建立。",
+                required=True, kind="brief", scope="task",
+                source=address.task_id,
+                version=f"v{int((task or {}).get('intent_brief_version') or 0)}"))
         else:
             missing.append("intent_brief")
         blocks.append(_Block(

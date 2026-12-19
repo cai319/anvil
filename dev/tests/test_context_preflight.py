@@ -529,6 +529,14 @@ def test_preflight_planning_missing_brief_is_not_intercepted(conn):
         context_packet.ADDRESS_TASK_CLARIFY)
 
 
+def test_preflight_clarify_without_draft_brief_is_ok(conn):
+    result = preflight.preflight_context(
+        conn, task_id="T1", stage="clarify", role_slug="dev")
+    assert result["status"] == "ok"
+    assert result["source"]["address_type"] == (
+        context_packet.ADDRESS_TASK_CLARIFY)
+
+
 def test_preflight_derived_block_classification_is_integrity_repair(conn):
     wf = wf_service.create_workflow(conn, "T1", _flat_definition())
     for name in ("acceptance_rules", "prior_findings", "dependency_outputs"):

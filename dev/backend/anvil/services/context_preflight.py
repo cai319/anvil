@@ -605,7 +605,8 @@ def _evaluate_address(conn: sqlite3.Connection,
                     conn, address.task_id) or brief
             except Exception:  # noqa: BLE001
                 pass
-        present["intent_brief"] = isinstance(brief, dict)
+        present["intent_brief"] = isinstance(brief, dict) or (
+            address.stage == "clarify" and status != "confirmed")
         present["understanding_contract"] = bool(
             context_packet._render_understanding(task, brief))
         present["roster"] = True

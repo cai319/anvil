@@ -1794,8 +1794,11 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
         actor_type="system", actor=actor,
         payload={"reason": reason or "任务定义已变更", "basis_hash": current})
     try:
+        # System pseudo-senders are notification-only (human cannot reply to
+        # them), so the actionable stale reminder comes from the planner.
+        planner = str(task.get("planner") or "cindy")
         tasks_service.mention(
-            conn, task_id, "system", "human",
+            conn, task_id, planner, "human",
             f"任务定义已变更，请在任务简报卡点击「确认规划」或「直接规划」：{reason or '任务定义已变更'}",
             context=MentionContext.CLARIFICATION_STALE)
     except Exception:  # noqa: BLE001 —— 提醒失败不阻断 stale 状态
