@@ -308,10 +308,10 @@ describe("useTaskDetailData controller", () => {
     expect(result.current.tab).toBe("workflow");
     expect(window.location.search).toContain("tab=workflow");
 
-    await waitFor(() => expect(api.getTaskWorkflow).toHaveBeenCalled());
+    await waitFor(() => expect(result.current.displayWorkflow?.id).toBe("W1"));
+    expect(api.getTaskWorkflow).toHaveBeenCalled();
     const afterCalls = (api.getTaskDeliverables as ReturnType<typeof vi.fn>).mock.calls.length;
     expect(afterCalls).toBe(deliverableCalls);
-    expect(result.current.displayWorkflow?.id).toBe("W1");
   });
 });
 
