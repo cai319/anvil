@@ -43,7 +43,23 @@ export type WorkflowSummary = Omit<Schemas["WorkflowSummaryOut"], "steps" | "sta
  * satisfy it, so tab badges, chat actions and role state never require the
  * heavy definition payload just to read status/progress/waiting facts.
  */
-export interface WorkflowHeaderInput {
+/** #506/#508: automatic evidence/context remediation read-model fields. */
+export interface RemediationReadFields {
+  evidence_remediation_count?: number | null;
+  evidence_remediation_in_progress?: boolean | null;
+  evidence_remediation_round?: number | null;
+  evidence_remediation_strategy?: string | null;
+  evidence_remediation_next_at?: string | null;
+  evidence_remediation_target_slice_ids?: string[] | null;
+  context_remediation_count?: number | null;
+  context_remediation_in_progress?: boolean | null;
+  context_remediation_round?: number | null;
+  context_remediation_strategy?: string | null;
+  context_remediation_next_at?: string | null;
+  context_remediation_target_slice_ids?: string[] | null;
+}
+
+export interface WorkflowHeaderInput extends RemediationReadFields {
   id: string;
   task_id: string;
   status: string;
@@ -171,7 +187,7 @@ export interface CycleSplitPlanRow {
  * Working Set / Evidence / Candidate 字段由 #223/#226 落地后补入；
  * 缺省时 Execution UI 显示占位，而不是伪造数据。
  */
-export interface ExecutionCycle {
+export interface ExecutionCycle extends RemediationReadFields {
   cycle_id: string;
   /** 人类可读标签；身份仍以 cycle_id 为准。 */
   cycle_key: string | null;
@@ -204,7 +220,7 @@ export interface ExecutionCycle {
   candidate_status?: string | null;
 }
 
-export interface ExecutionLoopSummary {
+export interface ExecutionLoopSummary extends RemediationReadFields {
   loop_item_id: string;
   status: string;
   slice_count: number;
@@ -233,7 +249,7 @@ export interface ExecutionCyclesResponse {
   offset: number;
 }
 
-export interface ExecutionSlice {
+export interface ExecutionSlice extends RemediationReadFields {
   slice_id: string;
   step_id: string | null;
   logical_step_id: string | null;

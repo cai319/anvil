@@ -12,7 +12,9 @@ import {
   findingBoardCardView,
 } from "../model/inboxLayout";
 import {
+  autoRemediationBlockerText,
   draftApproveLabel,
+  isAutoRemediationBlocker,
   isLessonClusterItem,
   roleBlockerText,
 } from "../model/inboxRules";
@@ -270,7 +272,11 @@ export function InboxItemActions({
       if (view?.readOnlyAutoRemediation) {
         return (
           <>
-            <span className="inbox-auto-remediation" data-testid="inbox-auto-remediation">
+            <span
+              className="inbox-auto-remediation"
+              data-testid="inbox-auto-remediation"
+              data-auto-remediation
+            >
               <span className="inbox-meta-chip">{view.autoRemediationText}</span>
               {view.autoRemediationRound > 0
                 && !view.autoRemediationText.includes(`第 ${view.autoRemediationRound} 轮`) && (
@@ -286,6 +292,16 @@ export function InboxItemActions({
                   下次自动重试 {view.autoRemediationNextAt}
                 </span>
               )}
+            </span>
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
+          </>
+        );
+      }
+      if (isAutoRemediationBlocker(it)) {
+        return (
+          <>
+            <span className="muted" data-auto-remediation>
+              {autoRemediationBlockerText(it)}
             </span>
             {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
           </>

@@ -151,7 +151,7 @@ export interface InboxDraftMeta {
     step_id?: string | null;
     task_id?: string | null;
   };
-  /** #509: deterministic context-missing cards are read-only progress. */
+  /** #508/#509: automatic remediation progress/status carried by a blocker card. */
   auto_remediation?: AutoRemediationMeta;
   /** #509: runtime/quota recovery availability (needs circuit/incident). */
   runtime_recovery?: RuntimeRecoveryMeta;
@@ -172,6 +172,7 @@ export interface AutoRemediationMeta {
   target_slice?: string | null;
   remediation_id?: string | null;
   kind?: "evidence" | "context" | "mixed" | string;
+  label?: string | null;
   enabled?: boolean;
   disabled?: boolean;
 }

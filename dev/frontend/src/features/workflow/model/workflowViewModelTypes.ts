@@ -39,6 +39,58 @@ export type SliceFailureState = "failed" | "retrying";
 
 export type SliceAttentionKind = "failed" | "retrying" | "lane_queued";
 
+/** #506/#508: raw remediation fields exposed by Slice/Cycle/Loop/Task APIs. */
+export interface RemediationRawFields {
+  evidence_remediation_count?: number | null;
+  evidence_remediation_in_progress?: boolean | null;
+  evidence_remediation_round?: number | null;
+  evidence_remediation_strategy?: string | null;
+  evidence_remediation_next_at?: string | null;
+  evidence_remediation_target_slice_ids?: string[] | null;
+  context_remediation_count?: number | null;
+  context_remediation_in_progress?: boolean | null;
+  context_remediation_round?: number | null;
+  context_remediation_strategy?: string | null;
+  context_remediation_next_at?: string | null;
+  context_remediation_target_slice_ids?: string[] | null;
+}
+
+export type RemediationKind = "evidence" | "context";
+
+export type RemediationStatus =
+  | "in_progress"
+  | "scheduled"
+  | "paused"
+  | "completed";
+
+/**
+ * #508: normalized automatic remediation display state (never rework).
+ *
+ * `in_progress` mirrors the backend flag (it stays true for a scheduled
+ * backoff while the workflow is active); `status` separates an actively
+ * running round from a persisted retry schedule, a paused schedule (switch
+ * off / workflow terminated) and a completed remediation.
+ */
+export interface RemediationView {
+  kind: RemediationKind;
+  status: RemediationStatus;
+  in_progress: boolean;
+  count: number;
+  round: number;
+  strategy: string | null;
+  next_at: string | null;
+  target_slice_ids: string[];
+  label: string;
+  detail: string;
+  title: string;
+}
+
+export interface RemediationCarrier {
+  evidence_remediation: RemediationView | null;
+  context_remediation: RemediationView | null;
+  remediations: RemediationView[];
+}
+
 /** #497: parseable blocking predecessor chain for Lane-queued Slices. */
 export interface BlockedPredecessorView {
   slice_id: string;
@@ -89,7 +141,7 @@ export interface SliceCriteriaView {
   warning: string | null;
 }
 
-export interface WorkflowViewModelSlice extends WorkflowViewModelWait {
+export interface WorkflowViewModelSlice extends WorkflowViewModelWait, RemediationCarrier {
   slice_id: string;
   step_id: string;
   title: string | null;
@@ -145,7 +197,7 @@ export interface WorkflowViewModelPhase {
   role_slug: string;
 }
 
-export interface WorkflowViewModelCycle extends WorkflowViewModelWait {
+export interface WorkflowViewModelCycle extends WorkflowViewModelWait, RemediationCarrier {
   cycle_key: string;
   title: string | null;
   loop_id: string | null;
@@ -194,7 +246,7 @@ export interface WorkflowViewModelCycle extends WorkflowViewModelWait {
   phases: WorkflowViewModelPhase[];
 }
 
-export interface WorkflowViewModelLoop extends WorkflowViewModelWait {
+export interface WorkflowViewModelLoop extends WorkflowViewModelWait, RemediationCarrier {
   loop_id: string;
   title: string | null;
   kind: LoopKind | null;
@@ -254,7 +306,7 @@ export type WorkflowViewModelListEntry =
   | { kind: "step"; slice: WorkflowViewModelSlice }
   | { kind: "loop"; loop: WorkflowViewModelLoop };
 
-export interface WorkflowViewModel extends WorkflowViewModelWait {
+export interface WorkflowViewModel extends WorkflowViewModelWait, RemediationCarrier {
   workflow_id: string;
   task_id: string;
   source: WorkflowViewModelSource;
@@ -298,7 +350,7 @@ interface SliceCriteriaInput {
   warning?: string | null;
 }
 
-export interface WorkflowSlicesSliceInput {
+export interface WorkflowSlicesSliceInput extends RemediationRawFields {
   step_id?: string | null;
   slice_id?: string | null;
   title?: string | null;
@@ -343,7 +395,7 @@ export interface WorkflowSlicesSliceInput {
   blocked_predecessor?: BlockedPredecessorInput | null;
 }
 
-export interface WorkflowSlicesCycleInput {
+export interface WorkflowSlicesCycleInput extends RemediationRawFields {
   cycle_key?: string | null;
   title?: string | null;
   loop_id?: string | null;
@@ -385,7 +437,7 @@ export interface WorkflowSlicesCycleInput {
   waiting_since?: string | null;
 }
 
-export interface WorkflowSlicesLoopInput {
+export interface WorkflowSlicesLoopInput extends RemediationRawFields {
   loop_id?: string | null;
   loop_item_id?: string | null;
   title?: string | null;
@@ -427,7 +479,7 @@ export interface WorkflowSlicesLoopInput {
   waiting_since?: string | null;
 }
 
-export interface WorkflowSlicesModelInput {
+export interface WorkflowSlicesModelInput extends RemediationRawFields {
   workflow_id?: string | null;
   task_id?: string | null;
   loops?: ReadonlyArray<WorkflowSlicesLoopInput> | null;
@@ -454,7 +506,7 @@ export interface WorkflowSlicesModelInput {
   waiting_since?: string | null;
 }
 
-export interface WorkflowStepInput {
+export interface WorkflowStepInput extends RemediationRawFields {
   step_id: string;
   title?: string | null;
   role_slug?: string | null;
@@ -499,7 +551,7 @@ export interface WorkflowStepInput {
   blocked_predecessor?: BlockedPredecessorInput | null;
 }
 
-export interface WorkflowFallbackInput {
+export interface WorkflowFallbackInput extends RemediationRawFields {
   id?: string | null;
   task_id?: string | null;
   steps?: ReadonlyArray<WorkflowStepInput> | null;
@@ -583,6 +635,8 @@ export interface ExecutionSliceView {
   waitingReason: string | null;
   waitingSince: string | null;
   cyclePhase: CyclePhase | null;
+  /** #508: automatic evidence/context remediation status (distinct from rework). */
+  remediations: RemediationView[];
 }
 
 export interface ExecutionCycleView {
@@ -615,6 +669,8 @@ export interface ExecutionCycleView {
   waitingForHuman: boolean;
   waitingReason: string | null;
   waitingSince: string | null;
+  /** #508: automatic evidence/context remediation status (distinct from rework). */
+  remediations: RemediationView[];
 }
 
 export interface ExecutionLoopView {
@@ -626,6 +682,8 @@ export interface ExecutionLoopView {
   reworkInProgressCount: number;
   reworkRound: number;
   cycleCount: number;
+  /** #508: automatic evidence/context remediation status (distinct from rework). */
+  remediations: RemediationView[];
 }
 
 export type ExecutionPhase = "empty" | "published" | "running" | "done";

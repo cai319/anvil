@@ -247,7 +247,7 @@ describe("#509 blocker recovery triage", () => {
     });
     const historicalView = blockerCardView(historical)!;
     expect(historicalView.readOnlyAutoRemediation).toBe(true);
-    expect(historicalView.autoRemediationText).toBe("等待自动补齐证据");
+    expect(historicalView.autoRemediationText).toBe("等待自动修复（补齐证据）");
     expect(historicalView.canResumeAndRetry).toBe(false);
     expect(historicalView.canDismiss).toBe(false);
     expect(autoRemediationLabel({ kind: "context", in_progress: true, round: 1 }))

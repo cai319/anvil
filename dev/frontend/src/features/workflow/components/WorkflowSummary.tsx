@@ -15,6 +15,7 @@ import {
 } from "../model/workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../model/sliceModel";
 import { CycleAttentionList } from "./CycleAttentionList";
+import { RemediationBadges } from "./RemediationStatus";
 import { workflowStatusLabel } from "../../../shared/domain/statusPresentation";
 import { formatDuration } from "../../../shared/ui/time";
 import { Icon } from "../../../shared/ui/Icon";
@@ -90,6 +91,10 @@ function WorkflowSummaryImpl({ workflow, taskStatus, metrics, diff, viewModel }:
             title="当前处于返工中的 Slice 数量（待重新执行）">
             返工中 {viewModel.rework_in_progress_count}
           </span>
+        )}
+        {viewModel.remediations.length > 0 && (
+          <RemediationBadges items={viewModel.remediations}
+            className="wf-summary-remediation" />
         )}
         {blockedSummary && (
           <span className="chip wf-summary-blocked"

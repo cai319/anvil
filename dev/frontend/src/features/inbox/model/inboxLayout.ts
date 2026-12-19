@@ -245,7 +245,8 @@ export function autoRemediationLabel(
       : `自动补齐${kind}中`;
   }
   if (auto.disabled) return `自动补齐${kind}已暂停`;
-  return round > 0 ? `等待自动补齐${kind}（第 ${round} 轮）` : `等待自动补齐${kind}`;
+  if (round > 0) return `等待自动修复（补齐${kind}，第 ${round} 轮）`;
+  return `等待自动修复（补齐${kind}）`;
 }
 
 /** Target Slice ids carried by an automatic remediation state. */

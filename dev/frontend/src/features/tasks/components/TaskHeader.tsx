@@ -3,11 +3,14 @@ import { UNBOUND_CHANNEL_VIEW } from "../model/channelView";
 import { awaitingHumanBadge, isDerivedWaiting } from "../model/awaitingHuman";
 import { DISPATCH_STATUS_META, TASK_STATUS_META } from "../../../shared/domain/statusPresentation";
 import { Icon } from "../../../shared/ui/Icon";
+import { normalizeRemediations } from "../../workflow/model/workflowViewModel";
+import { RemediationBadges } from "../../workflow/components/RemediationStatus";
 
 export function TaskHeader({ task }: { task: Task }) {
   const assignees = task.assignees ?? [];
   // 派生等待态与大厅一致；tasks.status 本身不变。
   const derived = isDerivedWaiting(task);
+  const remediations = normalizeRemediations(task);
   // assignee 通常也在 assignees 里；重复渲染会让领队名字出现两次。
   const rosterHasLead = Boolean(task.assignee && assignees.includes(task.assignee));
   return (
@@ -21,6 +24,10 @@ export function TaskHeader({ task }: { task: Task }) {
             : TASK_STATUS_META[task.status].label}
         </span>
         {task.archived_at && <span className="chip">已归档</span>}
+        {remediations.length > 0 && (
+          <RemediationBadges items={remediations}
+            className="wf-summary-remediation" />
+        )}
         {task.source_task_id && (
           <a className="chip" href={`/tasks/${task.source_task_id}`}
             title="派遣子任务的来源任务（parent_id 指向来源 task）">

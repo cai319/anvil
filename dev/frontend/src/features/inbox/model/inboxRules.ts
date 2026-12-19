@@ -77,3 +77,63 @@ export function draftRejectNeedsFeedback(meta: InboxDraftMeta | undefined): bool
 export function isLessonClusterItem(item: InboxItem): boolean {
   return Boolean(item.meta?.cluster?.cluster_id);
 }
+
+const DETERMINISTIC_CONTEXT_FAILURE_CLASSES = [
+  "context_input_missing",
+  "context_input_invalid",
+  "context_packet_forbidden",
+  "context_input_remediation",
+  "evidence_contract_missing",
+];
+
+const AUTO_REMEDIATION_PREFIXES = [
+  "evidence_remediation",
+  "context_remediation",
+  "mixed_remediation",
+];
+
+/** #508/#509: deterministic context failures self-heal automatically; they
+ * must never render manual runtime-resume / retry repair buttons. */
+export function isAutoRemediationBlocker(item: InboxItem): boolean {
+  if (item.kind !== "blocker") return false;
+  const meta = item.meta;
+  if (!meta) return false;
+  if (meta.auto_remediation && typeof meta.auto_remediation === "object") {
+    return true;
+  }
+  const candidates = [
+    meta.failure_class,
+    meta.runtime_quota_incident?.failure_class,
+    meta.reason,
+  ].map((value) => String(value ?? "").trim()).filter(Boolean);
+  return candidates.some((candidate) => (
+    DETERMINISTIC_CONTEXT_FAILURE_CLASSES.some((failureClass) => (
+      candidate === failureClass
+      || candidate.startsWith(`${failureClass}:`)
+      || candidate.includes(failureClass)
+    ))
+    || AUTO_REMEDIATION_PREFIXES.some((prefix) => candidate.startsWith(prefix))
+  ));
+}
+
+/** Read-only status copy for a blocker card handled by automatic remediation. */
+export function autoRemediationBlockerText(item: InboxItem): string {
+  const auto = item.meta?.auto_remediation;
+  if (auto && typeof auto === "object") {
+    const label = typeof auto.label === "string" ? auto.label.trim() : "";
+    if (label) return label;
+    const nextAt = typeof auto.next_at === "string" ? auto.next_at.trim() : "";
+    if (auto.in_progress === false && nextAt) {
+      return `已安排自动重试（${nextAt}），无需人工操作`;
+    }
+  }
+  const failureText = [
+    item.meta?.failure_class,
+    item.meta?.reason,
+  ].map((value) => String(value ?? "")).join(" ");
+  if (failureText.includes("context_packet_forbidden")) {
+    // Forbidden/integrity errors remain fail-closed and are not auto-repaired.
+    return "上下文完整性校验失败，已阻止人工重试";
+  }
+  return "系统自动修复中，无需人工操作";
+}

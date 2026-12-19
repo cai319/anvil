@@ -751,6 +751,30 @@ dt { color: var(--muted); }
 .wf-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
 .wf-role { font-size: 11px; color: var(--muted); font-weight: 400; }
 .wf-gate { background: var(--paper-2); color: var(--yellow); font-size: 11px; }
+/* #508: automatic evidence/context remediation — blue, distinct from yellow 返工. */
+.wf-remediation-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wf-remediation-entry { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; font-weight: 400; }
+.wf-remediation.badge {
+  background: var(--tone-blue-bg);
+  color: var(--tone-blue-ink);
+  border: 1px solid var(--tone-blue-ink);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.wf-remediation.badge.is-completed {
+  background: var(--tone-green-bg);
+  color: var(--tone-green);
+  border-color: var(--tone-green);
+}
+.wf-remediation.badge.is-paused {
+  background: var(--tone-gray-bg);
+  color: var(--muted);
+  border-color: var(--border-strong);
+}
+.wf-remediation-detail { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.wf-remediation-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wf-slice-remediation { color: var(--tone-blue-ink); }
+.wf-slice-item-summary { flex-wrap: wrap; }
 .wf-deps, .wf-summary, .wf-step-summary { font-size: 12px; margin-top: 2px; }
 .wf-actions { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
 
