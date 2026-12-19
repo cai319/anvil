@@ -487,8 +487,8 @@ async def test_inbox_mention_clears_on_done_task(client, seeded):
     assert all(i["kind"] != "mention" for i in (await _inbox(client))["items"])
 
 
-async def test_inbox_labels_workflow_sender(client, app, seeded):
-    """workflow 是系统伪发送者，不是 Agent：收件箱要显示“工作流引擎/系统通知”。"""
+async def test_inbox_workflow_sender_mention_is_notification_only(client, app, seeded):
+    """workflow 是系统伪发送者，不是 Agent：历史 reply_required 也按通知处理，不进待办。"""
     await client.post("/api/v1/tasks", json=task_payload(id="T-SYS"), headers=auth_headers())
     conn = open_conn(app.state.db_path)
     try:
@@ -504,9 +504,16 @@ async def test_inbox_labels_workflow_sender(client, app, seeded):
     finally:
         conn.close()
     body = await _inbox(client)
-    item = next(i for i in body["items"] if i["kind"] == "mention")
-    assert "工作流引擎" in item["title"]
-    assert "系统通知" in item["detail"]
+    assert body["count"] == 0 and body["items"] == []
+    conn = open_conn(app.state.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT kind, action, state FROM human_todos "
+            "WHERE task_id='T-SYS' AND object_type='mention'").fetchall()
+    finally:
+        conn.close()
+    assert [(r["kind"], r["action"], r["state"]) for r in rows] == [
+        ("l4_notice", "acknowledge_notice", "open")]
 
 
 async def test_inbox_draft_lesson_proposal(client, seeded):

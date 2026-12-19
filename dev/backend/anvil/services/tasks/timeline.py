@@ -639,7 +639,7 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         target=target, message=message, context=context, event=event,
         need_reply=need_reply, notify=notify, park=park, decision=decision,
         decision_id=decision_id, question_block=question_block,
-        lifecycle=question_lifecycle)
+        lifecycle=question_lifecycle, sender=role)
     payload = mention_intent.build_payload(payload, result)
     # v1.86.1: persist the routing envelope on the message/request. The request
     # carries the context the sender asked from; a reply must be processed
@@ -884,7 +884,8 @@ def edit_mention(conn: sqlite3.Connection, mention_id: int, *,
         need_reply=bool(current.get("reply_required")),
         park=bool(current.get("park_run")),
         decision_id=current.get("decision_id"),
-        event=current.get("event"))
+        event=current.get("event"),
+        sender=str(row["role_slug"] or ""))
     updated = mention_intent.build_payload(
         {**current, "message": message}, result)
     conn.execute(

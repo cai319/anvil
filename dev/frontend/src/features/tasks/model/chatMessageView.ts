@@ -83,6 +83,7 @@ export function buildChatMessageView(
     && (noteAuthor !== null || noteBody.startsWith("系统备注"));
   const noteStep = typeof p.for_step === "string" ? p.for_step : null;
   const role = ev.role ?? (isSystemNote ? "system" : "human");
+  const systemLabel = SYSTEM_SENDERS[role];
   // 新消息带 clarify 标记；旧数据没有标记时，只要澄清仍在进行中
   // 就按澄清问题处理（发送者不再限定为 planner/Cindy）。
   const isClarifyMessage = d.clarify === true
@@ -91,15 +92,16 @@ export function buildChatMessageView(
   const hasQuestions = Boolean(clarifyParsed && clarifyParsed.questions.length > 0);
   const questionCard = Boolean(
     hasQuestions && !decisionCard && d.mention === "human"
-    && role !== "human" && !SYSTEM_SENDERS[role]);
+    && role !== "human" && !systemLabel);
   const showClarify = Boolean(questionCard && isClarifyMessage);
   const showQuestions = Boolean(questionCard && !showClarify);
   // backend resolved flag is the single source of truth (v1.82);
-  // the UI never infers reply semantics from payload shape.
-  const replyRequired = d.replyRequired === true;
+  // the UI never infers reply semantics from payload shape.  System
+  // pseudo-senders (workflow/system) are notification-only because human
+  // cannot reply to a non-existent role.
+  const replyRequired = d.replyRequired === true && !systemLabel;
   const questionTerminal = context.taskTerminal;
   const isHuman = role === "human";
-  const systemLabel = SYSTEM_SENDERS[role];
   const displayRole = isSystemNote
     ? "系统"
     : isHuman

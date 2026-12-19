@@ -44,11 +44,12 @@ export function ChatMessageItem({
   const decisionRecord = decisionCard
     ? model.decisionsById[decisionCard.decisionId]
     : undefined;
+  const systemPseudo = Boolean(systemLabel) && !isSystemNote;
 
   return (
     <div
       id={ev.key}
-      className={`thread-item ${ev.kind === "comment" ? "is-message" : ""} ${d.mention ? "is-mention" : ""} ${isHuman ? "is-human" : ""} ${isSystemNote ? "is-system-note" : ""} ${systemLabel && !isSystemNote ? "is-system-event" : ""} ${systemAlert ? "is-system-alert" : ""}`}
+      className={`thread-item ${ev.kind === "comment" ? "is-message" : ""} ${d.mention && !systemLabel ? "is-mention" : ""} ${isHuman ? "is-human" : ""} ${isSystemNote ? "is-system-note" : ""} ${systemPseudo ? "is-system-event" : ""} ${systemAlert ? "is-system-alert" : ""}`}
     >
       {isSystemNote ? (
         <span className="thread-avatar system-avatar" title="系统备注">
@@ -58,11 +59,11 @@ export function ChatMessageItem({
         <span className="thread-avatar system-avatar" title={systemAlert.tag}>
           <Icon name="alert" size={16} />
         </span>
-      ) : d.mention ? (
+      ) : systemPseudo ? null : d.mention ? (
         <span className="thread-avatar mention-avatar">@</span>
       ) : isHuman ? (
         <span className="thread-avatar human-avatar">人</span>
-      ) : systemLabel ? null : (
+      ) : (
         <RoleAvatar
           slug={role}
           name={displayRole}
@@ -77,18 +78,18 @@ export function ChatMessageItem({
         <div className="thread-meta">
           <strong title={metaTitle}>{displayRole}</strong>
           {isSystemNote && <span className="thread-note-badge">系统备注</span>}
+          {systemPseudo && (
+            <span className="thread-notify-badge"
+              title="系统伪角色只发送通知，无需回复">
+              仅通知
+            </span>
+          )}
           <span className="muted mono" title={ev.ts ? `UTC: ${ev.ts}` : undefined}>
             {formatDateTime(ev.ts)}
           </span>
           {ev.step_id && (
             <span className="muted mono" title="执行号 / 步骤">
               {ev.execution_no ? `E${ev.execution_no} ` : ""}{ev.step_id}
-            </span>
-          )}
-          {systemLabel && d.mention && (
-            <span className="thread-delivery">
-              <span>发给</span>
-              <span className="mention-tag">@{displayNameFor(d.mention)}</span>
             </span>
           )}
           {d.replyTo && (
@@ -147,6 +148,17 @@ export function ChatMessageItem({
                 <div className="sys-alert-advice">{systemAlert.advice}</div>
               )}
             </div>
+          ) : systemPseudo ? (
+            systemNotice?.kind === "tagged" ? (
+              <>
+                <span className="thread-notice-tag">[{systemNotice.tag}]</span>{" "}
+                {renderMentionText(systemNotice.body, roleTokens)}
+              </>
+            ) : (
+              renderMentionText(stripSliceCriteria(d.text), roleTokens)
+            )
+          ) : isSystemNote ? (
+            renderMentionText(noteText, roleTokens)
           ) : d.mention ? (
             systemNotice?.kind === "tagged" ? (
               <>

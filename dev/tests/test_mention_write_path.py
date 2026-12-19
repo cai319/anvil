@@ -156,6 +156,17 @@ def test_event_is_persisted_when_supplied_and_context_never_is(conn):
     assert payload["park_run"] is True
 
 
+@pytest.mark.parametrize("sender", ["workflow", "system"])
+def test_pseudo_sender_mention_is_always_notification(conn, sender):
+    tasks_service.mention(
+        conn, "T-W", sender, "human", "预算用尽",
+        event="run_cap_exceeded", need_reply=True)
+    payload = _last_payload(conn)
+
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is False
+
+
 def test_plain_mention_does_not_persist_an_event_key(conn):
     payload = _mention(conn, "进度：已完成第一步")
 

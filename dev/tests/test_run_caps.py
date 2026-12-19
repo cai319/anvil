@@ -11,7 +11,7 @@ import pytest
 
 from anvil import config
 from anvil.db import connect
-from anvil.services import inbox, reviews, run_caps
+from anvil.services import human_todos, inbox, reviews, run_caps
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
@@ -103,24 +103,24 @@ def test_submit_records_numstat_and_escalates_diff_cap_to_inbox_and_packet(
     packet = reviews.latest_packet(conn, wid, "S1")
     assert packet is not None
     assert "diff_cap_exceeded" in packet["risks"]
-    titles = [i["title"] for i in collect_inbox(conn)["items"]
-              if i["kind"] == "mention"]
-    assert any("diff" in title for title in titles)
-    # E4b: the escalation is an actionable todo, not a notification.
+    # workflow is a system pseudo-sender: only a notification, never a reply.
     row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
+        "SELECT id, payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
         "AND json_extract(payload_json, '$.event')='run_cap_exceeded' "
         "ORDER BY id DESC LIMIT 1").fetchone()
     assert row is not None
     payload = json.loads(row["payload_json"])
-    assert payload["reply_required"] is True
-    assert payload["park_run"] is True
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is False
     assert "context" not in payload
+    assert "diff" in payload["message"]
     body = collect_inbox(conn)
-    item = next(i for i in body["items"] if i["kind"] == "mention"
-                and i["meta"].get("event") == "run_cap_exceeded")
-    assert item["meta"]["reply_required"] is True
-    assert body["count"] >= 1
+    assert not any(i["kind"] == "mention"
+                   and i["meta"].get("event") == "run_cap_exceeded"
+                   for i in body["items"])
+    notice = human_todos.get(
+        conn, ("mention", str(row["id"]), "acknowledge_notice"))
+    assert notice is not None and notice.kind.value == "l4_notice"
     # 同切片的超限也进入 decide 评审包，AI 不能当作正常通过。
     wf_view = wf_service.get_workflow(conn, wid)
     decide_step = _step(conn, wid, "D1")
@@ -164,9 +164,18 @@ def test_task_duration_cap_escalates_to_human(tmp_path, monkeypatch):
     packet = reviews.latest_packet(conn, wid, "S1")
     assert packet is not None
     assert "task_duration_cap_exceeded" in packet["risks"]
-    titles = [i["title"] for i in collect_inbox(conn)["items"]
-              if i["kind"] == "mention"]
-    assert any("时长" in title or "duration" in title.lower() for title in titles)
+    row = conn.execute(
+        "SELECT id, payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
+        "AND json_extract(payload_json, '$.event')='run_cap_exceeded' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["reply_required"] is False
+    assert "时长" in payload["message"]
+    collect_inbox(conn)
+    notice = human_todos.get(
+        conn, ("mention", str(row["id"]), "acknowledge_notice"))
+    assert notice is not None and notice.kind.value == "l4_notice"
 
 
 def test_cap_does_not_bypass_path_lock(tmp_path, monkeypatch):

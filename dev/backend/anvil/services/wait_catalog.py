@@ -1695,9 +1695,11 @@ def _mention_entries(conn: sqlite3.Connection, *, task_ids=None,
         if payload.get("decision_id"):
             continue
         message = str(payload.get("message") or "")
+        sender = str(row["role_slug"] or "human")
         key = (str(row["task_id"]), str(row["role_slug"] or ""))
         resolved = mention_intent.resolve(
-            payload, message, clarification_status=row["clarification_status"])
+            payload, message, clarification_status=row["clarification_status"],
+            sender=sender)
         if resolved.reply_required:
             latest_reply[key] = row
         else:

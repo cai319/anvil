@@ -6,6 +6,7 @@ derived once and reported consistently.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -366,6 +367,38 @@ def test_mention_reply_wait_agrees_and_closes_on_human_reply(conn):
     tasks_service.comment(conn, "T-MEN", "human", "按方案 A")
     assert human_todos.get(conn, todo.id).state.value == "resolved"
     assert wait_catalog.task_wait_fact(conn, "T-MEN").waiting_for_human is False
+
+
+def test_legacy_pseudo_sender_mention_is_notification_not_reply(conn):
+    """Historical workflow/system reply_required=true rows read as notices."""
+    _task(conn, "T-SYS")
+    cur = conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, created_at) "
+        "VALUES (?,?,?,?,?)",
+        ("T-SYS", "workflow", "mention",
+         json.dumps({
+             "target": "human",
+             "message": "预算用尽",
+             "event": "run_cap_exceeded",
+             "reply_required": True,
+             "park_run": True,
+         }), OLD))
+    activity_id = int(cur.lastrowid)
+    conn.commit()
+
+    assert wait_catalog.entries_for_source(
+        conn, "mention_reply", task_ids=["T-SYS"]) == []
+    notices = wait_catalog.entries_for_source(
+        conn, "notice", task_ids=["T-SYS"])
+    assert len(notices) == 1
+    assert notices[0].object_id == str(activity_id)
+    human_todos.sync(conn)
+    conn.commit()
+    assert human_todos.get(
+        conn, ("mention", str(activity_id), "reply")) is None
+    todo = human_todos.get(
+        conn, ("mention", str(activity_id), "acknowledge_notice"))
+    assert todo is not None and todo.kind.value == "l4_notice"
 
 
 def test_slice_decision_wait_agrees_across_catalog_inbox_and_task_model(conn):

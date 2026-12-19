@@ -703,6 +703,7 @@ def _project_mention(conn, todo, *, notice: bool) -> InboxProjection:
     context = _context(todo)
     payload = _mention_payload(conn, todo.object_id)
     message = str(payload.get("message") or "")
+    sender = _actor(context)
     clarification_status = None
     if todo.task_id:
         row = conn.execute(
@@ -711,7 +712,8 @@ def _project_mention(conn, todo, *, notice: bool) -> InboxProjection:
         if row is not None:
             clarification_status = row["clarification_status"]
     resolved = mention_intent.resolve(
-        payload, message, clarification_status=clarification_status)
+        payload, message, clarification_status=clarification_status,
+        sender=sender)
     meta: dict = {}
     try:
         activity_id = int(todo.object_id)
@@ -729,7 +731,6 @@ def _project_mention(conn, todo, *, notice: bool) -> InboxProjection:
         meta.setdefault("park_run", payload["park_run"])
     if resolved.invalid_question:
         meta.setdefault("invalid_question", resolved.invalid_question)
-    sender = _actor(context)
     is_system = sender in SYSTEM_SENDERS
     if notice:
         detail = ("系统通知，仅告知" if is_system

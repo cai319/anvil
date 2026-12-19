@@ -418,6 +418,16 @@ def test_classify_actionable_event_is_ask(event):
     assert result.park_run is True
 
 
+@pytest.mark.parametrize("sender", ["workflow", "system"])
+def test_classify_pseudo_sender_is_always_notification(sender):
+    result = classify(
+        target="human", message=_message(VALID_PAYLOAD),
+        event="run_cap_exceeded", need_reply=True, decision=True, sender=sender)
+    assert result.intent is MentionIntent.NOTIFY
+    assert result.reply_required is False
+    assert result.park_run is False
+
+
 @pytest.mark.parametrize("context", [
     MentionContext.DELEGATION_SUBMITTED,
     MentionContext.REWORK_UNASSIGNED,
@@ -551,6 +561,16 @@ def test_resolve_actionable_event_is_ask(event):
     assert result.intent is MentionIntent.ASK
     assert result.reply_required is True
     assert result.park_run is True
+
+
+@pytest.mark.parametrize("sender", ["workflow", "system"])
+def test_resolve_pseudo_sender_ignores_persisted_reply_required(sender):
+    result = resolve(
+        {"event": "run_cap_exceeded", "reply_required": True, "park_run": True},
+        sender=sender)
+    assert result.intent is MentionIntent.NOTIFY
+    assert result.reply_required is False
+    assert result.park_run is False
 
 
 def test_resolve_renderable_block_marker_is_ask():

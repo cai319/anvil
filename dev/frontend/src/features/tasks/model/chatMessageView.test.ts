@@ -45,6 +45,28 @@ describe("buildChatMessageView", () => {
     expect(view.displayRole).toBe("cindy");
   });
 
+  it("treats workflow pseudo-sender mentions as notifications only", () => {
+    const view = buildChatMessageView(
+      event({
+        role: "workflow",
+        execution_no: 1,
+        step_id: "S2.startup-integration.verify",
+        payload: {
+          target: "human",
+          message: "提交触发运行上限，需要人工确认",
+          event: "run_cap_exceeded",
+          reply_required: true,
+          park_run: true,
+        },
+      }),
+      { clarificationStatus: "confirmed", taskTerminal: false, nameFor },
+    );
+    expect(view.systemLabel).toBe("工作流引擎");
+    expect(view.displayRole).toBe("工作流引擎");
+    expect(view.replyRequired).toBe(false);
+    expect(view.questionCard).toBe(false);
+  });
+
   it("marks system notes without treating them as natural persons", () => {
     const view = buildChatMessageView(
       event({
