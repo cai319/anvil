@@ -351,3 +351,61 @@ describe("workflow remediation auto-refresh (#508)", () => {
     ).toBe("自动补齐证据中（第 2 轮）"));
   });
 });
+
+describe("chat deep link highlight pagination", () => {
+  beforeEach(() => {
+    resetQueryCache();
+    window.history.replaceState(
+      {}, "", "/tasks/T1?tab=chat&highlight=activity-3");
+    stubHappyPath();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps the highlight while loading older pages until the target appears", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    vi.spyOn(queries, "taskTimeline").mockImplementation(async (_id, opts) => {
+      const options = (opts ?? {}) as Record<string, unknown>;
+      calls.push(options);
+      return {
+        items: [
+          {
+            key: "activity-4", ts: "2026-01-01T00:00:04+00:00",
+            kind: "comment", role: "human", payload: { body: "newer 1" },
+          },
+          {
+            key: "activity-5", ts: "2026-01-01T00:00:05+00:00",
+            kind: "comment", role: "human", payload: { body: "newer 2" },
+          },
+        ],
+        has_more: true, next_cursor: "cursor-2",
+      } as never;
+    });
+    vi.spyOn(api, "getTaskTimeline").mockImplementation(async (_id, opts) => {
+      const options = (opts ?? {}) as Record<string, unknown>;
+      calls.push(options);
+      if (options.cursor === "cursor-2") {
+        return {
+          items: [{
+            key: "activity-3", ts: "2026-01-01T00:00:03+00:00",
+            kind: "comment", role: "human", payload: { body: "target" },
+          }],
+          has_more: false, next_cursor: null,
+        } as never;
+      }
+      return { items: [], has_more: false, next_cursor: null } as never;
+    });
+
+    const { result } = renderHook(() => useTaskDetailData("T1"));
+    await waitFor(() => expect(
+      result.current.timeline.some((ev) => ev.key === "activity-3"),
+    ).toBe(true));
+
+    expect(result.current.highlightKey).toBe("activity-3");
+    expect(calls.some((call) => call.cursor === "cursor-2")).toBe(true);
+    expect(window.location.search).toContain("highlight=activity-3");
+  });
+});

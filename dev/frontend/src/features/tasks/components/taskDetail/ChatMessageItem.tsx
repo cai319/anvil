@@ -1,7 +1,7 @@
 import type { TimelineEvent } from "../../../../app/api";
 import { RoleAvatar } from "../../../../shared/ui/RoleAvatar";
 import { Icon } from "../../../../shared/ui/Icon";
-import { formatClock, formatDuration } from "../../../../shared/ui/time";
+import { formatDateTime, formatDuration } from "../../../../shared/ui/time";
 import { runStatusLabel } from "../../../../shared/domain/statusPresentation";
 import { stripSliceCriteria } from "../../../../shared/domain/internalMarkers";
 import { ClarifyQuestions } from "../ClarifyQuestions";
@@ -77,7 +77,9 @@ export function ChatMessageItem({
         <div className="thread-meta">
           <strong title={metaTitle}>{displayRole}</strong>
           {isSystemNote && <span className="thread-note-badge">系统备注</span>}
-          <span className="muted mono">{formatClock(ev.ts)}</span>
+          <span className="muted mono" title={ev.ts ? `UTC: ${ev.ts}` : undefined}>
+            {formatDateTime(ev.ts)}
+          </span>
           {ev.step_id && (
             <span className="muted mono" title="执行号 / 步骤">
               {ev.execution_no ? `E${ev.execution_no} ` : ""}{ev.step_id}

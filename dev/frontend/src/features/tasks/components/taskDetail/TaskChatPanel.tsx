@@ -31,7 +31,8 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     workflowHeader: workflow, plannerActive, planningActive, refresh, refreshDrafts,
     refreshWorkflow, act, busy, panel, scrollToBottom, scrollToTop,
     onThreadScroll, threadRef, pinnedRef, highlightKey, finishHighlight,
-    autoScrollingRef, timelineHasMore, timelineLoadingEarlier, loadEarlierTimeline,
+    autoScrollingRef, timelineHasMore, timelineLoadingEarlier, timelineLoading,
+    loadEarlierTimeline,
   } = model;
 
   const composer = useChatComposer({
@@ -48,19 +49,35 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     [timeline, tlKind],
   );
   const [timelineLimit, setTimelineLimit] = useState(TIMELINE_RENDER_WINDOW);
+  const [timelineAnchor, setTimelineAnchor] = useState<string | null>(highlightKey);
   useEffect(() => {
     setTimelineLimit(TIMELINE_RENDER_WINDOW);
   }, [task.id, tlKind]);
+  useEffect(() => {
+    if (highlightKey) setTimelineAnchor(highlightKey);
+  }, [highlightKey]);
   // 只渲染最近窗口；用户显式展开/深链高亮时才渲染更早的已加载行。
+  // 高亮淡出/URL 清理后仍保留目标行作为窗口锚点，避免回落到最新 120 条时把目标刷掉。
   const timelineWindow = useMemo(() => timelineRenderWindow(
-    filteredTimeline, timelineLimit, highlightKey),
-  [filteredTimeline, timelineLimit, highlightKey]);
+    filteredTimeline, timelineLimit, highlightKey ?? timelineAnchor),
+  [filteredTimeline, timelineLimit, highlightKey, timelineAnchor]);
   // Inbox「去回复」带 ?highlight=activity-<id>：先把目标消息纳入窗口，再滚动高亮。
   useEffect(() => {
     if (highlightKey) setTlKind("all");
   }, [highlightKey, setTlKind]);
+  const highlightTargetLoaded = Boolean(
+    highlightKey && timeline.some((ev) => ev.key === highlightKey));
+  // 目标可能早于最新一页：等待更早分页加载完成，不能因为短暂找不到就清掉高亮。
   useEffect(() => {
-    if (!highlightKey) return;
+    if (!highlightKey || highlightTargetLoaded) return;
+    if (timelineLoading || timelineLoadingEarlier) return;
+    if (timelineHasMore) return;
+    if (timeline.length === 0) return;
+    finishHighlight();
+  }, [highlightKey, highlightTargetLoaded, timelineLoading,
+      timelineLoadingEarlier, timelineHasMore, timeline.length, finishHighlight]);
+  useEffect(() => {
+    if (!highlightKey || !highlightTargetLoaded) return;
     let cancelled = false;
     let tries = 0;
     let poll: number | undefined;
@@ -118,7 +135,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
       window.cancelAnimationFrame(raf);
       autoScrollingRef.current = false;
     };
-  }, [highlightKey, finishHighlight, autoScrollingRef, threadRef]);
+  }, [highlightKey, highlightTargetLoaded, finishHighlight, autoScrollingRef, threadRef]);
 
   const pending = deriveChatPending(task, clarification, timeline);
   const { awaitingQuestionMessage, cindyPending } = pending;
