@@ -133,6 +133,39 @@ describe("workflowSummaryFingerprint", () => {
       pending_revision: { draft_id: "D1", impact: null, created_by: "pm" },
     }))).not.toBe(base);
   });
+
+  it("changes when automatic remediation round, backoff time or completion state changes", () => {
+    const base = workflowSummaryFingerprint(summary());
+    expect(workflowSummaryFingerprint(summary({
+      evidence_remediation_in_progress: true,
+      evidence_remediation_round: 2,
+    }))).not.toBe(base);
+    expect(workflowSummaryFingerprint(summary({
+      evidence_remediation_next_at: "2026-12-19T10:05:00Z",
+    }))).not.toBe(base);
+    expect(workflowSummaryFingerprint(summary({
+      context_remediation_in_progress: true,
+      context_remediation_round: 1,
+      context_remediation_strategy: "context_remediation",
+    }))).not.toBe(base);
+    expect(workflowSummaryFingerprint(summary({}, [step({
+      evidence_remediation_in_progress: true,
+      evidence_remediation_round: 2,
+      evidence_remediation_strategy: "evidence_remediation_expanded",
+      evidence_remediation_target_slice_ids: ["A"],
+    })]))).not.toBe(base);
+    const scheduled = workflowSummaryFingerprint(summary({}, [step({
+      evidence_remediation_in_progress: true,
+      evidence_remediation_round: 2,
+      evidence_remediation_next_at: "2026-12-19T10:05:00Z",
+    })]));
+    const retried = workflowSummaryFingerprint(summary({}, [step({
+      evidence_remediation_in_progress: true,
+      evidence_remediation_round: 2,
+      evidence_remediation_next_at: "2026-12-19T10:15:00Z",
+    })]));
+    expect(retried).not.toBe(scheduled);
+  });
 });
 
 describe("shouldLoadWorkflowDetail", () => {

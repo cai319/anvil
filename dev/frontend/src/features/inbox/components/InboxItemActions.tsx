@@ -11,7 +11,9 @@ import {
   findingBoardCardView,
 } from "../model/inboxLayout";
 import {
+  autoRemediationBlockerText,
   draftApproveLabel,
+  isAutoRemediationBlocker,
   isLessonClusterItem,
   roleBlockerText,
 } from "../model/inboxRules";
@@ -265,6 +267,16 @@ export function InboxItemActions({
       );
     }
     case "blocker": {
+      if (isAutoRemediationBlocker(it)) {
+        return (
+          <>
+            <span className="muted" data-auto-remediation>
+              {autoRemediationBlockerText(it)}
+            </span>
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
+          </>
+        );
+      }
       const incident = it.meta?.runtime_quota_incident;
       const runtimeId = incident?.runtime_id || it.meta?.runtime_id || "";
       const retryWid = incident?.workflow_id || it.meta?.workflow_id || "";

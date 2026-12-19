@@ -141,6 +141,16 @@ export interface InboxDraftMeta {
   // blocker escalation (#307)
   failure_class?: string | null;
   blocker_fingerprint?: string;
+  /** #508/#509: automatic remediation progress/status carried by a blocker card. */
+  auto_remediation?: {
+    in_progress?: boolean | null;
+    round?: number | null;
+    strategy?: string | null;
+    next_at?: string | null;
+    target_slice_ids?: string[] | null;
+    label?: string | null;
+    [key: string]: unknown;
+  } | null;
   contributors?: { sender?: string | null; at?: string | null; reason?: string | null }[];
   /** P3: runtime quota incident carried by a provider-limit blocker card. */
   runtime_quota_incident?: {

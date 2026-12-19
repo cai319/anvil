@@ -11,7 +11,7 @@ import {
   blockedPredecessorSummary, blockedReasonPresentation, cycleAttentionDetail,
   cycleAttentionTitle, cycleBlockedSummary, cycleDisplayMeta, cyclePhaseLabel,
   displayStepMeta, loopReference, loopTitleText, phaseDisplayMeta,
-  reworkProgressLabel,
+  remediationActive, reworkProgressLabel,
   stepStatusTitle, waitingFactTitle,
   type WorkflowDisplayStatusMeta,
   type WorkflowViewModelCycle,
@@ -21,6 +21,7 @@ import {
 } from "../model/workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../model/sliceModel";
 import { CycleAttentionList } from "./CycleAttentionList";
+import { RemediationBadges } from "./RemediationStatus";
 
 export interface WorkflowGraphDetailProps {
   detailRef: Ref<HTMLDivElement>;
@@ -98,6 +99,9 @@ export function WorkflowGraphDetail({
                 title={`该${CYCLE_TERM}有 ${activeCycle.rework_in_progress_count} 个返工中 ${SLICE_TERM}`}>
                 {reworkProgressLabel(activeCycle.rework_round)}
               </span>
+            )}
+            {activeCycle.remediations.length > 0 && (
+              <RemediationBadges items={activeCycle.remediations} />
             )}
           </div>
           {(selectedLoop.attention_cycles?.length ?? 0) > 0 && (
@@ -203,7 +207,8 @@ export function WorkflowGraphDetail({
               )}>查看角色上下文</button>
           )}
           {!readOnly && activeStep
-            && isFailedSliceStatus(activeSlice?.status) && (
+            && isFailedSliceStatus(activeSlice?.status)
+            && !remediationActive(activeSlice) && (
             <button className="small" disabled={busy}
               onClick={() => onRetry(activeStep)}>重试当前步骤</button>
           )}
@@ -236,6 +241,9 @@ export function WorkflowGraphDetail({
                     <span className="muted wf-slice-step-role">{roleName(roleSlug)}</span>
                     <span style={{ color: meta.color }}
                       title={stepStatusTitle(slice, suspendedStepIds)}>{meta.label}</span>
+                    {slice.remediations.length > 0 && (
+                      <RemediationBadges items={slice.remediations} />
+                    )}
                     {slice.attention_kind === "lane_queued"
                       && slice.blocked_predecessor && (
                       <span className="muted wf-slice-source"
@@ -339,6 +347,12 @@ export function WorkflowGraphDetail({
           </div>
 
           <div className="wf-step-facts">
+            {selectedSlice && selectedSlice.remediations.length > 0 && (
+              <div className="wf-step-fact is-wide">
+                <span className="wf-step-label">自动修复</span>
+                <RemediationBadges items={selectedSlice.remediations} />
+              </div>
+            )}
             {selectedSlice?.waiting_for_human && selectedSlice.waiting_reason && (
               <div className="wf-step-fact is-wide">
                 <span className="wf-step-label">等待人工</span>
@@ -510,7 +524,8 @@ export function WorkflowGraphDetail({
                 {selectedStep.kind === "decision" ? "查看决策材料" : "审查证据"}
               </button>
             )}
-            {!readOnly && isFailedSliceStatus(selectedStep.status) && (
+            {!readOnly && isFailedSliceStatus(selectedStep.status)
+              && !remediationActive(selectedSlice) && (
               <button className="small" disabled={busy} onClick={() => onRetry(selectedStep)}>重试</button>
             )}
           </div>
