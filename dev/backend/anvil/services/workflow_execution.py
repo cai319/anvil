@@ -12,6 +12,7 @@ from ..workflow_limits import (
     REWORK_CEILING_CLAMPED_EVENT, UNLIMITED_REWORK, rework_ceiling,
 )
 from .failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
+from . import failure_taxonomy
 from . import (
     context_window_policy, dispatch_plan, durable_recovery, leases, ledger,
     readiness, reviews, slice_decisions, step_recovery, step_wake_budget,
@@ -1582,6 +1583,12 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
             conn, wid, step_id, "approved", from_statuses=("submitted",),
             fields={"ended_at": now}, now=now)
         _step_activity(conn, wf["task_id"], role, step, "approved", summary)
+        try:
+            from . import evidence_remediation
+            evidence_remediation.on_step_approved(
+                conn, wid, step_id, now=now)
+        except Exception:  # noqa: BLE001 — completion audit is best effort
+            pass
     # 运行上限超限：升级人工（收件箱 + 评审包 risk），不硬失败、不阻塞推进。
     cap_report = run_caps.evaluate(conn, wf, {**step, "diff_stats": diff_stats})
     run_caps.escalate(conn, wf, {**step, "diff_stats": diff_stats}, cap_report)
@@ -2006,7 +2013,6 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     if (run_row is not None
             and (fc in ("", "agent_error") or fc.startswith("agent_exit_"))):
         try:
-            from . import failure_taxonomy
             from . import runs as runs_service
             tail = runs_service.read_log_tail_text(
                 run_row.get("log_path"), limit=32_000)
@@ -2067,6 +2073,35 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         return
     if remediation == "exhausted":
         retryable = False
+    # #505: a remediation Attempt target failing must not fall through to a
+    # terminal HumanTodo; record exhaustion state for automatic escalation.
+    try:
+        from . import evidence_remediation
+        if evidence_remediation.is_attempt_target(conn, wid, step_id):
+            outcome = evidence_remediation.handle_attempt_failure(
+                conn, workflow_id=wid, wf=wf, step=step, reason=reason,
+                failure_class=fc, now=now)
+            if outcome.get("handled"):
+                conn.commit()
+                return
+    except Exception:  # noqa: BLE001 — remediation must not break failure path
+        pass
+    # #505: deterministic missing-context failures with repairable evidence
+    # gaps are taken over by automatic evidence remediation; never fall
+    # through to a terminal HumanTodo for those cases.
+    if fc == failure_taxonomy.FAILURE_CONTEXT_INPUT_MISSING:
+        handled = False
+        try:
+            from . import evidence_remediation
+            outcome = evidence_remediation.try_remediate_failure(
+                conn, workflow_id=wid, wf=wf, step=step,
+                failure_class=fc, reason=reason, now=now, daemon=daemon)
+            handled = bool(outcome.get("handled"))
+        except Exception:  # noqa: BLE001 — remediation must not break failure path
+            handled = False
+        if handled:
+            conn.commit()
+            return
     retry_allowed = (config.AUTO_RECOVER_ENABLED and retryable
                      and policy.retryable
                      and (not policy.consume_budget

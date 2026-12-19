@@ -68,6 +68,25 @@ class AdvancePhases:
                 conn, wid, step_id,
                 "lease_expired", "environment", failure_class="lease_expired",
                 daemon=self._get_daemon())
+        # #505: automatic evidence remediation before failed-Slice escalation
+        # so deterministic missing-context Slices never become HumanTodos.
+        try:
+            from ..services import evidence_remediation
+            remediated = evidence_remediation.scan_workflows(conn)
+            if (remediated.get("started")
+                    or remediated.get("completed")
+                    or remediated.get("budget_exhausted")):
+                logger.info(
+                    "evidence remediation started=%s completed=%s exhausted=%s",
+                    len(remediated.get("started") or []),
+                    len(remediated.get("completed") or []),
+                    len(remediated.get("budget_exhausted") or []))
+        except Exception:  # noqa: BLE001 — remediation scan cannot kill advance
+            logger.exception("evidence remediation scan failed")
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
         # #469: generic durable recovery scan for failed Slices (backoff retry
         # or aggregated escalation + failure-closure cleanup).
         try:

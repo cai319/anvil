@@ -386,6 +386,37 @@ _add("agent_evidence.submitted", "evidence",
      description="Agent check material submitted as input, not a gate.",
      payload={"candidate_version_id": "string", "kind": "string"})
 
+_add(
+    ("evidence.remediation.started", "evidence.remediation.attempt",
+     "evidence.remediation.completed"), "evidence",
+    description=(
+        "Automatic evidence remediation fallback (#505): a same-Slice new "
+        "Attempt fills missing upstream Agent Evidence / requirements / "
+        "candidate; never fabricates evidence or rewrites the approved "
+        "definition."),
+    payload={
+        "remediation_id": "string",
+        "strategy": "string",
+        "round": "integer",
+        "attempt": "integer",
+        "outcome": "string",
+        "trigger": "string",
+        "target_slice_ids": "array",
+        "source_slice_ids": "array",
+        "missing_requirement_ids": "array",
+        "missing_blocks": "array",
+        "fallback_origin": "string",
+        "candidate_changed": "boolean",
+        "attempt_runs": "object",
+        "slice_id": "string",
+        "cycle_id": "string",
+        "cycle_key": "string",
+        "loop_item_id": "string",
+        "logical_step_id": "string",
+    },
+    required_payload=("remediation_id", "strategy", "fallback_origin"),
+)
+
 # ---------------------------------------------------------------------------
 # Planning / clarification
 # ---------------------------------------------------------------------------

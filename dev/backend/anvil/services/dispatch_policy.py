@@ -47,6 +47,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from .. import config
 from ..util import ConflictError, jloads, now_iso, now_utc, parse_utc
 from .failure_taxonomy import (
+    CONTEXT_INPUT_FAILURE_CLASSES,
     FAILURE_QUOTA_EXHAUSTED,
     PROVIDER_LIMIT_FAILURE_CLASSES,
 )
@@ -188,7 +189,13 @@ def _ordered(rows: Iterable[Any]) -> list[dict]:
 def _is_circuit_failure(row: dict) -> bool:
     if _status(row) != "failed":
         return False
-    return _failure_class(row) not in _HUMAN_OR_CANCEL_FAILURES
+    fc = _failure_class(row)
+    # Deterministic context/input failures are not transient platform faults:
+    # retrying the same Slice cannot fix data; #505 evidence remediation or
+    # #509 triage owns them instead of a transient backoff circuit.
+    if fc in CONTEXT_INPUT_FAILURE_CLASSES:
+        return False
+    return fc not in _HUMAN_OR_CANCEL_FAILURES
 
 
 def _is_provider_failure(row: dict) -> bool:

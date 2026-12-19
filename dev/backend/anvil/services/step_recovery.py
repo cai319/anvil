@@ -38,6 +38,9 @@ REPLAN_RESET = "replan_reset"
 REVISION_RESTART = "revision_restart"
 # Non-rework: reopening skipped failure-closure Slices after a manual retry.
 CLOSURE_REOPEN = "closure_reopen"
+# #505: runtime automatic evidence remediation (same-Slice new Attempt).
+# Not a rework cause: never increments rework_round / rework_count.
+EVIDENCE_REMEDIATION = "evidence_remediation"
 
 RELEASE = "release"
 REQUEUE = "requeue"
@@ -122,6 +125,11 @@ CAUSE_POLICIES: dict[str, CausePolicy] = {
     CLOSURE_REOPEN: CausePolicy(
         kind=REQUEUE, status_exclude=("running",),
         allow_terminal_source=True),
+    EVIDENCE_REMEDIATION: CausePolicy(
+        kind=REQUEUE,
+        from_statuses=("pending", "running", "submitted", "approved",
+                       "failed", "rejected", "skipped"),
+        allow_terminal_source=True),
     REVISION_RESTART: CausePolicy(
         kind=REQUEUE, allow_any_status=True, allow_terminal_source=True),
 }
@@ -165,6 +173,9 @@ def _fields_for_cause(
             fields["rework_count"] = rework_count
     elif cause in (REWORK_RESET, REWORK_TARGET, REPLAN_RESET):
         fields["failure_reason"] = None
+    elif cause == EVIDENCE_REMEDIATION:
+        fields["failure_reason"] = None
+        fields["feedback"] = feedback
     elif cause == REVISION_RESTART:
         # Revision restart historically preserved the diagnostic failure note.
         fields.pop("failure_note", None)

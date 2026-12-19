@@ -102,6 +102,9 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     # #481: structured ReworkPacket and affected physical Slice targets.
     "rework_packets",
     "rework_packet_targets",
+    # #505: automatic evidence remediation fallback state.
+    "evidence_remediations",
+    "evidence_remediation_attempts",
 )
 
 # table -> canonical writer(s).
@@ -887,6 +890,32 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
             "tests/test_rework_packet.py",
             "tests/api/test_review_feedback_routing_api.py",
         ),
+    },
+    # #505: automatic evidence remediation fallback transaction.
+    "evidence_remediations": {
+        "writer": "anvil.services.evidence_remediation.try_remediate",
+        "modules": ("anvil.services.evidence_remediation",),
+        "columns": ("status", "round", "attempt_count", "candidate_changed",
+                    "lease_id", "fence_token", "completed_at"),
+        "state_columns": ("status", "completed_at"),
+        "fact": "single-flight evidence remediation per workflow + missing set "
+                "with round, per-strategy attempt budget, lease/fence and "
+                "fallback origin",
+        "guard": "workflow lifecycle lock + fenced lease; unique "
+                 "(workflow_id, missing_key); restart-safe idempotent scan; "
+                 "never creates HumanTodo",
+        "tests": ("tests/test_evidence_remediation.py",),
+    },
+    "evidence_remediation_attempts": {
+        "writer": "anvil.services.evidence_remediation.try_remediate",
+        "modules": ("anvil.services.evidence_remediation",),
+        "columns": ("status", "run_id"),
+        "state_columns": ("status",),
+        "fact": "per-Slice remediation Attempt record for the strategy budget "
+                "and fresh_with_handoff run binding",
+        "guard": "append-once per remediation round/slice; status only "
+                 "started/queued -> dispatched/deferred",
+        "tests": ("tests/test_evidence_remediation.py",),
     },
 }
 
