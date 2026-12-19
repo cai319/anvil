@@ -135,6 +135,7 @@ def test_converted_v5_read_model_never_needs_workflow_steps(converted):
 
     loops = {loop["loop_item_id"]: loop for loop in body["loops"]}
     assert set(loops) == {"L1"}
+    assert loops["L1"]["title"] == "交付循环"
     assert loops["L1"]["kind"] == "delivery"
     assert loops["L1"]["cycles"] == ["C1", "C2"]
     assert loops["L1"]["body"] == ["impl", "verify"]

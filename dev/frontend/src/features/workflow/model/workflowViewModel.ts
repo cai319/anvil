@@ -672,6 +672,25 @@ function rawStepIndex(steps: WorkflowStep[]): Map<string, WorkflowStep> {
   return byId;
 }
 
+function rawLoopHeaderTitle(
+  steps: Array<WorkflowStep & WorkflowStepInput>,
+  loopId: string,
+): string | null {
+  const id = text(loopId);
+  if (!id) return null;
+  const header = steps.find((step) => (
+    step.slice_kind === "loop_header"
+    && (text(step.step_id) === id
+      || text(step.loop_item_id ?? step.loop_id) === id
+      || text(step.cycle_key) === id)
+  ));
+  return header ? textOrNull(header.title) : null;
+}
+
+export function loopReference(loop: { loop_id?: string | null }): string {
+  return text(loop.loop_id);
+}
+
 function isDynamicRawStep(step: WorkflowStep): boolean {
   return Boolean(step.source_step_id) || step.slice_kind === "loop_body";
 }
@@ -954,6 +973,7 @@ function toLoopFromSlicesInput(
   raw: WorkflowSlicesLoopInput,
   loopSlices: WorkflowViewModelSlice[],
   loopCycles: WorkflowViewModelCycle[],
+  fallbackTitle: string | null = null,
 ): WorkflowViewModelLoop {
   const loopId = text(raw.loop_item_id ?? raw.loop_id);
   const status = text(raw.status)
@@ -983,6 +1003,7 @@ function toLoopFromSlicesInput(
   const kind = loopKindOf(raw.kind);
   return finalizeLoop({
     loop_id: loopId,
+    title: textOrNull(raw.title) ?? textOrNull(fallbackTitle),
     kind,
     kind_label: loopKindLabel(kind),
     parent_loop_id: textOrNull(
@@ -1072,7 +1093,10 @@ function viewModelFromSlices(
         : loopCycleKeys.includes(cycle.cycle_key)
     ));
     const loopSlices = slices.filter((slice) => slice.loop_id === loopId);
-    return toLoopFromSlicesInput(loop, loopSlices, loopCycles);
+    return toLoopFromSlicesInput(
+      loop, loopSlices, loopCycles,
+      rawLoopHeaderTitle(rawSteps, loopId),
+    );
   });
   // Legacy/migrated payloads can carry loop coordinates on slices without a
   // matching loops[] entry. Synthesize the loop so its slices stay nested in
@@ -1095,6 +1119,7 @@ function viewModelFromSlices(
       { loop_item_id: loopId } as WorkflowSlicesLoopInput,
       loopSlices,
       loopCycles,
+      rawLoopHeaderTitle(rawSteps, loopId),
     ));
   }
 
@@ -1372,6 +1397,7 @@ function viewModelFromSteps(
       const parent = parentOf.get(loopId) ?? null;
       return finalizeLoop({
         loop_id: loopId,
+        title: textOrNull(headerById.get(loopId)?.title),
         kind: null,
         kind_label: "",
         parent_loop_id: parent,

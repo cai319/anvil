@@ -6,16 +6,21 @@ import { WorkflowSummary } from "../../../workflow/components/WorkflowSummary";
 import { WorkflowGraph } from "../../../workflow/components/WorkflowGraph";
 import { formatDateTime } from "../../../../shared/ui/time";
 import {
+  attentionCycleInline,
   blockedPredecessorSummary,
   cycleAttentionDetail,
-  cycleAttentionLabel,
   cycleAttentionTitle,
   cycleBlockedSummary,
+  cycleCurrentText,
   cycleDisplayMeta,
+  cyclePhaseLabel,
   displayStepMeta,
   loopBlockedSummary,
   loopConcurrencyTitle,
   loopDisplayMeta,
+  loopProgressText,
+  loopReference,
+  loopTitleText,
   reworkProgressLabel,
   stepStatusTitle,
   waitingFactTitle,
@@ -214,6 +219,21 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     const meta = loopDisplayMeta(loop, suspendedStepIds);
     const currentCycle = loop.current_cycle;
     const blockedSummary = loopBlockedSummary(loop);
+    const attentionCycles = loop.attention_cycles ?? [];
+    const loopRef = loopReference(loop);
+    const title = loopTitleText(loop, loopRef);
+    const progressText = loopProgressText(loop);
+    const allDone = loop.total_cycles > 0
+      && loop.done_cycles >= loop.total_cycles;
+    const currentText = attentionCycles.length > 0 || allDone
+      ? (allDone && attentionCycles.length === 0 ? "全部完成" : "")
+      : cycleCurrentText(currentCycle, {
+        phase: loop.current_phase,
+        progress: loop.current_progress,
+      });
+    const attentionText = attentionCycles.slice(0, 2).map((cycle) => (
+      attentionCycleInline(cycle, currentCycle)
+    )).join(" ｜ ");
     const focusedCycle = focusedCycleKey
       && focusedCycleKey.startsWith(`${loop.loop_id}::`)
       ? focusedCycleKey.slice(loop.loop_id.length + 2)
@@ -222,61 +242,63 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
       <details key={`loop-${loop.loop_id}`} className="wf-loop-list"
         style={loop.depth ? { marginLeft: loop.depth * 16 } : undefined}>
         <summary className="wf-loop-summary">
-          <span className="wf-loop-mark"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
-          <span className={`status tone-${meta.tone}`}
-            title={waitingFactTitle(loop) ?? blockedSummary?.tooltip}>{meta.label}</span>
-          <span
-            className={`chip wf-loop-concurrency is-${loop.concurrency}`}
-            title={loopConcurrencyTitle(loop)}
-          >
-            {loop.concurrency_label}
+          <span className="wf-loop-head">
+            <span className="wf-loop-mark">
+              <Icon name="refresh" size={12} /> {LOOP_TERM} {loopRef}
+            </span>
+            <span className="wf-loop-title" title={title}>{title}</span>
+            <span className={`status tone-${meta.tone}`}
+              title={waitingFactTitle(loop) ?? blockedSummary?.tooltip}>{meta.label}</span>
+            {loop.kind_label && (
+              <span className="chip wf-loop-kind"
+                title={`循环类型：${loop.kind_label}`}>{loop.kind_label}</span>
+            )}
+            <span
+              className={`chip wf-loop-concurrency is-${loop.concurrency}`}
+              title={loopConcurrencyTitle(loop)}
+            >
+              {loop.concurrency_label}
+            </span>
           </span>
-          <span className="muted">
-            {loop.total_cycles} 个{CYCLE_TERM} · {loop.total_steps} 个{SLICE_TERM}
-            · 已完成 {loop.done_cycles}/{loop.total_cycles} 个{CYCLE_TERM}
+          <span className="wf-loop-sub">
+            <span className="muted">{progressText}</span>
+            {loop.pending_decision_count > 0 && (
+              <span className="muted">待决策 {loop.pending_decision_count}</span>
+            )}
+            {loop.rework_in_progress_count > 0 && (
+              <span className="badge wf-rework"
+                title={`该${LOOP_TERM}有 ${loop.rework_in_progress_count} 个返工中 ${SLICE_TERM}`}>
+                {reworkProgressLabel(loop.rework_round)}
+              </span>
+            )}
+            {blockedSummary && (
+              <span className="muted wf-loop-blocked"
+                data-blocked-reason={blockedSummary.primaryReason}
+                title={blockedSummary.tooltip}>
+                阻塞：{blockedSummary.label}
+              </span>
+            )}
+            {attentionCycles.length > 0 ? (
+              <span className="wf-loop-attention-summary"
+                title={attentionCycles.map((cycle) => (
+                  cycleAttentionTitle(cycle)
+                )).join("\n")}>
+                关注：{attentionText}
+                {attentionCycles.length > 2
+                  ? ` +${attentionCycles.length - 2}` : ""}
+              </span>
+            ) : currentText ? (
+              <span className="muted wf-loop-focus">{currentText}</span>
+            ) : null}
           </span>
-          {loop.pending_decision_count > 0 && (
-            <span className="muted">待决策 {loop.pending_decision_count}</span>
-          )}
-          {loop.rework_in_progress_count > 0 && (
-            <span className="badge wf-rework"
-              title={`该${LOOP_TERM}有 ${loop.rework_in_progress_count} 个返工中 ${SLICE_TERM}`}>
-              {reworkProgressLabel(loop.rework_round)}
-            </span>
-          )}
-          {(loop.attention_cycles?.length ?? 0) > 0 && (
-            <span className="wf-loop-attention-summary"
-              title={loop.attention_cycles.map((cycle) => (
-                cycleAttentionTitle(cycle)
-              )).join("\n")}>
-              {loop.attention_cycles.slice(0, 2).map((cycle) => (
-                `${cycle.title ?? cycle.cycle_key} · ${cycleAttentionLabel(cycle)}`
-              )).join(" ｜ ")}
-              {loop.attention_cycles.length > 2
-                ? ` +${loop.attention_cycles.length - 2}` : ""}
-            </span>
-          )}
-          {blockedSummary && (
-            <span className="muted wf-loop-blocked"
-              data-blocked-reason={blockedSummary.primaryReason}
-              title={blockedSummary.tooltip}>
-              {blockedSummary.label}
-            </span>
-          )}
-          {currentCycle && (
-            <span className="muted">
-              当前{CYCLE_TERM} {currentCycle.title ?? currentCycle.cycle_key} · {loop.current_phase}（{loop.current_progress}）
-              {currentCycle.phase ? ` · 阶段 ${currentCycle.phase}` : ""}
-            </span>
-          )}
         </summary>
-        {(loop.attention_cycles?.length ?? 0) > 0 && (
+        {attentionCycles.length > 0 && (
           <div className="wf-loop-attention">
             <span className="muted wf-attention-title">
-              关注{CYCLE_TERM} {loop.attention_cycles.length}
+              关注{CYCLE_TERM} {attentionCycles.length}
             </span>
             <CycleAttentionList
-              cycles={loop.attention_cycles}
+              cycles={attentionCycles}
               limit={3}
               selectedKey={focusedCycle}
               onSelect={(cycle) => setFocusedCycleKey(
@@ -309,7 +331,8 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                 </span>
                 <span className="muted">
                   {g.done_count}/{g.slice_count} {SLICE_TERM} · {g.phase_label}
-                  {g.phase ? ` · 阶段 ${g.phase}` : ""}
+                  {g.phase
+                    ? ` · 阶段 ${cyclePhaseLabel(g.phase) || g.phase}` : ""}
                   {g.pending_decision_count > 0
                     ? ` · 待决策 ${g.pending_decision_count}` : ""}
                 </span>

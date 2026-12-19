@@ -119,6 +119,7 @@ def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
         raw_kind = str(loop.get("kind") or "").strip()
         kind = raw_kind if raw_kind in LOOP_KINDS else None
         out[loop_id] = {
+            "title": str(step.get("title") or "").strip() or None,
             "body": [item for item in body if item],
             "concurrency": "parallel" if concurrency == "parallel" else "serial",
             "kind": kind,
@@ -161,6 +162,30 @@ def _loop_nodes(conn: sqlite3.Connection, workflow_id: str) -> dict[str, str]:
         for row in rows
         if row["step_id"] and row["loop_item_id"]
     }
+
+
+def _loop_header_titles(conn: sqlite3.Connection,
+                        workflow_id: str) -> dict[str, str]:
+    """Map public loop ids and canonical loop_item_ids to header titles."""
+    try:
+        rows = conn.execute(
+            "SELECT step_id, title FROM workflow_steps "
+            "WHERE workflow_id=? AND slice_kind='loop_header'",
+            (workflow_id,)).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    node_ids = _loop_nodes(conn, workflow_id)
+    titles: dict[str, str] = {}
+    for row in rows:
+        step_id = str(row["step_id"] or "")
+        title = str(row["title"] or "").strip()
+        if not step_id or not title:
+            continue
+        titles[step_id] = title
+        canonical = node_ids.get(step_id) or _loop_item_hash(workflow_id, step_id)
+        if canonical:
+            titles.setdefault(str(canonical), title)
+    return titles
 
 
 def _loop_item_hash(workflow_id: str, loop_id: str) -> str:
@@ -338,6 +363,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     loop_specs = _loop_specs_by_id(definition)
     def_order = _definition_order(definition)
     loop_nodes = _loop_nodes(conn, wid)
+    loop_header_titles = _loop_header_titles(conn, wid)
     loop_by_hash = {value: key for key, value in loop_nodes.items()}
     loop_header_fallbacks: dict[str, str] | None = None
     loop_ids = list(loop_nodes)
@@ -641,6 +667,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         )
         loops.append({
             "loop_item_id": loop_id,
+            "title": spec.get("title") or loop_header_titles.get(loop_id),
             "kind": spec.get("kind"),
             "parent_loop_item_id": parents.get(loop_id),
             "depth": depths.get(loop_id, 0),

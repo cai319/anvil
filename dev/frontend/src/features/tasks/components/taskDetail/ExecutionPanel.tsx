@@ -4,6 +4,7 @@ import {
   EXECUTION_PHASE_META,
   WAITING_HUMAN_META,
   blockedReasonPresentation,
+  cyclePhaseLabel,
   executionStatusBadge,
   cycleCardTitle,
   entrySliceLabel,
@@ -115,7 +116,9 @@ const SliceRow = memo(function SliceRow(
         )}
         {slice.loopItemId && <IdChip label="loop_item_id" value={slice.loopItemId} />}
         {slice.cyclePhase && (
-          <span className="muted exec-slice-phase">阶段 {slice.cyclePhase}</span>
+          <span className="muted exec-slice-phase">
+            阶段 {cyclePhaseLabel(slice.cyclePhase) || slice.cyclePhase}
+          </span>
         )}
       </div>
       {slice.dependsOn.length > 0 && (
@@ -155,7 +158,9 @@ const CycleCard = memo(function CycleCard(
         <WaitBadge wait={cycle} />
         <span className="muted exec-progress">{sliceProgress(cycle)}</span>
         {cycle.phase && (
-          <span className="badge exec-cycle-phase">阶段 {cycle.phase}</span>
+          <span className="badge exec-cycle-phase">
+            阶段 {cyclePhaseLabel(cycle.phase) || cycle.phase}
+          </span>
         )}
         {cycle.pendingDecisionCount > 0 && (
           <span className="badge wf-gate">

@@ -9,8 +9,10 @@ import {
 import { isFailedSliceStatus } from "../../../shared/domain/transitions";
 import {
   blockedPredecessorSummary, blockedReasonPresentation, cycleAttentionDetail,
-  cycleAttentionTitle, cycleBlockedSummary, cycleDisplayMeta, displayStepMeta,
-  phaseDisplayMeta, reworkProgressLabel, stepStatusTitle, waitingFactTitle,
+  cycleAttentionTitle, cycleBlockedSummary, cycleDisplayMeta, cyclePhaseLabel,
+  displayStepMeta, loopReference, loopTitleText, phaseDisplayMeta,
+  reworkProgressLabel,
+  stepStatusTitle, waitingFactTitle,
   type WorkflowDisplayStatusMeta,
   type WorkflowViewModelCycle,
   type WorkflowViewModelLoop,
@@ -65,11 +67,15 @@ export function WorkflowGraphDetail({
             <strong>
               <Icon name="refresh" size={12} /> {LOOP_TERM}
               {selectedLoop.kind_label ? ` · ${selectedLoop.kind_label}` : ""}
-              {" · "}{activeCycle.title ?? activeCycle.cycle_key}
+              {" · "}{loopReference(selectedLoop)}
+              {" · "}{loopTitleText(selectedLoop, loopReference(selectedLoop))}
             </strong>
-            <span className="muted">
+            <span className="wf-detail-cycle">
               第 {selectedLoop.cycles.findIndex((c) => c.cycle_key === activeCycle.cycle_key) + 1}/{selectedLoop.total_cycles} 个{CYCLE_TERM}
-              {" · "}本{CYCLE_TERM} {activeCycle.done_count}/{activeCycle.slice_count} {SLICE_TERM}
+              {" · "}{activeCycle.title ?? activeCycle.cycle_key}
+            </span>
+            <span className="muted">
+              本{CYCLE_TERM} {activeCycle.done_count}/{activeCycle.slice_count} {SLICE_TERM}
             </span>
             <span className="status" style={{ color: activeGroupMeta.color }}
               title={waitingFactTitle(activeCycle)
@@ -78,7 +84,9 @@ export function WorkflowGraphDetail({
               {activeGroupMeta.label}
             </span>
             {activeCycle.phase && (
-              <span className="badge wf-gate">阶段 {activeCycle.phase}</span>
+              <span className="badge wf-gate">
+                阶段 {cyclePhaseLabel(activeCycle.phase) || activeCycle.phase}
+              </span>
             )}
             {activeCycle.pending_decision_count > 0 && (
               <span className="badge wf-gate">
@@ -271,7 +279,9 @@ export function WorkflowGraphDetail({
                     <span className="muted">{cycle.done_count}/{cycle.slice_count} {SLICE_TERM}</span>
                     <span className="muted">{cycle.phase_label}</span>
                     {cycle.phase && (
-                      <span className="muted">阶段 {cycle.phase}</span>
+                      <span className="muted">
+                        阶段 {cyclePhaseLabel(cycle.phase) || cycle.phase}
+                      </span>
                     )}
                     {blocked && (
                       <span className="muted wf-cycle-blocked"

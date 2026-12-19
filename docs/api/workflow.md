@@ -1926,13 +1926,11 @@ Success status: `200`, content type `application/json`, schema `WorkflowSlicesOu
   "loops": [
     {
       "loop_item_id": "loop_item-1",
+      "title": "Example",
       "kind": "string",
       "parent_loop_item_id": "parent_loop_item-1",
       "depth": 1,
-      "status": "string",
-      "cycles": [
-        "string"
-      ]
+      "status": "string"
     }
   ],
   "cycles": [

@@ -612,6 +612,7 @@ class WorkflowCycleOut(BaseModel):
 
 class WorkflowLoopOut(BaseModel):
     loop_item_id: str
+    title: str | None = None
     kind: Literal["delivery", "verification", "integration", "refactor"] | None = None
     parent_loop_item_id: str | None = None
     depth: int = 0

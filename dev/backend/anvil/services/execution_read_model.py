@@ -133,6 +133,33 @@ def _cycle_output_metrics(aggregates: dict[str, dict]) -> dict[str, dict]:
     }
 
 
+def _loop_header_titles(conn: sqlite3.Connection,
+                        workflow_id: str) -> dict[str, str]:
+    """Map loop_item_id / loop header step_id to a human-readable title."""
+    try:
+        header_rows = conn.execute(
+            "SELECT step_id, title FROM workflow_steps "
+            "WHERE workflow_id=? AND slice_kind='loop_header'",
+            (workflow_id,)).fetchall()
+        node_rows = conn.execute(
+            "SELECT step_id, loop_item_id FROM workflow_nodes "
+            "WHERE workflow_id=? AND node_kind='loop_step'",
+            (workflow_id,)).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    by_step = {
+        str(row["step_id"]): str(row["title"] or "").strip()
+        for row in header_rows
+        if str(row["step_id"] or "") and str(row["title"] or "").strip()
+    }
+    titles = dict(by_step)
+    for row in node_rows:
+        title = by_step.get(str(row["step_id"] or ""))
+        if title and row["loop_item_id"]:
+            titles[str(row["loop_item_id"])] = title
+    return titles
+
+
 def _loop_summaries(conn: sqlite3.Connection, workflow_id: str,
                     loop_item_id: str | None = None, *,
                     cycle_outputs: list[dict] | None = None,
@@ -166,6 +193,7 @@ def _loop_summaries(conn: sqlite3.Connection, workflow_id: str,
         elif status in STEP_DONE:
             ever[lid] += 1
     summaries = []
+    header_titles = _loop_header_titles(conn, workflow_id)
     for lid in sorted(statuses):
         values = statuses[lid]
         loop_cycles = [
@@ -178,6 +206,7 @@ def _loop_summaries(conn: sqlite3.Connection, workflow_id: str,
         )
         summaries.append({
             "loop_item_id": lid,
+            "title": header_titles.get(lid),
             "status": aggregate_status(values),
             "slice_count": len(values),
             "done_count": sum(1 for value in values if value in STEP_DONE),

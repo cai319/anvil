@@ -196,6 +196,7 @@ export interface WorkflowViewModelCycle extends WorkflowViewModelWait {
 
 export interface WorkflowViewModelLoop extends WorkflowViewModelWait {
   loop_id: string;
+  title: string | null;
   kind: LoopKind | null;
   kind_label: string;
   parent_loop_id: string | null;
@@ -387,6 +388,7 @@ export interface WorkflowSlicesCycleInput {
 export interface WorkflowSlicesLoopInput {
   loop_id?: string | null;
   loop_item_id?: string | null;
+  title?: string | null;
   kind?: string | null;
   parent_loop_id?: string | null;
   parent_loop_item_id?: string | null;
