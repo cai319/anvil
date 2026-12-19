@@ -11,6 +11,7 @@ import type {
 
 export const NODE_W = 240;
 export const NODE_H = 112;
+export const LOOP_NODE_H = 140;
 export const GAP_X = 64;
 export const GAP_Y = 24;
 export const PAD_X = 32;
@@ -46,6 +47,10 @@ export type DelegationChip = {
 export type VisualNode =
   | { id: string; kind: "step"; slice: WorkflowViewModelSlice; deps: string[] }
   | { id: string; kind: "loop"; loop: WorkflowViewModelLoop; deps: string[] };
+
+export function nodeHeight(node: Pick<VisualNode, "kind">): number {
+  return node.kind === "loop" ? LOOP_NODE_H : NODE_H;
+}
 
 export function fitNodeTitle(title: string): string {
   const chars = Array.from(title);
@@ -162,20 +167,24 @@ export function layoutWorkflowGraph(
     (columns[layer] ??= []).push(node);
   }
   const columnHeights = columns.map((column) =>
-    column.length * NODE_H + Math.max(0, column.length - 1) * GAP_Y);
-  const maxColumnHeight = Math.max(NODE_H, ...columnHeights);
+    column.reduce((sum, node) => sum + nodeHeight(node), 0)
+    + Math.max(0, column.length - 1) * GAP_Y);
+  const maxColumnHeight = Math.max(NODE_H, LOOP_NODE_H, ...columnHeights);
   const hasRejectEdge = visualNodes.some((node) =>
     node.kind === "step" && node.slice.step?.kind === "decision"
     && (node.slice.step.on_reject?.length ?? 0) > 0);
   const topPad = hasRejectEdge ? PAD_TOP : PAD_BOTTOM;
   const positions = new Map<string, { x: number; y: number }>();
+  const nodeById = new Map(visualNodes.map((node) => [node.id, node]));
   columns.forEach((column, layerIndex) => {
-    column.forEach((node, index) => {
+    let cursorY = topPad;
+    for (const node of column) {
       positions.set(node.id, {
         x: PAD_X + layerIndex * (NODE_W + GAP_X),
-        y: topPad + index * (NODE_H + GAP_Y),
+        y: cursorY,
       });
-    });
+      cursorY += nodeHeight(node) + GAP_Y;
+    }
   });
   const edges: WorkflowGraphEdge[] = [];
   for (const node of visualNodes) {
@@ -184,10 +193,13 @@ export function layoutWorkflowGraph(
     for (const dep of node.deps) {
       const p1 = positions.get(dep);
       if (!p1) continue;
+      const depNode = nodeById.get(dep);
       edges.push({
         from: dep, to: node.id,
-        x1: p1.x + NODE_W, y1: p1.y + NODE_H / 2,
-        x2: p2.x, y2: p2.y + NODE_H / 2,
+        x1: p1.x + NODE_W,
+        y1: p1.y + (depNode ? nodeHeight(depNode) : NODE_H) / 2,
+        x2: p2.x,
+        y2: p2.y + nodeHeight(node) / 2,
       });
     }
   }
@@ -261,8 +273,10 @@ export function layoutWorkflowGraph(
       });
       if (group.parentId) {
         const p = positions.get(group.parentId)!;
+        const parentNode = nodeById.get(group.parentId);
         delegEdges.push({
-          x1: p.x + NODE_W / 2, y1: p.y + NODE_H,
+          x1: p.x + NODE_W / 2,
+          y1: p.y + (parentNode ? nodeHeight(parentNode) : NODE_H),
           x2: x + CHIP_W / 2, y2: y,
         });
       }

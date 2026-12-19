@@ -279,7 +279,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               </span>
             )}
             {attentionCycles.length > 0 ? (
-              <span className="wf-loop-attention-summary"
+              <span className="muted wf-loop-attention-summary"
                 title={attentionCycles.map((cycle) => (
                   cycleAttentionTitle(cycle)
                 )).join("\n")}>
