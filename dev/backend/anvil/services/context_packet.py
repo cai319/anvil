@@ -713,10 +713,11 @@ def _rework_packet_block(conn: sqlite3.Connection,
 
 
 def _remediation_handoff_block(slice_row: dict | None) -> "_Block | None":
-    """#505: render the structured evidence-remediation handoff for a target."""
+    """#505/#507: render the structured remediation handoff for a target."""
     if not isinstance(slice_row, dict):
         return None
-    if str(slice_row.get("last_cause") or "") != "evidence_remediation":
+    cause = str(slice_row.get("last_cause") or "")
+    if cause not in ("evidence_remediation", "context_input_remediation"):
         return None
     text = str(slice_row.get("feedback") or "").strip()
     if not text:
@@ -724,7 +725,7 @@ def _remediation_handoff_block(slice_row: dict | None) -> "_Block | None":
     return _Block(
         "remediation_handoff", text, required=False, kind="handoff",
         scope="slice", source=slice_row.get("slice_id"),
-        version="evidence_remediation",
+        version=cause,
         priority=8, order=0, min_chars=40)
 
 

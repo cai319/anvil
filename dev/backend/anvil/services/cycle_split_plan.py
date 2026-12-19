@@ -1059,6 +1059,256 @@ def _published(conn: sqlite3.Connection, plan_id: str) -> dict:
     return plan
 
 
+
+
+# ---- #507: idempotent cycle context repair ---------------------------------
+
+
+def _raw_loop_id_for_loop_item(
+        conn: sqlite3.Connection, workflow_id: str,
+        loop_item_id: str) -> str:
+    for item in _definition_loops(conn, workflow_id):
+        if _hid("loop_", workflow_id, item["step_id"]) == loop_item_id:
+            return item["step_id"]
+    try:
+        for row in conn.execute(
+                "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
+                "AND slice_kind='loop_header'", (workflow_id,)):
+            step_id = str(row["step_id"] or "")
+            if step_id and _hid("loop_", workflow_id, step_id) == loop_item_id:
+                return step_id
+    except sqlite3.Error:
+        pass
+    return ""
+
+
+def _cycle_spec_from_plan_row(plan_row, cycle_key: str) -> dict:
+    if plan_row is None:
+        return {}
+    payload = _load_dict(plan_row["plan_json"] if isinstance(
+        plan_row, sqlite3.Row) else (plan_row or {}).get("plan_json"))
+    for cycle in payload.get("cycles") or []:
+        if not isinstance(cycle, dict):
+            continue
+        key = str(cycle.get("cycle_key") or cycle.get("key") or "")
+        if key == str(cycle_key or ""):
+            return dict(cycle)
+    return {}
+
+
+def _apply_cycle_spec_fields(
+        conn: sqlite3.Connection, cycle_row: dict, spec: dict,
+        plan_id: str, *, stamp: str) -> bool:
+    """Attach a canonical Split Plan + fill empty cycle fields/materials."""
+    cycle_id = str(cycle_row.get("cycle_id") or "")
+    if not cycle_id or not plan_id:
+        return False
+    changed = False
+    sets = ["split_plan_id=?", "state='published'"]
+    params: list[object] = [plan_id]
+    if str(cycle_row.get("split_plan_id") or "") != plan_id:
+        changed = True
+    if str(cycle_row.get("state") or "") != "published":
+        changed = True
+    if not str(cycle_row.get("title") or "").strip() and spec.get("title"):
+        sets.append("title=?")
+        params.append(str(spec.get("title")))
+        changed = True
+    for field, column in (
+            ("delivers", "delivers_json"),
+            ("acceptance", "acceptance_json"),
+            ("entry", "entry_json"),
+            ("blocked_by", "blocked_by_json")):
+        existing = _load_list(cycle_row.get(column))
+        raw = spec.get(field)
+        if not existing and isinstance(raw, list) and raw:
+            sets.append(f"{column}=?")
+            params.append(json.dumps(raw, ensure_ascii=False))
+            changed = True
+    if not cycle_row.get("role_overrides_json") or _load_dict(
+            cycle_row.get("role_overrides_json")) == {}:
+        raw_overrides = spec.get("role_overrides")
+        if isinstance(raw_overrides, dict) and raw_overrides:
+            sets.append("role_overrides_json=?")
+            params.append(json.dumps(raw_overrides, ensure_ascii=False))
+            changed = True
+    if not str(cycle_row.get("entry_logical_step_id") or "").strip():
+        entry_id = str(spec.get("entry_logical_step_id") or "").strip()
+        if not entry_id:
+            order = _normalize_order(spec.get("slice_order")
+                                     or spec.get("logical_steps"))
+            entry_id = order[0] if order else ""
+        if entry_id:
+            sets.append("entry_logical_step_id=?")
+            params.append(entry_id)
+            changed = True
+    if changed:
+        conn.execute(
+            f"UPDATE cycles SET {', '.join(sets)} WHERE cycle_id=?",
+            (*params, cycle_id))
+    count = conn.execute(
+        "SELECT COUNT(*) FROM cycle_materials WHERE cycle_id=?",
+        (cycle_id,)).fetchone()[0]
+    wrong_plan = conn.execute(
+        "SELECT 1 FROM cycle_materials WHERE cycle_id=? AND plan_id<>? LIMIT 1",
+        (cycle_id, plan_id)).fetchone() is not None
+    materials = spec.get("materials") or []
+    if isinstance(materials, list) and materials and (count == 0 or wrong_plan):
+        _persist_cycle_materials(
+            conn, plan_id=plan_id, cycle_id=cycle_id,
+            materials=materials, stamp=stamp)
+        changed = True
+    # The updated cycle row counts as a repair even if fields matched.
+    if str(cycle_row.get("split_plan_id") or "") != plan_id:
+        changed = True
+    return changed
+
+
+def repair_cycle_split_plan(
+        conn: sqlite3.Connection, workflow_id: str, cycle_id: str, *,
+        now: str | None = None) -> dict:
+    """#507: idempotently restore a Cycle's canonical Split Plan + materials.
+
+    Resolution order:
+    1. the referenced plan row is a published plan (ensure fields/materials);
+    2. another published plan exists for the same loop (re-attach canonically);
+    3. runtime loop repair rebuilds the plan from persisted producer plan_json
+       / loop definition inputs (``repair_runtime_split_plans``);
+    4. otherwise report ``no_persisted_plan`` so the remediation engine can
+       rerun the Split Planner producer Slice instead.
+    """
+    stamp = now or now_iso()
+    row = conn.execute(
+        "SELECT * FROM cycles WHERE cycle_id=? AND workflow_id=?",
+        (cycle_id, workflow_id)).fetchone()
+    if row is None:
+        return {"repaired": False, "changed": False,
+                "reason": "cycle_missing", "plan_id": None}
+    cycle = dict(row)
+    plan_id = str(cycle.get("split_plan_id") or "").strip()
+    plan_row = None
+    if plan_id:
+        plan_row = conn.execute(
+            "SELECT * FROM cycle_split_plans WHERE plan_id=? AND workflow_id=?",
+            (plan_id, workflow_id)).fetchone()
+    if plan_row is not None and str(plan_row["state"] or "") == "published":
+        spec = _cycle_spec_from_plan_row(plan_row, cycle["cycle_key"])
+        changed = _apply_cycle_spec_fields(
+            conn, cycle, spec, plan_id, stamp=stamp)
+        return {"repaired": True, "changed": bool(changed),
+                "reason": "plan_present", "plan_id": plan_id}
+    try:
+        loop_item_id = canonical_loop_item_id(
+            conn, workflow_id, cycle.get("loop_item_id"))
+    except ConflictError:
+        loop_item_id = str(cycle.get("loop_item_id") or "")
+    aliases = _loop_item_aliases(conn, workflow_id, loop_item_id)
+    marks = ",".join("?" for _ in aliases)
+    published_rows = conn.execute(
+        f"SELECT * FROM cycle_split_plans WHERE workflow_id=? "
+        f"AND loop_item_id IN ({marks}) AND state='published' "
+        "ORDER BY COALESCE(published_at, created_at) DESC, rowid DESC",
+        (workflow_id, *aliases)).fetchall()
+    for candidate in published_rows:
+        spec = _cycle_spec_from_plan_row(candidate, cycle["cycle_key"])
+        if not spec:
+            continue
+        changed = _apply_cycle_spec_fields(
+            conn, cycle, spec, str(candidate["plan_id"]), stamp=stamp)
+        raw_loop_id = _raw_loop_id_for_loop_item(
+            conn, workflow_id, loop_item_id)
+        if raw_loop_id:
+            loop_spec = next(
+                (item["loop"] for item in _definition_loops(conn, workflow_id)
+                 if item["step_id"] == raw_loop_id), {})
+            ensure_loop_item(
+                conn, workflow_id, loop_item_id, raw_loop_id,
+                now=stamp, loop_kind=str(
+                    (loop_spec or {}).get("kind") or "delivery"))
+        return {"repaired": True, "changed": True,
+                "reason": "reattached_published_plan",
+                "plan_id": str(candidate["plan_id"])}
+    # Runtime loops: rebuild the published plan from persisted producer inputs.
+    try:
+        repaired_runtime = repair_runtime_split_plans(conn, workflow_id)
+    except (ConflictError, sqlite3.Error):
+        repaired_runtime = 0
+    fresh = conn.execute(
+        "SELECT * FROM cycles WHERE cycle_id=? AND workflow_id=?",
+        (cycle_id, workflow_id)).fetchone()
+    fresh_plan_id = str((fresh or {})["split_plan_id"] or "").strip() if fresh else ""
+    fresh_plan = None
+    if fresh_plan_id:
+        fresh_plan = conn.execute(
+            "SELECT * FROM cycle_split_plans WHERE plan_id=? AND workflow_id=?",
+            (fresh_plan_id, workflow_id)).fetchone()
+    if (fresh_plan is not None
+            and str(fresh_plan["state"] or "") == "published"):
+        spec = _cycle_spec_from_plan_row(
+            fresh_plan, str(fresh["cycle_key"] or ""))
+        changed = _apply_cycle_spec_fields(
+            conn, dict(fresh), spec, fresh_plan_id, stamp=stamp)
+        return {"repaired": True, "changed": True,
+                "reason": "runtime_repaired", "plan_id": fresh_plan_id,
+                "runtime_repaired": int(repaired_runtime or 0)}
+    return {"repaired": False, "changed": False,
+            "reason": "no_persisted_plan", "plan_id": None}
+
+
+def repair_cycle_materials(
+        conn: sqlite3.Connection, workflow_id: str, cycle_id: str, *,
+        now: str | None = None) -> dict:
+    """#507: idempotently rebuild missing Cycle entry materials from canonical data."""
+    stamp = now or now_iso()
+    row = conn.execute(
+        "SELECT * FROM cycles WHERE cycle_id=? AND workflow_id=?",
+        (cycle_id, workflow_id)).fetchone()
+    if row is None:
+        return {"repaired": False, "changed": False,
+                "reason": "cycle_missing", "material_count": 0}
+    cycle = dict(row)
+    existing_count = conn.execute(
+        "SELECT COUNT(*) FROM cycle_materials WHERE cycle_id=?",
+        (cycle_id,)).fetchone()[0]
+    if existing_count:
+        return {"repaired": True, "changed": False,
+                "reason": "already_present",
+                "material_count": int(existing_count)}
+    plan_id = str(cycle.get("split_plan_id") or "").strip()
+    plan_row = conn.execute(
+        "SELECT * FROM cycle_split_plans WHERE plan_id=? AND workflow_id=?",
+        (plan_id, workflow_id)).fetchone() if plan_id else None
+    raw = _cycle_spec_from_plan_row(plan_row, cycle["cycle_key"]) if plan_row else {}
+    if not raw:
+        raw = {
+            "cycle_key": cycle["cycle_key"],
+            "entry": _load_list(cycle.get("entry_json")),
+            "materials": [],
+        }
+    loop_item_id = str(cycle.get("loop_item_id") or "")
+    raw_loop_id = _raw_loop_id_for_loop_item(
+        conn, workflow_id, loop_item_id)
+    materials = _recover_cycle_materials(
+        conn, workflow_id=workflow_id, raw_loop_id=raw_loop_id,
+        cycle_key=str(cycle["cycle_key"] or ""), raw=raw,
+        existing_row=cycle, existing_materials=[])
+    if not materials:
+        return {"repaired": False, "changed": False,
+                "reason": "no_canonical_materials", "material_count": 0}
+    _persist_cycle_materials(
+        conn, plan_id=plan_id or str((plan_row or {}).get("plan_id") or ""),
+        cycle_id=cycle_id, materials=materials, stamp=stamp)
+    # Normalize cycle entry criteria from the canonical plan when empty.
+    entry_list = _load_list(cycle.get("entry_json"))
+    spec_entry = raw.get("entry")
+    if not entry_list and isinstance(spec_entry, list) and spec_entry:
+        conn.execute(
+            "UPDATE cycles SET entry_json=? WHERE cycle_id=?",
+            (json.dumps(spec_entry, ensure_ascii=False), cycle_id))
+    return {"repaired": True, "changed": True,
+            "reason": "recovered", "material_count": len(materials)}
+
+
 # ---- runtime Split Plan producer (step-level loop ``cycles.from_step``) -----
 
 RUNTIME_SPLIT_PLAN_REPAIR_MARKER = "schema.v18x_runtime_split_plans_v2"

@@ -499,12 +499,13 @@ AUTO_RECOVER_ENABLED = _env("ANVIL_AUTO_RECOVER", "1") != "0"
 # #370：10 次自动恢复会在同一 Slice 上反复重读上下文；收紧到 3 次。
 AUTO_RECOVER_MAX_ATTEMPTS = int(_env("ANVIL_AUTO_RECOVER_MAX_ATTEMPTS", "3"))
 
-# #505: automatic evidence remediation fallback. When a running workflow's
-# verify/downstream Slice is deterministically blocked on missing upstream
-# Agent Evidence / requirements / candidate from explicit approved upstream
-# Slices (legacy or partial gap), the scheduler creates a same-Slice new
-# Attempt with a structured handoff. Default on; disabling makes zero
-# automatic state changes. MAX_ATTEMPTS is per strategy per Slice.
+# #505/#507: automatic evidence and non-evidence Context remediation fallback.
+# When a running workflow's Slice is deterministically blocked on missing
+# upstream Agent Evidence / requirements / candidate (legacy or partial gap) or
+# on missing split_plan / working_set / entry_materials / derived blocks, the
+# scheduler rebuilds idempotently or creates a same-Slice new Attempt with a
+# structured handoff. Default on; disabling makes zero automatic state
+# changes. MAX_ATTEMPTS is per strategy per Slice.
 EVIDENCE_REMEDIATION_ENABLED = _env(
     "ANVIL_EVIDENCE_REMEDIATION_ENABLED", "1") != "0"
 EVIDENCE_REMEDIATION_MAX_ATTEMPTS = int(

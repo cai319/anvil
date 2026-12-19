@@ -24,7 +24,7 @@ import hashlib
 import json
 import sqlite3
 
-from ..util import ConflictError, now_iso
+from ..util import ConflictError, jloads, now_iso
 
 DELIVERY_MODES = ("inline", "reference")
 WORKING_SET_REQUIRED = (
@@ -288,7 +288,8 @@ def submit_working_set(conn: sqlite3.Connection, slice_id: str,
 def publish_working_set(conn: sqlite3.Connection, cycle_id: str,
                         content: object, *, source_slice_id: str,
                         submitter: str | None = None,
-                        reason: str | None = None) -> dict:
+                        reason: str | None = None,
+                        commit: bool = True) -> dict:
     """Publish the next immutable version; engine is the only publisher."""
     cycle = conn.execute("SELECT * FROM cycles WHERE cycle_id=?",
                          (cycle_id,)).fetchone()
@@ -317,9 +318,11 @@ def publish_working_set(conn: sqlite3.Connection, cycle_id: str,
              json.dumps(content, ensure_ascii=False, default=str),
              _digest(content), source_slice_id, submitter, reason,
              "engine", now, now))
-        conn.commit()
+        if commit:
+            conn.commit()
     except BaseException:
-        conn.rollback()
+        if commit:
+            conn.rollback()
         raise
     return get_working_set(conn, working_set_id) or {}
 
@@ -345,7 +348,8 @@ def list_working_sets(conn: sqlite3.Connection, cycle_id: str) -> list[dict]:
 def bind_working_set(conn: sqlite3.Connection, slice_id: str, *,
                      working_set_id: str | None = None,
                      version: int | None = None,
-                     bound_by: str | None = None) -> dict:
+                     bound_by: str | None = None,
+                     commit: bool = True) -> dict:
     """Bind one published version; never resolves the latest implicitly."""
     slice_row = _slice(conn, slice_id)
     cycle_id = str(slice_row.get("cycle_id") or "")
@@ -405,9 +409,11 @@ def bind_working_set(conn: sqlite3.Connection, slice_id: str, *,
                 (binding_id, slice_row.get("workflow_id"), cycle_id, slice_id,
                  working_set["working_set_id"], int(working_set["version"]),
                  bound_by, now))
-        conn.commit()
+        if commit:
+            conn.commit()
     except BaseException:
-        conn.rollback()
+        if commit:
+            conn.rollback()
         raise
     row = conn.execute(
         "SELECT * FROM working_set_bindings WHERE binding_id=?",
@@ -430,3 +436,159 @@ def resolve_bound_working_set(conn: sqlite3.Connection,
     except sqlite3.OperationalError:  # legacy DB before the expand tables
         return None
     return dict(row) if row is not None else None
+
+# ---------------------------------------------------------------------------
+# #507 idempotent canonical repair
+# ---------------------------------------------------------------------------
+
+
+def current_bound_working_set(conn: sqlite3.Connection,
+                              slice_id: str) -> dict | None:
+    """Raw active binding row for a Slice (repair/read helpers)."""
+    try:
+        row = conn.execute(
+            "SELECT * FROM working_set_bindings WHERE slice_id=? "
+            "AND superseded_at IS NULL LIMIT 1", (slice_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return dict(row) if row is not None else None
+
+
+def _latest_cycle_working_set(
+        conn: sqlite3.Connection, cycle_id: str) -> dict | None:
+    """Newest published Working Set, else the newest existing version."""
+    try:
+        row = conn.execute(
+            "SELECT * FROM cycle_working_sets WHERE cycle_id=? "
+            "ORDER BY CASE WHEN status='published' THEN 0 ELSE 1 END, "
+            "version DESC LIMIT 1", (cycle_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return dict(row) if row is not None else None
+
+
+def canonical_working_set_content(
+        conn: sqlite3.Connection, cycle_id: str) -> tuple[dict | None, str | None]:
+    """Derive a Working Set from canonical Cycle/entry-Slice records only.
+
+    Used as the L0 idempotent rebuild when the Cycle's entry Slice completed
+    but its published Working Set row/binding is missing. The content is a
+    deterministic projection of the persisted Cycle spec (title/delivers/
+    entry/acceptance) and the entry Slice's summary/deliverables; it never
+    invents new findings or Agent Evidence.
+    """
+    cycle_row = conn.execute(
+        "SELECT * FROM cycles WHERE cycle_id=?", (cycle_id,)).fetchone()
+    if cycle_row is None:
+        return None, None
+    cycle = dict(cycle_row)
+    entry_row = conn.execute(
+        "SELECT * FROM workflow_slices WHERE cycle_id=? AND is_entry_slice=1 "
+        "ORDER BY slice_index, slice_id LIMIT 1", (cycle_id,)).fetchone()
+    if entry_row is None:
+        return None, None
+    entry = dict(entry_row)
+    scope_parts: list[str] = []
+    title = str(cycle.get("title") or cycle.get("cycle_key") or "").strip()
+    if title:
+        scope_parts.append(title)
+    scope_parts.extend(
+        str(item).strip() for item in jloads(cycle.get("delivers_json"), [])
+        if str(item).strip())
+    scope_parts.extend(
+        str(item).strip() for item in jloads(cycle.get("entry_json"), [])
+        if str(item).strip())
+    scope = "；".join(dict.fromkeys(scope_parts)) or str(
+        cycle.get("cycle_key") or cycle_id)
+    constraints = [
+        str(item).strip() for item in jloads(cycle.get("acceptance_json"), [])
+        if str(item).strip()]
+    artifacts = [
+        str(item).strip() for item in jloads(
+            entry.get("deliverables_json"), [])
+        if str(item).strip()]
+    summary = str(entry.get("summary") or "").strip()
+    if summary:
+        artifacts.append("summary:" + summary)
+    other_steps = [
+        str(row["logical_step_id"] or row["slice_id"])
+        for row in conn.execute(
+            "SELECT logical_step_id, slice_id FROM workflow_slices "
+            "WHERE cycle_id=? AND slice_id<>? "
+            "ORDER BY slice_index, slice_id",
+            (cycle_id, entry["slice_id"])).fetchall()
+        if str(row["logical_step_id"] or row["slice_id"] or "").strip()
+    ]
+    content = {
+        "scope": scope,
+        "constraints": constraints,
+        "open_questions": [],
+        "artifacts": artifacts,
+        "next_steps": other_steps,
+        "derived_from": "canonical_cycle",
+        "source_slice_id": str(entry["slice_id"]),
+    }
+    return content, str(entry["slice_id"])
+
+
+def repair_working_set_for_slice(
+        conn: sqlite3.Connection, slice_id: str, *,
+        now: str | None = None) -> dict:
+    """#507: idempotently restore a subsequent Loop Slice's Working Set.
+
+    * an active binding is already present -> no-op;
+    * a canonical published (or superseded) Working Set exists for the Cycle
+      -> restore the explicit binding;
+    * otherwise derive + publish a canonical Working Set from persisted Cycle
+      and entry-Slice records, then bind it (no extra Slice/run).
+    """
+    stamp = now or now_iso()
+    row = conn.execute(
+        "SELECT * FROM workflow_slices WHERE slice_id=? LIMIT 1",
+        (slice_id,)).fetchone()
+    if row is None:
+        return {"repaired": False, "changed": False,
+                "reason": "slice_missing", "working_set_id": None}
+    slice_row = dict(row)
+    cycle_id = str(slice_row.get("cycle_id") or "")
+    if not cycle_id:
+        return {"repaired": False, "changed": False,
+                "reason": "not_a_loop_slice", "working_set_id": None}
+    bound = current_bound_working_set(conn, slice_id)
+    if bound is not None:
+        return {"repaired": True, "changed": False,
+                "reason": "binding_present",
+                "working_set_id": bound.get("working_set_id"),
+                "version": bound.get("version"), "derived": False}
+    if int(slice_row.get("is_entry_slice") or 0):
+        return {"repaired": False, "changed": False,
+                "reason": "entry_slice_does_not_bind", "working_set_id": None}
+    existing = _latest_cycle_working_set(conn, cycle_id)
+    derived = False
+    if existing is not None:
+        ws = existing
+    else:
+        content, source_slice_id = canonical_working_set_content(
+            conn, cycle_id)
+        if content is None or not source_slice_id:
+            return {"repaired": False, "changed": False,
+                    "reason": "no_canonical_source", "working_set_id": None}
+        ws = publish_working_set(
+            conn, cycle_id, content, source_slice_id=source_slice_id,
+            submitter="context_remediation",
+            reason="context_remediation_rebuild",
+            commit=False)
+        derived = True
+    binding = bind_working_set(
+        conn, slice_id, working_set_id=str(ws["working_set_id"]),
+        bound_by="context_remediation", commit=False)
+    return {
+        "repaired": True,
+        "changed": True,
+        "reason": "derived_canonical_working_set" if derived
+        else "reattached_working_set",
+        "working_set_id": ws.get("working_set_id"),
+        "version": ws.get("version"),
+        "binding_id": binding.get("binding_id"),
+        "derived": derived,
+    }

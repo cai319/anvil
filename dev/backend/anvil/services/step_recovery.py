@@ -41,6 +41,9 @@ CLOSURE_REOPEN = "closure_reopen"
 # #505: runtime automatic evidence remediation (same-Slice new Attempt).
 # Not a rework cause: never increments rework_round / rework_count.
 EVIDENCE_REMEDIATION = "evidence_remediation"
+# #507: runtime automatic non-evidence Context self-heal (split_plan /
+# working_set / entry_materials / derived blocks). Also not a rework cause.
+CONTEXT_INPUT_REMEDIATION = "context_input_remediation"
 
 RELEASE = "release"
 REQUEUE = "requeue"
@@ -130,6 +133,11 @@ CAUSE_POLICIES: dict[str, CausePolicy] = {
         from_statuses=("pending", "running", "submitted", "approved",
                        "failed", "rejected", "skipped"),
         allow_terminal_source=True),
+    CONTEXT_INPUT_REMEDIATION: CausePolicy(
+        kind=REQUEUE,
+        from_statuses=("pending", "running", "submitted", "approved",
+                       "failed", "rejected", "skipped"),
+        allow_terminal_source=True),
     REVISION_RESTART: CausePolicy(
         kind=REQUEUE, allow_any_status=True, allow_terminal_source=True),
 }
@@ -173,7 +181,7 @@ def _fields_for_cause(
             fields["rework_count"] = rework_count
     elif cause in (REWORK_RESET, REWORK_TARGET, REPLAN_RESET):
         fields["failure_reason"] = None
-    elif cause == EVIDENCE_REMEDIATION:
+    elif cause in (EVIDENCE_REMEDIATION, CONTEXT_INPUT_REMEDIATION):
         fields["failure_reason"] = None
         fields["feedback"] = feedback
     elif cause == REVISION_RESTART:

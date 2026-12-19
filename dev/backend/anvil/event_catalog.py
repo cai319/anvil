@@ -414,6 +414,56 @@ _add(
         "fallback_origin": "string",
         "candidate_changed": "boolean",
         "attempt_runs": "object",
+        "rebuild_actions": "array",
+        "rebuilt_blocks": "array",
+        "next_at": "string",
+        "failed_strategy": "string",
+        "failed_strategy_level": "integer",
+        "previous_strategy": "string",
+        "exhausted_round": "integer",
+        "exhausted_target_slice_ids": "array",
+        "backoff_seconds": "number",
+        "backoff_attempts": "integer",
+        "reason": "string",
+        "slice_id": "string",
+        "cycle_id": "string",
+        "cycle_key": "string",
+        "loop_item_id": "string",
+        "logical_step_id": "string",
+    },
+    required_payload=("remediation_id", "strategy", "fallback_origin"),
+)
+
+_add(
+    ("context.remediation.started", "context.remediation.attempt",
+     "context.remediation.escalated", "context.remediation.scheduled",
+     "context.remediation.round_exhausted", "context.remediation.completed"),
+    "context",
+    description=(
+        "Automatic non-evidence context remediation (#507): missing split_plan "
+        "/ working_set / entry_materials / derived blocks are rebuilt "
+        "idempotently from canonical data or by rerunning the split planner / "
+        "prior cycle entry producer, reusing the escalation ladder and capped "
+        "backoff; never fabricates inputs, rewrites the approved definition, "
+        "bypasses human gates or creates a HumanTodo."),
+    payload={
+        "remediation_id": "string",
+        "strategy": "string",
+        "strategy_level": "integer",
+        "round": "integer",
+        "attempt": "integer",
+        "outcome": "string",
+        "trigger": "string",
+        "target_slice_ids": "array",
+        "source_slice_ids": "array",
+        "expanded_slice_ids": "array",
+        "missing_requirement_ids": "array",
+        "missing_blocks": "array",
+        "rebuild_actions": "array",
+        "rebuilt_blocks": "array",
+        "fallback_origin": "string",
+        "candidate_changed": "boolean",
+        "attempt_runs": "object",
         "next_at": "string",
         "failed_strategy": "string",
         "failed_strategy_level": "integer",
