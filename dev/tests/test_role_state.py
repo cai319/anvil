@@ -156,6 +156,55 @@ def test_task_role_states_prefers_step_run_over_later_failed_mention(tmp_path):
         conn.close()
 
 
+def test_task_role_states_ignores_failed_reply_when_task_slot_comes_first(tmp_path):
+    """Task-level reply context must not hide cycle-bound step runs."""
+    from anvil.db import connect
+    from anvil.services import role_state as role_state_service
+    from anvil.services import tasks as tasks_service
+    from anvil.services import workflow as workflow_service
+
+    conn = connect(str(tmp_path / "s3.db"))
+    try:
+        from anvil.services import roles as roles_service
+        roles_service.create(conn, slug="dev", display_name="dev", definition={})
+        task = tasks_service.create(
+            conn, title="T", assignee="dev", assignees=["dev"])
+        wf = workflow_service.create_workflow(
+            conn, task["id"], {"steps": [{"id": "S1", "title": "x", "role": "dev"}]})
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved', run_id='R-STEP', "
+            "cycle_key='S1' WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "workflow_id, step_id, cycle_key) VALUES "
+            "('R-STEP','dev',?,'completed','2026-01-01T00:00:00+00:00',?,?,?)",
+            (task["id"], wf["id"], "S1", "S1"))
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "failure_class) VALUES ('R-REPLY','dev',?,'failed',"
+            "'2026-01-02T00:00:00+00:00','context_input_missing')", (task["id"],))
+        # Task-level reply slot is inserted first (as in the live daemon).
+        for task_key, slice_key, slice_id, cycle_key, stage, session_id in (
+            (task["id"], None, None, None, "reply", ""),
+            (f"{task['id']}::slice::S1", "S1", "S1", "S1", "work", "sess-1"),
+        ):
+            conn.execute(
+                "INSERT INTO role_task_sessions (role_slug, task_key, task_id, "
+                "slice_key, slice_id, cycle_key, stage, session_id, status, "
+                "created_at, updated_at) VALUES "
+                "('dev',?,?,?,?,?,?,?,'idle','2026-01-01T00:00:00+00:00',"
+                "'2026-01-01T00:00:00+00:00')",
+                (task_key, task["id"], slice_key, slice_id, cycle_key,
+                 stage, session_id))
+        conn.commit()
+
+        rows = role_state_service.task_role_states(conn, task["id"], None)
+        row = next(r for r in rows if r["role_slug"] == "dev")
+        assert row["state"] == "done", row
+    finally:
+        conn.close()
+
+
 def _derive(**overrides):
     base = dict(
         task_status="in_progress",

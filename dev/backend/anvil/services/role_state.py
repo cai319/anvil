@@ -382,13 +382,24 @@ def task_role_states(conn, task_id: str, manager=None, *,
             # 角色有 workflow 步骤时，步骤状态是权威事实；不要被后来的回复/mention
             # run 覆盖（例如后端重启把一条已发出回复的 mention run 标成 failed，
             # 会让已 approved 的角色无端显示“失败，需要处理”）。
+            # 绑定步骤的 run 必须直接从该角色在选中步骤上的 run_id 取，不能先按
+            # wf_slice 过滤：role_task_sessions 中若有 task 级 reply 槽且排在前面，
+            # wf_slice 会是 None，按 cycle_key=None 过滤只会剩下无关的失败 reply
+            # run，误把已完成的角色显示为 failed。
+            selected_steps = (
+                _role_steps(
+                    steps, role,
+                    focus_cycle_key if focus_active else wf_slice,
+                    slice_id if focus_active else wf_slice_id)
+                if (contexts or focus_active) else steps)
             step_run_ids = {
-                str(s.get("run_id")) for s in (
-                    _role_steps(steps, role, wf_slice, wf_slice_id)
-                    if contexts else steps)
+                str(s.get("run_id")) for s in selected_steps
                 if s.get("run_id")
             }
-            step_runs = [r for r in role_runs if str(r.get("id")) in step_run_ids]
+            step_runs = [
+                r for r in runs if r.get("role_slug") == role
+                and str(r.get("id")) in step_run_ids
+            ]
             candidates = step_runs or role_runs
             if not candidates and not focus_active:
                 candidates = [r for r in runs if r.get("role_slug") == role]
