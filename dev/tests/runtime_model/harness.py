@@ -163,6 +163,12 @@ class ScenarioHarness:
 
         self.faults = faults or FaultInjector()
         self.runtime = FakeRuntime(runtime_id=runtime_id, clock=self.clock)
+        # The real platform factory only supports Darwin/Windows; stub it with
+        # the in-memory runtime so scheduler monitor/advance phases stay
+        # deterministic on Linux CI as well.
+        from anvil.platform import factory as platform_factory
+        monkeypatch.setattr(
+            platform_factory, "get_platform", lambda: (self.runtime, None))
         self.orchestrator = FakeOrchestrator(faults=self.faults)
         self.conn = connect(str(self.db_path))
         self.runtime.register(self.conn)
