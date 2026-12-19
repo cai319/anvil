@@ -509,6 +509,17 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
         blocking.append(
             f"non_goal_conflict: {conflict['non_goal']} "
             f"vs slice {conflict['slice_id']}")
+    # #501: Evidence Coverage Matrix (acceptance -> producer slice ->
+    # requirement -> candidate source -> verify slice/method) with blocking.
+    from .. import evidence_contract
+    definition_for_review = wf.get("definition") or {}
+    evidence_matrix = evidence_contract.matrix_for_definition(
+        conn, wf.get("task_id"), definition_for_review, brief=brief,
+        enforce_contracts=evidence_contract.tree_has_contract_fields(
+            definition_for_review))
+    for item in evidence_matrix.get("blocking") or []:
+        if item not in blocking:
+            blocking.append(item)
     return {
         "brief": {
             "present": bool(brief),
@@ -529,6 +540,8 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
         "enabling": enabling,
         "enabling_slices": enabling,
         "non_goal_conflicts": non_goal_conflicts,
+        "evidence_coverage_matrix": evidence_matrix,
+        "evidence_coverage": evidence_matrix.get("rows") or [],
         "blocking": blocking,
     }
 

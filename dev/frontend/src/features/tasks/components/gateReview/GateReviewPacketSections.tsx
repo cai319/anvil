@@ -1,6 +1,7 @@
 import type {
   DecisionRecord, ReviewPacket,
 } from "../../../workflow/api/workflows";
+import { EvidenceCoverageMatrixSection } from "../../../workflow/components/EvidenceCoverageMatrixSection";
 import { formatDateTime } from "../../../../shared/ui/time";
 import {
   GATE_MANUAL_VERDICT_OPTIONS,
@@ -277,6 +278,11 @@ export function GatePlanReviewSection({ planReview }: { planReview: PlanReview }
           </div>
         )}
       </section>
+
+      <EvidenceCoverageMatrixSection
+        matrix={planReview.evidence_coverage_matrix}
+        showBlocking={false}
+      />
 
       <section className="gate-section">
         <h4>manual 预估与 enabling</h4>

@@ -55,6 +55,21 @@ def template_draft() -> dict:
                 "entry": ["需求已确认"],
                 "acceptance": ["功能实现完成"],
                 "subagent_hint": False,
+                "evidence_contract": {
+                    "contract_version": 1,
+                    "requirements": [{
+                        "id": "E1", "kind": "file",
+                        "description": "实现与自测输出、复现命令与文件:行号",
+                        "acceptance_refs": ["功能实现完成"],
+                        "deliverables": ["reports/impl.md"],
+                    }],
+                    "candidate_policy": {
+                        "required": True,
+                        "allowed_kinds": ["artifact", "manifest"],
+                        "preferred_kind": "artifact",
+                        "source": "deliverables",
+                    },
+                },
             },
             {
                 "step_id": "S2",
@@ -66,6 +81,12 @@ def template_draft() -> dict:
                 "entry": ["功能实现完成"],
                 "acceptance": ["验证通过"],
                 "subagent_hint": False,
+                "verification_contract": {
+                    "required_evidence_refs": [
+                        {"step_id": "S1", "requirement_id": "E1"}],
+                    "acceptance_refs": ["功能实现完成"],
+                    "method": "独立复现并打开交付件核对文件:行号",
+                },
             },
             {
                 "step_id": "S3",
@@ -127,6 +148,21 @@ def loop_template_draft() -> dict:
                             "entry": ["拿到切片"],
                             "acceptance": ["实现完成"],
                             "subagent_hint": False,
+                            "evidence_contract": {
+                                "contract_version": 1,
+                                "requirements": [{
+                                    "id": "E1", "kind": "file",
+                                    "description": "切片实现输出与复现依据、文件:行号",
+                                    "acceptance_refs": ["实现完成"],
+                                    "deliverables": ["reports/slice.md"],
+                                }],
+                                "candidate_policy": {
+                                    "required": True,
+                                    "allowed_kinds": ["artifact", "manifest"],
+                                    "preferred_kind": "manifest",
+                                    "source": "deliverables",
+                                },
+                            },
                         },
                         {
                             "logical_step_id": "L1_verify",
@@ -138,6 +174,14 @@ def loop_template_draft() -> dict:
                             "entry": ["实现完成"],
                             "acceptance": ["验证通过"],
                             "subagent_hint": False,
+                            "verification_contract": {
+                                "required_evidence_refs": [{
+                                    "step_id": "L1_impl",
+                                    "requirement_id": "E1",
+                                }],
+                                "acceptance_refs": ["实现完成"],
+                                "method": "独立复现并打开交付件核对",
+                            },
                         },
                     ],
                 },

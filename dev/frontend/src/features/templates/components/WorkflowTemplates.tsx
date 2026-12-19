@@ -108,7 +108,10 @@ export function WorkflowTemplates() {
                 请在任务审批页审阅并批准/驳回 Template 草案；v2 数据不会被自动改写。
               </p>
               <div className="card" style={{ marginTop: 12 }}>
-                <DraftWorkflowView tree={ws.draftSource?.tree ?? ws.definition} />
+                <DraftWorkflowView
+                  tree={ws.draftSource?.tree ?? ws.definition}
+                  matrix={ws.draftSource?.evidence_coverage_matrix}
+                />
               </div>
             </div>
           </section>

@@ -530,6 +530,11 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                     "artifact": spec.get("artifact"),
                     # 交付契约：body step 的 delivery 声明必须复制到每个 cycle 行。
                     "deliverables": spec.get("deliverables"),
+                    # #501 Evidence Contract: carry the approved logical step
+                    # contract projection into each expanded cycle slice.
+                    **{key: spec.get(key) for key in (
+                        "evidence_contract", "verification_contract")
+                       if spec.get(key) is not None},
                     "slice_kind": "loop_body",
                     "loop_id": loop_id,
                     "loop_header_id": loop_id,

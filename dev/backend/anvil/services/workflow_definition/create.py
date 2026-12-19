@@ -216,7 +216,8 @@ def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
                     restart_note: str | None = None,
                     draft_id: str | None = None,
                     sync_participants: bool = False,
-                    allow_equal_decide_verify: bool = False) -> dict:
+                    allow_equal_decide_verify: bool = False,
+                    enforce_evidence_contracts: bool = True) -> dict:
     with workflow_lifecycle_lock(
             conn, task_id, required=True, wait_seconds=2.0):
         return _create_workflow_locked(
@@ -228,7 +229,8 @@ def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
             restart_note=restart_note,
             draft_id=draft_id,
             sync_participants=sync_participants,
-            allow_equal_decide_verify=allow_equal_decide_verify)
+            allow_equal_decide_verify=allow_equal_decide_verify,
+            enforce_evidence_contracts=enforce_evidence_contracts)
 
 
 def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: dict,
@@ -240,7 +242,8 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                             restart_note: str | None = None,
                             draft_id: str | None = None,
                             sync_participants: bool = False,
-                            allow_equal_decide_verify: bool = False) -> dict:
+                            allow_equal_decide_verify: bool = False,
+                            enforce_evidence_contracts: bool = True) -> dict:
     """落板 workflow（Cindy 草案批准后调用）：创建步骤并把任务置为进行中。
 
     decision 步骤（kind=decision）由决策角色评审后 approve/reject；reject 时把
@@ -276,6 +279,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     logical_definition = copy.deepcopy(
         definition.get("logical_definition") or definition)
     validate_accepts_task_definition(definition)
+    contract_definition = definition
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:
@@ -313,6 +317,10 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     _validate_issue_board(conn, task_id, definition)
     if enforce_role_coverage:
         validate_role_coverage(conn, task_id, definition)
+    from .. import evidence_contract as _evidence_contract
+    if enforce_evidence_contracts:
+        _evidence_contract.validate_definition_contracts(
+            conn, task_id, contract_definition, enforce_contracts=True)
 
     template_block = definition.get("template") if isinstance(definition.get("template"), dict) else {}
     seed_block = definition.get("template_seed") if isinstance(definition.get("template_seed"), dict) else {}

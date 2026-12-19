@@ -166,6 +166,7 @@ def _validate_and_compile(
     enforce_role_coverage: bool,
 ) -> tuple[dict, dict]:
     from . import clarification
+    from . import evidence_contract
     from . import workflow as workflow_service
     from .template_v2 import compile_template_v2, validate_template_v2
 
@@ -176,6 +177,8 @@ def _validate_and_compile(
         working = clarification.apply_confirmed_weight(
             conn, source_task, working)
     _reject_legacy_and_projection(working)
+    working = evidence_contract.normalize_definition_contracts(
+        working, template=True)
 
     issues = [issue for issue in validate_template_v2(working)
               if issue["severity"] == "error"]
@@ -205,6 +208,13 @@ def _validate_and_compile(
         "meeple_role_binding": dict(mapping),
     }
 
+    # #501: a contract-bearing draft reports structured Evidence Contract
+    # failures before generic brief gates; contract-less drafts are still
+    # enforced below (after brief/structural checks) by validate_definition.
+    if evidence_contract.tree_has_contract_fields(compiled):
+        evidence_contract.validate_definition_contracts(
+            conn, source_task, compiled, role_mapping=mapping)
+
     if source_task:
         workflow_service.reject_legacy_top_level_loop(
             conn, source_task, compiled)
@@ -212,6 +222,8 @@ def _validate_and_compile(
         workflow_service.enforce_brief_coverage(conn, source_task, compiled)
         workflow_service.enforce_brief_verification(
             conn, source_task, compiled)
+    evidence_contract.validate_definition_contracts(
+        conn, source_task, compiled, role_mapping=mapping)
     workflow_service.validate_definition(
         conn, compiled, task_id=source_task,
         require_subagent_decisions=require_subagent_decisions)
