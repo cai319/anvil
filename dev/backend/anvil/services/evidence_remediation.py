@@ -2148,6 +2148,9 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
                 allow_running_slice=allow_running_slice)
             fresh_targets = _remaining_target_ids(
                 conn, wid, consuming_row, pf, active_targets)
+            fresh_entries = [*_evidence_entries(pf), *_context_entries(pf)]
+            fresh_missing = _missing_requirements(pf, fresh_entries)
+            fresh_blocks = list(pf.get("missing_blocks") or [])
             base_payload = payload or {
                 "remediation_id": active.get("remediation_id"),
                 "task_id": task_id,
@@ -2155,8 +2158,10 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
                 "slice_id": slice_id,
                 "consuming": _slice_coords(conn, wid, consuming_row),
                 "missing_key": active.get("missing_key"),
-                "missing_requirements": active.get("missing_requirements") or [],
-                "missing_blocks": active.get("missing_blocks") or [],
+                "missing_requirements": (
+                    fresh_missing or active.get("missing_requirements") or []),
+                "missing_blocks": (
+                    fresh_blocks or active.get("missing_blocks") or []),
                 "source_slice_ids": fresh_targets,
                 "target_slice_ids": fresh_targets,
                 "closure_slice_ids": active.get("closure_slice_ids") or [],
