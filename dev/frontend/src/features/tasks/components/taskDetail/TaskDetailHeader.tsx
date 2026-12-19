@@ -54,6 +54,44 @@ function TaskDetailHeaderImpl({
           title="打开执行档案（只读快照与导出）">
           <Icon name="file-text" size={14} /> 执行档案
         </a>
+        {task.status === "in_progress" && (
+          <>
+            <button className="small" title="放弃当前认领，任务退回待启动"
+              disabled={busy}
+              onClick={() => act(() => api.unclaimTask(id))}>放弃</button>
+            <button
+              className={workflow?.status === "running" ? "small danger" : "small primary"}
+              disabled={busy}
+              title={workflow?.status === "running"
+                ? "终止当前运行中的 workflow 并提交评审"
+                : "提交任务评审"}
+              onClick={() => act(async () => {
+                if (workflow?.status === "running") {
+                  const ok = await confirmDialog({
+                    title: "终止当前 workflow 并提交评审？",
+                    message: "当前工作流仍在执行。提交评审会先终止它，"
+                      + "正在跑的步骤和 run 会被放弃。",
+                    confirmLabel: "终止并提交",
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  await api.submitTask(id, { force_terminate_workflow: true });
+                  return;
+                }
+                await api.submitTask(id);
+              })}
+            >
+              {workflow?.status === "running"
+                ? "终止 workflow 并提交评审"
+                : task.assignees?.length > 0 ? "人工收口并提交评审" : "提交评审"}
+            </button>
+          </>
+        )}
+        {task.status === "done" && <span className="muted small">已完成</span>}
+        {task.status === "closed" && (
+          <button className="small" disabled={busy}
+            onClick={() => act(() => api.reopenTask(id))}>重新打开</button>
+        )}
         {(task.status === "done" || task.status === "closed") && (
           task.archived_at ? (
             <button className="small" disabled={busy}

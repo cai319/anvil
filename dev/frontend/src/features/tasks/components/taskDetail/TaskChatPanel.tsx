@@ -172,7 +172,6 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
         {/* 左：会话流 */}
         <div className="task-main">
           <div className="session-actions">
-            <div className="session-actions-primary">
             {task.status === "todo" && !task.plan_first && !workflow
               && !drafts.some((d) => d.status === "pending") && (task.assignees?.length ?? 0) === 0
               && !plannerActive && (
@@ -246,48 +245,6 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 title="上一次澄清没有继续运行；重新开始一轮澄清"
                 onClick={() => act(() => api.startClarification(id))}
               >重新澄清</button>
-            )}
-            </div>
-            {(task.status === "in_progress" || task.status === "done"
-              || task.status === "closed") && (
-              <div className="session-actions-lifecycle" role="group"
-                aria-label="任务收尾操作">
-                <span className="session-actions-label">任务收尾</span>
-                {task.status === "in_progress" && (
-                  <>
-                    <button className="small" title="放弃当前认领，任务退回待启动"
-                      onClick={() => act(() => api.unclaimTask(id))}
-                      disabled={busy}>放弃</button>
-                    <button
-                      className={workflow?.status === "running" ? "danger" : "primary"}
-                      disabled={busy}
-                      onClick={() => act(async () => {
-                        if (workflow?.status === "running") {
-                          const ok = await confirmDialog({
-                            title: "终止当前 workflow 并提交评审？",
-                            message: "当前工作流仍在执行。提交评审会先终止它，"
-                              + "正在跑的步骤和 run 会被放弃。",
-                            confirmLabel: "终止并提交",
-                            danger: true,
-                          });
-                          if (!ok) return;
-                          await api.submitTask(id, { force_terminate_workflow: true });
-                          return;
-                        }
-                        await api.submitTask(id);
-                      })}>
-                      {workflow?.status === "running"
-                        ? "终止 workflow 并提交评审"
-                        : task.assignees?.length > 0 ? "人工收口并提交评审" : "提交评审"}
-                    </button>
-                  </>
-                )}
-                {task.status === "done" && <span className="muted">已完成。</span>}
-                {task.status === "closed" && (
-                  <button className="small" onClick={() => act(() => api.reopenTask(id))}
-                    disabled={busy}>重新打开</button>
-                )}
-              </div>
             )}
           </div>
 

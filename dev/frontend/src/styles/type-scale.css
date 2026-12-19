@@ -632,8 +632,11 @@ select { height: var(--control-h); }
 .task-sheet-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: clamp(6px, 0.5vw, 10px);
   margin-left: auto;
+  min-width: 0;
 }
 .task-main > .session-actions:empty { display: none; }
 .thread-item {

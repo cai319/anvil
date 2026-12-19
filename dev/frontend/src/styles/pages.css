@@ -260,31 +260,8 @@ dt { color: var(--muted); }
 .session-meta { display: flex; gap: 0.9rem; margin-top: 0.45rem; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
 .session-desc { margin: 0.6rem 0 0; color: var(--text); font-size: 13px; }
 
-.session-actions {
-  display: flex; gap: 10px 14px; flex-wrap: wrap; align-items: center;
-  justify-content: space-between; margin-bottom: 1rem;
-}
-.session-actions-primary,
-.session-actions-lifecycle {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
-}
-.session-actions-primary:empty { display: none; }
-.session-actions:has(> .session-actions-primary:empty):not(:has(> .session-actions-lifecycle)) {
-  display: none;
-}
-.session-actions-lifecycle {
-  margin-left: auto; padding-left: 12px;
-  border-left: 1px solid var(--border-strong);
-}
-.session-actions-label {
-  font-size: 12px; font-weight: 600; color: var(--muted);
-  white-space: nowrap; letter-spacing: 0.02em;
-}
-@media (max-width: 720px) {
-  .session-actions-lifecycle {
-    margin-left: 0; padding-left: 0; border-left: 0; width: 100%;
-  }
-}
+.session-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 0.75rem; }
+.session-actions:empty { display: none; }
 
 .session-thread { margin-bottom: 1rem; }
 .thread-item { display: flex; gap: 0.7rem; padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
