@@ -81,12 +81,8 @@ STEP_FINDING_PROTOCOL = FINDING_WRITE_PROTOCOL + (
 ) + "\n\n" + ATTACHMENT_BUDGET
 
 # P1-0 计划先行：规划者（leader）的专用协议。规划 → 草案 → @human → 挂起；不亲自实现。
-# #293: only appended by ``start_planner_run`` when ACCEPTANCE_STEP_ENABLED is
-# on, so flag-off prompts stay byte-identical to the pre-rollout baseline.
-ACCEPTANCE_STEP_PROTOCOL = prompt_text("stages/acceptance-step")
-
 PLANNING_PROTOCOL = (
-    prompt_text("stages/planning")
+    prompt_text("stages/planning").rstrip("\n")
 ) + "\n\n" + HUMAN_COMMUNICATION_PROTOCOL + "\n" + ROLE_DIALOGUE_PROTOCOL
 
 # 规划前澄清协议：只澄清意图、产出任务简报；不规划、不实现、不建草案。

@@ -12,6 +12,8 @@ import platform as _platform
 import sys
 from pathlib import Path
 
+from . import config_registry as _registry
+
 # Source tree root: .../dev (backend/cli/frontend live here).
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -33,8 +35,23 @@ def _default_log_dir() -> Path:
     return ROOT_DIR.parent / "log"
 
 
+ACTIVE_PROFILE = _registry.active_profile()
+PROFILE = ACTIVE_PROFILE
+
+
 def _env(name: str, default: str) -> str:
-    return os.environ.get(name, default)
+    """Read an env override, else the active profile override, else ``default``."""
+    if name in os.environ:
+        return os.environ[name]
+    override = _registry.profile_override(ACTIVE_PROFILE, name)
+    if override is not None:
+        return override
+    return default
+
+
+def validate_config(environ=None) -> str:
+    """Validate the process environment against the typed config registry."""
+    return _registry.validate_env(environ)
 
 
 # Runtime data root. Defaults to <aliceAgent>/data (sibling of dev/ and design.md).
@@ -98,6 +115,18 @@ GRAPH_DB_PATH = Path(_env("ANVIL_GRAPH_DB_PATH", str(DATA_DIR / "anvil-graph.db"
 
 # 后台调度器间隔（秒，design §6.1「每 5 秒扫描」）。
 SCHEDULER_INTERVAL = float(_env("ANVIL_SCHEDULER_INTERVAL", "5.0"))
+# #478: 调度内核 plan→commit 模式。
+# plan = 只读计划后在单事务提交（v1.88.0 默认，影子比对差异归零后切换）；
+# shadow = 旧调度实际执行 + 只读新计划比对并审计差异（灰度观测）；
+# legacy = 回退到旧内联调度（回滚开关）。
+SCHEDULER_DISPATCH_MODE = _env(
+    "ANVIL_SCHEDULER_DISPATCH_MODE", "plan").strip().lower()
+if SCHEDULER_DISPATCH_MODE not in ("plan", "shadow", "legacy"):
+    raise RuntimeError(
+        "ANVIL_SCHEDULER_DISPATCH_MODE must be 'plan', 'shadow' or 'legacy'")
+# 布尔回滚开关：置 0 时即使 mode=plan 也回退旧调度。
+SCHEDULER_PLAN_COMMIT_ENABLED = _env(
+    "ANVIL_SCHEDULER_PLAN_COMMIT", "1") != "0"
 # SSE 事件驱动（v1.70 P1-4 / #156）：每订阅有界队列；tick 仅在状态变化时发布，
 # 空闲时按该间隔兜底发布一次，兼容仍在按 tick 刷新的客户端。
 SSE_QUEUE_MAX_SIZE = int(_env("ANVIL_SSE_QUEUE_MAX", "256"))
@@ -108,6 +137,32 @@ SCHEDULER_PHASE_WARN_MS = float(
 # #451: 总 tick 超过该毫秒数时写 warning；0 关闭告警（总耗时仍记录在 last_tick_ms）。
 SCHEDULER_TICK_WARN_MS = float(
     _env("ANVIL_SCHEDULER_TICK_WARN_MS", "0"))
+
+# #491 observability/SLO thresholds; evaluated in slo_metrics.snapshot() alerts.
+SLO_SCHEDULER_PHASE_P95_MS = float(
+    _env("ANVIL_SLO_SCHEDULER_PHASE_P95_MS", "500"))
+SLO_SCHEDULER_PHASE_FAILURES_MAX = int(
+    _env("ANVIL_SLO_SCHEDULER_PHASE_FAILURES_MAX", "0"))
+SLO_SCHEDULER_TICK_P95_MS = float(
+    _env("ANVIL_SLO_SCHEDULER_TICK_P95_MS", "5000"))
+SLO_RECOVERY_SUCCESS_RATE_MIN = float(
+    _env("ANVIL_SLO_RECOVERY_SUCCESS_RATE_MIN", "0.5"))
+SLO_RECOVERY_MTTR_SECONDS_MAX = float(
+    _env("ANVIL_SLO_RECOVERY_MTTR_SECONDS_MAX", "1800"))
+SLO_LEASE_FENCE_VIOLATIONS_MAX = int(
+    _env("ANVIL_SLO_LEASE_FENCE_VIOLATIONS_MAX", "0"))
+SLO_HUMAN_WAIT_MAX_HOURS = float(
+    _env("ANVIL_SLO_HUMAN_WAIT_MAX_HOURS", "24"))
+SLO_CONTEXT_PACKET_P95_MS = float(
+    _env("ANVIL_SLO_CONTEXT_PACKET_P95_MS", "500"))
+SLO_CONTEXT_PACKET_MAX_TOKENS = int(
+    _env("ANVIL_SLO_CONTEXT_PACKET_MAX_TOKENS", "32000"))
+SLO_QUEUE_MAX_DEPTH = int(_env("ANVIL_SLO_QUEUE_MAX_DEPTH", "100"))
+SLO_QUEUE_MAX_WAIT_SECONDS = float(
+    _env("ANVIL_SLO_QUEUE_MAX_WAIT_SECONDS", "300"))
+SLO_FRONTEND_ERROR_RATE_MAX = float(
+    _env("ANVIL_SLO_FRONTEND_ERROR_RATE_MAX", "0.05"))
+SLO_FRONTEND_P95_MS = float(_env("ANVIL_SLO_FRONTEND_P95_MS", "1000"))
 # 低频治理/对账 phase 的节奏（秒）；monitor 与 created-run pump 不受限，仍每 tick 运行。
 SCHEDULER_SLOW_PHASE_INTERVAL = float(
     _env("ANVIL_SCHEDULER_SLOW_PHASE_INTERVAL", "15.0"))
@@ -173,12 +228,6 @@ WORKFLOW_LOCK_SCOPE = normalize_workflow_lock_scope(
 # 修订草案无主/过期清理（小时）；0 表示只清理 base workflow 失效的草案。
 REVISION_DRAFT_TTL_HOURS = float(
     _env("ANVIL_REVISION_DRAFT_TTL_HOURS", "168"))
-# v1.82 打断必要性：创建 workflow 修订草案前先咨询策略。默认关闭（shadow）：
-# 只写 interrupt.decision 审计；开启后本地 replan 可恢复的追加式修订不再产生草案。
-# v1.83 H12：REVISION 是可选窄收益，不改变正式 L1 门禁；flag 保持默认关闭。
-INTERRUPT_POLICY_REVISION_ENFORCE = (
-    _env("ANVIL_INTERRUPT_POLICY_REVISION_ENFORCE", "0") == "1")
-
 # Utility LLM 调用（AI 生成画像/角色）经默认 CLI 运行时执行；同步请求的超时（秒）。
 UTILITY_TIMEOUT_SECONDS = float(_env("ANVIL_UTILITY_TIMEOUT", "120"))
 # 一次性辅助调用的思考强度 / 模型 / 单次预算（美元）。保守默认：low effort，
@@ -330,6 +379,10 @@ BACKGROUND_JOB_TIMEOUT_SECONDS = float(
 # Short retry backoff so Windows transient file-handle/Defender locks clear.
 BACKGROUND_JOB_RETRY_DELAY_SECONDS = max(
     0.0, float(_env("ANVIL_BACKGROUND_JOB_RETRY_DELAY_SECONDS", "1")))
+# #487: unified durable work-queue lease/heartbeat TTL (claims for background
+# jobs, delivery and wake share the claim token + fence + lease contract).
+WORK_QUEUE_LEASE_SECONDS = max(1.0, float(
+    _env("ANVIL_WORK_QUEUE_LEASE_SECONDS", "60")))
 TASK_DELETE_CLEANUP_MAX_ATTEMPTS = max(
     1, int(_env("ANVIL_TASK_DELETE_CLEANUP_MAX_ATTEMPTS", "3")))
 
@@ -446,24 +499,27 @@ AUTO_RECOVER_ENABLED = _env("ANVIL_AUTO_RECOVER", "1") != "0"
 # #370：10 次自动恢复会在同一 Slice 上反复重读上下文；收紧到 3 次。
 AUTO_RECOVER_MAX_ATTEMPTS = int(_env("ANVIL_AUTO_RECOVER_MAX_ATTEMPTS", "3"))
 
-# v1.82 P2a：replan 升级人工前咨询打断必要性。默认关闭（shadow，只记录
-# interrupt.decision 审计）；置 1 后，可逆且 retry 预算未耗尽时以本地 retry
-# 取代人工 replan。弱化 replan 永远保持人工审批（正式 L1 门禁不降级）。
-# v1.83 H12：REPLAN 是可选窄收益，flag 保持默认关闭。
-INTERRUPT_POLICY_REPLAN_ENFORCE = (
-    _env("ANVIL_INTERRUPT_POLICY_REPLAN_ENFORCE", "0") == "1")
-
-# v1.82 P3a：角色 @human 前咨询打断必要性。默认关闭（shadow，只记录
-# interrupt.decision 审计）。v1.83 H12 / 硬切换后 HumanTodo adapter 是人类
-# 收件箱的唯一入口，因此该 flag 开启即生效。
-INTERRUPT_POLICY_MENTION_ENFORCE = (
-    _env("ANVIL_INTERRUPT_POLICY_MENTION_ENFORCE", "0") == "1")
-
-# v1.82 P3b 已废弃（v1.83 H12）。正式 slice 决策是 L1 门禁：``--decision``
-# 只要校验通过就必须创建 pending decision，永不降级为 ask/local recovery/
-# notify。保留 flag 兼容旧配置，但不再影响行为；policy 只做 shadow 审计。
-INTERRUPT_POLICY_SLICE_DECISION_ENFORCE = (
-    _env("ANVIL_INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", "0") == "1")
+# #505/#507: automatic evidence and non-evidence Context remediation fallback.
+# When a running workflow's Slice is deterministically blocked on missing
+# upstream Agent Evidence / requirements / candidate (legacy or partial gap) or
+# on missing split_plan / working_set / entry_materials / derived blocks, the
+# scheduler rebuilds idempotently or creates a same-Slice new Attempt with a
+# structured handoff. Default on; disabling makes zero automatic state
+# changes. MAX_ATTEMPTS is per strategy per Slice.
+EVIDENCE_REMEDIATION_ENABLED = _env(
+    "ANVIL_EVIDENCE_REMEDIATION_ENABLED", "1") != "0"
+EVIDENCE_REMEDIATION_MAX_ATTEMPTS = int(
+    _env("ANVIL_EVIDENCE_REMEDIATION_MAX_ATTEMPTS", "1"))
+# #506: persisted automatic retry backoff for the escalation ladder. The
+# first scheduled wait is BASE; each further consecutive round multiplies by
+# FACTOR and is capped at MAX (never unbounded, never zero-tight-loop).
+EVIDENCE_REMEDIATION_BACKOFF_SECONDS = max(0.0, float(
+    _env("ANVIL_EVIDENCE_REMEDIATION_BACKOFF_SECONDS", "30")))
+EVIDENCE_REMEDIATION_BACKOFF_FACTOR = max(1.0, float(
+    _env("ANVIL_EVIDENCE_REMEDIATION_BACKOFF_FACTOR", "2")))
+EVIDENCE_REMEDIATION_MAX_BACKOFF_SECONDS = max(
+    EVIDENCE_REMEDIATION_BACKOFF_SECONDS,
+    float(_env("ANVIL_EVIDENCE_REMEDIATION_MAX_BACKOFF_SECONDS", "1800")))
 
 # v1.84 mention delivery outbox：调度器按退避唤醒未被请求内消费的投递。
 # 最多尝试次数与每次失败后的等待秒数（逗号分隔，缺省 30s/2m/10m）。
@@ -534,11 +590,6 @@ DISPATCH_RETURN_MAX_ATTEMPTS = int(
     _env("ANVIL_DISPATCH_RETURN_MAX_ATTEMPTS", "5"))
 DISPATCH_RETURN_WAIT_SECONDS = float(
     _env("ANVIL_DISPATCH_RETURN_WAIT_SECONDS", "900"))
-# #303 派遣决策接缝（影子优先）。关闭时只审计/展示决策，不改变派遣与认领行为；
-# 打开后才按决策拒绝新的派遣/认领。
-DISPATCH_CIRCUIT_BREAKER = _env(
-    "ANVIL_DISPATCH_CIRCUIT_BREAKER", "0").strip().lower() in (
-        "1", "true", "yes", "on")
 # 连续瞬态失败的退避曲线（秒）：2m / 5m / 10m / 30m；达到阈值后按曲线打开熔断。
 DISPATCH_TRANSIENT_BACKOFF_SECONDS = tuple(
     float(x) for x in _env(
@@ -664,8 +715,8 @@ KNOWLEDGE_BINDING_GAP = float(_env("ANVIL_KNOWLEDGE_BINDING_GAP", "0.15"))
 # 共享经验软阈值：只统计 approved + active + ready；达到后仅提示复审，不阻断批准。
 SHARED_LESSON_SOFT_CAP = int(_env("ANVIL_SHARED_LESSON_SOFT_CAP", "80"))
 # 共享经验检索模式：legacy（旧选法）| shadow（注入旧结果、记录新候选）| relevance（注入新结果）。
-# 首版默认 shadow；人工对比候选集后仅改配置即可切到 relevance。
-LESSON_RETRIEVAL_MODE = _env("ANVIL_LESSON_RETRIEVAL_MODE", "shadow").strip().lower()
+# v1.88.0 默认 relevance（作用域/质量门修好后默认开启）；设为 shadow/legacy 可回滚。
+LESSON_RETRIEVAL_MODE = _env("ANVIL_LESSON_RETRIEVAL_MODE", "relevance").strip().lower()
 LESSON_RETRIEVAL_LIMIT = int(_env("ANVIL_LESSON_RETRIEVAL_LIMIT", "4"))
 LESSON_RETRIEVAL_BUDGET_CHARS = int(
     _env("ANVIL_LESSON_RETRIEVAL_BUDGET_CHARS", "1500"))
@@ -676,11 +727,12 @@ LESSON_RETRIEVAL_MIN_SCORE = float(
 LESSON_RETRIEVAL_EVENT_RETENTION_DAYS = int(
     _env("ANVIL_LESSON_RETRIEVAL_EVENT_RETENTION_DAYS", "30"))
 # 共享经验整合（#322 L2）：shadow 只做决策与审计，enforce 才会由薄 apply 写库。
-# 回滚方式：环境变量 ANVIL_LESSON_CONSOLIDATION_MODE=shadow + 重启。
+# v1.88.0 默认 enforce（作用域/质量门修好后默认开启）；回滚方式：
+# 环境变量 ANVIL_LESSON_CONSOLIDATION_MODE=shadow + 重启。
 # 不登记到 services.features.FLAGS：该表只接受布尔开关，而这里是
 # shadow|enforce 字符串模式，布尔转换会把模式误写成 True/False。
 LESSON_CONSOLIDATION_MODE = _env(
-    "ANVIL_LESSON_CONSOLIDATION_MODE", "shadow").strip().lower()
+    "ANVIL_LESSON_CONSOLIDATION_MODE", "enforce").strip().lower()
 # 工具页「功能开关」的动态布尔镜像：默认跟随上面的环境变量模式；开关切换时
 # features 会同步回 LESSON_CONSOLIDATION_MODE，避免两个来源分叉。
 LESSON_CONSOLIDATION_ENFORCE = (
@@ -732,8 +784,9 @@ PLANNING_V2 = _env("ANVIL_PLANNING_V2", "1") != "0"
 CLARIFY_ROUNDS_ANY_MENTION = PLANNING_V2 and _env(
     "ANVIL_CLARIFY_ROUNDS_ANY_MENTION", "0") == "1"
 
-# v1.50 角色 RSI：默认全关，按角色试点后开启（见 docs/v1.50-role-rsi.md）。
-ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "0") == "1"
+# v1.50 角色 RSI：v1.88.0 起默认开启（仍需角色 definition.rsi.enabled）；
+# 设置为 ANVIL_ROLE_RSI=0 可整体回滚。
+ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "1") == "1"
 # v1.85 ticket 03: shadow role execution evaluation (compute + persist).
 # Default off; opening it never changes task status or review behavior.
 ROLE_EVALUATION_ENABLED = _env("ANVIL_ROLE_EVALUATION", "0") == "1"
@@ -757,7 +810,6 @@ ROLE_EVALUATION_RSI_EVIDENCE = _env(
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
     "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "0") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"
-ROLE_RSI_EVALUATION = _env("ANVIL_ROLE_RSI_EVALUATION", "0") == "1"
 # v1.85: every human-approval RSI candidate must carry a promote verdict from
 # the automatic evaluator. Auto-enqueue is on by default; the suite is the
 # hidden replay set used for the comparison.
@@ -777,7 +829,6 @@ ROLE_RSI_LOCK_STRATEGY = _env("ANVIL_ROLE_RSI_LOCK_STRATEGY", "0") == "1"
 # entries refuse Strategy edits until a human explicitly enables it (#333).
 ROLE_RSI_STRATEGY_PUBLISHING = _env(
     "ANVIL_ROLE_RSI_STRATEGY_PUBLISHING", "0") == "1"
-ROLE_RSI_REPLAY_L2 = _env("ANVIL_ROLE_RSI_REPLAY_L2", "0") == "1"
 ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS = int(
     _env("ANVIL_ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS", "2"))
 # v1.85.1 #336: completion-path RSI overhead budget (p95, milliseconds).
@@ -815,8 +866,6 @@ AUX_FRESH_CONTEXT = _env("ANVIL_AUX_FRESH_CONTEXT", "1") != "0"
 # v1.30 频道/任务知识作用域。频道知识默认关闭，先按试点指标验证。
 CHANNEL_KNOWLEDGE_ENABLED = _env("ANVIL_CHANNEL_KNOWLEDGE", "0") == "1"
 CHANNEL_KNOWLEDGE_CIC_CHARS = int(_env("ANVIL_CHANNEL_KNOWLEDGE_CIC_CHARS", "1200"))
-CHANNEL_KNOWLEDGE_PLANNING_CHARS = int(
-    _env("ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS", "2200"))
 TASK_KNOWLEDGE_ENABLED = _env("ANVIL_TASK_KNOWLEDGE", "1") != "0"
 
 # Phase 0：任务工作空间 / 延迟投影 / 上下文清单 / 角色准则。
@@ -831,13 +880,6 @@ CONTEXT_MANIFEST_ENABLED = _env("ANVIL_CONTEXT_MANIFEST", "1") != "0"
 # 易变的任务/频道/主题知识、笔记、经验与任务正文改由 Context Packet 与唤醒增量投递，
 # 保证 prompt cache 前缀在会话内字节稳定。默认关闭（保守上线），关闭即恢复旧投影。
 PROJECTION_STABLE_ONLY = _env("ANVIL_PROJECTION_STABLE_ONLY", "0") == "1"
-# 单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。
-CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
-    "ANVIL_CONTEXT_ASSEMBLER_V2", "1") != "0"
-# #373：已有 Native Session 的非阶段 run（task/findings）热唤醒只发增量
-# （wake note / 未读 / 状态），不再重发通用协议、任务正文与时间线。默认开启，
-# 设为 0 可回退到旧的完整 prompt 路径。
-WARM_DELTA_GENERIC = _env("ANVIL_WARM_DELTA_GENERIC", "1") != "0"
 # #377：每次唤醒在上下文末尾注入 5 行进度便签（目标/已完成/下一步/阻塞/文件），
 # 并从任务状态重建后写入 notes 存储，使轮换/换会话后仍可恢复。默认关闭（先
 # shadow）；设 ANVIL_RECITATION=1 开启，设为 0 即回退到 v1.86 的唤醒布局。
@@ -862,24 +904,19 @@ MEMORY_L2_ITEM_TOKEN_BUDGET = int(
 LOOP_CARRY_SUMMARY = _env("ANVIL_LOOP_CARRY_SUMMARY", "0") == "1"
 LOOP_CARRY_SUMMARY_MAX_TOKENS = int(
     _env("ANVIL_LOOP_CARRY_SUMMARY_MAX_TOKENS", "500"))
-# v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。
-# 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。
-CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
 # 恢复会话 handoff 预算：按最新事件反向选取，条目与总字符双上限。
 CONTEXT_HANDOFF_MAX_ITEMS = max(
     1, int(_env("ANVIL_CONTEXT_HANDOFF_MAX_ITEMS", "10")))
 CONTEXT_HANDOFF_MAX_CHARS = max(
     120, int(_env("ANVIL_CONTEXT_HANDOFF_MAX_CHARS", "2000")))
-# v1.8x #291：显式验收步骤（accepts_task）。默认关闭：批准终止 decision 步骤
-# 仍按旧路径收口到任务级最终评审。
-ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"
-# #337 migration switch: pinned snapshot read path. Publish an initial snapshot
-# for each Role (#331) before enabling; then every run resolves and records one
+# v1.88.0 #481: accepts_task dual path removed; final review is unified as
+# independent verifier acceptance -> human final review.
+# #337/#484: pinned snapshot read path. Every run resolves and records one
 # published snapshot at creation and fails closed if it is missing or its
-# digest does not match. Default off: unmigrated deployments keep the current
-# live-file read path.
+# digest does not match. Default on in v1.88.0; set ANVIL_ROLE_SNAPSHOT_PINNING=0
+# only as a rollback switch. Existing unpinned records are migration-only.
 ROLE_SNAPSHOT_PINNING_ENABLED = _env(
-    "ANVIL_ROLE_SNAPSHOT_PINNING", "0") == "1"
+    "ANVIL_ROLE_SNAPSHOT_PINNING", "1") == "1"
 # #345: a published snapshot stores a bounded retrieval index of the Role's
 # notes and the shared lessons visible to it. The cap keeps snapshot storage
 # bounded on very large knowledge bases; rows are ordered deterministically and

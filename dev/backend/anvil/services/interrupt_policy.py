@@ -6,25 +6,32 @@ task/workflow/run/finding/packet facts itself and returns an
 :class:`InterruptDecision`. It never executes recovery and never changes
 business state.
 
-Rule order (v1)
----------------
+Rule order (v2, #479)
+---------------------
 1. task missing -> ``ask`` / ``task_missing``.
 2. an unresolved workflow/step/run/finding/packet reference (or any read error)
    -> ``ask`` / ``policy_insufficient_facts`` (fail open).
 3. collect substantive gating facts: ``irreversible_action``, ``high_risk``,
    ``core_deliverable`` and packet escalation triggers.
 4. gating -> ``decide`` only when the producer asked for ``decide``, else
-   ``ask``; the first gating fact is the reason.
-5. no gating -> first available recovery candidate -> ``local_recovery``.
-6. no gating and no available recovery -> if recovery candidates were offered
-   they are exhausted and the request fails open to ``ask`` /
-   ``recovery_exhausted``; with no candidates at all it falls back to
-   ``notify`` / ``no_escalation_required`` (an explicit ``ask``/``decide`` is
-   downgraded).
+   ``ask``; the first gating fact is the reason. Only real gating facts
+   escalate a human.
+5. no gating -> first available recovery candidate:
+   * ``retry`` / ``replan`` -> ``local_recovery``;
+   * ``negotiate`` (a responsible non-self role exists) -> ``peer_negotiation``
+     with the target role in ``peer_role``.
+6. no gating and no available recovery:
+   * an L2 ``mention`` whose recovery budget is spent or has no run/step
+     context downgrades to ``notify`` / ``recovery_exhausted`` — execution-time
+     non-gating help never creates a blocking human todo;
+   * formal producers (``replan`` / ``workflow_revision``) keep
+     ``ask`` / ``recovery_exhausted`` so their human gate stays intact;
+   * with no candidates at all it falls back to ``notify`` /
+     ``no_escalation_required`` (an explicit ``ask``/``decide`` is downgraded).
 7. the policy never raises a request to ``decide`` on its own.
 
 Budget exhaustion is therefore not a human-gating fact: it never justifies a
-formal decision by itself, but it also never silently drops an interruption.
+formal decision or a blocking L2 todo by itself.
 
 Hints are producer self-reports and can only escalate: only ``irreversible``,
 ``core_deliverable`` and ``risk_level`` are honoured, a true hint may add a
@@ -33,10 +40,11 @@ values stay unknown (fail open).
 
 Boundaries
 ----------
-Acceptance approval, final task review, finding confirm/false-positive and
-task cancel/reopen/delete are protected human-only actions and deliberately
-have no ``InterruptKind`` here. The policy does not drive the mention/slice/
-finding state machines and does not write ``decision_requests``.
+Acceptance approval, brief confirmation, draft approval, final task review,
+finding confirm/false-positive and task cancel/reopen/delete are protected
+human-only gates and deliberately have no ``InterruptKind`` here. The policy
+does not drive the mention/slice/finding state machines and does not write
+``decision_requests``.
 """
 from __future__ import annotations
 
@@ -51,7 +59,7 @@ from ..util import ConflictError
 from . import decision_packet, ledger
 
 # Bump when the decision matrix changes; recorded on every decision/audit.
-POLICY_VERSION = "v1"
+POLICY_VERSION = "v2"
 
 # Producer self-report keys the policy is willing to honour (escalate only).
 HINT_KEYS = frozenset({"irreversible", "core_deliverable", "risk_level"})
@@ -72,6 +80,7 @@ class InterruptStrength(str, Enum):
 
 class InterruptDisposition(str, Enum):
     LOCAL_RECOVERY = "local_recovery"
+    PEER_NEGOTIATION = "peer_negotiation"
     NOTIFY = "notify"
     ASK = "ask"
     DECIDE = "decide"
@@ -80,6 +89,11 @@ class InterruptDisposition(str, Enum):
 class RecoveryAction(str, Enum):
     RETRY = "retry"
     REPLAN = "replan"
+    NEGOTIATE = "negotiate"
+
+
+# Pseudo senders that are never a role to negotiate with.
+_NON_PEER_ROLES = frozenset({"", "human", "system", "workflow"})
 
 
 @dataclass(frozen=True)
@@ -97,6 +111,7 @@ class InterruptRequest:
     message: str = ""
     hints: Mapping[str, Any] = field(default_factory=dict)
     recovery_candidates: tuple[RecoveryAction, ...] = ()
+    actor_role: str | None = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +121,7 @@ class InterruptDecision:
     reason: str
     evidence: dict
     policy_version: str
+    peer_role: str | None = None
 
 
 class _InsufficientFacts(Exception):
@@ -123,13 +139,16 @@ def _value(value: Any) -> Any:
 
 def _decision(disposition: InterruptDisposition,
               recovery: RecoveryAction | None, reason: str,
-              evidence: dict) -> InterruptDecision:
+              evidence: dict, *, peer_role: str | None = None) -> InterruptDecision:
+    if peer_role is not None:
+        evidence = {**evidence, "peer_role": peer_role}
     return InterruptDecision(
         disposition=disposition,
         recovery=recovery,
         reason=reason,
         evidence=dict(evidence),
         policy_version=POLICY_VERSION,
+        peer_role=peer_role,
     )
 
 
@@ -145,6 +164,7 @@ def _base_evidence(request: InterruptRequest) -> dict:
         "run_id": request.run_id,
         "finding_id": request.finding_id,
         "packet_id": request.packet_id,
+        "actor_role": request.actor_role,
         "gating_facts": [],
         "recovery_candidates": [],
     }
@@ -324,7 +344,49 @@ def _replan_available(step: dict | None) -> tuple[bool, str, dict]:
     return False, "replan_already_used", {"count": count}
 
 
-def _availability(request: InterruptRequest, step: dict | None, run: dict | None,
+def _negotiation_target(conn: sqlite3.Connection, request: InterruptRequest,
+                        step: dict | None, run: dict | None
+                        ) -> tuple[bool, str, dict]:
+    """Find a responsible non-self role the sender should negotiate with.
+
+    Order: the step verifier/reviewer, task planner, task reviewers, then the
+    task roster (assignees / legacy assignee). Pseudo senders and the sender's
+    own role are skipped. No role row lookup is required: historical rosters and
+    onboarding (``cindy``) are valid negotiation targets.
+    """
+    actor = (str(request.actor_role or "").strip()
+             or str((run or {}).get("role_slug") or "").strip())
+    candidates: list[Any] = []
+    if step is not None:
+        candidates.extend([step.get("reviewer"), step.get("verifier_role")])
+    task_row = conn.execute(
+        "SELECT planner, assignee FROM tasks WHERE id=?",
+        (request.task_id,)).fetchone()
+    if task_row is not None:
+        candidates.append(task_row["planner"])
+    candidates.extend(
+        row["role_slug"] for row in conn.execute(
+            "SELECT role_slug FROM task_reviewers WHERE task_id=? "
+            "ORDER BY added_at, rowid", (request.task_id,)).fetchall())
+    candidates.extend(
+        row["role_slug"] for row in conn.execute(
+            "SELECT role_slug FROM task_assignees WHERE task_id=? "
+            "ORDER BY joined_at, rowid", (request.task_id,)).fetchall())
+    if task_row is not None:
+        candidates.append(task_row["assignee"])
+    seen: set[str] = set()
+    for raw in candidates:
+        slug = str(raw or "").strip()
+        if (not slug or slug in _NON_PEER_ROLES or slug == actor
+                or slug in seen):
+            continue
+        seen.add(slug)
+        return True, "peer_negotiation_available", {"peer_role": slug}
+    return False, "peer_negotiation_unavailable", {}
+
+
+def _availability(conn: sqlite3.Connection, request: InterruptRequest,
+                  step: dict | None, run: dict | None,
                   raw_action: Any) -> tuple[RecoveryAction | None, bool, str, dict]:
     try:
         action = (raw_action if isinstance(raw_action, RecoveryAction)
@@ -336,6 +398,10 @@ def _availability(request: InterruptRequest, step: dict | None, run: dict | None
         return action, available, reason, {"checks": checks}
     if action == RecoveryAction.REPLAN:
         available, reason, detail = _replan_available(step)
+        return action, available, reason, detail
+    if action == RecoveryAction.NEGOTIATE:
+        available, reason, detail = _negotiation_target(
+            conn, request, step, run)
         return action, available, reason, detail
     return action, False, "unknown_recovery_action", {}
 
@@ -376,9 +442,10 @@ def _evaluate(conn: sqlite3.Connection,
 
     candidate_results: list[dict] = []
     first_available: RecoveryAction | None = None
+    first_detail: dict = {}
     for raw_action in request.recovery_candidates:
         action, available, reason, detail = _availability(
-            request, step, run, raw_action)
+            conn, request, step, run, raw_action)
         candidate_results.append({
             "action": _value(action) if action is not None else str(_value(raw_action)),
             "available": available,
@@ -387,6 +454,7 @@ def _evaluate(conn: sqlite3.Connection,
         })
         if available and first_available is None and action is not None:
             first_available = action
+            first_detail = detail
 
     exhausted = bool(request.recovery_candidates) and first_available is None
 
@@ -403,12 +471,23 @@ def _evaluate(conn: sqlite3.Connection,
         return _decision(disposition, None, gating[0], evidence)
 
     if first_available is not None:
+        if first_available is RecoveryAction.NEGOTIATE:
+            return _decision(
+                InterruptDisposition.PEER_NEGOTIATION,
+                RecoveryAction.NEGOTIATE,
+                "peer_negotiation_available",
+                evidence,
+                peer_role=first_detail.get("peer_role"),
+            )
         return _decision(InterruptDisposition.LOCAL_RECOVERY, first_available,
                          "local_recovery_available", evidence)
 
     if exhausted:
-        # Local recovery was attempted but its budget is spent. Ask rather
-        # than silently downgrade to a notification.
+        # #479: execution-time non-gating L2 help never becomes a blocking
+        # human todo. Replan/revision producers keep their formal human gate.
+        if request.kind is InterruptKind.MENTION:
+            return _decision(InterruptDisposition.NOTIFY, None,
+                             "recovery_exhausted", evidence)
         return _decision(InterruptDisposition.ASK, None,
                          "recovery_exhausted", evidence)
 
@@ -430,6 +509,19 @@ def local_recovery_error(decision: InterruptDecision, *, prefix: str,
     return ConflictError(f"{prefix}: {action} {suffix}".strip())
 
 
+def peer_negotiation_error(decision: InterruptDecision, *, prefix: str,
+                           suffix: str) -> ConflictError | None:
+    """Return the actionable 409-style error for a ``peer_negotiation`` outcome.
+
+    The role should mention/negotiate with the named responsible role (or retry
+    locally) instead of interrupting a human for non-gating help.
+    """
+    if decision.disposition is not InterruptDisposition.PEER_NEGOTIATION:
+        return None
+    peer = decision.peer_role or "the responsible role"
+    return ConflictError(f"{prefix}: negotiate {peer} {suffix}".strip())
+
+
 def record_interrupt_decision(conn: sqlite3.Connection,
                               request: InterruptRequest,
                               decision: InterruptDecision) -> None:
@@ -447,6 +539,7 @@ def record_interrupt_decision(conn: sqlite3.Connection,
             "disposition": _value(decision.disposition),
             "recovery_action": _value(decision.recovery)
             if decision.recovery is not None else None,
+            "peer_role": decision.peer_role,
             "reason": decision.reason,
             "policy_version": decision.policy_version,
             "evidence": dict(decision.evidence),

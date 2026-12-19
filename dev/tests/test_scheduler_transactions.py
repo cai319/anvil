@@ -154,3 +154,113 @@ def test_tick_is_not_blocked_by_daily_backup(tmp_path, monkeypatch):
     finally:
         release.set()
         sched.stop()
+
+
+# ---------------------------------------------------------------------------
+# #470: phase/commit failure keeps the dirty marker and retries next tick
+# ---------------------------------------------------------------------------
+
+def _count_setting(db_path: str, key: str) -> int:
+    value = _read_setting(db_path, key)
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def test_failed_slow_phase_preserves_dirty_and_retries_next_tick(
+        tmp_path, monkeypatch):
+    from anvil import scheduler_dirty
+
+    env = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "SCHEDULER_SLOW_PHASE_INTERVAL", 15.0)
+    key = "reconcile.human_todo_sync"
+    calls = {"n": 0}
+
+    def phase(conn):
+        calls["n"] += 1
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at", ("phase.attempts", str(calls["n"]), _NOW))
+        if calls["n"] == 2:
+            raise RuntimeError("transient phase failure")
+
+    sched = Scheduler(env["db_path"], env["orch"])
+    clock = {"t": 0.0}
+    sched._monotonic = lambda: clock["t"]
+    sched._phase_domains = lambda conn: (
+        ("reconcile", (("human_todo_sync", lambda: phase(conn)),)),
+    )
+
+    sched.tick_once()  # baseline success at t=0
+    assert _read_setting(env["db_path"], "phase.attempts") == "1"
+    assert sched._phase_last_run[key] == 0.0
+
+    # A business write marks the slow phase dirty inside the cadence window.
+    conn = open_conn(env["db_path"])
+    try:
+        scheduler_dirty.mark(conn, key)
+        conn.commit()
+    finally:
+        conn.close()
+
+    clock["t"] = 5.0
+    sched.tick_once()
+    # The failed phase rolled back its partial write, did not advance the run
+    # marker, and kept the dirty flag for the next tick.
+    assert _read_setting(env["db_path"], "phase.attempts") == "1"
+    assert sched._phase_last_run[key] == 0.0
+    assert key in sched._dirty_phases
+    assert sched.last_tick_metrics["phase_failures"] == 1
+
+    clock["t"] = 10.0  # still inside the 15s cadence window
+    sched.tick_once()
+    # Dirty marker survived: the phase runs again and commits this time.
+    assert _read_setting(env["db_path"], "phase.attempts") == "3"
+    assert key in sched.last_phase_timings_ms
+    assert key in sched.last_tick_metrics["dirty_phases"]
+    assert key not in sched._dirty_phases
+    assert sched._phase_last_run[key] == 10.0
+
+
+def test_commit_failure_rolls_back_and_retries_dirty_phase_next_tick(
+        tmp_path, monkeypatch):
+    import anvil.scheduler as scheduler_module
+    from tests.runtime_model.faults import FaultInjector
+
+    env = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "SCHEDULER_SLOW_PHASE_INTERVAL", 15.0)
+    faults = FaultInjector()
+    faults.fail_commit(times=1)
+    real_open = scheduler_module.open_conn
+
+    def faulty_open(path, *, pooled=False):
+        return faults.wrap(real_open(path, pooled=pooled))
+
+    monkeypatch.setattr(scheduler_module, "open_conn", faulty_open)
+    key = "reconcile.human_todo_sync"
+
+    def phase(conn):
+        _insert_setting(conn, "phase.commit")
+
+    sched = Scheduler(env["db_path"], env["orch"])
+    clock = {"t": 0.0}
+    sched._monotonic = lambda: clock["t"]
+    sched._phase_domains = lambda conn: (
+        ("reconcile", (("human_todo_sync", lambda: phase(conn)),)),
+    )
+
+    sched.tick_once()
+    assert faults.fired == 1
+    assert _read_setting(env["db_path"], "phase.commit") is None
+    assert sched.last_tick_metrics["phase_failures"] == 1
+    assert key in sched._dirty_phases
+    assert key not in sched._phase_last_run
+
+    clock["t"] = 5.0
+    sched.tick_once()
+    assert _read_setting(env["db_path"], "phase.commit") == "1"
+    assert sched.last_tick_metrics["phase_failures"] == 0
+    assert key in sched.last_phase_timings_ms
+    assert key not in sched._dirty_phases

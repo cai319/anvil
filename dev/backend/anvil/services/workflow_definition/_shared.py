@@ -101,17 +101,13 @@ def _loop_body_issue_conflict(where: str, issue: dict) -> ConflictError:
     if code == "invalid_subagent_hint":
         return ConflictError(
             f"{where}.subagent_hint must be a JSON boolean (true|false)")
+    if code == "accepts_task_removed":
+        return ConflictError(
+            f"{where}: accepts_task has been removed; use an independent "
+            "verifier_role and human final review")
     if code == "accepts_task_loop_body":
         return ConflictError(
             f"{where}: accepts_task is not allowed inside a loop body")
-    if code == "accepts_task_boolean":
-        return ConflictError(f"{where}.accepts_task must be a boolean")
-    if code == "accepts_task_requires_decision":
-        return ConflictError(
-            f"{where}: accepts_task requires a decision step")
-    if code == "accepts_task_authority":
-        return ConflictError(
-            f"{where}: accepts_task requires human or joint authority")
     if code == "ai_gate":
         return ConflictError(f"{where}: a gate cannot use ai authority")
     if code == "decision_gate_conflict":

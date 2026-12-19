@@ -1,0 +1,794 @@
+{
+  "version": 1,
+  "description": "Metadata for generated OpenAPI reference docs (#485). Tags map OpenAPI tag groups; state transitions reference the single-source status vocabulary in anvil/status_vocab.py; idempotency and example overrides are keyed by operationId and drift-checked against the generated spec.",
+  "tags": {
+    "actions": {
+      "title": "Actions（动作卡）",
+      "description": "可操作动作卡片的审批、驳回与查询；动作完成后推进对应对象状态。"
+    },
+    "agent-inbox": {
+      "title": "Agent Inbox（角色收件箱）",
+      "description": "角色自身的收件箱读取与游标提交；游标推进是幂等的。"
+    },
+    "board": {
+      "title": "Board（规划草案板）",
+      "description": "Cindy 规划草案的列表、校验、审批、驳回与落板；审批生成 Workflow。"
+    },
+    "check-jobs": {
+      "title": "Check Jobs（检查作业）",
+      "description": "证据/检查类沙箱作业的创建、审批、取消与产物读取。"
+    },
+    "context-slots": {
+      "title": "Context Slots（上下文槽）",
+      "description": "任务/角色的持久会话上下文槽绑定、决策、列表与回收。"
+    },
+    "evaluations": {
+      "title": "Evaluations（执行评分）",
+      "description": "角色执行评分的只读查询与可选人工校准注释。"
+    },
+    "event-log": {
+      "title": "Event Log（事件账本）",
+      "description": "统一事件账本的分页读取与统计；只读投影。"
+    },
+    "events": {
+      "title": "Events（实时事件流）",
+      "description": "SSE 实时事件订阅与连接状态；流式端点不使用 JSON 响应。"
+    },
+    "evidence-release": {
+      "title": "Evidence Release（验收证据）",
+      "description": "候选版本登记、验收证据记录、发布与放行校验；Acceptance Evidence 由引擎记录并绑定候选版本/获批修订/验收规则，验证者须独立于执行者，交付件变化使旧证据失效。"
+    },
+    "features": {
+      "title": "Features（功能开关）",
+      "description": "运行时功能开关的读取、切换与恢复默认；默认值来自环境配置。"
+    },
+    "findings": {
+      "title": "Findings（问题板）",
+      "description": "问题发现项的创建、确认、驳回、撤回与批量确认。"
+    },
+    "governance": {
+      "title": "Governance（治理与指标）",
+      "description": "预算、令牌、冻结、指标、运行态熔断与调度决策等治理读模型。"
+    },
+    "human-todos": {
+      "title": "Human Todos（人工待办）",
+      "description": "统一人类待办的读取、确认与解决；收件箱是人类待办的展示投影。"
+    },
+    "inbox": {
+      "title": "Inbox（人类收件箱）",
+      "description": "人类 L1/L2 决策收件箱的聚合读取与已阅确认；L4 通知不进入收件箱。"
+    },
+    "jobs": {
+      "title": "Jobs（后台作业）",
+      "description": "统一后台长作业的提交、查询与重试；支持 idempotency_key 幂等提交。"
+    },
+    "knowledge-repos": {
+      "title": "Knowledge Repos（主题知识库）",
+      "description": "主题知识库及知识卡片的增删改查、检索、审批与质量处理。"
+    },
+    "memory": {
+      "title": "Memory（记忆与知识）",
+      "description": "角色/任务/共享笔记、经验、提案与会话重置。"
+    },
+    "mentions": {
+      "title": "Mentions（提及与回复）",
+      "description": "任务内提及的回复、编辑与撤回。"
+    },
+    "operations": {
+      "title": "Operations（运维操作）",
+      "description": "运维状态、启停、审批与角色版本回滚等人类操作。"
+    },
+    "planning-feedback": {
+      "title": "Planning Feedback（规划反馈）",
+      "description": "规划异常的读取、状态更新与上下文适配反馈。"
+    },
+    "poc-jobs": {
+      "title": "PoC Jobs（PoC 作业）",
+      "description": "PoC 验证作业的创建、审批、取消、日志与证据读取。"
+    },
+    "reminders": {
+      "title": "Reminders（提醒）",
+      "description": "定时/事件提醒的增删改查与触发记录。"
+    },
+    "roles": {
+      "title": "Roles（角色）",
+      "description": "角色画像、运行时绑定、版本发布/回滚、会话与评估入口。"
+    },
+    "rsi": {
+      "title": "RSI（角色演化）",
+      "description": "角色复盘、候选晋级/拒绝、评估状态与基线回填。"
+    },
+    "runs": {
+      "title": "Runs（运行）",
+      "description": "角色 Run 的手动启动、查询、重启、重置、上下文包与可见性投影。"
+    },
+    "runtime-proposals": {
+      "title": "Runtime Proposals（运行时提案）",
+      "description": "运行时问题提案的创建、证据追加、流转与导出。"
+    },
+    "runtimes": {
+      "title": "Runtimes（运行时定义）",
+      "description": "运行时定义的注册、自检与列表查询。"
+    },
+    "sandbox": {
+      "title": "Sandbox（执行沙箱）",
+      "description": "执行沙箱状态与自检端点；仅人类 token 可用。"
+    },
+    "system": {
+      "title": "System（系统元信息）",
+      "description": "系统元信息、版本兼容面与运维健康检查。"
+    },
+    "tasks": {
+      "title": "Tasks（任务）",
+      "description": "任务创建、生命周期、澄清简报、工作流、委派/派遣、问题板与时间线。"
+    },
+    "tooling": {
+      "title": "Tooling（工具治理）",
+      "description": "技能/MCP 导入、工具预设、问题跟踪器设置与异步测试。"
+    },
+    "workflow": {
+      "title": "Workflow（工作流）",
+      "description": "工作流定义、步骤/Slice 推进、修订审批、暂停/终止与上下文包。"
+    },
+    "workflow-templates": {
+      "title": "Workflow Templates（工作流模板）",
+      "description": "模板的增删改查、版本迁移与回滚。"
+    },
+    "workspaces": {
+      "title": "Workspaces（工作空间）",
+      "description": "任务工作空间文件、知识条目与冲突解决。"
+    }
+  },
+  "state_transitions": [
+    {
+      "entity": "task",
+      "vocab": "TASK_STATUSES",
+      "tags": [
+        "tasks",
+        "inbox",
+        "board"
+      ],
+      "description": "任务生命周期（审批与执行门禁由服务层校验）。",
+      "transitions": [
+        {
+          "from": "todo",
+          "to": "in_progress",
+          "trigger": "claim / workflow step starts / planning starts"
+        },
+        {
+          "from": "in_progress",
+          "to": "in_review",
+          "trigger": "submit (workflow steps complete)"
+        },
+        {
+          "from": "in_review",
+          "to": "done",
+          "trigger": "final review approve / acceptance"
+        },
+        {
+          "from": "in_review",
+          "to": "in_progress",
+          "trigger": "final review reject (rework)"
+        },
+        {
+          "from": "todo",
+          "to": "closed",
+          "trigger": "cancel / manual close"
+        },
+        {
+          "from": "in_progress",
+          "to": "closed",
+          "trigger": "cancel / manual close"
+        },
+        {
+          "from": "in_review",
+          "to": "closed",
+          "trigger": "cancel / manual close"
+        },
+        {
+          "from": "closed",
+          "to": "todo",
+          "trigger": "reopen"
+        }
+      ]
+    },
+    {
+      "entity": "run",
+      "vocab": "RUN_STATUSES",
+      "tags": [
+        "runs",
+        "workflow"
+      ],
+      "description": "Run 执行状态；suspended 表示等待下一条消息而非失败。",
+      "transitions": [
+        {
+          "from": "created",
+          "to": "projecting",
+          "trigger": "delivery starts"
+        },
+        {
+          "from": "projecting",
+          "to": "running",
+          "trigger": "runtime process started"
+        },
+        {
+          "from": "running",
+          "to": "suspended",
+          "trigger": "turn ended / waiting for input"
+        },
+        {
+          "from": "suspended",
+          "to": "running",
+          "trigger": "next delivery / wake"
+        },
+        {
+          "from": "running",
+          "to": "submitted",
+          "trigger": "agent submits"
+        },
+        {
+          "from": "submitted",
+          "to": "reviewing",
+          "trigger": "review starts"
+        },
+        {
+          "from": "running",
+          "to": "completed",
+          "trigger": "successful completion"
+        },
+        {
+          "from": "running",
+          "to": "failed",
+          "trigger": "terminal failure"
+        },
+        {
+          "from": "suspended",
+          "to": "failed",
+          "trigger": "watchdog timeout / failure"
+        },
+        {
+          "from": "created",
+          "to": "abandoned",
+          "trigger": "ttl cleanup / stale run"
+        },
+        {
+          "from": "suspended",
+          "to": "abandoned",
+          "trigger": "idle ttl cleanup"
+        }
+      ]
+    },
+    {
+      "entity": "workflow",
+      "vocab": "WORKFLOW_STATUSES",
+      "tags": [
+        "workflow",
+        "board"
+      ],
+      "description": "Workflow 行状态；草案审批状态保存在 board_drafts。",
+      "transitions": [
+        {
+          "from": "running",
+          "to": "done",
+          "trigger": "all slices approved/skipped and no pending waits"
+        },
+        {
+          "from": "running",
+          "to": "terminated",
+          "trigger": "human terminate / cancel"
+        }
+      ]
+    },
+    {
+      "entity": "workflow_step",
+      "vocab": "WORKFLOW_STEP_STATUSES",
+      "tags": [
+        "workflow"
+      ],
+      "description": "Step/Slice 持久化状态（canonical 为 workflow_slices.status，workflow_steps 是同事务兼容投影）；ready/Blocked(reason) 由 readiness 纯函数派生，不落库。",
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "running",
+          "trigger": "scheduler dispatch"
+        },
+        {
+          "from": "running",
+          "to": "submitted",
+          "trigger": "agent submit"
+        },
+        {
+          "from": "submitted",
+          "to": "approved",
+          "trigger": "review approve"
+        },
+        {
+          "from": "submitted",
+          "to": "rejected",
+          "trigger": "review reject (legacy read compatibility)"
+        },
+        {
+          "from": "submitted",
+          "to": "failed",
+          "trigger": "verification failed"
+        },
+        {
+          "from": "running",
+          "to": "failed",
+          "trigger": "technical/semantic failure"
+        },
+        {
+          "from": "pending",
+          "to": "skipped",
+          "trigger": "human skip / cancelled downstream"
+        },
+        {
+          "from": "failed",
+          "to": "pending",
+          "trigger": "recovery retry / rework"
+        }
+      ]
+    },
+    {
+      "entity": "cycle",
+      "vocab": "CYCLE_STATUSES",
+      "tags": [
+        "workflow"
+      ],
+      "description": "Cycle 持久化状态；Split Plan 发布事务原子创建 published Cycle 与 Slices，planned/rejected 仅历史或防御读兼容；可执行性由 readiness 派生，不落库。",
+      "transitions": [
+        {
+          "from": "planned",
+          "to": "published",
+          "trigger": "Split Plan publish (atomic with Cycles + Slices)"
+        },
+        {
+          "from": "planned",
+          "to": "rejected",
+          "trigger": "Split Plan rejected or superseded before publish"
+        }
+      ]
+    },
+    {
+      "entity": "cycle_split_plan",
+      "vocab": "SPLIT_PLAN_STATUSES",
+      "tags": [
+        "workflow"
+      ],
+      "description": "Cycle Split Plan 生命周期（planned -> validated -> published/rejected）；发布为单事务且按 plan hash 幂等。",
+      "transitions": [
+        {
+          "from": "planned",
+          "to": "validated",
+          "trigger": "exact Loop Body coverage and constraints validated"
+        },
+        {
+          "from": "validated",
+          "to": "published",
+          "trigger": "publish transaction commits Cycles + Materials + Slices"
+        },
+        {
+          "from": "planned",
+          "to": "rejected",
+          "trigger": "validation rejected or superseded before publish"
+        },
+        {
+          "from": "validated",
+          "to": "rejected",
+          "trigger": "publish conflict or superseded by revised plan"
+        },
+        {
+          "from": "published",
+          "to": "rejected",
+          "trigger": "superseded by revised plan for the same Loop"
+        }
+      ]
+    },
+    {
+      "entity": "claim",
+      "vocab": "CLAIM_STATUSES",
+      "tags": [
+        "tasks"
+      ],
+      "description": "任务角色认领状态。",
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "working",
+          "trigger": "role starts work"
+        },
+        {
+          "from": "working",
+          "to": "submitted",
+          "trigger": "role submits claim"
+        },
+        {
+          "from": "submitted",
+          "to": "approved",
+          "trigger": "human approves"
+        },
+        {
+          "from": "submitted",
+          "to": "released",
+          "trigger": "claim released / rejected"
+        }
+      ]
+    },
+    {
+      "entity": "finding",
+      "vocab": "FINDING_STATUSES",
+      "tags": [
+        "findings",
+        "tasks"
+      ],
+      "description": "问题发现项状态；withdrawn 为作者撤回终态，不计入门禁。",
+      "transitions": [
+        {
+          "from": "draft",
+          "to": "submitted",
+          "trigger": "submit finding"
+        },
+        {
+          "from": "submitted",
+          "to": "confirmed",
+          "trigger": "reviewer confirms"
+        },
+        {
+          "from": "submitted",
+          "to": "false_positive",
+          "trigger": "reviewer marks false positive"
+        },
+        {
+          "from": "submitted",
+          "to": "changes_requested",
+          "trigger": "reviewer requests changes"
+        },
+        {
+          "from": "changes_requested",
+          "to": "submitted",
+          "trigger": "resubmit finding"
+        },
+        {
+          "from": "draft",
+          "to": "withdrawn",
+          "trigger": "author withdraws"
+        },
+        {
+          "from": "submitted",
+          "to": "withdrawn",
+          "trigger": "author withdraws"
+        }
+      ]
+    },
+    {
+      "entity": "background_job",
+      "vocab": "BACKGROUND_JOB_STATUSES",
+      "tags": [
+        "jobs"
+      ],
+      "description": "统一后台作业状态；终态不可逆。",
+      "transitions": [
+        {
+          "from": "queued",
+          "to": "running",
+          "trigger": "worker claims"
+        },
+        {
+          "from": "running",
+          "to": "succeeded",
+          "trigger": "handler returns"
+        },
+        {
+          "from": "running",
+          "to": "failed",
+          "trigger": "handler raises"
+        },
+        {
+          "from": "running",
+          "to": "timed_out",
+          "trigger": "timeout exceeded"
+        },
+        {
+          "from": "queued",
+          "to": "canceled",
+          "trigger": "cancel requested"
+        },
+        {
+          "from": "running",
+          "to": "canceled",
+          "trigger": "cancel requested"
+        }
+      ]
+    },
+    {
+      "entity": "sandbox_job",
+      "vocab": "SANDBOX_JOB_STATUSES",
+      "tags": [
+        "sandbox",
+        "poc-jobs",
+        "check-jobs"
+      ],
+      "description": "沙箱作业状态（PoC 与 check job 共用）。",
+      "transitions": [
+        {
+          "from": "queued",
+          "to": "waiting_approval",
+          "trigger": "requires human approval"
+        },
+        {
+          "from": "waiting_approval",
+          "to": "running",
+          "trigger": "human approves"
+        },
+        {
+          "from": "waiting_approval",
+          "to": "rejected",
+          "trigger": "human rejects"
+        },
+        {
+          "from": "queued",
+          "to": "running",
+          "trigger": "worker claims"
+        },
+        {
+          "from": "running",
+          "to": "succeeded",
+          "trigger": "job exits 0"
+        },
+        {
+          "from": "running",
+          "to": "failed",
+          "trigger": "job fails"
+        },
+        {
+          "from": "queued",
+          "to": "canceled",
+          "trigger": "cancel requested"
+        },
+        {
+          "from": "running",
+          "to": "canceled",
+          "trigger": "cancel requested"
+        }
+      ]
+    },
+    {
+      "entity": "role_runtime",
+      "vocab": "ROLE_RUNTIME_STATUSES",
+      "tags": [
+        "roles",
+        "runtimes",
+        "runs"
+      ],
+      "description": "常驻角色进程状态。",
+      "transitions": [
+        {
+          "from": "starting",
+          "to": "idle",
+          "trigger": "process ready"
+        },
+        {
+          "from": "idle",
+          "to": "busy",
+          "trigger": "run delivered"
+        },
+        {
+          "from": "busy",
+          "to": "idle",
+          "trigger": "turn completed / suspended"
+        },
+        {
+          "from": "starting",
+          "to": "dead",
+          "trigger": "startup failed"
+        },
+        {
+          "from": "idle",
+          "to": "dead",
+          "trigger": "process exit / idle release"
+        },
+        {
+          "from": "busy",
+          "to": "dead",
+          "trigger": "process crash"
+        }
+      ]
+    },
+    {
+      "entity": "mention",
+      "vocab": "MENTION_STATES",
+      "tags": [
+        "mentions",
+        "inbox",
+        "tasks"
+      ],
+      "description": "任务内 @human 提及生命周期状态。",
+      "transitions": [
+        {
+          "from": "live",
+          "to": "answered",
+          "trigger": "human/role replies"
+        },
+        {
+          "from": "live",
+          "to": "superseded",
+          "trigger": "newer mention or object terminal"
+        },
+        {
+          "from": "live",
+          "to": "suppressed",
+          "trigger": "terminal task/board state"
+        }
+      ]
+    },
+    {
+      "entity": "dispatch",
+      "vocab": "DISPATCH_STATUSES",
+      "tags": [
+        "tasks"
+      ],
+      "description": "任务派遣派生状态（task_dispatches 的读模型）。",
+      "transitions": [
+        {
+          "from": "none",
+          "to": "open",
+          "trigger": "child task created"
+        },
+        {
+          "from": "open",
+          "to": "return_ready",
+          "trigger": "child task done"
+        },
+        {
+          "from": "return_ready",
+          "to": "returning",
+          "trigger": "return delivery started"
+        },
+        {
+          "from": "returning",
+          "to": "returned",
+          "trigger": "parent acknowledged return"
+        },
+        {
+          "from": "returning",
+          "to": "no_return",
+          "trigger": "no parent delivery needed"
+        },
+        {
+          "from": "open",
+          "to": "cancelled",
+          "trigger": "dispatch cancelled"
+        }
+      ]
+    }
+  ],
+  "idempotency": {
+    "submit_job_route_api_v1_jobs_post": {
+      "kind": "keyed",
+      "description": "支持 `idempotency_key`（body 字段或 `Idempotency-Key` / `X-Idempotency-Key` 头）；相同 key 重复提交返回同一后台作业。"
+    },
+    "start_run_api_v1_runs_post": {
+      "kind": "idempotent",
+      "description": "按 (task_id, cycle_id, role_slug) 幂等：已有活跃 run 时直接返回它，不再 spawn 第二个进程。"
+    },
+    "ensure_onboarding_role_api_v1_roles_onboarding_ensure_post": {
+      "kind": "idempotent",
+      "description": "幂等确保内置任务助理 Cindy 存在；重复调用不会创建重复角色。"
+    },
+    "ack_inbox_item_api_v1_inbox_ack_post": {
+      "kind": "idempotent",
+      "description": "确认已读是状态幂等的；重复 ack 同一 item 结果一致。"
+    },
+    "ack_human_todo_api_v1_human_todos__todo_id__ack_post": {
+      "kind": "idempotent",
+      "description": "HumanTodo 确认是状态幂等的；重复调用保持已确认。"
+    },
+    "confirm_clarification_api_v1_tasks__tid__clarification_confirm_post": {
+      "kind": "idempotent",
+      "description": "同一简报版本重复确认幂等；版本已变化时返回 409。"
+    }
+  },
+  "examples": {
+    "submit_job_route_api_v1_jobs_post": {
+      "request": {
+        "kind": "role.generate",
+        "payload": {
+          "slug": "cindy",
+          "brief": "生成任务助理画像"
+        },
+        "idempotency_key": "role-generate-cindy"
+      }
+    },
+    "start_run_api_v1_runs_post": {
+      "request": {
+        "task_id": "T-1",
+        "role_slug": "coder",
+        "cycle_id": "C-1"
+      }
+    },
+    "ack_inbox_item_api_v1_inbox_ack_post": {
+      "request": {
+        "item_id": "todo-1"
+      }
+    }
+  },
+  "errors": {
+    "400": "请求格式或业务参数非法。",
+    "401": "缺少或无效的 `X-Anvil-Session` 人类会话令牌。",
+    "403": "身份无权执行该操作（例如 Agent token 调用人类专属端点）。",
+    "404": "目标对象不存在或对调用者不可见。",
+    "409": "状态冲突：对象当前状态不符合迁移前提（重复提交、已终态或门禁未满足）。错误信封 `error.code=conflict`，`error.action` 给出重试提示。",
+    "422": "请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。",
+    "429": "队列/配额或速率受限，可稍后重试。",
+    "500": "未处理的服务端错误。",
+    "503": "数据库繁忙或依赖暂不可用，响应可能带 `Retry-After`。"
+  },
+  "error_examples": [
+    {
+      "title": "统一错误信封（404：保留 detail，新增 error）",
+      "status": 404,
+      "body": {
+        "detail": "task not found",
+        "error": {
+          "code": "not_found",
+          "message": "task not found",
+          "status": 404,
+          "action": "Verify the resource id and that the resource exists."
+        }
+      }
+    },
+    {
+      "title": "结构化错误 detail（带稳定 error code 与 domain_code）",
+      "status": 409,
+      "body": {
+        "detail": {
+          "code": "strict_sandbox_unavailable",
+          "message": "strict sandbox is unavailable"
+        },
+        "error": {
+          "code": "conflict",
+          "message": "strict sandbox is unavailable",
+          "status": 409,
+          "action": "Refresh the resource state and retry the operation.",
+          "details": {
+            "code": "strict_sandbox_unavailable",
+            "message": "strict sandbox is unavailable"
+          },
+          "domain_code": "strict_sandbox_unavailable"
+        }
+      }
+    },
+    {
+      "title": "请求校验错误（422：typed 请求模型）",
+      "status": 422,
+      "body": {
+        "detail": [
+          {
+            "loc": [
+              "body",
+              "draft_ids"
+            ],
+            "msg": "Input should be a valid list",
+            "type": "list_type"
+          }
+        ],
+        "error": {
+          "code": "validation_error",
+          "message": "request validation failed",
+          "status": 422,
+          "action": "Correct the request fields and retry.",
+          "details": [
+            {
+              "loc": [
+                "body",
+                "draft_ids"
+              ],
+              "msg": "Input should be a valid list",
+              "type": "list_type"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

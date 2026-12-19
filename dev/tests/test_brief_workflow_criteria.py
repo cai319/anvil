@@ -103,7 +103,11 @@ def _insert_pending_draft(conn, tree, *, created_by: str = "agent:cindy") -> str
 
 @pytest.fixture
 def conn(tmp_path):
-    return connect(str(tmp_path / "criteria.db"))
+    c = connect(str(tmp_path / "criteria.db"))
+    for slug in ("dev", "qa", "lead", "pm", "auditor", "reviewer",
+                 "developer", "tester"):
+        roles.create(c, slug=slug, display_name=slug, definition={})
+    return c
 
 
 # ---- 入口准则渲染与切片继承 ------------------------------------------------
@@ -243,7 +247,8 @@ def test_draft_coverage_by_static_steps(conn):
          "acceptance": ["登录可用"]},
         {"id": "S2", "title": "发布报告", "role": "lead",
          "depends_on": ["S1"], "acceptance": ["审计报告发布"]},
-        {"id": "V1", "title": "独立验证", "role": "qa", "depends_on": ["S2"],
+        {"id": "V1", "title": "独立验证", "role": "qa",
+         "verifier_role": "auditor", "depends_on": ["S2"],
          "acceptance": ["登录可用", "审计报告发布"]},
     ]})
     assert draft["status"] == "pending"
@@ -297,7 +302,7 @@ def test_draft_deferred_with_reason_allowed(conn):
     _brief(conn, ["登录可用"])
     draft = _draft(conn, {
         "steps": [{"id": "S1", "title": "实现", "role": "dev",
-                   "acceptance": ["别的验收"]}],
+                   "verifier_role": "qa", "acceptance": ["别的验收"]}],
         "deferred": [{"acceptance": "登录可用", "reason": "由后续任务交付"}],
     })
     assert draft["status"] == "pending"
@@ -317,7 +322,8 @@ def test_update_draft_runs_brief_coverage(conn):
     _brief(conn, ["登录可用"])
     draft = _draft(conn, {"steps": [
         {"id": "S1", "title": "实现", "role": "dev", "acceptance": ["实现登录"]},
-        {"id": "V1", "title": "独立验证", "role": "qa", "depends_on": ["S1"],
+        {"id": "V1", "title": "独立验证", "role": "qa",
+         "verifier_role": "auditor", "depends_on": ["S1"],
          "acceptance": ["登录可用"]},
     ]})
     with pytest.raises(ConflictError) as exc:

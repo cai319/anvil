@@ -1,7 +1,10 @@
-# v1.8x 兼容性矩阵（Anvil 1.86.1）
+# v1.8x 兼容性矩阵（Anvil 1.88.0）
 
 本文列出 v1.8x 相对 v1.7x 的数据库、API、CLI、事件、Manifest 与迁移差异。
 规范依据：v1.8x spec 第 4.13 节与附录 E/F；实现以本仓库代码为准。
+状态机（持久化最小状态 + 派生 readiness）与模块边界的定稿参考见
+[state-machine.md](state-machine.md)、[ARCHITECTURE.md](ARCHITECTURE.md) 与
+[MODULES.md](MODULES.md)；配置/开关以生成的 [CONFIG.md](CONFIG.md) 为准。
 
 ## 1. 数据库 schema 4 → 5
 
@@ -30,8 +33,12 @@
 
 - 转换器会**结构克隆**源库表，旧行保持只读可查；歧义行不进入活跃地址，而是写入
   `migration_quarantine`（含 `source_table` / `source_pk` / `reason` / `raw_json`）。
-- `workflow_steps` 在 v5 中保留为执行写入面与兼容镜像；**公共 Slice/Cycle 读模型
-  不再读取它**（只读 `workflow_slices` / `workflow_nodes` / `cycles`）。
+- `workflow_steps` 在 v5 中保留为**同事务兼容投影/view**；`workflow_slices` 是 Flat
+  Step Slice 与执行状态的单一事实表（无 `cycle_id` 的 Flat Step 直接实例化 canonical
+  Slice）。应用层写入先落 `workflow_slices` 并在同一事务投影到 `workflow_steps`；
+  旧路径直写 `workflow_steps` 由兼容触发器镜像，投影漂移由 `slice_projection_drift`
+  不变量审计捕获。**公共 Slice/Cycle 读模型不再读取 `workflow_steps`**（只读
+  `workflow_slices` / `workflow_nodes` / `cycles`）。
 - `role_task_sessions` / `role_inbox_cursors` 的旧列保留可读；v5 权威地址在
   `context_slots` / `context_inbox_cursors`。
 
@@ -47,7 +54,7 @@
 
 `GET /api/v1/system/meta` 是兼容性探针，返回：
 
-| 字段 | 1.86.1 值/含义 |
+| 字段 | 值/含义 |
 |---|---|
 | `schema_version` | `5` |
 | `database_schema_version` | 当前库版本（v5 为 `5`） |
@@ -55,9 +62,11 @@
 | `definition_schema_version` | `2` |
 | `api_version` | `v1.8x` |
 | `event_schema_version` | `2` |
-| `build_version` | `1.86.1` |
+| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；v1.88.0 线为 `1.88.0`） |
 | `conversion_required` | v4/更早为 `true`；v5 为 `false` |
 | `conversion_status` | `requires-1.8x-conversion` / `up-to-date` |
+| `migration_state` | schema/migration registry 状态：`up_to_date` / `pending` / `failed` / `requires_conversion` / `newer` |
+| `migration` | registry 摘要：`state`、`schema_version`、`current_version`、`target_version`、`applied`、`pending`、`failed` |
 
 ### 2.1 输入
 
@@ -166,17 +175,129 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 - 不新增表/列/API 字段；行为变化限于同任务并发写入，不同任务互不影响。
 - 进程退出、异常终止与强制 kill 都释放租约，避免残留租约阻塞后续回合。
 
+### 2.7 canonical Flat Slice 单一事实源（#474）
+
+- **持久化状态保持精简**：Slice 仅持久化
+  `pending|running|submitted|approved|skipped|failed|rejected`；`ready` 与
+  `Blocked(reason)`（`dependency` / `failed_dependency` / `lane_barrier` /
+  `cycle_gate` / `retry_backoff` / `awaiting_human` / `role_busy` /
+  `runtime_busy` / `budget`）不落库，由唯一 readiness oracle 实时派生。
+- `GET /workflows/{wid}/execution-slices` 与 `GET /workflows/{wid}/flat-slices`
+  返回 canonical Slice 生命周期（`status` / `run_id` / `lease_id` /
+  `fence_token` / `recovery_count` / `failure_reason` / `next_retry_at` /
+  `updated_at`）与派生 `ready` / `blocked_reason` / `blocked`；Flat Slice 的
+  `cycle_id` 恒为 `null`。`GET /workflows/{wid}` 的 `dispatch.pending[]` 增加
+  `slice_id` 与 `status`。
+- CLI：`anvil slice list <wf>` / `anvil slice show <wf> <slice-id>`（也支持
+  `anvil workflow slices <wf>`）只读展示生命周期与阻塞原因；`anvil step show <wf>`
+  在 pending 行追加 `blocked_reason=...`。
+- 不变量：`anvil invariants` / `GET /system/invariants` 新增
+  `slice_projection_drift`，检测 canonical Slice 与兼容投影的生命周期/坐标漂移。
+
+### 2.8 调度内核 plan→commit 与 explain（#478）
+
+- 调度器对每个 running workflow 先执行只读 `dispatch plan`（批量预取 Work Item
+  Graph、显式边、活跃 run/Slice、角色/运行时/系统容量、等待与 lease 事实），再在
+  单事务/savepoint 中提交 CAS + lease/fence + run + 事件；重复提交或竞争幂等。
+- 同一角色容量默认 1（遵守角色定义 `concurrency.max_parallel`）；独立角色/Lane/Cycle
+  在容量允许时并行；重试中的 Slice 优先于新 Slice；Lane 前置失败/待重试显式阻塞后续
+  Cycle。所有 pending 项暴露固定枚举 `Blocked(reason)`。
+- 模式：`ANVIL_SCHEDULER_DISPATCH_MODE=plan`（默认，已通过影子比对零差异后切换）、
+  `shadow`（旧调度实际执行 + 新计划只读比对，差异写入 `audit` / `scheduler.dispatch.shadow*`）、
+  `legacy`（回退旧内联调度）；布尔回滚开关 `ANVIL_SCHEDULER_PLAN_COMMIT=0` 强制回退。
+- 解释接口（只读）：`GET /api/v1/workflows/{wid}/dispatch-plan`（别名 `/explain`）
+  与 `anvil workflow explain <wf> [--json]`（别名 `workflow dispatch-plan`）；
+  `GET /workflows/{wid}` 的 `dispatch.pending` 与 `anvil step show` 复用同一计划。
+- 批量预取后查询数与 pending Slice 数无关，消除逐 Slice N+1 读取；诊断输出包含
+  dispatch 顺序、逐项原因、资源分配与影子比对报告。
+
+### 2.9 状态机定稿、模块边界与文档漂移（#493）
+
+- **持久化状态最小集合**：Workflow `running|done|terminated`（草案审批在 board
+  drafts）；Slice `pending|running|submitted|approved|skipped|failed|rejected`
+  （canonical `workflow_slices.status`，`workflow_steps` 同事务投影）；Cycle
+  `planned|published|rejected`；Cycle Split Plan `planned|validated|published|rejected`。
+- **派生 readiness 不落库**：`ready` 与固定枚举 `Blocked(reason)`（`dependency` /
+  `failed_dependency` / `lane_barrier` / `cycle_gate` / `retry_backoff` /
+  `awaiting_human` / `role_busy` / `runtime_busy` / `budget`）由唯一
+  `services/readiness.py` 实时派生；完整模型与状态转换见
+  [state-machine.md](state-machine.md)。
+- **模块边界**：[ARCHITECTURE.md](ARCHITECTURE.md) 生成模块 map、实际依赖边、
+  `import_lint` 分层规则与已批准的 legacy lazy 边；[MODULES.md](MODULES.md) 生成
+  owner/interface/invariants；[CONFIG.md](CONFIG.md)、[api-reference.md](api-reference.md)
+  与 [state-machine.md](state-machine.md) 均由脚本生成并做 drift check。
+- **发布说明冻结**：`docs/v*-release.md` 与 `docs/v*-acceptance.md` 为历史快照
+  （`FROZEN-HISTORICAL` 标记 + `dev/contracts/frozen_docs.json` 摘要校验），不再随
+  当前实现更新；过期/废弃开关说明只在历史页或 CONFIG 的 removed 列表保留。
+- **本地文档**：`GLOSSARY.md`、`docs/adr/`、`docs/design/`、`docs/superpowers/` 按仓库
+  约定仅本地保留；版本与 SHA-256 摘要登记在 `dev/contracts/local_docs_digest.json`
+  （存在时校验，编辑后用 `dev/scripts/local_docs.py --write` 刷新）。
+- 漂移检查统一由 `dev/scripts/check_docs_drift.py` 与 `check_drift.py` 的 `docs`
+  类别执行，并接入 CI 与本地 `dev/scripts/check-contracts.sh`。
+
+### 2.10 v1.88.0 其他架构收敛（文档同步）
+
+- #469/#470/#476：Lane 失败屏障（`lane_barrier`）、失败 Slice 自动恢复/统一 durable
+  recovery、lease fence 与脏标记重试；显式 Work Item Graph 边（dependency、
+  lane_sequence、cycle_blocked_by、rework、failure_policy）。
+- #473：Split Plan-only Cycle 生产（新 workflow 禁止静态/artifact Cycle；发布前精确
+  覆盖/依赖/首片/物料/授权校验；发布与实例化单事务幂等）。
+- #477：Wait Catalog 单一等待事实源（inbox/readiness/HumanTodo/closeout 同源）与统一
+  决策生命周期。
+- #479：HITL 边界收敛（关键 L1 永不降级；执行期非 gating `--need-reply` 降级为通知/
+  本地恢复/角色协商）与 `--decision` 语义统一。
+- #480：独立 verifier 终验与 Acceptance Evidence 候选版本绑定（实现者不能自判放行）。
+- #482/#483：Context Packet 为默认唯一上下文路径（fail-closed，完整 Manifest）与按来源
+  优先级裁剪/批量加载。
+- #484：经验/RSI 作用域与质量门修复后默认启用 pinning/relevance/enforce；unpinned 仅
+  迁移记录。
+- #471/#485/#486/#487/#491/#492：typed 配置注册表与 profiles、生成式 API/模块/CONFIG
+  文档与 OpenAPI breaking 门禁、use-case 边界/typed 错误信封、统一 durable work
+  queue、SLO/指标与 CI 质量门禁。
+- #494 继续跟踪清理：兼容执行表/镜像列、legacy 模板字段、废弃开关与 dead code；
+  当前 `state_writers.json` 的兼容例外均显式登记并带移除计划。
+
+### 2.11 遗留清理、移除到期门禁与回滚边界（#494）
+
+- **已删除的兼容空开关**：`ANVIL_CONTEXT_PACKET_V18X`、
+  `ANVIL_CONTEXT_ASSEMBLER_V2`、`ANVIL_WARM_DELTA_GENERIC`（removed in
+  v1.88.0 #494），以及无运行期消费者的死配置
+  `ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS`。前三个均已是 no-op：canonical
+  Context Packet 是唯一上下文路径，通用热唤醒只走 canonical 增量投递。
+  启动校验对它们失败关闭并给出迁移提示；`docs/CONFIG.md` 的 removed 列表
+  保留说明。
+- **CI 门禁**：`dev/backend/anvil/contract_audit.py` 与
+  `tests/test_canonical_contract.py` 现在校验：
+  - 每个 legacy allowlist 项必须有开放移除 ticket 与 `due_version`，或显式的
+    永久豁免前缀 `n/a (...)`；已关闭 ticket（`#242`/`#275`）、未知 ticket、
+    closed 状态或已到期版本都会失败；
+  - `forbidden_paths` 中的已删除旧路径不得重新出现；
+  - 源码中的 `ANVIL_*` 环境变量读取必须全部登记在 typed config registry。
+- **仍保留的兼容面（延期到 #467，due 1.89.0）**：
+  - `workflow_steps` 投影表与双向兼容触发器、各表 `slice_key`/`source_slice_key`/
+    `current_slice_key` 镜像列：调度、任务、API 与既有迁移/legacy 读兼容测试仍
+    直接读写它们；删除需要同步迁移所有读模型与契约测试，超出 #494 安全范围。
+  - legacy v1 模板字段/别名（`role_slots`/`role_slot`/`role_mapping`/`bound_role`）
+    与 offline 迁移读取层：v1 存量模板仍可读取、校验与显式迁移到 v2；迁移读取层
+    不需要删除。
+  - 旧公共名称的输入拒绝/输出剥离守卫与事件 denylist 属于永久边界守卫（`n/a`），
+    不再作为“待移除兼容代码”。
+- **回滚边界**：本 ticket 不执行破坏性 schema 变更，v5 库可继续由旧构建打开所需
+  数据；回滚到旧构建时旧环境变量会被旧构建重新接受，但新构建下这些变量会被拒绝，
+  必须删除。`workflow_steps`/`slice_key` 的最终 contract 删除需另行备份并按
+  `docs/migration-v1.8x.md` 的回退边界执行，不能与新构建双向回滚混用。
+
 ## 3. CLI
 
-| 命令 | 1.86.1 行为 |
+| 命令 | 行为 |
 |---|---|
-| `anvil --version` | `anvil 1.86.1` |
-| `anvil upgrade --check` | 报告 `current/expected/target`、`pending/newer`、`conversion_status`；v4 退出 3 并显示 `requires-1.8x-conversion` |
+| `anvil --version` | `anvil <version>`（与 `anvil.version.VERSION` 一致） |
+| `anvil upgrade --check` | 报告 `current/expected/target`、`pending/newer`、`conversion_status`、`migration_state`；v4 退出 3 并显示 `requires-1.8x-conversion` |
 | `anvil upgrade --backup` | 仍在线的只读备份（不改 schema） |
-| `anvil upgrade --migrate` | **仅 v5 可用**；v4/更早退出 3，提示离线转换，不写库 |
-| `anvil upgrade --doctor` | integrity/schema/备份目录/运行态对账 |
+| `anvil upgrade --migrate` | **仅 v5 可用**；v4/更早退出 3，提示离线转换，不写库；报告迁移状态 |
+| `anvil upgrade --doctor` | integrity/schema/migrations/备份目录/运行态对账 |
 | `anvil migrate-1.8x` | 离线 v4→v5：`--from/--to/--dry-run/--report/--quarantine/--reconcile/--no-reconcile/--import-native-sessions/--verify-native-sessions/--json` |
-| `anvil task mention --to human` | 1.81.8 默认仅通知；需要回复加 `--need-reply`，正式拍板用 `--decision`，草案就绪用 `--park` |
+| `anvil task mention --to human` | 1.81.8 默认仅通知；执行期先角色协商/本地重试，只有真实 gating 才加 `--need-reply`（非 gating 会被降级为通知/本地恢复/角色协商，不生成阻塞待办）；正式 slice 决策用 `--decision`（仅 slice run 执行角色，L1 永不降级）；草案/审批就绪用 `--park` |
 | `anvil task mention --to a --to b --to c` | 1.83.3 `--to` 可重复：一次请求只写一条消息，每个收件人一行 delivery |
 | `anvil task mention --to <requester> --request-id <id>` | 1.86.1 精确结算指定 @ 请求并回到请求方提问上下文；无 `--request-id` 时仅在唯一 open 请求下自动匹配 |
 
@@ -194,9 +315,26 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 ## 5. Context Manifest / CIC
 
 - `manifest_schema_version=2`。
-- Manifest 100% 带：canonical 地址、实际交付块、会话模式（resume/fresh）、恢复信息、
-  候选版本/验收证据引用。
+- v1.88.0（#482）：v1.8x Context Packet 是默认且唯一的上下文收集路径。
+  removed in v1.88.0（#494）：兼容空开关 `ANVIL_CONTEXT_PACKET_V18X` 已删除，
+  启动校验会拒绝该变量并提示删除；不存在恢复 legacy CIC/WakePacket 回退的开关。
+- 非法/跨 Workflow/Task 地址（`InvalidContextAddress`）、禁止块
+  （`ForbiddenBlockIncluded`）与缺失必选块（`MissingRequiredInput`）均 fail-closed，
+  返回可操作原因并写入 `context_manifests(kind=context_packet, delivery_status=blocked)`
+  与 `context_packet.blocked` 审计，不回退 legacy。
+- Manifest 精确记录：实际交付块（`blocks`）、未交付块（`omitted`）、裁剪记录
+  （`trims`）、来源/版本/digest、会话模式（resume/fresh）、恢复位置与
+  `degrade_reason`（含 `session_mode_downgraded` / `missing_required` 等）。
 - 必需块不裁剪；可选块裁剪必须记录原因。
+- v1.88.0（#483）：可选块按来源逐项保留（不再合并成一个 knowledge/timeline
+  大块），预算不足时按来源优先级（数值越小越优先）裁剪/省略，并在
+  `blocks`/`omitted`/`trims` 中逐项记录 `priority`、`order`、`source`、
+  `source_ids`、`version` 与裁剪原因；必需块始终完整交付。
+- 依赖（Slice + 最新 run / Working Set run）、Cycle 物料与 Agent Evidence 均
+  批量加载（查询数与行数无关），并跳过已由 `task_shared` / 显式块交付的
+  重复 `task_knowledge` 组装。
+- 地址类型在原有 6 类之外补充 `task_wake`（任务级普通唤醒）与 `global`
+  （无任务全局/辅助唤醒），后者携带 `stage_input` 中的队列输入。
 - 同一 Slice 的后续轮次绑定已发布 Working Set，不自动追随最新版本。
 
 ## 6. 离线转换器（`anvil migrate-1.8x`）
@@ -204,11 +342,11 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 | 维度 | 行为 |
 |---|---|
 | 源库 | 只读（`mode=ro` + `query_only`），转换前后校验 SHA-256 |
-| 目标库 | 独立 v5 文件；单事务写入；可丢弃重建 |
-| 版本 | 源 `schema.version<=4`；目标 `schema.version=5` + `migrate.v18x.target_version=5` |
+| 目标库 | 独立 v5 文件；单事务写入；可丢弃重建；已有无效/异源目标 fail-closed 不改写 |
+| 版本 | 源 `schema.version<=4`；目标 `schema.version=5` + `migrate.v18x.target_version=5` + `migrate.v18x.state=applied` + 源指纹 |
 | 幂等 | 重跑按源指纹 + native session 策略收敛，不重复行 |
 | 歧义 | 写入 `migration_quarantine`，不猜测 |
-| 对账 | 行数/关系/逻辑摘要；mismatch 非零退出 |
+| 对账 | 行数/关系/逻辑摘要/目标版本与迁移状态；新目标事务内对账，mismatch 回滚并清理新建目标 |
 | 凭证 | `sessions.token`、`mcp_servers.env_json` 等永不复制 |
 | native session | 默认不导入；可选 best-effort，活跃会话需 `--verify-native-sessions` |
 | Windows | UTF-8、POSIX 分隔符归一化、空格/`#`/Unicode 路径、只读 URI |
@@ -226,7 +364,8 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 
 - 契约：`tests/test_canonical_contract.py`、`tests/test_api_models_split.py`、
   `tests/api/test_task_api_split.py`、`tests/test_openapi_contract.py`
-- 迁移：`tests/test_v18x_migrate.py`、`tests/test_schema_version.py`、`tests/cli/`
+- 迁移：`tests/test_v18x_migrate.py`、`tests/test_v18x_rollback_boundary.py`、
+  `tests/test_schema_registry.py`、`tests/test_schema_version.py`、`tests/cli/`
 - 读模型：`tests/test_v18x_execution_read_model.py`、
   `tests/api/test_v18x_execution_read_model_api.py`、
   `tests/test_v18x_slices_read_model.py`

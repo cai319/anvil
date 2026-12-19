@@ -10,6 +10,7 @@ from anvil import config
 from anvil.db import connect
 from anvil.services import board as board_service
 from anvil.services import leases as leases_service
+from anvil.services import roles as roles_service
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
@@ -17,6 +18,7 @@ from tests.conftest import interrupt_audits
 from tests.mention_test_support import assert_mention_intent, last_mention_payload
 
 WF = {
+    "weight": "light",
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
         {"id": "F1", "title": "最终报告", "role": "lead", "depends_on": ["P1"]},
@@ -95,14 +97,7 @@ def test_append_slices_in_place_without_restart(revision_env):
 def test_revision_draft_ready_mention_is_a_parked_notification(revision_env):
     """E4a: draft-ready notice is a notification that keeps the planner parked."""
     conn, wid = revision_env
-    intent = {
-        "add_slices": [{
-            "id": "auth2", "title": "认证补充",
-            "scope_paths": ["src/auth/**"],
-            "execute_steps": [{"id": "static", "title": "补充审计"}],
-        }],
-        "rationale": "认证还需要一轮",
-    }
+    intent = _append_slice_intent()
     board_service.create_revision_draft(conn, wid, intent, "补一轮", "cindy")
 
     payload = last_mention_payload(conn, "T1")
@@ -124,11 +119,15 @@ def test_new_revision_draft_supersedes_prior_pending_and_todo(
     assert old_todo.state is HumanTodoState.OPEN
 
     second = board_service.create_revision_draft(
-        conn, wid, {"add_slices": [{
-            "id": "auth3", "title": "认证再补充",
-            "scope_paths": ["src/auth/**"],
-            "execute_steps": [{"id": "static", "title": "再审计"}],
-        }], "rationale": "再来一轮"}, "再来一轮", "cindy")
+        conn, wid, {
+            "add_slices": [{
+                "id": "auth3", "title": "认证再补充",
+                "scope_paths": ["src/auth/**"],
+                "execute_steps": [{"id": "static", "title": "再审计"}],
+            }],
+            "patch_steps": [{"step_id": "F1", "fields": {"title": "最终报告"}}],
+            "rationale": "再来一轮",
+        }, "再来一轮", "cindy")
 
     assert board_service.get_draft(conn, first["id"])["status"] == "superseded"
     assert board_service.get_draft(conn, second["id"])["status"] == "pending"
@@ -820,11 +819,15 @@ def test_revision_terminal_decisions_resolve_open_todos(revision_env, monkeypatc
         is HumanTodoState.RESOLVED
 
     approved = board_service.create_revision_draft(
-        conn, wid, {"add_slices": [{
-            "id": "auth3", "title": "认证再补充",
-            "scope_paths": ["src/auth/**"],
-            "execute_steps": [{"id": "static", "title": "再审计"}],
-        }], "rationale": "再来一轮"}, "再来一轮", "cindy")
+        conn, wid, {
+            "add_slices": [{
+                "id": "auth3", "title": "认证再补充",
+                "scope_paths": ["src/auth/**"],
+                "execute_steps": [{"id": "static", "title": "再审计"}],
+            }],
+            "patch_steps": [{"step_id": "F1", "fields": {"title": "最终报告"}}],
+            "rationale": "再来一轮",
+        }, "再来一轮", "cindy")
     board_service.approve(conn, [approved["id"]], by="human")
     assert ht.get(conn, ("board_draft", approved["id"], "approve")).state \
         is HumanTodoState.RESOLVED
@@ -996,8 +999,10 @@ def _brief_revision_env(tmp_path, tid="T-BRIEF-REV", *, static_acceptance=()):
     steps = [dict(step) for step in WF["steps"]]
     steps[1] = {
         **steps[1], "kind": "decision", "on_reject": ["P1"],
+        "verifier_role": "qa",
         "acceptance": list(static_acceptance),
     }
+    roles_service.create(conn, slug="qa", display_name="qa", definition={})
     wf = wf_service.create_workflow(conn, tid, {**WF, "steps": steps})
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
     wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", BRIEF_PLAN)
@@ -1051,12 +1056,23 @@ def _set_confirmed_brief(conn, version: int, tid: str = "T1") -> None:
     conn.commit()
 
 
-def _append_slice_intent() -> dict:
+def _pure_append_intent() -> dict:
     return {"add_slices": [{
         "id": "auth2", "title": "认证补充",
         "scope_paths": ["src/auth/**"],
         "execute_steps": [{"id": "static", "title": "补充审计"}],
     }], "rationale": "认证还需要一轮"}
+
+
+def _append_slice_intent() -> dict:
+    # Include a benign future static patch so the draft path is exercised
+    # rather than the pure-append local replan shortcut.
+    return {"add_slices": [{
+        "id": "auth2", "title": "认证补充",
+        "scope_paths": ["src/auth/**"],
+        "execute_steps": [{"id": "static", "title": "补充审计"}],
+    }], "patch_steps": [{"step_id": "F1", "fields": {"title": "最终报告"}}],
+        "rationale": "认证还需要一轮"}
 
 
 def test_revision_draft_stamps_current_confirmed_brief_version(revision_env):
@@ -1098,9 +1114,10 @@ def test_legacy_null_revision_draft_keeps_existing_behaviour(revision_env):
     assert "P1.auth2.static" in _steps(conn, wid)
 
 
-# ---- #293: revision supports accepts_task ---------------------------------
+# ---- #481: accepts_task dual path removed ---------------------------------
 
 ACCEPT_WF = {
+    "weight": "light",
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
         {"id": "F1", "title": "最终报告", "role": "lead", "depends_on": ["P1"]},
@@ -1144,117 +1161,22 @@ def _accept_intent(step_id="D", value=True):
                              "fields": {"accepts_task": value}}]}
 
 
-def _definition_step(conn, wid, step_id):
-    row = conn.execute(
-        "SELECT definition_json FROM workflows WHERE id=?", (wid,)).fetchone()
-    definition = json.loads(row["definition_json"])
-    return next(s for s in definition["steps"] if s["id"] == step_id)
-
-
-def test_revision_marks_terminal_decision_and_runtime_honours_it(tmp_path):
-    from anvil import config
+def test_revision_rejects_accepts_task_field(tmp_path):
     conn, wid = _accept_revision_env(tmp_path)
     try:
         impact = wf_service.preview_revision(conn, wid, _accept_intent())
-        assert impact["classification"] == "safe_future", impact
-        wf_service.apply_revision(conn, wid, _accept_intent(), actor="human")
-
-        assert _definition_step(conn, wid, "D")["accepts_task"] is True
-
-        config.ACCEPTANCE_STEP_ENABLED = True
-        steps = _steps(conn, wid)
-        assert steps["D"]["accepts_task"] is True
-        conn.execute(
-            "UPDATE workflow_steps SET status='approved' "
-            "WHERE workflow_id=? AND step_id='D'", (wid,))
-        conn.commit()
-        # Same runtime verdict as a freshly created definition.
-        assert wf_service.task_requires_final_review(conn, "TA") is False
-    finally:
-        conn.close()
-
-
-def test_revision_accepts_task_is_inert_when_flag_off(tmp_path):
-    from anvil import config
-    conn, wid = _accept_revision_env(tmp_path)
-    try:
-        config.ACCEPTANCE_STEP_ENABLED = False
-        wf_service.apply_revision(conn, wid, _accept_intent(), actor="human")
-        steps = _steps(conn, wid)
-        assert not steps["D"].get("accepts_task")
-        conn.execute(
-            "UPDATE workflow_steps SET status='approved' "
-            "WHERE workflow_id=? AND step_id='D'", (wid,))
-        conn.commit()
-        # Flag off keeps the old task-level final review path.
+        assert impact["classification"] == "invalid", impact
+        assert "unsupported step fields" in impact["summary"]
+        assert "accepts_task" in impact["summary"]
+        with pytest.raises(wf_service.RevisionConflict):
+            wf_service.apply_revision(conn, wid, _accept_intent(), actor="human")
+        # Task-level final review remains the unified path.
         assert wf_service.task_requires_final_review(conn, "TA") is True
     finally:
         conn.close()
 
 
-def test_revision_accepts_task_requires_decision_kind(tmp_path):
-    conn, wid = _accept_revision_env(tmp_path)
-    try:
-        impact = wf_service.preview_revision(
-            conn, wid, _accept_intent(step_id="F1"))
-        assert impact["classification"] == "invalid", impact
-        assert "kind=decision" in impact["summary"]
-        with pytest.raises(wf_service.RevisionConflict):
-            wf_service.apply_revision(conn, wid, _accept_intent(step_id="F1"))
-    finally:
-        conn.close()
-
-
-def test_revision_accepts_task_requires_terminal_step(tmp_path):
-    conn, wid = _accept_revision_env(tmp_path, extra_steps=[
-        {"id": "E", "title": "下游报告", "role": "lead", "depends_on": ["D"]},
-    ])
-    try:
-        impact = wf_service.preview_revision(conn, wid, _accept_intent())
-        assert impact["classification"] == "invalid", impact
-        assert "terminal" in impact["summary"]
-    finally:
-        conn.close()
-
-
-def test_revision_rejects_a_second_acceptance_step(tmp_path):
-    conn = connect(str(tmp_path / "two-accepts.db"))
-    try:
-        now = now_iso()
-        conn.execute(
-            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
-            "VALUES ('TB','accept','in_progress',?,?)", (now, now))
-        conn.commit()
-        definition = {
-            "steps": [
-                {"id": "P1", "title": "切片计划", "role": "lead",
-                 "kind": "plan_slices"},
-                {"id": "F1", "title": "最终报告", "role": "lead",
-                 "depends_on": ["P1"]},
-                {"id": "D1", "title": "放行一", "role": "reviewer",
-                 "kind": "decision", "depends_on": ["F1"],
-                 "on_reject": ["F1"], "decision_authority": "human",
-                 "accepts_task": True},
-                {"id": "D2", "title": "放行二", "role": "reviewer",
-                 "kind": "decision", "depends_on": ["F1"],
-                 "on_reject": ["F1"], "decision_authority": "human"},
-            ],
-            "loop": ACCEPT_WF["loop"],
-        }
-        wf = wf_service.create_workflow(conn, "TB", definition)
-        wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "rb"})
-        wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", PLAN)
-        conn.commit()
-        impact = wf_service.preview_revision(
-            conn, wf["id"], _accept_intent(step_id="D2"))
-        assert impact["classification"] == "invalid", impact
-        assert "at most one" in impact["summary"]
-    finally:
-        conn.close()
-
-
 def test_revision_rejects_accepts_task_inside_slice_steps(tmp_path):
-    """accepts_task is only valid on a static terminal decision step."""
     conn, wid = _accept_revision_env(tmp_path)
     try:
         for intent in (
@@ -1267,18 +1189,7 @@ def test_revision_rejects_accepts_task_inside_slice_steps(tmp_path):
         ):
             impact = wf_service.preview_revision(conn, wid, intent)
             assert impact["classification"] == "invalid", impact
-            assert "static terminal decision" in impact["summary"]
-    finally:
-        conn.close()
-
-
-def test_revision_accepts_task_must_be_boolean(tmp_path):
-    conn, wid = _accept_revision_env(tmp_path)
-    try:
-        impact = wf_service.preview_revision(
-            conn, wid, _accept_intent(value="yes"))
-        assert impact["classification"] == "invalid", impact
-        assert "boolean" in impact["summary"]
+            assert "accepts_task has been removed" in impact["summary"]
     finally:
         conn.close()
 
@@ -1294,30 +1205,9 @@ def _revision_drafts(conn) -> list[dict]:
 
 
 
-def test_revision_policy_flag_off_keeps_draft_and_audits(revision_env, monkeypatch):
+def test_revision_requires_restart_escalates_without_commit(
+        revision_env):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", False)
-
-    draft = board_service.create_revision_draft(
-        conn, wid, _append_slice_intent(), "认证补充", "cindy")
-
-    assert draft["kind"] == "workflow_revision"
-    assert [d["id"] for d in _revision_drafts(conn)] == [draft["id"]]
-    audits = interrupt_audits(conn)
-    assert len(audits) == 1
-    payload = audits[0]
-    assert payload["producer"] == "board.create_revision_draft"
-    assert payload["kind"] == "workflow_revision"
-    assert payload["requested_strength"] == "ask"
-    assert payload["disposition"] == "local_recovery"
-    assert payload["recovery_action"] == "replan"
-    assert payload["evidence"]["step_id"] == "P1.pay.decide"
-
-
-def test_revision_policy_flag_off_requires_restart_escalates_without_commit(
-        revision_env, monkeypatch):
-    conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", False)
     conn.execute(
         "UPDATE workflow_steps SET status='approved' "
         "WHERE workflow_id=? AND step_id='F1'", (wid,))
@@ -1328,10 +1218,9 @@ def test_revision_policy_flag_off_requires_restart_escalates_without_commit(
             conn, wid, _append_slice_intent(), "认证补充", "cindy")
 
     assert exc.value.impact["classification"] == "requires_restart"
-    # Shadow only: the audit is written in the caller's transaction but is not
-    # committed on the escalation path (fix 4); the lifecycle lock rolls the
-    # transaction back as the exception unwinds. With the old premature commit
-    # the audit would survive here.
+    # The audit is written in the caller's transaction but is not committed on
+    # the escalation path; the lifecycle lock rolls the transaction back as the
+    # exception unwinds.
     assert interrupt_audits(conn) == []
     assert _revision_drafts(conn) == []
 
@@ -1340,7 +1229,6 @@ def test_revision_requires_restart_pure_append_uses_local_recovery(
         revision_env, monkeypatch):
     """A pure append that only needs a restart is not destructive (fix 1)."""
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
     conn.execute(
         "UPDATE workflow_steps SET status='approved' "
         "WHERE workflow_id=? AND step_id='F1'", (wid,))
@@ -1348,7 +1236,7 @@ def test_revision_requires_restart_pure_append_uses_local_recovery(
 
     with pytest.raises(ConflictError) as exc:
         board_service.create_revision_draft(
-            conn, wid, _append_slice_intent(), "认证补充", "cindy")
+            conn, wid, _pure_append_intent(), "认证补充", "cindy")
 
     assert str(exc.value) == (
         "revision_local_recovery: replan P1.pay.decide instead of a "
@@ -1363,11 +1251,10 @@ def test_revision_requires_restart_pure_append_uses_local_recovery(
 
 def test_revision_policy_flag_on_local_replan_skips_draft(revision_env, monkeypatch):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
 
     with pytest.raises(ConflictError) as exc:
         board_service.create_revision_draft(
-            conn, wid, _append_slice_intent(), "认证补充", "cindy")
+            conn, wid, _pure_append_intent(), "认证补充", "cindy")
     assert str(exc.value) == (
         "revision_local_recovery: replan P1.pay.decide instead of a "
         "workflow revision draft")
@@ -1382,7 +1269,6 @@ def test_revision_policy_flag_on_local_replan_skips_draft(revision_env, monkeypa
 def test_revision_policy_flag_on_destructive_restart_keeps_escalation(
         revision_env, monkeypatch):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
     conn.execute(
         "UPDATE workflow_steps SET status='approved' "
         "WHERE workflow_id=? AND step_id='F1'", (wid,))
@@ -1405,7 +1291,6 @@ def test_revision_policy_flag_on_destructive_restart_keeps_escalation(
 def test_revision_policy_flag_on_without_recovery_keeps_draft(
         revision_env, monkeypatch):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
     intent = {"patch_steps": [{
         "step_id": "F1",
         "fields": {"instructions": "补一段最终报告"},
@@ -1427,7 +1312,6 @@ def test_revision_policy_flag_on_without_recovery_keeps_draft(
 def test_revision_policy_flag_on_non_append_change_keeps_draft(
         revision_env, monkeypatch):
     conn, wid = revision_env
-    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
     intent = {"remove_slices": ["pay"], "rationale": "支付先不做"}
 
     draft = board_service.create_revision_draft(

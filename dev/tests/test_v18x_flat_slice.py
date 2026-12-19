@@ -102,7 +102,12 @@ def test_readiness_repairs_stale_slice_before_reading(conn):
 
 
 def test_progress_does_not_fall_back_to_steps_when_slices_exist(conn):
-    """Canonical Slice rows remain the read source once they exist."""
+    """Canonical Slice rows remain the read source once they exist.
+
+    #474 flipped the relationship: raw legacy step writes are mirrored into
+    workflow_slices by the compatibility trigger, so the canonical row is the
+    single read fact even after the compatibility projection is removed.
+    """
     wf = wf_service.create_workflow(conn, "T1", {
         "steps": [{"id": "S1", "title": "flat", "role": "developer"}],
     })
@@ -113,8 +118,12 @@ def test_progress_does_not_fall_back_to_steps_when_slices_exist(conn):
 
     progress = slice_state.progress_for(conn, wf["id"], ["approved"])
     assert progress == {
-        "done_count": 0, "total_count": 1, "aggregate_status": "pending",
+        "done_count": 1, "ever_done_count": 1, "total_count": 1,
+        "rework_in_progress_count": 0, "aggregate_status": "approved",
     }
+    conn.execute("DELETE FROM workflow_steps WHERE workflow_id=?", (wf["id"],))
+    conn.commit()
+    assert slice_state.progress_for(conn, wf["id"], ["pending"]) == progress
 
 
 def test_batched_summaries_match_per_workflow_summary(conn):

@@ -341,37 +341,55 @@ def test_retry_available_via_run(conn):
     assert decision.recovery == ip.RecoveryAction.RETRY
 
 
-def test_retry_run_budget_exhausted(conn):
+def test_retry_run_budget_exhausted_downgrades_mention_to_notify(conn):
+    """#479: exhausted local retry is not a human gate for an L2 mention."""
     _task(conn)
     _run(conn, recovery_count=config.RUN_AUTO_RECOVER_MAX_ATTEMPTS)
     decision = ip.evaluate_interrupt(conn, _req(
         run_id="R1", recovery_candidates=(ip.RecoveryAction.RETRY,)))
-    assert decision.disposition == ASK
+    assert decision.disposition == NOTIFY
     assert decision.reason == "recovery_exhausted"
     candidate = decision.evidence["recovery_candidates"][0]
     assert candidate["available"] is False
     assert candidate["reason"] == "retry_budget_exhausted"
 
 
-def test_retry_step_budget_exhausted(conn):
+def test_retry_step_budget_exhausted_downgrades_mention_to_notify(conn):
     _task(conn)
     _workflow(conn)
     _step(conn, recovery_count=config.AUTO_RECOVER_MAX_ATTEMPTS)
     decision = ip.evaluate_interrupt(conn, _req(
         workflow_id="W1", step_id="S1",
         recovery_candidates=(ip.RecoveryAction.RETRY,)))
-    assert decision.disposition == ASK
+    assert decision.disposition == NOTIFY
     assert decision.reason == "recovery_exhausted"
 
 
-def test_retry_requires_run_or_step(conn):
+def test_retry_requires_run_or_step_downgrades_mention_to_notify(conn):
     _task(conn)
     decision = ip.evaluate_interrupt(conn, _req(
         recovery_candidates=(ip.RecoveryAction.RETRY,)))
-    assert decision.disposition == ASK
+    assert decision.disposition == NOTIFY
     assert decision.reason == "recovery_exhausted"
     assert (decision.evidence["recovery_candidates"][0]["reason"]
             == "retry_requires_run_or_step")
+
+
+def test_replan_and_revision_exhaustion_keeps_human_gate(conn):
+    """Formal replan/revision gates keep asking when recovery is spent."""
+    _task(conn)
+    _run(conn, recovery_count=config.RUN_AUTO_RECOVER_MAX_ATTEMPTS)
+    replan = ip.evaluate_interrupt(conn, _req(
+        kind=ip.InterruptKind.REPLAN, run_id="R1",
+        recovery_candidates=(ip.RecoveryAction.RETRY,)))
+    assert replan.disposition == ASK
+    assert replan.reason == "recovery_exhausted"
+
+    revision = ip.evaluate_interrupt(conn, _req(
+        kind=ip.InterruptKind.WORKFLOW_REVISION,
+        recovery_candidates=(ip.RecoveryAction.REPLAN,)))
+    assert revision.disposition == ASK
+    assert revision.reason == "recovery_exhausted"
 
 
 def test_replan_available(conn):
@@ -390,6 +408,7 @@ def test_replan_used_is_unavailable(conn):
     _workflow(conn)
     _step(conn, slice_replan_json=json.dumps({"count": 1}))
     decision = ip.evaluate_interrupt(conn, _req(
+        kind=ip.InterruptKind.REPLAN,
         workflow_id="W1", step_id="S1",
         recovery_candidates=(ip.RecoveryAction.REPLAN,)))
     assert decision.disposition == ASK
@@ -401,6 +420,7 @@ def test_replan_used_is_unavailable(conn):
 def test_replan_requires_step(conn):
     _task(conn)
     decision = ip.evaluate_interrupt(conn, _req(
+        kind=ip.InterruptKind.REPLAN,
         recovery_candidates=(ip.RecoveryAction.REPLAN,)))
     assert decision.disposition == ASK
     assert decision.reason == "recovery_exhausted"
@@ -423,15 +443,135 @@ def test_exhausted_retry_falls_through_to_replan(conn):
     assert [c["available"] for c in candidates] == [False, True]
 
 
-def test_recovery_exhausted_downgrades_requested_decide(conn):
-    """Exhaustion is not a substantive gating fact: ask instead of deciding."""
+def test_recovery_exhausted_downgrades_mention_requested_decide(conn):
+    """#479: exhaustion is not gating; an L2 mention is never escalated."""
     _task(conn)
     decision = ip.evaluate_interrupt(conn, _req(
         strength=ip.InterruptStrength.DECIDE,
         recovery_candidates=(ip.RecoveryAction.RETRY,)))
-    assert decision.disposition == ASK
+    assert decision.disposition == NOTIFY
     assert decision.reason == "recovery_exhausted"
     assert decision.evidence["recovery_exhausted"] is True
+
+
+def test_recovery_exhausted_replan_requested_decide_still_asks(conn):
+    _task(conn)
+    decision = ip.evaluate_interrupt(conn, _req(
+        kind=ip.InterruptKind.REPLAN,
+        strength=ip.InterruptStrength.DECIDE,
+        recovery_candidates=(ip.RecoveryAction.RETRY,)))
+    assert decision.disposition == ASK
+    assert decision.reason == "recovery_exhausted"
+
+
+# ---- #479: peer negotiation + autonomy policy matrix ---------------------
+
+
+def _planner(conn, slug: str, tid: str = "T1") -> None:
+    conn.execute("UPDATE tasks SET planner=? WHERE id=?", (slug, tid))
+    conn.commit()
+
+
+def _assignee(conn, slug: str, tid: str = "T1") -> None:
+    _insert(conn, "task_assignees", task_id=tid, role_slug=slug,
+            joined_at=now_iso())
+
+
+def _reviewer(conn, slug: str, tid: str = "T1") -> None:
+    _insert(conn, "task_reviewers", task_id=tid, role_slug=slug,
+            source="human", added_at=now_iso())
+
+
+def test_peer_negotiation_prefers_step_reviewer_then_planner(conn):
+    _task(conn)
+    _workflow(conn)
+    _step(conn, reviewer="qa")
+    _planner(conn, "pm")
+    _assignee(conn, "dev")
+    decision = ip.evaluate_interrupt(conn, _req(
+        workflow_id="W1", step_id="S1", actor_role="dev",
+        recovery_candidates=(ip.RecoveryAction.NEGOTIATE,)))
+    assert decision.disposition == ip.InterruptDisposition.PEER_NEGOTIATION
+    assert decision.recovery == ip.RecoveryAction.NEGOTIATE
+    assert decision.peer_role == "qa"
+    assert decision.evidence["peer_role"] == "qa"
+
+
+def test_peer_negotiation_falls_back_to_planner_assignee_or_reviewer(conn):
+    _task(conn)
+    _planner(conn, "cindy")
+    _assignee(conn, "dev")
+    _assignee(conn, "qa")
+    decision = ip.evaluate_interrupt(conn, _req(
+        actor_role="dev",
+        recovery_candidates=(ip.RecoveryAction.NEGOTIATE,)))
+    assert decision.peer_role == "cindy"
+
+    _planner(conn, "dev")
+    decision = ip.evaluate_interrupt(conn, _req(
+        actor_role="dev",
+        recovery_candidates=(ip.RecoveryAction.NEGOTIATE,)))
+    assert decision.peer_role == "qa"
+
+    conn.execute("DELETE FROM task_assignees WHERE role_slug='qa'")
+    _reviewer(conn, "auditor")
+    conn.commit()
+    decision = ip.evaluate_interrupt(conn, _req(
+        actor_role="dev",
+        recovery_candidates=(ip.RecoveryAction.NEGOTIATE,)))
+    assert decision.peer_role == "auditor"
+
+
+def test_peer_negotiation_ignores_self_and_reserved_roles(conn):
+    _task(conn)
+    _planner(conn, "pm")
+    _assignee(conn, "pm")
+    _assignee(conn, "human")
+    _assignee(conn, "system")
+    decision = ip.evaluate_interrupt(conn, _req(
+        actor_role="pm",
+        recovery_candidates=(ip.RecoveryAction.NEGOTIATE,)))
+    assert decision.disposition == NOTIFY
+    assert decision.reason == "recovery_exhausted"
+    assert decision.peer_role is None
+
+
+def test_mention_candidate_order_can_negotiate_before_retry(conn):
+    _task(conn)
+    _run(conn, recovery_count=0)
+    _planner(conn, "pm")
+    decision = ip.evaluate_interrupt(conn, _req(
+        actor_role="dev", run_id="R1",
+        recovery_candidates=(ip.RecoveryAction.NEGOTIATE,
+                             ip.RecoveryAction.RETRY)))
+    assert decision.disposition == ip.InterruptDisposition.PEER_NEGOTIATION
+    assert decision.recovery == ip.RecoveryAction.NEGOTIATE
+    actions = [c["action"] for c in decision.evidence["recovery_candidates"]]
+    assert actions == ["negotiate", "retry"]
+    assert [c["available"] for c in decision.evidence["recovery_candidates"]] \
+        == [True, True]
+
+
+def test_peer_negotiation_error_names_the_responsible_role(conn):
+    _task(conn)
+    _planner(conn, "pm")
+    request = _req(actor_role="dev",
+                   recovery_candidates=(ip.RecoveryAction.NEGOTIATE,))
+    decision = ip.evaluate_interrupt(conn, request)
+    error = ip.peer_negotiation_error(
+        decision, prefix="mention_peer_negotiation",
+        suffix="instead of a human mention")
+    assert error is not None
+    assert "mention_peer_negotiation: negotiate pm" in str(error)
+    assert "human mention" in str(error)
+
+
+def test_peer_negotiation_error_is_none_for_other_dispositions(conn):
+    _task(conn)
+    decision = ip.evaluate_interrupt(conn, _req(
+        recovery_candidates=(ip.RecoveryAction.RETRY,)))
+    assert ip.peer_negotiation_error(
+        decision, prefix="x", suffix="y") is None
 
 
 # ---- rule 6: no gating, no recovery -------------------------------------
@@ -523,14 +663,60 @@ def test_formal_gate_paths_never_consult_interrupt_policy(conn, monkeypatch):
         "INSERT INTO tasks (id, title, status, created_at, updated_at) "
         "VALUES ('T2', 't', 'in_review', ?, ?)", (now, now))
     conn.commit()
+    with pytest.raises(PermissionError, match="only a human"):
+        tasks_service.review(conn, "T2", False, "dev",
+                             notify_rework=False, notify_parent=False)
     tasks_service.review(conn, "T2", False, "human",
                          notify_rework=False, notify_parent=False)
+
+    # Brief confirmation is the human-only L1 gate for pre-execution intent.
+    from anvil.services import brief_session
+    from anvil.util import ConflictError
+
+    brief = {"goal": "g", "true_intent": "i", "acceptance": ["a"],
+             "weight": "standard", "plan_shape": "flat"}
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, clarification_status, "
+        "created_at, updated_at) VALUES ('T3','t','in_progress',"
+        "'in_progress',?,?)", (now, now))
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, clarification_status, "
+        "created_at, updated_at) VALUES ('T4','t','in_progress',"
+        "'in_progress',?,?)", (now, now))
+    conn.commit()
+    confirmed = brief_session.confirm(conn, "T3", brief=brief, actor="human")
+    assert confirmed["status"] == "confirmed"
+    with pytest.raises(ConflictError, match="only human"):
+        brief_session.confirm(conn, "T4", brief=brief, actor="dev")
+
+    # Real risk gate: an AI decision role must not approve a triggered gate;
+    # only the human can override and release it.
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, created_at, updated_at) "
+        "VALUES ('T5', 'risk', 'in_progress', ?, ?)", (now, now))
+    conn.commit()
+    risk_wf = wf_service.create_workflow(conn, "T5", {"steps": [
+        {"id": "S0", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "安全放行", "role": "qa", "kind": "decision",
+         "depends_on": ["S0"], "on_reject": ["S0"],
+         "escalate": ["policy_or_security"]},
+    ]})
+    wf_service.advance(conn, risk_wf["id"], starter=lambda *a: {"id": "r-risk1"})
+    wf_service.submit_step(conn, risk_wf["id"], "S0", "dev", "实现完成")
+    wf_service.advance(conn, risk_wf["id"], starter=lambda *a: {"id": "r-risk2"})
+    with pytest.raises(ConflictError, match="escalation_required"):
+        wf_service.decide_step(conn, risk_wf["id"], "D1", "qa", True, "AI 通过")
+    wf_service.decide_step(
+        conn, risk_wf["id"], "D1", "human", True, "人工确认放行",
+        override_reason="安全负责人人工确认")
 
     # Draft approval is the human L1 gate for planning artifacts.
     draft = board_service.create_draft(
         conn, goal="g",
         tree={"id": "root", "title": "g", "type": "epic", "children": []},
         created_by="agent:pm")
+    with pytest.raises(PermissionError, match="only a human"):
+        board_service.approve(conn, [draft["id"]], by="agent:pm")
     board_service.approve(conn, [draft["id"]])
 
     assert consulted == []

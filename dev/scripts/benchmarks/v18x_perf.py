@@ -12,7 +12,10 @@ logical steps; no network, no real LLM, fixed inputs) and measures:
 * ``resume`` — ``session_slots.decide`` when a valid, unexpired Slot exists;
 * ``recovery`` — ``decide`` after the native session is lost, falling back to
   ``fresh_with_handoff`` (spec §4.9: unverifiable recovery point ⇒ fresh);
-* ``rework`` — cold packet rebuild after a Slice is reset for rework.
+* ``rework`` — cold packet rebuild after a Slice is reset for rework;
+* ``context_packet`` (#483) — profile of every cold packet (chars, estimated
+  tokens, SQL statement count) compared against the fixed baseline/targets so
+  priority-ordered trimming and batched source loading regressions fail hard.
 
 Isolation is a **separate gate** from performance (spec Appendix I / §4.15):
 ``check_isolation`` verifies that every Slice's inbox and warm packet expose
@@ -40,13 +43,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import sqlite3
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
+from anvil import config
 from anvil.db import connect
 from anvil.db.v18x_evidence import (
     shadow_agent_evidence,
@@ -78,8 +84,60 @@ SLICE_COUNT = CYCLES * SLICES_PER_CYCLE  # 200
 REPEAT_ROUNDS = 5
 WARMUP_ROUNDS = 1
 ROLE = "developer"
-VERIFIER_ROLE = "tester"
+VERIFY_EXECUTOR_ROLE = "tester"
+VERIFIER_ROLE = "reviewer"
 MARKER_ROLE = "pm"
+
+# Runtime data paths that must point at an isolated, empty temp directory.
+# The Context Packet reads role principles/memory from ``AGENTS_DIR``; a real
+# workspace with untracked ``data/agents/<role>/MEMORY.md`` would otherwise
+# change packet size/token metrics between machines.
+_ISOLATED_RUNTIME_PATHS: tuple[tuple[str, str, str], ...] = (
+    ("DATA_DIR", "ANVIL_DATA_DIR", ""),
+    ("AGENTS_DIR", "ANVIL_AGENTS_DIR", "agents"),
+    ("REPOS_DIR", "ANVIL_REPOS_DIR", "repos"),
+    ("TASK_WORKSPACES_DIR", "ANVIL_TASK_WORKSPACES_DIR", "task-workspaces"),
+    ("KNOWLEDGE_REPOS_DIR", "ANVIL_KNOWLEDGE_REPOS_DIR", "knowledge-repos"),
+    ("CHANNELS_DIR", "ANVIL_CHANNELS_DIR", "channels"),
+    ("ROLE_EVAL_DIR", "ANVIL_ROLE_EVAL_DIR", "eval"),
+    ("RUNTIME_PROPOSALS_DIR", "ANVIL_RUNTIME_PROPOSALS_DIR",
+     "runtime-proposals"),
+    ("ROLE_IMPORTS_DIR", "ANVIL_ROLE_IMPORTS_DIR", "imports"),
+    ("SQLITE_PATH", "ANVIL_SQLITE_PATH", "anvil.db"),
+    ("GRAPH_DB_PATH", "ANVIL_GRAPH_DB_PATH", "anvil-graph.db"),
+)
+
+
+@contextmanager
+def _isolated_runtime_data():
+    """Redirect runtime data/agent paths to a fresh temp dir for the fixture."""
+    saved_attrs = {
+        attr: getattr(config, attr) for attr, _env, _rel in _ISOLATED_RUNTIME_PATHS
+    }
+    saved_env = {
+        env_name: os.environ.get(env_name)
+        for _attr, env_name, _rel in _ISOLATED_RUNTIME_PATHS
+    }
+    with tempfile.TemporaryDirectory(prefix="anvil-v18x-data-") as tmp:
+        root = Path(tmp)
+        for attr, env_name, rel in _ISOLATED_RUNTIME_PATHS:
+            path = root / rel if rel else root
+            if rel.endswith(".db"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+            else:
+                path.mkdir(parents=True, exist_ok=True)
+            setattr(config, attr, path)
+            os.environ[env_name] = str(path)
+        try:
+            yield root
+        finally:
+            for attr, path in saved_attrs.items():
+                setattr(config, attr, path)
+            for env_name, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(env_name, None)
+                else:
+                    os.environ[env_name] = value
 
 # ---------------------------------------------------------------------------
 # Budgets (milliseconds, p95)
@@ -123,6 +181,61 @@ BUDGET_RATIONALE = {
         "the cold budget."),
 }
 
+# ---------------------------------------------------------------------------
+# #483: Context Packet size / token / query / assembly-time targets
+#
+# ``CONTEXT_PACKET_BASELINE`` is the fixed 200-Slice baseline measured before
+# priority-ordered optional trimming and batched source loading (the cold p95
+# matches the committed #492 quality-gate baseline; chars/tokens/queries are
+# deterministic for this fixture). Targets require: no growth in packet size or
+# token cost, at least 35% fewer assembly queries, and cold assembly within the
+# hard 25ms budget (or <=1.10x the v1.72.1/committed baseline per spec
+# Appendix I). Deterministic targets are gated hard so N+1 / duplicate
+# assembly regressions fail regardless of runner noise.
+# ---------------------------------------------------------------------------
+
+CONTEXT_PACKET_BASELINE = {
+    # #500 review: required evidence_contract/verification_contract blocks
+    # necessarily add content to every Slice packet of the legacy-loop fixture.
+    # Rendering was compacted first (from the initial 943.7 chars / 366.45
+    # tokens draft baseline down to the minimal contract text below); the
+    # residual growth is the required contract block itself.
+    "packet_chars_mean": 687.2,
+    "packet_tokens_mean": 262.2,
+    "assembly_queries_mean": 82.0,
+    "cold_packet_p95_ms": 0.6353,
+}
+
+CONTEXT_PACKET_TARGETS = {
+    "packet_chars_mean_max": 721.5,
+    "packet_tokens_mean_max": 275.0,
+    "assembly_queries_mean_max": 53.0,
+    "cold_packet_p95_ms_max": BUDGETS_MS["cold_packet_p95_ms"],
+    "cold_packet_p95_ms_baseline_max_ratio": 1.10,
+}
+
+CONTEXT_PACKET_TARGET_RATIONALE = {
+    "packet_chars_mean_max": (
+        "No packet-size growth vs the compacted #500 contract baseline: at "
+        "most +5% (687.2 chars mean over the 200-Slice fixture; the required "
+        "evidence/verification contract blocks add ~130 chars/Slice after "
+        "compaction)."),
+    "packet_tokens_mean_max": (
+        "No token-cost growth vs the compacted #500 contract baseline: at "
+        "most +5% (262.2 tokens mean, well under the 32000-token SLO "
+        "ceiling)."),
+    "assembly_queries_mean_max": (
+        "At least 35% fewer SQL statements per packet than the 82.0-query "
+        "baseline; dependency/material/evidence loading must stay batched "
+        "and duplicate task-knowledge assembly must not return."),
+    "cold_packet_p95_ms_max": (
+        "Hard 25ms budget for cold 200-Slice packet assembly (spec Appendix "
+        "I allows a hard budget or <=1.10x the v1.72.1 baseline)."),
+    "cold_packet_p95_ms_baseline_max_ratio": (
+        "Spec Appendix I relative ceiling: <=1.10x the committed baseline "
+        "when the hard 25ms budget is not the binding gate."),
+}
+
 
 def plan_document(cycles: int = CYCLES) -> dict:
     """Deterministic Split Plan: 4 logical steps per cycle (entry first)."""
@@ -161,7 +274,7 @@ def plan_document(cycles: int = CYCLES) -> dict:
             "entry_logical_step_id": "impl",
             "role_overrides": {
                 "impl": ROLE, "build": ROLE, "review": ROLE,
-                "verify": VERIFIER_ROLE,
+                "verify": VERIFY_EXECUTOR_ROLE,
             },
             "logical_steps": logical_steps,
         })
@@ -434,6 +547,103 @@ def measure_rework(conn: sqlite3.Connection, slices: list[dict], *,
     return {"rework": summarize(timings)}
 
 
+def measure_packet_profile(conn: sqlite3.Connection, slices: list[dict]) -> dict:
+    """Measure per-Slice cold-packet chars, tokens and SQL statement count.
+
+    Runs once after the timing warm-up rounds so lazy schema/index creation is
+    not charged to one arbitrary Slice. The values are deterministic for the
+    fixed fixture, which makes them a hard regression gate independent of
+    machine timing noise.
+    """
+    from anvil.services.memory_tiers import estimate_tokens
+
+    chars: list[float] = []
+    tokens: list[float] = []
+    queries: list[float] = []
+    for row in slices:
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        try:
+            packet = _cold_packet(conn, row)
+        finally:
+            conn.set_trace_callback(None)
+        chars.append(float(len(packet.text)))
+        tokens.append(float(estimate_tokens(packet.text)))
+        queries.append(float(len(statements)))
+    return {
+        "packet_chars": summarize(chars),
+        "packet_tokens": summarize(tokens),
+        "assembly_queries": summarize(queries),
+    }
+
+
+def _profile_mean(summary: dict | None) -> float:
+    """Read the mean from a timing.summarize() or test-shaped summary."""
+    data = summary or {}
+    value = data.get("mean")
+    if value is None:
+        value = data.get("mean_ms")
+    return float(value or 0.0)
+
+
+def evaluate_context_packet_gate(metrics: dict, profile: dict) -> dict:
+    """Compare 200-Slice Context Packet profile against agreed targets."""
+    baseline = CONTEXT_PACKET_BASELINE
+    targets = CONTEXT_PACKET_TARGETS
+    cold_p95 = float(
+        (metrics.get("cold_packet") or {}).get("p95_ms") or 0.0)
+    chars_mean = _profile_mean(profile.get("packet_chars"))
+    tokens_mean = _profile_mean(profile.get("packet_tokens"))
+    queries_mean = _profile_mean(profile.get("assembly_queries"))
+    assembly_time_ok = (
+        cold_p95 <= float(targets["cold_packet_p95_ms_max"])
+        or cold_p95 <= (
+            float(baseline["cold_packet_p95_ms"])
+            * float(targets["cold_packet_p95_ms_baseline_max_ratio"]))
+    )
+    return {
+        "packet_size": chars_mean <= float(targets["packet_chars_mean_max"]),
+        "token_cost": tokens_mean <= float(targets["packet_tokens_mean_max"]),
+        "assembly_queries": (
+            queries_mean <= float(targets["assembly_queries_mean_max"])),
+        "assembly_time": assembly_time_ok,
+    }
+
+
+def _context_packet_report(metrics: dict, profile: dict) -> dict:
+    baseline = dict(CONTEXT_PACKET_BASELINE)
+    targets = dict(CONTEXT_PACKET_TARGETS)
+    chars_mean = _profile_mean(profile.get("packet_chars"))
+    tokens_mean = _profile_mean(profile.get("packet_tokens"))
+    queries_mean = _profile_mean(profile.get("assembly_queries"))
+    cold_p95 = float(metrics["cold_packet"]["p95_ms"])
+
+    def _ratio(value: float, base: float) -> float:
+        return round(value / base, 4) if base else 0.0
+
+    query_ratio = _ratio(
+        queries_mean, float(baseline["assembly_queries_mean"]))
+    return {
+        "baseline": baseline,
+        "targets": targets,
+        "rationale": dict(CONTEXT_PACKET_TARGET_RATIONALE),
+        "metrics": profile,
+        "cold_packet_p95_ms": cold_p95,
+        "comparison": {
+            "packet_chars_ratio": _ratio(
+                chars_mean, float(baseline["packet_chars_mean"])),
+            "packet_tokens_ratio": _ratio(
+                tokens_mean, float(baseline["packet_tokens_mean"])),
+            "assembly_queries_ratio": query_ratio,
+            "assembly_queries_reduction_pct": round(
+                (1.0 - query_ratio) * 100.0, 2),
+            "cold_packet_p95_ms_ratio": _ratio(
+                cold_p95, float(baseline["cold_packet_p95_ms"])),
+        },
+        "gate": evaluate_context_packet_gate(metrics, profile),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Isolation gate (independent of performance)
 # ---------------------------------------------------------------------------
@@ -490,6 +700,14 @@ def evaluate_gate(report: dict) -> dict:
         metric = budget_name[: -len("_p95_ms")]
         if metric in metrics:
             gate[metric] = metrics[metric]["p95_ms"] < budget
+    context = report.get("context_packet") or {}
+    context_gate = context.get("gate")
+    if not isinstance(context_gate, dict):
+        profile = context.get("metrics") or report.get("context_packet_metrics")
+        if isinstance(profile, dict) and profile:
+            context_gate = evaluate_context_packet_gate(metrics, profile)
+    for key, ok in (context_gate or {}).items():
+        gate[key] = bool(ok)
     # Isolation is a separate gate keyed to zero leaks.
     gate["isolation"] = report["isolation"]["leaks"] == 0
     return gate
@@ -500,7 +718,22 @@ def run_benchmarks(db_path: str | Path | None = None, *,
                    repeats: int = REPEAT_ROUNDS,
                    warmup: int = WARMUP_ROUNDS,
                    workdir: str | Path | None = None) -> dict:
-    """Build the fixture, run every metric, and return the JSON report."""
+    """Build the fixture, run every metric, and return the JSON report.
+
+    Runtime role memory/agent paths are always redirected to an isolated temp
+    directory so metrics do not depend on untracked workspace data.
+    """
+    with _isolated_runtime_data():
+        return _run_benchmarks(
+            db_path, cycles=cycles, repeats=repeats, warmup=warmup,
+            workdir=workdir)
+
+
+def _run_benchmarks(db_path: str | Path | None = None, *,
+                    cycles: int = CYCLES,
+                    repeats: int = REPEAT_ROUNDS,
+                    warmup: int = WARMUP_ROUNDS,
+                    workdir: str | Path | None = None) -> dict:
     owned = False
     if db_path is None or workdir is not None:
         if workdir is None:
@@ -532,6 +765,10 @@ def run_benchmarks(db_path: str | Path | None = None, *,
         metrics: dict[str, dict] = {}
         metrics.update(measure_packets(
             conn, slices, repeats=repeats, warmup=warmup))
+        # Profile before rework mutates Slice statuses so baseline comparison
+        # sees the same logical fixture state as the timing rounds.
+        profile = measure_packet_profile(conn, slices)
+        context_packet = _context_packet_report(metrics, profile)
         metrics.update(measure_slot_paths(conn, slices))
         metrics.update(measure_rework(
             conn, slices, repeats=repeats, warmup=warmup))
@@ -569,10 +806,12 @@ def run_benchmarks(db_path: str | Path | None = None, *,
                 "repeat_rounds": repeats,
                 "warmup_rounds": warmup,
                 "cache_state": "single warm connection; one warm-up round",
+                "runtime_data_isolated": True,
                 "samples_per_metric": {
                     name: data["count"] for name, data in metrics.items()},
             },
             "metrics": metrics,
+            "context_packet": context_packet,
             "counts": counts,
             "budgets_ms": dict(BUDGETS_MS),
             "budget_rationale": dict(BUDGET_RATIONALE),

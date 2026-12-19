@@ -344,6 +344,27 @@ cycle × 4 个逻辑步骤；无网络、无真实模型），测量并输出 JS
 足以容忍共享 CI runner 抖动，同时仍能拦住 N+1 / 二次方级别的数量级回归。
 **性能通过不能抵消隔离失败**：`gate.isolation` 是独立键，单独断言。
 
+#483 起报告还包含 `context_packet` 段：在固定 200-Slice fixture 上测量每个
+Slice 冷包的字符数、估算 token 数（`memory_tiers.estimate_tokens`）与 SQL
+语句数（trace callback），并与固定基线比较：
+
+| 指标 | 基线（#500 契约块压缩后） | 约定目标 | gate 键 |
+|---|---|---|---|
+| `packet_chars` mean | 687.2 chars | ≤ 721.5（≤ +5%） | `packet_size` |
+| `packet_tokens` mean | 262.2 tokens | ≤ 275.0（≤ +5%） | `token_cost` |
+| `assembly_queries` mean | 82.0 SQL/packet | ≤ 53.0（≥ 35% 更少） | `assembly_queries` |
+| `cold_packet` p95 | 0.635 ms（#492 基线） | ≤ 25 ms 硬预算或 ≤1.10× 基线 | `assembly_time` |
+
+基线、目标与理由在 `v18x_perf.CONTEXT_PACKET_BASELINE` /
+`CONTEXT_PACKET_TARGETS` / `CONTEXT_PACKET_TARGET_RATIONALE`，报告中的
+`context_packet.comparison` 给出比值与查询数下降百分比。字符/token/查询数是
+确定性的，故门禁严格；冷包耗时遵循 spec Appendix I（硬预算或 ≤1.10× 基线）。
+本地实测（2026-12-18）查询数从 82.0 降至 48.75（-40.6%），冷包 p95 从
+0.73 ms 降至 0.60 ms；包大小与 token 成本保持不变。#503 为每个 Slice 增加
+必需证据契约块后，先压缩契约渲染（去掉重复字段/示例与长来源文案），再将
+200-Slice fixture 的确定性基线更新为 687.2 chars / 262.2 tokens（约
+130 chars/Slice 为必需契约块的最小内容；仍按 +5% 上限门禁，避免掩盖回归）。
+
 运行：
 
 ```bash
@@ -403,3 +424,61 @@ RSS（≤256 MiB），并新增指标完整性 `metrics_completeness` 门禁；`
 
 人类可见的 `GET /api/v1/system/metrics`（`anvil.perf_metrics`）只对人类 token
 开放，返回同一组进程/数据库读数，供治理页和性能排查使用。
+
+## 13. 执行不变量审计与基线快照（#468）
+
+`execution_baseline.py` 在确定性种子库上采集执行内核基线，并把快照保存到
+`scripts/benchmarks/results/execution-baseline.json`：
+
+- `scheduler_tick.tick`：`Scheduler.tick_once` 耗时（每个样本使用独立副本）；
+  `scheduler_tick.queries`：每个 tick 在调度连接上执行的 SQL 条数；`phases`：
+  各 phase 耗时；
+- `context_assembly`：`context_assembler.build_wake_packet` 耗时、SQL 查询数与
+  渲染字符数；
+- `read_apis`：`/tasks`、任务详情、`/runs`、工作流 slices 与
+  `GET /api/v1/system/invariants` 的真实 ASGI 延迟；
+- `invariant_audit`：只读不变量审计服务耗时、SQL 查询数与结果（种子库应为 0 违规）。
+
+```bash
+cd dev
+# 采集并覆盖基线快照
+python -m scripts.benchmarks.execution_baseline \
+  --output scripts/benchmarks/results/execution-baseline.json
+
+# 与已保存基线对比（超过 1 + tolerance 倍记为回归，退出码 1）
+python -m scripts.benchmarks.execution_baseline \
+  --compare-baseline scripts/benchmarks/results/execution-baseline.json
+```
+
+对应的只读审计入口为 `anvil invariants`（CLI）与
+`GET /api/v1/system/invariants`（API，human-only）；确定性场景测试基座位于
+`dev/tests/runtime_model/`（假时钟、假角色执行器、假运行时、故障注入与
+Loop/Cycle 失败重放），测试见 `tests/test_invariant_audit.py`、
+`tests/api/test_system_invariants_api.py`、`tests/cli/test_invariant_audit_cli.py`、
+`tests/runtime_model/test_harness.py` 与 `tests/test_execution_baseline.py`。
+
+## 14. 固定性能/soak CI 门禁与质量基线（#492）
+
+`dev/scripts/check_perf_gate.py` 按 `dev/contracts/perf_soak_gate.json` 运行固定门禁：
+
+- `v18x_perf`：200-Slice fixture 的 p95 预算（25/20/15/10/10/25 ms）、独立隔离门禁（leaks=0）
+  以及 Context Packet 大小/token/查询数/耗时目标（`packet_size`、`token_cost`、
+  `assembly_queries`、`assembly_time`）；
+- `execution`：20 runs / 80 steps / 3 samples 的调度 tick、Context 组装、读接口、只读审计
+  基线比较（相对容差；查询数单独 1.25x 上限；seed digest 必须一致；invariant audit 必须为 0 违规）；
+- `slo`：20 runs / 80 steps / 3 samples 的 #491 SLO 基线比较；零基线指标严格（lease fence、
+  phase failures、queue depth 等出现正值即失败）；Context Packet chars/tokens 偏差超 25% 失败；
+- `soak`：`--max-rounds 2 --ticks-per-round 3 --interval 0` 的短 soak，要求 `passed=true`、
+  stuck/revived/hard anomaly/orchestrator error 全为 0。
+
+```bash
+cd dev
+python scripts/check_perf_gate.py --validate-only       # 快速校验配置与源基线哈希
+python scripts/check_perf_gate.py --output /tmp/perf-soak-gate.json
+python scripts/check_perf_gate.py --write-baseline      # 刷新 baselines/quality-gate.json
+```
+
+基线文件：`scripts/benchmarks/baselines/quality-gate.json` 记录源基线文件 sha256/seed digest
+与审查过的记录值；`--validate-only` 会拦截源基线更新但未刷新基线的漂移。每个子基准在独立
+子进程中运行，避免 `execution` 的 app shutdown 状态污染后续 SLO 采样。CI 的 `quality` job
+运行完整门禁；本地 `dev/scripts/check-contracts.sh` 与 `dev/scripts/quality-gate.sh` 也会执行。

@@ -325,55 +325,6 @@ def _task_review_counts(conn: sqlite3.Connection,
     return {"total": total, "approved": approved, "rejected": rejected}
 
 
-def acceptance_step_metrics(conn: sqlite3.Connection) -> dict:
-    """Acceptance-step rollout metrics (#293).
-
-    Returns the share of workflows/tasks whose definition declares an
-    ``accepts_task`` step and the number of task-level final reviews. Mirrors
-    the dual-path exit condition: watch this share while the task-level review
-    remains the fallback.
-    """
-    from .workflow_common import definition_accepts_task_ids
-
-    rows = conn.execute(
-        "SELECT id, task_id, definition_json FROM workflows").fetchall()
-    workflow_total = len(rows)
-    workflows_with = 0
-    tasks: set[str] = set()
-    tasks_with: set[str] = set()
-    approved = 0
-    for row in rows:
-        task_id = str(row["task_id"] or "")
-        if task_id:
-            tasks.add(task_id)
-        accepts = definition_accepts_task_ids(
-            jloads(row["definition_json"] or "{}", {}))
-        if not accepts:
-            continue
-        workflows_with += 1
-        if task_id:
-            tasks_with.add(task_id)
-        placeholders = ",".join("?" for _ in accepts)
-        approved += conn.execute(
-            "SELECT COUNT(*) FROM workflow_steps WHERE workflow_id=? "
-            f"AND step_id IN ({placeholders}) AND status='approved'",
-            (row["id"], *sorted(accepts))).fetchone()[0]
-    return {
-        "acceptance_step": {
-            "workflows_total": workflow_total,
-            "workflows_with_acceptance_step": workflows_with,
-            "workflow_share": (round(workflows_with / workflow_total, 4)
-                               if workflow_total else 0.0),
-            "tasks_total": len(tasks),
-            "tasks_with_acceptance_step": len(tasks_with),
-            "task_share": (round(len(tasks_with) / len(tasks), 4)
-                           if tasks else 0.0),
-            "acceptance_steps_approved": int(approved or 0),
-        },
-        "task_level_reviews": _task_review_counts(conn),
-    }
-
-
 def compute(conn: sqlite3.Connection, wid: str) -> dict:
     wf = _workflow(conn, wid)
     if wf is None:
@@ -433,10 +384,6 @@ def compute(conn: sqlite3.Connection, wid: str) -> dict:
         conn, wid, wf, wf.get("created_at"), end)
     duration_seconds = _seconds(wf.get("created_at"), end)
     active_seconds = max(0.0, duration_seconds - excluded_wait)
-    from .workflow_common import definition_accepts_task_ids
-    accept_ids = sorted(definition_accepts_task_ids(
-        jloads(wf.get("definition_json") or "{}", {})))
-    step_status = {s["step_id"]: s["status"] for s in steps}
     return {
         "workflow_id": wid,
         "task_id": wf["task_id"],
@@ -488,12 +435,6 @@ def compute(conn: sqlite3.Connection, wid: str) -> dict:
         "delegations": _delegation_metrics(conn, wf, steps),
         "stage_slot": stage_slot_stats(conn, wid),
         "tokens": _usage(conn, wid, wf["task_id"]),
-        "acceptance_step": {
-            "declared": bool(accept_ids),
-            "step_ids": accept_ids,
-            "approved": any(step_status.get(sid) == "approved"
-                            for sid in accept_ids),
-        },
         "task_level_reviews": _task_review_counts(
             conn, wf["task_id"])["total"],
     }

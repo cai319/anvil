@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Iterable
 
 from .. import config, lesson_identity, run_status
-from ..util import jdumps, jloads, now_iso, now_utc, parse_utc
+from ..util import (jdumps, jloads, now_iso, now_utc, parse_utc,
+                    safe_component)
 from .execution_snapshot import (
     ExecutionSnapshotRef,
     InvalidSnapshotRef,
@@ -160,6 +161,63 @@ def _iter_versioned_files(slug: str) -> Iterable[str]:
                 yield str(path.relative_to(home)).replace("\\", "/")
 
 
+def _task_path_segments(conn: sqlite3.Connection) -> set[str]:
+    """Known task directory segments (raw id + sanitized path segment)."""
+    try:
+        rows = conn.execute("SELECT id FROM tasks").fetchall()
+    except sqlite3.Error:
+        return set()
+    out: set[str] = set()
+    for row in rows:
+        tid = str(row["id"] or "")
+        if not tid:
+            continue
+        out.add(tid)
+        out.add(safe_component(tid, fallback="task", max_len=64))
+    return out
+
+
+def _note_meta(conn: sqlite3.Connection, slug: str, rel: str):
+    row = conn.execute(
+        "SELECT scope, kind, status, origin, last_modified_by FROM notes "
+        "WHERE role_slug=? AND path=?", (slug, rel)).fetchone()
+    if row is None and str(rel).startswith("notes/"):
+        row = conn.execute(
+            "SELECT scope, kind, status, origin, last_modified_by FROM notes "
+            "WHERE role_slug=? AND path=?",
+            (slug, str(rel)[len("notes/"):])).fetchone()
+    return row
+
+
+def _is_role_content_file(conn: sqlite3.Connection, slug: str, rel: str,
+                          task_segments: set[str]) -> bool:
+    """Whether a versioned role-home file belongs in a Role snapshot.
+
+    Strategy files always belong. For Experience files the DB note scope is
+    authoritative: task-scoped notes and task snapshots (which the runtime
+    writes under ``notes/knowledge/<task>/`` in the same Role home) are task
+    context, not Role content. Files without an index row (legacy/direct role
+    files) are kept unless they sit in a known task directory.
+    """
+    rel = str(rel or "").replace("\\", "/")
+    if not (rel.startswith("notes/memory/cards/")
+            or rel.startswith("notes/knowledge/")):
+        return True
+    row = _note_meta(conn, slug, rel)
+    if row is not None:
+        if str(row["scope"] or "") != "role":
+            return False
+        if str(row["kind"] or "") == "task_snapshot":
+            return False
+        return True
+    if rel.startswith("notes/knowledge/"):
+        rest = rel[len("notes/knowledge/"):]
+        parts = rest.split("/")
+        if len(parts) >= 2 and parts[0] in task_segments:
+            return False
+    return True
+
+
 def _read_relative(home: Path, rel: str) -> bytes | None:
     target = (home / rel).resolve()
     try:
@@ -272,26 +330,68 @@ def _retrieval_config() -> dict:
     }
 
 
+def _role_workspace_repos(conn: sqlite3.Connection, slug: str) -> set[str]:
+    """Repositories this Role is scoped to (``definition.workspace.repos``).
+
+    Shared lessons belonging to an unrelated repository are not Role content:
+    indexing them would copy irrelevant experience into every snapshot and
+    make any lesson edit churn every Role's snapshot.
+    """
+    row = conn.execute(
+        "SELECT definition_json FROM roles WHERE slug=?", (slug,)).fetchone()
+    if row is None:
+        return set()
+    definition = jloads(row["definition_json"], {})
+    workspace = definition.get("workspace") if isinstance(definition, dict) else {}
+    raw = workspace.get("repos") if isinstance(workspace, dict) else []
+    out: set[str] = set()
+    for item in raw or []:
+        if isinstance(item, str):
+            name = item.strip()
+        elif isinstance(item, dict):
+            name = str(item.get("name") or item.get("repo")
+                       or item.get("slug") or "").strip()
+        else:
+            name = ""
+        if name:
+            out.add(name)
+            out.add(name.lower())
+    return out
+
+
+def _lesson_in_role_scope(row, slug: str, role_repos: set[str]) -> bool:
+    repo = str(row["repo"] or "shared").strip()
+    if repo.lower() == "shared":
+        return True
+    if repo in role_repos or repo.lower() in role_repos:
+        return True
+    return str(row["source_role"] or "").strip() == slug
+
+
 def _collect_retrieval_rows(
         conn: sqlite3.Connection, slug: str) -> tuple[list[tuple], bool]:
     """Collect ``(source, card_id, content_hash)`` and whether it was truncated.
 
-    Role content is the Role's active, non-task-scoped notes plus every
-    approved+active shared lesson. Task-scoped notes (and channel/repo/task
-    knowledge, which live in other tables) are task context and stay live.
-    Rows are sorted deterministically before the size cap is applied.
+    Role content is the Role's active, role-scoped notes plus the approved +
+    active shared lessons in the Role's repo scope (``shared``, its
+    ``workspace.repos`` and lessons authored by it). Task-scoped notes and
+    unrelated repo lessons stay live task context and are not copied into the
+    snapshot index. Rows are sorted deterministically before the size cap.
     """
     rows: list[tuple] = []
     for row in conn.execute(
             "SELECT id, content_hash, content FROM notes "
-            "WHERE role_slug=? AND status='active' AND scope<>'task' "
+            "WHERE role_slug=? AND status='active' AND scope='role' "
             "ORDER BY id", (slug,)).fetchall():
         rows.append((KNOWLEDGE_SOURCE_NOTE, str(row["id"]),
                      note_content_digest(row["content_hash"], row["content"])))
+    role_repos = _role_workspace_repos(conn, slug)
     for row in conn.execute(
-            "SELECT id, fingerprint, content, fields_json FROM lessons "
-            "WHERE status='approved' AND lifecycle='active' "
+            "SELECT id, fingerprint, content, fields_json, repo, source_role "
+            "FROM lessons WHERE status='approved' AND lifecycle='active' "
             "ORDER BY id").fetchall():
+        if not _lesson_in_role_scope(row, slug, role_repos):
+            continue
         rows.append((KNOWLEDGE_SOURCE_LESSON, str(row["id"]),
                      lesson_content_digest(
                          row["fingerprint"], row["content"],
@@ -427,7 +527,14 @@ def snapshot(conn: sqlite3.Connection, slug: str, *, kind: str,
     definition = charter_definition if charter_definition is not None else jloads(
         row["definition_json"], {})
     home = role_home(slug)
-    rels = list(files) if files is not None else sorted(set(_iter_versioned_files(slug)))
+    raw_rels = (list(files) if files is not None
+                else sorted(set(_iter_versioned_files(slug))))
+    task_segments = _task_path_segments(conn)
+    # Snapshot content is role-scoped Strategy + Experience only. Task-scoped
+    # notes/snapshots written into the role home are excluded so task activity
+    # neither leaks into role snapshots nor churns them.
+    rels = [rel for rel in raw_rels
+            if _is_role_content_file(conn, slug, rel, task_segments)]
     # Explicit paths are still constrained to the role home.
     file_items: list[dict] = []
     card_items: list[dict] = []
@@ -614,7 +721,7 @@ def _set_publish_pointer(conn: sqlite3.Connection, slug: str, *,
 
 
 def _capture_role_tools(conn: sqlite3.Connection, slug: str,
-                        version: int) -> None:
+                        version: int, *, commit: bool = True) -> None:
     """Bind the live ``role_tools`` row to an immutable version as its config.
 
     A pinned run resolves its tools from ``role_versions.role_tools_json``, so a
@@ -629,7 +736,8 @@ def _capture_role_tools(conn: sqlite3.Connection, slug: str,
         "UPDATE role_versions SET role_tools_json=? "
         "WHERE slug=? AND version=?",
         (jdumps(dict(tools_row)), slug, int(version)))
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
@@ -716,6 +824,63 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
                  "previous_version": expected, "actor": actor},
         now=published_at)
     conn.commit()
+    return {"role": slug, "version": version, "manifest_digest": digest,
+            "previous_version": expected,
+            "created": bool(snap.get("created", True)),
+            "published_at": published_at, "published_by": actor}
+
+
+def publish_in_transaction(
+        conn: sqlite3.Connection, slug: str, *, actor: str = "human",
+        note: str | None = None, source: str = "rsi_promote",
+        parent_version: int | None = None) -> dict:
+    """Freeze the current Role content into a published snapshot (no commit).
+
+    Used by RSI candidate promotion so an approved improvement enters a new
+    published snapshot in the same transaction as the applied edits. In-flight
+    workflows keep their fixed role -> snapshot map and retrieval index; only
+    workflows created afterwards resolve the new pointer. The caller owns the
+    transaction (commit or rollback).
+    """
+    row = _role_row(conn, slug)
+    if row is None:
+        raise ValueError(f"role not found: {slug}")
+    current = _publish_pointer(conn, slug)
+    expected = int(current["version"]) if current is not None else None
+    snap = snapshot(conn, slug, kind=PUBLISHED_KIND, source=source,
+                    status="published", note=note,
+                    parent_version=parent_version, commit=False)
+    version = int(snap["version"])
+    digest = str(snap["manifest_hash"])
+    _capture_role_tools(conn, slug, version, commit=False)
+    checked = verify_version(conn, slug, version, commit=False)
+    if not checked.get("ok"):
+        raise ValueError(
+            f"publish verification failed: {checked.get('reason')}")
+    if (current is not None and int(current["version"]) == version
+            and str(current["manifest_digest"]) == digest):
+        return {"role": slug, "version": version,
+                "manifest_digest": digest,
+                "previous_version": version, "created": False,
+                "published_at": current["published_at"],
+                "published_by": current["published_by"]}
+    published_at = now_iso()
+    bound_version = int(current["version"]) if current is not None else None
+    bound_digest = (str(current["manifest_digest"])
+                    if current is not None else None)
+    if not _set_publish_pointer(
+            conn, slug, expected=expected, version=version, digest=digest,
+            actor=actor, published_at=published_at,
+            rollback_version=bound_version, rollback_digest=bound_digest):
+        raise PublishConflict(f"publish pointer changed: expected {expected}")
+    from . import ledger
+    ledger.emit_audit(
+        conn, role_slug=slug, task_id=None, action="role.publish",
+        payload={"role": slug, "version": version,
+                 "manifest_digest": digest,
+                 "previous_version": expected, "actor": actor,
+                 "source": source},
+        now=published_at)
     return {"role": slug, "version": version, "manifest_digest": digest,
             "previous_version": expected,
             "created": bool(snap.get("created", True)),
@@ -1049,7 +1214,8 @@ def materialize_version(conn: sqlite3.Connection, slug: str, version: int,
     return restored
 
 
-def verify_version(conn: sqlite3.Connection, slug: str, version: int) -> dict:
+def verify_version(conn: sqlite3.Connection, slug: str, version: int,
+                   *, commit: bool = True) -> dict:
     row = conn.execute(
         "SELECT * FROM role_versions WHERE slug=? AND version=?",
         (slug, version)).fetchone()
@@ -1084,7 +1250,8 @@ def verify_version(conn: sqlite3.Connection, slug: str, version: int) -> dict:
         "UPDATE role_versions SET integrity_status=?, last_verified_at=? "
         "WHERE slug=? AND version=?",
         ("ok" if ok else "corrupt", now_iso(), slug, version))
-    conn.commit()
+    if commit:
+        conn.commit()
     return {"ok": ok, "checked": checked, "reason": reason}
 
 
@@ -1152,15 +1319,21 @@ def pin_workflow_map(conn: sqlite3.Connection, role_slugs) -> dict:
     (migration compatibility). The map is fixed at creation; later publishes do
     not change it. A Role outside the map fails explicitly at run creation.
 
-    The pinned read path is an explicit cutover: while
-    ``ROLE_SNAPSHOT_PINNING_ENABLED`` is off, new workflows get only explicit
-    ``unpinned`` entries and keep the legacy live read path. The migration still
-    seals baselines regardless of this switch.
+    The pinned read path is an explicit cutover: it is on by default in
+    v1.88.0. A Role that has never been published is sealed into an initial
+    published snapshot here so new workflows never produce ``unpinned``
+    records (unpinned is reserved for migration/legacy records). While
+    ``ROLE_SNAPSHOT_PINNING_ENABLED`` is explicitly turned off as a rollback,
+    new workflows keep explicit ``unpinned`` entries for the legacy live path.
     """
     out: dict[str, dict] = {}
     pinning_enabled = bool(getattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False))
     for slug in sorted({str(r).strip() for r in role_slugs if str(r or "").strip()}):
         pointer = _publish_pointer(conn, slug) if pinning_enabled else None
+        if pinning_enabled and pointer is None and _role_row(conn, slug) is not None:
+            publish(conn, slug, actor="workflow-pin",
+                    note="initial published snapshot (workflow pin)")
+            pointer = _publish_pointer(conn, slug)
         ref = (ExecutionSnapshotRef.unpinned(slug) if pointer is None
                else ExecutionSnapshotRef.from_publish_pointer(slug, pointer))
         # Persisted shape is owned by ``to_map_entry`` and stays unchanged.

@@ -8,6 +8,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import subprocess
 import threading
 from urllib.parse import urlsplit
@@ -17,6 +18,12 @@ import pytest
 from tests.conftest import API
 
 ANVIL_BIN = os.environ.get("ANVIL_BIN", "anvil")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _plain(text: str) -> str:
+    """Strip terminal styling: Rich colors each option fragment separately."""
+    return _ANSI_RE.sub("", text)
 
 # 契约映射表（§7.2 命令 → REST）。args 为 CLI 调用参数（不含 `anvil` 前缀）。
 CONTRACT = {
@@ -393,8 +400,9 @@ def test_help_contains_rules_and_examples():
         r = subprocess.run([ANVIL_BIN, *args], capture_output=True,
                            text=True, timeout=30)
         assert r.returncode == 0, r.stderr
+        stdout = _plain(r.stdout)
         for needle in needles:
-            assert needle in r.stdout, (args, needle, r.stdout)
+            assert needle in stdout, (args, needle, r.stdout)
 
 
 @pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
@@ -419,7 +427,7 @@ def test_help_has_no_unix_only_temp_paths():
         r = subprocess.run([ANVIL_BIN, *args], capture_output=True,
                            text=True, timeout=30)
         assert r.returncode == 0, r.stderr
-        assert "/tmp/" not in r.stdout, (args, "/tmp example in help")
+        assert "/tmp/" not in _plain(r.stdout), (args, "/tmp example in help")
 
 
 @pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")

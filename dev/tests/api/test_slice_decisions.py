@@ -248,6 +248,28 @@ async def test_decision_requires_slice_run_context(client, seeded):
     assert r.status_code == 400, r.text
 
 
+async def test_decision_forbidden_for_non_executing_role(client, seeded):
+    """#479: a session bound to another role cannot request decision on a slice."""
+    app = seeded
+    setup = await _setup_slice(client, app)
+    conn = _open(app)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, run_id, task_id, created_at) "
+            "VALUES (?,?,?,?,?)",
+            ("tok-mismatch", "qa", setup["run_id"], setup["task_id"],
+             now_iso()))
+        conn.commit()
+    finally:
+        conn.close()
+    r = await client.post(
+        f"{API}/tasks/{setup['task_id']}/mention",
+        headers={"X-Anvil-Session": "tok-mismatch"},
+        json={"target": "human", "message": _message(), "decision": True})
+    assert r.status_code == 403, r.text
+    assert await _decisions(client, setup["task_id"]) == []
+
+
 async def test_new_decision_supersedes_previous_pending(client, seeded):
     app = seeded
     setup = await _setup_slice(client, app)
@@ -348,9 +370,6 @@ async def _decision_mention(client, setup: dict, **body):
 async def test_decision_policy_flag_off_keeps_decision_and_audits(
         client, seeded, monkeypatch):
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", False,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-OFF")
 
     r = await _decision_mention(client, setup)
@@ -379,9 +398,6 @@ async def test_decision_policy_retry_available_never_downgrades(
         client, seeded, monkeypatch):
     """H12: a retry budget does not turn a formal L1 gate into local recovery."""
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-LOCAL")
 
     r = await _decision_mention(client, setup)
@@ -407,9 +423,6 @@ async def test_decision_policy_exhausted_recovery_never_downgrades(
         client, seeded, monkeypatch):
     """H12: even with local recovery exhausted, ``--decision`` stays formal."""
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-ASK")
     _exhaust_recovery(app, setup)
 
@@ -437,9 +450,6 @@ async def test_decision_policy_exhausted_recovery_never_downgrades(
 async def test_decision_policy_keeps_irreversible_decision(
         client, seeded, monkeypatch):
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-IRREV")
 
     r = await _decision_mention(
@@ -453,9 +463,6 @@ async def test_decision_policy_keeps_irreversible_decision(
 async def test_decision_policy_keeps_core_deliverable_decision(
         client, seeded, monkeypatch):
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-CORE")
 
     r = await _decision_mention(
@@ -469,9 +476,6 @@ async def test_decision_policy_keeps_core_deliverable_decision(
 async def test_decision_policy_notify_still_rejects_both_flags(
         client, seeded, monkeypatch):
     app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
     setup = await _setup_slice(client, app, "T-P3B-NOTIFY")
 
     r = await _decision_mention(client, setup, notify=True)

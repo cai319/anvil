@@ -371,6 +371,16 @@ def _atomic(conn: sqlite3.Connection):
         conn.execute(f"RELEASE {name}")
 
 
+def _close_clarification_todo(conn: sqlite3.Connection, task_id: str, *,
+                              actor: str, note: str, now: str | None = None) -> int:
+    """Close the clarification wait card through the catalogue seam."""
+    from . import human_todo_sources
+
+    return human_todo_sources.close_open(
+        conn, object_type="clarification", object_id=task_id,
+        actions=("confirm_brief", "skip_brief"), by=actor, note=note, now=now)
+
+
 # ---- 投影 -----------------------------------------------------------------
 
 
@@ -1635,6 +1645,8 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
             actor_type="human", actor=actor,
             payload={"version": version, "weight": weight_value,
                      "plan_shape": normalized.get("plan_shape")})
+        _close_clarification_todo(
+            conn, task_id, actor=actor, note="clarification_confirmed", now=now)
     conn.commit()
     project_brief(conn, task_id, normalized)
     return get_state(conn, task_id)
@@ -1689,6 +1701,8 @@ def skip(conn: sqlite3.Connection, task_id: str, *,
             payload={"version": version, "reason": reason,
                      "open_questions": unresolved_texts,
                      "unresolved_not_approved": bool(unresolved)})
+        _close_clarification_todo(
+            conn, task_id, actor=actor, note="clarification_skipped", now=now)
     conn.commit()
     return get_state(conn, task_id)
 
@@ -1780,8 +1794,11 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
         actor_type="system", actor=actor,
         payload={"reason": reason or "任务定义已变更", "basis_hash": current})
     try:
+        # System pseudo-senders are notification-only (human cannot reply to
+        # them), so the actionable stale reminder comes from the planner.
+        planner = str(task.get("planner") or "cindy")
         tasks_service.mention(
-            conn, task_id, "system", "human",
+            conn, task_id, planner, "human",
             f"任务定义已变更，请在任务简报卡点击「确认规划」或「直接规划」：{reason or '任务定义已变更'}",
             context=MentionContext.CLARIFICATION_STALE)
     except Exception:  # noqa: BLE001 —— 提醒失败不阻断 stale 状态

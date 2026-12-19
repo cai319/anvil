@@ -168,6 +168,14 @@ async def test_agent_auto_dispatch_respects_flag_but_explicit_mode_bypasses(clie
     from anvil.db import open_conn
 
     await _seed(client)
+    # Isolate from the real runtime executable: the first (flag-off) mention
+    # creates a reply run, and a real spawn failure would open the enforced
+    # v1.88.0 transient backoff circuit before the explicit dispatch.
+    class _Orch:
+        def pump(self, db_path, run_id, event, payload=None):
+            return None
+
+    app.state.orchestrator = _Orch()
     old = config.DISPATCH_AUTO_FROM_MENTION
     config.DISPATCH_AUTO_FROM_MENTION = False
     try:

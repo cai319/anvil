@@ -105,6 +105,10 @@ def create(conn: sqlite3.Connection, *, task_id: str, workflow_id: str,
     # 并发创建时，部分唯一索引可能先被另一个事务占用；重试一轮即可把它 supersede。
     for attempt in range(3):
         try:
+            old_ids = [str(row["id"]) for row in conn.execute(
+                "SELECT id FROM decision_requests WHERE workflow_id=? "
+                "AND slice_id=? AND state='pending'",
+                (workflow_id, slice_id)).fetchall()]
             conn.execute(
                 "UPDATE decision_requests SET state='superseded', superseded_by=? "
                 "WHERE workflow_id=? AND slice_id=? AND state='pending'",
@@ -116,6 +120,13 @@ def create(conn: sqlite3.Connection, *, task_id: str, workflow_id: str,
                 (rid, task_id, workflow_id, int(execution_no or 1), slice_id,
                  parent_slice_id, cycle_key, loop_item_id, run_id,
                  jdumps(questions), "pending", now))
+            from . import human_todo_sources
+            for old_id in old_ids:
+                human_todo_sources.supersede_open(
+                    conn, object_type="decision_request", object_id=old_id,
+                    action="answer",
+                    successor_key=("decision_request", rid, "answer"),
+                    by=actor or "system", now=now)
             conn.commit()
             return get(conn, rid)  # type: ignore[return-value]
         except sqlite3.IntegrityError as exc:  # 并发下仍应只有一个 pending
@@ -322,29 +333,37 @@ def answer(conn: sqlite3.Connection, decision_id: str, *,
     return get(conn, decision_id)  # type: ignore[return-value]
 
 
+def _cancel_pending(conn: sqlite3.Connection, where: str, params: tuple,
+                    reason: str) -> int:
+    from . import human_todo_sources
+
+    ids = [str(row["id"]) for row in conn.execute(
+        f"SELECT id FROM decision_requests WHERE state='pending' AND {where}",
+        params).fetchall()]
+    cur = conn.execute(
+        f"UPDATE decision_requests SET state='cancelled' "
+        f"WHERE state='pending' AND {where}", params)
+    for decision_id in ids:
+        human_todo_sources.close_open(
+            conn, object_type="decision_request", object_id=decision_id,
+            actions=("answer",), by="system", note=reason)
+    return cur.rowcount or 0
+
+
 def cancel_for_slice(conn: sqlite3.Connection, workflow_id: str,
                      slice_id: str, *, reason: str = "slice_closed") -> int:
     """slice rework/close/archive 时取消其 pending 决策。"""
-    cur = conn.execute(
-        "UPDATE decision_requests SET state='cancelled' "
-        "WHERE workflow_id=? AND slice_id=? AND state='pending'",
-        (workflow_id, slice_id))
-    return cur.rowcount or 0
+    return _cancel_pending(
+        conn, "workflow_id=? AND slice_id=?", (workflow_id, slice_id), reason)
 
 
 def cancel_for_task(conn: sqlite3.Connection, task_id: str, *,
                     reason: str = "task_closed") -> int:
     """任务 close/archive 时取消其所有 pending 决策。"""
-    cur = conn.execute(
-        "UPDATE decision_requests SET state='cancelled' "
-        "WHERE task_id=? AND state='pending'", (task_id,))
-    return cur.rowcount or 0
+    return _cancel_pending(conn, "task_id=?", (task_id,), reason)
 
 
 def cancel_for_workflow(conn: sqlite3.Connection, workflow_id: str, *,
                         reason: str = "workflow_terminated") -> int:
     """Workflow 终止/重启时取消该执行的 pending 决策,防止旧问题滞留。"""
-    cur = conn.execute(
-        "UPDATE decision_requests SET state='cancelled' "
-        "WHERE workflow_id=? AND state='pending'", (workflow_id,))
-    return cur.rowcount or 0
+    return _cancel_pending(conn, "workflow_id=?", (workflow_id,), reason)

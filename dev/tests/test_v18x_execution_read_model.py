@@ -1,11 +1,14 @@
 """v1.8x #220: canonical execution read model for cycles and slices."""
 from __future__ import annotations
 
+import sqlite3
+
 from anvil.db import connect
 from anvil.services import cycle_split_plan as plan_service
 from anvil.services import execution_read_model
 from anvil.services import roles as roles_service
 from anvil.services import workflow as wf_service
+from anvil.services.slice_state import select_slice_rows
 from anvil.util import now_iso
 
 PLAN = {
@@ -111,7 +114,8 @@ def test_flat_slices_have_null_cycle_and_no_synthesized_cycle(tmp_path):
         assert cycles["loops"] == []
         payload = execution_read_model.list_slices(conn, wf["id"])
         assert payload["summary"] == {
-            "done_count": 0, "total_count": 1, "aggregate_status": "pending"}
+            "done_count": 0, "ever_done_count": 0, "total_count": 1,
+            "rework_in_progress_count": 0, "aggregate_status": "pending"}
         assert len(payload["slices"]) == 1
         flat = payload["slices"][0]
         assert flat["slice_id"] == "S1"
@@ -203,5 +207,38 @@ def test_slice_filters_and_pagination(tmp_path):
         cycles = execution_read_model.list_cycles(conn, wid, limit=1)
         assert cycles["total"] == 2
         assert len(cycles["cycles"]) == 1
+    finally:
+        conn.close()
+
+
+def test_select_slice_rows_handles_missing_observability_columns():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "CREATE TABLE workflow_slices (slice_id TEXT, status TEXT)")
+        conn.execute(
+            "INSERT INTO workflow_slices VALUES ('S1', 'pending')")
+        rows, has_obs = select_slice_rows(
+            conn, "slice_id, status",
+            obs_columns=("ever_done", "last_cause"))
+        assert has_obs is False
+        assert rows == [{
+            "slice_id": "S1", "status": "pending",
+            "ever_done": 0, "last_cause": None,
+        }]
+
+        conn.execute(
+            "ALTER TABLE workflow_slices ADD COLUMN ever_done INTEGER DEFAULT 1")
+        conn.execute(
+            "ALTER TABLE workflow_slices ADD COLUMN last_cause TEXT")
+        rows, has_obs = select_slice_rows(
+            conn, "slice_id, status",
+            obs_columns=("ever_done", "last_cause"))
+        assert has_obs is True
+        assert rows == [{
+            "slice_id": "S1", "status": "pending",
+            "ever_done": 1, "last_cause": None,
+        }]
     finally:
         conn.close()

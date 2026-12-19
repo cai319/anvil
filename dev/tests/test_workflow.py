@@ -31,6 +31,7 @@ from tests.mention_test_support import assert_mention_intent, last_mention_paylo
 pytest.importorskip("anvil.graph")
 
 WF = {
+    "weight": "light",
     "feedback_rules": ["阻塞 @pm"],
     "steps": [
         {"id": "S1", "title": "需求基线", "role": "pm", "depends_on": [], "gate": True,
@@ -105,43 +106,6 @@ def test_finalize_task_review_is_idempotent(conn):
     assert mention_count() == first
 
 
-def test_complete_accepted_task_blocks_on_pending_child(conn):
-    """验收完成同样走「最终评审」就绪：未完成子任务不得直接收口。"""
-    from anvil.services import workflow_review
-
-    now = now_iso()
-    conn.execute(
-        "INSERT INTO tasks (id,title,status,parent_id,created_at,updated_at) "
-        "VALUES ('T-CHILD','child','todo','T1',?,?)", (now, now))
-    conn.commit()
-
-    assert workflow_review._complete_accepted_task(conn, "T1") is False
-    status = conn.execute(
-        "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"]
-    assert status == "todo"
-
-
-def test_complete_accepted_task_blocks_on_running_workflow(conn):
-    from anvil.services import workflow_review
-
-    wf_service.create_workflow(conn, "T1", {"steps": [
-        {"id": "S1", "title": "x", "role": "dev"}]})
-
-    assert workflow_review._complete_accepted_task(conn, "T1") is False
-    status = conn.execute(
-        "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"]
-    assert status == "in_progress"
-
-
-def test_complete_accepted_task_completes_when_ready(conn):
-    from anvil.services import workflow_review
-
-    assert workflow_review._complete_accepted_task(conn, "T1") is True
-    status = conn.execute(
-        "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"]
-    assert status == "done"
-
-
 def test_same_role_steps_are_serialized(conn):
     definition = {
         "steps": [
@@ -213,8 +177,12 @@ def test_fail_step_auto_requeues_without_human(conn):
         "SELECT 1 FROM activities WHERE task_id='T1' AND kind='mention'").fetchone() is None
 
 
-def test_fail_step_ends_bound_run_so_advance_can_redispatch(conn):
+def test_fail_step_ends_bound_run_so_advance_can_redispatch(conn, monkeypatch):
     """失败重排必须结束关联 run：残留 running 会占住角色，advance 永远不重派。"""
+    # v1.88.0 (#471): the task-role transient backoff is enforced separately
+    # from the step's next_retry_at. Neutralize that independent gate so this
+    # test isolates step-level retry gating after the old run is ended.
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "x", "role": "dev"}]})
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
@@ -635,7 +603,15 @@ SLICED = {
 
 def _finish(conn, wf: dict, sid: str, summary: str = "done") -> dict:
     step = _step(wf_service.get_workflow(conn, wf["id"]), sid)
-    return wf_service.submit_step(conn, wf["id"], sid, step["role_slug"], summary)
+    task_id = str(wf.get("task_id") or "T1")
+    root = config.TASK_WORKSPACES_DIR / task_id
+    evidence_file = root / ".anvil" / "contract-evidence.md"
+    if not evidence_file.exists():
+        evidence_file.parent.mkdir(parents=True, exist_ok=True)
+        evidence_file.write_text("evidence", encoding="utf-8")
+    return wf_service.submit_step(
+        conn, wf["id"], sid, step["role_slug"], summary,
+        evidence=[{"kind": "file", "ref": ".anvil/contract-evidence.md"}])
 
 
 def test_slices_expand_to_per_slice_loop(conn):
@@ -1389,7 +1365,6 @@ def test_rework_threshold_creates_one_l1_escalation_todo(conn, monkeypatch):
 def test_gate_review_threshold_stops_loop_and_escalates(conn, monkeypatch):
     monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
     monkeypatch.delenv("HUMAN_TODO_WRITE", raising=False)
-    monkeypatch.setenv("ANVIL_HUMAN_TODO_WRITE", "0")
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "S2", "title": "审核", "role": "qa", "gate": True,
@@ -1839,7 +1814,6 @@ def test_rework_escalation_creates_one_todo(conn, monkeypatch):
     """H9: the Nth reject creates one escalation todo; there is no shadow-only path."""
     monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
     monkeypatch.delenv("HUMAN_TODO_WRITE", raising=False)
-    monkeypatch.setenv("ANVIL_HUMAN_TODO_WRITE", "0")
     wf = _decision_workflow(conn)
     conn.execute(
         "UPDATE workflow_steps SET status='running', rework_count=1 "
@@ -1949,6 +1923,9 @@ def test_technical_failure_clears_slice_session_and_injects_failure_note(
         conn, tmp_path, monkeypatch):
     """#368: a technical failure clears the Slice session and retries cold."""
     monkeypatch.setattr(config, "AUTO_RECOVER_BACKOFF_SECONDS", 1.0)
+    # v1.88.0 (#471): the failed run also arms the enforced task-role backoff;
+    # neutralize it so the step-level next_retry_at gate is what's exercised.
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
     wf, step = _start_failed_step(conn, tmp_path)
     key = _insert_slice_session(conn, "T1", step)
     mgr = _FreshContextManager()

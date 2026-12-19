@@ -440,6 +440,26 @@ def resolve_task_escalation(conn: sqlite3.Connection, task_id: str, *,
     return _resolve(conn, "task", str(task_id), by=by, note=note, now=now)
 
 
+def sync_task_review_escalation(conn: sqlite3.Connection, task: dict, *,
+                                approve: bool, escalate: bool, count: int,
+                                actor: str | None = None) -> None:
+    """Record/resolve the final-review rework escalation and commit."""
+    tid = str(task["id"])
+    if approve:
+        resolve_task_escalation(
+            conn, tid, by=actor or "human", note="final_review_approved")
+    elif escalate:
+        row = conn.execute(
+            "SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+        fresh = dict(row) if row is not None else task
+        record_task_escalation(conn, fresh, count=count, actor=actor)
+    else:
+        resolve_task_escalation(
+            conn, tid, by=actor or "human",
+            note="final_review_rejected_below_threshold")
+    conn.commit()
+
+
 def expire_task_escalation(conn: sqlite3.Connection, task_id: str, *,
                            by: str | None = None, note: str | None = None,
                            now: str | None = None) -> int:

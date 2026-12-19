@@ -16,7 +16,6 @@ from .task_closeout import (
     CloseoutAction, apply_closeout, decide_closeout,
     task_requires_final_review,
 )
-from .task_readiness import ReadinessPhase, evaluate_task_readiness
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
     _step_activity, _transitive_downstream, get_workflow, logger,
@@ -187,38 +186,13 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             reviews.record_recommendation(
                 conn, wf, step, actor=role or step["role_slug"], decision="approve",
                 feedback=feedback, commit=False)
-            leases.release(conn, step.get("lease_id"), commit=False)
+            leases.release(
+                conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+                owner=step.get("role_slug") or None,
+                fence=step.get("fence_token"),
+                run_id=step.get("run_id") or None)
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
-
-        acceptance_result = None
-        if approve and step.get("accepts_task"):
-            if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-                # 开关关闭：保持旧路径（decision 通过 -> workflow done -> in_review）。
-                pass
-            elif not is_human:
-                raise PermissionError(
-                    f"step {step_id} is the task acceptance step; "
-                    "only a human can approve it")
-            else:
-                readiness = evaluate_task_readiness(
-                    conn, wf["task_id"], ReadinessPhase.ACCEPTANCE,
-                    workflow_id=wid, exclude_workflow_id=wid)
-                if not readiness.ready:
-                    from . import task_closeout as closeout_service
-                    outcome = closeout_service.classify_readiness(
-                        conn, wf["task_id"], ReadinessPhase.ACCEPTANCE,
-                        readiness)
-                    closeout_service.apply_closeout(
-                        conn, outcome, actor="human")
-                    raise ConflictError(
-                        "acceptance_blocked: "
-                        + closeout_service.blocker_summary(outcome))
-                acceptance_result = {
-                    "ready": readiness.ready,
-                    "blockers": [
-                        blocker.message for blocker in readiness.blockers],
-                }
 
         if approve:
             # #33 decision 步骤也可能声明产物 spec：通过前按共享分支复验。
@@ -258,6 +232,12 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "approved", feedback or None)
+            try:
+                from . import evidence_remediation
+                evidence_remediation.on_step_approved(
+                    conn, wid, step_id, now=now)
+            except Exception:  # noqa: BLE001 — completion audit is best effort
+                pass
             decision_reasons = reasons
             if is_human and approval_triggers:
                 decision_reasons = sorted(
@@ -273,25 +253,11 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 verdicts=built_verdicts,
                 commit=False,
             )
-            if acceptance_result is not None:
-                ledger.emit_audit(
-                    conn, role_slug=role or "human", task_id=wf["task_id"],
-                    action="workflow.acceptance",
-                    payload=jdumps({
-                        "task_id": wf["task_id"],
-                        "workflow_id": wid,
-                        "execution_no": wf.get("execution_no"),
-                        "step_id": step_id,
-                        "packet_id": packet.get("id") if packet else None,
-                        "actor": role,
-                        "actor_type": "human",
-                        "authority": authority,
-                        "readiness": acceptance_result,
-                        "feedback": feedback,
-                        "timestamp": now,
-                    }),
-                    now=now)
-            leases.release(conn, step.get("lease_id"), commit=False)
+            leases.release(
+                conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+                owner=step.get("role_slug") or None,
+                fence=step.get("fence_token"),
+                run_id=step.get("run_id") or None)
             conn.commit()
             record_slice_completion(conn, wf, step, step.get("role_slug") or role or "system")
             _finalize_if_done(conn, wid, actor=role)
@@ -353,7 +319,11 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 feedback=note, reasons=["rework_exhausted"], packet_id=packet_id,
                 commit=False,
             )
-            leases.release(conn, step.get("lease_id"), commit=False)
+            leases.release(
+                conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+                owner=step.get("role_slug") or None,
+                fence=step.get("fence_token"),
+                run_id=step.get("run_id") or None)
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
@@ -362,8 +332,9 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         # H9: reset the full affected upstream closure synchronously. The
         # decision step itself is excluded and settled below (pending for the
         # next round, or failed when the escalation threshold is reached).
-        reset_ids = _reset_rework_steps(
-            conn, wf, by_id, targets, note, now, exclude={step_id})
+        reset_ids, rework_round = _reset_rework_steps(
+            conn, wf, by_id, targets, note, now, exclude={step_id},
+            round_scope_ids={step_id})
         for tid in targets:
             target = by_id.get(tid) or {}
             slice_decisions.cancel_for_slice(
@@ -390,14 +361,17 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                         "summary": None, "feedback": note,
                         "failure_reason": "rework_escalated",
                         "rework_count": count, "lease_id": None,
-                        "fence_token": 0}, now=now)
+                        "fence_token": 0,
+                        "last_cause": step_recovery.REWORK_DECISION,
+                        "rework_round": rework_round}, now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "rework_escalated", note,
                            extra={"rework_count": count})
         else:
             step_recovery.requeue_step(
                 conn, wid, step_id, cause=step_recovery.REWORK_DECISION,
-                feedback=note, rework_count=count, now=now)
+                feedback=note, rework_count=count,
+                rework_round=rework_round, now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "rework", note, extra={"rework_count": count})
         if escalate:
@@ -421,7 +395,11 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                            "failure_reason": "rework_escalated",
                            "rework_count": count},
                 count=count, actor=role or step["role_slug"], now=now)
-        leases.release(conn, step.get("lease_id"), commit=False)
+        leases.release(
+            conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+            owner=step.get("role_slug") or None,
+            fence=step.get("fence_token"),
+            run_id=step.get("run_id") or None)
         conn.commit()
         return get_workflow(conn, wid)  # type: ignore[return-value]
     except BaseException:
@@ -511,7 +489,11 @@ def _escalate_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         conn, wf, step, actor=role or step["role_slug"], reason=reason,
         triggers=triggers, proposed_decision=proposed_decision,
         proposed_feedback=proposed_feedback, commit=False)
-    leases.release(conn, step.get("lease_id"), commit=False)
+    leases.release(
+        conn, step.get("lease_id"), commit=False, ignore_inactive=True,
+        owner=step.get("role_slug") or None,
+        fence=step.get("fence_token"),
+        run_id=step.get("run_id") or None)
     conn.commit()
     return get_workflow(conn, wid)  # type: ignore[return-value]
 
@@ -533,15 +515,25 @@ def _upstream_ids(steps: list[dict], step: dict) -> set[str]:
 
 def _reset_rework_steps(conn: sqlite3.Connection, wf: dict, by_id: dict,
                         targets: list[str] | set[str], feedback: str | None,
-                        now: str, *, exclude: set[str] | None = None) -> set[str]:
+                        now: str, *, exclude: set[str] | None = None,
+                        round_scope_ids: set[str] | list[str] | tuple[str, ...] = (),
+                        cause: str = step_recovery.REWORK_RESET
+                        ) -> tuple[set[str], int]:
     """复用 reject-to-ancestor 重置：目标与其下游闭包回到 pending。
 
     replan 与人工驳回共用这套语义，避免出现第二套状态族。``exclude`` 用于
     排除正在做决策、需要由调用方单独收口的步骤（decision 步骤本身）。
+    ``cause`` distinguishes rework resets (shared round) from human replan.
+    Returns ``(reset_ids, rework_round)``; every affected Slice (including
+    targets that were already pending) records the shared round/cause.
     """
+    from .rework_observability import next_rework_round
+
+    is_rework = cause == step_recovery.REWORK_RESET
     reset_ids = set(targets) | _transitive_downstream(wf["steps"], set(targets))
     reset_ids -= set(exclude or ())
-    for sid in reset_ids:
+    eligible: list[str] = []
+    for sid in sorted(reset_ids):
         target_step = by_id.get(sid) or {}
         status = target_step.get("status") or "unknown"
         if status == "running" or (
@@ -553,12 +545,26 @@ def _reset_rework_steps(conn: sqlite3.Connection, wf: dict, by_id: dict,
         if status not in ("pending", "submitted", "approved", "failed",
                           "rejected"):
             continue
+        eligible.append(sid)
+    rework_round = 0
+    if is_rework:
+        rework_round = next_rework_round(
+            conn, wf["id"], set(eligible) | set(round_scope_ids or ()))
+    for sid in eligible:
+        target_step = by_id.get(sid) or {}
+        status = target_step.get("status") or "unknown"
         if status == "pending":
+            fields = step_recovery.pending_reset_fields(
+                cause, feedback=feedback,
+                rework_round=rework_round if is_rework else None)
+            workflow_state.update_step_fields(
+                conn, wf["id"], sid, fields, now=now)
             continue
         step_recovery.requeue_step(
-            conn, wf["id"], sid, cause=step_recovery.REWORK_RESET,
-            feedback=feedback, now=now)
-    return reset_ids
+            conn, wf["id"], sid, cause=cause,
+            feedback=feedback,
+            rework_round=rework_round if is_rework else None, now=now)
+    return reset_ids, rework_round
 
 
 def review_step(conn: sqlite3.Connection, wid: str, step_id: str, approve: bool,
@@ -715,9 +721,15 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             rework_closure.resolve_step_escalation(
                 conn, wid, step_id, by="human",
                 note="gate approved", now=now)
+            try:
+                from . import evidence_remediation
+                evidence_remediation.on_step_approved(
+                    conn, wid, step_id, now=now)
+            except Exception:  # noqa: BLE001 — completion audit is best effort
+                pass
         else:
             count += 1
-            reset_ids = _reset_rework_steps(
+            reset_ids, _rework_round = _reset_rework_steps(
                 conn, wf, by_id, targets, feedback, now)
             workflow_state.update_step_fields(
                 conn, wid, step_id, {"rework_count": count}, now=now)
@@ -1018,13 +1030,12 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 conn, interrupt_request)
             interrupt_policy.record_interrupt_decision(
                 conn, interrupt_request, decision)
-            if getattr(config, "INTERRUPT_POLICY_REPLAN_ENFORCE", False):
-                error = interrupt_policy.local_recovery_error(
-                    decision, prefix="replan_local_recovery",
-                    suffix=f"{scope['step_id']} instead of a human replan")
-                if error is not None:
-                    conn.commit()
-                    raise error
+            error = interrupt_policy.local_recovery_error(
+                decision, prefix="replan_local_recovery",
+                suffix=f"{scope['step_id']} instead of a human replan")
+            if error is not None:
+                conn.commit()
+                raise error
             # 事件名刻意不含 replan：检查台账只把真正应用的 replan 计入指标，
             # 升级人工的尝试单独审计，不虚增 replan 次数。
             ledger.emit(
@@ -1048,8 +1059,9 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 f"{code}: {detail}; a human must approve this replan")
 
         by_id = {s["step_id"]: s for s in wf["steps"]}
-        reset_ids = _reset_rework_steps(
-            conn, wf, by_id, {scope["step_id"]}, reason, now)
+        reset_ids, _rework_round = _reset_rework_steps(
+            conn, wf, by_id, {scope["step_id"]}, reason, now,
+            cause=step_recovery.REPLAN_RESET)
         # H9 adjust-scope path: the human replanned the affected slices.
         rework_closure.resolve_step_escalations(
             conn, wid, reset_ids, by="human", note="slice_replanned", now=now)
@@ -1115,18 +1127,9 @@ def gates(conn: sqlite3.Connection) -> list[dict]:
     Detection is centralised in ``services.human_wait`` (#286); the kind scope
     preserves the original inbox/caller behaviour.
     """
-    from . import human_wait
-    return human_wait.submitted_gate_steps(
+    from . import wait_catalog
+    return wait_catalog.submitted_gate_steps(
         conn, kinds=("task", "plan_slices"))
-
-
-def _complete_accepted_task(conn: sqlite3.Connection, task_id: str, *,
-                            actor: str | None = None) -> bool:
-    """Compatibility wrapper: direct-done path via the closeout decision."""
-    outcome = decide_closeout(conn, task_id, direct_done=True)
-    if outcome.action is not CloseoutAction.DONE:
-        return False
-    return apply_closeout(conn, outcome, actor=actor)
 
 
 def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str,

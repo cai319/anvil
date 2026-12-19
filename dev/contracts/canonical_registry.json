@@ -310,120 +310,78 @@
         {
           "surface": "db",
           "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/ddl.py"
         },
         {
           "surface": "db",
           "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/migrations.py"
         },
         {
           "surface": "db",
           "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/queries.py"
         },
         {
           "surface": "db",
           "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/db/schema.py"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "backend/anvil/db/bootstrap.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242",
+          "remove_in": "n/a (non-emitting boundary guard)",
           "path": "backend/anvil/api/cycle_input.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/api/findings.py"
-        },
-        {
-          "surface": "api",
-          "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/api/memory.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/api/roles.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/api/runs.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/api/tasks/_core.py"
-        },
-        {
-          "surface": "api",
-          "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/api/tasks/claims.py"
-        },
-        {
-          "surface": "api",
-          "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/api/tasks/conversation.py"
-        },
-        {
-          "surface": "api",
-          "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/api/tasks/decisions.py"
-        },
-        {
-          "surface": "api",
-          "name": "slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/api/tasks/planning.py"
-        },
-        {
-          "surface": "api",
-          "name": "slice_key",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242",
+          "remove_in": "n/a (non-emitting boundary guard)",
           "path": "backend/anvil/public_contract.py"
         },
         {
           "surface": "db",
           "name": "slice_key",
-          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
-          "remove_in": "#242"
+          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         },
         {
           "surface": "db",
           "name": "slice_key",
           "path": "backend/anvil/db/v18x_expand.py",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         },
         {
           "surface": "db",
@@ -437,28 +395,28 @@
           "name": "slice_key",
           "path": "backend/anvil/event_catalog.py",
           "reason": "event catalog forbidden-key denylist; the name is never emitted",
-          "remove_in": "#242"
+          "remove_in": "n/a (non-emitting boundary guard)"
         },
         {
           "surface": "events",
           "name": "slice_key",
           "path": "backend/anvil/sse_events.py",
           "reason": "SSE contract documents that slice_key is never published",
-          "remove_in": "#242"
+          "remove_in": "n/a (non-emitting boundary guard)"
         },
         {
           "surface": "api",
           "name": "slice_key",
           "path": "backend/anvil/api_models/events.py",
           "reason": "event row schema documents that slice_key is never published",
-          "remove_in": "#242"
+          "remove_in": "n/a (non-emitting boundary guard)"
         },
         {
           "surface": "db",
           "name": "slice_key",
           "path": "backend/anvil/db/v18x_event_coords.py",
-          "reason": "v1.8x expand compatibility column; published surface never serializes it",
-          "remove_in": "#242"
+          "reason": "v1.8x expand compatibility column; published surface never serializes it; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         }
       ]
     },
@@ -468,43 +426,29 @@
         {
           "surface": "db",
           "name": "source_slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/migrations.py"
         },
         {
           "surface": "db",
           "name": "source_slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/queries.py"
         },
         {
           "surface": "api",
           "name": "source_slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/api/tasks/decisions.py"
-        },
-        {
-          "surface": "api",
-          "name": "source_slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/api/tasks/dispatches.py"
-        },
-        {
-          "surface": "api",
-          "name": "source_slice_key",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242",
+          "remove_in": "n/a (non-emitting boundary guard)",
           "path": "backend/anvil/public_contract.py"
         },
         {
           "surface": "db",
           "name": "source_slice_key",
-          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
-          "remove_in": "#242"
+          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         }
       ]
     },
@@ -514,29 +458,29 @@
         {
           "surface": "db",
           "name": "current_slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/migrations.py"
         },
         {
           "surface": "api",
           "name": "current_slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/api/roles.py"
         },
         {
           "surface": "api",
           "name": "current_slice_key",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242",
+          "remove_in": "n/a (non-emitting boundary guard)",
           "path": "backend/anvil/public_contract.py"
         },
         {
           "surface": "db",
           "name": "current_slice_key",
-          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
-          "remove_in": "#242"
+          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         }
       ]
     },
@@ -546,15 +490,15 @@
         {
           "surface": "api",
           "name": "context_slice_key",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/api/roles.py"
         },
         {
           "surface": "api",
           "name": "context_slice_key",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242",
+          "remove_in": "n/a (non-emitting boundary guard)",
           "path": "backend/anvil/public_contract.py"
         }
       ]
@@ -565,29 +509,29 @@
         {
           "surface": "db",
           "name": "body_step_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/ddl.py"
         },
         {
           "surface": "db",
           "name": "body_step_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/migrations.py"
         },
         {
           "surface": "db",
           "name": "body_step_id",
-          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
-          "remove_in": "#242"
+          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         },
         {
           "surface": "db",
           "name": "body_step_id",
           "path": "backend/anvil/db/v18x_expand.py",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         },
         {
           "surface": "db",
@@ -601,14 +545,14 @@
           "name": "body_step_id",
           "path": "backend/anvil/api/cycle_input.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242"
+          "remove_in": "n/a (non-emitting boundary guard)"
         },
         {
           "surface": "api",
           "name": "body_step_id",
           "path": "backend/anvil/public_contract.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242"
+          "remove_in": "n/a (non-emitting boundary guard)"
         },
         {
           "surface": "frontend",
@@ -620,16 +564,16 @@
         {
           "surface": "frontend",
           "name": "body_step_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/workflowViewModel.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/workflow/model/workflowViewModel.ts"
         },
         {
           "surface": "frontend",
           "name": "body_step_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/workflowViewModelTypes.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/workflow/model/workflowViewModelTypes.ts"
         }
       ]
     },
@@ -639,51 +583,58 @@
         {
           "surface": "frontend",
           "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/api/workflowTemplates.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/api/workflowTemplates.ts"
         },
         {
           "surface": "frontend",
           "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/components/workflowTemplates/WorkflowInspector.tsx"
         },
         {
           "surface": "frontend",
           "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/workflowTemplates/useWorkflowTemplatesWorkspace.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/hooks/useWorkflowTemplatesWorkspace.ts"
         },
         {
           "surface": "frontend",
           "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/workflowTemplates/workflowView.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/workflowView.ts"
         },
         {
           "surface": "frontend",
           "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/templates/editorModel.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/editorModel.ts"
         },
         {
           "surface": "frontend",
           "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/templates/templateDiff.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateDiff.ts"
         },
         {
           "surface": "frontend",
           "name": "role_slots",
-          "path": "frontend/src/pages/workflowTemplates/templateWording.ts",
+          "path": "frontend/src/features/templates/model/templateWording.ts",
           "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
-          "remove_in": "#275"
+          "remove_in": "n/a (legacy vocabulary display)"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
         }
       ]
     },
@@ -693,44 +644,51 @@
         {
           "surface": "frontend",
           "name": "role_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/api/workflowTemplates.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/api/workflowTemplates.ts"
         },
         {
           "surface": "frontend",
           "name": "role_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/components/workflowTemplates/WorkflowInspector.tsx"
         },
         {
           "surface": "frontend",
           "name": "role_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/workflowTemplates/workflowView.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/workflowView.ts"
         },
         {
           "surface": "frontend",
           "name": "role_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/templates/editorModel.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/editorModel.ts"
         },
         {
           "surface": "frontend",
           "name": "role_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/templates/templateDiff.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateDiff.ts"
         },
         {
           "surface": "frontend",
           "name": "role_slot",
-          "path": "frontend/src/pages/workflowTemplates/templateWording.ts",
+          "path": "frontend/src/features/templates/model/templateWording.ts",
           "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
-          "remove_in": "#275"
+          "remove_in": "n/a (legacy vocabulary display)"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
         }
       ]
     },
@@ -741,7 +699,7 @@
           "surface": "api",
           "name": "role_mapping",
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "remove_in": "n/a (non-emitting boundary guard)",
           "path": "backend/anvil/api/templates.py"
         },
         {
@@ -749,14 +707,7 @@
           "name": "role_mapping",
           "path": "backend/anvil/db/v18x_revision.py",
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242"
-        },
-        {
-          "surface": "api",
-          "name": "role_mapping",
-          "path": "backend/anvil/api/workflow.py",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242"
+          "remove_in": "n/a (migration-only reader)"
         }
       ]
     },
@@ -770,16 +721,30 @@
         {
           "surface": "frontend",
           "name": "bound_role",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/api/workflowTemplates.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/api/workflowTemplates.ts"
         },
         {
           "surface": "frontend",
           "name": "bound_role",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/components/workflowTemplates/WorkflowInspector.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "bound_role",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "bound_role",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/hooks/useWorkflowTemplatesWorkspace.ts"
         }
       ]
     },
@@ -789,36 +754,51 @@
         {
           "surface": "frontend",
           "name": "reviewer_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/api/workflowTemplates.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/api/workflowTemplates.ts"
         },
         {
           "surface": "frontend",
           "name": "reviewer_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/components/workflowTemplates/WorkflowInspector.tsx"
         },
         {
           "surface": "frontend",
           "name": "reviewer_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/templates/editorModel.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/editorModel.ts"
         },
         {
           "surface": "frontend",
           "name": "reviewer_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/templates/templateDiff.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateDiff.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "reviewer_slot",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
         }
       ]
     },
     "default_role": {
       "replacement": "meeple_role_binding",
-      "allowlist": []
+      "allowlist": [
+        {
+          "surface": "frontend",
+          "name": "default_role",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
+        }
+      ]
     },
     "loop_header_id": {
       "replacement": "loop_item_id",
@@ -826,22 +806,22 @@
         {
           "surface": "db",
           "name": "loop_header_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/ddl.py"
         },
         {
           "surface": "db",
           "name": "loop_header_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/migrations.py"
         },
         {
           "surface": "db",
           "name": "loop_header_id",
-          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
-          "remove_in": "#242"
+          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         },
         {
           "surface": "db",
@@ -855,14 +835,14 @@
           "name": "loop_header_id",
           "path": "backend/anvil/api/cycle_input.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242"
+          "remove_in": "n/a (non-emitting boundary guard)"
         },
         {
           "surface": "api",
           "name": "loop_header_id",
           "path": "backend/anvil/public_contract.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242"
+          "remove_in": "n/a (non-emitting boundary guard)"
         },
         {
           "surface": "frontend",
@@ -879,50 +859,50 @@
         {
           "surface": "db",
           "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/ddl.py"
         },
         {
           "surface": "db",
           "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/migrations.py"
         },
         {
           "surface": "frontend",
           "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/api/inbox.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/inbox/api/inbox.ts"
         },
         {
           "surface": "frontend",
           "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/api/tasks.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/tasks/api/tasks.ts"
         },
         {
           "surface": "frontend",
           "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/WorkflowGraph.tsx"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/workflow/components/WorkflowGraph.tsx"
         },
         {
           "surface": "db",
           "name": "loop_id",
-          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
-          "remove_in": "#242"
+          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         },
         {
           "surface": "db",
           "name": "loop_id",
           "path": "backend/anvil/db/v18x_expand.py",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         },
         {
           "surface": "db",
@@ -936,14 +916,14 @@
           "name": "loop_id",
           "path": "backend/anvil/api/cycle_input.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242"
+          "remove_in": "n/a (non-emitting boundary guard)"
         },
         {
           "surface": "api",
           "name": "loop_id",
           "path": "backend/anvil/public_contract.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
-          "remove_in": "#242"
+          "remove_in": "n/a (non-emitting boundary guard)"
         },
         {
           "surface": "frontend",
@@ -955,30 +935,44 @@
         {
           "surface": "frontend",
           "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/workflowViewModel.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/workflow/model/workflowViewModel.ts"
         },
         {
           "surface": "frontend",
           "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/workflowViewModelTypes.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/workflow/model/workflowViewModelTypes.ts"
         },
         {
           "surface": "frontend",
           "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/workflowExecutionBoard.ts"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/workflow/model/workflowExecutionBoard.ts"
         },
         {
           "surface": "frontend",
           "name": "loop_id",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "frontend/src/pages/taskDetail/TaskWorkflowPanel.tsx"
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/tasks/components/taskDetail/TaskWorkflowPanel.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/workflow/components/WorkflowGraphDetail.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
+          "path": "frontend/src/features/workflow/model/workflowGraphModel.ts"
         }
       ]
     },
@@ -988,29 +982,15 @@
         {
           "surface": "db",
           "name": "task_reviewers",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
+          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
+          "remove_in": "#467",
           "path": "backend/anvil/db/ddl.py"
-        },
-        {
-          "surface": "api",
-          "name": "task_reviewers",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "backend/anvil/api/access.py"
-        },
-        {
-          "surface": "cli",
-          "name": "task_reviewers",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
-          "remove_in": "#242",
-          "path": "agentcli/anvil_cli/epilogs.py"
         },
         {
           "surface": "db",
           "name": "task_reviewers",
-          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover",
-          "remove_in": "#242"
+          "reason": "v4 runtime compatibility storage; not accepted or emitted by any active route/CLI/read model; physical drop after v5 cutover; residual after #494, due 1.89.0",
+          "remove_in": "#467"
         }
       ]
     }
@@ -1096,5 +1076,29 @@
     "**/*.test.tsx",
     "**/schema.d.ts",
     "**/*.generated.ts"
+  ],
+  "removal_policy": {
+    "description": "Every legacy allowlist entry must name an open removal ticket with due_version, or a permanent n/a exemption (migration-only reader, test helper, non-emitting boundary guard, legacy display vocabulary). #242/#275 are retired; residual cleanup after #494 is tracked under #467 and due before 1.89.0.",
+    "tickets": {
+      "#467": {
+        "state": "open",
+        "due_version": "1.89.0",
+        "description": "v1.8x architecture spec parent: residual legacy compatibility surfaces after ticket #494"
+      }
+    },
+    "retired_tickets": [
+      "#242",
+      "#275"
+    ],
+    "permanent_prefixes": [
+      "n/a ("
+    ]
+  },
+  "forbidden_paths": [
+    "backend/anvil/db.py",
+    "backend/anvil/services/context_policy.py",
+    "backend/anvil/services/context_fit_config.py",
+    "frontend/src/templates/legacyTemplate.ts",
+    "frontend/src/templates/legacyTemplate.test.ts"
   ]
 }

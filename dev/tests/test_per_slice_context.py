@@ -14,7 +14,9 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.services import memory as memory_service
+from anvil.services import roles as roles_service
 from anvil.services import runs as runs_service
+from anvil.services import workflow as workflow_service
 from anvil.services.daemon import DaemonManager, _Queued, _SpawnSpec
 from anvil.util import now_iso
 
@@ -53,6 +55,20 @@ def _setup(tmp_path, monkeypatch):
         "INSERT INTO tasks (id,title,status,created_at,updated_at) "
         "VALUES ('T1','t','in_progress',?,?)", (now, now))
     conn.commit()
+    roles_service.create(conn, slug="dev", display_name="Dev", definition={
+        "runtime": {"id": "claude-code"},
+        "capabilities": {"python": 0.9},
+        "responsibilities": ["实现"],
+        "workspace": {"repos": []},
+    })
+    wf = workflow_service.create_workflow(conn, "T1", {
+        "steps": [
+            {"id": "A.execute", "title": "execute", "role": "dev",
+             "acceptance": ["ok"]},
+            {"id": "A.verify", "title": "verify", "role": "dev",
+             "acceptance": ["ok"]},
+        ],
+    })
     mgr = DaemonManager(db_path, enabled=False)
     spawned: list[dict] = []
     counter = {"n": 0}
@@ -67,7 +83,20 @@ def _setup(tmp_path, monkeypatch):
                         "spec": spec})
 
     monkeypatch.setattr(mgr, "_spawn", fake_spawn)
-    return conn, mgr, spawned
+    return conn, mgr, spawned, wf["id"]
+
+
+def _mark_running(conn, workflow_id: str, step_id: str, run_id: str) -> None:
+    now = now_iso()
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', run_id=?, updated_at=? "
+        "WHERE workflow_id=? AND step_id=?",
+        (run_id, now, workflow_id, step_id))
+    conn.execute(
+        "UPDATE workflow_slices SET status='running', run_id=?, updated_at=? "
+        "WHERE workflow_id=? AND slice_id=?",
+        (run_id, now, workflow_id, step_id))
+    conn.commit()
 
 
 def _item(run_id: str, step_id: str, cycle: str, text: str = "go") -> _Queued:
@@ -109,11 +138,25 @@ def test_context_key_uses_step_id_for_per_slice_context():
 
 
 def test_two_slices_in_one_cycle_are_isolated_and_restore(tmp_path, monkeypatch):
-    conn, mgr, spawned = _setup(tmp_path, monkeypatch)
+    conn, mgr, spawned, wf_id = _setup(tmp_path, monkeypatch)
+    from anvil.db.v18x_evidence import (
+        shadow_agent_evidence, shadow_candidate_version)
+    shadow_candidate_version(
+        conn, workflow_id=wf_id, slice_id="A.verify", kind="artifact",
+        ref="artifact:" + "a" * 64, digest="a" * 64, created_at=now_iso())
+    shadow_agent_evidence(
+        conn, task_id="T1", workflow_id=wf_id, slice_id="A.verify",
+        payload=[{"kind": "file", "ref": ".anvil/evidence.md"}],
+        submitted_at=now_iso())
+    conn.commit()
     run_exec = runs_service.create_run(
-        conn, "dev", "T1", step_id="A.execute", slice_key="A", origin="step")
+        conn, "dev", "T1", step_id="A.execute", slice_key="A", origin="step",
+        workflow_id=wf_id)
     run_verify = runs_service.create_run(
-        conn, "dev", "T1", step_id="A.verify", slice_key="A", origin="step")
+        conn, "dev", "T1", step_id="A.verify", slice_key="A", origin="step",
+        workflow_id=wf_id)
+    _mark_running(conn, wf_id, "A.execute", run_exec["id"])
+    _mark_running(conn, wf_id, "A.verify", run_verify["id"])
 
     r = _switch(mgr, conn, _item(run_exec["id"], "A.execute", "A"),
                 "T1::slice::A.execute")
@@ -147,7 +190,7 @@ def test_two_slices_in_one_cycle_are_isolated_and_restore(tmp_path, monkeypatch)
 
 
 def test_new_slice_context_seeds_from_legacy_cycle_slot(tmp_path, monkeypatch):
-    conn, mgr, _spawned = _setup(tmp_path, monkeypatch)
+    conn, mgr, _spawned, wf_id = _setup(tmp_path, monkeypatch)
     now = now_iso()
     conn.execute(
         "INSERT INTO role_task_sessions "
@@ -161,7 +204,9 @@ def test_new_slice_context_seeds_from_legacy_cycle_slot(tmp_path, monkeypatch):
         "LEGACY-CYCLE-SUMMARY：上一个 cycle 的结论", kind="task_snapshot",
         scope="task", task_id="T1", slice_key="A", tags=["cycle-summary"])
     run = runs_service.create_run(
-        conn, "dev", "T1", step_id="A.execute", slice_key="A", origin="step")
+        conn, "dev", "T1", step_id="A.execute", slice_key="A", origin="step",
+        workflow_id=wf_id)
+    _mark_running(conn, wf_id, "A.execute", run["id"])
 
     r = _switch(mgr, conn, _item(run["id"], "A.execute", "A"),
                 "T1::slice::A.execute")

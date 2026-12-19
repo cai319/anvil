@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from .. import config, perf_metrics, run_status
 from ..db import open_conn
@@ -324,9 +325,10 @@ class DeliveryQueueMixin:
         from ..util import parse_utc
         stamp = now or now_iso()
         now_dt = parse_utc(stamp) or datetime.now(timezone.utc)
-        stale_before = (now_dt - timedelta(seconds=float(
-            getattr(config, "DELIVERY_CLAIM_TTL_SECONDS", 60) or 60))).isoformat()
-        run_delivery.reset_delivering(conn, before=stale_before)
+        from . import work_queue
+        lease = work_queue.default_lease_seconds(work_queue.QUEUE_DELIVERY)
+        stale_before = (now_dt - timedelta(seconds=lease)).isoformat()
+        run_delivery.reset_delivering(conn, before=stale_before, now=stamp)
         roles = sorted({row["role_slug"] for row in run_delivery.all_queued(conn)})
         for role in roles:
             r = self._role(role)
@@ -365,6 +367,11 @@ class DeliveryQueueMixin:
         """
         if not (item.persistent and item.run_id):
             return False
+        from . import failure_taxonomy
+        if failure_taxonomy.context_packet_failure_class(error) is not None:
+            # Deterministic context/input errors cannot be fixed by retrying
+            # the same delivery; fail fast instead of burning retry backoff.
+            return False
         row = run_delivery.active_for_run(conn, item.run_id)
         if row is None:
             return False
@@ -386,10 +393,14 @@ class DeliveryQueueMixin:
                                    "suspended")):
                 return False
         retry_at = run_delivery.next_retry_at(attempts)
-        if not run_delivery.release(
-                conn, item.run_id, retry_at=retry_at, reason=reason,
-                commit=False):
-            return False
+        claim = getattr(item, "delivery_claim", None)
+        released = run_delivery.release(
+            conn, item.run_id, retry_at=retry_at, reason=reason,
+            claim=claim, commit=False)
+        if not released:
+            # A fenced stale owner must not overwrite the new owner's row or
+            # continue into terminal failure handling.
+            return claim is not None
         payload = {
             "run_id": item.run_id,
             "role": r.role,
@@ -424,10 +435,16 @@ class DeliveryQueueMixin:
                 and before.get("status") == run_delivery.QUEUED
                 and int(before.get("attempts") or 0) >= 1
                 and before.get("dropped_reason"))
-            attempt = run_delivery.claim_delivering(
-                conn, item.run_id, commit=True)
-            if attempt is None:
+            claim = run_delivery.claim_delivery(
+                conn, item.run_id, worker_id=f"daemon:{r.role}",
+                commit=True)
+            if claim is None:
                 return False
+            attempt = claim.attempt
+            item.delivery_claim = claim
+            item.claim_token = claim.claim_token
+            item.fence = claim.fence
+            item.claim_lease_expires_at = claim.lease_expires_at
             item.delivery_attempt = attempt
             perf_metrics.note_delivery_attempt(
                 r.role, attempt=attempt, run_id=item.run_id,
@@ -453,7 +470,9 @@ class DeliveryQueueMixin:
                     failure_class="spawn_error",
                     from_statuses=("created", "projecting", "suspended"))
                 if item.persistent:
-                    run_delivery.mark_dropped(conn, item.run_id, "spawn_error")
+                    run_delivery.mark_dropped(
+                        conn, item.run_id, "spawn_error",
+                        claim=getattr(item, "delivery_claim", None))
             return False
         if plan is None:
             return False
@@ -575,7 +594,9 @@ class DeliveryQueueMixin:
                     for item in removed:
                         if item.persistent and item.run_id:
                             run_delivery.mark_dropped(
-                                conn, item.run_id, "task_cancelled", commit=False)
+                                conn, item.run_id, "task_cancelled",
+                                claim=getattr(item, "delivery_claim", None),
+                                commit=False)
                     run_delivery.drop_for_task(
                         conn, task_id, "task_cancelled", commit=False)
                     if task_id_of(r.context_key) == task_id:
@@ -851,15 +872,34 @@ class DeliveryQueueMixin:
     def _delivery_failed(self, conn, r: _Role, item: _Queued, error: Exception) -> None:
         from . import runs as runs_service
         from . import clarification as clarification_service
+        from . import failure_taxonomy
+        deterministic_class = failure_taxonomy.context_packet_failure_class(error)
         self._log(
             r.role,
             f"[anvil] delivery failed run={item.run_id} task={item.task_id}: {error}",
         )
+        claim = getattr(item, "delivery_claim", None)
+        if claim is not None and not run_delivery.claim_still_active(
+                conn, item.run_id, claim):
+            self._log(
+                r.role,
+                f"[anvil] stale delivery claim fenced run={item.run_id}; "
+                "leaving state to the new owner")
+            self._clear_current_locked(r)
+            if r.proc is not None and r.proc.poll() is None:
+                r.suppress_exit = True
+                try:
+                    self._kill_locked(r, graceful=True)
+                finally:
+                    r.suppress_exit = False
+            self._db_upsert(conn, r, status="dead", error=str(error)[:500])
+            return
         self._clear_current_locked(r)
         brief_error = isinstance(
             error, clarification_service.BriefExpiredError)
-        if (not brief_error and self._schedule_retry_after_failure(
-                conn, r, item, reason="delivery_error", error=error)):
+        if (not brief_error and deterministic_class is None
+                and self._schedule_retry_after_failure(
+                    conn, r, item, reason="delivery_error", error=error)):
             # Retry owns the run/queue state; clear the broken process and
             # leave the persisted row queued for its next_delivery_at.
             if r.proc is not None and r.proc.poll() is None:
@@ -891,7 +931,9 @@ class DeliveryQueueMixin:
             else:
                 marked = runs_service.set_status(
                     conn, item.run_id, "failed", ended_at=now_iso(),
-                    failure_class="delivery_error",
+                    failure_class=deterministic_class or "delivery_error",
+                    failure_message=(
+                        str(error)[:2000] if deterministic_class else None),
                     from_statuses=run_status.ACTIVE_RUN_STATUSES,
                 )
                 if marked and row is not None:
@@ -904,7 +946,8 @@ class DeliveryQueueMixin:
                             reason=f"delivery failed: {str(error)[:200]}")
         self._audit_session(
             conn, r.role, item.task_id, "queue.delivery_failed",
-            {"run_id": item.run_id, "error": str(error)[:500]},
+            {"run_id": item.run_id, "error": str(error)[:500],
+             "failure_class": deterministic_class or "delivery_error"},
         )
         if r.proc is not None and r.proc.poll() is None:
             r.suppress_exit = True
@@ -914,7 +957,8 @@ class DeliveryQueueMixin:
                 r.suppress_exit = False
         if item.persistent and item.run_id:
             run_delivery.mark_dropped(
-                conn, item.run_id, "delivery_error", commit=False)
+                conn, item.run_id, deterministic_class or "delivery_error",
+                claim=getattr(item, "delivery_claim", None), commit=False)
         self._db_upsert(conn, r, status="dead", error=str(error)[:500])
 
     def _flush_next_locked(self, conn, r: _Role) -> None:
@@ -939,7 +983,9 @@ class DeliveryQueueMixin:
             if drop_reason:
                 self._queue_drop(conn, r, item, drop_reason)
                 if item.persistent and item.run_id:
-                    run_delivery.mark_dropped(conn, item.run_id, drop_reason)
+                    run_delivery.mark_dropped(
+                        conn, item.run_id, drop_reason,
+                        claim=getattr(item, "delivery_claim", None))
                 continue
             if item.lazy and item.run_id:
                 if not self._resolve_lazy_item(conn, r, item):
@@ -962,7 +1008,8 @@ class DeliveryQueueMixin:
                             or self._DROP_NON_DISPATCHABLE)
                         if item.persistent and item.run_id:
                             run_delivery.mark_dropped(
-                                conn, item.run_id, drop_reason)
+                                conn, item.run_id, drop_reason,
+                                claim=getattr(item, "delivery_claim", None))
                     self._queue_drop(conn, r, item, drop_reason)
                     continue
             if item.spec is None:
@@ -971,46 +1018,92 @@ class DeliveryQueueMixin:
                 drop_reason = self._DROP_NON_DISPATCHABLE
                 self._queue_drop(conn, r, item, drop_reason)
                 if item.persistent and item.run_id:
-                    run_delivery.mark_dropped(conn, item.run_id, drop_reason)
+                    run_delivery.mark_dropped(
+                        conn, item.run_id, drop_reason,
+                        claim=getattr(item, "delivery_claim", None))
                 continue
             target_key = context_key(item.task_id, item.slice_key,
                                      stage=item.stage, slice_id=item.slice_id)
+            force_fresh = self._run_forces_fresh(conn, item.run_id)
             same_context = (
                 r.proc is not None
                 and r.proc.poll() is None
                 and r.context_key == target_key
                 and r.sandbox_policy_digest == item.spec.sandbox_policy_digest
+                and not force_fresh
             )
             try:
+                if r.cic_pending or force_fresh:
+                    from . import context_preflight
+                    pf = context_preflight.preflight_context(
+                        conn, run_id=item.run_id, task_id=item.task_id,
+                        slice_id=item.slice_id, stage=item.stage or None,
+                        role_slug=r.role)
+                    if context_preflight.should_intercept(pf):
+                        raise context_preflight.missing_error(
+                            conn, pf, role_slug=r.role)
                 if same_context:
                     delivered = self._send_locked(conn, r, item)
                 else:
                     delivered = self._switch_context_locked(conn, r, item)
             except Exception as exc:  # noqa: BLE001 —— 单条消息失败不能阻塞队列
                 self._delivery_failed(conn, r, item, exc)
-                if (item.persistent and item.run_id
+                claim_lost = (
+                    getattr(item, "delivery_claim", None) is not None
+                    and not run_delivery.claim_still_active(
+                        conn, item.run_id, item.delivery_claim))
+                if (not claim_lost and item.persistent and item.run_id
                         and not run_delivery.is_queued(conn, item.run_id)):
                     run_delivery.mark_dropped(
                         conn, item.run_id, "delivery_error")
                 continue
             if delivered:
                 if item.persistent and item.run_id:
-                    run_delivery.mark_delivered(conn, item.run_id)
+                    marked = run_delivery.mark_delivered(
+                        conn, item.run_id,
+                        claim=getattr(item, "delivery_claim", None))
+                    if not marked:
+                        self._log(
+                            r.role,
+                            f"[anvil] delivery claim lost after send run={item.run_id}")
                 self._observe_queue_after_change_locked(conn, r)
                 return
             # run 在投递前变成不可投递（并发失败/取消/等待人工）：继续下一条。
             reason = item.drop_reason or self._DROP_NON_DISPATCHABLE
             self._queue_drop(conn, r, item, reason)
             if item.persistent and item.run_id:
-                run_delivery.mark_dropped(conn, item.run_id, reason)
+                run_delivery.mark_dropped(
+                    conn, item.run_id, reason,
+                    claim=getattr(item, "delivery_claim", None))
         self._observe_queue_after_change_locked(conn, r)
         self._mark_idle_locked(conn, r)
+
+    @staticmethod
+    def _projection_files_present(item: _Queued) -> bool:
+        """Whether the runtime's referenced MCP config still exists."""
+        spec = getattr(item, "spec", None)
+        if spec is None:
+            return False
+        templates = [
+            str(a) for a in (*getattr(spec, "args_new", []),
+                             *getattr(spec, "args_resume", []))
+        ]
+        if not any(".mcp.json" in a for a in templates):
+            return True
+        workspace = getattr(spec, "workspace_path", None) or getattr(spec, "cwd", None)
+        if not workspace:
+            return True
+        return (Path(workspace) / ".mcp.json").is_file()
 
     def _project_before_delivery(self, conn, r: _Role, item: _Queued) -> None:
         """实际投递前投影当前任务；失败不阻断投递（spawn 仍可用旧投影）。"""
         if not item.run_id or self.on_project is None:
             return
-        if r.last_projected_run_id == item.run_id:
+        if getattr(item, "_projection_done", False):
+            return
+        if (r.last_projected_run_id == item.run_id
+                and self._projection_files_present(item)):
+            item._projection_done = True  # type: ignore[attr-defined]
             return
         try:
             self.on_project(
@@ -1018,6 +1111,7 @@ class DeliveryQueueMixin:
                 item.spec.workspace_path or item.spec.cwd,
                 memo=getattr(item, "wake_memo", None))
             r.last_projected_run_id = item.run_id
+            item._projection_done = True  # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001 —— 投影失败不阻断消息
             self._log(r.role, f"[anvil] projection failed for run {item.run_id}")
             try:
@@ -1031,7 +1125,18 @@ class DeliveryQueueMixin:
         """在 turn 边界切换任务上下文：保存当前槽 → 重开进程 → 恢复目标槽。"""
         target_key = context_key(item.task_id, item.slice_key,
                                  stage=item.stage, slice_id=item.slice_id)
-        # 1) 保存当前上下文
+        rework_info = self._run_rework_info(conn, item.run_id)
+        force_fresh = bool(
+            rework_info and rework_info.get("mode") == "fresh_with_handoff")
+        # 1) 保存当前上下文；rework 新 Attempt 与当前槽是同一切片时，旧原生
+        #    会话必须丢弃而非回写持久化。
+        if force_fresh and r.context_key == target_key:
+            r.session_id = None
+            r.context_tokens = 0
+            r.cic_pending = True
+            r.handoff_pending = ""
+            r.handoff_selected_ids = []
+            r.handoff_seen_intervals = []
         if r.context_key:
             self._slot_persist(r, status="idle", conn=conn)
         # 2) 计划内切换：旧进程退出不能触发 on_exit / 自动判失败。
@@ -1112,7 +1217,10 @@ class DeliveryQueueMixin:
         r.handoff_pending = ""
         r.handoff_selected_ids = []
         r.handoff_seen_intervals = []
-        resume = bool(row and row["session_id"])
+        rework_info = self._run_rework_info(conn, item.run_id)
+        force_fresh = bool(
+            rework_info and rework_info.get("mode") == "fresh_with_handoff")
+        resume = bool(row and row["session_id"]) and not force_fresh
         rotate_reason = None
         if resume:
             old_cwd = str(row["cwd"] or "")
@@ -1142,9 +1250,17 @@ class DeliveryQueueMixin:
             # 新会话/CIC 的上下文从 0 重新计量；不能沿用旧槽的 context_tokens，
             # 否则首个无 usage 的 synthetic/API 事件会再次触发硬阈值轮换，形成死循环。
             r.context_tokens = 0
-        if resume:
+        if force_fresh:
+            # #481: business rework creates a new Attempt with an explicit handoff;
+            # never resume the old Slice conversation.
+            r.session_id = None
+            r.cic_pending = True
+            r.handoff_pending = str(rework_info.get("handoff") or "")
+            r.handoff_selected_ids = []
+            r.handoff_seen_intervals = []
+        elif resume:
             target_task_id = context_parts(target_key)[0]
-            from .context_engine import _parse_handoff_intervals
+            from .context_blocks import _parse_handoff_intervals
             loaded = (row["handoff_seen_intervals"]
                       if row is not None
                       and "handoff_seen_intervals" in row.keys()
@@ -1203,6 +1319,45 @@ class DeliveryQueueMixin:
         return row["wake_note"] if row else None
 
     @staticmethod
+    def _run_rework_info(conn, run_id: str | None) -> dict | None:
+        """#481: return fresh_with_handoff + packet text for rework Attempts."""
+        if not run_id:
+            return None
+        try:
+            row = conn.execute(
+                "SELECT rework_packet_id, requested_session_mode FROM runs "
+                "WHERE id=?", (run_id,)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if row is None:
+            return None
+        packet_id = str(row["rework_packet_id"] or "").strip()
+        mode = str(row["requested_session_mode"] or "").strip() or None
+        if not packet_id and mode != "fresh_with_handoff":
+            return None
+        text = ""
+        if packet_id:
+            try:
+                from . import rework
+                packet = rework.get_packet(conn, packet_id)
+                if packet is not None:
+                    text = rework.render_packet_text(packet)
+            except Exception:  # noqa: BLE001 —— handoff render failure must not kill delivery
+                text = ""
+        return {
+            "packet_id": packet_id or None,
+            "mode": mode or "fresh_with_handoff",
+            "handoff": text,
+        }
+
+    @classmethod
+    def _run_forces_fresh(cls, conn, run_id: str | None) -> bool:
+        info = cls._run_rework_info(conn, run_id)
+        return bool(info and info.get("mode") == "fresh_with_handoff")
+
+
+
+    @staticmethod
     def _refresh_unread_block(conn, r: _Role, item: _Queued, text: str) -> str:
         """投递前按当前 cursor 重算“未读会话”，去掉排队期间已处理的消息。"""
         from . import agent_inbox
@@ -1254,6 +1409,15 @@ class DeliveryQueueMixin:
                 {"run_id": item.run_id})
             item.drop_reason = self._DROP_STALE_STEP_WAKE
             return False
+        if r.cic_pending:
+            from . import context_preflight
+            pf = context_preflight.preflight_context(
+                conn, run_id=item.run_id, task_id=item.task_id,
+                slice_id=item.slice_id, stage=item.stage or None,
+                role_slug=r.role)
+            if context_preflight.should_intercept(pf):
+                raise context_preflight.missing_error(
+                    conn, pf, role_slug=r.role)
         self._project_before_delivery(conn, r, item)
         memo = getattr(item, "wake_memo", None)
         spec = item.spec
@@ -1276,8 +1440,14 @@ class DeliveryQueueMixin:
             task_prefix += (f"当前切片：{item.slice_key}\n"
                             "（本切片的会话上下文与其他切片隔离）\n\n")
         rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
-        # 三条 builder 路径（legacy CIC / context_assembler / context_packet）、
-        # handoff 注入与单条 manifest 写入统一由 ContextDelivery facade 负责。
+        rework_info = self._run_rework_info(conn, item.run_id)
+        rework_fresh = bool(
+            rework_info and rework_info.get("mode") == "fresh_with_handoff")
+        handoff_text = r.handoff_pending
+        if rework_fresh and not handoff_text:
+            handoff_text = str(rework_info.get("handoff") or "")
+        # Canonical Context Packet path (#482): handoff embedding and the
+        # single manifest write live in the ContextDelivery facade.
         delivery = context_delivery.ContextDelivery().build(
             conn,
             context_delivery.ContextDeliveryRequest(
@@ -1287,10 +1457,17 @@ class DeliveryQueueMixin:
                 cycle_key=item.slice_key,
                 slice_id=item.slice_id,
                 stage=item.stage or None,
-                cic_pending=r.cic_pending,
+                native_session_id=(None if rework_fresh else r.session_id),
+                cic_pending=(True if rework_fresh else r.cic_pending),
                 wake_note=rendered_note,
-                handoff=r.handoff_pending,
+                handoff=handoff_text,
                 handoff_selected_ids=tuple(r.handoff_selected_ids or ()),
+                requested_session_mode=(
+                    "fresh_with_handoff" if rework_fresh else None),
+                actual_session_mode=(
+                    "fresh_with_handoff" if rework_fresh else None),
+                recovery_point_verified=(False if rework_fresh else None),
+                degrade_reason=(None if rework_fresh else None),
                 memo=memo,
                 projection_written=bool(
                     item.run_id is not None
@@ -1299,7 +1476,7 @@ class DeliveryQueueMixin:
                     r, item.task_id, item.slice_key,
                     slice_id=item.slice_id),
                 task_prefix=task_prefix,
-                body="",
+                body=item.text,
             ),
         )
         if not delivery.warm:
@@ -1307,7 +1484,8 @@ class DeliveryQueueMixin:
         # 入队时的 text 只是快照；真正写 stdin 前重算一遍，纳入排队期间新增的
         # wake_note / 未读 / continuation 头。渲染失败退回快照（快照已含入队时的
         # wake_note，投递后即消费）；排队期间追加的新 note 仍保留给下一次投递。
-        # 只有 legacy 路径回传未拼接 body 的前缀；packet/assembler 路径替换 body。
+        # Canonical Context Packet always replaces the queued body; keep the
+        # legacy prefix branch only for externally mocked non-replacing results.
         plan_body = bool(getattr(item, "resolved", False))
         expected_wake_note = None
         consume_wake_note = False
@@ -1406,7 +1584,7 @@ class DeliveryQueueMixin:
                 # 实际表示的事件，更早 pending 保留给下一次恢复（同一事务落库）。
                 # facade 回传的 selected_ids 驱动本次 ack。
                 ack = delivery.handoff
-                from .context_engine import _dump_handoff_intervals
+                from .context_blocks import _dump_handoff_intervals
                 cursor, intervals = self._handoff_cursor_after_delivery(
                     conn, r, item.task_id, item.slice_key,
                     slice_id=item.slice_id,

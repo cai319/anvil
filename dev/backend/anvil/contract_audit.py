@@ -311,6 +311,181 @@ def audit_new_fields(names: Iterable[str], *, surface: str = "v1.8x",
     return findings
 
 
+# --- #494 removal-ticket expiry, forbidden paths and env registry ---------
+
+
+def _version_tuple(value: object) -> tuple[int, ...]:
+    parts: list[int] = []
+    for token in str(value or "").strip().lstrip("vV").split("."):
+        digits = ""
+        for ch in token:
+            if not ch.isdigit():
+                break
+            digits += ch
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts) if parts else (0,)
+
+
+def load_release_version(dev_root: Path | str | None = None) -> str:
+    base = Path(dev_root) if dev_root else DEV_ROOT
+    try:
+        return (base / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "0.0.0"
+
+
+def _ticket_key(raw: str) -> str | None:
+    match = re.search(r"#(\d+)", raw)
+    return f"#{match.group(1)}" if match else None
+
+
+def audit_removal_policy(
+        registry: dict | None = None, *, current_version: str | None = None,
+        dev_root: Path | str | None = None) -> list[Finding]:
+    """Validate legacy allowlist removal tickets and their deadlines.
+
+    Entries must either name a registered, open removal ticket whose
+    ``due_version`` has not been reached, or declare a permanent exemption
+    via one of the policy's ``permanent_prefixes`` (for example migration-only
+    readers, test helpers and non-emitting boundary guards).
+    """
+    registry = registry or load_registry()
+    policy = registry.get("removal_policy")
+    if not isinstance(policy, dict):
+        return [Finding(
+            surface="removal", name="removal_policy", path="canonical_registry",
+            detail="missing removal_policy metadata")]
+    tickets = policy.get("tickets")
+    tickets = tickets if isinstance(tickets, dict) else {}
+    retired = {str(t) for t in (policy.get("retired_tickets") or [])}
+    prefixes = tuple(str(p) for p in (
+        policy.get("permanent_prefixes") or ["n/a ("]))
+    current_raw = str(current_version or load_release_version(dev_root))
+    current = _version_tuple(current_raw)
+    findings: list[Finding] = []
+
+    def check(name: str, entry: dict, *, surface: str) -> None:
+        where = entry.get("path") or f"{name}@{surface}"
+        raw = str(entry.get("remove_in") or "").strip()
+        if not raw:
+            findings.append(Finding(
+                surface="removal", name=name, path=where,
+                detail="missing remove_in removal ticket"))
+            return
+        if prefixes and raw.startswith(prefixes):
+            return
+        ticket = _ticket_key(raw)
+        if ticket is None:
+            findings.append(Finding(
+                surface="removal", name=name, path=where,
+                detail=f"invalid remove_in ticket {raw!r}"))
+            return
+        if ticket in retired:
+            findings.append(Finding(
+                surface="removal", name=name, path=where,
+                detail=f"removal ticket {ticket} is retired/closed; "
+                       "legacy allowlist entry is expired"))
+            return
+        meta = tickets.get(ticket)
+        if not isinstance(meta, dict):
+            findings.append(Finding(
+                surface="removal", name=name, path=where,
+                detail=f"unknown removal ticket {ticket}; register it in "
+                       "removal_policy.tickets"))
+            return
+        state = str(meta.get("state") or "").strip().lower()
+        if state != "open":
+            findings.append(Finding(
+                surface="removal", name=name, path=where,
+                detail=f"removal ticket {ticket} state is "
+                       f"{state or 'unspecified'}; legacy allowlist entry "
+                       "is expired"))
+            return
+        due_raw = meta.get("due_version")
+        if not due_raw:
+            findings.append(Finding(
+                surface="removal", name=name, path=where,
+                detail=f"removal ticket {ticket} missing due_version"))
+            return
+        if current >= _version_tuple(due_raw):
+            findings.append(Finding(
+                surface="removal", name=name, path=where,
+                detail=f"removal ticket {ticket} expired: due "
+                       f"{due_raw}, current {current_raw}"))
+
+    for name, spec in registry["legacy"].items():
+        for entry in spec.get("allowlist", []):
+            check(name, entry, surface=str(entry.get("surface") or "legacy"))
+    for opt, spec in (registry.get("legacy_cli_options") or {}).items():
+        for entry in spec.get("allowlist", []):
+            check(opt, entry, surface="cli")
+    return findings
+
+
+def audit_forbidden_paths(
+        registry: dict | None = None, *,
+        dev_root: Path | str | None = None) -> list[Finding]:
+    """Fail when a removed legacy path is re-created under dev/."""
+    registry = registry or load_registry()
+    base = Path(dev_root) if dev_root else DEV_ROOT
+    findings: list[Finding] = []
+    for rel in registry.get("forbidden_paths") or []:
+        rel_path = str(rel)
+        if (base / rel_path).exists():
+            findings.append(Finding(
+                surface="path", name=rel_path, path=rel_path,
+                detail="forbidden legacy path exists"))
+    return findings
+
+
+_ENV_ACCESS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r'_env\(\s*["\'](ANVIL_[A-Z0-9_]+)["\']'),
+    re.compile(
+        r'os\.environ(?:\.get|\.setdefault)?\(\s*["\'](ANVIL_[A-Z0-9_]+)["\']'),
+    re.compile(r'os\.environ\[\s*["\'](ANVIL_[A-Z0-9_]+)["\']\s*\]'),
+)
+_ENV_SCAN_ROOTS = ("backend/anvil", "agentcli", "scripts", "frontend/src")
+_ENV_TEXT_SUFFIXES = {".py", ".ts", ".tsx"}
+
+
+def audit_unregistered_env_keys(
+        *, dev_root: Path | str | None = None) -> list[Finding]:
+    """Block new unregistered ``ANVIL_*`` env reads outside the registry."""
+    from . import config_registry
+
+    base = Path(dev_root) if dev_root else DEV_ROOT
+    known = {entry.env for entry in config_registry.entries() if entry.env}
+    findings: list[Finding] = []
+    seen: set[tuple[str, str, str]] = set()
+    for rel_root in _ENV_SCAN_ROOTS:
+        root = base / rel_root
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*")):
+            if not path.is_file() or path.suffix not in _ENV_TEXT_SUFFIXES:
+                continue
+            try:
+                rel_path = path.relative_to(base).as_posix()
+            except ValueError:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for pattern in _ENV_ACCESS_PATTERNS:
+                for match in pattern.finditer(text):
+                    name = match.group(1)
+                    if name in known:
+                        continue
+                    line = text.count("\n", 0, match.start()) + 1
+                    key = (name, rel_path, str(line))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    findings.append(Finding(
+                        surface="env", name=name, path=rel_path, line=line,
+                        detail="env access is not registered in "
+                               "anvil.config_registry"))
+    return findings
+
+
 def audit_all(*, app=None, conn: sqlite3.Connection | None = None,
               registry: dict | None = None) -> list[Finding]:
     registry = registry or load_registry()

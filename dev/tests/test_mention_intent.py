@@ -418,6 +418,33 @@ def test_classify_actionable_event_is_ask(event):
     assert result.park_run is True
 
 
+@pytest.mark.parametrize("sender", ["workflow", "system"])
+def test_classify_pseudo_sender_is_always_notification(sender):
+    result = classify(
+        target="human", message=_message(VALID_PAYLOAD),
+        event="run_cap_exceeded", need_reply=True, decision=True, sender=sender)
+    assert result.intent is MentionIntent.NOTIFY
+    assert result.reply_required is False
+    assert result.park_run is False
+
+
+@pytest.mark.parametrize("sender", ["workflow", "system"])
+@pytest.mark.parametrize("context", [
+    MentionContext.DRAFT_READY,
+    MentionContext.REVIEW_REQUESTED,
+    MentionContext.FINAL_REVIEW,
+    MentionContext.DISPATCH_COMPLETED,
+    MentionContext.ROLE_CREATED,
+])
+def test_classify_pseudo_sender_keeps_notify_park_contexts(sender, context):
+    result = classify(
+        target="human", message=_message(VALID_PAYLOAD),
+        context=context, sender=sender)
+    assert result.intent is MentionIntent.NOTIFY
+    assert result.reply_required is False
+    assert result.park_run is True
+
+
 @pytest.mark.parametrize("context", [
     MentionContext.DELEGATION_SUBMITTED,
     MentionContext.REWORK_UNASSIGNED,
@@ -550,6 +577,17 @@ def test_resolve_actionable_event_is_ask(event):
     result = resolve({"event": event})
     assert result.intent is MentionIntent.ASK
     assert result.reply_required is True
+    assert result.park_run is True
+
+
+@pytest.mark.parametrize("sender", ["workflow", "system"])
+def test_resolve_pseudo_sender_ignores_persisted_reply_required(sender):
+    result = resolve(
+        {"event": "run_cap_exceeded", "reply_required": True, "park_run": True},
+        sender=sender)
+    assert result.intent is MentionIntent.NOTIFY
+    assert result.reply_required is False
+    # Parking is independent of reply semantics and matches parked_sql.
     assert result.park_run is True
 
 

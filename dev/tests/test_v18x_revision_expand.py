@@ -151,7 +151,10 @@ def _loop_env(tmp_path):
     conn.commit()
     from anvil.services import tasks as tasks_service
     tasks_service.assign_roles(conn, "T1", ["developer", "tester"])
+    # #473: Meeple-marked workflows must produce Cycles through a Split Plan
+    # (`cycles.from_step`), never a static cycle list.
     wf = wf_service.create_workflow(conn, "T1", {
+        "schema_version": 2,
         "meeple_role_binding": {
             "meeple_impl": "developer", "meeple_verify": "tester"},
         "logical_definition": V2,
@@ -159,12 +162,30 @@ def _loop_env(tmp_path):
             {"id": "S1", "title": "拆分", "role": "developer",
              "kind": "plan_slices"},
             {"id": "S2", "title": "交付", "role": "developer",
-             "loop": {"cycles": ["C1"], "body": [
-                 {"id": "L1_impl", "title": "实现", "role": "developer"},
-                 {"id": "L1_verify", "title": "验证", "role": "tester",
-                  "depends_on": ["L1_impl"]},
-             ]}},
+             "depends_on": ["S1"],
+             "loop": {
+                 "loop_key": "L1", "kind": "delivery",
+                 "cycles": {"from_step": "S1"},
+                 "roles": {"L1_impl": "developer", "L1_verify": "tester"},
+                 "body": [
+                     {"id": "L1_impl", "title": "实现", "role": "developer"},
+                     {"id": "L1_verify", "title": "验证", "role": "tester",
+                      "depends_on": ["L1_impl"]},
+                 ]}},
         ],
+    })
+    wf_service.advance(
+        conn, wf["id"],
+        starter=lambda role, task_id, prompt, step: {
+            "id": f"run-{step['step_id']}"})
+    wf = wf_service.apply_slice_plan(conn, wf["id"], "S1", "developer", {
+        "rationale": "split plan fixture",
+        "cycles": [{
+            "key": "C1", "title": "C1", "delivers": ["d1"],
+            "acceptance": ["a1"], "entry": ["entry"],
+            "slice_order": ["L1_impl", "L1_verify"],
+            "entry_logical_step_id": "L1_impl",
+        }],
     })
     return conn, wf["id"]
 

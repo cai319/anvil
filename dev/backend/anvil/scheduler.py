@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, perf_metrics
+from . import config, perf_metrics, request_context, slo_metrics
 from . import scheduler_dirty
 from . import shutdown as shutdown_service
 from .api.events import publish
@@ -94,7 +94,8 @@ class Scheduler(
     ReconcilePhases,
 ):
     def __init__(self, db_path: str, orchestrator, interval: float | None = None,
-                 daemon=_UNINJECTED, graph_db_path: str | None = None) -> None:
+                 daemon=_UNINJECTED, graph_db_path: str | None = None,
+                 background_jobs=None) -> None:
         self.db_path = db_path
         self.orchestrator = orchestrator
         self.graph_db_path = graph_db_path
@@ -104,6 +105,9 @@ class Scheduler(
         self.interval = interval if interval is not None else config.SCHEDULER_INTERVAL
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._last_advance_wall = None
+        self._heartbeat_persisted_at = None
+        self._heartbeat_changes = 0
         # 每日备份走独立线程：备份 I/O 不再占用调度线程（v1.70 P1-2 / #152）。
         self._backup_thread: threading.Thread | None = None
         self.backup_interval = float(
@@ -133,6 +137,9 @@ class Scheduler(
         # #455: expose this scheduler's latest tick in /system/metrics.
         perf_metrics.note_scheduler_state(
             enabled=True, interval_seconds=self.interval)
+        # #487: optional background-job manager wired by the app factory; the
+        # scheduler only triggers periodic durable-queue reconcile.
+        self.background_jobs = background_jobs
 
     def _get_daemon(self):
         """当前 daemon：显式注入优先，否则回退到进程级 manager（旧行为）。"""
@@ -208,10 +215,17 @@ class Scheduler(
 
     def _run(self) -> None:
         while not self._stop.is_set() and not shutdown_service.is_shutting_down():
+            tick_started = time.perf_counter()
             try:
                 self.tick_once()
             except Exception:  # noqa: BLE001 —— 单轮异常不终止循环
                 logger.exception("scheduler tick failed")
+                try:
+                    slo_metrics.note_scheduler_tick(
+                        duration_ms=(time.perf_counter() - tick_started) * 1000.0,
+                        failed=True)
+                except Exception:  # noqa: BLE001 —— telemetry must not break loop
+                    pass
             self._stop.wait(self.interval)
 
     def _start_backup_thread(self) -> None:
@@ -242,7 +256,9 @@ class Scheduler(
             self._state_dirty = True
             return True
         except Exception:  # noqa: BLE001
-            logger.exception("scheduler pump failed run=%s event=%s", run_id, event)
+            logger.exception(
+                "scheduler pump failed run=%s event=%s request_id=%s",
+                run_id, event, request_context.get_request_id() or "-")
             return False
 
     def _phase_domains(self, conn) -> tuple:
@@ -339,14 +355,16 @@ class Scheduler(
             pass
 
     def _commit_phase(self, conn: sqlite3.Connection, domain: str,
-                      name: str) -> None:
+                      name: str) -> bool:
         """收口单个 phase 的事务；提交失败等价于该 phase 失败（回滚，继续后续）。"""
         try:
             conn.commit()
-        except sqlite3.Error:
+            return True
+        except Exception:  # noqa: BLE001 — commit failure = phase failure, rollback
             logger.exception(
                 "scheduler phase %s.%s commit failed", domain, name)
             self._rollback(conn)
+            return False
 
     def _record_phase_timing(self, domain: str, name: str,
                              started: float) -> float:
@@ -361,8 +379,10 @@ class Scheduler(
             getattr(config, "SCHEDULER_PHASE_WARN_MS", 0.0) or 0.0)
         if threshold > 0 and elapsed_ms >= threshold:
             logger.warning(
-                "scheduler phase %s took %.1fms (threshold %.1fms)",
-                key, elapsed_ms, threshold)
+                "scheduler phase %s took %.1fms (threshold %.1fms) "
+                "request_id=%s",
+                key, elapsed_ms, threshold,
+                request_context.get_request_id() or "-")
         return elapsed_ms
 
     def tick_once(self) -> None:
@@ -375,6 +395,7 @@ class Scheduler(
         self.last_tick_metrics = {}
         self._state_dirty = False
         cadence_now = self._monotonic()
+        self._heartbeat_changes = 0
         # 每日备份已移出调度线程（见 _backup_loop），tick 不再同步执行备份 I/O。
         # 调度 tick 可能跨多个慢 phase 长时间持连接；使用独立连接，避免占用
         # 请求路径的共享连接池槽位（#446）。
@@ -382,6 +403,7 @@ class Scheduler(
         changes_before = conn.total_changes
         changed = False
         phases_run = 0
+        phase_failures = 0
         slow_run: list[str] = []
         dirty_run: list[str] = []
         try:
@@ -401,30 +423,54 @@ class Scheduler(
                     phase_started = time.perf_counter()
                     # 每个 phase 是一个独立事务边界：成功提交、失败回滚。
                     # 避免一个 tick 用长隐式写事务跨所有 phase 锁住 API/daemon 写入。
+                    phase_error: str | None = None
+                    phase_failed = False
                     try:
                         phase()
-                    except Exception:  # noqa: BLE001 —— 一个阶段失败不阻断后续阶段
+                    except Exception as exc:  # noqa: BLE001 —— 一个阶段失败不阻断后续阶段
+                        phase_failed = True
+                        phase_error = f"{type(exc).__name__}: {exc}"
                         logger.exception(
                             "scheduler phase %s.%s failed", domain, name)
                         self._rollback(conn)
                     else:
-                        self._commit_phase(conn, domain, name)
+                        if not self._commit_phase(conn, domain, name):
+                            phase_failed = True
+                            phase_error = "sqlite3.Error: commit failed"
                     finally:
-                        self._record_phase_timing(
+                        elapsed_ms = self._record_phase_timing(
                             domain, name, phase_started)
-                        self._phase_last_run[key] = cadence_now
-                        self._dirty_phases.discard(key)
-                        if key in dirty_generations:
-                            self._dirty_generation_seen[key] = (
-                                dirty_generations[key])
+                        try:
+                            slo_metrics.note_scheduler_phase(
+                                domain, name, duration_ms=elapsed_ms,
+                                failed=phase_failed, error=phase_error)
+                        except Exception:  # noqa: BLE001 —— telemetry must not break tick
+                            pass
+                        if phase_failed:
+                            phase_failures += 1
+                            # #470: rollback happened above; keep the phase
+                            # dirty and never advance run/seen markers so the
+                            # next tick retries it (even inside cadence).
+                            self._dirty_phases.add(key)
+                        else:
+                            self._phase_last_run[key] = cadence_now
+                            self._dirty_phases.discard(key)
+                            if key in dirty_generations:
+                                self._dirty_generation_seen[key] = (
+                                    dirty_generations[key])
                     phases_run += 1
                     if self._is_slow_phase(key):
                         slow_run.append(key)
-                    if dirty_hit:
+                    if dirty_hit or phase_failed:
                         dirty_run.append(key)
         finally:
             # 状态变化来源：本连接提交的行变更，或 orchestrator pump 推进的运行态。
-            changed = self._state_dirty or conn.total_changes != changes_before
+            # The scheduler-internal stall heartbeat is bookkeeping, not a
+            # domain state change; do not wake SSE subscribers for it.
+            effective_changes = (
+                conn.total_changes - changes_before
+                - int(getattr(self, "_heartbeat_changes", 0) or 0))
+            changed = self._state_dirty or effective_changes != 0
             conn.close()
         self.last_tick_ms = (time.perf_counter() - tick_started) * 1000.0
         self.last_tick_changed = changed
@@ -436,12 +482,22 @@ class Scheduler(
             "skipped_phases": list(self.last_phase_skipped),
             "dirty_phases": dirty_run,
             "changed": changed,
+            "phase_failures": phase_failures,
         }
         perf_metrics.note_scheduler_tick(
             metrics=self.last_tick_metrics,
             phase_timings_ms=self.last_phase_timings_ms,
             last_tick_ms=self.last_tick_ms,
         )
+        try:
+            slo_metrics.note_scheduler_tick(
+                duration_ms=self.last_tick_ms,
+                phases_run=phases_run,
+                phases_skipped=len(self.last_phase_skipped),
+                phase_failures=phase_failures,
+            )
+        except Exception:  # noqa: BLE001 —— telemetry must not break tick
+            pass
         tick_threshold = float(
             getattr(config, "SCHEDULER_TICK_WARN_MS", 0.0) or 0.0)
         if tick_threshold > 0 and self.last_tick_ms >= tick_threshold:

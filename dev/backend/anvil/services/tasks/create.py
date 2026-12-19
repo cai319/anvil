@@ -60,7 +60,7 @@ def _assert_planner(conn: sqlite3.Connection, planner: str | None) -> None:
 def audit_create(conn: sqlite3.Connection, tid: str, actor: str | None, *,
                  parent_id: str | None = None, parent_step_id: str | None = None,
                  workspace_id: str | None = None,
-                 repo: str | None = None) -> None:
+                 repo: str | None = None, commit: bool = True) -> None:
     """记录任务创建审计，尤其是角色运行时创建的子任务。"""
     _audit(conn, actor, tid, "create", {
         "parent_id": parent_id,
@@ -68,7 +68,8 @@ def audit_create(conn: sqlite3.Connection, tid: str, actor: str | None, *,
         "workspace_id": workspace_id,
         "repo": repo,
     })
-    conn.commit()
+    if commit:
+        conn.commit()
 
 def create(conn: sqlite3.Connection, *, id: str | None = None, title: str,
            type: str | None = None, priority=None, tags: list[str] | None = None,

@@ -65,7 +65,7 @@ def test_loop_body_logical_step_must_reference_a_known_slot():
     assert "unknown_role_slot" in codes
 
 
-# ---- #293: v1 templates carry accepts_task through the shared validator ----
+# ---- #481: v1 templates reject removed accepts_task ------------------------
 
 def _acceptance_definition():
     return {
@@ -83,36 +83,17 @@ def _acceptance_definition():
     }
 
 
-def test_v1_template_accepts_task_compiles_and_validates(tmp_path):
+def test_v1_template_accepts_task_removed(tmp_path):
     from anvil.db import connect
     from anvil.services import templates as template_service
 
     conn = connect(str(tmp_path / "v1-accept.db"))
     try:
-        definition = _acceptance_definition()
-        issues = template_service.validate_template(conn, definition)
-        assert [i for i in issues if i["severity"] == "error"] == []
-        compiled = template_service.compile_definition(
-            definition, {"role_lead": "lead", "role_reviewer": "reviewer"})
-        by_id = {s["id"]: s for s in compiled["steps"]}
-        assert by_id["D"]["accepts_task"] is True
-    finally:
-        conn.close()
-
-
-def test_v1_template_accepts_task_on_non_decision_is_rejected(tmp_path):
-    from anvil.db import connect
-    from anvil.services import templates as template_service
-
-    conn = connect(str(tmp_path / "v1-accept-bad.db"))
-    try:
-        definition = _acceptance_definition()
-        definition["steps"][0]["accepts_task"] = True
-        definition["steps"][1].pop("accepts_task")
-        issues = template_service.validate_template(conn, definition)
+        issues = template_service.validate_template(
+            conn, _acceptance_definition())
         messages = " ".join(i["message"] for i in issues
                             if i["severity"] == "error")
         assert "accepts_task" in messages
-        assert "kind=decision" in messages
+        assert "removed" in messages
     finally:
         conn.close()

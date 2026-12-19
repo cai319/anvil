@@ -109,3 +109,31 @@ def test_status_and_self_check_report_seatbelt(monkeypatch):
         assert check["checks"]["profile_preflight"] is True
     finally:
         sandbox.reset_for_tests(None)
+
+def test_instance_parent_traversal_and_role_dir_listing(tmp_path, monkeypatch):
+    """Node/CLI realpath(TMPDIR) and parent opens must not fail with EPERM."""
+    ws = tmp_path / "ws"; ws.mkdir()
+    role = tmp_path / "role"; role.mkdir()
+    instances = tmp_path / "sandbox" / "instances"
+    inst = instances / "cindy" / "sbi_own"; inst.mkdir(parents=True)
+    sibling = instances / "cindy" / "sbi_other"; sibling.mkdir(parents=True)
+    (sibling / "profile.sb").write_text("secret-profile\n")
+    monkeypatch.setattr(config, "AUTH_TOKEN_FILE", tmp_path / "auth-token")
+    monkeypatch.setattr(config, "SQLITE_PATH", tmp_path / "anvil.db")
+    monkeypatch.setattr(config, "GRAPH_DB_PATH", tmp_path / "graph.db")
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", tmp_path / "task-workspaces")
+    monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "agents")
+    monkeypatch.setattr(config, "SANDBOX_INSTANCES_DIR", instances)
+    monkeypatch.setattr(config, "ROLE_EVAL_DIR", tmp_path / "eval")
+    profile = inst / "profile.sb"
+    profile.write_text(seatbelt.build_profile(
+        workspace=str(ws), role_home=str(role), instance_dir=str(inst)),
+        encoding="utf-8")
+    # Role dir listing is allowed for CLI temp-dir resolution; sibling
+    # instances and the instances root listing remain denied.
+    assert _run(profile, f"ls {inst.parent}").returncode == 0
+    assert _run(profile, f"ls {inst}").returncode == 0
+    assert _run(profile, f"ls {sibling}").returncode != 0
+    assert _run(profile, f"ls {instances}").returncode != 0
+    assert _run(profile, f"cat {sibling}/profile.sb").returncode != 0

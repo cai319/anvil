@@ -18,20 +18,20 @@ def _conn(tmp_path):
 def test_flag_toggles_mode_immediately_and_syncs_the_mode_string(tmp_path):
     conn = _conn(tmp_path)
     try:
-        assert lesson_consolidation.mode() == "shadow"
-
-        features.set_flag(conn, "lesson_consolidation_enforce", True)
-        assert config.LESSON_CONSOLIDATION_ENFORCE is True
-        assert config.LESSON_CONSOLIDATION_MODE == "enforce"
         assert lesson_consolidation.mode() == "enforce"
 
         features.set_flag(conn, "lesson_consolidation_enforce", False)
+        assert config.LESSON_CONSOLIDATION_ENFORCE is False
         assert config.LESSON_CONSOLIDATION_MODE == "shadow"
         assert lesson_consolidation.mode() == "shadow"
 
+        features.set_flag(conn, "lesson_consolidation_enforce", True)
+        assert config.LESSON_CONSOLIDATION_MODE == "enforce"
+        assert lesson_consolidation.mode() == "enforce"
+
         # Toggling an unrelated flag must not move the lesson mode.
         features.set_flag(conn, "experience_capture", False)
-        assert config.LESSON_CONSOLIDATION_MODE == "shadow"
+        assert config.LESSON_CONSOLIDATION_MODE == "enforce"
     finally:
         conn.close()
 
@@ -66,11 +66,11 @@ def test_flag_meta_reports_auto_approvals_and_pending_reviews(tmp_path):
 def test_reset_flag_restores_the_env_default(tmp_path):
     conn = _conn(tmp_path)
     try:
-        features.set_flag(conn, "lesson_consolidation_enforce", True)
-        assert lesson_consolidation.mode() == "enforce"
+        features.set_flag(conn, "lesson_consolidation_enforce", False)
+        assert lesson_consolidation.mode() == "shadow"
 
         features.reset_flag(conn, "lesson_consolidation_enforce")
-        assert config.LESSON_CONSOLIDATION_MODE == "shadow"
-        assert lesson_consolidation.mode() == "shadow"
+        assert config.LESSON_CONSOLIDATION_MODE == "enforce"
+        assert lesson_consolidation.mode() == "enforce"
     finally:
         conn.close()

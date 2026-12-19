@@ -485,6 +485,15 @@ def resume_runtime(conn: sqlite3.Connection, runtime_id: str, *,
         raise LookupError("runtime_id is required")
     if not runtime_exists(conn, runtime_id):
         raise LookupError(runtime_id)
+    # #509: validate a resume-and-retry target with the read-only Context
+    # Preflight BEFORE clearing circuits or closing/consuming cards so a
+    # terminated workflow/task returns 409 with no state change.
+    if isinstance(retry, dict):
+        workflow_id = str(retry.get("workflow_id") or "").strip()
+        step_id = str(retry.get("step_id") or "").strip()
+        if workflow_id and step_id:
+            from . import retry_gate
+            retry_gate.preflight_retry_action(conn, workflow_id, step_id)
     stamp = parse_utc(now) or now_utc()
     result = dispatch_policy.clear(
         conn, runtime_id=runtime_id, scope=dispatch_policy.SCOPE_RUNTIME,

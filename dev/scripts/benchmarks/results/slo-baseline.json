@@ -1,0 +1,48 @@
+{
+  "alerts": [],
+  "meta": {
+    "generated_at": "2026-12-18T01:09:04Z",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.14.5",
+    "samples": 3,
+    "schema_version": 1,
+    "seed": {
+      "digest": "ca4540336bdd76e1c5165efe1fe97aeceb5d641bc16ba7af767ed53177047a6e",
+      "runs": 20,
+      "steps": 80
+    },
+    "ticket": 491,
+    "warmup": 1
+  },
+  "metrics": {
+    "context_packet_avg_chars": 402.0,
+    "context_packet_avg_tokens": 133.0,
+    "context_packet_p95_ms": 9.75,
+    "frontend_error_rate": 0.0,
+    "frontend_p95_ms": 0.0,
+    "human_wait_max_age_hours": 0.0,
+    "human_wait_open_total": 0.0,
+    "lease_fence_violations": 0.0,
+    "queue_delivery_depth": 0.0,
+    "queue_delivery_oldest_wait_seconds": 0.0,
+    "recovery_mttr_avg_seconds": 0.0,
+    "recovery_success_rate": 0.0,
+    "scheduler_phase_failures": 0.0,
+    "scheduler_tick_p95_ms": 25.3027
+  },
+  "thresholds": {
+    "context_packet_max_tokens": 32000.0,
+    "context_packet_p95_ms": 500.0,
+    "frontend_error_rate_max": 0.05,
+    "frontend_p95_ms": 1000.0,
+    "human_wait_max_hours": 24.0,
+    "lease_fence_violations_max": 0.0,
+    "queue_max_depth": 100.0,
+    "queue_max_wait_seconds": 300.0,
+    "recovery_mttr_seconds_max": 1800.0,
+    "recovery_success_rate_min": 0.5,
+    "scheduler_phase_failures_max": 0.0,
+    "scheduler_phase_p95_ms": 500.0,
+    "scheduler_tick_p95_ms": 5000.0
+  }
+}

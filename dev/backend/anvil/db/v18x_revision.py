@@ -11,6 +11,7 @@ import json
 import sqlite3
 
 from .constants import _add_column, _has_column
+from ..util import hid as _hid
 
 
 _REVISION_SCHEMA = (
@@ -73,21 +74,38 @@ def ensure_revision_expand(conn: sqlite3.Connection) -> None:
     # keep the explicit legacy/expanded marker.
     _add_column(conn, "workflow_revisions",
                 "definition_layer TEXT NOT NULL DEFAULT 'legacy_expanded'")
+    # #500: approval snapshot persists the Evidence Coverage Matrix.
+    _add_column(conn, "workflow_revisions",
+                "evidence_coverage_matrix_json TEXT")
+    _add_column(conn, "board_drafts",
+                "evidence_coverage_matrix_json TEXT")
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def _required_meeple_keys(definition: dict) -> list[str]:
+    """Every Meeple key the workflow/template layer requires to be bound."""
+    if not isinstance(definition, dict):
+        return []
     template = definition.get("template")
     if not isinstance(template, dict):
+        template = {}
+    keys: list[str] = []
+    declared = template.get("meeple_keys")
+    if isinstance(declared, list):
+        keys.extend(str(key) for key in declared if str(key).strip())
+    for source in (
+            definition, template, definition.get("logical_definition")):
+        if not isinstance(source, dict):
+            continue
+        for slot in source.get("meeple_slots") or []:
+            if isinstance(slot, dict) and str(slot.get("meeple_key") or "").strip():
+                keys.append(str(slot["meeple_key"]))
+    if not keys:
+        # Legacy concrete workflows without a template block have no required
+        # Meeple bindings; only explicit template references count.
         return []
-    keys = template.get("meeple_keys")
-    if not isinstance(keys, list):
-        return []
-    return [str(key) for key in dict.fromkeys(keys) if str(key).strip()]
+    return list(dict.fromkeys(keys))
 
 
 def _binding_map(definition: dict) -> dict[str, str]:
@@ -120,6 +138,7 @@ def shadow_workflow_revision(
     approved_at: str,
     definition_hash: str | None = None,
     logical_definition: dict | None = None,
+    evidence_coverage_matrix: dict | None = None,
 ) -> str:
     """Create an additive approved-revision snapshot for a workflow.
 
@@ -150,19 +169,23 @@ def shadow_workflow_revision(
         acceptance = []
     stored = logical_definition if logical_definition is not None else definition
     layer = "logical" if logical_definition is not None else "legacy_expanded"
+    matrix_json = (
+        json.dumps(evidence_coverage_matrix, ensure_ascii=False)
+        if isinstance(evidence_coverage_matrix, dict) else None)
     conn.execute(
         "INSERT INTO workflow_revisions (revision_id, workflow_id, revision_no, "
         "template_id, template_version, intent_brief_version, definition_json, "
         "definition_schema_version, definition_hash, definition_layer, "
         "meeple_role_binding_json, entry_json, acceptance_json, approved_by, "
-        "approved_at, status, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "approved_at, status, created_at, evidence_coverage_matrix_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (revision_id, workflow_id, revision_no, template_id, template_version,
          intent_brief_version, json.dumps(stored, ensure_ascii=False),
          stored.get("schema_version"), definition_hash, layer, binding_json,
          json.dumps(entry, ensure_ascii=False),
          json.dumps(acceptance, ensure_ascii=False),
-         approved_by or created_by, approved_at, "approved", created_at),
+         approved_by or created_by, approved_at, "approved", created_at,
+         matrix_json),
     )
     for meeple_key, role_slug in bindings.items():
         conn.execute(

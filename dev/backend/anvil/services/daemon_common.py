@@ -269,6 +269,25 @@ def stage_of(key: str | None) -> str | None:
     return context_parts_full(key)[2]
 
 
+def rebase_role_session_after_stall(
+    conn: sqlite3.Connection,
+    role_slug: str,
+    *,
+    busy_since: str | None,
+    updated_at: str | None,
+) -> bool:
+    """Discount scheduler/host suspension from a busy role clock.
+
+    Canonical ``role_sessions`` writer helper for the scheduler stall rebase;
+    never called from the API adapter layer.
+    """
+    cur = conn.execute(
+        "UPDATE role_sessions SET busy_since=?, updated_at=? "
+        "WHERE role_slug=?",
+        (busy_since, updated_at, role_slug))
+    return cur.rowcount == 1
+
+
 def clear_session(conn, role: str, note: str = "session reset",
                   task_key_value=_ALL_SLOTS, all_slices: bool = False,
                   task_id: str | None = None, slice_id: str | None = None,
@@ -427,6 +446,11 @@ class _Queued:
     rendered_wake_note: str | None = None
     # 当前持久化投递尝试序号（claim_delivering 返回值），用于失败重试记录。
     delivery_attempt: int = 0
+    # #487: unified durable work-queue claim (token/fence/lease).
+    delivery_claim: object | None = None
+    claim_token: str | None = None
+    fence: int = 0
+    claim_lease_expires_at: str | None = None
 
 
 def clear_slice_sessions(conn, role: str, task_id: str,

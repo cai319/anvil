@@ -39,9 +39,19 @@ ROLE_SLUG_HINT = (
 # - workflow：workflow 引擎写任务时间线/收件箱时的 sender
 # - system：系统通知（如上游任务完成）
 # - human：自然人身份
-RESERVED_SLUGS = {"workflow", "system", "human"}
+# Single definition: role creation forbids CORE_RESERVED_SLUGS; evidence /
+# verifier independence also rejects non-agent actors such as orchestrator/board.
+CORE_RESERVED_SLUGS = frozenset({"workflow", "system", "human"})
+_EXTRA_NON_AGENT_SLUGS = frozenset({"orchestrator", "board"})
+RESERVED_SLUGS = CORE_RESERVED_SLUGS
+NON_AGENT_SLUGS = CORE_RESERVED_SLUGS | _EXTRA_NON_AGENT_SLUGS
 RESERVED_SLUG_HINT = (
     "角色 slug 不能使用系统保留字：workflow/system/human；请换一个 slug")
+
+
+def is_non_agent_slug(slug: str | None) -> bool:
+    """Whether a slug is a system/human pseudo-actor rather than an AI role."""
+    return str(slug or "").strip().lower() in NON_AGENT_SLUGS
 
 
 def validate_slug(slug: str) -> str:
@@ -395,6 +405,12 @@ def _snapshot_version(conn: sqlite3.Connection, slug: str, display_name: str,
             conn.execute(
                 "UPDATE role_versions SET role_tools_json=? WHERE slug=? AND version=?",
                 (tools_json, slug, int(row["version"])))
+            if not row.get("created", True):
+                # Identical follow-up saves collapse onto the same revision.
+                conn.execute(
+                    "UPDATE role_versions SET coalesced_count=COALESCE("
+                    "coalesced_count,1)+1, updated_at=? WHERE slug=? AND version=?",
+                    (now_iso(), slug, int(row["version"])))
             conn.commit()
             return int(row["version"])
         except Exception:  # noqa: BLE001 —— 存档失败不应阻断角色配置写入

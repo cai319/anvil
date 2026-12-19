@@ -1,39 +1,56 @@
-"""Workflow 端点：任务工作流查询、角色步骤提交、人工 gate 审核/重试。"""
+"""Workflow endpoints: read models and thin mutation adapters (#486)."""
 from __future__ import annotations
+
+import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from .. import services
+from ..api_models import ContractRouter
+from ..api_models.workflow import (
+    CycleSlicesOut, CycleSplitPlanOut, CycleSplitPlansOut, DispatchPlanOut,
+    InstantiateCycleSlicesOut, ReworkPacketsOut, SplitPlanContextOut,
+)
 from ..deps import Auth, get_auth, get_db, require_human
-from ..workflow_payload import normalize_affected_steps
 from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
-    TaskLeasesOut, TaskWeightOut, WeightAuthoritiesOut, WorkflowGraphOut,
-    WorkflowHistoryOut, WorkflowMetricsOut, WorkflowOut, WorkflowSlicesOut,
-    WorkflowSummaryOut,
+    BindRolesIn, CycleSplitPlanIn, EntryMaterialDeliveryIn,
+    EntryMaterialReadIn, StepDecideIn, StepEscalateIn, StepPlanIn,
+    StepReplanIn, StepReviewIn, StepSubmitIn, TaskLeasesOut, TaskWeightOut,
+    WeightAuthoritiesOut, WorkflowGraphOut, WorkflowHistoryOut,
+    WorkflowMetricsOut, WorkflowOut, WorkflowRejectIn, WorkflowReservationsIn,
+    WorkflowRestartIn, WorkflowRevisionIn, WorkflowSlicesOut,
+    WorkflowSummaryOut, WorkflowWeightIn, WorkingSetBindingIn,
+    WorkingSetSubmitIn,
 )
-from ..sandbox.errors import QuotaExceeded
-from ..services.tasks import ConflictError
 from ..services import check_ledger as check_ledger_service
 from ..services import decision_packet as decision_packet_service
 from ..services import dossier as dossier_service
+from ..services import execution_read_model as execution_read_model_service
 from ..services import leases as lease_service
+from ..services import loop_slices as loop_slices_service
 from ..services import metrics as metrics_service
 from ..services import replay as replay_service
 from ..services import reviews as review_service
 from ..services import slices as slices_service
-from ..services import weights as weight_service
+from ..services import workflow as workflow_service
 from ..services import workflow_contract as workflow_contract_service
-from ..services import cycle_split_plan as split_plan_service
-from ..services import execution_read_model as execution_read_model_service
-from ..services import loop_slices as loop_slices_service
 from ..services import working_set as working_set_service
-from . import access, events
+from ..services.use_cases import workflow as workflow_use_cases
+from ..workflow_payload import normalize_affected_steps
+from . import access
 from .cycle_input import reject_legacy_execution_query
-
-from ..api_models import ContractRouter
+from .use_case_adapter import principal_of, runtime_hooks
 
 router = ContractRouter()
+
+
+def _assert_workflow_task(conn, wid: str, auth: Auth) -> dict:
+    wf = workflow_service.get_workflow(conn, wid)
+    if wf is None:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    access.assert_task_read(conn, auth, str(wf["task_id"]))
+    return wf
 
 
 def _attach_pending_revision(conn, wf: dict) -> dict:
@@ -67,7 +84,6 @@ def get_task_workflow(tid: str, conn=Depends(get_db),
 @router.get("/tasks/{tid}/workflow/summary", response_model=WorkflowSummaryOut)
 def get_task_workflow_summary(tid: str, conn=Depends(get_db),
                               auth: Auth = Depends(get_auth)):
-    """Compact workflow polling payload (#448): no definition or heavy detail."""
     access.assert_task_read(conn, auth, tid)
     summary = services.workflow.get_summary_for_task(conn, tid)
     if summary is None:
@@ -88,7 +104,6 @@ def get_workflow_summary(wid: str, conn=Depends(get_db),
 @router.get("/tasks/{tid}/workflows", response_model=list[WorkflowHistoryOut])
 def list_task_workflows(tid: str, conn=Depends(get_db),
                         auth: Auth = Depends(get_auth)):
-    """任务的执行历史；旧执行保留为 terminated，不覆盖。"""
     access.assert_task_read(conn, auth, tid)
     return services.workflow.list_for_task(conn, tid)
 
@@ -101,17 +116,33 @@ def get_workflow(wid: str, conn=Depends(get_db),
     return _attach_pending_revision(conn, wf)
 
 
+@router.get("/workflows/{wid}/dispatch-plan", response_model=DispatchPlanOut)
+@router.get("/workflows/{wid}/explain", response_model=DispatchPlanOut)
+def get_dispatch_plan(wid: str, conn=Depends(get_db),
+                      auth: Auth = Depends(get_auth)):
+    """Read-only plan→commit explanation for every pending Slice (#478)."""
+    _assert_workflow_task(conn, wid, auth)
+    from ..services import dispatch_plan
+    return dispatch_plan.explain(conn, wid)
+
+
 @router.get("/workflows/{wid}/slices", response_model=WorkflowSlicesOut)
 def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """Slice/cycle 只读模型：每行 step 一个 slice，cycle_key 分组为 cycle。
-
-    契约保持可扩展；loop、cycle 规格与 pending 决策字段由 read_model 填充。
-    """
     _assert_workflow_task(conn, wid, auth)
     payload = slices_service.read_model(conn, wid)
     if payload is None:
         raise HTTPException(status_code=404, detail="workflow not found")
     return payload
+
+
+@router.get("/workflows/{wid}/rework-packets", response_model=ReworkPacketsOut)
+def get_rework_packets(wid: str, conn=Depends(get_db),
+                       auth: Auth = Depends(get_auth)):
+    """#481: structured ReworkPackets targeting physical Slices of this workflow."""
+    _assert_workflow_task(conn, wid, auth)
+    from ..services import rework
+    return {"workflow_id": wid,
+            "packets": rework.list_packets(conn, workflow_id=wid)}
 
 
 @router.get("/workflows/{wid}/cycles", response_model=dict)
@@ -122,11 +153,6 @@ def get_execution_cycles(
         limit: int | None = Query(None, ge=1, le=1000),
         offset: int = Query(0, ge=0),
         conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """Canonical execution Cycles with status aggregated from Slice statuses.
-
-    v1.8x #227: address cycles by ``cycle_id``; ``cycle_key`` is a response
-    label only and is rejected as a request filter.
-    """
     reject_legacy_execution_query(request)
     _assert_workflow_task(conn, wid, auth)
     return execution_read_model_service.list_cycles(
@@ -144,7 +170,6 @@ def get_execution_slices(
         limit: int | None = Query(None, ge=1, le=1000),
         offset: int = Query(0, ge=0),
         conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """Canonical execution Slices; flat Slices have a null Cycle."""
     _assert_workflow_task(conn, wid, auth)
     return execution_read_model_service.list_slices(
         conn, wid, cycle_id=cycle_id, slice_id=slice_id,
@@ -164,7 +189,6 @@ def get_metrics(wid: str, conn=Depends(get_db),
 @router.get("/workflows/{wid}/check-ledger")
 def get_check_ledger(wid: str, conn=Depends(get_db),
                      auth: Auth = Depends(get_auth)):
-    """结构化检查台账与 GLOSSARY 指标报告（N_total / 有效红 / 可机械化等）。"""
     _assert_workflow_task(conn, wid, auth)
     try:
         return check_ledger_service.report(conn, wid)
@@ -214,10 +238,8 @@ def get_dossier(wid: str, format: str = "json", conn=Depends(get_db),
 @router.post("/workflows/{wid}/dossier/rebuild")
 def rebuild_dossier(wid: str, conn=Depends(get_db),
                     auth: Auth = Depends(require_human)):
-    payload = dossier_service.persist(conn, wid)
-    if payload is None:
-        raise HTTPException(status_code=404, detail="workflow not found")
-    return payload
+    return workflow_use_cases.rebuild_dossier(
+        conn, principal_of(auth), wid)
 
 
 @router.get("/tasks/{tid}/dossier")
@@ -254,7 +276,6 @@ def get_task_dossier(tid: str, workflow_id: str | None = None,
 @router.get("/tasks/{tid}/replay/log")
 def download_replay_log(tid: str, conn=Depends(get_db),
                         auth: Auth = Depends(get_auth)):
-    """Export the complete task replay (metadata + workflow + event stream) as .log."""
     access.assert_task_read(conn, auth, tid)
     try:
         content = replay_service.render_log(conn, tid)
@@ -281,69 +302,32 @@ def list_leases(tid: str, conn=Depends(get_db),
 
 
 @router.post("/tasks/{tid}/reservations")
-def reserve_paths(tid: str, body: dict, conn=Depends(get_db),
-                  auth: Auth = Depends(get_auth)):
-    access.assert_task_read(conn, auth, tid)
-    paths = body.get("paths") or []
-    if not isinstance(paths, list) or not paths:
-        raise HTTPException(status_code=422, detail="paths is required")
-    holder = auth.role or str(body.get("holder") or "human")
-    if holder == "human" and body.get("holder"):
-        holder = str(body["holder"])
-    try:
-        lease_service.reserve_paths(
-            conn, tid, [str(p) for p in paths], holder=holder,
-            ttl_seconds=body.get("ttl_seconds"))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    return {"paths": lease_service.for_task(conn, tid)}
+def reserve_paths(tid: str, body: WorkflowReservationsIn,
+                  conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    return workflow_use_cases.reserve_paths(
+        conn, principal_of(auth), tid, body)
 
 
 @router.delete("/tasks/{tid}/reservations")
-def release_reservations(tid: str, body: dict, conn=Depends(get_db),
-                         auth: Auth = Depends(get_auth)):
-    access.assert_task_read(conn, auth, tid)
-    paths = body.get("paths") or []
-    holder = auth.role or "human"
-    if holder == "human" and body.get("holder"):
-        holder = str(body["holder"])
-    count = lease_service.release_paths(conn, tid, [str(p) for p in paths], holder)
-    return {"released": count}
+def release_reservations(tid: str, body: WorkflowReservationsIn,
+                         conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    return workflow_use_cases.release_reservations(
+        conn, principal_of(auth), tid, body)
 
 
 @router.post("/tasks/{tid}/workflow/restart")
-def restart_workflow(tid: str, body: dict, conn=Depends(get_db),
-                     auth: Auth = Depends(require_human)):
-    """Terminate the current execution and start a new one with the same definition."""
-    row = conn.execute(
-        "SELECT id FROM workflows WHERE task_id=? AND status='running' "
-        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (tid,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="task has no running workflow")
-    wf = services.workflow.get_workflow(conn, row["id"])
-    definition = (wf or {}).get("definition") or {}
-    if not definition:
-        raise HTTPException(status_code=409, detail="workflow has no definition")
-    try:
-        new_wf = services.workflow.create_workflow(
-            conn, tid, definition, created_by="human",
-            enforce_role_coverage=False, restart_running=True,
-            # 重新执行的是已有定义：存量 decide==verify 模板必须继续可用，
-            # decide 走 stage 槽；新定义仍在校验阶段拒绝相等角色。
-            allow_equal_decide_verify=True,
-            restart_reason=body.get("reason") or "人工调整流程强度后重新执行",
-            restart_note=body.get("note"))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    events.publish_task(conn, {"id": tid, "kind": "workflow_restarted"})
-    return new_wf
+def restart_workflow(tid: str, body: WorkflowRestartIn, request: Request,
+                     conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    return workflow_use_cases.restart_workflow(
+        conn, principal_of(auth), tid, body,
+        hooks=runtime_hooks(request, auth=auth))
 
 
 @router.get("/tasks/{tid}/workflow-weight", response_model=WeightAuthoritiesOut)
 def get_workflow_weight(tid: str, conn=Depends(get_db),
                         auth: Auth = Depends(get_auth)):
-    """Requested (task) vs effective (workflow) weight — one authority each."""
     access.assert_task_read(conn, auth, tid)
+    from ..services import weights as weight_service
     try:
         return weight_service.authorities(conn, tid)
     except LookupError:
@@ -351,82 +335,40 @@ def get_workflow_weight(tid: str, conn=Depends(get_db),
 
 
 @router.post("/tasks/{tid}/workflow-weight", response_model=TaskWeightOut)
-def set_workflow_weight(tid: str, body: dict, conn=Depends(get_db),
+def set_workflow_weight(tid: str, body: WorkflowWeightIn,
+                        conn=Depends(get_db),
                         auth: Auth = Depends(require_human)):
-    try:
-        return weight_service.set_task_weight(
-            conn, tid, body.get("weight"), body.get("reason"))
-    except LookupError:
-        raise HTTPException(status_code=404, detail="task not found")
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.set_workflow_weight(
+        conn, principal_of(auth), tid, body)
 
 
 @router.delete("/tasks/{tid}/workflow-weight", response_model=TaskWeightOut)
 def clear_workflow_weight(tid: str, conn=Depends(get_db),
                           auth: Auth = Depends(require_human)):
-    try:
-        return weight_service.set_task_weight(conn, tid, None)
-    except LookupError:
-        raise HTTPException(status_code=404, detail="task not found")
-
-
-def _assert_workflow_task(conn, wid: str, auth: Auth) -> dict:
-    wf = services.workflow.get_workflow(conn, wid)
-    if wf is None:
-        raise HTTPException(status_code=404, detail="workflow not found")
-    access.assert_task_read(conn, auth, str(wf["task_id"]))
-    return wf
-
-
-def _assert_revision_actor(conn, wf: dict, auth: Auth) -> None:
-    """只有任务 planner / onboarding 助理（Cindy）可提交修订；human 可预览。"""
-    if auth.role in (None, "human") or auth.test_bypass:
-        return
-    task = services.tasks.get(conn, wf["task_id"]) or {}
-    planner = str(task.get("planner") or "")
-    if auth.role != planner and not services.roles.is_onboarding(conn, auth.role):
-        raise HTTPException(
-            status_code=403,
-            detail="only the task planner or onboarding assistant can submit revisions")
+    return workflow_use_cases.clear_workflow_weight(
+        conn, principal_of(auth), tid)
 
 
 @router.post("/workflows/{wid}/revisions/preview")
-def preview_workflow_revision(wid: str, body: dict, conn=Depends(get_db),
+def preview_workflow_revision(wid: str, body: WorkflowRevisionIn,
+                              conn=Depends(get_db),
                               auth: Auth = Depends(get_auth)):
-    wf = _assert_workflow_task(conn, wid, auth)
-    _assert_revision_actor(conn, wf, auth)
-    intent = body.get("intent") if isinstance(body.get("intent"), dict) else body
-    try:
-        return services.workflow.preview_revision(conn, wid, intent)
-    except LookupError:
-        raise HTTPException(status_code=404, detail="workflow not found")
+    return workflow_use_cases.preview_workflow_revision(
+        conn, principal_of(auth), wid, body)
 
 
 @router.post("/workflows/{wid}/revisions", status_code=201)
-def create_workflow_revision(wid: str, body: dict, conn=Depends(get_db),
+def create_workflow_revision(wid: str, body: WorkflowRevisionIn,
+                             request: Request, conn=Depends(get_db),
                              auth: Auth = Depends(get_auth)):
-    wf = _assert_workflow_task(conn, wid, auth)
-    _assert_revision_actor(conn, wf, auth)
-    intent = body.get("intent") if isinstance(body.get("intent"), dict) else body
-    rationale = str(body.get("rationale") or body.get("goal") or "").strip()
-    try:
-        draft = services.board.create_revision_draft(
-            conn, wid, intent, rationale, auth.role or "human")
-    except services.workflow.RevisionConflict as exc:
-        raise HTTPException(status_code=409, detail={
-            "message": str(exc), "impact": exc.impact})
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    events.publish_task(conn, {"id": wf["task_id"], "kind": "workflow_revision",
-                            "workflow_id": wid, "draft_id": draft.get("id")})
-    return draft
+    return workflow_use_cases.create_workflow_revision(
+        conn, principal_of(auth), wid, body,
+        hooks=runtime_hooks(request, auth=auth))
 
 
 @router.get("/workflows/{wid}/steps/{sid}/packet")
 def get_packet(wid: str, sid: str, conn=Depends(get_db),
                auth: Auth = Depends(get_auth)):
-    """Gate/decision review packet + immutable decisions."""
     wf = _assert_workflow_task(conn, wid, auth)
     step = next((s for s in wf["steps"] if s["step_id"] == sid), None)
     if step is None:
@@ -436,7 +378,6 @@ def get_packet(wid: str, sid: str, conn=Depends(get_db),
         step["status"] in ("running", "submitted")
         and (step.get("gate") or step.get("kind") == "decision")
     )
-    # 读接口保持只读：packet 在提交/推进时创建；没有则由人点击「刷新证据」创建。
     packet = review_service.latest_packet(conn, wid, sid) if active else None
     return {
         "step": step,
@@ -457,182 +398,89 @@ def get_packet(wid: str, sid: str, conn=Depends(get_db),
 @router.post("/workflows/{wid}/steps/{sid}/packet/refresh")
 def refresh_packet(wid: str, sid: str, conn=Depends(get_db),
                    auth: Auth = Depends(require_human)):
-    """Rebuild the packet from the latest step evidence (human action)."""
-    wf = services.workflow.get_workflow(conn, wid)
-    if wf is None:
-        raise HTTPException(status_code=404, detail="workflow not found")
-    step = next((s for s in wf["steps"] if s["step_id"] == sid), None)
-    if step is None:
-        raise HTTPException(status_code=404, detail="step not found")
-    if step["status"] != "submitted":
-        raise HTTPException(status_code=409, detail="step is not awaiting review")
-    packet = review_service.ensure_packet(
-        conn, wf, step, created_by="human", force=True)
-    return {"packet": packet,
-            "decisions": review_service.decisions_for_step(conn, wid, sid)}
+    return workflow_use_cases.refresh_packet(
+        conn, principal_of(auth), wid, sid)
 
 
 @router.post("/workflows/{wid}/steps/{sid}/submit")
-def submit_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
-                auth: Auth = Depends(get_auth)):
-    """角色提交当前步骤（anvil step submit）。"""
-    _assert_workflow_task(conn, wid, auth)
-    try:
-        wf = services.workflow.submit_step(
-            conn, wid, sid, auth.role or "", body.get("summary"), auth.run_id,
-            body.get("evidence"), body.get("changed_paths"),
-            body.get("slice_spec"), body.get("candidate_version_ref"))
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except QuotaExceeded as exc:
-        raise HTTPException(status_code=429, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except review_service.EvidenceError as exc:
-        raise HTTPException(status_code=422, detail=f"evidence_invalid: {exc}")
-    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_submitted", "slice_id": sid, "workflow_id": wid})
-    return strip_deprecated_cycle_fields(wf)
+def submit_step(wid: str, sid: str, body: StepSubmitIn, request: Request,
+                conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    return workflow_use_cases.submit_step(
+        conn, principal_of(auth), wid, sid, body,
+        hooks=runtime_hooks(request, auth=auth))
 
 
 @router.post("/workflows/{wid}/steps/{sid}/decide")
-def decide_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
-                auth: Auth = Depends(get_auth)):
-    """decision 步骤由决策角色 approve/reject（anvil step decide）。"""
-    _assert_workflow_task(conn, wid, auth)
-    try:
-        wf = services.workflow.decide_step(
-            conn, wid, sid, auth.role, bool(body.get("approve")), body.get("feedback"),
-            auth.run_id, body.get("packet_id"), body.get("rework_targets"),
-            body.get("reasons"), body.get("override_reason"),
-            bool(body.get("acknowledge_stale")), body.get("verdicts"),
-            body.get("evidence"), body.get("acceptance_criteria"))
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except services.evidence.EvidenceResolutionError as exc:
-        raise HTTPException(status_code=422, detail=exc.as_dict())
-    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_decision", "slice_id": sid, "workflow_id": wid})
-    return strip_deprecated_cycle_fields(wf)
+def decide_step(wid: str, sid: str, body: StepDecideIn, request: Request,
+                conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    return workflow_use_cases.decide_step(
+        conn, principal_of(auth), wid, sid, body,
+        hooks=runtime_hooks(request, auth=auth))
 
 
 @router.post("/workflows/{wid}/steps/{sid}/escalate")
-def escalate_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
-                  auth: Auth = Depends(get_auth)):
-    """AI decider escalates a decision to a human with a reason/triggers."""
-    _assert_workflow_task(conn, wid, auth)
-    try:
-        wf = services.workflow.escalate_step(
-            conn, wid, sid, auth.role, str(body.get("reason") or ""),
-            body.get("triggers"), body.get("proposed_decision"),
-            body.get("proposed_feedback"), auth.run_id,
-            evidence=body.get("evidence"))
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except services.evidence.EvidenceResolutionError as exc:
-        raise HTTPException(status_code=422, detail=exc.as_dict())
-    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_escalated", "slice_id": sid, "workflow_id": wid})
-    return strip_deprecated_cycle_fields(wf)
+def escalate_step(wid: str, sid: str, body: StepEscalateIn, request: Request,
+                  conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    return workflow_use_cases.escalate_step(
+        conn, principal_of(auth), wid, sid, body,
+        hooks=runtime_hooks(request, auth=auth))
 
 
 @router.post("/workflows/{wid}/steps/{sid}/replan")
-def replan_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
-                auth: Auth = Depends(get_auth)):
-    """显式 replan：重开切片 scope，记录原因与新旧 spec 哈希。
-
-    弱化 diff 或第二次 replan 需要由 human 身份批准；旧红/绿证据作废。
-    """
-    _assert_workflow_task(conn, wid, auth)
-    try:
-        wf = services.workflow.replan_slice(
-            conn, wid, sid, auth.role, str(body.get("reason") or ""),
-            new_spec=body.get("slice_spec"),
-            red_evidence=body.get("red_evidence"),
-            actor_is_human=auth.role == "human",
-            approve=bool(body.get("approve")))
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_replanned",
-                            "slice_id": sid, "workflow_id": wid})
-    return strip_deprecated_cycle_fields(wf)
+def replan_step(wid: str, sid: str, body: StepReplanIn, request: Request,
+                conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    return workflow_use_cases.replan_step(
+        conn, principal_of(auth), wid, sid, body,
+        hooks=runtime_hooks(request, auth=auth))
 
 
 @router.post("/workflows/{wid}/steps/{sid}/plan")
-def plan_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
-              auth: Auth = Depends(get_auth)):
-    """plan_slices 步骤由执行角色提交切片计划（anvil step plan）。"""
-    _assert_workflow_task(conn, wid, auth)
-    try:
-        wf = services.workflow.apply_slice_plan(
-            conn, wid, sid, auth.role, body, run_id=auth.run_id)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_planned", "slice_id": sid, "workflow_id": wid})
-    return strip_deprecated_cycle_fields(wf)
+def plan_step(wid: str, sid: str, body: StepPlanIn, request: Request,
+              conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    return workflow_use_cases.plan_step(
+        conn, principal_of(auth), wid, sid, body,
+        hooks=runtime_hooks(request, auth=auth))
 
 
 @router.post("/workflows/{wid}/steps/{sid}/review")
-def review_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
-                auth: Auth = Depends(require_human)):
-    """人工审核 gate 步骤（通过/驳回）。"""
-    try:
-        wf = services.workflow.review_step(
-            conn, wid, sid, bool(body.get("approve")), body.get("feedback"),
-            body.get("reasons"), body.get("rework_targets"), body.get("packet_id"),
-            body.get("override_reason"), bool(body.get("acknowledge_stale")),
-            body.get("acceptance_criteria"))
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_review", "slice_id": sid, "workflow_id": wid})
-    return strip_deprecated_cycle_fields(wf)
+def review_step(wid: str, sid: str, body: StepReviewIn, request: Request,
+                conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    return workflow_use_cases.review_step(
+        conn, principal_of(auth), wid, sid, body,
+        hooks=runtime_hooks(request, auth=auth))
 
 
 @router.post("/workflows/{wid}/steps/{sid}/retry")
-def retry_step(wid: str, sid: str, conn=Depends(get_db),
+def retry_step(wid: str, sid: str, request: Request, conn=Depends(get_db),
                auth: Auth = Depends(require_human)):
-    """人工重试失败/驳回的步骤。"""
-    try:
-        wf = services.workflow.retry_step(conn, wid, sid)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    events.publish_task(conn, {"id": wf["task_id"], "kind": "step_retry", "slice_id": sid, "workflow_id": wid})
-    return strip_deprecated_cycle_fields(wf)
+    return workflow_use_cases.retry_step(
+        conn, principal_of(auth), wid, sid,
+        hooks=runtime_hooks(request, auth=auth))
 
 
 @router.get("/workflows/{wid}/flat-slices", response_model=dict)
 def list_flat_slices(wid: str, conn=Depends(get_db),
                      auth: Auth = Depends(get_auth)):
-    """v1.8x flat execution read model; flat Slices have no cycle."""
-    rows = conn.execute(
+    rows = [dict(row) for row in conn.execute(
         "SELECT slice_id, step_id, title, role_slug, status, run_id, lease_id, "
-        "fence_token, cycle_id, logical_step_id, is_entry_slice "
-        "FROM workflow_slices WHERE workflow_id=? AND slice_kind='flat' "
-        "ORDER BY slice_id", (wid,)).fetchall()
-    return {"workflow_id": wid, "slices": [dict(row) for row in rows]}
+        "fence_token, cycle_id, logical_step_id, is_entry_slice, slice_kind, "
+        "kind, gate, decision_authority, recovery_count, failure_reason, "
+        "next_retry_at, depends_on_json, updated_at "
+        "FROM workflow_slices WHERE workflow_id=? AND cycle_id IS NULL "
+        "AND COALESCE(slice_kind,'')!='loop_header' ORDER BY slice_id",
+        (wid,)).fetchall()]
+    from ..services import readiness
+    readiness.annotate_steps(
+        rows, readiness.workflow_slice_readiness(conn, wid, rows))
+    for row in rows:
+        row["depends_on"] = json.loads(row.pop("depends_on_json", None) or "[]")
+    return {"workflow_id": wid, "slices": rows}
 
 
 @router.get("/workflows/{wid}/contract", response_model=dict)
 def get_workflow_contract(wid: str, conn=Depends(get_db),
                           auth: Auth = Depends(get_auth)):
-    """Contract-layer read model: Logical Step + Role, no cycles."""
+    from ..services.tasks import ConflictError
     try:
         return workflow_contract_service.contract_read_model(conn, wid)
     except LookupError as exc:
@@ -642,88 +490,68 @@ def get_workflow_contract(wid: str, conn=Depends(get_db),
 
 
 @router.post("/workflows/{wid}/bind-roles", response_model=dict)
-def bind_workflow_roles(wid: str, body: dict, conn=Depends(get_db),
+def bind_workflow_roles(wid: str, body: BindRolesIn, conn=Depends(get_db),
                         auth: Auth = Depends(require_human)):
-    """Write the single canonical Meeple->Role binding for the workflow."""
-    if "role_mapping" in body:
-        raise HTTPException(
-            status_code=422,
-            detail="legacy role_mapping input is no longer accepted; send "
-                   "meeple_role_binding instead")
-    mapping = body.get("meeple_role_binding") or {}
-    try:
-        return workflow_contract_service.bind_roles(
-            conn, wid, mapping, actor="human")
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.bind_workflow_roles(
+        conn, principal_of(auth), wid, body)
 
 
-@router.post("/workflows/{wid}/cycle-split-plans", status_code=201, response_model=dict)
-def submit_cycle_split_plan(wid: str, body: dict, conn=Depends(get_db),
+@router.get("/workflows/{wid}/split-plan-context", response_model=SplitPlanContextOut)
+def get_split_plan_context(wid: str, conn=Depends(get_db),
+                           auth: Auth = Depends(get_auth)):
+    """Read-only Split Planner context: approved Loop Body Logical Steps."""
+    return workflow_use_cases.split_plan_context(
+        conn, principal_of(auth), wid)
+
+
+@router.get("/workflows/{wid}/cycle-split-plans", response_model=CycleSplitPlansOut)
+def list_cycle_split_plans(wid: str, loop_item_id: str | None = None,
+                           conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """List Split Plans for a workflow (newest first, with cycles/materials)."""
+    return workflow_use_cases.list_cycle_split_plans(
+        conn, principal_of(auth), wid, loop_item_id=loop_item_id)
+
+
+@router.post("/workflows/{wid}/cycle-split-plans", status_code=201,
+             response_model=CycleSplitPlanOut)
+def submit_cycle_split_plan(wid: str, body: CycleSplitPlanIn,
+                            conn=Depends(get_db),
                             auth: Auth = Depends(get_auth)):
-    """Producer submits a Cycle Split Plan (validated, not yet published)."""
-    try:
-        return split_plan_service.submit_split_plan(
-            conn, wid,
-            str(body.get("loop_item_id") or ""),
-            str(body.get("producer_slice_id") or ""),
-            body.get("plan") or {},
-            created_by=auth.role or "role",
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.submit_cycle_split_plan(
+        conn, principal_of(auth), wid, body)
 
 
-@router.post("/cycle-split-plans/{plan_id}/publish", response_model=dict)
+@router.post("/cycle-split-plans/{plan_id}/publish", response_model=CycleSplitPlanOut)
 def publish_cycle_split_plan(plan_id: str, conn=Depends(get_db),
                              auth: Auth = Depends(get_auth)):
-    """Publish a validated plan; cycles + materials become visible together."""
-    try:
-        return split_plan_service.publish_split_plan(conn, plan_id)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.publish_cycle_split_plan(
+        conn, principal_of(auth), plan_id)
 
 
-@router.get("/cycle-split-plans/{plan_id}", response_model=dict)
+@router.get("/cycle-split-plans/{plan_id}", response_model=CycleSplitPlanOut)
 def get_cycle_split_plan(plan_id: str, conn=Depends(get_db),
                          auth: Auth = Depends(get_auth)):
-    try:
-        return split_plan_service._published(conn, plan_id)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    return workflow_use_cases.get_cycle_split_plan(
+        conn, principal_of(auth), plan_id)
 
 
-@router.post("/cycle-split-plans/{plan_id}/instantiate", response_model=dict)
+@router.post("/cycle-split-plans/{plan_id}/instantiate", response_model=InstantiateCycleSlicesOut)
 def instantiate_cycle_slices(plan_id: str, conn=Depends(get_db),
                              auth: Auth = Depends(get_auth)):
-    try:
-        return {"created": loop_slices_service.instantiate_cycle_slices(
-            conn, plan_id)}
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.instantiate_cycle_slices(
+        conn, principal_of(auth), plan_id)
 
 
-@router.get("/workflows/{wid}/cycles/{cid}/slices", response_model=dict)
+@router.get("/workflows/{wid}/cycles/{cid}/slices", response_model=CycleSlicesOut)
 def get_cycle_slices(wid: str, cid: str, conn=Depends(get_db),
                      auth: Auth = Depends(get_auth)):
     return {"workflow_id": wid, "cycle_id": cid,
             "slices": loop_slices_service.cycle_slices(conn, wid, cid)}
 
 
-# ---- v1.8x #223: entry materials + Cycle Working Set ---------------------
-
 @router.get("/slices/{sid}/entry-materials", response_model=dict)
 def get_entry_materials(sid: str, attempt_id: str | None = None,
                         conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """Entry materials with this Slice/attempt's delivery and read facts."""
     try:
         return {"slice_id": sid,
                 "materials": working_set_service.entry_material_state(
@@ -733,82 +561,36 @@ def get_entry_materials(sid: str, attempt_id: str | None = None,
 
 
 @router.post("/slices/{sid}/entry-material-deliveries", response_model=dict)
-def record_entry_material_delivery(sid: str, body: dict,
+def record_entry_material_delivery(sid: str, body: EntryMaterialDeliveryIn,
                                    conn=Depends(get_db),
                                    auth: Auth = Depends(get_auth)):
-    """Record the engine's inline/reference delivery of one entry material."""
-    try:
-        return working_set_service.record_delivery(
-            conn,
-            material_id=str(body.get("material_id") or ""),
-            slice_id=sid,
-            attempt_id=body.get("attempt_id") or body.get("run_id"),
-            mode=str(body.get("mode") or body.get("delivery_mode") or ""),
-            content=body.get("content"),
-            ref=body.get("ref"),
-            digest=body.get("digest"),
-            delivered_by=auth.role or "engine",
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.record_entry_material_delivery(
+        conn, principal_of(auth), sid, body)
 
 
 @router.post("/slices/{sid}/entry-material-reads", response_model=dict)
-def record_entry_material_read(sid: str, body: dict, conn=Depends(get_db),
+def record_entry_material_read(sid: str, body: EntryMaterialReadIn,
+                               conn=Depends(get_db),
                                auth: Auth = Depends(get_auth)):
-    """Record an actual read; a listed reference alone is not a read."""
-    try:
-        return working_set_service.record_read(
-            conn,
-            material_id=str(body.get("material_id") or ""),
-            slice_id=sid,
-            attempt_id=body.get("attempt_id") or body.get("run_id"),
-            mode=body.get("mode"),
-            version=body.get("version"),
-            digest=body.get("digest"),
-            read_by=auth.role or "agent",
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.record_entry_material_read(
+        conn, principal_of(auth), sid, body)
 
 
 @router.post("/slices/{sid}/working-set", status_code=201, response_model=dict)
-def submit_working_set(sid: str, body: dict, conn=Depends(get_db),
+def submit_working_set(sid: str, body: WorkingSetSubmitIn,
+                       conn=Depends(get_db),
                        auth: Auth = Depends(get_auth)):
-    """First-Slice completion gate: reads required, then structural publish."""
-    try:
-        return working_set_service.submit_working_set(
-            conn, sid, body.get("content"),
-            attempt_id=body.get("attempt_id") or body.get("run_id"),
-            submitter=str(body.get("submitter") or auth.role or "agent"),
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.submit_working_set(
+        conn, principal_of(auth), sid, body)
 
 
 @router.post("/slices/{sid}/working-set-binding", status_code=201,
              response_model=dict)
-def bind_working_set(sid: str, body: dict, conn=Depends(get_db),
+def bind_working_set(sid: str, body: WorkingSetBindingIn,
+                     conn=Depends(get_db),
                      auth: Auth = Depends(get_auth)):
-    """Bind one published Working Set version for a subsequent Slice."""
-    version = body.get("version")
-    try:
-        return working_set_service.bind_working_set(
-            conn, sid,
-            working_set_id=body.get("working_set_id"),
-            version=int(version) if version is not None else None,
-            bound_by=auth.role or "engine",
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.bind_working_set(
+        conn, principal_of(auth), sid, body)
 
 
 @router.get("/cycles/{cid}/working-sets", response_model=dict)
@@ -821,34 +603,13 @@ def list_cycle_working_sets(cid: str, conn=Depends(get_db),
 @router.post("/workflows/{wid}/approve", response_model=dict)
 def approve_workflow_revision(wid: str, conn=Depends(get_db),
                               auth: Auth = Depends(require_human)):
-    """Human-only approval of the latest workflow revision."""
-    try:
-        return workflow_contract_service.approve_revision(
-            conn, wid, actor="human")
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        impact = getattr(exc, "impact", None)
-        if impact:
-            raise HTTPException(status_code=409,
-                                detail={"message": str(exc), "impact": impact})
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.approve_workflow_revision(
+        conn, principal_of(auth), wid)
 
 
 @router.post("/workflows/{wid}/reject", response_model=dict)
-def reject_workflow_revision(wid: str, body: dict | None = None,
+def reject_workflow_revision(wid: str, body: WorkflowRejectIn | None = None,
                              conn=Depends(get_db),
                              auth: Auth = Depends(require_human)):
-    """Human-only rejection of the latest draft workflow revision."""
-    try:
-        return workflow_contract_service.reject_revision(
-            conn, wid, actor="human",
-            reason=(body or {}).get("reason"))
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    return workflow_use_cases.reject_workflow_revision(
+        conn, principal_of(auth), wid, body)

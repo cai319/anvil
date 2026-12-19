@@ -32,6 +32,7 @@ UNKNOWN = "unknown"
 INFRASTRUCTURE_FAILURE_CLASSES = frozenset({
     "system_restart",
     "lease_expired",
+    "network_outage",
     "platform_env",
     "platform_timeout",
     "runtime_env_error",

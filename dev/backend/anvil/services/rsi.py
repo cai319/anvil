@@ -828,12 +828,11 @@ def _write_card(conn: sqlite3.Connection, role: str, path: str, content: str,
 
     - Paths must stay under ``notes/memory/cards/`` and must not clobber a
       human/system card.
-    - Exact duplicates reuse ``lesson_identity.fingerprint`` so the same lesson
-      does not accumulate one file per reflection cycle.
+    - Exact duplicates reuse the content hash so the same lesson does not
+      accumulate one file per reflection cycle.
     - ``memory.write_note`` supplies the metadata header, FTS trigger and
       title/tldr/fields that retrieval ranks on.
     """
-    from .. import lesson_identity
     from . import memory
     rel = str(path or "").strip().replace("\\", "/")
     if rel.startswith("notes/"):
@@ -854,12 +853,16 @@ def _write_card(conn: sqlite3.Connection, role: str, path: str, content: str,
     fields = fields if isinstance(fields, dict) else {}
     kind = _NOTE_KIND_MAP.get(kind, kind)
     kind = kind if kind in _KNOWLEDGE_KINDS else "personal_lesson"
-    fp = lesson_identity.fingerprint(content, fields)
+    # Note identity is the raw content hash (same contract as memory.write_note
+    # and pinned retrieval lookups). The lesson fingerprint also covers fields,
+    # but using it as notes.content_hash made pinned runs reject RSI cards on
+    # their sha256(content) comparison. Dedupe by content hash + kind instead.
+    content_digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
     duplicate = conn.execute(
         "SELECT path FROM notes WHERE role_slug=? AND content_hash=? "
         "AND kind=? AND scope='role' AND status='active' "
         "AND origin='rsi' AND path<>? LIMIT 1",
-        (role, fp, kind, db_path)).fetchone()
+        (role, content_digest, kind, db_path)).fetchone()
     if duplicate is not None:
         conn.execute(
             "UPDATE notes SET updated_at=?, source_cycle_id=?, "
@@ -878,7 +881,7 @@ def _write_card(conn: sqlite3.Connection, role: str, path: str, content: str,
         "UPDATE notes SET origin='rsi', source_cycle_id=?, "
         "last_modified_by='rsi', content_hash=? "
         "WHERE role_slug=? AND path=?",
-        (cycle_id, fp, role, db_path))
+        (cycle_id, content_digest, role, db_path))
     if commit:
         conn.commit()
 
@@ -1134,6 +1137,17 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
             "promoted_by=? WHERE slug=? AND version=?",
             (candidate_id, now_iso(), actor, candidate["role_slug"],
              version["version"]))
+        published = None
+        if bool(getattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False)):
+            # #484: an approved improvement enters a new immutable published
+            # snapshot in the same transaction. In-flight workflows keep their
+            # fixed map and retrieval index; new workflows resolve this one.
+            published = role_space.publish_in_transaction(
+                conn, candidate["role_slug"], actor=actor,
+                source="rsi_promote", parent_version=version["version"],
+                note=f"candidate:{candidate_id}")
+            version["published_version"] = published["version"]
+            version["published_digest"] = published["manifest_digest"]
         proposals.mark_applied(
             conn, candidate_id, version["version"], decided_by=actor,
             commit=False)
@@ -1144,7 +1158,8 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
         ledger.emit(
             conn, "rsi.candidate_applied", actor_type="human", actor=actor,
             payload={"role": candidate["role_slug"], "candidate_id": candidate_id,
-                     "version": version["version"]})
+                     "version": version["version"],
+                     "published_version": (published or {}).get("version")})
         conn.commit()
     except Exception:
         conn.rollback()

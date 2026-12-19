@@ -232,6 +232,17 @@ def _deadline() -> str:
     return (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
 
 
+def _close_step_wait_todos(conn: sqlite3.Connection, workflow_id: str,
+                           step_ids, *, by: str, note: str) -> None:
+    from . import human_todo_sources
+
+    for step_id in dict.fromkeys(str(sid) for sid in step_ids if sid):
+        human_todo_sources.close_open(
+            conn, object_type="workflow_step",
+            object_id=f"{workflow_id}:{step_id}",
+            actions=("review",), by=by, note=note)
+
+
 def supersede_pending_packets(conn: sqlite3.Connection, workflow_id: str, *,
                               reason: str) -> int:
     """Close a terminated workflow's orphaned pending packets (#290).
@@ -242,13 +253,16 @@ def supersede_pending_packets(conn: sqlite3.Connection, workflow_id: str, *,
     (the existing non-actionable packet state) and return how many rows moved.
     """
     rows = conn.execute(
-        "SELECT id FROM gate_packets WHERE workflow_id=? "
+        "SELECT id, step_id FROM gate_packets WHERE workflow_id=? "
         "AND status IN ('pending_human','pending_ai')", (workflow_id,)).fetchall()
     if not rows:
         return 0
     conn.execute(
         "UPDATE gate_packets SET status='superseded' WHERE workflow_id=? "
         "AND status IN ('pending_human','pending_ai')", (workflow_id,))
+    _close_step_wait_todos(
+        conn, workflow_id, [str(row["step_id"]) for row in rows],
+        by="system", note=f"packet_superseded:{reason}")
     # The packet row has no reason column; persist why these decisions were
     # closed so operators can tell a termination/repair supersede from a refresh.
     wf = conn.execute(
@@ -274,6 +288,10 @@ def supersede_step_packets(conn: sqlite3.Connection, workflow_id: str,
         "UPDATE gate_packets SET status='superseded' WHERE workflow_id=? "
         "AND step_id=? AND status IN ('pending_human','pending_ai')",
         (workflow_id, step_id))
+    if cur.rowcount:
+        _close_step_wait_todos(
+            conn, workflow_id, [str(step_id)], by="system",
+            note="step_packets_superseded")
     return cur.rowcount or 0
 
 
@@ -521,6 +539,13 @@ def record_decision(conn: sqlite3.Connection, wf: dict, step: dict, *,
                  "closed": closes_packet},
         mirror_activity=True, activity_kind="decision", activity_role=actor,
     )
+    if closes_packet:
+        from . import human_todo_sources
+        human_todo_sources.close_open(
+            conn, object_type="workflow_step",
+            object_id=f"{wf['id']}:{step['step_id']}",
+            actions=("review",),
+            by=actor or "system", note=f"decision:{decision}", now=now)
     if commit:
         conn.commit()
     return {"id": decision_id, "packet_id": packet["id"], "decision": decision}
@@ -590,5 +615,5 @@ def human_decision_items(conn: sqlite3.Connection) -> list[dict]:
 
     Detection is centralised in ``services.human_wait`` (#286).
     """
-    from . import human_wait
-    return human_wait.pending_decision_packets(conn)
+    from . import wait_catalog
+    return wait_catalog.pending_decision_packets(conn)

@@ -12,6 +12,9 @@ from pydantic import (
     model_validator,
 )
 
+from .api_models.workflow import (
+    AutoRemediationOut, WorkflowBlockedPredecessorOut,
+)
 from .status_vocab import (
     CLAIM_STATUSES,
     FINDING_STATUSES,
@@ -319,6 +322,8 @@ class RunOut(BaseModel):
     recovered_by: str | None = None
     recovery_of_run_id: str | None = None
     recovery_exhausted: int = 0
+    # #491: API request correlation propagated into this Run and its log.
+    request_id: str | None = None
     context_return_attempts: int = 0
     context_return_last_attempt_at: str | None = None
     context_return_armed_at: str | None = None
@@ -425,7 +430,31 @@ class StepDelegationBlockOut(BaseModel):
     lineage: str | None = None
 
 
-class WorkflowStepOut(BaseModel):
+class RemediationReadFields(BaseModel):
+    """#506: automatic evidence/context remediation status, distinct from rework.
+
+    Exposed on Slice/Cycle/Loop/Task read models; ``count`` is historical
+    remediation rounds, ``round`` the current round, ``next_at`` the persisted
+    backoff schedule, ``strategy`` the current escalation rung.
+    """
+
+    evidence_remediation_count: int = 0
+    evidence_remediation_in_progress: bool = False
+    evidence_remediation_round: int = 0
+    evidence_remediation_strategy: str | None = None
+    evidence_remediation_next_at: str | None = None
+    evidence_remediation_target_slice_ids: list[str] = Field(
+        default_factory=list)
+    context_remediation_count: int = 0
+    context_remediation_in_progress: bool = False
+    context_remediation_round: int = 0
+    context_remediation_strategy: str | None = None
+    context_remediation_next_at: str | None = None
+    context_remediation_target_slice_ids: list[str] = Field(
+        default_factory=list)
+
+
+class WorkflowStepOut(RemediationReadFields):
     workflow_id: str
     step_id: str
     title: str
@@ -444,8 +473,6 @@ class WorkflowStepOut(BaseModel):
     recovery_count: int = 0
     next_retry_at: str | None = None
     kind: str = "task"
-    # #291：终止静态 decision 步骤声明验收；人工批准即任务验收。
-    accepts_task: bool = False
     on_reject: list[str] = Field(default_factory=list)
     max_rework: int = 0
     rework_count: int = 0
@@ -481,6 +508,10 @@ class WorkflowStepOut(BaseModel):
     # #33 设计步骤产物门禁：artifact spec 与最近一次共享分支校验结果。
     artifact: dict | None = None
     artifact_verification: dict | None = None
+    # #469: derived readiness for pending Slices (never persisted).
+    ready: bool = False
+    blocked_reason: str | None = None
+    blocked: dict | None = None
     # #37 可观测性：仍阻塞本 step 的委派（含 artifact 血缘）。
     blocked_by: list[StepDelegationBlockOut] = Field(default_factory=list)
     diff_stats: dict = Field(default_factory=dict)
@@ -511,7 +542,7 @@ class SliceCriteriaOut(BaseModel):
     warning: str | None = None
 
 
-class WorkflowSliceOut(BaseModel):
+class WorkflowSliceOut(RemediationReadFields):
     """一个 slice（workflow_steps 行）；不含多个逻辑 step。"""
 
     step_id: str
@@ -532,22 +563,71 @@ class WorkflowSliceOut(BaseModel):
     updated_at: str | None = None
     # T15：所属 cycle 的规格（含交付物/验收/阶段/阻塞）。
     cycle_spec: dict | None = None
+    # #502：Split Plan 物化的 Slice Evidence Contract 执行投影与 hash。
+    slice_evidence_contract: dict | None = None
+    slice_evidence_contract_hash: str | None = None
     # T16：slice 自己细化后的入口/验收准则（缺失带非阻断 warning）。
     criteria: SliceCriteriaOut | None = None
     # WaitFacts (#433): per-slice human wait fact owned by human_wait.
     waiting_for_human: bool = False
     waiting_reason: str | None = None
     waiting_since: str | None = None
+    # #469: derived readiness for pending Slices (Blocked(reason) oracle).
+    ready: bool = False
+    blocked_reason: str | None = None
+    blocked: dict | None = None
+    # #496: rework observability + monotonic history (never infer from feedback).
+    rework_in_progress: bool = False
+    rework_round: int = 0
+    last_cause: str | None = None
+    rework_count: int = 0
+    feedback: str | None = None
+    ever_done: bool = False
+    # #497: failure/retry + Lane queue attention.
+    failure_reason: str | None = None
+    next_retry_at: str | None = None
+    recovery_count: int = 0
+    failure_state: Literal["failed", "retrying"] | None = None
+    attention_kind: Literal["failed", "retrying", "lane_queued"] | None = None
+    blocked_predecessor: WorkflowBlockedPredecessorOut | None = None
 
 
-class WorkflowCycleOut(BaseModel):
+class WorkflowCycleOut(RemediationReadFields):
     cycle_key: str
     title: str | None = None
     loop_item_id: str | None = None
     status: str = "pending"
     slice_count: int = 0
     done_count: int = 0
+    # #496: historical monotonic count + rework observability.
+    ever_done_count: int = 0
+    rework_in_progress_count: int = 0
+    rework_round: int = 0
+    rework_in_progress: bool = False
     pending_decision_count: int = 0
+    # #497: attention (active/rework/failed/retrying/Lane queued) + readiness.
+    active: bool = False
+    attention: bool = False
+    attention_kind: Literal[
+        "failed", "retrying", "lane_queued", "rework", "active"
+    ] | None = None
+    attention_states: list[str] = Field(default_factory=list)
+    failed: bool = False
+    retrying: bool = False
+    lane_queued: bool = False
+    failed_slice_count: int = 0
+    retrying_slice_count: int = 0
+    lane_queued_slice_count: int = 0
+    active_slice_count: int = 0
+    ready_slice_count: int = 0
+    ready: bool = False
+    failed_slice_ids: list[str] = Field(default_factory=list)
+    retrying_slice_ids: list[str] = Field(default_factory=list)
+    lane_queued_slice_ids: list[str] = Field(default_factory=list)
+    active_slice_ids: list[str] = Field(default_factory=list)
+    next_retry_at: str | None = None
+    blocked_predecessors: list[WorkflowBlockedPredecessorOut] = Field(
+        default_factory=list)
     # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
     delivers: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
@@ -559,8 +639,9 @@ class WorkflowCycleOut(BaseModel):
     phase: Literal["expand", "migrate", "contract"] | None = None
 
 
-class WorkflowLoopOut(BaseModel):
+class WorkflowLoopOut(RemediationReadFields):
     loop_item_id: str
+    title: str | None = None
     kind: Literal["delivery", "verification", "integration", "refactor"] | None = None
     parent_loop_item_id: str | None = None
     depth: int = 0
@@ -571,10 +652,35 @@ class WorkflowLoopOut(BaseModel):
     # 嵌套 loop：外层 loop 的计数覆盖整棵子树。
     slice_count: int = 0
     done_count: int = 0
+    # #496: historical monotonic count + rework observability.
+    ever_done_count: int = 0
+    rework_in_progress_count: int = 0
+    rework_round: int = 0
     pending_decision_count: int = 0
+    # #497: all attention Cycles + scheduling facts derived from Lane/ready/DAG.
+    attention_cycle_keys: list[str] = Field(default_factory=list)
+    active_cycle_keys: list[str] = Field(default_factory=list)
+    attention_cycle_count: int = 0
+    active_cycle_count: int = 0
+    failed_cycle_keys: list[str] = Field(default_factory=list)
+    retrying_cycle_keys: list[str] = Field(default_factory=list)
+    lane_queued_cycle_keys: list[str] = Field(default_factory=list)
+    rework_cycle_keys: list[str] = Field(default_factory=list)
+    running_cycle_keys: list[str] = Field(default_factory=list)
+    ready_cycle_keys: list[str] = Field(default_factory=list)
+    failed_cycle_count: int = 0
+    retrying_cycle_count: int = 0
+    lane_queued_cycle_count: int = 0
+    rework_cycle_count: int = 0
+    running_cycle_count: int = 0
+    ready_cycle_count: int = 0
+    ready_slice_count: int = 0
+    parallel_capable: bool = False
+    blocked_predecessors: list[WorkflowBlockedPredecessorOut] = Field(
+        default_factory=list)
 
 
-class WorkflowSlicesOut(BaseModel):
+class WorkflowSlicesOut(RemediationReadFields):
     workflow_id: str
     task_id: str
     loops: list[WorkflowLoopOut] = Field(default_factory=list)
@@ -582,15 +688,29 @@ class WorkflowSlicesOut(BaseModel):
     slices: list[WorkflowSliceOut] = Field(default_factory=list)
     # Canonical progress computed once by the read model.
     done_count: int = 0
+    ever_done_count: int = 0
     total_count: int = 0
+    rework_in_progress_count: int = 0
     aggregate_status: str = "pending"
+    # #497: all attention Cycles across the workflow.
+    attention_cycle_keys: list[str] = Field(default_factory=list)
+    active_cycle_keys: list[str] = Field(default_factory=list)
+    attention_cycle_count: int = 0
+    active_cycle_count: int = 0
+    failed_cycle_count: int = 0
+    retrying_cycle_count: int = 0
+    lane_queued_cycle_count: int = 0
+    rework_cycle_count: int = 0
+    running_cycle_count: int = 0
+    ready_cycle_count: int = 0
+    parallel_capable: bool = False
     # WaitFacts (#433): workflow-level human wait fact.
     waiting_for_human: bool = False
     waiting_reason: str | None = None
     waiting_since: str | None = None
 
 
-class WorkflowOut(BaseModel):
+class WorkflowOut(RemediationReadFields):
     @model_validator(mode="before")
     @classmethod
     def _normalize_payload(cls, data):
@@ -637,7 +757,14 @@ class WorkflowOut(BaseModel):
     waiting_since: str | None = None
 
 
-class WorkflowStepSummaryOut(BaseModel):
+class WorkflowRetryOut(WorkflowOut):
+    """#509: workflow retry response plus structured auto-remediation state."""
+
+    retried: bool = True
+    auto_remediation: AutoRemediationOut | None = None
+
+
+class WorkflowStepSummaryOut(RemediationReadFields):
     """Compact step row for workflow polling (#448); excludes heavy definition fields."""
 
     workflow_id: str
@@ -670,9 +797,13 @@ class WorkflowStepSummaryOut(BaseModel):
     waiting_for_human: bool = False
     waiting_reason: str | None = None
     waiting_since: str | None = None
+    # #469: derived readiness for pending Slices (never persisted).
+    ready: bool = False
+    blocked_reason: str | None = None
+    blocked: dict | None = None
 
 
-class WorkflowSummaryOut(BaseModel):
+class WorkflowSummaryOut(RemediationReadFields):
     """Workflow polling summary (#448): status, step summaries, progress, WaitFacts.
 
     Full definition, history, slices and execution read models stay on their
@@ -919,7 +1050,7 @@ class WeightAuthoritiesOut(BaseModel):
     running_weight: Literal["light", "standard", "strict"] | None = None
 
 
-class TaskOut(BaseModel):
+class TaskOut(RemediationReadFields):
     id: str
     title: str
     type: str | None = None
@@ -995,7 +1126,7 @@ class TaskOut(BaseModel):
     archived_at: str | None = None
 
 
-class TaskListItemOut(BaseModel):
+class TaskListItemOut(RemediationReadFields):
     """Compact task projection for paginated lobby/window lists (#449).
 
     Omits heavy detail fields (description, intent brief, scope/acceptance,
@@ -1700,6 +1831,10 @@ class TaskRoleStateOut(BaseModel):
     queued: int
     working_here: bool
     busy_elsewhere: bool
+    busy_other_cycle: bool = False
+    working_cycle_key: str | None = None
+    current_cycle_key: str | None = None
+    working_step_id: str | None = None
 
 
 class TaskRoleStatesOut(BaseModel):
@@ -2027,6 +2162,52 @@ class ReconcileReportOut(BaseModel):
     state_drift: list[ReconcileStateDriftOut] = Field(default_factory=list)
 
 
+class InvariantViolationOut(BaseModel):
+    """#468: one read-only execution invariant violation object."""
+
+    invariant: str
+    object_type: str
+    object_id: str
+    reason: str
+    workflow_id: str | None = None
+    task_id: str | None = None
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
+class InvariantAuditOut(BaseModel):
+    """#468: read-only invariant audit report (no business state written)."""
+
+    ok: bool
+    checked_at: str
+    filters: dict[str, str | None] = Field(default_factory=dict)
+    counts: dict[str, int] = Field(default_factory=dict)
+    total: int = 0
+    audited: dict[str, int] = Field(default_factory=dict)
+    violations: list[InvariantViolationOut] = Field(default_factory=list)
+
+
+class SchemaMigrationFailureOut(BaseModel):
+    """One failed schema migration entry reported by the registry."""
+
+    id: str
+    phase: str = "expand"
+    error: str = ""
+
+
+class SchemaMigrationOut(BaseModel):
+    """#475: schema/migration registry state probe."""
+
+    state: str
+    schema_version: int
+    current_version: int | None = None
+    target_version: int
+    conversion_required: bool = False
+    conversion_status: str = "up-to-date"
+    applied: list[str] = []
+    pending: list[str] = []
+    failed: list[SchemaMigrationFailureOut] = []
+
+
 class SystemMetaOut(BaseModel):
     """v1.8x #227: compatibility probe for schema/definition/API/event versions."""
 
@@ -2039,6 +2220,8 @@ class SystemMetaOut(BaseModel):
     build_version: str
     conversion_required: bool = False
     conversion_status: str = "up-to-date"
+    migration_state: str = "up_to_date"
+    migration: SchemaMigrationOut | None = None
 
 
 class SystemDbPoolOut(BaseModel):
@@ -2146,6 +2329,74 @@ class SystemDbFileOut(BaseModel):
     wal_mib: float = 0.0
 
 
+class SystemSloAlertOut(BaseModel):
+    """One threshold alert evaluated from the SLO snapshot (#491)."""
+
+    code: str
+    severity: str = "warning"
+    metric: str
+    value: float = 0.0
+    threshold: float = 0.0
+    message: str = ""
+
+
+class SystemSloOut(BaseModel):
+    """Observability/SLO readings (#491): scheduler, recovery, lease, human
+    wait, Context Packet, workflow/queue histograms, frontend chain, alerts.
+
+    Process counters reset on restart (``reset_semantics`` states this
+    explicitly); persisted sections are derived from SQLite and survive
+    restarts.
+    """
+
+    captured_at: str = ""
+    process_started_at: str = ""
+    since: str = ""
+    reset_at: str | None = None
+    reset_semantics: dict[str, Any] = Field(default_factory=dict)
+    scheduler: dict[str, Any] = Field(default_factory=dict)
+    recovery: dict[str, Any] = Field(default_factory=dict)
+    retry_backoff: dict[str, Any] = Field(default_factory=dict)
+    lease: dict[str, Any] = Field(default_factory=dict)
+    human_wait: dict[str, Any] = Field(default_factory=dict)
+    context_packet: dict[str, Any] = Field(default_factory=dict)
+    workflow: dict[str, Any] = Field(default_factory=dict)
+    queue: dict[str, Any] = Field(default_factory=dict)
+    frontend_chain: dict[str, Any] = Field(default_factory=dict)
+    thresholds: dict[str, float] = Field(default_factory=dict)
+    alerts: list[SystemSloAlertOut] = Field(default_factory=list)
+
+
+class FrontendChainSampleIn(BaseModel):
+    """One frontend request sample for request_id chain correlation (#491)."""
+
+    request_id: str | None = None
+    method: str = "GET"
+    path: str = ""
+    status: int | None = None
+    duration_ms: float = 0.0
+    ok: bool = True
+
+
+class FrontendChainMetricsIn(BaseModel):
+    """Frontend request-chain delta batch posted by the UI (#491)."""
+
+    client_id: str | None = None
+    captured_at: str | None = None
+    requests_total: int = Field(default=0, ge=0, le=1_000_000)
+    errors_total: int = Field(default=0, ge=0, le=1_000_000)
+    latencies_ms: list[float] = Field(default_factory=list, max_length=1000)
+    first_load_ms: float | None = Field(default=None, ge=0)
+    by_path: dict[str, int] = Field(default_factory=dict)
+    samples: list[FrontendChainSampleIn] = Field(
+        default_factory=list, max_length=100)
+
+
+class FrontendChainReportOut(BaseModel):
+    ok: bool = True
+    reports: int = 0
+
+
 class SystemMetricsOut(BaseModel):
     """Human-visible system performance metrics (#446, extended #455).
 
@@ -2163,6 +2414,8 @@ class SystemMetricsOut(BaseModel):
     sse: SystemSseOut = Field(default_factory=SystemSseOut)
     delivery_queue: SystemDeliveryQueueOut = Field(
         default_factory=SystemDeliveryQueueOut)
+    work_queue: dict[str, Any] = Field(default_factory=dict)
+    slo: SystemSloOut = Field(default_factory=SystemSloOut)
     database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)
     graph_database: SystemDbFileOut = Field(default_factory=SystemDbFileOut)
     pool_limit: int
@@ -2373,3 +2626,352 @@ class RunVisibilityOut(BaseModel):
     visibility_values: list[str] = Field(default_factory=list)
     subagent_output_reusable: bool = False
     file: FileAccessOut | None = None
+
+
+# ---- Typed request models for core task/workflow/HITL endpoints (#486) ----
+#
+# Fields are optional where the legacy untyped dict accepted partial payloads;
+# use-case services validate required combinations and return the unified
+# error envelope. ``extra="allow"`` keeps older/newer additive fields working.
+
+
+class ApiRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class TaskAssignIn(ApiRequest):
+    roles: list[str] | None = None
+
+
+class TaskAssignExistingIn(ApiRequest):
+    roles: list[str] | None = None
+    reason: str | None = None
+
+
+class ContextNoteIn(ApiRequest):
+    body: str | None = None
+    message: str | None = None
+    for_step: str | None = None
+
+
+class DispatchCreateIn(ApiRequest):
+    target_role: str | None = None
+    message: str | None = None
+    title: str | None = None
+    acceptance: list[str] | None = None
+    scope_paths: list[str] | None = None
+    cycle_id: str | None = None
+    slice_id: str | None = None
+    source_step_id: str | None = None
+    logical_step_id: str | None = None
+    source_run_id: str | None = None
+    force: bool | None = None
+    context_mode: str | None = None
+    reason: str | None = None
+    repo: str | None = None
+    workspace_id: str | None = None
+    base_branch: str | None = None
+
+
+class DelegationRejectIn(ApiRequest):
+    feedback: str | None = None
+
+
+class MentionIn(ApiRequest):
+    message: str | None = None
+    target: str | None = None
+    mentions: Any = None
+    need_reply: bool | None = None
+    reply_required: bool | None = None
+    notify: bool | None = None
+    decision: bool | None = None
+    answers: Any = None
+    free_text: Any = None
+    answer: Any = None
+    evidence: Any = None
+    reply_to: Any = None
+    request_id: str | None = None
+    thread_id: Any = None
+    cycle_id: str | None = None
+    slice_id: str | None = None
+    park: bool | None = None
+    blocker: Any = None
+    blocker_escalation: Any = None
+    escalation: Any = None
+    interrupt_hints: Any = None
+    context_mode: str | None = None
+    force: bool | None = None
+    expect_activity_id: int | None = None
+
+
+class MentionEditIn(ApiRequest):
+    message: str | None = None
+
+
+class BoardDecomposeIn(ApiRequest):
+    goal: str | None = None
+    workspace_id: str | None = None
+    created_by: str | None = None
+    template: str | None = None
+
+
+class BoardDraftUpdateIn(ApiRequest):
+    tree: dict[str, Any] | None = None
+    goal: str | None = None
+    workspace_id: str | None = None
+
+
+class BoardDraftCreateIn(ApiRequest):
+    goal: str | None = None
+    tree: dict[str, Any] | None = None
+    source_task: str | None = None
+    workspace_id: str | None = None
+    kind: str | None = None
+
+
+class BoardDraftValidateIn(ApiRequest):
+    tree: dict[str, Any] | None = None
+    source_task: str | None = None
+    workspace_id: str | None = None
+    kind: str | None = None
+    goal: str | None = None
+
+
+class BoardApproveIn(ApiRequest):
+    draft_ids: list[str] | None = None
+    restart_running: bool | None = None
+    restart_reason: str | None = None
+    restart_note: str | None = None
+
+
+class BoardRejectIn(ApiRequest):
+    draft_id: str | None = None
+    feedback: str | None = None
+
+
+class ClarificationStartIn(ApiRequest):
+    reason: str | None = None
+
+
+class ClarificationDraftIn(ApiRequest):
+    brief: dict[str, Any] | None = None
+    expected_version: int | None = None
+    weight: Any = None
+    plan_shape: Any = None
+
+
+class ClarificationAcceptQuestionsIn(ApiRequest):
+    question_ids: list[str] | None = None
+    question_id: str | None = None
+    reason: str | None = None
+    expected_version: int | None = None
+
+
+class ClarificationResolveQuestionIn(ApiRequest):
+    question_id: str | None = None
+    id: str | None = None
+    folded_into: Any = None
+    reason: str | None = None
+
+
+class ClarificationConfirmIn(ApiRequest):
+    brief: dict[str, Any] | None = None
+    weight: Any = None
+    plan_shape: Any = None
+    accept_open: bool | None = None
+    acknowledge_open_questions: bool | None = None
+    accept_open_question_ids: list[str] | None = None
+    expected_version: int | None = None
+    reason: str | None = None
+
+
+class ClarificationSkipIn(ApiRequest):
+    reason: str | None = None
+    expected_version: int | None = None
+
+
+class ClarificationBriefEditIn(ApiRequest):
+    brief: dict[str, Any] | None = None
+    reason: str | None = None
+    expected_version: int | None = None
+
+
+class ClarificationImportIn(ApiRequest):
+    reviewed: bool | None = None
+    brief: dict[str, Any] | None = None
+    reason: str | None = None
+
+
+class WorkflowReservationsIn(ApiRequest):
+    paths: list[str] | None = None
+    holder: str | None = None
+    ttl_seconds: int | None = None
+
+
+class WorkflowRestartIn(ApiRequest):
+    reason: str | None = None
+    note: str | None = None
+
+
+class WorkflowWeightIn(ApiRequest):
+    weight: Any = None
+    reason: str | None = None
+
+
+class WorkflowRevisionIn(ApiRequest):
+    intent: dict[str, Any] | None = None
+    rationale: str | None = None
+    goal: str | None = None
+
+
+class StepSubmitIn(ApiRequest):
+    summary: str | None = None
+    evidence: list[Any] | None = None
+    changed_paths: list[str] | None = None
+    slice_spec: dict[str, Any] | None = None
+    candidate_version_ref: str | None = None
+
+
+class StepDecideIn(ApiRequest):
+    approve: bool | None = None
+    feedback: str | None = None
+    packet_id: str | None = None
+    rework_targets: list[str] | None = None
+    reasons: list[str] | None = None
+    override_reason: str | None = None
+    acknowledge_stale: bool | None = None
+    verdicts: list[Any] | None = None
+    evidence: list[Any] | None = None
+    acceptance_criteria: list[str] | None = None
+
+
+class StepEscalateIn(ApiRequest):
+    reason: str | None = None
+    triggers: list[Any] | None = None
+    proposed_decision: Any = None
+    proposed_feedback: str | None = None
+    evidence: list[Any] | None = None
+
+
+class StepReplanIn(ApiRequest):
+    reason: str | None = None
+    slice_spec: dict[str, Any] | None = None
+    red_evidence: Any = None
+    approve: bool | None = None
+
+
+class StepPlanIn(ApiRequest):
+    slices: list[dict[str, Any]] | None = None
+    cycles: list[dict[str, Any]] | None = None
+
+
+class StepReviewIn(ApiRequest):
+    approve: bool | None = None
+    feedback: str | None = None
+    reasons: list[str] | None = None
+    rework_targets: list[str] | None = None
+    packet_id: str | None = None
+    override_reason: str | None = None
+    acknowledge_stale: bool | None = None
+    acceptance_criteria: list[str] | None = None
+
+
+class BindRolesIn(ApiRequest):
+    meeple_role_binding: dict[str, Any] | None = None
+
+
+class CycleSplitPlanIn(ApiRequest):
+    loop_item_id: str | None = None
+    producer_slice_id: str | None = None
+    plan: dict[str, Any] | None = None
+
+
+class EntryMaterialDeliveryIn(ApiRequest):
+    material_id: str | None = None
+    attempt_id: str | None = None
+    run_id: str | None = None
+    mode: str | None = None
+    delivery_mode: str | None = None
+    content: Any = None
+    ref: str | None = None
+    digest: str | None = None
+
+
+class EntryMaterialReadIn(ApiRequest):
+    material_id: str | None = None
+    attempt_id: str | None = None
+    run_id: str | None = None
+    mode: str | None = None
+    version: Any = None
+    digest: str | None = None
+
+
+class WorkingSetSubmitIn(ApiRequest):
+    content: Any = None
+    attempt_id: str | None = None
+    run_id: str | None = None
+    submitter: str | None = None
+
+
+class WorkingSetBindingIn(ApiRequest):
+    working_set_id: str | None = None
+    version: int | None = None
+
+
+class WorkflowRejectIn(ApiRequest):
+    reason: str | None = None
+
+
+class HumanTodoResolveIn(ApiRequest):
+    note: str | None = None
+
+
+class HumanTodoDismissIn(ApiRequest):
+    note: str | None = None
+
+
+class InboxAckIn(ApiRequest):
+    item_id: str | None = None
+    todo_id: str | None = None
+
+
+class OperationActionIn(ApiRequest):
+    reason: str | None = None
+    expected_version: int | None = None
+
+
+class TaskKnowledgeCreateIn(ApiRequest):
+    title: str | None = None
+    tldr: str | None = None
+    kind: str | None = None
+    fields: dict[str, Any] | None = None
+    tags: list[str] | None = None
+    status: str | None = None
+
+
+class TaskKnowledgeUpdateIn(ApiRequest):
+    title: str | None = None
+    tldr: str | None = None
+    fields: dict[str, Any] | None = None
+    tags: list[str] | None = None
+    review_at: str | None = None
+    expected_version: int | None = None
+
+
+class TaskKnowledgePromoteIn(ApiRequest):
+    repo: str | None = None
+
+
+class AgentInboxCommitIn(ApiRequest):
+    task_id: str | None = None
+    task_wide: bool | None = None
+    cycle_id: str | None = None
+    slice_id: str | None = None
+    up_to: int | None = None
+
+
+class ActionCardCreateIn(ApiRequest):
+    task_id: str | None = None
+    kind: str | None = None
+    payload: dict[str, Any] | None = None
+    reason: str | None = None

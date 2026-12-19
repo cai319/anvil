@@ -1,7 +1,7 @@
 import { useState } from "react";
-import type { RuntimeProposal } from "../../api/client";
-import { formatDateTime } from "../../time";
-import { confirmDialog } from "../../components/dialogs";
+import type { RuntimeProposal } from "../../app/api";
+import { formatDateTime } from "../../shared/ui/time";
+import { confirmDialog } from "../../shared/ui/dialogs";
 import {
   PROPOSAL_PRIMARY_TRANSITION,
   PROPOSAL_TERMINAL_STATUSES,

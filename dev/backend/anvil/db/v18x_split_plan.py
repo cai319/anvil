@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 
 from .constants import _add_column, _has_column
+from .v18x_edges import ensure_edge_expand
 
 
 _SPLIT_PLAN_SCHEMA = (
@@ -57,10 +58,29 @@ _SPLIT_PLAN_SCHEMA = (
         UNIQUE(cycle_id, ref, digest)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS loop_items (
+        loop_item_id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL,
+        parent_loop_item_id TEXT,
+        containing_cycle_id TEXT,
+        parent_slice_id TEXT,
+        depth INTEGER NOT NULL,
+        loop_key TEXT NOT NULL,
+        loop_kind TEXT NOT NULL,
+        path TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL,
+        UNIQUE(workflow_id, path),
+        UNIQUE(workflow_id, parent_loop_item_id, loop_key)
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_split_plans_workflow "
     "ON cycle_split_plans(workflow_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_cycles_loop "
     "ON cycles(workflow_id, loop_item_id, cycle_key)",
+    "CREATE INDEX IF NOT EXISTS idx_loop_items_workflow "
+    "ON loop_items(workflow_id, path)",
 )
 
 
@@ -70,3 +90,4 @@ def ensure_split_plan_expand(conn: sqlite3.Connection) -> None:
     if not _has_column(conn, "cycles", "role_overrides_json"):
         _add_column(conn, "cycles",
                     "role_overrides_json TEXT NOT NULL DEFAULT '{}'")
+    ensure_edge_expand(conn)

@@ -17,13 +17,32 @@ from ._shared import (
     _hint_flag, _merge_unique, _slice_brief_refs, _validated_verifier,
     validate_loop_body_metadata_tree,
 )
-from .. import definition_contract
+from .. import definition_contract, evidence_contract
 from ._shared import (
     LOOP_HINT_PHASES, LOOP_V2_BODY_MAX, LOOP_V2_BODY_MIN, LOOP_V2_KINDS,
     LOOP_V2_MAX_CYCLES, LOOP_V2_MAX_DEPTH, LOOP_V2_MAX_EXPANDED_SLICES,
     LOOP_V2_MAX_TOP_LEVEL, REFACTOR_CYCLE_PHASES, SLICE_ID_RE,
     _LOOP_V2_DEFAULT_BODY, _LOOP_V2_DEFAULT_REWORK,
 )
+
+
+def _slice_evidence_fields(spec: dict | None, fallback: dict | None) -> dict:
+    """Evidence contract fields for a generated static-slice producer step."""
+    for source in (spec or {}, fallback or {}):
+        fields = evidence_contract.canonical_contract_fields(source)
+        if "evidence_contract" in fields:
+            return {"evidence_contract": fields["evidence_contract"]}
+    return {}
+
+
+def _slice_verification_fields(spec: dict | None,
+                               fallback: dict | None) -> dict:
+    """Verification contract fields for a generated static-slice verify step."""
+    for source in (spec or {}, fallback or {}):
+        fields = evidence_contract.canonical_contract_fields(source)
+        if "verification_contract" in fields:
+            return {"verification_contract": fields["verification_contract"]}
+    return {}
 
 
 def _expand_slices(definition: dict) -> dict:
@@ -181,6 +200,9 @@ def _expand_slices(definition: dict) -> dict:
                                   f"slice {base}.execute")) else 0,
                 # 交付契约：静态切片的声明挂在 execute step 上。
                 "deliverables": raw_execute.get("deliverables"),
+                # Evidence contract: per-execute declaration wins over the
+                # slice-level declaration; both are canonicalized.
+                **_slice_evidence_fields(raw_execute, raw_slice),
             })
             execute_ids.append(execute_id)
             declared_execute_steps.append({
@@ -211,6 +233,7 @@ def _expand_slices(definition: dict) -> dict:
             # 展开后运行期切片也能看到验收原文。
             "brief_refs": slice_refs,
             "subagent_hint": 1 if (slice_hint or _hint_flag(verify_spec.get("subagent_hint"), f"slice {base}.verify")) else 0,
+            **_slice_verification_fields(verify_spec, raw_slice),
         })
 
         fix_spec = raw_slice.get("fix") if isinstance(raw_slice.get("fix"), dict) else {}
@@ -232,6 +255,7 @@ def _expand_slices(definition: dict) -> dict:
             "entry": _entry_list(
                 fix_spec.get("entry"), where=f"slice {base}.fix"),
             "subagent_hint": 1 if (slice_hint or _hint_flag(fix_spec.get("subagent_hint"), f"slice {base}.fix")) else 0,
+            **_slice_evidence_fields(fix_spec, {}),
         })
 
         verify2_spec = (raw_slice.get("verify2")
@@ -750,13 +774,16 @@ def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
         # 避免把非法形状悄悄改写成看似合法的字符串/列表。
         validate_definition_shapes(definition)
         if definition.get("slices"):
-            return _expand_slices(definition)
-        return definition
+            definition = _expand_slices(definition)
+        return evidence_contract.normalize_definition_contracts(definition)
     if definition.get("steps") or definition.get("children"):
-        return normalize_definition_payload(definition)
+        return evidence_contract.normalize_definition_contracts(
+            normalize_definition_payload(definition))
     if definition.get("slices"):
-        return normalize_definition_payload(_expand_slices(definition))
-    return normalize_definition_payload(definition)
+        return evidence_contract.normalize_definition_contracts(
+            normalize_definition_payload(_expand_slices(definition)))
+    return evidence_contract.normalize_definition_contracts(
+        normalize_definition_payload(definition))
 
 
 def _iter_loop_body_specs(steps: list) -> list[dict]:
@@ -774,77 +801,41 @@ def _iter_loop_body_specs(steps: list) -> list[dict]:
     return out
 
 
-def validate_accepts_task_definition(definition: dict) -> None:
-    """在 loop 展开前拒绝 loop body / loop 节点上的 ``accepts_task``。
+def _contains_accepts_task(value) -> str | None:
+    if isinstance(value, dict):
+        if value.get("accepts_task") is not None:
+            sid = value.get("id") or value.get("step_id") or "?"
+            return str(sid)
+        for item in value.values():
+            found = _contains_accepts_task(item)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = _contains_accepts_task(item)
+            if found:
+                return found
+    return None
 
-    展开会重建 loop body 步骤，未在此处拦下的标记会被静默丢弃；因此必须在
-    ``expand_step_loops`` 之前校验原始定义。顶层静态 decision 的 kind/authority/
-    唯一性/终止性在 ``_plan_steps`` 中校验。
-    """
+
+def validate_accepts_task_definition(definition: dict) -> None:
+    """v1.88.0 #481: reject the removed ``accepts_task`` dual path."""
     if not isinstance(definition, dict):
         return
-    steps = definition.get("steps")
-    if not isinstance(steps, list):
-        steps = definition.get("children")
-    steps = steps if isinstance(steps, list) else []
-    for step in steps:
-        if not isinstance(step, dict):
-            continue
-        if step.get("accepts_task") and isinstance(step.get("loop"), dict):
-            sid = step.get("id") or step.get("step_id") or "?"
-            raise ConflictError(
-                f"step {sid}: accepts_task must be a terminal static decision step, "
-                "not a loop step")
-    for body_step in _iter_loop_body_specs(steps):
-        if body_step.get("accepts_task"):
-            sid = body_step.get("id") or body_step.get("step_id") or "?"
-            raise ConflictError(
-                f"step {sid}: accepts_task is not allowed inside a loop body")
-    loop = definition.get("loop")
-    if isinstance(loop, dict):
-        for phase in ("scope", "execute", "verify", "fix", "verify2", "decide"):
-            spec = loop.get(phase)
-            if isinstance(spec, dict) and spec.get("accepts_task"):
-                raise ConflictError(
-                    f"workflow loop.{phase}: accepts_task is not allowed inside "
-                    "a loop body")
+    sid = _contains_accepts_task(definition)
+    if sid is not None:
+        raise ConflictError(
+            f"step {sid}: accepts_task has been removed; use an independent "
+            "verifier_role and human final review")
 
 
 def _validate_accepts_task_steps(raw: dict[str, dict], ancestors) -> None:
-    """校验展开后的 ``accepts_task`` 步骤：kind/authority/唯一/非 loop/终止。"""
-    accepted: list[str] = []
+    """v1.88.0 #481: reject the removed ``accepts_task`` dual path."""
     for sid, step in raw.items():
-        if not step.get("accepts_task"):
-            continue
-        if (step.get("slice_kind") in ("loop_body", "loop_header")
-                or step.get("loop_id")):
+        if step.get("accepts_task") is not None:
             raise ConflictError(
-                f"step {sid}: accepts_task is not allowed inside a loop body")
-        if isinstance(step.get("loop"), dict):
-            raise ConflictError(
-                f"step {sid}: accepts_task must be a terminal static decision "
-                "step, not a loop step")
-        accepted.append(sid)
-    if len(accepted) > 1:
-        raise ConflictError("workflow can declare at most one accepts_task step")
-    if not accepted:
-        return
-    sid = accepted[0]
-    step = raw[sid]
-    if str(step.get("kind") or "task") != "decision":
-        raise ConflictError(
-            f"step {sid}: accepts_task requires kind=decision")
-    authority = str(step.get("decision_authority") or "").strip().lower()
-    if authority not in ("human", "joint"):
-        raise ConflictError(
-            f"step {sid}: accepts_task requires decision_authority human or joint")
-    for other in raw:
-        if other == sid:
-            continue
-        if sid in ancestors(other):
-            raise ConflictError(
-                f"step {sid}: accepts_task step must be terminal; "
-                f"step {other} depends on it")
+                f"step {sid}: accepts_task has been removed; use an independent "
+                "verifier_role and human final review")
 
 
 def _legacy_metadata_scalar(raw, *, default: str = "") -> str:
@@ -904,18 +895,10 @@ def _step_metadata_conflict(sid: str, issue: dict) -> ConflictError:
     if code == "invalid_subagent_hint":
         return ConflictError(
             f"step {sid}.subagent_hint must be a JSON boolean (true|false)")
-    if code == "accepts_task_boolean":
+    if code == "accepts_task_removed":
         return ConflictError(
-            f"step {sid}: accepts_task must be a boolean")
-    if code == "accepts_task_requires_decision":
-        return ConflictError(
-            f"step {sid}: accepts_task requires kind=decision")
-    if code == "accepts_task_authority":
-        return ConflictError(
-            f"step {sid}: accepts_task requires decision_authority human or joint")
-    if code == "accepts_task_loop_body":
-        return ConflictError(
-            f"step {sid}: accepts_task is not allowed inside a loop body")
+            f"step {sid}: accepts_task has been removed; use an independent "
+            "verifier_role and human final review")
     if code == "decision_gate_conflict":
         return ConflictError(
             f"decision step {sid} cannot be a human gate")
@@ -980,7 +963,8 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
         if role and roles_service.is_onboarding(conn, role):
             raise ConflictError(f"step {sid}: onboarding assistant cannot execute workflow steps")
         reviewer = _validated_verifier(
-            conn, s.get("reviewer"), role, where=f"step {sid}")
+            conn, s.get("verifier_role") or s.get("reviewer"), role,
+            where=f"step {sid}")
         kind = str(s.get("kind") or "task")
         if kind not in ("task", "decision", "plan_slices"):
             raise ConflictError(f"step {sid}: invalid kind {kind!r}")

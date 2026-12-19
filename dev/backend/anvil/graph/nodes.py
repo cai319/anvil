@@ -864,13 +864,12 @@ def _deferred_to_cold_packet(conn: sqlite3.Connection, run: dict,
     if not _persistent_session(conn, effective):
         return False
     kind = _run_prompt_kind(conn, run, task)
-    if getattr(app_config, "CONTEXT_ASSEMBLER_V2", False):
-        from ..services import context_assembler
-        if kind in context_assembler.PACKET_STAGES:
-            return True
-    if getattr(app_config, "CONTEXT_PACKET_V18X", False):
-        return bool(str(run.get("step_id") or "").strip())
-    return False
+    from ..services import context_packet
+    if kind in (
+            context_packet.STAGE_PLANNING, context_packet.STAGE_CLARIFY,
+            context_packet.STAGE_STEP, context_packet.STAGE_REPLY):
+        return True
+    return bool(str(run.get("step_id") or "").strip())
 
 
 def _event_recovery_reason(state: dict | None) -> str | None:
@@ -1002,15 +1001,19 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
             recovery_reason=recovery_reason)
 
 
-def project_run_by_path(db_path: str, run_id: str, *, memo=None) -> bool:
+def project_run_by_path(db_path: str, run_id: str, *, memo=None,
+                        force: bool = False) -> bool:
     """供 daemon 在实际投递前调用：打开独立连接投影一次，幂等。
 
     ``memo`` 由投递队列按唤醒创建，投影与随后的上下文包共享同一份计算。
+    ``force`` 允许同 run 的上下文轮换/重投在投影文件丢失时重建投影。
     """
     conn = open_conn(db_path)
     try:
         run = _run(conn, run_id)
-        if not run or run.get("native_session_id"):
+        if not run:
+            return False
+        if run.get("native_session_id") and not force:
             return False
         # 终态不可复活：daemon 投递前也不再为已取消/完成的 run 投影。
         if runs_service.is_terminal_status(run.get("status")):
@@ -1551,12 +1554,16 @@ def process_exit_node(state: dict, config) -> dict:
                               failure_taxonomy.provider_limit_failure(
                                   log_tail,
                                   payload.get("failure_evidence")))
-            if provider_limit is not None:
+            outage_limit = (None if (turn_completion or provider_limit) else
+                            failure_taxonomy.network_outage_failure(
+                                log_tail, payload.get("failure_evidence")))
+            classified_zero = provider_limit or outage_limit
+            if classified_zero is not None:
                 log_tail_ref = failure_taxonomy.build_log_tail_reference(
                     run_id, run.get("log_path"))
                 terminal_set = runs_service.set_status(
                     conn, run_id, "failed", ended_at=now_iso(),
-                    failure_class=provider_limit,
+                    failure_class=classified_zero,
                     failure_message=payload.get("failure_message"),
                     failure_log_tail_ref=log_tail_ref,
                     from_statuses=run_status.EXECUTING_RUN_STATUSES)

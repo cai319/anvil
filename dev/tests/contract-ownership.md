@@ -21,7 +21,7 @@
 |---|---|---|---|
 | 任务状态机 / 单写者 | `test_task_transition.py` | `api/test_task_state_machine.py`、`api/test_tasks.py` | API 保留 4xx/409 与响应 `status` token；CAS 明细只在 service |
 | 工作流 / 步骤 / 审批 | `test_workflow.py`、`test_workflow_revision.py`、`test_workflow_state.py` | `api/test_workflow_api.py`、`api/test_workflow_revision_api.py`、`api/test_workflow_slices_api.py` | API 保留状态码与响应形状；revision 的 kind/依赖重连只在 service |
-| 任务就绪 | `test_task_readiness.py`、`test_findings_readiness.py` | `api/test_task_state_review.py`、`api/test_acceptance_step.py` | API 保留 409/200 与 `acceptance_blocked:` 前缀；blocker code/message/order 只在 service |
+| 任务就绪 | `test_task_readiness.py`、`test_findings_readiness.py`、`test_rework_packet.py` | `api/test_task_state_review.py` | API 保留 409/200；blocker code/message/order 只在 service |
 | 运行 / 生命周期 | `test_runs_lifecycle.py`、`graph/test_state_cas.py` | `api/test_runs_api.py`、`api/test_run_restart_*.py` | API 保留 `cycle_key` 响应契约；`slice_key` 列不写入只在 service |
 | 角色 / inbox | `test_agent_inbox.py`、`test_role_effort.py`、`test_role_eval.py` | `api/test_agent_inbox_api.py`、`api/test_inbox.py`、`api/test_role_effort_api.py` | API 保留 cursor/未读数与 403；cursor 行只写 `cycle_key` 只在 service |
 | 派遣 / 委派 | `test_dispatch_task.py`、`test_delegation_starvation.py`、`test_workflow.py`（步骤阻塞） | `api/test_dispatch_api.py`、`api/test_delegation.py`、`api/test_delegation_request.py` | API 保留 201/409/403 与 dispatch 响应；行级持久化只在 service |
@@ -38,6 +38,7 @@
 | 投递队列重试 / 快照物化（#444/#445/#457） | `test_run_delivery_queue.py`、`test_run_delivery_retry.py`、`test_run_home_materialization.py` | — | 队列重试/退避/指标、stalled reaper 不提前提升排队 run、run home 额外文件检测都在 service/graph seam |
 | 历史保留 / 调度清理（#452/#457） | `test_history_retention.py`、`test_rollback_flags.py`、`test_scheduler_maintenance.py` | — | 持久化清理范围、ADR-0020 豁免、回滚开关都在 service/phase seam |
 | 经验整合 shadow 去重（#451/#457） | `test_lesson_consolidation_shadow_dedupe.py`、`test_lesson_consolidation_apply.py` | — | 指纹含候选 + 比较池内容/状态；ADR-0020 append-only/回滚由 service 拥有 |
+| v1.88 架构收口（#467–#494） | `test_canonical_split_plan_paths.py`（Split Plan canonical Slice 恢复/租约/wait/证据/收尾）、`test_dispatch_plan.py`、`test_acceptance_verifier_gate.py`、`test_rework_packet.py`、`test_wait_catalog.py`、`test_unified_durable_recovery.py`、`test_task_closeout.py`、`test_v18x_canonical_slice_ssot.py`、`test_v18x_split_plan.py`、`test_rollback_flags.py`、`test_work_queue.py`、`test_v18x_evidence_release.py`、`test_legacy_context_boundary.py` | `api/test_dispatch_plan_api.py`、`api/test_v18x_split_plan_api.py`、`api/test_acceptance_verifier_api.py`、`api/test_permission_matrix.py` | API 只保留状态码/响应契约与权限矩阵；Split Plan 调度读取、恢复/租约凭证、wait 推导、证据规则与收尾归属由 service 测试拥有 |
 
 ## #194 退役记录（非拥有层）
 
@@ -82,7 +83,7 @@ python -m scripts.benchmarks.coverage_snapshot --targets tests \
 
 权限契约的唯一新增入口是 `api/test_permission_matrix.py`：一张
 `role × task/step state × endpoint/action -> expected status` 的参数化表
-（当前 161 行 + 1 个表结构自检；#457 新增 system metrics / jobs / task page / workflow summary 分组）。
+（当前 168 行 + 1 个表结构自检；#457 新增 system metrics / jobs / task page / workflow summary 分组；v1.88 新增 frontend metrics / invariants 权限行）。
 每一行是一个独立 `case_id`，端点调用与鉴权 fixture 与原测试一致：
 
 - `role` ∈ `human | agent | system`；`agent` 使用真实 `sessions` 行
@@ -147,6 +148,7 @@ python -m scripts.benchmarks.coverage_snapshot --targets tests \
 | `test_knowledge_harvest_reminders.py::test_cindy_can_propose_task_knowledge_only` | `knowledge.forced_status_agent` |
 | `test_m4_completion.py::test_run_session_token_binds_role_and_task` | `m4_completion.claim_bound_other` |
 | `test_system_metrics_api.py::test_system_metrics_is_human_only` | `system_metrics.{agent,system,human}` |
+| `test_system_metrics_api.py` / `test_system_invariants_api.py`（#468/#491） | `frontend_metrics.{agent,human}`、`system_invariants.{agent,human}` |
 | `test_background_jobs_api.py` 权限段 + `test_task_delete_background.py` 重试 owner | `jobs.submit_agent`、`jobs.submit_human_idempotent`、`jobs.get_{owner_agent,other_agent,system,human}`、`jobs.retry_{owner_agent,other_agent,human}`、`jobs.list_{owner_agent,human}` |
 | `test_task_list_page.py::test_task_list_page_filters_for_agent_participants` | `task_page.{participant_agent,non_participant_agent,human}` |
 | `test_workflow_summary_contract.py` + `test_permission_matrix.py::test_v187_review_permission_cases_are_present` | `workflow_summary.{task_participant_agent,task_non_participant_agent,workflow_participant_agent,workflow_non_participant_agent,human}` |

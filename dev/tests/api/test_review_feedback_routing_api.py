@@ -1,25 +1,25 @@
-"""v1.87.7 final-review rejection feedback routing into workflow slice sessions.
+"""#481: final-review rejection creates structured ReworkPacket + new Attempts.
 
 Public seams:
-- ``POST /tasks/{tid}/review`` reject on a workflow task routes feedback to the
-  workflow's last physical analysis slice/step (or an explicitly selected
-  physical slice/step), without mutating the workflow definition or steps;
-- the target role run is addressed to the physical slice session (reply run +
-  mention coordinates) and the audit records workflow/slice/role/mode;
-- no generic ``task.review_rejected`` wake is sent to all assignees for routed
-  workflow feedback;
-- invalid explicit targets fail closed; direct/no-physical-slice tasks keep
-  the assignee rework fallback;
-- the task returns to final review once the feedback reply run completes.
+- ``POST /tasks/{tid}/review`` reject persists a ReworkPacket and maps targets
+  (explicit first, then matched, then fallback last physical Slice);
+- affected Slice gets a new work Attempt (fresh_with_handoff) without mutating
+  the workflow definition/structure; no reply run or generic assignee wake;
+- invalid explicit targets fail closed; direct/empty-workflow tasks keep the
+  assignee rework notification fallback;
+- submit bypass is blocked while the rework packet is open and re-verification
+  is required before returning to final review.
 """
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from anvil.db import open_conn
+from anvil.db.v18x_evidence import shadow_agent_evidence, shadow_candidate_version
+from anvil.services import evidence_release as ev
+from anvil.services import rework
 from anvil.services import session_slots
 from anvil.services import tasks as tasks_service
 from anvil.util import now_iso
@@ -77,6 +77,9 @@ async def _seed(client, app, tid: str, definition: dict,
             "UPDATE workflow_steps SET status='approved', updated_at=? "
             "WHERE workflow_id=?", (now, wf["id"]))
         conn.execute(
+            "UPDATE workflow_slices SET status='approved', updated_at=? "
+            "WHERE workflow_id=?", (now, wf["id"]))
+        conn.execute(
             "UPDATE workflows SET status='done', finished_at=?, updated_at=? "
             "WHERE id=?", (now, now, wf["id"]))
         conn.execute("UPDATE tasks SET status='in_review' WHERE id=?", (tid,))
@@ -86,7 +89,7 @@ async def _seed(client, app, tid: str, definition: dict,
     return wf
 
 
-def _task_review_snapshot(app, tid: str, wid: str) -> dict:
+def _snapshot(app, tid: str, wid: str) -> dict:
     conn = open_conn(app.state.db_path)
     try:
         wf = conn.execute(
@@ -106,14 +109,34 @@ def _task_review_snapshot(app, tid: str, wid: str) -> dict:
         conn.close()
 
 
-def _feedback_audit(app, tid: str) -> dict | None:
+def _audit(app, tid: str, action: str) -> dict | None:
     conn = open_conn(app.state.db_path)
     try:
         row = conn.execute(
             "SELECT payload_json FROM audit WHERE task_id=? "
-            "AND action='review.feedback_routed' ORDER BY id DESC LIMIT 1",
-            (tid,)).fetchone()
+            "AND action=? ORDER BY id DESC LIMIT 1", (tid, action)).fetchone()
         return json.loads(row["payload_json"]) if row else None
+    finally:
+        conn.close()
+
+
+def _packets(app, tid: str) -> list[dict]:
+    conn = open_conn(app.state.db_path)
+    try:
+        return rework.list_packets(conn, task_id=tid)
+    finally:
+        conn.close()
+
+
+def _work_runs(app, tid: str, slice_id: str) -> list[dict]:
+    conn = open_conn(app.state.db_path)
+    try:
+        return [
+            dict(row) for row in conn.execute(
+                "SELECT * FROM runs WHERE task_id=? AND step_id=? "
+                "AND COALESCE(run_kind,'work')='work' ORDER BY rowid",
+                (tid, slice_id)).fetchall()
+        ]
     finally:
         conn.close()
 
@@ -130,11 +153,10 @@ def _reply_runs(app, tid: str) -> list[dict]:
         conn.close()
 
 
-async def test_workflow_reject_routes_to_last_analysis_slice_without_resetting_workflow(
-        client, app):
+async def test_workflow_reject_creates_rework_packet_and_attempt(client, app):
     tid = "T-RF-LAST"
     wf = await _seed(client, app, tid, WF_TWO)
-    before = _task_review_snapshot(app, tid, wf["id"])
+    wf_def = _snapshot(app, tid, wf["id"])["definition_json"]
 
     r = await client.post(
         f"{API}/tasks/{tid}/review",
@@ -142,109 +164,83 @@ async def test_workflow_reject_routes_to_last_analysis_slice_without_resetting_w
         headers=human_headers(),
     )
     assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["status"] == "in_progress"
+    assert r.json()["status"] == "in_progress"
 
-    after = _task_review_snapshot(app, tid, wf["id"])
-    assert after == before  # workflow definition and physical steps untouched
+    packets = _packets(app, tid)
+    assert len(packets) == 1
+    packet = packets[0]
+    assert packet["selection"] == "last_analysis"
+    assert packet["fallback"] is True
+    assert [t["slice_id"] for t in packet["target_slices"]] == ["S2"]
+    assert "证据不足" in packet["human_feedback"]
+    snap = _snapshot(app, tid, wf["id"])
+    assert snap["definition_json"] == wf_def  # structure untouched
+    assert snap["status"] == "running"
+    statuses = {s["step_id"]: s["status"] for s in snap["steps"]}
+    assert statuses["S1"] == "approved"
+    assert statuses["S2"] in ("pending", "running")
 
+    runs = _work_runs(app, tid, "S2")
+    assert runs and runs[-1]["rework_packet_id"] == packet["packet_id"]
+    assert runs[-1]["origin"] == "rework"
+    assert runs[-1]["requested_session_mode"] == "fresh_with_handoff"
+    assert _reply_runs(app, tid) == []
     conn = open_conn(app.state.db_path)
     try:
-        task = conn.execute(
-            "SELECT review_rejected_at FROM tasks WHERE id=?", (tid,)).fetchone()
-        assert task["review_rejected_at"]
-        # No generic task-submit wake for all assignees.
         generic = conn.execute(
             "SELECT COUNT(*) AS n FROM wake_requests WHERE task_id=? "
             "AND reason='task.review_rejected'", (tid,)).fetchone()["n"]
         assert generic == 0
-        mentions = [
-            dict(row) for row in conn.execute(
-                "SELECT role_slug, step_id, cycle_key, payload_json FROM activities "
-                "WHERE task_id=? AND kind='mention' ORDER BY id", (tid,)).fetchall()
-        ]
     finally:
         conn.close()
 
-    route_mentions = [
-        m for m in mentions
-        if json.loads(m["payload_json"]).get("target") == "analyst"
-    ]
-    assert route_mentions, mentions
-    assert route_mentions[-1]["step_id"] == "S2"
-    assert route_mentions[-1]["cycle_key"] == "S2"
-    payload = json.loads(route_mentions[-1]["payload_json"])
-    assert "证据不足" in payload["message"]
-    assert "最短" in payload["message"] or "shortest" in payload["message"]
-    assert "@human" in payload["message"] or "human" in payload["message"]
-    assert "task submit" not in payload["message"].lower()
-
-    reply = _reply_runs(app, tid)
-    assert len(reply) == 1
-    run = reply[0]
-    assert run["role_slug"] == "analyst"
-    assert run["reply_scope"] == "slice"
-    assert run["target_role_slug"] == "analyst"
-    target = json.loads(run["target_context_address"] or "{}")
-    assert target["task_id"] == tid
-    assert target["workflow_id"] == wf["id"]
-    assert target["slice_id"] == "S2"
-    assert target["cycle_id"] == "S2"
-
-    audit = _feedback_audit(app, tid)
+    audit = _audit(app, tid, "review.feedback_routed")
     assert audit is not None
-    assert audit["workflow_id"] == wf["id"]
+    assert audit["mode"] == "rework_attempt"
+    assert audit["packet_id"] == packet["packet_id"]
     assert audit["target_slice_id"] == "S2"
-    assert audit["target_step_id"] == "S2"
     assert audit["target_role"] == "analyst"
-    assert audit["mode"] == "slice_session"
     assert audit["selection"] == "last_analysis"
-    assert audit["reply_run_id"] == run["id"]
-    assert "证据不足" in audit["feedback"]
 
-    # Task submit must not bypass the routed feedback work / step state machine.
+    # Submit cannot bypass the new Attempt / re-verification gate.
     bypass = await client.post(
         f"{API}/tasks/{tid}/submit", json={"summary": "bypass"},
         headers=auth_headers("analyst"))
     assert bypass.status_code == 409, bypass.text
-    assert "step state machine" in bypass.json()["detail"]
-    still_task = (await client.get(
-        f"{API}/tasks/{tid}", headers=human_headers())).json()
-    assert still_task["status"] == "in_progress"
-    assert _task_review_snapshot(app, tid, wf["id"]) == before
 
-    # While the routed feedback run is still active the scheduler must not
-    # bounce the task back into review; once it completes, the task returns to
-    # final review without task.submit.
+    # Scheduler must not bounce task back to review while unverified.
     from anvil.scheduler import Scheduler
     conn = open_conn(app.state.db_path)
     try:
-        # A board completing after rejection must not converge the task while
-        # the routed feedback run is still active.
-        rejected_at = conn.execute(
-            "SELECT review_rejected_at FROM tasks WHERE id=?", (tid,)).fetchone()[0]
-        board_done = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
         conn.execute(
-            "UPDATE tasks SET issue_board_enabled=1 WHERE id=?", (tid,))
+            "UPDATE workflow_steps SET status='approved' WHERE workflow_id=?",
+            (wf["id"],))
         conn.execute(
-            "INSERT INTO task_finding_boards (task_id, status, summary, "
-            "created_at, updated_at, completed_at) VALUES (?,?,?,?,?,?) "
-            "ON CONFLICT(task_id) DO UPDATE SET status='completed', "
-            "completed_at=excluded.completed_at",
-            (tid, "completed", "board done", rejected_at, rejected_at,
-             board_done))
+            "UPDATE workflow_slices SET status='approved' WHERE workflow_id=?",
+            (wf["id"],))
+        conn.execute(
+            "UPDATE workflows SET status='done', finished_at=? WHERE id=?",
+            (now_iso(), wf["id"]))
         conn.commit()
         Scheduler.__new__(Scheduler)._finalize_ready_tasks(conn)
-        still = conn.execute(
+        task = conn.execute(
             "SELECT status, review_rejected_at FROM tasks WHERE id=?",
             (tid,)).fetchone()
-        assert still["status"] == "in_progress"
-        assert still["review_rejected_at"]
-        done_at = board_done
-        conn.execute(
-            "UPDATE runs SET status='completed', ended_at=? WHERE id=?",
-            (done_at, run["id"]))
-        conn.commit()
+        assert task["status"] == "in_progress"
+        assert task["review_rejected_at"]
+    finally:
+        conn.close()
+
+    # New immutable candidate + engine Acceptance Evidence unblocks final review.
+    conn = open_conn(app.state.db_path)
+    try:
+        candidate = ev.register_candidate(
+            conn, wf["id"], kind="git", ref="git:" + "b" * 40, slice_id="S2")
+        ev.record_acceptance_evidence(
+            conn, wf["id"], slice_id="S2", rule_id="rule-1", scope="S2",
+            result="passed", verified_by="engine", verifier_role="dev",
+            candidate_version_id=candidate["candidate_version_id"])
+        assert rework.get_packet(conn, packet["packet_id"])["status"] == "verified"
         Scheduler.__new__(Scheduler)._finalize_ready_tasks(conn)
         back = conn.execute(
             "SELECT status, review_rejected_at FROM tasks WHERE id=?",
@@ -255,19 +251,22 @@ async def test_workflow_reject_routes_to_last_analysis_slice_without_resetting_w
         conn.close()
 
 
-async def test_workflow_reject_explicit_target_slice_resumes_slice_session(
+async def test_workflow_reject_explicit_target_starts_fresh_handoff_attempt(
         client, app):
     tid = "T-RF-EXPLICIT"
     wf = await _seed(client, app, tid, WF_TWO)
 
-    # Bind a native work session for S1's role; explicit S1 targeting must
-    # resume that physical slice session instead of the last analysis slice.
     conn = open_conn(app.state.db_path)
     try:
         work_slot = session_slots.bind(
             conn, role_slug="dev", task_id=tid, workflow_id=wf["id"],
             slice_id="S1", stage="work", session_id="sess-s1",
             runtime_id="claude-code", cwd="/tmp/ws", model_id="m1")
+        conn.execute(
+            "INSERT INTO role_task_sessions (role_slug, task_key, task_id, "
+            "slice_key, cycle_key, slice_id, session_id, status, created_at, "
+            "updated_at) VALUES ('dev', ?, ?, 'S1', 'S1', 'S1', 'sess-s1', "
+            "'idle', ?, ?)", (f"{tid}:S1", tid, now_iso(), now_iso()))
         conn.commit()
     finally:
         conn.close()
@@ -279,75 +278,89 @@ async def test_workflow_reject_explicit_target_slice_resumes_slice_session(
         headers=human_headers(),
     )
     assert r.status_code == 200, r.text
-
-    reply = _reply_runs(app, tid)
-    assert len(reply) == 1
-    run = reply[0]
+    packet = _packets(app, tid)[0]
+    assert packet["selection"] == "explicit"
+    assert [t["slice_id"] for t in packet["target_slices"]] == ["S1"]
+    run = _work_runs(app, tid, "S1")[-1]
     assert run["role_slug"] == "dev"
-    target = json.loads(run["target_context_address"] or "{}")
-    assert target["slice_id"] == "S1"
-    assert target["cycle_id"] == "S1"
-
-    conn = open_conn(app.state.db_path)
-    try:
-        # The reply slot inherits S1's work session.
-        reply_slot = conn.execute(
-            "SELECT * FROM context_slots WHERE reply_run_id=?",
-            (run["id"],)).fetchone()
-        work = conn.execute(
-            "SELECT * FROM context_slots WHERE slot_id=?",
-            (work_slot,)).fetchone()
-        assert reply_slot is not None
-        assert reply_slot["session_id"] == work["session_id"] == "sess-s1"
-    finally:
-        conn.close()
-
-    audit = _feedback_audit(app, tid)
+    assert run["rework_packet_id"] == packet["packet_id"]
+    assert run["requested_session_mode"] == "fresh_with_handoff"
+    assert _reply_runs(app, tid) == []
+    audit = _audit(app, tid, "review.feedback_routed")
     assert audit["selection"] == "explicit"
     assert audit["target_slice_id"] == "S1"
     assert audit["target_role"] == "dev"
 
     conn = open_conn(app.state.db_path)
     try:
-        row = conn.execute(
+        # Old Slice native session is discarded, not resumed by rework.
+        reply = conn.execute(
+            "SELECT session_id FROM role_task_sessions WHERE task_id=? "
+            "AND slice_id='S1'", (tid,)).fetchone()
+        assert reply is None or not reply["session_id"]
+        slot = session_slots.get(conn, work_slot)
+        assert slot is None or not slot["session_id"]
+        message = conn.execute(
             "SELECT payload_json FROM activities WHERE task_id=? "
             "AND kind='mention' ORDER BY id DESC LIMIT 1", (tid,)).fetchone()
+        assert message is None  # no old reply-run mention
     finally:
         conn.close()
-    message = json.loads(row["payload_json"])["message"]
-    assert "指定" in message
-    assert "最后一个物理切片" not in message
-    assert "最终交付件" in message
-    assert "最终事物" not in message
 
 
 async def test_workflow_reject_loop_targets_physical_cycle_slice(client, app):
     tid = "T-RF-LOOP"
     wf = await _seed(client, app, tid, LOOP_WF,
-                    assignees=["dev", "tester"])
+                     assignees=["dev", "tester"])
+    # #504: the legacy approved upstream Slices carry real evidence + an
+    # immutable candidate so the rework Attempt passes read-only preflight.
+    conn = open_conn(app.state.db_path)
+    try:
+        stamp = now_iso()
+        for cycle in ("c1", "c2"):
+            sid = f"deliver.{cycle}.implement"
+            shadow_agent_evidence(
+                conn, task_id=tid, workflow_id=wf["id"], slice_id=sid,
+                payload=[{"kind": "file", "ref": "reports/evidence.md",
+                          "requirement_id": "E1"}],
+                submitted_at=stamp)
+            shadow_candidate_version(
+                conn, workflow_id=wf["id"], slice_id=sid, kind="artifact",
+                ref="artifact:" + "a" * 64, digest="a" * 64,
+                created_at=stamp)
+        conn.commit()
+    finally:
+        conn.close()
 
-    # Default route picks the last physical slice of the last cycle.
     r = await client.post(
         f"{API}/tasks/{tid}/review",
         json={"approve": False, "feedback": "最后一轮测试不足"},
         headers=human_headers(),
     )
     assert r.status_code == 200, r.text
-    audit = _feedback_audit(app, tid)
-    assert audit["target_slice_id"] == "deliver.c2.test"
-    assert audit["target_cycle_id"] == "c2"
-    assert audit["target_loop_item_id"] == "deliver"
-    assert audit["target_role"] == "tester"
-    run = _reply_runs(app, tid)[-1]
-    target = json.loads(run["target_context_address"] or "{}")
-    assert target["slice_id"] == "deliver.c2.test"
-    assert target["cycle_id"] == "c2"
-    assert target["loop_item_id"] == "deliver"
+    packet = _packets(app, tid)[0]
+    assert [t["slice_id"] for t in packet["target_slices"]] == [
+        "deliver.c2.test"]
+    target = packet["target_slices"][0]
+    assert target["cycle_key"] == "c2"
+    assert target["logical_step_id"] == "test"
+    assert target["role_slug"] == "tester"
+    run = _work_runs(app, tid, "deliver.c2.test")[-1]
+    assert run["role_slug"] == "tester"
+    assert run["requested_session_mode"] == "fresh_with_handoff"
 
     # Explicitly targeting an earlier cycle's physical slice routes there.
     conn = open_conn(app.state.db_path)
     try:
         conn.execute("UPDATE tasks SET status='in_review' WHERE id=?", (tid,))
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved' WHERE workflow_id=?",
+            (wf["id"],))
+        conn.execute(
+            "UPDATE workflow_slices SET status='approved' WHERE workflow_id=?",
+            (wf["id"],))
+        conn.execute(
+            "UPDATE workflows SET status='done' WHERE id=?", (wf["id"],))
         conn.commit()
     finally:
         conn.close()
@@ -358,20 +371,18 @@ async def test_workflow_reject_loop_targets_physical_cycle_slice(client, app):
         headers=human_headers(),
     )
     assert r2.status_code == 200, r2.text
-    audit2 = _feedback_audit(app, tid)
-    assert audit2["target_slice_id"] == "deliver.c1.implement"
-    assert audit2["target_cycle_id"] == "c1"
-    assert audit2["target_role"] == "dev"
-    latest = _reply_runs(app, tid)[-1]
-    t2 = json.loads(latest["target_context_address"] or "{}")
-    assert t2["slice_id"] == "deliver.c1.implement"
-    assert t2["cycle_id"] == "c1"
+    packet2 = _packets(app, tid)[0]
+    assert packet2["packet_id"] != packet["packet_id"]
+    assert [t["slice_id"] for t in packet2["target_slices"]] == [
+        "deliver.c1.implement"]
+    assert packet2["target_slices"][0]["cycle_key"] == "c1"
+    assert packet2["target_slices"][0]["role_slug"] == "dev"
 
 
 async def test_workflow_reject_rejects_target_outside_latest_workflow(client, app):
     tid = "T-RF-BAD"
     wf = await _seed(client, app, tid, WF_TWO)
-    before = _task_review_snapshot(app, tid, wf["id"])
+    before = _snapshot(app, tid, wf["id"])
 
     r = await client.post(
         f"{API}/tasks/{tid}/review",
@@ -380,11 +391,12 @@ async def test_workflow_reject_rejects_target_outside_latest_workflow(client, ap
     )
     assert r.status_code == 409, r.text
     assert "NOPE" in r.json()["detail"]
-    assert _task_review_snapshot(app, tid, wf["id"]) == before
+    assert _snapshot(app, tid, wf["id"]) == before
+    assert _packets(app, tid) == []
+    assert _reply_runs(app, tid) == []
+    assert _audit(app, tid, "review.feedback_routed") is None
     task = (await client.get(f"{API}/tasks/{tid}", headers=human_headers())).json()
     assert task["status"] == "in_review"
-    assert _reply_runs(app, tid) == []
-    assert _feedback_audit(app, tid) is None
 
 
 async def test_direct_task_reject_keeps_assignee_rework_fallback(client, app):
@@ -461,34 +473,14 @@ async def test_workflow_without_physical_slice_falls_back_to_assignees(client, a
         assert wake is not None and "请返工" in wake["note"]
     finally:
         conn.close()
-    audit = _feedback_audit(app, "T-RF-EMPTY-WF")
+    audit = _audit(app, "T-RF-EMPTY-WF", "review.feedback_routed")
     assert audit is not None
     assert audit["mode"] == "assignee_fallback"
     assert audit["workflow_id"] == "WF-EMPTY"
 
 
-async def test_service_reject_direct_without_workflow_keeps_task_submit_flow(app):
-    """Service-level seam: direct task reject still wakes assignees."""
-    from anvil.services import workflow as wf_service  # noqa: F401
-    conn = open_conn(app.state.db_path)
-    try:
-        now = now_iso()
-        conn.execute(
-            "INSERT INTO tasks (id, title, status, assignee, created_at, updated_at) "
-            "VALUES ('T-SVC', 'svc', 'in_review', 'dev', ?, ?)", (now, now))
-        conn.execute(
-            "INSERT INTO task_assignees (task_id, role_slug, joined_at) "
-            "VALUES ('T-SVC', 'dev', ?)", (now,))
-        conn.commit()
-        result = tasks_service.review(
-            conn, "T-SVC", False, "human", feedback="补证据")
-        assert result["status"] == "in_progress"
-    finally:
-        conn.close()
-
-
-async def test_service_workflow_reject_routes_to_last_slice(app):
-    """Service seam: review routing works without an HTTP request."""
+async def test_service_workflow_reject_starts_rework_attempt(app):
+    """Service seam: review rejection creates the packet + new Attempt."""
     from anvil.services import roles as roles_service
     from anvil.services import workflow as wf_service
 
@@ -511,6 +503,9 @@ async def test_service_workflow_reject_routes_to_last_slice(app):
             "UPDATE workflow_steps SET status='approved', updated_at=? "
             "WHERE workflow_id=?", (now, wf["id"]))
         conn.execute(
+            "UPDATE workflow_slices SET status='approved', updated_at=? "
+            "WHERE workflow_id=?", (now, wf["id"]))
+        conn.execute(
             "UPDATE workflows SET status='done', finished_at=?, updated_at=? "
             "WHERE id=?", (now, now, wf["id"]))
         conn.execute("UPDATE tasks SET status='in_review' WHERE id='T-SVC-WF'")
@@ -520,70 +515,17 @@ async def test_service_workflow_reject_routes_to_last_slice(app):
             conn, "T-SVC-WF", False, "human", feedback="service 反馈")
 
         assert result["status"] == "in_progress"
+        packet = rework.list_packets(conn, task_id="T-SVC-WF")[0]
         run = conn.execute(
-            "SELECT role_slug, target_context_address, completion_policy "
-            "FROM runs WHERE task_id='T-SVC-WF' AND run_kind='reply'").fetchone()
+            "SELECT role_slug, rework_packet_id, requested_session_mode "
+            "FROM runs WHERE task_id='T-SVC-WF' AND step_id='S2' "
+            "AND COALESCE(run_kind,'work')='work'").fetchone()
         assert run is not None
         assert run["role_slug"] == "analyst"
-        assert run["completion_policy"] == "turn"
-        assert json.loads(run["target_context_address"])["slice_id"] == "S2"
-        audit = conn.execute(
-            "SELECT payload_json FROM audit WHERE task_id='T-SVC-WF' "
-            "AND action='review.feedback_routed'").fetchone()
-        payload = json.loads(audit["payload_json"])
-        assert payload["target_slice_id"] == "S2"
-        assert payload["target_role"] == "analyst"
+        assert run["rework_packet_id"] == packet["packet_id"]
+        assert run["requested_session_mode"] == "fresh_with_handoff"
     finally:
         conn.close()
-
-async def test_task_submit_allowed_once_feedback_run_completed(client, app):
-    """The submit bypass guard is scoped to active feedback processing only."""
-    tid = "T-RF-SUBMIT-DONE"
-    await _seed(client, app, tid, WF_TWO)
-    rejected = await client.post(
-        f"{API}/tasks/{tid}/review",
-        json={"approve": False, "feedback": "补日志"},
-        headers=human_headers())
-    assert rejected.status_code == 200, rejected.text
-    run = _reply_runs(app, tid)[-1]
-    done_at = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
-    conn = open_conn(app.state.db_path)
-    try:
-        conn.execute(
-            "UPDATE runs SET status='completed', ended_at=? WHERE id=?",
-            (done_at, run["id"]))
-        conn.commit()
-    finally:
-        conn.close()
-    from anvil.services import review_feedback
-    conn = open_conn(app.state.db_path)
-    try:
-        task = conn.execute(
-            "SELECT review_rejected_at FROM tasks WHERE id=?", (tid,)).fetchone()
-        assert review_feedback.feedback_route_active(
-            conn, tid, task["review_rejected_at"]) is False
-        assert review_feedback.rework_completed_after_rejection(
-            conn, tid, task["review_rejected_at"]) is True
-    finally:
-        conn.close()
-
-    conn = open_conn(app.state.db_path)
-    try:
-        now = now_iso()
-        conn.execute(
-            "INSERT INTO task_role_claims (task_id, role_slug, status, "
-            "claimed_at, updated_at) VALUES (?, 'analyst', 'working', ?, ?) "
-            "ON CONFLICT(task_id, role_slug) DO UPDATE SET status='working', "
-            "updated_at=excluded.updated_at",
-            (tid, now, now))
-        conn.commit()
-    finally:
-        conn.close()
-    submitted = await client.post(
-        f"{API}/tasks/{tid}/submit", json={"summary": "rework done"},
-        headers=auth_headers("analyst"))
-    assert submitted.status_code == 200, submitted.text
-    assert submitted.json()["id"] == tid
 
 
 async def test_default_route_skips_terminal_decision_step(client, app):
@@ -598,20 +540,19 @@ async def test_default_route_skips_terminal_decision_step(client, app):
              "on_reject": ["S2"]},
         ],
     }
-    wf = await _seed(client, app, tid, wf_definition,
-                     assignees=["dev", "analyst", "reviewer"])
+    await _seed(client, app, tid, wf_definition,
+                assignees=["dev", "analyst", "reviewer"])
     rejected = await client.post(
         f"{API}/tasks/{tid}/review",
         json={"approve": False, "feedback": "请补分析"},
         headers=human_headers())
     assert rejected.status_code == 200, rejected.text
-    audit = _feedback_audit(app, tid)
-    assert audit["selection"] == "last_analysis"
-    assert audit["target_slice_id"] == "S2"
-    assert audit["target_role"] == "analyst"
-    assert _reply_runs(app, tid)[-1]["role_slug"] == "analyst"
+    packet = _packets(app, tid)[0]
+    assert packet["selection"] == "last_analysis"
+    assert [t["slice_id"] for t in packet["target_slices"]] == ["S2"]
+    assert packet["target_slices"][0]["role_slug"] == "analyst"
+    assert _work_runs(app, tid, "S2")[-1]["role_slug"] == "analyst"
 
-    # Explicitly targeting a terminal decision step fails closed as non-executable.
     conn = open_conn(app.state.db_path)
     try:
         conn.execute("UPDATE tasks SET status='in_review' WHERE id=?", (tid,))
@@ -627,8 +568,7 @@ async def test_default_route_skips_terminal_decision_step(client, app):
     assert "not an executable physical slice" in bad.json()["detail"]
 
 
-async def test_default_route_skips_plan_slices_and_acceptance_rows(client, app):
-    """Terminal plan_slices/accepts_task rows are never default feedback targets."""
+async def test_default_route_skips_plan_slices_rows(client, app):
     tid = "T-RF-PLAN-END"
     wf = await _seed(client, app, tid, WF_TWO)
     conn = open_conn(app.state.db_path)
@@ -648,6 +588,155 @@ async def test_default_route_skips_plan_slices_and_acceptance_rows(client, app):
         json={"approve": False, "feedback": "补分析"},
         headers=human_headers())
     assert rejected.status_code == 200, rejected.text
-    audit = _feedback_audit(app, tid)
-    assert audit["target_slice_id"] == "S2"
-    assert audit["target_role"] == "analyst"
+    packet = _packets(app, tid)[0]
+    assert [t["slice_id"] for t in packet["target_slices"]] == ["S2"]
+    assert packet["target_slices"][0]["role_slug"] == "analyst"
+
+
+async def test_reject_loop_logical_target_ambiguity_fails_closed(client, app):
+    tid = "T-RF-AMBIG"
+    wf = await _seed(client, app, tid, LOOP_WF,
+                     assignees=["dev", "tester"])
+    before = _snapshot(app, tid, wf["id"])
+
+    r = await client.post(
+        f"{API}/tasks/{tid}/review",
+        json={"approve": False, "feedback": "返工实现",
+              "target_step_id": "implement"},
+        headers=human_headers(),
+    )
+    assert r.status_code == 409, r.text
+    assert "ambiguous" in r.json()["detail"]
+    assert _packets(app, tid) == []
+    assert _snapshot(app, tid, wf["id"]) == before
+    task = (await client.get(f"{API}/tasks/{tid}", headers=human_headers())).json()
+    assert task["status"] == "in_review"
+
+
+async def test_reject_matches_path_and_deliverable_gaps(client, app):
+    path_wf = {
+        "steps": [
+            {"id": "API", "title": "接口实现", "role": "dev",
+             "scope_paths": ["src/api/"]},
+            {"id": "UI", "title": "界面实现", "role": "analyst",
+             "scope_paths": ["src/ui/"]},
+        ],
+    }
+    await _seed(client, app, "T-RF-PATH", path_wf)
+    r = await client.post(
+        f"{API}/tasks/T-RF-PATH/review",
+        json={"approve": False, "feedback": "请修复 src/ui 页面问题"},
+        headers=human_headers(),
+    )
+    assert r.status_code == 200, r.text
+    packet = _packets(app, "T-RF-PATH")[0]
+    assert packet["selection"] == "matched"
+    assert [t["slice_id"] for t in packet["target_slices"]] == ["UI"]
+    assert any(str(m).startswith("path:")
+               for m in packet["target_slices"][0]["matched_by"])
+
+    deliv_wf = {
+        "steps": [
+            {"id": "API", "title": "接口实现", "role": "dev",
+             "deliverables": [
+                 {"category": "source", "ref": "src/api/login.py",
+                  "required": True}]},
+            {"id": "UI", "title": "界面实现", "role": "analyst"},
+        ],
+    }
+    await _seed(client, app, "T-RF-DELIV", deliv_wf)
+    r2 = await client.post(
+        f"{API}/tasks/T-RF-DELIV/review",
+        json={"approve": False, "feedback": "请补齐缺失的交付件"},
+        headers=human_headers(),
+    )
+    assert r2.status_code == 200, r2.text
+    packet2 = _packets(app, "T-RF-DELIV")[0]
+    assert packet2["selection"] == "matched"
+    assert [t["slice_id"] for t in packet2["target_slices"]] == ["API"]
+    assert "deliverable_missing:source" in (
+        packet2["target_slices"][0]["matched_by"])
+
+
+async def test_multiple_rejections_rounds_and_structured_escalation(
+        client, app, monkeypatch):
+    from anvil import config
+    from anvil.services import human_todos
+
+    monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    tid = "T-RF-MULTI"
+    wf = await _seed(client, app, tid, WF_TWO)
+    definition_before = _snapshot(app, tid, wf["id"])["definition_json"]
+
+    first = await client.post(
+        f"{API}/tasks/{tid}/review",
+        json={"approve": False, "feedback": "第一轮返工"},
+        headers=human_headers(),
+    )
+    assert first.status_code == 200, first.text
+    packet1 = _packets(app, tid)[0]
+    assert packet1["round"] == 1
+    assert packet1["escalated"] is False
+
+    # Finish the rework Attempt, bind new evidence to a new candidate and
+    # return the task to final review before the second rejection.
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved' WHERE workflow_id=?",
+            (wf["id"],))
+        conn.execute(
+            "UPDATE workflow_slices SET status='approved' WHERE workflow_id=?",
+            (wf["id"],))
+        conn.execute(
+            "UPDATE workflows SET status='done', finished_at=? WHERE id=?",
+            (now_iso(), wf["id"]))
+        candidate = ev.register_candidate(
+            conn, wf["id"], kind="git", ref="git:" + "c" * 40, slice_id="S2")
+        ev.record_acceptance_evidence(
+            conn, wf["id"], slice_id="S2", rule_id="rule-1", scope="S2",
+            result="passed", verified_by="engine", candidate_version_id=
+            candidate["candidate_version_id"])
+        conn.execute(
+            "UPDATE tasks SET status='in_review', review_rejected_at=NULL "
+            "WHERE id=?", (tid,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    second = await client.post(
+        f"{API}/tasks/{tid}/review",
+        json={"approve": False, "feedback": "第二轮仍未通过"},
+        headers=human_headers(),
+    )
+    assert second.status_code == 200, second.text
+    packets = _packets(app, tid)
+    assert [p["round"] for p in packets] == [2, 1]
+    newest, older = packets
+    assert newest["escalated"] is True
+    assert newest["round"] == 2
+    assert older["status"] == "superseded"
+    assert older["superseded_by"] == newest["packet_id"]
+    assert newest["workflow_id"] == wf["id"]
+    assert (newest["brief_version"], newest["brief_digest"]) == (
+        older["brief_version"], older["brief_digest"])
+    assert _snapshot(app, tid, wf["id"])["definition_json"] == (
+        definition_before)
+
+    conn = open_conn(app.state.db_path)
+    try:
+        todo = human_todos.get(
+            conn, ("task", tid, "rework_escalation"))
+        assert todo is not None
+        assert todo.source == "rework_escalation"
+        context = todo.context
+        assert context["rework_count"] == 2
+        assert len(context["recent_rejections"]) >= 2
+        task = conn.execute(
+            "SELECT status, review_rework_count, review_escalated_at "
+            "FROM tasks WHERE id=?", (tid,)).fetchone()
+        assert task["status"] == "in_progress"
+        assert task["review_rework_count"] == 2
+        assert task["review_escalated_at"]
+    finally:
+        conn.close()

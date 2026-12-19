@@ -217,3 +217,40 @@ def test_v1686_snapshot_reports_conversion_and_refuses_online_migrate(tmp_path):
             (db.SCHEMA_VERSION_KEY,)).fetchone()[0] == "1"
     finally:
         conn.close()
+
+
+def test_check_reports_schema_migration_state(tmp_path):
+    path = _new_db(tmp_path)
+    result = _invoke("--check", "--db", str(path), "--json")
+    assert result.exit_code == 0, _output(result)
+    payload = json.loads(result.output)
+    assert payload["migration_state"] == "up_to_date"
+    migration = payload["migration"]
+    assert migration["state"] == "up_to_date"
+    assert migration["schema_version"] == db.SCHEMA_VERSION
+    assert migration["pending"] == []
+    assert migration["failed"] == []
+    assert "schema.base" in migration["applied"]
+
+    human = _invoke("--check", "--db", str(path))
+    assert "up_to_date" in _output(human)
+
+
+def test_check_reports_conversion_required_migration_state(tmp_path):
+    path = _new_db(tmp_path)
+    _set_version(path, 4)
+    result = _invoke("--check", "--db", str(path), "--json")
+    assert result.exit_code == 3, _output(result)
+    payload = json.loads(result.output)
+    assert payload["migration_state"] == "requires_conversion"
+
+
+def test_doctor_reports_migration_state(tmp_path):
+    path = _new_db(tmp_path)
+    result = _invoke("--doctor", "--db", str(path), "--json")
+    assert result.exit_code == 0, _output(result)
+    payload = json.loads(result.output)
+    assert payload["migration_state"] == "up_to_date"
+    assert payload["migration"]["state"] == "up_to_date"
+    assert any(c["name"] == "migrations" and c["ok"]
+               for c in payload["checks"])

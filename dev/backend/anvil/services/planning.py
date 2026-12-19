@@ -160,14 +160,15 @@ def _task_size_block(task: dict) -> str:
         "审计", "安全", "渗透", "代码审查", "review", "audit", "security"))
     if wide_scope or audit_like:
         parts.append(
-            "- 规模提示：scope 较宽或审计/审查类任务，必须组织为可迭代的交付 loop："
-            "优先把交付 step 规划成 step-level loop（cycles = sub-issues 或任务拆分 artifact，"
-            "body 必须为该任务设计：可能需要实现 + 验证 + 决策，也可能完全不同；"
-            "测试在 slice 内立即完成；验证跨 sub-module 时嵌套 loop；可选集成 loop 用 "
-            "depends_on 指向交付 loop）。切片必须由执行角色在运行时盘点后才确定时，用 "
-            "plan_slices + loop 组织：一个 `kind=plan_slices` 生产步骤 + 一个 step-level "
-            "consumer loop（`cycles: {\"from_step\": \"<生产步骤>\"}`），consumer 的 body "
-            "由你按任务设计，服务端不会套用固定模板。不要由规划者预先切分。")
+            "- 规模提示：scope 较宽或审计/审查类任务，优先把交付 step 规划成 step-level 交付 loop："
+            "body 必须为该任务设计（实现 + 验证 + 决策或任意任务阶段；测试在 slice 内立即完成；"
+            "验证跨 sub-module 时嵌套 loop；可选集成 loop 用 depends_on 指向交付 loop）。"
+            "Loop Step 的 Cycle 必须由任务专属 Split Planner 在运行时产出 Cycle Split Plan："
+            "用 plan_slices + loop 组织："
+            "用 `kind=split_plan` 生产步骤 + consumer loop（`cycles: {\"from_step\": \"<生产步骤>\"}`），"
+            "不要由规划者预先切片；新计划禁止静态/显式 cycles 列表或 artifact Cycle 预展开"
+            "（仅 legacy 只读兼容）。Split Plan 必须精确覆盖获批 Loop Body Logical Step、"
+            "依赖、物料、首片与数量/角色约束。")
     return "\n".join(parts)
 
 
@@ -359,7 +360,7 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
     replace_active=True：先 abandon 旧 planner run，再新建（角色建议审批后的重规划）。
     """
     from ..graph.render import (
-        ACCEPTANCE_STEP_PROTOCOL, PLANNING_PROTOCOL, REVISION_PROTOCOL,
+        PLANNING_PROTOCOL, REVISION_PROTOCOL,
     )
 
     if planner == roles_service.ONBOARDING_SLUG:
@@ -402,10 +403,6 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
         PLAN_MARKER + "\n"
         + PLANNING_PROTOCOL
     )
-    # #293: rollout gate. The flag-off prompt must be byte-identical to before
-    # the acceptance-step feature, so this block is opt-in only.
-    if getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        prompt += "\n\n" + ACCEPTANCE_STEP_PROTOCOL
     prompt += "\n\n" + REVISION_PROTOCOL
     if extra_constraint.strip():
         prompt += "\n\n## 规划约束（必须遵守）\n" + extra_constraint.strip()

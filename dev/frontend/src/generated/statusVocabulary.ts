@@ -42,6 +42,21 @@ export const WORKFLOW_STEP_STATUSES = [
 ] as const;
 export type WorkflowStepStatus = (typeof WORKFLOW_STEP_STATUSES)[number];
 
+export const CYCLE_STATUSES = [
+  "planned",
+  "published",
+  "rejected",
+] as const;
+export type CycleStatus = (typeof CYCLE_STATUSES)[number];
+
+export const SPLIT_PLAN_STATUSES = [
+  "planned",
+  "validated",
+  "published",
+  "rejected",
+] as const;
+export type SplitPlanStatus = (typeof SPLIT_PLAN_STATUSES)[number];
+
 export const CLAIM_STATUSES = [
   "pending",
   "working",
@@ -61,6 +76,7 @@ export type RoleRuntimeStatus = (typeof ROLE_RUNTIME_STATUSES)[number];
 
 export const TASK_ROLE_STATES = [
   "working",
+  "busy_other_cycle",
   "closed",
   "done",
   "rework",
@@ -195,6 +211,8 @@ export const STATUS_VOCABULARY = {
   run: RUN_STATUSES,
   workflow: WORKFLOW_STATUSES,
   step: WORKFLOW_STEP_STATUSES,
+  cycle: CYCLE_STATUSES,
+  splitPlan: SPLIT_PLAN_STATUSES,
   claim: CLAIM_STATUSES,
   roleRuntime: ROLE_RUNTIME_STATUSES,
   taskRoleState: TASK_ROLE_STATES,

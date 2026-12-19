@@ -16,7 +16,6 @@ from __future__ import annotations
 
 #: Canonical source ids (mirrors the catalogue's ``SourceDef.id`` set).
 SOURCE_IDS: frozenset[str] = frozenset({
-    "acceptance",
     "action",
     "blocker_escalation",
     "board_draft",
@@ -62,7 +61,6 @@ PROVENANCE_ALIASES: dict[str, str] = {
 #: review)`` and ``(l3_ops, task, repair)`` are shared and intentionally absent.
 UNIQUE_SHAPE_SOURCES: dict[tuple[str, str, str], str] = {
     ("l1_gate", "decision_request", "answer"): "slice_decision",
-    ("l1_gate", "workflow_step", "approve_acceptance"): "acceptance",
     ("l1_gate", "finding", "confirm"): "finding",
     ("l1_gate", "finding", "mark_false_positive"): "finding",
     ("l1_gate", "finding", "request_changes"): "finding",

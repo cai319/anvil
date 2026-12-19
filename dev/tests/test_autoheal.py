@@ -61,7 +61,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
     monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", data / "task-workspaces")
     monkeypatch.setattr(config, "AUTO_DISPATCH", False)
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", False)
     monkeypatch.setattr(config, "AUTO_RECOVER_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_STEP_AUTO_RETRY_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_STEP_AUTO_RETRY_SECONDS", 0.0)
@@ -152,7 +151,8 @@ def test_provider_failure_schedules_auto_retry_without_budget_and_dispatches(env
     assert step["status"] == "pending"
     assert step["failure_reason"] == "quota_exhausted"
     assert step["next_retry_at"]
-    assert step["recovery_count"] == 0
+    # Unified recovery budgets every retryable class uniformly (#470).
+    assert step["recovery_count"] == 1
     card = conn.execute(
         "SELECT * FROM human_todos WHERE source='step_failure'").fetchone()
     assert card is not None
@@ -174,7 +174,7 @@ def test_provider_failure_schedules_auto_retry_without_budget_and_dispatches(env
     assert started == ["S1"]
     step = _step(conn, wf["id"])
     assert step["status"] == "running"
-    assert step["recovery_count"] == 0
+    assert step["recovery_count"] == 1
     # The step card is closed automatically once the retry is dispatched.
     assert human_todos.get(conn, card["id"]).state is \
         human_todos.HumanTodoState.RESOLVED
@@ -182,7 +182,6 @@ def test_provider_failure_schedules_auto_retry_without_budget_and_dispatches(env
 
 def test_pending_retry_blocked_by_task_circuit_waits_with_explicit_reason(env, monkeypatch):
     conn, _ = env
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
     _task(conn)
     wf = _wf(conn)
     _seed_task_circuit(conn)
@@ -294,34 +293,48 @@ def test_autoheal_resolves_stale_provider_cards_dry_run_and_cap(env, monkeypatch
     assert "stale_provider_incident" in audit["payload_json"]
 
 
-def test_autoheal_requeues_provider_failed_step_once_runtime_allows(env):
+def test_provider_step_recovery_is_owned_by_unified_queue_not_autoheal(env):
+    from anvil.services import durable_recovery
+
     conn, _ = env
     _task(conn)
     wf = _wf(conn)
+    stamp = now_iso()
     conn.execute(
-        "UPDATE workflow_steps SET status='failed', failure_reason='quota_exhausted' "
-        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+        "UPDATE workflow_steps SET status='failed', failure_reason='quota_exhausted', "
+        "ended_at=? WHERE workflow_id=? AND step_id='S1'",
+        (stamp, wf["id"]))
     conn.commit()
     step_failure = conn.execute(
         "SELECT status FROM workflow_steps WHERE workflow_id=? AND step_id='S1'",
         (wf["id"],)).fetchone()
     assert step_failure["status"] == "failed"
 
+    # The provider-only autoheal requeue pass is gone; it no longer mutates
+    # failed provider Slices (stale-card cleanup remains).
     preview = autoheal.run(conn, dry_run=True)
-    assert len(preview["provider_steps"]["candidates"]) == 1
+    assert preview["provider_steps"]["requeued"] == []
     applied = autoheal.run(conn)
-    assert applied["provider_steps"]["requeued"] == [f"{wf['id']}:S1"]
+    assert applied["provider_steps"]["requeued"] == []
+    assert _step(conn, wf["id"])["status"] == "failed"
+
+    # The unified durable recovery policy/queue schedules the retry instead.
+    recovered = durable_recovery.scan_failed_slices(conn, now=stamp)
+    conn.commit()
+    assert recovered["retried"] == [f"{wf['id']}:S1"]
     step = _step(conn, wf["id"])
     assert step["status"] == "pending"
-    assert step["next_retry_at"] is None
-    assert step["recovery_count"] == 0
-    audit = conn.execute(
-        "SELECT 1 FROM audit WHERE action='autoheal.provider_step_requeued'"
-    ).fetchone()
-    assert audit is not None
+    assert step["next_retry_at"]
+    assert step["recovery_count"] == 1
+    card = conn.execute(
+        "SELECT * FROM human_todos WHERE source='step_failure'").fetchone()
+    assert card is not None
+    assert card["state"] == "open"
 
 
-def test_autoheal_requeues_legacy_agent_error_only_with_provider_log_evidence(env):
+def test_legacy_provider_log_evidence_reclassified_by_unified_recovery(env):
+    from anvil.services import durable_recovery
+
     conn, _ = env
     _task(conn)
     wf = _wf(conn)
@@ -341,29 +354,24 @@ def test_autoheal_requeues_legacy_agent_error_only_with_provider_log_evidence(en
         (wf["id"], str(quota_log), stamp, stamp))
     conn.execute(
         "UPDATE workflow_steps SET status='failed', failure_reason='agent_error', "
-        "summary='agent_error rc=11', recovery_count=10, ended_at=? "
+        "summary='agent_error rc=11', recovery_count=0, ended_at=? "
         "WHERE workflow_id=? AND step_id='S1'", (stamp, wf["id"]))
     conn.commit()
 
-    preview = autoheal.run(conn, dry_run=True)
-    candidates = preview["legacy_provider_steps"]["candidates"]
-    assert len(candidates) == 1
-    assert candidates[0]["step_id"] == "S1"
-    assert candidates[0]["evidence_class"] == "quota_exhausted"
-    applied = autoheal.run(conn)
-    assert applied["legacy_provider_steps"]["requeued"] == [f"{wf['id']}:S1"]
+    applied = durable_recovery.scan_failed_slices(conn, now=stamp)
+    conn.commit()
+    assert applied["retried"] == [f"{wf['id']}:S1"]
     step = _step(conn, wf["id"])
     assert step["status"] == "pending"
-    assert step["recovery_count"] == 0
-    audit = conn.execute(
-        "SELECT payload_json FROM audit "
-        "WHERE action='autoheal.provider_step_requeued' ORDER BY id DESC LIMIT 1"
-    ).fetchone()
-    payload = jloads(audit["payload_json"], {})
-    assert payload["detected_from"] == "legacy_run_evidence"
-    assert payload["evidence_class"] == "quota_exhausted"
+    assert step["failure_reason"] == "quota_exhausted"
+    assert step["recovery_count"] == 1
+    card = conn.execute(
+        "SELECT * FROM human_todos WHERE source='step_failure'").fetchone()
+    assert card is not None
+    assert json.loads(card["context"])["failure_class"] == "quota_exhausted"
 
-    # A legacy agent_error without quota evidence must stay untouched.
+    # A legacy agent_error without quota evidence is not reclassified as a
+    # provider limit; it still flows through the generic technical policy.
     _task(conn, "T2")
     wf2 = wf_service.create_workflow(
         conn, "T2", {"steps": [{"id": "S1", "title": "slice", "role": "dev"}]})
@@ -374,12 +382,18 @@ def test_autoheal_requeues_legacy_agent_error_only_with_provider_log_evidence(en
         (wf2["id"], str(plain_log), stamp, stamp))
     conn.execute(
         "UPDATE workflow_steps SET status='failed', failure_reason='agent_error', "
-        "summary='agent_error rc=11', ended_at=? "
+        "summary='agent_error rc=11', recovery_count=0, ended_at=? "
         "WHERE workflow_id=? AND step_id='S1'", (stamp, wf2["id"]))
     conn.commit()
-    again = autoheal.run(conn)
-    assert again["legacy_provider_steps"]["candidates"] == []
-    assert _step(conn, wf2["id"])["status"] == "failed"
+    again = durable_recovery.scan_failed_slices(conn, now=stamp)
+    conn.commit()
+    assert again["retried"] == [f"{wf2['id']}:S1"]
+    plain_step = _step(conn, wf2["id"])
+    assert plain_step["failure_reason"] == "agent_error"
+    plain_card = conn.execute(
+        "SELECT 1 FROM human_todos WHERE source='step_failure' AND object_id=?",
+        (f"{wf2['id']}:S1",)).fetchone()
+    assert plain_card is None
 
 
 # ---------------------------------------------------------------------------

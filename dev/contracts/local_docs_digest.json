@@ -1,0 +1,297 @@
+{
+  "schema_version": 1,
+  "version": "v1.8x-final",
+  "description": "Digest manifest for local-only docs (GLOSSARY.md, docs/adr, docs/design, docs/superpowers). Docs stay untracked by policy; refresh this manifest with dev/scripts/local_docs.py --write after an intentional local edit.",
+  "roots": [
+    "GLOSSARY.md",
+    "docs/adr/**/*.md",
+    "docs/design/**/*.md",
+    "docs/superpowers/**/*.md"
+  ],
+  "docs": {
+    "GLOSSARY.md": {
+      "sha256": "f4939b7f6dfece6ba10a299860513b72f04bbd67a60448e9e58ed1434aacf33f",
+      "bytes": 77038
+    },
+    "docs/adr/0001-clarify-before-cindy-planning.md": {
+      "sha256": "c4688cd1b0e7481cc5beddc5a58c87a1306b02763680fec9e7ccbc7f5a25f2d6",
+      "bytes": 6802
+    },
+    "docs/adr/0002-role-thinking-effort.md": {
+      "sha256": "d7f031dad6b835941fe369f5a3d3ab5c39e52c675c44aae2fa3c87b290d13083",
+      "bytes": 3051
+    },
+    "docs/adr/0003-execution-sandbox.md": {
+      "sha256": "dba36cdc5506e2c602cc7db2056eb6cd0e9957874ce6a2e8b903e3c090fc6c09",
+      "bytes": 7689
+    },
+    "docs/adr/0004-clarification-question-rounds.md": {
+      "sha256": "3a45bb381879b39b148d0d3d25bcc9990c5628ce08f12f0f643432fd37449a25",
+      "bytes": 4349
+    },
+    "docs/adr/0005-engine-executed-acceptance-checks.md": {
+      "sha256": "10c438ec48108054565a2d504a466ebbeef36f7597440205376b2293b7d64eb7",
+      "bytes": 11617
+    },
+    "docs/adr/0006-slice-cycle-loop-model.md": {
+      "sha256": "0403387846476508210fc3d134916d829c2027d7e992645fe894a80e038b2577",
+      "bytes": 1505
+    },
+    "docs/adr/0007-restart-is-not-agent-failure.md": {
+      "sha256": "beba51ac024f7f154317c508ab648c5b3e89eb0823a7a90b19329ec6b51d630f",
+      "bytes": 1101
+    },
+    "docs/adr/0008-slice-level-human-decisions.md": {
+      "sha256": "497cb50576ba5df183154d0c3759c7f8c1912f2e9a67a05f66ac093265b8b6c7",
+      "bytes": 1279
+    },
+    "docs/adr/0009-schema-version-and-upgrade.md": {
+      "sha256": "c3a57099d17cd5468e74144fb38f0726eea07ef6bd5247b85805f5db3c04d302",
+      "bytes": 1287
+    },
+    "docs/adr/0010-brief-to-workflow-entry-exit-criteria.md": {
+      "sha256": "1e650b24530209c7bfbb0c64825e6a3727f86d5a20068ee9a950f59a39fb99d5",
+      "bytes": 3551
+    },
+    "docs/adr/0011-work-item-tree-and-context-address.md": {
+      "sha256": "ae61d794d0302f16d40b65240642a6f6771c38efc094f1622e37c65b5a8f4db7",
+      "bytes": 10638
+    },
+    "docs/adr/0012-deliverable-core-process-and-finding-artifacts.md": {
+      "sha256": "09d2f431a06dbe9c8d549223464b7dba458896e0ef65ef73d27acc24468000e9",
+      "bytes": 2259
+    },
+    "docs/adr/0013-clarify-followup-and-planning-handoff.md": {
+      "sha256": "92a7463134cab8c6aaa18d5256b2437ace42dbada2cdaaa5d3e0526584d779fd",
+      "bytes": 4583
+    },
+    "docs/adr/0014-cindy-planning-quality-and-acceptance-landing.md": {
+      "sha256": "0b0cecac96a4a56e0649d336c640674ceac572b5d9aaf120e352bbe9c2389cfd",
+      "bytes": 13253
+    },
+    "docs/adr/0015-human-mention-lifecycle.md": {
+      "sha256": "cb5611acbb48413ef79abff1dfe09a1235e847788f6b2ff5498c379ad0a3ecb5",
+      "bytes": 6842
+    },
+    "docs/adr/0016-task-readiness.md": {
+      "sha256": "1df4ed60755601587f162eca10d31b7da1ea5bb2d686de451a54d0c020cb5389",
+      "bytes": 6356
+    },
+    "docs/adr/0017-interrupt-necessity.md": {
+      "sha256": "b0ab8ff9e951644aa1f66d0febdbceffd645f10a06917fd3d2ff6f2b36cf533d",
+      "bytes": 6096
+    },
+    "docs/adr/0019-deliverable-contract.md": {
+      "sha256": "db3399881c9162142d1423adbd2f809f8969f590f973fc5f2277fb4f591451ee",
+      "bytes": 1948
+    },
+    "docs/adr/0020-lesson-consolidation.md": {
+      "sha256": "c1cc80ba043affce93fabedf61f306837ffbafe72065ac96df6027ef160077af",
+      "bytes": 5438
+    },
+    "docs/adr/0021-role-rsi-immutable-execution-snapshots.md": {
+      "sha256": "7c42abd540fb8ef769d84de50feaab981ef18b76aac045505ff3c9a8ae911274",
+      "bytes": 6937
+    },
+    "docs/adr/0022-brief-question-lifecycle-and-coverage.md": {
+      "sha256": "bbd6953c055150d478b0c46621c4bdf04f5910480fd956929166fae41d772b99",
+      "bytes": 9155
+    },
+    "docs/adr/0023-task-execution-board-inbox-v1.87.7.md": {
+      "sha256": "5f7d075016ac2a30f21eca33ac19f7e34712cdf14c47d899612f0065a1422d60",
+      "bytes": 14728
+    },
+    "docs/design/2026-12-02-slice-context-insight.md": {
+      "sha256": "3ded93de8da631d30e03c7a59793bcc4579ef63a23713f0615eb2dd0c37fb755",
+      "bytes": 47074
+    },
+    "docs/design/2026-12-03-v1.81-human-profile-spec.md": {
+      "sha256": "61c2af4e4cd9fae290a05cfc7bf5525480d84444145a8954eb121f4d9012ed2f",
+      "bytes": 32445
+    },
+    "docs/design/2026-12-03-v1.8x-canonical-registry.md": {
+      "sha256": "a4532823a95cda77b4b39265bae6feb3b872e0d43e43edf562f0bc7dbe58cac7",
+      "bytes": 20174
+    },
+    "docs/design/2026-12-03-v1.8x-decision-table.md": {
+      "sha256": "8643b1ba70a3cf183f3b6a43b6924fc47b543fbb00337458a735eed1e636f958",
+      "bytes": 5003
+    },
+    "docs/design/2026-12-03-v1.8x-glossary-alignment-analysis.md": {
+      "sha256": "2e53eba0f8718cac50a3675241454743aa598f98efa06b0463b772ecd0fbf61c",
+      "bytes": 26228
+    },
+    "docs/design/2026-12-03-v1.8x-master-plan.md": {
+      "sha256": "c92d881b13ccdb25fe70a2eea91c95a215e35bdcac78e380e6071e57cea7f7a2",
+      "bytes": 63591
+    },
+    "docs/design/2026-12-03-v1.8x-rule-field-test-matrix.md": {
+      "sha256": "8aae5e501b08181f98e7886ed5521c5ff4443a01900251e7e5d41ea87dd95792",
+      "bytes": 11404
+    },
+    "docs/design/2026-12-03-v1.8x-spec.md": {
+      "sha256": "3f97f3f0e0e8328683b321e57c9e88be489b87f4ea3c13fd5f6b0ad71a2c4988",
+      "bytes": 67996
+    },
+    "docs/design/2026-12-03-v1.8x-state-transition-table.md": {
+      "sha256": "b488a3f8a56a53677fdc24ec180c5479c148b6b158250ce110767010b3187372",
+      "bytes": 8821
+    },
+    "docs/design/2026-12-05-v1.8x-ui-refinement.md": {
+      "sha256": "5bb8f400076139e98011cedcf29058b7519b7b73ce21bfde0f299ce64a3cef57",
+      "bytes": 2865
+    },
+    "docs/design/2026-12-12-lesson-semantic-consolidation.md": {
+      "sha256": "f736c728dc2c905fd81b3cf1e084554135071822859d4eb4057b868a07d4596a",
+      "bytes": 32726
+    },
+    "docs/design/anvil-v1.88-client-audit.md": {
+      "sha256": "755f2c7d5e24d639b6f1ffa4d41cb41f9839c4d87b490d3190f44ccb32b5b5bb",
+      "bytes": 14429
+    },
+    "docs/design/anvil-v1.88-glossary-audit.md": {
+      "sha256": "0c583e38b6c96a7ad49a2cefa6a5d7c974f80bea78908ed16c624c7348b0959f",
+      "bytes": 28414
+    },
+    "docs/design/anvil-v1.88-issues.md": {
+      "sha256": "dc545bfb265ea5e3a6059cc599f21e3c1849ecf7a96ed7af518c207c9317cc03",
+      "bytes": 50844
+    },
+    "docs/design/anvil-v1.88-kernel-audit.md": {
+      "sha256": "c32a628f38ea1b82a9f09581bde8d550147520080c4c807c5b9d5f1b426b81c5",
+      "bytes": 14511
+    },
+    "docs/design/anvil-v1.88-measurements.md": {
+      "sha256": "48f9f12b995284f7dec3c0afd25b057c227f9fb46538746e72a69adf1fc74b3e",
+      "bytes": 5740
+    },
+    "docs/design/anvil-v1.88-spec.md": {
+      "sha256": "92f96e2c36600c90f40979aa9623cfa9b48c9b67a87bece1deedc0ce73f9d67b",
+      "bytes": 21842
+    },
+    "docs/superpowers/plans/2026-10-23-comic-ui-reskin-and-role-avatars.md": {
+      "sha256": "05f526c4791503e311f0b6db06971f1e882ee933d0b0eefa13b650f0fcb6d362",
+      "bytes": 122241
+    },
+    "docs/superpowers/plans/2026-10-23-ui-fullwidth-responsive.md": {
+      "sha256": "561817de71adda287941bd35ce70f0662119f46551567c69ddb6bff279af612d",
+      "bytes": 43187
+    },
+    "docs/superpowers/plans/2026-11-11-role-status-color-model.md": {
+      "sha256": "1e4438950ada335257f56aa3ef0188010389d11d510f7441bb3d9f4cd4ef311e",
+      "bytes": 6359
+    },
+    "docs/superpowers/plans/2026-11-27-v1.51.1-release.md": {
+      "sha256": "dba6fcd59a351a7f5b003e41038683825d09770705e09952c8b1a58bf1199a13",
+      "bytes": 2774
+    },
+    "docs/superpowers/plans/2026-11-27-v1.60-sandbox-execution-plan.md": {
+      "sha256": "1450d13fa1414cc566ca46645b0aee21132b2f7594db34d51e85215cd0f42884",
+      "bytes": 29352
+    },
+    "docs/superpowers/plans/2026-11-28-engine-executed-acceptance-checks-plan.md": {
+      "sha256": "2152465dbbd8e89b7dc46d34f267e83a5f52e0492de8cb4ef09814090e481271",
+      "bytes": 13676
+    },
+    "docs/superpowers/plans/2026-11-28-implementation-checkpoint.md": {
+      "sha256": "93512af0f7e36f85e0aefdfde661b39680150d9a437c71239977304ba25d8442",
+      "bytes": 6489
+    },
+    "docs/superpowers/specs/2026-10-23-comic-ui-reskin-and-role-avatars-design.md": {
+      "sha256": "646a9408ad28dfe406a8b22b76431064522aab057552b32b9659e60e75348e63",
+      "bytes": 25052
+    },
+    "docs/superpowers/specs/2026-10-23-role-task-contexts-design.md": {
+      "sha256": "36bcf20a16c97274b1e3d3dee4da31d37e4fd253c04efd93dfda7263af3bc1e6",
+      "bytes": 23699
+    },
+    "docs/superpowers/specs/2026-10-23-ui-fullwidth-responsive-design.md": {
+      "sha256": "134c48162fd05565b1d2fdaf181323779d4f502f08b018331a2fb6b109cd750c",
+      "bytes": 12561
+    },
+    "docs/superpowers/specs/2026-10-24-typography-and-avatar-scale-design.md": {
+      "sha256": "8e7f8b5ff3c037332a1ab0bd0a22c264f75e23d8fb6997948c4202314d1c5f1c",
+      "bytes": 8272
+    },
+    "docs/superpowers/specs/2026-11-10-role-state-machine-design.md": {
+      "sha256": "a579a0dd898e8b8924824057574aac4fcce22eae9f01e353501e2ab04431f93a",
+      "bytes": 24506
+    },
+    "docs/superpowers/specs/2026-11-10-slice-context-dispatch-design.md": {
+      "sha256": "d841b0f14019e39598570c36e20ba5e8c56622ab0437ce576937e9d7b7c1a032",
+      "bytes": 19176
+    },
+    "docs/superpowers/specs/2026-11-11-role-status-color-model-design.md": {
+      "sha256": "67841f6f0b92102e0f2a336e9ff18b65290cad17c2c547090d9c198ad0cfcfe3",
+      "bytes": 8750
+    },
+    "docs/superpowers/specs/2026-11-21-collaboration-routing-design.md": {
+      "sha256": "9fd8802dbe18cff485621c8eaad7ee8d003c0cfa3d0be5756b9181012d8a797d",
+      "bytes": 5707
+    },
+    "docs/superpowers/specs/2026-11-21-runtime-subagent-observability-design.md": {
+      "sha256": "50310d3674725a5fbe0b5e069b1683af539a77748a447d39a87d406f3a801ed1",
+      "bytes": 5558
+    },
+    "docs/superpowers/specs/2026-11-21-subagent-hint-contract-design.md": {
+      "sha256": "5525a161df615714699adf613caf64a325048f25dc4ea9c8d9e14dca6a3a7176",
+      "bytes": 4338
+    },
+    "docs/superpowers/specs/2026-11-24-anvil-role-rsi-spec.md": {
+      "sha256": "8d8b20e789c84633904aab36f9fdf62cad357b04c467e9843ed320bffea538cd",
+      "bytes": 35921
+    },
+    "docs/superpowers/specs/2026-11-27-cindy-clarification-spec.md": {
+      "sha256": "a928c0288743c173b2812f892656488ca549ea972bf71b286268b7125a8d75b2",
+      "bytes": 31336
+    },
+    "docs/superpowers/specs/2026-11-27-execution-sandbox-spec.md": {
+      "sha256": "a42fea325a05ff7c2b7f4c5604bd123ef3a1ccfdee1a078467e322f825f27567",
+      "bytes": 18307
+    },
+    "docs/superpowers/specs/2026-11-27-frontend-asset-recovery-design.md": {
+      "sha256": "0295cc1724bf3d97d499a123cf131568539abaee728628a11af82b7670466af4",
+      "bytes": 2129
+    },
+    "docs/superpowers/specs/2026-11-27-frontend-build-clean-design.md": {
+      "sha256": "80e7070581677b21a9d248f8a58f31c1b5e42c943930dc1ea8aa9941d6bed0c1",
+      "bytes": 1795
+    },
+    "docs/superpowers/specs/2026-11-27-inbox-mention-lifecycle-design.md": {
+      "sha256": "2609296fc382090f7b19273f39c9dbd7667ac6023c52ec09ee5227f77982ca59",
+      "bytes": 3023
+    },
+    "docs/superpowers/specs/2026-11-27-lobby-performance-design.md": {
+      "sha256": "2bad484ef5cd395c8d18294816773b5c4ca6d50c83430b52ff8516b1f2f3ea86",
+      "bytes": 2479
+    },
+    "docs/superpowers/specs/2026-11-27-role-suggestion-gate-design.md": {
+      "sha256": "4204c6b1eb6c5138c011ba7cf7c093bfd37d4e8c003f89f8b8d0e150b5bf6f77",
+      "bytes": 4540
+    },
+    "docs/superpowers/specs/2026-11-27-tooling-subpages-design.md": {
+      "sha256": "6473b3a211e2e146a7ac26f5a4fa29bd4eb2e734eb395cebf97c6ec93713e774",
+      "bytes": 3580
+    },
+    "docs/superpowers/specs/2026-11-27-v1.51-ui-density-design.md": {
+      "sha256": "bf3999a022d68a6fa8e261fb628d4a9d259df969c221095a86c0f66e953c1573",
+      "bytes": 2904
+    },
+    "docs/superpowers/specs/2026-11-27-v1.51.1-change-set.md": {
+      "sha256": "403d917f0a5d19e00bc84d68874cd17ecc23f7f95a846f7068a660c65f534057",
+      "bytes": 4143
+    },
+    "docs/superpowers/specs/2026-11-28-clarification-rounds-and-select-centering.md": {
+      "sha256": "9c68ab41320606afe072c5165617771b04c58cab19b293e02766d4940ad315ac",
+      "bytes": 5879
+    },
+    "docs/superpowers/specs/2026-11-28-windows-sandbox-qa.md": {
+      "sha256": "0ae2d56195bb2320627ce49d16c6ebff05b1dd4e3ccf097841377174ad8c049c",
+      "bytes": 3928
+    },
+    "docs/superpowers/specs/2026-12-12-role-execution-evaluation-spec.md": {
+      "sha256": "26bcc0b468b9e6cfc8fae11acba76f6a2f6c8e2fbed4d6853fb39069e0a6176e",
+      "bytes": 24814
+    }
+  }
+}

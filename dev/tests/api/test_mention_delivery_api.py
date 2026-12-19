@@ -32,6 +32,9 @@ async def seeded(client, app):
     await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
     for slug in ("pm", "qa", "dev"):
         await client.post(f"{API}/roles", json=role_payload(slug), headers=auth_headers())
+        published = await client.post(f"{API}/roles/{slug}/publish",
+                                      headers=human_headers())
+        assert published.status_code == 200, published.text
     app.state.orchestrator = _Orch()
     return app.state.orchestrator
 
@@ -246,7 +249,7 @@ async def test_mixed_human_and_role_mention_creates_both_deliveries(
     m = await client.post(
         f"{API}/tasks/T-MIX/mention", headers=auth_headers("pm"),
         json={"mentions": ["human", "qa"],
-              "message": "@human @qa: 请一起确认", "need_reply": True})
+              "message": "@human @qa: 请一起确认", "need_reply": True, "interrupt_hints": {"irreversible": True}})
     assert m.status_code == 200, m.text
 
     conn = open_conn(app.state.db_path)
@@ -314,7 +317,7 @@ async def test_human_reply_answers_delivery_without_touching_role(
     m = await client.post(
         f"{API}/tasks/T-REPLY-D/mention", headers=auth_headers("pm"),
         json={"mentions": ["human", "qa"], "message": "请确认",
-              "need_reply": True})
+              "need_reply": True, "interrupt_hints": {"irreversible": True}})
     assert m.status_code == 200, m.text
 
     conn = open_conn(app.state.db_path)
@@ -349,7 +352,7 @@ async def test_human_deliveries_collapse_latest_per_sender(client, app, seeded):
     for message in ("第一条问题", "第二条问题"):
         sent = await client.post(
             f"{API}/tasks/T-LATEST/mention", headers=auth_headers("pm"),
-            json={"target": "human", "message": message, "need_reply": True})
+            json={"target": "human", "message": message, "need_reply": True, "interrupt_hints": {"irreversible": True}})
         assert sent.status_code == 200, sent.text
 
     sync_todos(client)

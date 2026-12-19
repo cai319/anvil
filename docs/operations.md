@@ -4,6 +4,88 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
+## 文档定稿、生成物与漂移检查（v1.88.0 / #493）
+
+- **定稿参考**：状态机（持久化最小状态 + 派生 readiness）见
+  [state-machine.md](state-machine.md)；模块边界/分层见
+  [ARCHITECTURE.md](ARCHITECTURE.md) / [MODULES.md](MODULES.md)；配置与开关见
+  [CONFIG.md](CONFIG.md)；API 参考见 [api-reference.md](api-reference.md)。以上生成物均由
+  `dev/scripts/gen_*_docs.py --check` 与 `scripts/check_drift.py` 校验。
+- **文档漂移门禁**：`python dev/scripts/check_docs_drift.py` 校验 README 默认值/开关数量与
+  typed registry 一致、文档环境变量已登记、已移除开关只在带删除说明的段落出现、CLI 参考覆盖
+  全量命令树且不含 legacy 选项、废弃文档带历史标记、发布/验收说明已冻结。
+- **发布说明冻结**：`docs/v*-release.md` 与 `docs/v*-acceptance.md` 顶部带
+  `FROZEN-HISTORICAL` 标记，摘要登记在 `dev/contracts/frozen_docs.json`；历史页面不再随实现
+  更新（过期描述以冻结页为准）。新增发布说明后运行
+  `python dev/scripts/check_docs_drift.py --freeze`（插入标记并重建摘要）。
+- **本地文档**：`GLOSSARY.md`、`docs/adr/`、`docs/design/`、`docs/superpowers/` 不随仓库发布；
+  版本与 SHA-256 摘要登记在 `dev/contracts/local_docs_digest.json`。存在本地文档时
+  `check_docs_drift.py` 会校验摘要，编辑后运行
+  `python dev/scripts/local_docs.py --write` 刷新（`--draft-markers` 列出待定稿标记）。
+- **CI/本地入口**：`.github/workflows/ci.yml` 的 quality job 与
+  `dev/scripts/check-contracts.sh` 都会运行 `scripts/check_drift.py`（含 `docs` 类别）。
+
+## 可观测性、SLO 与 request_id 链路（v1.88.0 / #491）
+
+- **系统指标**：`GET /api/v1/system/metrics`（仅人类令牌可读）在原有 RSS/连接池/
+  调度最后 tick/SSE/投递队列/DB 大小之外，新增 `slo` 段：
+  - `scheduler`：每个 phase 的累计耗时直方图（p50/p95/p99）与失败数/最后错误；
+  - `recovery`：进程累计 + `persisted`（从 SQLite 推导，重启不丢）的恢复成功数/失败数/
+    耗尽数/成功率/MTTR（Run 与 Slice）；
+  - `retry_backoff`：按 cause 的重试次数与退避秒数直方图；
+  - `lease`：获得/冲突/续租/释放/过期/回收/fence 与 owner 违规计数及当前活跃租约；
+  - `human_wait`：开放 `human_todos` 数量/按 kind/阻塞数/年龄/SLA 超期/待决策包/等待 run；
+  - `context_packet`：Context Packet 耗时、字符数、估算 token 数与 blocked/缺失必选；
+  - `workflow`：workflow/Slice/Run 状态计数与按 stage 的耗时直方图；
+  - `queue`：Run 投递队列深度/等待直方图、pending wake request、待重试退避步骤；
+  - `frontend_chain`：前端请求链路计数/错误率/延迟直方图/最近 request_id；
+  - `thresholds` 与 `alerts`：阈值来自 `ANVIL_SLO_*` 环境变量（见 `config.py`）。
+- **重置语义**：`reset_semantics` 明确标注进程计数/直方图从进程启动累计、重启归零，
+  `slo_metrics.reset()` 可显式清零并记录 `reset_at`；`recovery.persisted`、`human_wait`、
+  `workflow`、`queue`、`lease.active` 由 SQLite 只读推导，重启后保持。
+- **request_id 贯穿**：客户端可传 `X-Request-Id`（或由访问中间件生成），响应头回显，
+  访问日志 `id=...`、调度/运行日志 `[request_id=...]` 与 Run 日志首行
+  `request_id=...` 使用同一值；`runs`/`workflows`/`wake_requests` 持久化该列
+  （additive 迁移 `schema.request_trace_v1`），调度器处理工作流/唤醒请求时恢复该上下文。
+  前端 `authFetch` 自动发送 `X-Request-Id`，并按批次上报到
+  `POST /api/v1/system/frontend-metrics`（仅人类）。
+- **基线对比**：
+  ```bash
+  cd dev
+  python -m scripts.benchmarks.slo_baseline \
+    --compare-baseline scripts/benchmarks/results/slo-baseline.json
+  ```
+  比较调度 tick/Context Packet 延迟与大小、恢复成功率/MTTR、队列/等待/前端链路；
+  超出容差或出现 critical 告警时退出码非零。基线快照位于
+  `dev/scripts/benchmarks/results/slo-baseline.json`。
+
+## Durable work queue / worker 契约（v1.88.0 / #487）
+
+后台作业（`background_jobs`）、持久化 run 投递（`run_deliveries`）与跨进程唤醒
+（`wake_requests`）各自保留权威表与状态词表，但共享同一套 durable work-queue
+契约（`anvil.services.work_queue`）：
+
+- **claim token + fence**：worker 领取时写入一次性 `claim_token` 并递增每行单调
+  `fence`；`heartbeat`/完成/失败/重新排队都校验 token + fence + 未过期 lease，旧
+  owner 在 lease 过期或行被重新领取后无法覆盖结果（`ConflictError` / 领域 wrapper
+  返回 `False`）。
+- **heartbeat + lease**：领取写入 `heartbeat_at` 与 `lease_expires_at`（默认 TTL 来自
+  `ANVIL_WORK_QUEUE_LEASE_SECONDS=60`；投递/唤醒仍可用各自既有配置覆盖）。后台作业
+  worker 在 handler 运行期间周期续租；崩溃/重启后过期 claim 由统一 reconcile 回收。
+- **重试**：失败经共享指数退避（`attempt < max_attempts` 时回到 queued 并写
+  `next_available_at`；否则进入终态）记录原因，不再由各后台机制自建重试循环。
+- **幂等键**：`idempotency_key` 在非空时唯一；后台作业按 `(kind, key)`，投递/唤醒
+  按 `key` 去重，重复提交/投递返回同一记录而不重复生效。
+- **队列溢出**：后台作业超过 `ANVIL_BACKGROUND_JOB_MAX_PENDING` 时返回 429
+  （不插入半成品行）；run 投递超内存深度仍保留在权威表排队并由 reconcile 恢复，不丢任务。
+- **scheduler 只做周期 reconcile**：每 tick 统一回收三个队列的过期 claim，再恢复
+  到期的后台作业；唤醒/投递/后台作业自身不再各自实现 lease 过期恢复。
+  `GET /api/v1/system/metrics` 顶层 `work_queue` 暴露各队列计数/过期 lease；
+  后台作业 API additive 暴露 `fence`/`heartbeat_at`/`lease_expires_at`/
+  `next_available_at`（内部 `claim_token` 不返回给 API 客户端）。
+- 故障注入与幂等回归：`dev/tests/test_work_queue.py`、
+  `dev/tests/test_work_queue_consumers.py`、`dev/tests/test_work_queue_faults.py`。
+
 ## 升级到 v1.8x（当前 v1.87.7，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
@@ -662,10 +744,12 @@ canonical、退休其余卡并在达标时批准 canonical；`keep-separate` 只
 `consolidation_state`，让提交回到普通审批流。两者都会关闭例外 todo 并写
 `outcome=review_merge|review_keep_separate` 的整合审计。
 
-上线顺序（发布口径 v1.87.2）：
+上线与回滚（v1.88.0 起默认 `enforce`）：
 
-1. **保持 shadow（默认）观察**。`ANVIL_LESSON_CONSOLIDATION_MODE=shadow` 时只写
-   append-only 审计（`action=lesson.consolidation`），不修改 `lessons` 任何行。
+1. **默认 enforce 生效**。作用域与质量门修复后，写入与每小时池任务会自动合并/替换
+   相似经验并自动批准无歧义新卡；质量不完整或含注入指令的卡不会被自动合并/批准。
+   需要回滚观察时设 `ANVIL_LESSON_CONSOLIDATION_MODE=shadow`：只写 append-only 审计
+   （`action=lesson.consolidation`），不修改 `lessons` 任何行。
 2. **只读 dry-run 核对存量**：
    ```bash
    anvil lesson dry-run --repo <name> --limit 200 --json   # 零写入，按 repo 分组
@@ -676,16 +760,15 @@ canonical、退休其余卡并在达标时批准 canonical；`keep-separate` 只
    ```
    每次只处理一个有界切片（默认 `LESSON_CONSOLIDATION_POOL_LIMIT=200`，按
    `(repo,id)` 轮转）；存量较大时重复执行直到 `scanned` 收敛。先跑 dry-run 核对差异。
-4. **转周期 job**：`scheduler_phases/maintenance.py` 每小时调用
+4. **周期 job**：`scheduler_phases/maintenance.py` 每小时调用
    `consolidate_pool`（`LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS=3600`），
-   同样受 pool limit 约束、按 repo 轮转。确认稳定后将
-   `ANVIL_LESSON_CONSOLIDATION_MODE=enforce` 作为长期默认。
+   同样受 pool limit 约束、按 repo 轮转。
 
 阈值与开关：
 
 | 配置 | 默认 | 含义 |
 | --- | --- | --- |
-| `ANVIL_LESSON_CONSOLIDATION_MODE` | `shadow` | `shadow` 只审计；`enforce` 执行合并/替换/自动批准 |
+| `ANVIL_LESSON_CONSOLIDATION_MODE` | `enforce` | `enforce` 执行合并/替换/自动批准；`shadow` 只审计（回滚） |
 | `ANVIL_LESSON_CONSOLIDATION_AUTO_APPROVE` | `1` | 质量门通过且无歧义的新卡自动批准 |
 | `ANVIL_LESSON_CONSOLIDATION_AUTO_MERGE_SCORE` | `0.85` | ≥ 0.85 自动合并/替换 |
 | `ANVIL_LESSON_CONSOLIDATION_AMBIGUOUS_SCORE` | `0.60` | 0.60–0.85 进例外队列；< 0.60 视为新卡 |

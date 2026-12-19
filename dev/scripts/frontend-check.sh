@@ -38,6 +38,20 @@ if [[ ! -x "$TSC" || ! -x "$VITEST" ]]; then
 fi
 
 cd "$FRONTEND_DIR"
+OPENAPI_TYPES="$NODE_MODULES/.bin/openapi-typescript"
+OPENAPI_BASELINE="$DEV_DIR/contracts/openapi_baseline.json"
+if [[ -x "$OPENAPI_TYPES" && -f "$OPENAPI_BASELINE" ]]; then
+  echo "frontend-check.sh: generated API types drift check" >&2
+  TMP_SCHEMA="$(mktemp "${TMPDIR:-/tmp}/anvil-schema.XXXXXX.d.ts")"
+  trap 'rm -f "$TMP_SCHEMA"' EXIT
+  "$OPENAPI_TYPES" "$OPENAPI_BASELINE" -o "$TMP_SCHEMA" >/dev/null 2>&1
+  if ! diff -u "$FRONTEND_DIR/src/api/schema.d.ts" "$TMP_SCHEMA" >&2; then
+    echo "frontend-check.sh: src/api/schema.d.ts drifted from OpenAPI baseline; run dev/.venv/bin/python dev/scripts/sync_openapi.py" >&2
+    exit 1
+  fi
+  rm -f "$TMP_SCHEMA"
+  trap - EXIT
+fi
 echo "frontend-check.sh: tsc --noEmit" >&2
 "$TSC" --noEmit
 echo "frontend-check.sh: vitest run" >&2

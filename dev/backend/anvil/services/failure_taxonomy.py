@@ -32,6 +32,22 @@ FAILURE_LOGICAL_STEP_BUDGET_EXCEEDED = "logical_step_token_budget_exceeded"
 #: exhausted the cap. A human decides how to unstick the Slice; retrying the
 #: same step would only produce more wakes.
 FAILURE_STEP_WAKE_BUDGET_EXHAUSTED = "step_wake_budget_exhausted"
+#: Deterministic context/input failures (#495 follow-up). Retrying the same
+#: delivery or respawning the same Slice cannot fix missing/invalid context
+#: data; these fail fast and never consume the auto-recovery wake budget.
+FAILURE_CONTEXT_INPUT_MISSING = "context_input_missing"
+FAILURE_CONTEXT_INPUT_INVALID = "context_input_invalid"
+FAILURE_CONTEXT_PACKET_FORBIDDEN = "context_packet_forbidden"
+
+CONTEXT_INPUT_FAILURE_CLASSES = frozenset({
+    FAILURE_CONTEXT_INPUT_MISSING,
+    FAILURE_CONTEXT_INPUT_INVALID,
+    FAILURE_CONTEXT_PACKET_FORBIDDEN,
+})
+#: Transient network/DNS outage evidence (e.g. API ENOTFOUND during a host
+#: sleep or connectivity outage). Retryable infrastructure evidence, not an
+#: agent failure; automatic recovery must not burn the step wake budget.
+FAILURE_NETWORK_OUTAGE = "network_outage"
 
 #: Provider limit failures that automatic recovery must not retry.
 PROVIDER_LIMIT_FAILURE_CLASSES = frozenset({
@@ -76,6 +92,25 @@ _RATE_LIMIT_PATTERNS = (
     re.compile(r"\bresource[_\s-]?exhausted\b", re.IGNORECASE),
 )
 
+# Transient DNS/connectivity failures. Kept narrow: strong resolver/socket
+# markers only, so ordinary test assertions or agent prose do not relabel a
+# real agent failure as an outage.
+_OUTAGE_PATTERNS = (
+    re.compile(
+        r"\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|"
+        r"ECONNREFUSED|ECONNRESET|ETIMEDOUT)\b", re.IGNORECASE),
+    re.compile(r"\bgetaddrinfo\b", re.IGNORECASE),
+    re.compile(r"\b(?:network|host)\s+(?:is\s+)?unreachable\b",
+               re.IGNORECASE),
+    re.compile(r"\btemporary failure in name resolution\b", re.IGNORECASE),
+    re.compile(r"\bcould not resolve host\b", re.IGNORECASE),
+    re.compile(r"\bsocket hang up\b", re.IGNORECASE),
+    re.compile(r"\bconnection\s+(?:reset\s+by\s+peer|timed\s+out)\b",
+               re.IGNORECASE),
+    re.compile(r"\bdns\s+(?:lookup|resolution)\s+(?:failed|error)\b",
+               re.IGNORECASE),
+)
+
 
 def _evidence_text(log_tail: str | None,
                    structured_evidence: Any = None) -> str:
@@ -99,6 +134,26 @@ def _evidence_text(log_tail: str | None,
     return "\n".join(parts)[-MAX_EVIDENCE_CHARS:]
 
 
+def context_packet_failure_class(error: BaseException | None) -> str | None:
+    """Return the deterministic context/input failure class for ``error``.
+
+    These errors describe missing/invalid data or configuration rather than a
+    transient delivery fault; retrying them cannot succeed until an operator
+    or upstream step provides the missing input.
+    """
+    if error is None:
+        return None
+    from . import context_packet
+
+    if isinstance(error, context_packet.MissingRequiredInput):
+        return FAILURE_CONTEXT_INPUT_MISSING
+    if isinstance(error, context_packet.InvalidContextAddress):
+        return FAILURE_CONTEXT_INPUT_INVALID
+    if isinstance(error, context_packet.ForbiddenBlockIncluded):
+        return FAILURE_CONTEXT_PACKET_FORBIDDEN
+    return None
+
+
 def provider_limit_failure(log_tail: str | None,
                            structured_evidence: Any = None) -> str | None:
     """Return the provider-limit class carried by run evidence, if any.
@@ -117,6 +172,15 @@ def provider_limit_failure(log_tail: str | None,
     return None
 
 
+def network_outage_failure(log_tail: str | None,
+                           structured_evidence: Any = None) -> str | None:
+    """Return ``network_outage`` when run evidence shows DNS/socket failure."""
+    evidence = _evidence_text(log_tail, structured_evidence)
+    if any(pattern.search(evidence) for pattern in _OUTAGE_PATTERNS):
+        return FAILURE_NETWORK_OUTAGE
+    return None
+
+
 def classify_failure(exit_code: int | None, *,
                      explicit: str | None = None,
                      log_tail: str | None = None,
@@ -131,11 +195,15 @@ def classify_failure(exit_code: int | None, *,
     preserved.
     """
     explicit = str(explicit) if explicit else ""
-    if explicit and not explicit.startswith("agent_exit_"):
+    if (explicit and not explicit.startswith("agent_exit_")
+            and explicit != "agent_error"):
         return explicit
     provider_limit = provider_limit_failure(log_tail, structured_evidence)
     if provider_limit is not None:
         return provider_limit
+    outage = network_outage_failure(log_tail, structured_evidence)
+    if outage is not None:
+        return outage
     if explicit:
         return explicit
     if exit_code is None:

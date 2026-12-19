@@ -179,12 +179,14 @@ def test_warm_task_delivery_uses_delta_only(tmp_path, monkeypatch):
         mgr.shutdown()
 
 
-def test_warm_task_delivery_generic_flag_off_keeps_full_prompt(
+def test_warm_task_delivery_removed_generic_flag_stays_canonical_delta(
         tmp_path, monkeypatch):
-    """#373 回滚路径：关闭 WARM_DELTA_GENERIC 恢复旧的完整 prompt 投递。"""
+    """#482/#494: removed rollback flags are rejected and delivery stays delta."""
+    from anvil import config_registry
     from anvil.services.daemon_common import _Queued
 
-    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", False)
+    with pytest.raises(config_registry.ConfigValidationError):
+        config_registry.validate_env({"ANVIL_WARM_DELTA_GENERIC": "0"})
     conn, mgr, run, r, spec = _warm_task_env(tmp_path, monkeypatch)
     try:
         item = _Queued(
@@ -192,7 +194,11 @@ def test_warm_task_delivery_generic_flag_off_keeps_full_prompt(
             task_id="T1", spec=spec, wake_note="WAKENOTE 增量唤醒")
         assert mgr._send_locked(conn, r, item) is True
         sent = r.proc.stdin.getvalue().decode("utf-8")
-        assert "GENERICTASK 完整任务说明与协议" in sent
+        assert "WAKENOTE 增量唤醒" in sent
+        assert "GENERICTASK 完整任务说明与协议" not in sent
+        rows = conn.execute(
+            "SELECT kind FROM context_manifests ORDER BY id").fetchall()
+        assert [row["kind"] for row in rows] == ["context_packet"]
     finally:
         conn.close()
         mgr.shutdown()
@@ -458,26 +464,38 @@ def _send_item(run_id, task_id, spec, *, text="QUEUEDBODY",
         wake_note=wake_note)
 
 
-def test_queue_blocked_context_packet_fallback_writes_single_manifest(
+def test_queue_blocked_context_packet_fails_closed_without_legacy_fallback(
         tmp_path, monkeypatch):
-    """冷唤醒必选输入缺失回退 legacy 时，一次投递只落一条 manifest。"""
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", True)
-    conn, mgr, _run_id, r, spec, task_id, _slice_id = _context_send_env(
+    """冷唤醒必选输入缺失直接阻塞：不回退 legacy、不写 stdin，仅落一条 blocked manifest。"""
+    from anvil.services import context_packet
+
+    conn, mgr, run_id, r, spec, task_id, _slice_id = _context_send_env(
         tmp_path, monkeypatch, run_id="R-BLOCK", cic_pending=True,
-        with_workflow=False)
+        stage="planning", with_workflow=False)
+    conn.execute(
+        "UPDATE tasks SET clarification_status='none', intent_brief_json=NULL "
+        "WHERE id=?", (task_id,))
+    conn.commit()
     try:
         item = _send_item(
-            None, task_id, spec, slice_id="S-MISSING", text="BODY-BLOCKED")
-        assert mgr._send_locked(conn, r, item) is True
+            run_id, task_id, spec, text="BODY-BLOCKED", stage="planning")
+        with pytest.raises(context_packet.MissingRequiredInput) as exc:
+            mgr._send_locked(conn, r, item)
+        assert "intent_brief" in str(exc.value)
         rows = conn.execute(
-            "SELECT kind FROM context_manifests ORDER BY id").fetchall()
+            "SELECT kind, delivery_status, missing_required_json "
+            "FROM context_manifests ORDER BY id").fetchall()
         assert len(rows) == 1
-        assert rows[0]["kind"] == "cic"
+        assert rows[0]["kind"] == "context_packet"
+        assert rows[0]["delivery_status"] == "blocked"
+        assert "intent_brief" in rows[0]["missing_required_json"]
+        assert r.proc.stdin.getvalue() == b""
         audit = conn.execute(
             "SELECT payload_json FROM audit "
             "WHERE action='context_packet.blocked'").fetchone()
         assert audit is not None
-        assert "slice_contract" in audit["payload_json"]
+        assert "intent_brief" in audit["payload_json"]
+        assert "retry" in audit["payload_json"].lower()
     finally:
         conn.close()
         mgr.shutdown()
@@ -499,10 +517,11 @@ def test_queue_builds_via_context_delivery_facade_and_applies_ack(
         def fake_build(self, conn_, request):
             calls.append(request)
             return cd.ContextDeliveryResult(
-                path=cd.PATH_LEGACY,
+                path=cd.PATH_CONTEXT_PACKET,
                 rendered_text="FACADE-PREFIX\n",
                 manifest=cd.ManifestResult(
-                    id=77, status="recorded", kind="legacy"),
+                    id=77, status="recorded", kind="context_packet",
+                    delivery_status="delivered"),
                 handoff=cd.HandoffAcknowledgement(
                     injected=True, pending=True, selected_ids=(41, 42)),
                 warm=False,
@@ -524,7 +543,7 @@ def test_queue_builds_via_context_delivery_facade_and_applies_ack(
         assert r.cic_pending is False
         sent = r.proc.stdin.getvalue().decode("utf-8")
         assert "FACADE-PREFIX" in sent
-        assert "BODY-UNIT" in sent
+        assert "BODY-UNIT" not in sent
         assert conn.execute(
             "SELECT COUNT(*) AS n FROM context_manifests").fetchone()["n"] == 0
         assert r.handoff_pending == ""
@@ -537,61 +556,35 @@ def test_queue_builds_via_context_delivery_facade_and_applies_ack(
 @pytest.mark.parametrize("case", [
     pytest.param(
         dict(
-            id="cold-legacy-assembler-flag-off",
-            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": False},
+            id="cold-planning",
             cic_pending=True, stage="planning", with_workflow=False,
-            manifest="cic",
-            markers=["当前任务 ID：T1", "QUEUEDBODY-UNIQUE"],
-        ), id="cold-legacy"),
-    pytest.param(
-        dict(
-            id="cold-assembler",
-            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": True},
-            cic_pending=True, stage="planning", with_workflow=False,
-            run_wake="WAKENOTE-PATH", manifest="packet",
+            run_wake="WAKENOTE-PATH",
             markers=["WAKENOTE-PATH"], absent=["QUEUEDBODY-UNIQUE"],
-        ), id="cold-assembler"),
+        ), id="cold-planning"),
     pytest.param(
         dict(
-            id="cold-context-packet",
-            flags={"CONTEXT_PACKET_V18X": True, "CONTEXT_ASSEMBLER_V2": True},
+            id="cold-slice",
             cic_pending=True, stage="work", with_workflow=True,
-            run_wake="WAKENOTE-PCKT", manifest="context_packet",
+            run_wake="WAKENOTE-PCKT",
             markers=["flat slice"], absent=["QUEUEDBODY-UNIQUE"],
-        ), id="cold-context-packet"),
+        ), id="cold-slice"),
     pytest.param(
         dict(
-            id="warm-assembler-delta",
-            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": True,
-                   "WARM_DELTA_GENERIC": True},
+            id="warm-generic-task",
             cic_pending=False, native="sess-warm", stage="task",
             with_workflow=False, run_wake="WAKENOTE-WARM",
-            manifest="packet",
             markers=["WAKENOTE-WARM"], absent=["QUEUEDBODY-UNIQUE"],
-        ), id="warm-assembler-delta"),
+        ), id="warm-generic-task"),
     pytest.param(
         dict(
-            id="warm-legacy-generic-off",
-            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": True,
-                   "WARM_DELTA_GENERIC": False},
-            cic_pending=False, native="sess-warm", stage="task",
-            with_workflow=False, run_wake="WAKENOTE-LEG",
-            manifest="legacy",
-            markers=["QUEUEDBODY-UNIQUE", "当前任务 ID：T1"],
-        ), id="warm-legacy-generic-off"),
-    pytest.param(
-        dict(
-            id="warm-context-packet",
-            flags={"CONTEXT_PACKET_V18X": True, "CONTEXT_ASSEMBLER_V2": True},
+            id="warm-slice",
             cic_pending=False, native="sess-warm", stage="work",
             with_workflow=True, run_wake="WAKENOTE-PWARM",
-            manifest="context_packet",
             markers=["WAKENOTE-PWARM"], absent=["QUEUEDBODY-UNIQUE"],
-        ), id="warm-context-packet"),
+        ), id="warm-slice"),
 ])
-def test_queue_three_builder_paths_and_flags(tmp_path, monkeypatch, case):
-    for key, value in case.get("flags", {}).items():
-        monkeypatch.setattr(config, key, value)
+def test_queue_canonical_context_paths_ignore_legacy_flags(
+        tmp_path, monkeypatch, case):
     conn, mgr, run_id, r, spec, task_id, slice_id = _context_send_env(
         tmp_path, monkeypatch, run_id="R-PATH",
         cic_pending=case["cic_pending"],
@@ -609,7 +602,7 @@ def test_queue_three_builder_paths_and_flags(tmp_path, monkeypatch, case):
         sent = r.proc.stdin.getvalue().decode("utf-8")
         kinds = [row["kind"] for row in conn.execute(
             "SELECT kind FROM context_manifests ORDER BY id").fetchall()]
-        assert kinds == [case["manifest"]]
+        assert kinds == ["context_packet"]
         for marker in case["markers"]:
             assert marker in sent
         for marker in case.get("absent", []):
@@ -623,45 +616,29 @@ def test_queue_three_builder_paths_and_flags(tmp_path, monkeypatch, case):
 @pytest.mark.parametrize("case", [
     pytest.param(
         dict(
-            id="legacy-cold",
-            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": False},
+            id="cold-planning",
             cic_pending=True, stage="planning", with_workflow=False,
-            manifest="cic",
-        ), id="legacy-cold"),
+        ), id="cold-planning"),
     pytest.param(
         dict(
-            id="legacy-warm",
-            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": False},
+            id="warm-task",
             cic_pending=False, native="sess-warm", stage="task",
-            with_workflow=False, manifest="legacy",
-        ), id="legacy-warm"),
+            with_workflow=False,
+        ), id="warm-task"),
     pytest.param(
         dict(
-            id="assembler-warm",
-            flags={"CONTEXT_PACKET_V18X": False, "CONTEXT_ASSEMBLER_V2": True,
-                   "WARM_DELTA_GENERIC": True},
-            cic_pending=False, native="sess-warm", stage="task",
-            with_workflow=False, manifest="packet",
-        ), id="assembler-warm"),
-    pytest.param(
-        dict(
-            id="context-packet-warm",
-            flags={"CONTEXT_PACKET_V18X": True},
+            id="warm-slice",
             cic_pending=False, native="sess-warm", stage="work",
-            with_workflow=True, manifest="context_packet",
-        ), id="context-packet-warm"),
+            with_workflow=True,
+        ), id="warm-slice"),
     pytest.param(
         dict(
-            id="context-packet-cold",
-            flags={"CONTEXT_PACKET_V18X": True},
+            id="cold-slice",
             cic_pending=True, stage="work", with_workflow=True,
-            manifest="context_packet",
-        ), id="context-packet-cold"),
+        ), id="cold-slice"),
 ])
 def test_queue_handoff_injected_exactly_once_across_paths(
         tmp_path, monkeypatch, case):
-    for key, value in case.get("flags", {}).items():
-        monkeypatch.setattr(config, key, value)
     conn, mgr, run_id, r, spec, task_id, slice_id = _context_send_env(
         tmp_path, monkeypatch, run_id="R-HANDOFF",
         cic_pending=case["cic_pending"],
@@ -682,7 +659,7 @@ def test_queue_handoff_injected_exactly_once_across_paths(
         assert "HANDOFFUNIQUE" in sent
         kinds = [row["kind"] for row in conn.execute(
             "SELECT kind FROM context_manifests ORDER BY id").fetchall()]
-        assert kinds == [case["manifest"]]
+        assert kinds == ["context_packet"]
         assert r.handoff_pending == ""
     finally:
         conn.close()
@@ -700,9 +677,6 @@ def _comment_ids(conn, task_id):
 
 def test_queue_ack_advances_cursor_and_clears_pending_after_accept(
         tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", False)
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", True)
-    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", True)
     conn, mgr, run_id, r, spec, task_id, _slice_id = _context_send_env(
         tmp_path, monkeypatch, run_id="R-ACK-OK", cic_pending=False,
         native_session_id="sess-warm", stage="task", with_workflow=False,
@@ -739,9 +713,6 @@ def test_queue_failed_delivery_keeps_handoff_pending_and_cursor(
         tmp_path, monkeypatch):
     from anvil.services.daemon_common import _DeliveryError
 
-    monkeypatch.setattr(config, "CONTEXT_PACKET_V18X", False)
-    monkeypatch.setattr(config, "CONTEXT_ASSEMBLER_V2", True)
-    monkeypatch.setattr(config, "WARM_DELTA_GENERIC", True)
     conn, mgr, run_id, r, spec, task_id, _slice_id = _context_send_env(
         tmp_path, monkeypatch, run_id="R-ACK-FAIL", cic_pending=False,
         native_session_id="sess-warm", stage="task", with_workflow=False,
@@ -781,6 +752,62 @@ def test_queue_failed_delivery_keeps_handoff_pending_and_cursor(
             (r.role, r.context_key)).fetchone()
         assert slot is not None
         assert int(slot["last_seen_activity_id"] or 0) == 0
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+def test_rework_attempt_delivery_forces_fresh_with_handoff_and_packet(
+        tmp_path, monkeypatch):
+    """#481: a rework Attempt never resumes the Slice's old native session."""
+    from anvil.services import context_delivery as cd
+    from anvil.util import now_iso
+
+    conn, mgr, run_id, r, spec, task_id, slice_id = _context_send_env(
+        tmp_path, monkeypatch, run_id="R-REWORK", cic_pending=False,
+        native_session_id="sess-old", stage="work")
+    try:
+        conn.execute(
+            "INSERT INTO rework_packets (packet_id, task_id, workflow_id, "
+            "round, human_feedback, created_at) VALUES "
+            "('P-REWORK', ?, (SELECT workflow_id FROM runs WHERE id=?), 1, "
+            "'修复登录绕过', ?)",
+            (task_id, run_id, now_iso()))
+        conn.execute(
+            "UPDATE runs SET rework_packet_id='P-REWORK', "
+            "requested_session_mode='fresh_with_handoff' WHERE id=?",
+            (run_id,))
+        conn.commit()
+        assert mgr._run_forces_fresh(conn, run_id) is True
+        calls = []
+
+        def fake_build(self, conn_, request):
+            calls.append(request)
+            return cd.ContextDeliveryResult(
+                path=cd.PATH_CONTEXT_PACKET,
+                rendered_text="FRESH-REWORK-PREFIX\n",
+                manifest=cd.ManifestResult(
+                    id=88, status="recorded", kind="context_packet",
+                    delivery_status="delivered"),
+                handoff=cd.HandoffAcknowledgement(injected=True, pending=False),
+                warm=False,
+            )
+
+        monkeypatch.setattr(cd.ContextDelivery, "build", fake_build)
+        item = _send_item(run_id, task_id, spec, text="QUEUEDBODY",
+                          slice_id=slice_id, stage="work")
+        assert mgr._send_locked(conn, r, item) is True
+        assert len(calls) == 1
+        request = calls[0]
+        assert request.native_session_id is None
+        assert request.cic_pending is True
+        assert request.requested_session_mode == "fresh_with_handoff"
+        assert request.actual_session_mode == "fresh_with_handoff"
+        assert "ReworkPacket" in request.handoff
+        assert "修复登录绕过" in request.handoff
+        sent = r.proc.stdin.getvalue().decode("utf-8")
+        assert "FRESH-REWORK-PREFIX" in sent
+        assert "QUEUEDBODY" not in sent
     finally:
         conn.close()
         mgr.shutdown()

@@ -273,7 +273,7 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
    （见 Q29）；
 2. 退避：`ANVIL_AUTO_RECOVER_BACKOFF_SECONDS` 起，逐次 ×2，封顶
    `ANVIL_AUTO_RECOVER_MAX_BACKOFF_SECONDS`；
-3. 默认最多 `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS`（10）次；耗尽后步骤标记失败，
+3. 默认最多 `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS`（3）次；耗尽后步骤标记失败，
    只写一条**非阻塞 comment**，不产生待回复的 `@human`；
 4. 重跑时步骤提示会带“上次失败原因”，帮助 agent 避免重复踩坑；
 5. 人工确认点（评审、gate、审批、决策僵局）不受影响，仍走 HITL；
@@ -311,17 +311,22 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
 
 **工作流停在 approved 之后，下一步不激活**
 
-先运行 `anvil step show <workflow-id>`；每个 `pending` 步骤下方会列出未激活原因：
+先运行 `anvil workflow explain <workflow-id>`（或 `anvil step show <workflow-id>` / `anvil slice list <workflow-id>`）；
+每个 `pending` Slice 下方会列出派生的 `blocked_reason`（固定词表，不落库；完整模型见
+[docs/state-machine.md](state-machine.md)）：
 
-| 原因 | 处理 |
+| Blocked(reason) | 含义与处理 |
 |---|---|
-| `dependency=<step>:<status>` | 上游未 approved/skipped；先完成或修复上游 |
-| `retry_backoff_until=...` | 自动恢复退避中；等到时间或人工重试该步骤 |
-| `role_busy_step=<step>:<status>` | 同角色还有 running/submitted 步骤；等其结束/审批 |
-| `active_run=<run>:created/projecting/running` | 该角色有其它活跃 run（可能僵尸）；等 run 结束或清理 |
-| `lease_held=...` | 旧步骤 lease 未释放；等 TTL 到期或人工释放 |
-| `governance=...` | 全场冻结、Token 预算或并发闸门；先解除限制 |
-| `ready` | 依赖与闸门都满足；检查 scheduler 是否在运行（5s 内应派发） |
+| `dependency` | 上游依赖尚未 approved/skipped（含缺失依赖）；先完成或修复上游 |
+| `failed_dependency` | 直接或传递依赖处于 failed/rejected；先恢复失败 Slice 或重新规划 |
+| `lane_barrier` | 同 Lane 前序 Cycle 的 Slice 未完成或失败恢复中；等待恢复/重试完成 |
+| `cycle_gate` | Cycle 级 `blocked_by` 上游 Cycle 尚有未完成 Slice；等待上游 Cycle |
+| `retry_backoff` | `next_retry_at` 退避未到期；等到时间或人工重试 |
+| `awaiting_human` | 等待 human 决策/门禁（Wait Catalog 单一来源）；到收件箱处理 |
+| `role_busy` | 同一角色已有活跃执行（容量默认 1）；等待或调整角色并发容量 |
+| `runtime_busy` | 运行时/系统容量或熔断占用；等待或恢复运行时熔断 |
+| `budget` | 运行/步骤/唤醒预算耗尽；提高预算或拆分 Slice |
+| `ready`（非枚举值，`blocked=false`） | 依赖与闸门都满足；检查 scheduler 是否在运行（进入容量分配后派发） |
 
 **`request too large (max 32mb)`**
 
@@ -361,7 +366,7 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
 | `ANVIL_CIC_RESET_RATIO` | 轮次结束时换会话的阈值比例 |
 | `ANVIL_CONTEXT_RESET_MAX_RETRIES` | 单 run 上下文溢出的自动重投次数上限 |
 | `ANVIL_AUTO_RECOVER` | `1` 时技术性失败自动退避重试；`0` 关闭 |
-| `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS` | 单步骤自动恢复次数上限（默认 10） |
+| `ANVIL_AUTO_RECOVER_MAX_ATTEMPTS` | 单步骤自动恢复次数上限（默认 3） |
 | `ANVIL_AUTO_RECOVER_BACKOFF_SECONDS` | 首次退避秒数（默认 120，之后指数增长） |
 | `ANVIL_AUTO_RECOVER_MAX_BACKOFF_SECONDS` | 退避上限（默认 1800 秒） |
 | `ANVIL_RUN_PHASE_STALL_SECONDS` | run 卡在 `projecting` 的重投宽限期 |
@@ -453,8 +458,8 @@ ORDER BY id DESC LIMIT 10;
 
 它们没有 `roles` 行、没有 `data/agents/<slug>/` home、没有 session/run，不会消耗 token。
 前端时间线显示“工作流引擎”/“系统”；系统通知属于 L4，**不进入 `/inbox` items**
-（v1.87.7 起），保留在 `/human-todos`、时间线与审计中；只有 `@human --need-reply` /
-`--decision` 等需要人决策的内容进入收件箱。
+（v1.87.7 起），保留在 `/human-todos`、时间线与审计中；只有真实 gating 的
+`@human --need-reply` / `--decision` 等需要人决策的内容进入收件箱。
 
 - 2026-10-23 起，`workflow` / `system` / `human` 是**保留 slug**：不能创建为角色；
   即使历史数据里有同名 role 行，`@workflow` / `@system` 也不会唤醒。
@@ -620,9 +625,12 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   的 `@human`、SLA 提醒、系统通知等 L4 **不再出现在 `/inbox` items**，`notice_count`
   恒为 0；它们仍保留在 `/human-todos`（可按 `kind=l4_notice` 查询/已阅）、时间线与审计中。
   这不是丢数据，也不需要刷新修复。
-- `@human --decision/--need-reply`、显式 workflow gate/decision 步骤、`accepts_task`
-  验收步骤等正式决策请求仍是收件箱条目（`in_review` 期间 `--need-reply` 也保留）；
-  普通评审说明（默认仅通知，无 `--need-reply`/`--decision`）不进入收件箱，只保留在
+- `@human --decision`、真实 gating 的 `@human --need-reply`、显式 workflow gate/
+  decision 步骤等正式决策请求仍是收件箱条目（`in_review`
+  期间真实 gating 的 `--need-reply` 也保留）；执行期**非 gating** 的 `--need-reply`
+  会按打断治理降级为通知/本地恢复（409 提示重试）或角色协商（409 提示 @ 责任角色），
+  不生成阻塞待办；简报确认、Workflow 草案审批、最终评审与真实风险门是 L1 human-only，
+  永不降级。普通评审说明（默认仅通知，无需要回复的请求）不进入收件箱，只保留在
   任务时间线。任务进入 `in_review` 后，最终评审 / 问题板最终汇总卡仍是该任务的主要
   收件箱待办，但显式决策请求不与之合并。
 - 以下情况会自动隐藏：
@@ -721,8 +729,8 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   步骤缺收件箱升级卡、resume 后等待态异常释放。
 - v1.87.3 起：
   - 无步骤 run 创建统一走准入（并发/角色/runtime guard + 配额熔断；
-    provider 限流熔断即使 `ANVIL_DISPATCH_CIRCUIT_BREAKER=0` 也会阻止 workflow /
-    mention / reply 派发，transient 策略仍保持 shadow 兼容）；
+    provider 限流熔断与 transient 退避/熔断都会阻止 workflow / mention / reply 派发；
+    v1.88.0 起 shadow 开关已移除，全部非 allow 决策强制生效）；
   - queued run 只有真正投递后才标记 `running`；active task 上的
     `suspended/idle` 无步骤 run 超过 `ANVIL_SUSPENDED_IDLE_RUN_TTL_SECONDS`
     （默认 24h）会被终态化为 `abandoned`，不碰 `waiting_human`/step/clarify；

@@ -35,7 +35,9 @@ from .api import (
 )
 from .db import PoolTimeoutError, close_pool, connect, open_conn
 from .deps import close_request_conn, token_is_valid
+from .api.errors import error_body, install_error_handlers
 from .services import background_jobs as background_jobs_service
+from .services import cycle_split_plan as cycle_split_plan_service
 from .services import daemon as daemon_service
 from .services import eval_runner as eval_runner_service
 from .services import features as features_service
@@ -48,7 +50,6 @@ from .services import roles as roles_service
 from .services import runs as runs_service
 from .services import sandbox as sandbox_service
 from .services import sandbox_worker as sandbox_worker_service
-from .services import templates as template_service
 from .graph import build_graph, get_checkpointer
 from .graph.orchestrator import Orchestrator
 from .logging_setup import AccessLogMiddleware, setup_logging
@@ -176,7 +177,13 @@ def _cleanup_orphans(conn) -> None:
         "SELECT id FROM workflows WHERE task_id NOT IN (SELECT id FROM tasks)"
     ).fetchall()
     for wf in orphan_wfs:
-        conn.execute("DELETE FROM workflow_steps WHERE workflow_id=?", (wf["id"],))
+        for table in ("workflow_steps", "workflow_slices", "workflow_nodes",
+                      "work_item_edges"):
+            try:
+                conn.execute(
+                    f"DELETE FROM {table} WHERE workflow_id=?", (wf["id"],))
+            except Exception:  # noqa: BLE001 - additive tables may be absent
+                pass
         conn.execute("DELETE FROM workflows WHERE id=?", (wf["id"],))
     for table in ("task_deps", "task_assignees", "task_role_claims", "task_knowledge_repos",
                   "task_reviewers", "task_finding_boards", "task_findings",
@@ -239,14 +246,17 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
                     loopback = host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
                     if not config.AUTH_TOKEN and not loopback:
                         return JSONResponse(
-                            {"detail": "remote access requires ANVIL_AUTH_TOKEN"},
+                            error_body(
+                                403, "remote access requires ANVIL_AUTH_TOKEN"),
                             status_code=403,
                         )
                     token = request.headers.get("X-Anvil-Session")
                     if not token and path == "/api/v1/events":
                         token = request.query_params.get("token")
                     if not token:
-                        return JSONResponse({"detail": "missing X-Anvil-Session"}, status_code=401)
+                        return JSONResponse(
+                            error_body(401, "missing X-Anvil-Session"),
+                            status_code=401)
                     # Token validation queries the session table; run it in the
                     # request threadpool so a DB-pool wait never blocks the event
                     # loop (and every other coroutine on it).
@@ -254,13 +264,16 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
                         valid = await run_in_threadpool(
                             token_is_valid, request, token)
                     except PoolTimeoutError as exc:
+                        detail = str(exc) or "database busy; retry shortly"
                         return JSONResponse(
-                            {"detail": str(exc) or "database busy; retry shortly"},
+                            error_body(503, detail),
                             status_code=503,
                             headers={"Retry-After": "1"},
                         )
                     if not valid:
-                        return JSONResponse({"detail": "invalid X-Anvil-Session"}, status_code=401)
+                        return JSONResponse(
+                            error_body(401, "invalid X-Anvil-Session"),
+                            status_code=401)
             return await call_next(request)
         finally:
             # 请求级连接由鉴权首次打开、get_db 复用，响应结束后归还连接池。
@@ -333,6 +346,12 @@ def create_app(
     避免依赖进程级 `daemon_service.get_manager()` 或启动真实后台线程。
     """
     cfg = cfg or {}
+    try:
+        profile = config.validate_config()
+    except Exception as exc:  # ConfigValidationError: fail closed at startup
+        logger.error("configuration validation failed: %s", exc)
+        raise
+    logger.info("anvil config profile=%s", profile)
     path = _db_path(cfg.get("db_url"))
     graph_db_path = _graph_db_path(path)
     if path != ":memory:":
@@ -353,13 +372,6 @@ def create_app(
     _init = connect(path)
     # 功能开关覆盖持久化在 settings；每次启动重新应用到 config。
     features_service.apply_overrides(_init)
-    # #293: built-in audit acceptance template is installed only while the
-    # flag is on, so flag-off deployments start with the same templates as before.
-    # A malformed/legacy DB must not prevent the server from starting.
-    try:
-        template_service.ensure_builtin_templates(_init)
-    except Exception:  # noqa: BLE001
-        logger.exception("failed to install built-in acceptance template")
     ledger_service.backfill_once(_init)
     # v1.84: materialise mention deliveries for legacy activities (idempotent).
     mentions_service.backfill(_init)
@@ -369,6 +381,17 @@ def create_app(
     # migrations so missing tables are never silently degraded.
     from .services import clarification as clarification_service
     clarification_service.backfill_ledger_once(_init)
+    # #495: repair pre-fix runtime Split Plans through the canonical service
+    # writer (marker-guarded, idempotent; db/ only owns schema/bootstrap).
+    try:
+        cycle_split_plan_service.ensure_runtime_split_plans(_init)
+        _init.commit()
+    except Exception:  # noqa: BLE001 —— repair retries on next startup
+        logger.exception("startup runtime split plan repair failed")
+        try:
+            _init.rollback()
+        except Exception:  # noqa: BLE001
+            pass
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)
     # #452: 启动时一次幂等孤儿清理（checkpoint 线程、workspace/run home/日志/
@@ -465,8 +488,12 @@ def create_app(
         def _on_project(role: str, run_id: str, task_id: str | None,
                         workspace_path: str | None, memo=None) -> None:
             """实际投递前投影当前任务（延迟投影）；memo 与上下文包共享。"""
+            from pathlib import Path
             from .graph import nodes as graph_nodes
-            graph_nodes.project_run_by_path(path, run_id, memo=memo)
+            missing = bool(workspace_path) and not (
+                Path(workspace_path) / ".mcp.json").is_file()
+            graph_nodes.project_run_by_path(
+                path, run_id, memo=memo, force=missing)
         role_daemon.on_project = _on_project
 
         def _on_render(run_id: str) -> str | None:
@@ -552,6 +579,7 @@ def create_app(
         close_pool(path)
 
     app = FastAPI(title="Anvil", version=VERSION, lifespan=lifespan)
+    install_error_handlers(app)
     app.state.db_path = path
     app.state.test_auth = test_auth
     app.state.auth_token = config.AUTH_TOKEN
@@ -571,14 +599,17 @@ def create_app(
     if bg_manager is not None and hasattr(bg_manager, "set_runtime_provider"):
         bg_manager.set_runtime_provider(lambda: app.state)
     app.state.background_jobs = bg_manager
+    if scheduler is not None and hasattr(scheduler, "background_jobs"):
+        scheduler.background_jobs = bg_manager
 
     @app.exception_handler(PoolTimeoutError)
     async def _db_pool_timeout_handler(
             request: Request, exc: PoolTimeoutError) -> JSONResponse:
         # The pool now waits only briefly by default; surface saturation as a
         # retryable 503 instead of a multi-second hang that ends in a 500.
+        detail = str(exc) or "database busy; retry shortly"
         return JSONResponse(
-            {"detail": str(exc) or "database busy; retry shortly"},
+            error_body(503, detail),
             status_code=503,
             headers={"Retry-After": "1"},
         )

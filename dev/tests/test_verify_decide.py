@@ -164,7 +164,9 @@ def _scope(conn, wid, spec):
 
 
 def _submit(conn, wid, step_id, role):
-    wf_service.submit_step(conn, wid, step_id, role, "done")
+    wf_service.submit_step(
+        conn, wid, step_id, role, "done",
+        evidence=[{"kind": "file", "ref": STUB_FILE}])
 
 
 def _to_verify2(conn, wid, spec):

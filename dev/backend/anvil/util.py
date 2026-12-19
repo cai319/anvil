@@ -103,6 +103,12 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
+def hid(prefix: str, *parts: object) -> str:
+    """Deterministic short id: ``prefix`` + sha1 of the pipe-joined parts."""
+    raw = "|".join(str(part or "") for part in parts)
+    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+
+
 _AGENT_SECRET_ENV_KEYS = {
     "ANVIL_AUTH_TOKEN", "ANVIL_AUTH_TOKEN_FILE", "ANVIL_TEST_AUTH",
     "ANVIL_HUMAN_TOKEN", "ANVIL_SESSION",

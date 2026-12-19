@@ -10,6 +10,7 @@ import json
 import sqlite3
 
 from .constants import _add_column, _has_column
+from ..util import hid as _hid
 
 
 _EVIDENCE_SCHEMA = (
@@ -104,9 +105,6 @@ def ensure_evidence_expand(conn: sqlite3.Connection) -> None:
     _add_column(conn, "workflow_steps", "candidate_version_id TEXT")
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def shadow_candidate_version(conn: sqlite3.Connection, *,

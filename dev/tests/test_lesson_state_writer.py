@@ -18,6 +18,7 @@ from tests.lesson_fixtures import LESSON_FIELDS
 def conn(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(config, "REPOS_DIR", tmp_path / "repos")
+    monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "shadow")
     c = connect(str(tmp_path / "lessons.db"))
     yield c
     c.close()

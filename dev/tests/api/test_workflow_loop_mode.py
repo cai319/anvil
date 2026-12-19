@@ -101,6 +101,15 @@ async def _task(client, tid: str) -> None:
     assert r.status_code in (200, 201), r.text
 
 
+def _evidence(tid: str) -> list[dict]:
+    from anvil.services import task_workspace
+    ref = ".anvil/evidence.md"
+    target = task_workspace.path_for(tid) / ref
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("evidence", encoding="utf-8")
+    return [{"kind": "file", "ref": ref}]
+
+
 def _scheduler_advance(app) -> None:
     conn = open_conn(app.state.db_path)
     try:
@@ -156,6 +165,7 @@ async def test_loop_step_expands_to_header_and_slices(client, app):
     # loops：1 个，聚合 3 个 cycle 与 body 逻辑步骤。
     assert body["loops"] == [{
         "loop_item_id": "deliver",
+        "title": "交付循环",
         "kind": None,
         "parent_loop_item_id": None,
         "depth": 0,
@@ -165,7 +175,41 @@ async def test_loop_step_expands_to_header_and_slices(client, app):
         "concurrency": "serial",
         "slice_count": 6,
         "done_count": 0,
+        "ever_done_count": 0,
+        "rework_in_progress_count": 0,
+        "rework_round": 0,
         "pending_decision_count": 0,
+        "evidence_remediation_count": 0,
+        "evidence_remediation_in_progress": False,
+        "evidence_remediation_round": 0,
+        "evidence_remediation_strategy": None,
+        "evidence_remediation_next_at": None,
+        "evidence_remediation_target_slice_ids": [],
+        "context_remediation_count": 0,
+        "context_remediation_in_progress": False,
+        "context_remediation_round": 0,
+        "context_remediation_strategy": None,
+        "context_remediation_next_at": None,
+        "context_remediation_target_slice_ids": [],
+        "attention_cycle_keys": [],
+        "active_cycle_keys": [],
+        "attention_cycle_count": 0,
+        "active_cycle_count": 0,
+        "failed_cycle_keys": [],
+        "retrying_cycle_keys": [],
+        "lane_queued_cycle_keys": [],
+        "rework_cycle_keys": [],
+        "running_cycle_keys": [],
+        "ready_cycle_keys": ["c1"],
+        "failed_cycle_count": 0,
+        "retrying_cycle_count": 0,
+        "lane_queued_cycle_count": 0,
+        "rework_cycle_count": 0,
+        "running_cycle_count": 0,
+        "ready_cycle_count": 1,
+        "ready_slice_count": 1,
+        "parallel_capable": False,
+        "blocked_predecessors": [],
     }]
 
 
@@ -184,6 +228,7 @@ async def test_loop_slices_run_serially_and_header_completes(client, app):
         "implement": "developer",
         "test": "tester",
     }
+    evidence = _evidence("T-LOOP-RUN")
     for step_id in expected:
         _scheduler_advance(app)
         body = await _slices(client, wf["id"])
@@ -193,7 +238,7 @@ async def test_loop_slices_run_serially_and_header_completes(client, app):
         r = await client.post(
             f"/api/v1/workflows/{wf['id']}/steps/{step_id}/submit",
             headers=auth_headers(roles[body_step]),
-            json={"summary": f"{step_id} 完成"})
+            json={"summary": f"{step_id} 完成", "evidence": evidence})
         assert r.status_code == 200, r.text
 
     # 所有 slice 完成后：header 聚合完成，workflow done。
@@ -237,6 +282,7 @@ async def test_v2_default_body_expands_to_header_and_twelve_slices(client, app):
     # 读模型聚合：1 个 loop、3 个 cycle、每个 cycle 4 个 slice。
     assert body["loops"] == [{
         "loop_item_id": "deliver",
+        "title": "交付循环",
         "kind": "delivery",
         "parent_loop_item_id": None,
         "depth": 0,
@@ -246,7 +292,41 @@ async def test_v2_default_body_expands_to_header_and_twelve_slices(client, app):
         "concurrency": "serial",
         "slice_count": 12,
         "done_count": 0,
+        "ever_done_count": 0,
+        "rework_in_progress_count": 0,
+        "rework_round": 0,
         "pending_decision_count": 0,
+        "evidence_remediation_count": 0,
+        "evidence_remediation_in_progress": False,
+        "evidence_remediation_round": 0,
+        "evidence_remediation_strategy": None,
+        "evidence_remediation_next_at": None,
+        "evidence_remediation_target_slice_ids": [],
+        "context_remediation_count": 0,
+        "context_remediation_in_progress": False,
+        "context_remediation_round": 0,
+        "context_remediation_strategy": None,
+        "context_remediation_next_at": None,
+        "context_remediation_target_slice_ids": [],
+        "attention_cycle_keys": [],
+        "active_cycle_keys": [],
+        "attention_cycle_count": 0,
+        "active_cycle_count": 0,
+        "failed_cycle_keys": [],
+        "retrying_cycle_keys": [],
+        "lane_queued_cycle_keys": [],
+        "rework_cycle_keys": [],
+        "running_cycle_keys": [],
+        "ready_cycle_keys": ["c1"],
+        "failed_cycle_count": 0,
+        "retrying_cycle_count": 0,
+        "lane_queued_cycle_count": 0,
+        "rework_cycle_count": 0,
+        "running_cycle_count": 0,
+        "ready_cycle_count": 1,
+        "ready_slice_count": 1,
+        "parallel_capable": False,
+        "blocked_predecessors": [],
     }]
     assert [c["cycle_key"] for c in body["cycles"]] == ["c1", "c2", "c3"]
     assert all(c["slice_count"] == 4 for c in body["cycles"])
@@ -265,6 +345,7 @@ async def test_v2_default_body_scheduler_advances_cycles_in_dependency_order(
     wf = _create_workflow(app, "T-V2-RUN", V2_DELIVERY)
     roles = {"implement": "developer", "verify": "tester",
              "fix": "developer", "decide": "pm"}
+    evidence = _evidence("T-V2-RUN")
 
     async def _running() -> list[str]:
         body = await _slices(client, wf["id"])
@@ -284,7 +365,8 @@ async def test_v2_default_body_scheduler_advances_cycles_in_dependency_order(
                 r = await client.post(
                     f"/api/v1/workflows/{wf['id']}/steps/{step_id}/submit",
                     headers=auth_headers(roles[body_step]),
-                    json={"summary": f"{step_id} 完成"})
+                    json={"summary": f"{step_id} 完成",
+                          "evidence": evidence})
             assert r.status_code == 200, r.text
 
     _scheduler_advance(app)

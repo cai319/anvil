@@ -509,6 +509,17 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
         blocking.append(
             f"non_goal_conflict: {conflict['non_goal']} "
             f"vs slice {conflict['slice_id']}")
+    # #501: Evidence Coverage Matrix (acceptance -> producer slice ->
+    # requirement -> candidate source -> verify slice/method) with blocking.
+    from .. import evidence_contract
+    definition_for_review = wf.get("definition") or {}
+    evidence_matrix = evidence_contract.matrix_for_definition(
+        conn, wf.get("task_id"), definition_for_review, brief=brief,
+        enforce_contracts=evidence_contract.tree_has_contract_fields(
+            definition_for_review))
+    for item in evidence_matrix.get("blocking") or []:
+        if item not in blocking:
+            blocking.append(item)
     return {
         "brief": {
             "present": bool(brief),
@@ -529,6 +540,8 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
         "enabling": enabling,
         "enabling_slices": enabling,
         "non_goal_conflicts": non_goal_conflicts,
+        "evidence_coverage_matrix": evidence_matrix,
+        "evidence_coverage": evidence_matrix.get("rows") or [],
         "blocking": blocking,
     }
 
@@ -578,7 +591,8 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
         metadata_values = definition_contract.normalize_metadata(
             raw_step, kind=kind)
         reviewer = _validated_verifier(
-            conn, raw_step.get("reviewer"), raw_step.get("role"),
+            conn, raw_step.get("verifier_role") or raw_step.get("reviewer"),
+            raw_step.get("role"),
             where=f"generated step {raw_step.get('id') or '?'}")
         step_row = {
             "workflow_id": wid,
@@ -654,7 +668,9 @@ def expand_approved_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         fresh = get_workflow(conn, wf["id"])
         if fresh is None:
             raise LookupError(wf["id"])
-        _expand_runtime_consumer_loops(conn, fresh, step_id, cycles, now)
+        _expand_runtime_consumer_loops(
+            conn, fresh, step_id, cycles, now,
+            rationale=plan.get("rationale"))
         workflow_state.record_step_summary(
             conn, wf["id"], step_id, f"盘点产出 {len(cycles)} 个 cycles", now=now)
         return None
@@ -694,7 +710,8 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
         if not sid:
             raise ConflictError("runtime loop expansion produced a step without id")
         reviewer = _validated_verifier(
-            conn, raw.get("reviewer"), raw.get("role"),
+            conn, raw.get("verifier_role") or raw.get("reviewer"),
+            raw.get("role"),
             where=f"runtime loop step {sid}")
         meta = _loop_body_metadata(
             raw, where=f"runtime loop step {sid}")
@@ -743,7 +760,8 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
 
 def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
                                    producer_step_id: str, cycles: list[dict],
-                                   now: str) -> None:
+                                   now: str, *,
+                                   rationale: str | None = None) -> None:
     """生产者的 cycles 就绪后，展开引用它的 step-level loop（T22）。
 
     - 空盘点不能喂给消费者 loop：显式拒绝，回滚生产者 plan。
@@ -783,6 +801,10 @@ def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
             "SELECT 1 FROM workflow_steps WHERE workflow_id=? AND loop_header_id=? "
             "AND slice_kind='loop_body' LIMIT 1", (wf["id"], loop_id)).fetchone()
         if existing is not None:
+            from .. import cycle_split_plan
+            cycle_split_plan.persist_runtime_split_plan(
+                conn, wf["id"], loop_id, producer_step_id, cycles,
+                rationale=rationale, created_by="role", now=now)
             continue
         header = header_by_id.get(loop_id) or {}
         external_deps = [
@@ -810,6 +832,12 @@ def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
                 "Split the task into smaller workflows or reduce cycles/body steps.")
         _insert_runtime_loop_rows(conn, wf["id"], new_rows, now,
                                   task_id=wf.get("task_id"))
+        # Persist the canonical Split Plan/material/loop rows against the
+        # expanded Cycles so loop_first_slice context packets can resolve it.
+        from .. import cycle_split_plan
+        cycle_split_plan.persist_runtime_split_plan(
+            conn, wf["id"], loop_id, producer_step_id, cycles,
+            rationale=rationale, created_by="role", now=now)
 
 
 def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
@@ -818,6 +846,9 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
     step_id = step["step_id"]
     # 幂等：已保存过则直接返回，避免 CLI 重试覆盖。
     if step["status"] == "approved" and step.get("plan_json"):
+        # Repair runs written before canonical Split Plan persistence existed.
+        from .. import cycle_split_plan
+        cycle_split_plan.repair_runtime_split_plans(conn, wf["id"])
         conn.commit()
         return get_workflow(conn, wf["id"])  # type: ignore[return-value]
     if step["status"] != "running":
@@ -854,7 +885,11 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
             conn, wf["task_id"], step["role_slug"], step, "submitted",
             "盘点 cycles 已提交，等待人工批准后展开消费者 loop",
             extra={"cycle_keys": [c["key"] for c in cycles]})
-        leases.release(conn, step.get("lease_id"), commit=False)
+        leases.release(
+            conn, step.get("lease_id"), commit=False,
+            owner=step.get("role_slug") or None,
+            fence=step.get("fence_token"),
+            run_id=step.get("run_id") or None)
         conn.commit()
         return get_workflow(conn, wf["id"])  # type: ignore[return-value]
 
@@ -863,12 +898,17 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         fields={"summary": summary, "plan_json": jdumps(stored), "ended_at": now},
         now=now)
     # 生产者 cycles 落库后立即展开消费者 loop；任何校验失败都回滚整次提交。
-    _expand_runtime_consumer_loops(conn, wf, step_id, cycles, now)
+    _expand_runtime_consumer_loops(
+        conn, wf, step_id, cycles, now, rationale=stored.get("rationale"))
     _complete_plan_run(conn, wf, step, step_id, now)
     _step_activity(
         conn, wf["task_id"], step["role_slug"], step, "planned", summary,
         extra={"cycle_keys": [c["key"] for c in cycles]})
-    leases.release(conn, step.get("lease_id"), commit=False)
+    leases.release(
+        conn, step.get("lease_id"), commit=False,
+        owner=step.get("role_slug") or None,
+        fence=step.get("fence_token"),
+        run_id=step.get("run_id") or None)
     conn.commit()
     _finalize_if_done(conn, wf["id"])
     return get_workflow(conn, wf["id"])  # type: ignore[return-value]
@@ -968,7 +1008,11 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 conn, wf["task_id"], step["role_slug"], step, "submitted",
                 "切片计划已提交，等待人工批准后展开",
                 extra={"slice_ids": [str(s.get("id")) for s in slices]})
-            leases.release(conn, step.get("lease_id"), commit=False)
+            leases.release(
+                conn, step.get("lease_id"), commit=False,
+                owner=step.get("role_slug") or None,
+                fence=step.get("fence_token"),
+                run_id=step.get("run_id") or None)
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
@@ -993,7 +1037,11 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         _step_activity(
             conn, wf["task_id"], step["role_slug"], step, "planned", summary,
             extra={"slice_ids": [str(s.get("id")) for s in slices]})
-        leases.release(conn, step.get("lease_id"), commit=False)
+        leases.release(
+            conn, step.get("lease_id"), commit=False,
+            owner=step.get("role_slug") or None,
+            fence=step.get("fence_token"),
+            run_id=step.get("run_id") or None)
         conn.commit()
         _finalize_if_done(conn, wid)
         return get_workflow(conn, wid)  # type: ignore[return-value]

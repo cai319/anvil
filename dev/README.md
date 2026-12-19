@@ -116,13 +116,54 @@ v1.87.7 新增区域 ㉓ `task execution gates, board closeout & inbox convergen
 人工结单/死路抑制、收件箱决策化/独立 board 桶/最终汇总卡、终审驳回反馈路由与
 前端检查（`src/inboxLayout.test.ts`、`src/issueBoard.test.ts`、`src/api/tasks.test.ts`、
 `src/reviewFeedback.test.ts`）。
+区域 ㉔ `CI quality gates (#492)` 覆盖模型化随机交错、故障注入（SQLite busy/commit fail/
+崩溃点/重启/lease 过期/队列溢出/迁移恢复）、契约漂移、固定性能/soak 门禁、测试分片、
+flaky 治理与历史 bug 回归覆盖审计。
 完整清单可运行 `dev/scripts/verify-acceptance.sh --list`。
 
-CI 有专门的 `acceptance` job 运行 `dev/scripts/verify-acceptance.sh`，并在 backend 与
-acceptance job 都执行离线澄清回放 `python dev/scripts/clarify_replay.py --offline --json`；
-backend job 另跑完整 `dev/scripts/test.sh -q`、`sync_openapi.py --check` 与
-`python -m scripts.import_lint`；frontend job 跑 `npm run build` + `npm test`（包含
-vitest 与 JSX text spacing 测试）。
+CI 有 `quality` job 运行漂移检查（`check_drift.py`）、模型/故障注入套件、
+历史回归覆盖审计、flaky 治理、分片检查、固定性能/soak 门禁与离线澄清回放；
+`backend` job 按 `dev/scripts/test_shard.py --shards 4 --shard N` 以 4 个分片矩阵运行完整
+后端测试；`acceptance` job 运行 `dev/scripts/verify-acceptance.sh`；`frontend` job 跑
+`npm run build` + `npm test`（包含 vitest 与 JSX text spacing 测试），并校验 `schema.d.ts`
+与 OpenAPI baseline 一致。
+
+### 质量门禁与漂移检查（#492 / #493）
+
+```bash
+# 本地一键：漂移 + 模型/故障套件 + 回归覆盖审计 + flaky/分片 + 性能/soak 门禁
+dev/scripts/quality-gate.sh
+
+# 单独运行
+python dev/scripts/check_drift.py --list          # 9 类漂移检查清单
+python dev/scripts/check_drift.py                 # contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer/docs
+python dev/scripts/check_docs_drift.py            # README 默认值/开关、CLI 参考、冻结发布说明、废弃文档、本地文档 digest
+python dev/scripts/check_regression_coverage.py --check
+python dev/scripts/flaky_governance.py --check
+python dev/scripts/test_shard.py --shards 4 --shard 1 -- -q
+python dev/scripts/check_perf_gate.py             # 固定性能/soak 门禁（v18x/execution/SLO/短 soak）
+```
+
+- 漂移清单在 `dev/contracts/drift_checks.json`；CLI 漂移检查需要 `ANVIL_BIN`（脚本会自动回退到
+  当前/主 checkout 的 `dev/.venv/bin/anvil` 或 PATH 中的 `anvil`）。
+- 文档漂移（#493）：`check_docs_drift.py` 校验 README 默认值与 typed config registry、
+  功能开关数量/默认值、文档中的环境变量与已移除开关说明、CLI 参考对 CLI 命令树的完整覆盖、
+  发布/验收说明冻结摘要（`dev/contracts/frozen_docs.json`）、废弃文档历史标记，以及本地
+  文档 digest（`dev/contracts/local_docs_digest.json`；无本地文档时跳过摘要比对）。
+  新增发布说明后运行 `python dev/scripts/check_docs_drift.py --freeze` 写入冻结标记并重建清单；
+  本地 `GLOSSARY.md` / `docs/adr|design|superpowers` 编辑后运行
+  `python dev/scripts/local_docs.py --write` 刷新摘要（`--draft-markers` 可列出仍含待定稿标记的本地文档）。
+- Flaky 隔离登记在 `dev/contracts/flaky_tests.json`：每条必须带 owner、issue、repro、
+  观测次数与 `fix_by`；过期的 `fix_by`/超过 `max_age_days`/超过 `max_active` 会直接失败。
+  被登记测试在 pytest 收集时自动标记非严格 `xfail`。
+- `dev/contracts/historical_regression_map.json` 新增 `quality_gate_coverage`：要求
+  sqlite_busy/commit_fail/crash_point/restart/lease_expiry/queue_overflow/migration_recovery
+  与 random_interleaving/contract_drift/perf_soak_gate/test_sharding/flaky_governance/
+  regression_coverage_audit 都映射到存在的确定性测试，并且回归文件内每个 `test_*`
+  函数都被映射覆盖（双向检查）。
+- 固定性能/soak 门禁配置与基线：`dev/contracts/perf_soak_gate.json`、
+  `dev/scripts/benchmarks/baselines/quality-gate.json`；刷新基线用
+  `python dev/scripts/check_perf_gate.py --write-baseline`（需一并提交源基线哈希）。
 
 真实运行时验证规划期 `subagent_hint`（不在 CI 中，会消耗一次真实模型 turn）：
 
@@ -133,15 +174,40 @@ ANVIL_VERIFY_MODEL=<gateway alias> dev/scripts/verify_subagent_hint.py
 脚本用临时 DB/工作区走默认冷唤醒包与 `DaemonManager`，检查包内有“子代理调查提示”、
 且 `run_subagents` 记录到完成的子代理；CLI 以 `dontAsk` + 只读工具 allowlist 启动。
 
-### OpenAPI 契约同步
+### OpenAPI 契约同步与生成文档（#485）
 
 ```bash
 cd dev
-./.venv/bin/python scripts/sync_openapi.py          # 导出 openapi.json + 重算 OPENAPI_SHA256 + 生成前端类型
-./.venv/bin/python scripts/sync_openapi.py --check  # 只校验，不改文件（CI 使用）
+./.venv/bin/python scripts/sync_openapi.py            # OpenAPI + digest + baseline + 前端 client/schema
+./.venv/bin/python scripts/sync_openapi.py --check    # 校验 digest（CI 使用）
+./.venv/bin/python scripts/check_openapi_breaking.py  # additive/breaking 分类门禁
+./.venv/bin/python scripts/gen_api_docs.py            # 生成 docs/api-reference.md + docs/api/<tag>.md
+./.venv/bin/python scripts/gen_api_client.py          # 生成 dev/frontend/src/api/apiClient.generated.ts
+./.venv/bin/python scripts/gen_module_docs.py         # 生成 docs/ARCHITECTURE.md + docs/MODULES.md
+./.venv/bin/python scripts/gen_config_docs.py         # 生成 docs/CONFIG.md
+./.venv/bin/python scripts/gen_state_machine_docs.py  # 生成 docs/state-machine.md（状态机/ready 派生）
 ```
 
-CI 使用 `backend/requirements-ci.txt` 锁定 FastAPI/Pydantic/Starlette 等版本，保证 OpenAPI 输出可复现；如果有意改变契约，先更新锁文件并重跑 `sync_openapi.py`。
+以上生成脚本都支持 `--check` 做漂移检查；`dev/scripts/check-contracts.sh` 与 CI
+会运行这些检查，并额外用 `openapi-typescript` 对照 baseline 校验 `schema.d.ts`。
+
+- **变更分类**：`openapi_compat.py` 把 OpenAPI 变更分为 additive / breaking。
+  新增路由、可选字段、响应字段、枚举值属于 additive，可自动通过；删除路由/字段、
+  新增必填请求字段、类型或枚举值收窄等属于 breaking，默认失败。
+- **breaking 审批**：确属预期的 breaking 变更写入
+  `dev/contracts/openapi_breaking_approvals.json`，每条包含脚本输出的
+  `fingerprint`、`ticket` 与 `reason`。CI 会用 PR base SHA 的 baseline 做比较，
+  即使同一 PR 更新了 baseline，未批准的 breaking 仍会失败。
+- **文档来源**：API 参考由实时 OpenAPI + `dev/contracts/api_docs_metadata.json`
+  （tag 说明、状态转换、幂等说明、示例覆盖、错误示例）生成；模块架构由
+  `dev/contracts/module_registry.json` + 实际 import 生成；CONFIG 由
+  `config.py` / `services/features.py` 静态解析 + `dev/contracts/config_registry.json`
+  生成。生成文件不要手改；实现或契约变化后重新运行对应生成脚本并提交。
+- 运行时/文档策略：`docs/api/`、`docs/ARCHITECTURE.md`、`docs/MODULES.md`、
+  `docs/CONFIG.md`、`docs/state-machine.md` 属于功能文档，随仓库跟踪；GLOSSARY / ADR /
+  design / superpowers 仍仅本地维护，摘要登记在 `dev/contracts/local_docs_digest.json`。
+
+CI 使用 `backend/requirements-ci.txt` 锁定 FastAPI/Pydantic/Starlette 等版本，保证 OpenAPI 输出可复现；如果有意改变契约，先更新锁文件并重跑 `sync_openapi.py`。前端 job 会从 `dev/contracts/openapi_baseline.json` 重新生成类型并与 `src/api/schema.d.ts` diff，确保类型未漂移。
 
 ### 导入依赖检查
 

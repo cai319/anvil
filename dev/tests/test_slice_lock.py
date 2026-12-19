@@ -140,6 +140,10 @@ def _submit_scope(conn, wid, spec=None):
         slice_spec=spec or _slice_spec())
 
 
+def _execute_evidence():
+    return [{"kind": "file", "ref": STUB_FILE}]
+
+
 def _to_execute(conn, wid, runner_id="r3"):
     wf_service.advance(conn, wid, starter=lambda *a: {"id": runner_id})
 
@@ -207,7 +211,8 @@ def test_execute_rejects_unsafe_test_file_change(tmp_path, changed_path):
     with pytest.raises(ConflictError) as excinfo:
         wf_service.submit_step(
             conn, wid, "P1.auth.impl", "auditor", "done",
-            changed_paths=[changed_path])
+            changed_paths=[changed_path],
+            evidence=_execute_evidence())
     assert "lock_violation" in str(excinfo.value)
     assert _step(conn, wid, "P1.auth.impl")["status"] == "running"
 
@@ -223,7 +228,8 @@ def test_execute_rejects_standalone_runner_config_change(tmp_path):
     with pytest.raises(ConflictError) as excinfo:
         wf_service.submit_step(
             conn, wid, "P1.auth.impl", "auditor", "done",
-            changed_paths=["pytest.ini"])
+            changed_paths=["pytest.ini"],
+            evidence=_execute_evidence())
     assert "lock_violation" in str(excinfo.value)
 
 
@@ -241,7 +247,7 @@ def test_execute_rejects_changed_runner_config_section(tmp_path):
         encoding="utf-8")
     wf_service.submit_step(
         conn, wid, "P1.auth.impl", "auditor", "prod dep ok",
-        changed_paths=["pyproject.toml"])
+        changed_paths=["pyproject.toml"], evidence=_execute_evidence())
     assert _step(conn, wid, "P1.auth.impl")["status"] == "approved"
 
 
@@ -259,7 +265,7 @@ def test_execute_rejects_changed_pytest_section(tmp_path):
     with pytest.raises(ConflictError) as excinfo:
         wf_service.submit_step(
             conn, wid, "P1.auth.impl", "auditor", "weakened",
-            changed_paths=["pyproject.toml"])
+            changed_paths=["pyproject.toml"], evidence=_execute_evidence())
     assert "lock_violation" in str(excinfo.value)
 
 
@@ -275,7 +281,7 @@ def test_execute_rejects_stub_signature_change(tmp_path):
     with pytest.raises(ConflictError) as excinfo:
         wf_service.submit_step(
             conn, wid, "P1.auth.impl", "auditor", "signature changed",
-            changed_paths=[STUB_FILE])
+            changed_paths=[STUB_FILE], evidence=_execute_evidence())
     assert "lock_violation" in str(excinfo.value)
 
 
@@ -288,7 +294,7 @@ def test_execute_allows_stub_body_implementation(tmp_path):
         encoding="utf-8")
     wf_service.submit_step(
         conn, wid, "P1.auth.impl", "auditor", "implemented",
-        changed_paths=[STUB_FILE])
+        changed_paths=[STUB_FILE], evidence=_execute_evidence())
     assert _step(conn, wid, "P1.auth.impl")["status"] == "approved"
 
 

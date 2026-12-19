@@ -12,10 +12,11 @@ import codecs
 import hashlib
 import sqlite3
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config, run_status
+from .. import config, request_context, run_status, slo_metrics
 from ..public_contract import strip_deprecated_cycle_fields
 from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
                     now_iso, now_utc, parse_utc, safe_repo_segment,
@@ -111,7 +112,10 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                completion_policy: str | None = None,
                snapshot: ExecutionSnapshotRef | None = None,
                workflow_snapshot_map: dict | None = None,
-               aux_context: bool = False) -> dict:
+               aux_context: bool = False,
+               request_id: str | None = None,
+               rework_packet_id: str | None = None,
+               requested_session_mode: str | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
@@ -129,6 +133,13 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     """
     policy = str(completion_policy or (
         "turn" if origin == "rsi_reflect" else "submit"))
+    if commit:
+        # A plan commit owns the transaction; a starter that calls create_run
+        # without commit=False must not commit mid-plan.  Check sys.modules so
+        # ordinary run creation does not import the planner.
+        _planner = sys.modules.get("anvil.services.dispatch_plan")
+        if _planner is not None and _planner.in_plan_commit():
+            commit = False
     effective_cycle = cycle_key if cycle_key is not None else slice_key
     from . import role_space
 
@@ -215,6 +226,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     )
 
     rid = new_id()
+    trace_id = (request_context.sanitize_request_id(request_id)
+                or request_context.get_request_id())
     # #364: taskless background aux runs get a fresh aux:<run_id> stage so they
     # do not resume the long-lived shared __global__ session. Explicit stages
     # and RSI reflection (which never passes aux_context) are left untouched.
@@ -229,7 +242,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     if not log_path.exists():
         log_path.write_text(
             f"# run {rid}  role={role_slug}  task={task_id}  "
-            f"cycle={effective_cycle or '-'}  started={now_iso()}\n", encoding="utf-8")
+            f"cycle={effective_cycle or '-'}  started={now_iso()}"
+            f"  request_id={trace_id or '-'}\n", encoding="utf-8")
     # #340 #337: performance/soak attribution follows the snapshot the run
     # actually read; only a legacy/unpinned run falls back to the live active
     # evolution version.
@@ -252,14 +266,16 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         "log_path, prompt, step_id, workflow_id, cycle_key, stage, dispatch_id, origin, "
         "role_space_version, working_set_hash, brief_version, completion_policy, "
         "role_snapshot_version, role_snapshot_digest, role_snapshot_status, "
-        "failure_class, failure_message, started_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "failure_class, failure_message, started_at, request_id, "
+        "rework_packet_id, requested_session_mode) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rid, role_slug, task_id, initial_status, digest, str(worktree), str(log_path),
          prompt, step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
          role_space_version, working_set_hash, brief_version, policy,
          snapshot_version, snapshot_digest, snapshot_status,
          "role_snapshot_unavailable" if snapshot_error else None,
-         snapshot_error, now_iso()),
+         snapshot_error, now_iso(), trace_id,
+         rework_packet_id, requested_session_mode),
     )
     if commit:
         conn.commit()
@@ -476,6 +492,35 @@ def find_running_step_run(conn: sqlite3.Connection, task_id: str,
     return dict(r) if r else None
 
 
+def _note_run_recovery_outcome(conn: sqlite3.Connection, prev, status: str,
+                               run_id: str, ended_at: str | None,
+                               failure_class: str | None) -> None:
+    """Record process-level recovery success/failure for recovered Runs."""
+    if prev is None:
+        return
+    recovery_of = str(prev["recovery_of_run_id"] or "").strip() or None
+    recovery_count = int(prev["recovery_count"] or 0)
+    if not recovery_of and recovery_count <= 0:
+        return
+    key = recovery_of or run_id
+    if status == "completed":
+        duration = None
+        if recovery_of and ended_at:
+            parent = conn.execute(
+                "SELECT ended_at FROM runs WHERE id=?", (recovery_of,)).fetchone()
+            if parent is not None and parent["ended_at"]:
+                parent_dt = parse_utc(parent["ended_at"])
+                end_dt = parse_utc(ended_at)
+                if parent_dt is not None and end_dt is not None:
+                    duration = max(0.0, (end_dt - parent_dt).total_seconds())
+        slo_metrics.note_recovery_success(
+            kind="run", cause="recovered", key=key,
+            duration_seconds=duration)
+    elif status in ("failed", "abandoned"):
+        slo_metrics.note_recovery_failed(
+            kind="run", cause=failure_class or status, key=key)
+
+
 def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str | None = None,
                failure_class: str | None = None,
                from_statuses: tuple[str, ...] | list[str] | None = None,
@@ -514,7 +559,8 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     prev = conn.execute(
         "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key, "
         "ended_at, failure_class, failure_message, failure_log_tail_ref, "
-        "suspend_kind, idle_suspend_count FROM runs WHERE id=?",
+        "suspend_kind, idle_suspend_count, recovery_count, recovery_of_run_id "
+        "FROM runs WHERE id=?",
         (run_id,),
     ).fetchone()
     if prev is None:
@@ -651,6 +697,11 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
             except sqlite3.OperationalError:
                 # Pre-migration database: additive table is created on startup.
                 pass
+    try:
+        _note_run_recovery_outcome(conn, prev, status, run_id, ended_at,
+                                   failure_class)
+    except Exception:  # noqa: BLE001 —— telemetry must not break run lifecycle
+        pass
     if status == "completed" and prev and prev["role_slug"]:
         # #308: a successful run ends the runtime's provider-limit incident
         # (the same fact the dispatch decision derives from run history).
@@ -1109,9 +1160,9 @@ def recover_run_after_session_loss(conn: sqlite3.Connection, run_id: str, *,
     if str(run.get("status")) == run_status.SUSPENDED_RUN_STATUSES[0] \
             and not suspended_auto_recoverable(conn, run):
         return "skip"
-    if run.get("task_id") and run.get("role_slug") and tasks_service.waiting_for_human(
-            conn, run["task_id"], run["role_slug"], run.get("cycle_key"),
-            step_id=run.get("step_id"), since=run.get("started_at")):
+    from . import wait_catalog
+    if run.get("task_id") and run.get("role_slug") and (
+            wait_catalog.run_wait_fact(conn, run).waiting_for_human):
         return "skip"
     limit = (int(config.RESUME_FALLBACK_MAX_ATTEMPTS)
              if max_attempts is None else int(max_attempts))
@@ -1220,15 +1271,14 @@ def _slice_has_pending_decision(conn: sqlite3.Connection, run: dict) -> bool:
 
 
 def _legacy_waiting_for_human(conn: sqlite3.Connection, run: dict) -> bool:
-    """旧 role+cycle 等待，按 slice/本次 execution 收窄（新决策路径优先）。"""
+    """是否等待人类（统一消费 Wait Catalog 的 run_wait_fact）。"""
     task_id = run.get("task_id")
     role = run.get("role_slug")
     if not task_id or not role:
         return False
     try:
-        return tasks_service.waiting_for_human(
-            conn, task_id, role, run.get("cycle_key"),
-            step_id=run.get("step_id"), since=run.get("started_at"))
+        from . import wait_catalog
+        return wait_catalog.run_wait_fact(conn, run).waiting_for_human
     except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
         return False
 
@@ -1360,6 +1410,62 @@ def abandon_orphan_active_runs(conn: sqlite3.Connection) -> int:
         ):
             abandoned += 1
     return abandoned
+
+
+def rebase_started_at_after_stall(conn: sqlite3.Connection, run_id: str,
+                                  started_at: str) -> bool:
+    """Shift an active run's start clock past a scheduler/host suspension gap."""
+    cur = conn.execute(
+        "UPDATE runs SET started_at=? WHERE id=? AND status IN "
+        "('created','projecting','running')", (started_at, run_id))
+    return bool(cur.rowcount)
+
+
+def terminate_run_process(conn: sqlite3.Connection, run_id: str, *,
+                          daemon=None) -> bool:
+    """Best-effort termination of the OS process currently serving a run.
+
+    Used when a step's lease expires so an old Attempt cannot keep writing its
+    process/log after the run has been failed and re-dispatched. Fencing still
+    rejects any late API write, but terminating the process closes the orphan
+    window. Persistent role processes are killed only when the run is still
+    their bound ``current_run_id``; one-shot processes are terminated by
+    ``native_session_id``.
+    """
+    row = conn.execute(
+        "SELECT id, role_slug, native_session_id, status FROM runs WHERE id=?",
+        (run_id,)).fetchone()
+    if row is None:
+        return False
+    run = dict(row)
+    sid = str(run.get("native_session_id") or "")
+    if not sid:
+        return False
+    terminated = False
+    if sid.startswith("rs:"):
+        role = str(run.get("role_slug") or sid[3:])
+        mgr = daemon
+        if mgr is None:
+            try:
+                from . import daemon as daemon_service
+                mgr = daemon_service.get_manager()
+            except Exception:  # noqa: BLE001 — no manager: fencing isolates
+                mgr = None
+        if mgr is not None:
+            clear = getattr(mgr, "clear_run", None)
+            if callable(clear):
+                try:
+                    terminated = bool(clear(role, str(run_id)))
+                except Exception:  # noqa: BLE001 — best effort
+                    terminated = False
+        return terminated
+    try:
+        from ..platform import factory
+        pm = factory.get_platform()[0]
+        pm.terminate(sid)
+        return True
+    except Exception:  # noqa: BLE001 — best effort; fence remains authoritative
+        return False
 
 
 def set_native_session(conn: sqlite3.Connection, run_id: str, native_session_id: str | None) -> None:

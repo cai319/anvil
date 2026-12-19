@@ -218,6 +218,10 @@ def _to_execute(conn, wid, runner_id="r3"):
     wf_service.advance(conn, wid, starter=lambda *a: {"id": runner_id})
 
 
+def _execute_evidence():
+    return [{"kind": "file", "ref": STUB_FILE}]
+
+
 # --- lock records dependency set separately --------------------------------
 
 def test_lock_records_dependencies_separately_from_base_environment(tmp_path):
@@ -252,7 +256,7 @@ def test_test_dependency_closure_change_escalates_without_rejecting(tmp_path):
         encoding="utf-8")
     wf_service.submit_step(
         conn, wid, "P1.auth.impl", "auditor", "added test dependency",
-        changed_paths=["pyproject.toml"])
+        changed_paths=["pyproject.toml"], evidence=_execute_evidence())
 
     # 提交仍然通过；变化以评审信号升级人工，而不是自动拒绝。
     assert _step(conn, wid, "P1.auth.impl")["status"] == "approved"
@@ -280,7 +284,7 @@ def _prod_change_to_execute(tmp_path, dependencies):
     _prod_change(ws, dependencies)
     wf_service.submit_step(
         conn, wid, "P1.auth.impl", "auditor", "added production dependency",
-        changed_paths=["pyproject.toml"])
+        changed_paths=["pyproject.toml"], evidence=_execute_evidence())
     jobs_list = sandbox.list_jobs(conn, task_id="T1", kind="check")
     counterfactuals = [j for j in jobs_list if j["spec"].get("counterfactual")]
     return conn, db_path, wid, ws, counterfactuals
@@ -318,7 +322,7 @@ def test_pytest11_scans_task_wheel_metadata_not_server_distributions(tmp_path):
     _prod_change(ws, ["requests>=2", "rich"])
     wf_service.submit_step(
         conn, wid, "P1.auth.impl", "auditor", "added production dependency",
-        changed_paths=["pyproject.toml"])
+        changed_paths=["pyproject.toml"], evidence=_execute_evidence())
 
     integrity = _step(conn, wid, "P1.auth.scope")["slice_lock"]["dependency_integrity"]
     assert integrity["pytest11"] == [{"package": "rich", "plugin": "pytest_rich"}]
@@ -374,11 +378,17 @@ def test_counterfactual_harness_error_escalates(tmp_path):
 
 def _drive_to_decide(conn, wid):
     _advance(conn, wid, 10)
-    wf_service.submit_step(conn, wid, "P1.auth.verify", "reviewer", "验证完成")
+    wf_service.submit_step(
+        conn, wid, "P1.auth.verify", "reviewer", "验证完成",
+        evidence=_execute_evidence())
     _advance(conn, wid, 11)
-    wf_service.submit_step(conn, wid, "P1.auth.fix", "developer", "修复完成")
+    wf_service.submit_step(
+        conn, wid, "P1.auth.fix", "developer", "修复完成",
+        evidence=_execute_evidence())
     _advance(conn, wid, 12)
-    wf_service.submit_step(conn, wid, "P1.auth.verify2", "reviewer", "复验完成")
+    wf_service.submit_step(
+        conn, wid, "P1.auth.verify2", "reviewer", "复验完成",
+        evidence=_execute_evidence())
     _advance(conn, wid, 13)
     return _step(conn, wid, "P1.auth.decide")
 
@@ -479,7 +489,7 @@ def test_ai_decide_escalates_on_test_closure_change(tmp_path):
         encoding="utf-8")
     wf_service.submit_step(
         conn, wid, "P1.auth.impl", "auditor", "added test dependency",
-        changed_paths=["pyproject.toml"])
+        changed_paths=["pyproject.toml"], evidence=_execute_evidence())
     _drive_to_decide(conn, wid)
     with pytest.raises(ConflictError) as excinfo:
         wf_service.decide_step(

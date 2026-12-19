@@ -15,19 +15,35 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
-from . import leases, workflow_state
+from .. import slo_metrics
+from ..util import ConflictError
+from . import canonical_steps, leases, workflow_state
+from .rework_observability import (
+    REWORK_DECISION_CAUSE, REWORK_RESET_CAUSE, REWORK_TARGET_CAUSE,
+)
 
 # Cause constants (all recovery paths clustered by #422).
 DISPATCH_ABORTED = "dispatch_aborted"
 ORPHANED_RUN = "orphaned_run"
 AUTO_RETRY = "auto_retry"
+FAILED_AUTO_RETRY = "failed_auto_retry"
 CONTEXT_REMEDIATION = "context_remediation"
 PROVIDER_AUTOHEAL = "provider_autoheal"
 HUMAN_RETRY = "human_retry"
-REWORK_DECISION = "rework_decision"
-REWORK_RESET = "rework_reset"
-REWORK_TARGET = "rework_target"
+REWORK_DECISION = REWORK_DECISION_CAUSE
+REWORK_RESET = REWORK_RESET_CAUSE
+REWORK_TARGET = REWORK_TARGET_CAUSE
+# Human adjust-scope replan: resets the closure without entering rework round.
+REPLAN_RESET = "replan_reset"
 REVISION_RESTART = "revision_restart"
+# Non-rework: reopening skipped failure-closure Slices after a manual retry.
+CLOSURE_REOPEN = "closure_reopen"
+# #505: runtime automatic evidence remediation (same-Slice new Attempt).
+# Not a rework cause: never increments rework_round / rework_count.
+EVIDENCE_REMEDIATION = "evidence_remediation"
+# #507: runtime automatic non-evidence Context self-heal (split_plan /
+# working_set / entry_materials / derived blocks). Also not a rework cause.
+CONTEXT_INPUT_REMEDIATION = "context_input_remediation"
 
 RELEASE = "release"
 REQUEUE = "requeue"
@@ -87,6 +103,10 @@ CAUSE_POLICIES: dict[str, CausePolicy] = {
     ORPHANED_RUN: CausePolicy(kind=RELEASE, from_statuses=("running",)),
     AUTO_RETRY: CausePolicy(
         kind=REQUEUE, from_statuses=("running",), requires_retry=True),
+    # #469: a failed Slice picked up by durable recovery (e.g. after restart)
+    # schedules the same backoff retry without a live running Attempt.
+    FAILED_AUTO_RETRY: CausePolicy(
+        kind=REQUEUE, from_statuses=("failed",), requires_retry=True),
     CONTEXT_REMEDIATION: CausePolicy(
         kind=REQUEUE, from_statuses=("running",), requires_retry=True),
     PROVIDER_AUTOHEAL: CausePolicy(kind=REQUEUE, from_statuses=("failed",)),
@@ -98,8 +118,25 @@ CAUSE_POLICIES: dict[str, CausePolicy] = {
         kind=REQUEUE,
         from_statuses=("submitted", "approved", "failed", "rejected"),
         allow_terminal_source=True),
+    REPLAN_RESET: CausePolicy(
+        kind=REQUEUE,
+        from_statuses=("submitted", "approved", "failed", "rejected"),
+        allow_terminal_source=True),
     REWORK_TARGET: CausePolicy(
         kind=REQUEUE, status_exclude=("running",),
+        allow_terminal_source=True),
+    CLOSURE_REOPEN: CausePolicy(
+        kind=REQUEUE, status_exclude=("running",),
+        allow_terminal_source=True),
+    EVIDENCE_REMEDIATION: CausePolicy(
+        kind=REQUEUE,
+        from_statuses=("pending", "running", "submitted", "approved",
+                       "failed", "rejected", "skipped"),
+        allow_terminal_source=True),
+    CONTEXT_INPUT_REMEDIATION: CausePolicy(
+        kind=REQUEUE,
+        from_statuses=("pending", "running", "submitted", "approved",
+                       "failed", "rejected", "skipped"),
         allow_terminal_source=True),
     REVISION_RESTART: CausePolicy(
         kind=REQUEUE, allow_any_status=True, allow_terminal_source=True),
@@ -113,10 +150,17 @@ def _fields_for_cause(
     retry: object | None,
     feedback: str | None,
     rework_count: int | None,
+    rework_round: int | None = None,
 ) -> dict[str, object]:
     if policy.kind == RELEASE:
-        return dict(_RELEASE_FIELDS)
+        fields = dict(_RELEASE_FIELDS)
+        fields["last_cause"] = cause
+        return fields
     fields = dict(_REQUEUE_FIELDS)
+    fields["last_cause"] = cause
+    if cause in (REWORK_DECISION, REWORK_RESET, REWORK_TARGET) \
+            and rework_round is not None:
+        fields["rework_round"] = max(0, int(rework_round))
     if policy.requires_retry:
         if not isinstance(retry, RetrySchedule):
             raise ValueError(
@@ -135,11 +179,38 @@ def _fields_for_cause(
         fields["feedback"] = feedback
         if rework_count is not None:
             fields["rework_count"] = rework_count
-    elif cause in (REWORK_RESET, REWORK_TARGET):
+    elif cause in (REWORK_RESET, REWORK_TARGET, REPLAN_RESET):
         fields["failure_reason"] = None
+    elif cause in (EVIDENCE_REMEDIATION, CONTEXT_INPUT_REMEDIATION):
+        fields["failure_reason"] = None
+        fields["feedback"] = feedback
     elif cause == REVISION_RESTART:
         # Revision restart historically preserved the diagnostic failure note.
         fields.pop("failure_note", None)
+    return fields
+
+
+def pending_reset_fields(
+    cause: str,
+    *,
+    feedback: str | None = None,
+    rework_round: int | None = None,
+) -> dict[str, object]:
+    """Fields for resetting a Slice that is already ``pending``.
+
+    No status transition happens, so ``requeue_step`` cannot be used; reuse the
+    same field-clearing policy so stale retry/backoff state is always removed
+    and ``last_cause``/``rework_round`` stay consistent with CAS requeues.
+    """
+    policy = _policy_for(cause)
+    if policy.kind != REQUEUE:
+        raise ValueError(f"pending reset requires a requeue cause: {cause!r}")
+    fields = _fields_for_cause(
+        cause, policy, retry=None, feedback=feedback,
+        rework_count=None, rework_round=rework_round)
+    fields["failure_reason"] = None
+    if feedback:
+        fields["feedback"] = feedback
     return fields
 
 
@@ -211,7 +282,7 @@ def _apply_side_effects(
 
         slice_decisions.cancel_for_slice(
             conn, workflow_id, step_id, reason="slice_rework")
-    elif cause == REWORK_RESET:
+    elif cause in (REWORK_RESET, REPLAN_RESET):
         from . import reviews
 
         reviews.supersede_step_packets(conn, workflow_id, step_id)
@@ -246,6 +317,7 @@ def requeue_step(
     retry: object | None = None,
     feedback: str | None = None,
     rework_count: int | None = None,
+    rework_round: int | None = None,
     details: dict | None = None,
 ) -> bool:
     """CAS one step back to ``pending`` according to the cause policy.
@@ -257,16 +329,28 @@ def requeue_step(
     policy = _policy_for(cause)
     fields = _fields_for_cause(
         cause, policy, retry=retry, feedback=feedback,
-        rework_count=rework_count)
-    row = conn.execute(
-        "SELECT s.status AS prev_status, s.failure_reason, s.cycle_key, "
-        "s.role_slug, s.kind, s.lease_id, w.task_id, w.execution_no "
-        "FROM workflow_steps s LEFT JOIN workflows w ON w.id=s.workflow_id "
-        "WHERE s.workflow_id=? AND s.step_id=?",
-        (workflow_id, step_id)).fetchone()
+        rework_count=rework_count, rework_round=rework_round)
+    step_row = canonical_steps.get_step_row(conn, workflow_id, step_id)
+    row = None
+    if step_row is not None:
+        wf = conn.execute(
+            "SELECT task_id, execution_no FROM workflows WHERE id=?",
+            (workflow_id,)).fetchone()
+        row = {
+            "prev_status": step_row.get("status"),
+            "failure_reason": step_row.get("failure_reason"),
+            "cycle_key": step_row.get("cycle_key"),
+            "role_slug": step_row.get("role_slug"),
+            "kind": step_row.get("kind"),
+            "lease_id": step_row.get("lease_id"),
+            "fence_token": step_row.get("fence_token"),
+            "run_id": step_row.get("run_id"),
+            "task_id": wf["task_id"] if wf is not None else None,
+            "execution_no": wf["execution_no"] if wf is not None else None,
+        }
     lease_id = str(row["lease_id"]) if row is not None and row["lease_id"] else None
     expressions = None
-    if cause == REWORK_RESET:
+    if cause in (REWORK_RESET, REPLAN_RESET):
         expressions = (("feedback=COALESCE(?, feedback)", (feedback,)),)
     elif cause == REVISION_RESTART:
         expressions = (
@@ -283,11 +367,32 @@ def requeue_step(
     if not changed:
         return False
     if lease_id:
-        leases.release(conn, lease_id, commit=False)
+        leases.release(
+            conn, lease_id, commit=False, ignore_inactive=True,
+            owner=row.get("role_slug") or None,
+            fence=row.get("fence_token"),
+            run_id=row.get("run_id") or None)
     if row is not None:
         _apply_side_effects(
             conn, cause, workflow_id=workflow_id, step_id=step_id, row=row,
             now=now, details=details)
+    try:
+        slo_metrics.note_recovery_attempt(
+            kind="step", cause=cause, key=f"{workflow_id}:{step_id}")
+        next_retry_at = getattr(retry, "next_retry_at", None) if retry else None
+        if next_retry_at:
+            from ..util import parse_utc, now_utc
+            base = parse_utc(now) if now is not None else now_utc()
+            target = parse_utc(next_retry_at)
+            if base is None:
+                base = now_utc()
+            delay = (max(0.0, (target - base).total_seconds())
+                     if target is not None else None)
+            slo_metrics.note_retry(
+                cause, backoff_seconds=delay, workflow_id=workflow_id,
+                step_id=step_id)
+    except Exception:  # noqa: BLE001 —— telemetry must not break recovery
+        pass
     return True
 
 

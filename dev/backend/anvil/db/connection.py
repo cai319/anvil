@@ -5,13 +5,16 @@ import atexit
 import os
 import shutil
 import sqlite3
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .constants import (
     SCHEMA_VERSION,
     SCHEMA_VERSION_KEY,
+    TARGET_SCHEMA_VERSION,
     V18X_MIGRATE_COMMAND,
     ConversionRequiredError,
     SchemaVersionError,
@@ -27,6 +30,45 @@ _DEFAULT_CACHE_SIZE = -2000  # 2 MiB page cache per connection
 _DEFAULT_MMAP_SIZE = 0       # disabled by default (byte budget)
 _DEFAULT_POOL_SIZE = 8
 _DEFAULT_POOL_TIMEOUT_SECONDS = 2.0
+
+# Serialize schema bootstrap/migration for the same database path within one
+# process. ``connect`` re-runs the idempotent migration registry for repair
+# semantics; without this lock concurrent threads can open the same fresh DB
+# or run migrations against the same file and race on SQLite write locks.
+_INIT_LOCKS_GUARD = threading.Lock()
+_INIT_LOCKS: dict[str, list] = {}
+
+
+def _init_lock_key(path: str) -> str:
+    if path.startswith(":memory:") or path.startswith("file:"):
+        return path
+    try:
+        return str(Path(path).expanduser().resolve())
+    except OSError:  # pragma: no cover - defensive fallback
+        return path
+
+
+@contextmanager
+def _path_init_lock(path: str):
+    key = _init_lock_key(path)
+    with _INIT_LOCKS_GUARD:
+        entry = _INIT_LOCKS.get(key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _INIT_LOCKS[key] = entry
+        entry[1] += 1
+        lock = entry[0]
+    lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
+        with _INIT_LOCKS_GUARD:
+            entry = _INIT_LOCKS.get(key)
+            if entry is not None:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    _INIT_LOCKS.pop(key, None)
 
 
 def schema_version(conn: sqlite3.Connection) -> int | None:
@@ -362,6 +404,11 @@ def connect(path: str) -> sqlite3.Connection:
     - 数据库版本高于代码版本：启动前拒绝，不执行任何 schema 写入。
     - 初始化失败：清理本次新建的半成品库文件后拒绝启动。
     """
+    with _path_init_lock(path):
+        return _connect_locked(path)
+
+
+def _connect_locked(path: str) -> sqlite3.Connection:
     target = None if path == ":memory:" else Path(path)
     if target is not None:
         close_pool(str(path))
@@ -395,6 +442,14 @@ def connect(path: str) -> sqlite3.Connection:
             # 在失败关闭前不会被写入任何 schema/头部状态。
             conn.execute("PRAGMA journal_mode=WAL;")
         try:
+            # Re-run the idempotent migration registry on every connect so
+            # repair-capable built-in migrations keep their documented restart
+            # semantics (recreating dropped indexes/tables, backfills, legacy
+            # precheck warnings). Serialize concurrent initializations with an
+            # immediate write lock; per-path locking above already serializes
+            # threads in this process while BEGIN IMMEDIATE covers cross-process
+            # writers in WAL mode.
+            conn.execute("BEGIN IMMEDIATE")
             schema.init_schema(conn)
             legacy_failed = count_legacy_failed_workflows(conn)
             if legacy_failed:
@@ -403,6 +458,15 @@ def connect(path: str) -> sqlite3.Connection:
                     "reads alias them to 'terminated' (no rewrite)", legacy_failed)
             _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
             conn.commit()
+            report = schema.migration_report(conn)
+            logger.info(
+                "schema ready: version=%s target=%s "
+                "migration_state=%s applied=%d pending=%d failed=%d",
+                SCHEMA_VERSION, TARGET_SCHEMA_VERSION,
+                (report or {}).get("state"),
+                len((report or {}).get("applied") or []),
+                len((report or {}).get("pending") or []),
+                len((report or {}).get("failed") or []))
         except BaseException:
             try:
                 conn.rollback()

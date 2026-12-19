@@ -44,6 +44,15 @@ EXPECTED_WORKFLOW_STEP_STATUSES = (
     "skipped",
 )
 
+# v1.8x Cycle / Split Plan 持久化状态（可执行性由 readiness 派生，不落库）。
+EXPECTED_CYCLE_STATUSES = ("planned", "published", "rejected")
+EXPECTED_SPLIT_PLAN_STATUSES = (
+    "planned",
+    "validated",
+    "published",
+    "rejected",
+)
+
 # task_role_claims.status（见 db.py 列注释）。
 EXPECTED_CLAIM_STATUSES = ("pending", "working", "submitted", "released", "approved")
 
@@ -53,6 +62,7 @@ EXPECTED_ROLE_RUNTIME_STATUSES = ("starting", "idle", "busy", "dead")
 # TaskRoleStateOut.state（services.role_state 推导，前端 roleStatus 展示）。
 EXPECTED_TASK_ROLE_STATES = (
     "working",
+    "busy_other_cycle",
     "closed",
     "done",
     "rework",
@@ -172,6 +182,8 @@ def test_backend_vocabulary_pins_the_contract():
     assert status_vocab.RUN_STATUSES == EXPECTED_RUN_STATUSES
     assert status_vocab.WORKFLOW_STATUSES == EXPECTED_WORKFLOW_STATUSES
     assert status_vocab.WORKFLOW_STEP_STATUSES == EXPECTED_WORKFLOW_STEP_STATUSES
+    assert status_vocab.CYCLE_STATUSES == EXPECTED_CYCLE_STATUSES
+    assert status_vocab.SPLIT_PLAN_STATUSES == EXPECTED_SPLIT_PLAN_STATUSES
     assert status_vocab.CLAIM_STATUSES == EXPECTED_CLAIM_STATUSES
     assert status_vocab.ROLE_RUNTIME_STATUSES == EXPECTED_ROLE_RUNTIME_STATUSES
     assert status_vocab.TASK_ROLE_STATES == EXPECTED_TASK_ROLE_STATES
@@ -272,6 +284,8 @@ def test_generated_frontend_vocabulary_is_checked_in_and_current():
         + EXPECTED_RUN_STATUSES
         + EXPECTED_WORKFLOW_STATUSES
         + EXPECTED_WORKFLOW_STEP_STATUSES
+        + EXPECTED_CYCLE_STATUSES
+        + EXPECTED_SPLIT_PLAN_STATUSES
         + EXPECTED_CLAIM_STATUSES
         + EXPECTED_ROLE_RUNTIME_STATUSES
         + EXPECTED_TASK_ROLE_STATES

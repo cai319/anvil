@@ -1595,8 +1595,8 @@ def test_delivery_without_on_render_clears_wake_note(env):
     assert row["wake_note"] is None
 
 
-def test_delivery_render_failure_does_not_redeliver_wake_note(env):
-    """渲染失败退回入队快照时，快照已含 wake_note，必须消费它避免下一次重复投递。"""
+def test_delivery_consumes_wake_note_without_legacy_render_fallback(env):
+    """Canonical Context Packet consumes wake_note once; on_render is legacy."""
     conn, mgr, fake, log = env
     mgr.on_render = lambda run_id: (_ for _ in ()).throw(RuntimeError("boom"))
     task = tasks_service.create(conn, title="t")
@@ -1605,16 +1605,16 @@ def test_delivery_render_failure_does_not_redeliver_wake_note(env):
     conn.execute("UPDATE runs SET wake_note=? WHERE id=?", (note, run["id"]))
     conn.commit()
 
-    # 入队快照本身就包含 wake_note（真实 spawn 的 prompt 由 _prompt_for_run 渲染）。
     _deliver(mgr, conn, fake, log, run["id"],
              f"## 回到原切片上下文\n{note}\n\nwork", task_id=task["id"])
     assert _wait(lambda: _run_status(mgr.db_path, run["id"]) == "suspended")
     row = conn.execute("SELECT wake_note FROM runs WHERE id=?",
                        (run["id"],)).fetchone()
     assert row["wake_note"] is None
-    assert conn.execute(
-        "SELECT 1 FROM audit WHERE action='delivery.render_failed' LIMIT 1"
-    ).fetchone() is not None
+    assert note in _role_log(run["id"], conn)
+    kinds = [r["kind"] for r in conn.execute(
+        "SELECT kind FROM context_manifests ORDER BY id").fetchall()]
+    assert kinds == ["context_packet"]
 
 
 def test_agent_env_strips_human_auth(monkeypatch):
@@ -1749,7 +1749,7 @@ def test_resume_handoff_reaches_warm_context_packet(env):
     assert _wait(lambda: _run_status(mgr.db_path, ra["id"]) == "suspended")
     body = _new_log_tail(conn, ra["id"], before)
     assert "WARMPACKETHANDOFF" in body
-    # warm Context V2 packet 路径：不再走 legacy task_prefix 拼接。
-    assert "当前任务 ID：" not in body
-    # 同一份 handoff 只出现一次：legacy 前缀与 warm packet 不得重复注入。
+    # Canonical warm packet: delta state + handoff, no legacy prefix duplication.
+    assert "## 任务状态（增量）" in body
+    # 同一份 handoff 只出现一次。
     assert body.count("## 你离开任务期间的新进展") == 1

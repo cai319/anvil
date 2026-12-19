@@ -382,3 +382,25 @@ def test_duplicate_release_is_idempotent_and_does_not_double_apply(tmp_path):
         assert [row["release_id"] for row in linked] == [first["release_id"]]
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize(("kind", "field"), [
+    ("artifact", "digest"), ("manifest", "manifest_digest"),
+])
+def test_submit_ref_preserves_digest_and_immutable_identity(tmp_path, kind, field):
+    conn, wf = _conn(tmp_path)
+    try:
+        wid = wf["id"]
+        ref = f"{kind}:{SHA256}"
+        result = ev.register_candidate_ref(conn, wid, ref, slice_id="S1")
+        assert result[field] == SHA256
+        assert ev.register_candidate_ref(conn, wid, ref, slice_id="S1")[
+            "candidate_version_id"] == result["candidate_version_id"]
+        with pytest.raises(ConflictError, match="candidate_ref_mutable"):
+            ev.register_candidate_ref(conn, wid, f"{kind}:../output")
+        with pytest.raises(ConflictError, match="candidate_ref_immutable"):
+            ev.register_candidate(conn, wid, kind=kind, ref=ref, slice_id="S1",
+                                  **{field: "a" * 64})
+        assert conn.execute("SELECT COUNT(*) FROM candidate_versions").fetchone()[0] == 1
+    finally:
+        conn.close()

@@ -68,6 +68,39 @@ def _revision_exists(conn: sqlite3.Connection, workflow_id: str,
     return row is not None
 
 
+def _affected_slice_scope(conn: sqlite3.Connection, workflow_id: str,
+                          scope: str) -> list[str]:
+    """A candidate change affects the producer Slice and its downstream slices."""
+    affected = [str(scope)]
+    try:
+        rows = conn.execute(
+            "SELECT slice_id, depends_on_json FROM workflow_slices "
+            "WHERE workflow_id=?", (str(workflow_id),)).fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    depends: dict[str, list[str]] = {}
+    for row in rows:
+        sid = str(row["slice_id"] or "")
+        if not sid:
+            continue
+        raw = row["depends_on_json"]
+        try:
+            deps = json.loads(raw) if raw else []
+        except (TypeError, ValueError):
+            deps = []
+        depends[sid] = [str(dep) for dep in deps if str(dep).strip()]
+    stack = [str(scope)]
+    seen = {str(scope)}
+    while stack:
+        current = stack.pop()
+        for sid, deps in depends.items():
+            if current in deps and sid not in seen:
+                seen.add(sid)
+                affected.append(sid)
+                stack.append(sid)
+    return affected
+
+
 def parse_candidate_ref(kind: str, ref: str) -> tuple[str, str]:
     """Validate an immutable candidate reference and return (kind, canonical).
 
@@ -218,19 +251,77 @@ def register_candidate(
             "AND candidate_version_id IS NOT NULL "
             "AND candidate_version_id<>? AND invalidated_at IS NULL",
             (stamp, workflow_id, candidate_id))
+        conn.execute(
+            "UPDATE evidence_releases SET status='invalidated', "
+            "invalidated_at=? WHERE workflow_id=? "
+            "AND candidate_version_id<>? AND invalidated_at IS NULL",
+            (stamp, workflow_id, candidate_id))
     else:
+        affected = _affected_slice_scope(conn, workflow_id, scope)
+        marks = ",".join("?" for _ in affected)
         conn.execute(
             "UPDATE acceptance_evidence SET invalidated_at=? "
-            "WHERE workflow_id=? AND slice_id=? "
+            "WHERE workflow_id=? AND invalidated_at IS NULL "
             "AND candidate_version_id IS NOT NULL "
-            "AND candidate_version_id<>? AND invalidated_at IS NULL",
-            (stamp, workflow_id, scope, candidate_id))
+            "AND candidate_version_id<>? "
+            f"AND (slice_id IN ({marks}) OR scope IN ({marks}))",
+            (stamp, workflow_id, candidate_id, *affected, *affected))
+        conn.execute(
+            "UPDATE evidence_releases SET status='invalidated', "
+            "invalidated_at=? WHERE workflow_id=? "
+            "AND candidate_version_id<>? AND invalidated_at IS NULL "
+            f"AND slice_id IN ({marks})",
+            (stamp, workflow_id, candidate_id, *affected))
     if commit:
         conn.commit()
     row = conn.execute(
         "SELECT * FROM candidate_versions WHERE candidate_version_id=?",
         (candidate_id,)).fetchone()
     return _candidate_dict(row)
+
+
+def invalidate_for_deliverable_change(
+    conn: sqlite3.Connection,
+    *,
+    task_id: str | None = None,
+    workflow_id: str | None = None,
+    now: str | None = None,
+    commit: bool = True,
+) -> int:
+    """Invalidate Acceptance Evidence and releases after deliverables change.
+
+    Deliverables belong to the task workspace: a create/update/delete (explicit
+    or materialized on submit) changes the candidate's content, so every
+    passing conclusion bound to the old content is stale. Rows stay for audit
+    with ``invalidated_at`` set and releases move to ``invalidated``.
+    """
+    ensure_evidence_expand(conn)
+    stamp = now or now_iso()
+    workflow_ids: list[str]
+    if workflow_id:
+        workflow_ids = [str(workflow_id)]
+    elif task_id:
+        workflow_ids = [
+            str(row["id"]) for row in conn.execute(
+                "SELECT id FROM workflows WHERE task_id=?", (str(task_id),)
+            ).fetchall()
+        ]
+    else:
+        workflow_ids = []
+    invalidated = 0
+    for wid in workflow_ids:
+        cur = conn.execute(
+            "UPDATE acceptance_evidence SET invalidated_at=? "
+            "WHERE workflow_id=? AND invalidated_at IS NULL",
+            (stamp, wid))
+        invalidated += max(0, int(cur.rowcount or 0))
+        conn.execute(
+            "UPDATE evidence_releases SET status='invalidated', "
+            "invalidated_at=? WHERE workflow_id=? AND invalidated_at IS NULL",
+            (stamp, wid))
+    if commit and workflow_ids:
+        conn.commit()
+    return invalidated
 
 
 def register_candidate_ref(
@@ -249,9 +340,21 @@ def register_candidate_ref(
         raise ConflictError(
             "candidate_version_ref_invalid: use git:<sha>, artifact:<digest> "
             "or manifest:<sha256>")
-    kind = raw.split(":", 1)[0]
+    kind = raw.split(":", 1)[0].strip().lower()
+    digest = None
+    manifest_digest = None
+    if kind in ("artifact", "manifest"):
+        _kind, canonical = parse_candidate_ref(kind, raw)
+        value = canonical.split(":", 1)[1].strip().lower()
+        if value.startswith("sha256:"):
+            value = value[len("sha256:"):]
+        if kind == "artifact":
+            digest = value
+        else:
+            manifest_digest = value
     return register_candidate(
-        conn, workflow_id, kind=kind, ref=raw, slice_id=slice_id,
+        conn, workflow_id, kind=kind, ref=raw, digest=digest,
+        manifest_digest=manifest_digest, slice_id=slice_id,
         created_by=created_by, now=now, commit=commit)
 
 
@@ -293,6 +396,10 @@ def _evidence_dict(row: sqlite3.Row) -> dict:
     data["source_evidence_ids"] = _loads(
         data.get("source_evidence_ids_json"), [])
     data["details"] = _loads(data.get("details_json"), {})
+    verifier = data["details"].get("verifier_role") if isinstance(
+        data["details"], dict) else None
+    if verifier:
+        data["verifier_role"] = verifier
     return data
 
 
@@ -381,6 +488,61 @@ def record_agent_evidence(
     return _evidence_dict(row)
 
 
+def _slice_roles(conn: sqlite3.Connection, workflow_id: str,
+                 slice_id: str | None) -> tuple[str, str]:
+    """Return (executor_role, declared_verifier_role) for a slice."""
+    if not slice_id:
+        return "", ""
+    try:
+        row = conn.execute(
+            "SELECT role_slug, verifier_role FROM workflow_slices "
+            "WHERE workflow_id=? AND slice_id=? LIMIT 1",
+            (workflow_id, str(slice_id))).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is not None:
+        return (str(row["role_slug"] or "").strip(),
+                str(row["verifier_role"] or "").strip())
+    try:
+        step = conn.execute(
+            "SELECT role_slug, reviewer FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id=? LIMIT 1",
+            (workflow_id, str(slice_id))).fetchone()
+    except sqlite3.OperationalError:
+        step = None
+    if step is not None:
+        return (str(step["role_slug"] or "").strip(),
+                str(step["reviewer"] or "").strip())
+    return "", ""
+
+
+def _independent_verifier_role(
+    conn: sqlite3.Connection, workflow_id: str, slice_id: str | None,
+    declared: str | None,
+) -> str | None:
+    """Validate and return the independent AI verifier role for a slice."""
+    from . import roles as roles_service
+
+    executor, declared_role = _slice_roles(conn, workflow_id, slice_id)
+    provided = str(declared or "").strip()
+    if provided and declared_role and provided != declared_role:
+        raise ConflictError(
+            "verifier_role_mismatch: the acceptance verifier "
+            f"{provided!r} differs from the slice verifier {declared_role!r}")
+    verifier = provided or declared_role
+    if not verifier:
+        return None
+    if verifier in roles_service.RESERVED_SLUGS:
+        raise ConflictError(
+            "verifier_not_independent: verifier_role "
+            f"{verifier!r} is a natural person/system actor, not an AI Role")
+    if executor and verifier == executor:
+        raise ConflictError(
+            "verifier_not_independent: verifier_role "
+            f"{verifier!r} equals the executor role {executor!r}")
+    return verifier
+
+
 def record_acceptance_evidence(
     conn: sqlite3.Connection,
     workflow_id: str,
@@ -398,6 +560,7 @@ def record_acceptance_evidence(
     attempt_id: str | None = None,
     cycle_id: str | None = None,
     loop_item_id: str | None = None,
+    verifier_role: str | None = None,
     details: object | None = None,
     verified_at: str | None = None,
 ) -> dict:
@@ -405,7 +568,8 @@ def record_acceptance_evidence(
 
     Agent self-reports cannot become acceptance evidence: only the engine may
     write here, and every source evidence item must belong to the same
-    candidate.
+    candidate. The recorded verifier (when declared/provided) must be an
+    independent AI Role, never the implementing executor.
     """
     ensure_evidence_expand(conn)
     actor = str(verified_by or "").strip().lower()
@@ -420,6 +584,8 @@ def record_acceptance_evidence(
     candidate = _candidate_for(
         conn, workflow_id, candidate_version_id, candidate_version_ref,
         slice_id)
+    resolved_verifier = _independent_verifier_role(
+        conn, workflow_id, slice_id, verifier_role)
     wf = _workflow_row(conn, workflow_id)
     if wf["approved_revision_id"]:
         revision = _approved_revision_row(conn, wf)
@@ -446,6 +612,18 @@ def record_acceptance_evidence(
             raise ConflictError(
                 "source_evidence_candidate_mismatch: source evidence is bound "
                 "to a different candidate")
+    details_payload = {
+        **(details if isinstance(details, dict) else {}),
+        "revision_id": candidate.get("revision_id"),
+    }
+    if resolved_verifier:
+        details_payload["verifier_role"] = resolved_verifier
+    try:
+        from . import evidence_contract
+        details_payload.update(evidence_contract.acceptance_contract_binding(
+            conn, workflow_id, slice_id or scope))
+    except Exception:  # noqa: BLE001 — contract binding is best-effort
+        pass
     evidence_id = shadow_acceptance_evidence(
         conn,
         task_id=task_id,
@@ -462,14 +640,20 @@ def record_acceptance_evidence(
         verified_at=verified_at or now_iso(),
         verified_by=actor,
         source_evidence_ids=source_ids,
-        details={**(details if isinstance(details, dict) else {}),
-                 "revision_id": candidate.get("revision_id")},
+        details=details_payload,
     )
     conn.commit()
     row = conn.execute(
         "SELECT * FROM acceptance_evidence WHERE evidence_id=?",
         (evidence_id,)).fetchone()
-    return _evidence_dict(row)
+    result = _evidence_dict(row)
+    try:
+        from . import rework
+        rework.on_evidence_recorded(
+            conn, workflow_id, result, now=result.get("verified_at"))
+    except sqlite3.OperationalError:
+        pass
+    return result
 
 
 def _rule_token(value) -> str | None:
@@ -494,10 +678,19 @@ def _declared_rule_ids(
 ) -> set[str]:
     raw_rules: list = _loads(revision["acceptance_json"], [])
     if slice_id:
-        step = conn.execute(
-            "SELECT acceptance_json FROM workflow_steps "
-            "WHERE workflow_id=? AND step_id=?",
-            (workflow_id, slice_id)).fetchone()
+        step = None
+        try:
+            step = conn.execute(
+                "SELECT acceptance_json FROM workflow_slices "
+                "WHERE workflow_id=? AND slice_id=? LIMIT 1",
+                (workflow_id, slice_id)).fetchone()
+        except sqlite3.OperationalError:
+            step = None
+        if step is None:
+            step = conn.execute(
+                "SELECT acceptance_json FROM workflow_steps "
+                "WHERE workflow_id=? AND step_id=?",
+                (workflow_id, slice_id)).fetchone()
         if step is not None:
             raw_rules = list(raw_rules) + list(
                 _loads(step["acceptance_json"], []))
@@ -586,6 +779,19 @@ def _evaluate_release(
             raise ConflictError(
                 "release_evidence_not_engine: Acceptance Evidence must be "
                 "recorded by the engine")
+        row_details = _loads(row["details_json"], {})
+        verifier = str(row_details.get("verifier_role") or "").strip()
+        if verifier:
+            executor, declared = _slice_roles(
+                conn, workflow_id, row["slice_id"] or scope)
+            if executor and verifier == executor:
+                raise ConflictError(
+                    "release_verifier_not_independent: verifier_role "
+                    f"{verifier!r} equals executor role {executor!r}")
+            if declared and verifier != declared:
+                raise ConflictError(
+                    "release_verifier_mismatch: evidence verifier "
+                    f"{verifier!r} differs from slice verifier {declared!r}")
         if row["scope"] and scope and str(row["scope"]) not in (
                 scope, workflow_id):
             raise ConflictError(

@@ -5,7 +5,8 @@
 可用 ANVIL_LOG_DIR / ANVIL_LOG_LEVEL / ANVIL_LOG_MAX_BYTES / ANVIL_LOG_BACKUPS 覆盖。
 
 记录范围：
-- 所有 /api/v1 用户操作：方法、路径、状态、耗时、角色、任务、客户端 IP、请求 ID；
+- 所有 /api/v1 用户操作：方法、路径、状态、耗时、角色、任务、客户端 IP、请求 ID
+  （接受客户端 `X-Request-Id` 或生成，响应头回显并贯穿调度/Run 日志 #491）；
 - 后端出站通信的详细诊断由 services/issue_tracker.py 写入同一个 root logger；
 - 不记录 token、Cookie、请求正文或响应正文。
 """
@@ -19,7 +20,6 @@ import socket
 import sys
 import threading
 import time
-import uuid
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -27,7 +27,7 @@ from urllib.request import getproxies
 
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import config
+from . import config, request_context
 
 logger = logging.getLogger("anvil.logging")
 access_logger = logging.getLogger("anvil.access")
@@ -119,9 +119,10 @@ def setup_logging(log_dir: Path | str | None = None) -> Path:
             backupCount=int(getattr(config, "LOG_BACKUPS", 10)),
             encoding="utf-8",
         )
+        handler.addFilter(RequestIdFilter())
         handler.setFormatter(logging.Formatter(
             "%(asctime)s.%(msecs)03d %(levelname)s [%(name)s] "
-            "[%(threadName)s] %(message)s",
+            "[%(threadName)s] [request_id=%(request_id)s] %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         ))
         handler.setLevel(level)
@@ -162,6 +163,15 @@ def setup_logging(log_dir: Path | str | None = None) -> Path:
         return target
 
 
+class RequestIdFilter(logging.Filter):
+    """Attach the active request_id (or ``-``) to every log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not getattr(record, "request_id", None):
+            record.request_id = request_context.get_request_id() or "-"
+        return True
+
+
 class AccessLogMiddleware(BaseHTTPMiddleware):
     """记录所有 /api/v1 用户操作；不记录请求/响应正文和 token。"""
 
@@ -170,7 +180,12 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
         if not path.startswith("/api/v1") or path == "/api/v1/events":
             return await call_next(request)
 
-        request_id = uuid.uuid4().hex[:12]
+        request_id = (
+            request_context.sanitize_request_id(
+                request.headers.get("X-Request-Id"))
+            or request_context.new_request_id())
+        token = request_context.set_request_id(request_id)
+        request.state.request_id = request_id
         started = time.monotonic()
         method = request.method
         role = request.headers.get("X-Anvil-Role") or "human"
@@ -183,35 +198,39 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
         user_agent = (request.headers.get("user-agent") or "-")[:160]
 
         try:
-            response = await call_next(request)
-        except Exception:
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            access_logger.exception(
-                "http error id=%s method=%s path=%s query_keys=%s role=%s "
-                "task=%s client=%s xff=%s duration_ms=%s content_length=%s ua=%s",
-                request_id, method, path, query_keys, role, task, client,
-                forwarded, elapsed_ms, content_length, user_agent,
-            )
-            raise
+            try:
+                response = await call_next(request)
+            except Exception:
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                access_logger.exception(
+                    "http error id=%s method=%s path=%s query_keys=%s role=%s "
+                    "task=%s client=%s xff=%s duration_ms=%s content_length=%s ua=%s",
+                    request_id, method, path, query_keys, role, task, client,
+                    forwarded, elapsed_ms, content_length, user_agent,
+                )
+                raise
 
-        elapsed_ms = int((time.monotonic() - started) * 1000)
-        # 默认 INFO：成功的 GET/轮询（页面刷新、状态轮询）记 DEBUG，不落盘；
-        # 变更操作（POST/PUT/PATCH/DELETE）与实际错误记 INFO/WARNING。
-        if response.status_code >= 500:
-            log_level = logging.ERROR
-        elif response.status_code >= 400:
-            log_level = logging.WARNING
-        elif method in ("GET", "HEAD", "OPTIONS"):
-            log_level = logging.DEBUG
-        else:
-            log_level = logging.INFO
-        access_logger.log(
-            log_level,
-            "http id=%s method=%s path=%s query_keys=%s status=%s "
-            "duration_ms=%s role=%s task=%s client=%s xff=%s "
-            "content_length=%s ua=%s",
-            request_id, method, path, query_keys, response.status_code,
-            elapsed_ms, role, task, client, forwarded,
-            content_length, user_agent,
-        )
-        return response
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            # 默认 INFO：成功的 GET/轮询（页面刷新、状态轮询）记 DEBUG，不落盘；
+            # 变更操作（POST/PUT/PATCH/DELETE）与实际错误记 INFO/WARNING。
+            if response.status_code >= 500:
+                log_level = logging.ERROR
+            elif response.status_code >= 400:
+                log_level = logging.WARNING
+            elif method in ("GET", "HEAD", "OPTIONS"):
+                log_level = logging.DEBUG
+            else:
+                log_level = logging.INFO
+            response.headers["X-Request-Id"] = request_id
+            access_logger.log(
+                log_level,
+                "http id=%s method=%s path=%s query_keys=%s status=%s "
+                "duration_ms=%s role=%s task=%s client=%s xff=%s "
+                "content_length=%s ua=%s",
+                request_id, method, path, query_keys, response.status_code,
+                elapsed_ms, role, task, client, forwarded,
+                content_length, user_agent,
+            )
+            return response
+        finally:
+            request_context.reset_request_id(token)

@@ -44,3 +44,16 @@ async def test_system_meta_is_documented_with_a_typed_response(app):
     operation = spec["paths"][f"{API}/system/meta"]["get"]
     ref = operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
     assert ref.rsplit("/", 1)[-1] == "SystemMetaOut"
+
+
+async def test_system_meta_reports_schema_migration_state(client):
+    body = (await client.get(f"{API}/system/meta", headers=auth_headers())).json()
+    assert body["migration_state"] == "up_to_date"
+    migration = body["migration"]
+    assert migration["state"] == "up_to_date"
+    assert migration["schema_version"] == 5
+    assert migration["current_version"] == 5
+    assert migration["target_version"] == 5
+    assert migration["pending"] == []
+    assert migration["failed"] == []
+    assert "schema.base" in migration["applied"]

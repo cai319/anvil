@@ -60,3 +60,12 @@ def test_task_workspaces_root_prefers_env_then_current_data_dir(
     monkeypatch.delenv("ANVIL_TASK_WORKSPACES_DIR", raising=False)
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     assert config.task_workspaces_root() == tmp_path / "data" / "task-workspaces"
+
+
+def test_platform_factory_supports_linux_posix_manager(monkeypatch):
+    from anvil.platform import factory
+
+    monkeypatch.setattr(factory.platform, "system", lambda: "Linux")
+    pm, store = factory._make()
+    assert pm is not None
+    assert store is not None

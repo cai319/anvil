@@ -134,13 +134,15 @@ def task_cmd(
         rich_help_panel="执行 / 协作"),
     decision: bool = typer.Option(
         False, "--decision",
-        help="mention：在当前 slice 上请求人工决策（必须 --to human；"
-             "可附 anvil-questions 块，无块生成通用回复卡）",
+        help="mention：正式 L1 人工决策门禁（仅 workflow slice run 中的执行角色，"
+             "必须单独 --to human；可附 anvil-questions 块，无块生成通用回复卡；"
+             "永不降级；人类/非 slice run 调用返回 400）",
         rich_help_panel="执行 / 协作"),
     need_reply: bool = typer.Option(
         False, "--need-reply",
-        help="mention：标记这条 @human 需要人类回复（普通问答/确认）。"
-             "不加则为仅通知，不进收件箱待办、不显示回复框。",
+        help="mention：仅真实 gating 的 L2 求助（不可逆/高风险/验收口径冲突）"
+             "才需要人类文字回复；执行期非 gating 求助会走角色协商/本地重试/通知，"
+             "不生成阻塞待办；进度与确认不要加。",
         rich_help_panel="执行 / 协作"),
     notify: bool = typer.Option(
         False, "--notify",
@@ -148,7 +150,8 @@ def task_cmd(
         rich_help_panel="执行 / 协作"),
     park_run: bool = typer.Option(
         False, "--park",
-        help="mention：发送方 run 继续停住等待（用于草案已就绪、等审批但不需要文字回复）",
+        help="mention：发送方 run 继续停住等待（草案/审批就绪但不需要文字回复时用；"
+             "简报确认/草案审批/最终评审/真实风险门是 L1 human-only）",
         rich_help_panel="执行 / 协作"),
     reply_to: str = typer.Option(
         None, "--reply-to",

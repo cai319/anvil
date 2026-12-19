@@ -10,7 +10,7 @@ import re
 
 from ..util import ConflictError
 from ..workflow_limits import UNLIMITED_REWORK
-from . import definition_contract
+from . import definition_contract, evidence_contract
 from .definition_contract import (
     DECISION_AUTHORITIES, DECISION_META_FIELDS, DECISION_OPTION_DECISIONS,
     RISK_LEVELS,
@@ -29,7 +29,9 @@ REVIEWER_FIELDS = (VERIFIER_FIELD, REVIEWER_FIELD)
 LOOP_HEADER_FORBIDDEN_FIELDS = (
     "gate", "verifier_meeple", "reviewer_meeple", "on_reject", "max_rework",
     "decision_authority", "risk_level", "reversible", "decision_question",
-    "decision_options", "escalate", "evidence_required", "accepts_task",
+    "decision_options", "escalate", "evidence_required",
+    "evidence_contract", "verification_contract", "evidence_requirements",
+    "candidate_policy",
 )
 FORBIDDEN_KEYS = {
     "role_slots", "role_slot", "role_slug", "role", "execute_role",
@@ -64,6 +66,21 @@ def _forbidden(node: dict, issues: list, *, node_id: str) -> None:
                 "error", "forbidden_v2_field",
                 f"{node_id} 不得包含 {key}（v2 模板只有 Meeple/Logical Step）",
                 node_id=node_id))
+
+
+def _legacy_cycles_issue(node: dict, issues: list, *, where: str,
+                         node_id: str) -> None:
+    """#473: new plans cannot carry static/explicit or artifact Cycles."""
+    if "cycles" not in node:
+        return
+    raw = node.get("cycles")
+    source = "artifact" if isinstance(raw, dict) else "static/explicit list"
+    issues.append(_issue(
+        "error", "legacy_cycles_source",
+        f"{where} 不得声明静态/显式或 artifact cycles（{source} 仅 legacy "
+        "只读兼容）；新计划必须由 Split Planner 运行时产出 Cycle Split Plan，"
+        "改用 split_plan_producer_step_id / cycles.from_step",
+        node_id=node_id))
 
 
 def _field_text(node: dict, field: str) -> str:
@@ -138,11 +155,35 @@ def _decision_meta_issues(node: dict, issues: list, *, node_id: str,
     for item in result.issues:
         issue_node_id = item.get("node_id")
         if (node_kind != "步骤"
-                and item["code"] in ("loop_body_gate", "accepts_task_loop_body")):
+                and item["code"] in ("loop_body_gate", "accepts_task_removed")):
             issue_node_id = loop_owner_id
         issues.append(_issue(
             item["severity"], item["code"], item["message"],
             node_id=issue_node_id))
+
+
+def _contract_issues(node: dict, issues: list, *, node_id: str,
+                     slots: dict[str, dict] | None = None) -> None:
+    """Adapter: EvidenceContract shape issues -> template_v2 issue dicts."""
+    if not evidence_contract.tree_has_contract_fields(node):
+        return
+    label = f"步骤 {node_id}"
+    for item in evidence_contract.contract_shape_issues(
+            node, label=label, template=True):
+        issues.append(_issue(
+            "error", item.get("code") or "invalid_contract",
+            item.get("message") or f"{label} 的 evidence contract 非法",
+            node_id=node_id))
+    vc = evidence_contract.canonical_contract_fields(node).get(
+        "verification_contract")
+    if isinstance(vc, dict) and slots is not None:
+        meeple = str(vc.get("verifier_meeple") or "").strip()
+        if meeple and meeple not in slots:
+            issues.append(_issue(
+                "error", "unknown_meeple_ref",
+                f"步骤 {node_id} 的 verification_contract.verifier_meeple "
+                f"引用未知 Meeple {meeple}",
+                node_id=node_id, slot_key=meeple))
 
 
 def _validate_decision_edges(node: dict, issues: list, *, node_id: str,
@@ -203,6 +244,8 @@ def validate_template_v2(definition: dict) -> list[dict]:
     if definition.get("schema_version") != 2:
         issues.append(_issue("error", "schema_version",
                              "v2 模板必须声明 schema_version=2"))
+    _legacy_cycles_issue(definition, issues, where="template",
+                         node_id="template")
     _forbidden(definition, issues, node_id="template")
     if "default_role" in definition or "bound_role" in definition:
         issues.append(_issue(
@@ -265,6 +308,7 @@ def validate_template_v2(definition: dict) -> list[dict]:
             issues.append(_issue("error", "duplicate_step", f"重复步骤: {sid}",
                                  node_id=sid))
         step_ids.add(sid)
+        _legacy_cycles_issue(raw, issues, where=f"步骤 {sid}", node_id=sid)
         _forbidden(raw, issues, node_id=sid)
         if "default_role" in raw or "bound_role" in raw:
             issues.append(_issue(
@@ -288,6 +332,7 @@ def validate_template_v2(definition: dict) -> list[dict]:
                                   executor=slot)
             _decision_meta_issues(raw, issues, node_id=sid,
                                   is_decision=kind == "decision")
+            _contract_issues(raw, issues, node_id=sid, slots=slots)
             _text_list(raw.get("entry"), field="entry", issues=issues, node_id=sid)
             _text_list(raw.get("acceptance"), field="acceptance", issues=issues,
                        node_id=sid)
@@ -313,6 +358,9 @@ def validate_template_v2(definition: dict) -> list[dict]:
                 issues.append(_issue("error", "invalid_loop",
                                      f"步骤 {sid} 的 loop 必须是对象", node_id=sid))
                 continue
+            _legacy_cycles_issue(
+                loop, issues, where=f"步骤 {sid} 的 loop",
+                node_id=f"{sid}.loop")
             _forbidden(loop, issues, node_id=f"{sid}.loop")
             loop_key = str(loop.get("loop_key") or "")
             if not loop_key:
@@ -328,12 +376,22 @@ def validate_template_v2(definition: dict) -> list[dict]:
                 issues.append(_issue("error", "missing_split_plan_producer",
                                      f"步骤 {sid} 缺少 split_plan_producer_step_id",
                                      node_id=sid))
-            elif producer not in step_ids and producer not in {
-                    str(s.get("step_id") or s.get("id") or "")
-                    for s in steps if isinstance(s, dict)}:
-                issues.append(_issue("error", "unknown_split_plan_producer",
-                                     f"步骤 {sid} 的 producer {producer} 不存在",
-                                     node_id=sid))
+            else:
+                producer_step = next((
+                    s for s in steps if isinstance(s, dict)
+                    and str(s.get("step_id") or s.get("id") or "") == producer
+                ), None)
+                if producer_step is None:
+                    issues.append(_issue(
+                        "error", "unknown_split_plan_producer",
+                        f"步骤 {sid} 的 producer {producer} 不存在",
+                        node_id=sid))
+                elif str(producer_step.get("kind") or "flat") != "split_plan":
+                    issues.append(_issue(
+                        "error", "invalid_split_plan_producer",
+                        f"步骤 {sid} 的 split_plan_producer_step_id "
+                        f"{producer!r} 必须是 kind=split_plan 的 Split Planner 步骤",
+                        node_id=sid))
             body = loop.get("body")
             if not isinstance(body, list) or not (2 <= len(body) <= 6):
                 issues.append(_issue("error", "invalid_loop_body",
@@ -401,6 +459,8 @@ def validate_template_v2(definition: dict) -> list[dict]:
                     is_decision=logical_kind == "decision",
                     node_kind="Logical Step", in_loop_body=True,
                     loop_owner_id=sid)
+                _contract_issues(logical, issues, node_id=f"{sid}.{lid}",
+                                 slots=slots)
                 _text_list(logical.get("entry"), field="entry", issues=issues,
                            node_id=f"{sid}.{lid}")
                 _text_list(logical.get("acceptance"), field="acceptance",
@@ -414,21 +474,32 @@ def validate_template_v2(definition: dict) -> list[dict]:
                         "error", "on_reject_non_decision",
                         f"Logical Step {sid}.{lid} 的 on_reject 只用于 decision",
                         node_id=sid))
-    accepted = [sid for sid, node in step_nodes.items()
-                if node.get("accepts_task") is True]
-    if len(accepted) > 1:
-        issues.append(_issue(
-            "error", "accepts_task_duplicate",
-            "模板最多只能声明一个 accepts_task 步骤"))
-    elif accepted:
-        sid = accepted[0]
-        if any(sid in (deps or []) for other, deps in step_deps.items()
-               if other != sid):
-            issues.append(_issue(
-                "error", "accepts_task_non_terminal",
-                f"步骤 {sid} 声明了 accepts_task，必须是没有下游依赖的终止步骤",
-                node_id=sid))
     return issues
+
+
+def _copy_read_contract_fields(target: dict, raw: dict) -> None:
+    fields = evidence_contract.canonical_contract_fields(raw)
+    for key in ("evidence_contract", "verification_contract"):
+        if key in fields:
+            target[key] = _clone_json(fields[key])
+
+
+def _copy_template_contract_fields(node: dict, raw: dict,
+                                   mapper: "_MeepleMapper", *,
+                                   where: str, node_role: str) -> None:
+    """Carry evidence/verification contracts into a v2 Template node."""
+    fields = evidence_contract.canonical_contract_fields(raw)
+    if "evidence_contract" in fields:
+        node["evidence_contract"] = _clone_json(fields["evidence_contract"])
+    if "verification_contract" in fields:
+        vc = _clone_json(fields["verification_contract"])
+        if isinstance(vc, dict):
+            legacy_role = str(vc.pop("verifier_role", "") or "").strip()
+            vc.pop("verifier_meeple", None)
+            if legacy_role and not node.get("verifier_meeple") and legacy_role != node_role:
+                node["verifier_meeple"] = mapper.key_for(
+                    legacy_role, where=f"{where} 的 verification verifier")
+        node["verification_contract"] = vc
 
 
 def _decision_meta_out(node: dict) -> dict:
@@ -509,6 +580,87 @@ def _mapping_for(definition: dict, meeple_role_binding: dict[str, str]) -> dict[
     return mapping
 
 
+# Root fields a v2 Template may carry into the compiled Workflow definition.
+_WORKFLOW_ROOT_FIELDS = (
+    "tags", "knowledge_repos", "feedback_rules", "verification",
+    "weight", "weight_rationale", "deferred", "template_seed",
+    "brief_coverage_acknowledged", "name", "description",
+)
+
+
+def declared_meeple_keys(definition: dict) -> list[str]:
+    """Every declared Meeple slot key, in declaration order."""
+    return [
+        str(slot.get("meeple_key"))
+        for slot in (definition.get("meeple_slots") or [])
+        if isinstance(slot, dict) and str(slot.get("meeple_key") or "").strip()
+    ]
+
+
+def _copy_work_node_fields(target: dict, raw: dict, *,
+                           allow_deliverables: bool = True,
+                           mapping: dict[str, str] | None = None,
+                           role: str | None = None) -> None:
+    """Carry template work content into the compiled concrete node."""
+    instructions = raw.get("instructions")
+    if isinstance(instructions, str) and instructions.strip():
+        target["instructions"] = instructions
+    contract = raw.get("contract")
+    if isinstance(contract, str) and contract.strip():
+        target["contract"] = contract
+    for field in ("scope_paths", "brief_refs", "deferred", "artifact"):
+        if raw.get(field) is not None:
+            target[field] = _clone_json(raw[field])
+    if allow_deliverables and raw.get("deliverables") is not None:
+        target["deliverables"] = _clone_json(raw["deliverables"])
+    contract_fields = evidence_contract.canonical_contract_fields(raw)
+    if "evidence_contract" in contract_fields:
+        ec = contract_fields["evidence_contract"]
+        if isinstance(ec, dict):
+            ec.setdefault("contract_version",
+                          evidence_contract.CONTRACT_VERSION)
+        target["evidence_contract"] = ec
+    if "verification_contract" in contract_fields:
+        vc = contract_fields["verification_contract"]
+        if isinstance(vc, dict):
+            vc.setdefault("contract_version",
+                          evidence_contract.CONTRACT_VERSION)
+            meeple = str(vc.get("verifier_meeple")
+                         or raw.get("verifier_meeple") or "").strip()
+            if not str(vc.get("verifier_role") or "").strip() and meeple:
+                bound = (mapping or {}).get(meeple)
+                if bound:
+                    vc["verifier_role"] = bound
+            vc.pop("verifier_meeple", None)
+        target["verification_contract"] = vc
+
+
+def _clone_json(value):
+    import copy
+
+    return copy.deepcopy(value)
+
+
+def _compile_verification(value, mapping: dict[str, str]):
+    if not isinstance(value, list):
+        return _clone_json(value)
+    out = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            out.append(_clone_json(raw))
+            continue
+        cell = _clone_json(raw)
+        meeple = str(cell.pop("verifier_meeple", "") or "").strip()
+        if meeple:
+            role = mapping.get(meeple)
+            if role:
+                cell["verifier_role"] = role
+            else:
+                cell["verifier_role"] = None
+        out.append(cell)
+    return out
+
+
 def compile_template_v2(definition: dict,
                         meeple_role_binding: dict[str, str]) -> dict:
     issues = [i for i in validate_template_v2(definition)
@@ -529,15 +681,14 @@ def compile_template_v2(definition: dict,
         }
         if kind in ("flat", "split_plan", "decision"):
             base["role"] = mapping[str(raw["meeple_slot"])]
+            _copy_work_node_fields(base, raw, mapping=mapping,
+                                   role=base["role"])
             if kind == "split_plan":
                 base["kind"] = "plan_slices"
             elif kind == "decision":
                 base["kind"] = "decision"
                 base["on_reject"] = list(raw.get("on_reject") or [])
                 base["max_rework"] = int(raw.get("max_rework", UNLIMITED_REWORK))
-                # ADR-0010: the acceptance marker stays in the definition JSON.
-                if raw.get("accepts_task") is True:
-                    base["accepts_task"] = True
             if raw.get("gate") is True:
                 base["gate"] = True
             if "subagent_hint" in raw:
@@ -569,6 +720,8 @@ def compile_template_v2(definition: dict,
                 "depends_on": list(logical.get("depends_on") or []),
                 "subagent_hint": bool(logical.get("subagent_hint")),
             }
+            _copy_work_node_fields(item, logical, mapping=mapping,
+                                   role=role)
             if logical.get("gate") is True:
                 item["gate"] = True
             verifier = _verifier_role(logical, mapping)
@@ -580,6 +733,10 @@ def compile_template_v2(definition: dict,
             item.update(_compiled_decision_meta(
                 logical, kind=logical_kind, in_loop_body=True))
             body.append(item)
+        if isinstance(raw.get("instructions"), str) and raw["instructions"].strip():
+            base["instructions"] = raw["instructions"]
+        if raw.get("brief_refs") is not None:
+            base["brief_refs"] = _clone_json(raw["brief_refs"])
         base["loop"] = {
             "loop_key": str(loop.get("loop_key") or sid),
             "kind": str(loop.get("loop_kind") or "delivery"),
@@ -589,13 +746,22 @@ def compile_template_v2(definition: dict,
             "body": body,
         }
         steps.append(base)
-    return {
+    compiled = {
         "schema_version": 2,
         "steps": steps,
         # Task-level board reviewers are derived from reviewer_meeple and are
         # not step verifiers. apply_to_task registers them on the task board.
         "board_reviewer_roles": _board_reviewer_roles(definition, mapping),
+        "meeple_role_binding": dict(mapping),
     }
+    for field in _WORKFLOW_ROOT_FIELDS:
+        if field not in definition or definition[field] is None:
+            continue
+        if field == "verification":
+            compiled[field] = _compile_verification(definition[field], mapping)
+        else:
+            compiled[field] = _clone_json(definition[field])
+    return compiled
 
 
 def validate_mapping_v2(conn, definition: dict, role_mapping: dict[str, str],
@@ -603,7 +769,17 @@ def validate_mapping_v2(conn, definition: dict, role_mapping: dict[str, str],
     from . import roles as roles_service
 
     issues: list[dict] = []
-    for meeple_key in sorted(used_meeple_keys(definition)):
+    declared = declared_meeple_keys(definition)
+    used = used_meeple_keys(definition)
+    required = sorted(set(declared) | used) if declared else sorted(used)
+    declared_set = set(declared)
+    if declared_set:
+        for key in sorted(str(key) for key in role_mapping):
+            if key not in declared_set:
+                issues.append(_issue(
+                    "error", "unknown_mapping",
+                    f"未知 Meeple 映射: {key}", slot_key=key))
+    for meeple_key in required:
         role = role_mapping.get(meeple_key)
         if not role:
             issues.append(_issue("error", "missing_mapping",
@@ -652,6 +828,7 @@ def template_read_model(definition: dict) -> dict:
             "logical_steps": [],
         }
         item.update(_decision_meta_out(raw))
+        _copy_read_contract_fields(item, raw)
         loop = raw.get("loop")
         if isinstance(loop, dict):
             item["loop_key"] = loop.get("loop_key")
@@ -675,6 +852,7 @@ def template_read_model(definition: dict) -> dict:
                     "acceptance": list(logical.get("acceptance") or []),
                 }
                 logical_item.update(_decision_meta_out(logical))
+                _copy_read_contract_fields(logical_item, logical)
                 logical_items.append(logical_item)
             item["logical_steps"] = logical_items
         steps.append(item)
@@ -1141,6 +1319,9 @@ def _convert_logical(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
         node["subagent_hint"] = bool(raw.get("subagent_hint"))
     _apply_review(node, raw, mapper, where=where)
     _copy_decision_meta(node, raw, kind=kind)
+    _copy_template_contract_fields(
+        node, raw, mapper, where=where,
+        node_role=str(raw.get("role") or raw.get("role_slug") or "").strip())
     if kind == "decision":
         _ensure_decision_edges(
             node, raw, prior_id=prior_id, warnings=warnings, where=where)
@@ -1259,9 +1440,9 @@ def _convert_step(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
         node["subagent_hint"] = bool(raw.get("subagent_hint"))
     _apply_review(node, raw, mapper, where=f"步骤 {sid}")
     _copy_decision_meta(node, raw, kind=kind)
-    if kind == "decision" and raw.get("accepts_task") is True:
-        # ADR-0010: acceptance lives in the definition/template JSON.
-        node["accepts_task"] = True
+    _copy_template_contract_fields(
+        node, raw, mapper, where=f"步骤 {sid}",
+        node_role=str(raw.get("role") or raw.get("role_slug") or "").strip())
     if kind == "decision":
         _ensure_decision_edges(
             node, raw, prior_id=prior_id, warnings=warnings,
@@ -1332,6 +1513,17 @@ def _convert_legacy_loop(loop: dict, mapper: _MeepleMapper,
     }
 
 
+def _contains_legacy_accepts_task(value) -> bool:
+    if isinstance(value, dict):
+        if value.get("accepts_task") is not None:
+            return True
+        return any(_contains_legacy_accepts_task(item)
+                   for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_legacy_accepts_task(item) for item in value)
+    return False
+
+
 def concrete_to_template_v2(definition: dict, *,
                             warnings: list[str] | None = None) -> dict:
     """Convert a concrete workflow tree into a canonical v2 template.
@@ -1345,6 +1537,10 @@ def concrete_to_template_v2(definition: dict, *,
     """
     if not isinstance(definition, dict):
         raise ConflictError("workflow definition 必须是对象")
+    if _contains_legacy_accepts_task(definition):
+        raise ConflictError(
+            "accepts_task has been removed; use an independent verifier_role "
+            "and human final review")
     warn = warnings if warnings is not None else []
     raw_steps = definition.get("steps")
     if not isinstance(raw_steps, list):

@@ -94,7 +94,6 @@ def seed_parity_fixture(conn):
     from anvil.services import blocker_escalation, hitl_metrics
     from anvil.services import human_todos as ht
 
-    config.ACCEPTANCE_STEP_ENABLED = True
     # slice_decision
     _task(conn, "T-SLICE")
     _workflow(conn, "W-SLICE", "T-SLICE")
@@ -106,12 +105,6 @@ def seed_parity_fixture(conn):
     _packet(conn, "P-DEC", "W-DEC", "T-DEC", "STEP-D")
     conn.execute("UPDATE gate_packets SET evidence_json=? WHERE id='P-DEC'",
                  (json.dumps([{"kind": "log", "ref": "dec"}]),))
-    # acceptance
-    _task(conn, "T-ACC")
-    _workflow(conn, "W-ACC", "T-ACC", definition={
-        "steps": [{"id": "STEP-A", "accepts_task": True}]})
-    _step(conn, "W-ACC", "STEP-A", status="running", kind="decision")
-    _packet(conn, "P-ACC", "W-ACC", "T-ACC", "STEP-A")
     # gate + packet evidence
     _task(conn, "T-GATE")
     _workflow(conn, "W-GATE", "T-GATE")

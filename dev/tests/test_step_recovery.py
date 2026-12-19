@@ -13,8 +13,8 @@ import pytest
 from anvil.db import connect
 from anvil.services import dispatch_policy as policy
 from anvil.services import (
-    autoheal, human_todos, leases, reconcile, rework_closure, step_failure,
-    step_recovery, workflow_execution,
+    autoheal, durable_recovery, human_todos, leases, reconcile, rework_closure,
+    step_failure, step_recovery, workflow_execution,
 )
 from anvil.util import now_iso
 
@@ -50,7 +50,8 @@ def _seed_lease(conn, lease_id: str = "L1", *, status: str = "active",
         "INSERT INTO leases (id, resource_type, resource_key, holder_type, holder, "
         "fence, status, acquired_at, renewed_at, expires_at) "
         "VALUES (?, 'step', ?, 'role', 'dev', 4, ?, ?, ?, ?)",
-        (lease_id, f"{WID}:{step_id}", status, OLD, OLD, OLD))
+        (lease_id, f"{WID}:{step_id}", status, OLD, OLD,
+         "2099-01-01T00:00:00+00:00"))
 
 
 def _seed_running_step(conn, *, lease_id: str | None = "L1") -> None:
@@ -705,11 +706,15 @@ def test_fail_step_context_remediation_uses_recovery_and_releases_lease(
     assert _lease_status(conn) == "released"
 
 
-def test_autoheal_provider_requeue_releases_lease(conn):
+def test_unified_provider_recovery_releases_lease(conn, monkeypatch):
+    from anvil import config
+
+    monkeypatch.setattr(config, "AUTO_RECOVER_ENABLED", True)
     _seed_failed_step(
         conn, failure_reason="quota_exhausted", rework_count=1)
-    report = autoheal.run(conn)
-    assert report["provider_steps"]["requeued"] == [f"{WID}:{STEP_ID}"]
+    report = durable_recovery.scan_failed_slices(conn)
+    conn.commit()
+    assert report["retried"] == [f"{WID}:{STEP_ID}"]
     step = _step(conn)
     assert step["status"] == "pending"
     assert step["failure_reason"] == "quota_exhausted"

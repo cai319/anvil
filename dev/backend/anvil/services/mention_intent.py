@@ -83,6 +83,10 @@ ACTIONABLE_EVENTS = frozenset({
     "role_suggestion_rejected",
 })
 
+# System pseudo-senders are not real roles: humans cannot reply to them, so
+# their human-targeted mentions are notification-only, never reply requests.
+PSEUDO_SENDERS = frozenset({"workflow", "system"})
+
 NOTIFY_CONTEXTS = frozenset({
     MentionContext.DRAFT_READY,
     MentionContext.REVIEW_REQUESTED,
@@ -308,7 +312,8 @@ def classify(*, target: str, message: str,
              notify: bool = False, park: bool = False,
              decision: bool = False, decision_id: str | None = None,
              question_block: QuestionBlock | None = None,
-             lifecycle: bool = False) -> MentionIntentResult:
+             lifecycle: bool = False,
+             sender: str | None = None) -> MentionIntentResult:
     """Classify an outgoing mention into intent + persisted flags.
 
     Precedence for a human target: decision, renderable block, invalid block,
@@ -320,11 +325,26 @@ def classify(*, target: str, message: str,
     keeps the result a notification, but structural reply signals -- a decision,
     a renderable/invalid block, ``need_reply``, or an actionable event/context --
     take precedence over it.  ``lifecycle=True`` applies the clarification
-    question schema (#461) when parsing the message block.
+    question schema (#461) when parsing the message block.  System pseudo
+    senders (``workflow`` / ``system``) can only send notifications.
     """
     block = (question_block if question_block is not None
              else parse_question_block(
                  message, strict=False, lifecycle=lifecycle))
+
+    if (str(target) == "human"
+            and str(sender or "").strip().lower() in PSEUDO_SENDERS):
+        # Pseudo senders cannot ask for a reply, but a notify+park producer
+        # context (review request, dispatch completion, ...) still parks the
+        # sender's run. Actionable signals downgrade to a notice and only
+        # park when the caller explicitly asked for it.
+        ctx = _value(context)
+        return MentionIntentResult(
+            intent=MentionIntent.NOTIFY,
+            reply_required=False,
+            park_run=bool(park) or ctx in NOTIFY_CONTEXTS,
+            question_block=block,
+        )
 
     if target != "human":
         return MentionIntentResult(
@@ -401,7 +421,8 @@ def _legacy_brief_confirm(message: str,
 
 
 def resolve(payload: dict[str, Any] | None, message: str | None = None,
-            *, clarification_status: str | None = None) -> MentionIntentResult:
+            *, clarification_status: str | None = None,
+            sender: str | None = None) -> MentionIntentResult:
     """Resolve persisted/legacy mention flags on the read path.
 
     Explicit ``reply_required`` / ``park_run`` win.  Otherwise legacy payloads
@@ -410,10 +431,28 @@ def resolve(payload: dict[str, Any] | None, message: str | None = None,
     card + confirm/skip pattern when ``clarification_status`` is supplied).
     ``clarify`` alone never implies a reply.  Legacy payloads with no flags
     default to parking the run so an upgrade does not auto-recover old runs.
+    System pseudo senders are always read as notifications even for legacy
+    rows that persisted ``reply_required=true``.
     """
     data = payload if isinstance(payload, dict) else {}
     text = message if message is not None else str(data.get("message") or "")
     block = parse_question_block(text, strict=False)
+    if (str(data.get("target") or "human") == "human"
+            and str(sender or "").strip().lower() in PSEUDO_SENDERS):
+        # Read rows remain notifications (never reply requests) but keep their
+        # persisted parking flag so ``parked_sql`` and resolve() agree.
+        if "park_run" in data:
+            park_run = bool(data.get("park_run"))
+        elif "reply_required" in data:
+            park_run = bool(data.get("reply_required"))
+        else:
+            park_run = True
+        return MentionIntentResult(
+            intent=MentionIntent.NOTIFY,
+            reply_required=False,
+            park_run=park_run,
+            question_block=block,
+        )
     persisted_invalid = data.get("invalid_question")
     if block.status is QuestionBlockStatus.INVALID:
         invalid_question = block.diagnostic

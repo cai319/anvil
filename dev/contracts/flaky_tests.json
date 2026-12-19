@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "ticket": 492,
+  "description": "Flaky test quarantine register. Every entry requires an owner, tracking issue, observation count, repro command, quarantine date and fix-by date; expired or over-budget entries fail CI governance.",
+  "policy": {
+    "max_active": 5,
+    "max_age_days": 30,
+    "require_issue": true,
+    "require_owner": true,
+    "require_fix_by": true,
+    "require_repro_command": true
+  },
+  "quarantined": []
+}

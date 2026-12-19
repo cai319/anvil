@@ -25,7 +25,6 @@ from human_todo_source_fixtures import seed_parity_fixture
 
 EXPECTED_VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l1_gate", "workflow_step", "review"),
-    ("l1_gate", "workflow_step", "approve_acceptance"),
     ("l1_gate", "workflow_step", "rework_escalation"),
     ("l1_gate", "decision_request", "answer"),
     ("l1_gate", "finding", "confirm"),
@@ -65,7 +64,6 @@ EXPECTED_VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
 EXPECTED_SOURCE_OWNERSHIP: dict[str, str] = {
     "slice_decision": "swept",
     "decision": "swept",
-    "acceptance": "swept",
     "gate": "swept",
     "finding": "swept",
     "finding_board": "swept",
@@ -99,7 +97,6 @@ EXPECTED_SOURCE_OWNERSHIP: dict[str, str] = {
 EXPECTED_INBOX_KINDS: dict[str, str] = {
     "slice_decision": "slice_decision",
     "decision": "decision",
-    "acceptance": "decision",
     "gate": "gate",
     "finding": "finding",
     "finding_board": "finding_board",
@@ -157,8 +154,8 @@ def _ids(definition) -> str:
 def parity_conn():
     """The S3 parity fixture.
 
-    Function-scoped because ``conftest`` resets feature flags (including
-    ``ACCEPTANCE_STEP_ENABLED``) before every test and the seed turns them on.
+    Function-scoped because ``conftest`` resets feature flags before every
+    test.
     """
     conn = connect(":memory:")
     seed_parity_fixture(conn)

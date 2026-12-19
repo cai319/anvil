@@ -2459,6 +2459,94 @@ def _migrate_background_jobs_v1(conn: sqlite3.Connection) -> None:
         "ON background_jobs(owner_role, created_at DESC)")
 
 
+def _migrate_work_queue_contract_v1(conn: sqlite3.Connection) -> None:
+    """#487: unified durable work-queue contract columns (additive; v5 safe).
+
+    Adds claim token, monotonic fence, heartbeat/lease expiry, next-available
+    time and idempotency key to the three durable queue tables. Existing
+    domains keep their authoritative tables/status vocabularies; the shared
+    contract lives in ``anvil.services.work_queue``. Idempotent and additive:
+    ``SCHEMA_VERSION`` stays 5 so existing v5 databases open unchanged.
+    """
+    if _setting(conn, "schema.work_queue_contract_v1"):
+        return
+    table_specs = (
+        ("background_jobs", (
+            "claim_token TEXT",
+            "fence INTEGER NOT NULL DEFAULT 0",
+            "heartbeat_at TEXT",
+            "lease_expires_at TEXT",
+            "next_available_at TEXT",
+        )),
+        ("run_deliveries", (
+            "idempotency_key TEXT",
+            "max_attempts INTEGER NOT NULL DEFAULT 3",
+            "claim_token TEXT",
+            "fence INTEGER NOT NULL DEFAULT 0",
+            "heartbeat_at TEXT",
+            "lease_expires_at TEXT",
+            "next_available_at TEXT",
+        )),
+        ("wake_requests", (
+            "updated_at TEXT",
+            "idempotency_key TEXT",
+            "max_attempts INTEGER NOT NULL DEFAULT 24",
+            "claim_token TEXT",
+            "fence INTEGER NOT NULL DEFAULT 0",
+            "heartbeat_at TEXT",
+            "lease_expires_at TEXT",
+            "next_available_at TEXT",
+        )),
+    )
+    existing = {
+        str(row[0]) for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    for table, columns in table_specs:
+        if table not in existing:
+            continue
+        for ddl in columns:
+            _add_column(conn, table, ddl)
+    if "run_deliveries" in existing:
+        conn.execute(
+            "UPDATE run_deliveries SET next_available_at="
+            "COALESCE(next_available_at, next_delivery_at, enqueued_at) "
+            "WHERE next_available_at IS NULL")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_run_deliveries_idempotency "
+            "ON run_deliveries(idempotency_key) "
+            "WHERE idempotency_key IS NOT NULL")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_run_deliveries_queue_due "
+            "ON run_deliveries(status, next_available_at, lease_expires_at)")
+    if "wake_requests" in existing:
+        conn.execute(
+            "UPDATE wake_requests SET updated_at="
+            "COALESCE(updated_at, claimed_at, created_at) "
+            "WHERE updated_at IS NULL")
+        conn.execute(
+            "UPDATE wake_requests SET next_available_at="
+            "COALESCE(next_available_at, created_at) "
+            "WHERE next_available_at IS NULL")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_wake_requests_idempotency "
+            "ON wake_requests(idempotency_key) "
+            "WHERE idempotency_key IS NOT NULL")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_wake_requests_queue_due "
+            "ON wake_requests(status, next_available_at, lease_expires_at)")
+    if "background_jobs" in existing:
+        conn.execute(
+            "UPDATE background_jobs SET next_available_at="
+            "COALESCE(next_available_at, created_at) "
+            "WHERE next_available_at IS NULL")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_background_jobs_queue_due "
+            "ON background_jobs(status, next_available_at, lease_expires_at)")
+    _set_setting(conn, "schema.work_queue_contract_v1", "1")
+    conn.commit()
+
+
 def _migrate_task_list_indexes_v1(conn: sqlite3.Connection) -> None:
     """#449: cursor-paginated task list window indexes (idempotent).
 
@@ -3471,4 +3559,23 @@ def _migrate_lesson_consolidation_shadow_v1(conn: sqlite3.Connection) -> None:
         "fingerprint TEXT NOT NULL, "
         "updated_at TEXT NOT NULL)")
     _set_setting(conn, "schema.lesson_consolidation_shadow_v1", "1")
+    conn.commit()
+
+
+def _migrate_request_trace_v1(conn: sqlite3.Connection) -> None:
+    """#491: additive ``request_id`` trace columns for API -> scheduler -> Run.
+
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. Legacy rows keep
+    NULL. The id is a bounded opaque correlation token, never a security
+    credential.
+    """
+    if _setting(conn, "schema.request_trace_v1"):
+        return
+    _add_column(conn, "runs", "request_id TEXT")
+    _add_column(conn, "workflows", "request_id TEXT")
+    _add_column(conn, "wake_requests", "request_id TEXT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_runs_request_id "
+        "ON runs(request_id) WHERE request_id IS NOT NULL")
+    _set_setting(conn, "schema.request_trace_v1", "1")
     conn.commit()

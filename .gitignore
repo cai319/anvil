@@ -24,7 +24,7 @@ dev/dist/
 
 # Local runtime data: DB, tokens, role homes, logs, repos, worktrees
 # Never commit this directory.
-data/
+/data/
 
 # Backend runtime logs (default <project>/log/anvil.log)
 log/

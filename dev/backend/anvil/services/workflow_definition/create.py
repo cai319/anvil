@@ -10,6 +10,7 @@ from ...db.v18x_revision import (
 from ...definition_schema import (
     definition_schema_version,
 )
+from ... import request_context
 from ...util import (
     ConflictError, jdumps, new_id, now_iso,
 )
@@ -24,7 +25,7 @@ from ._shared import (
     _apply_entry, _insert_workflow_step_row,
 )
 from .loop import (
-    _validate_loop, expand_step_loops,
+    _validate_loop, expand_step_loops, reject_legacy_cycle_sources,
 )
 from .normalize import (
     _plan_steps, normalize_definition, validate_accepts_task_definition,
@@ -143,7 +144,10 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
                 pass
     for lease in leases.for_workflow(conn, wid):
         if lease.get("status") == "active":
-            leases.release(conn, lease["id"], commit=False)
+            leases.release(
+                conn, lease["id"], commit=False, ignore_inactive=True,
+                owner=lease.get("holder") or lease.get("run_id"),
+                fence=lease.get("fence"))
     workflow_state.transition_steps(
         conn, wid, "failed", from_statuses=("running", "submitted"),
         fields={"failure_reason": "terminated", "ended_at": now}, now=now)
@@ -212,19 +216,36 @@ def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
                     restart_note: str | None = None,
                     draft_id: str | None = None,
                     sync_participants: bool = False,
-                    allow_equal_decide_verify: bool = False) -> dict:
-    with workflow_lifecycle_lock(
-            conn, task_id, required=True, wait_seconds=2.0):
-        return _create_workflow_locked(
-            conn, task_id, definition, created_by,
-            approved_by=approved_by,
-            enforce_role_coverage=enforce_role_coverage,
-            restart_running=restart_running,
-            restart_reason=restart_reason,
-            restart_note=restart_note,
-            draft_id=draft_id,
-            sync_participants=sync_participants,
-            allow_equal_decide_verify=allow_equal_decide_verify)
+                    allow_equal_decide_verify: bool = False,
+                    enforce_evidence_contracts: bool = True,
+                    evidence_coverage_matrix: dict | None = None) -> dict:
+    try:
+        with workflow_lifecycle_lock(
+                conn, task_id, required=True, wait_seconds=2.0):
+            return _create_workflow_locked(
+                conn, task_id, definition, created_by,
+                approved_by=approved_by,
+                enforce_role_coverage=enforce_role_coverage,
+                restart_running=restart_running,
+                restart_reason=restart_reason,
+                restart_note=restart_note,
+                draft_id=draft_id,
+                sync_participants=sync_participants,
+                allow_equal_decide_verify=allow_equal_decide_verify,
+                enforce_evidence_contracts=enforce_evidence_contracts,
+                evidence_coverage_matrix=evidence_coverage_matrix)
+    except ConflictError as exc:
+        # The lifecycle lock rolls back on failure; persist the planning
+        # contract failure metric after the lock has released.
+        if "evidence contract validation failed" in str(exc):
+            from .. import planning_metrics
+            planning_metrics.record_contract_validation(
+                conn, task_id=task_id, source="workflow_create", failed=True)
+            try:
+                conn.commit()
+            except Exception:  # noqa: BLE001 — metric must not mask the error
+                pass
+        raise
 
 
 def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: dict,
@@ -236,7 +257,10 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                             restart_note: str | None = None,
                             draft_id: str | None = None,
                             sync_participants: bool = False,
-                            allow_equal_decide_verify: bool = False) -> dict:
+                            allow_equal_decide_verify: bool = False,
+                            enforce_evidence_contracts: bool = True,
+                            evidence_coverage_matrix: dict | None = None
+                            ) -> dict:
     """落板 workflow（Cindy 草案批准后调用）：创建步骤并把任务置为进行中。
 
     decision 步骤（kind=decision）由决策角色评审后 approve/reject；reject 时把
@@ -254,7 +278,25 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         raise ConflictError(
             "task is terminal; reopen it before creating a new workflow")
 
+    # #472: a raw v2 Template (Meeple + one writable meeple_role_binding) can
+    # be compiled into the workflow at the creation seam too, not only through
+    # the board draft path.
+    from .. import template_workflow
+    if template_workflow.is_template_draft(definition):
+        try:
+            definition = template_workflow.compile_workflow_draft(
+                conn, definition, source_task=task_id, created_by=created_by,
+                require_subagent_decisions=False,
+                enforce_role_coverage=enforce_role_coverage)
+        except ConflictError as exc:
+            if "evidence contract validation failed" in str(exc):
+                from .. import planning_metrics
+                planning_metrics.record_contract_validation(
+                    conn, task_id=task_id, source="workflow_create",
+                    failed=True)
+            raise
     source_definition = copy.deepcopy(definition)
+    reject_legacy_cycle_sources(definition)
     definition = normalize_definition(conn, definition)
     # #251: keep the logical layer before cycle/slice expansion. Template applies
     # carry the original Meeple/Logical Step definition; other definitions use
@@ -262,6 +304,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     logical_definition = copy.deepcopy(
         definition.get("logical_definition") or definition)
     validate_accepts_task_definition(definition)
+    contract_definition = definition
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:
@@ -299,6 +342,15 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     _validate_issue_board(conn, task_id, definition)
     if enforce_role_coverage:
         validate_role_coverage(conn, task_id, definition)
+    from .. import evidence_contract as _evidence_contract
+    contract_analysis = None
+    if enforce_evidence_contracts:
+        contract_analysis = _evidence_contract.validate_definition_contracts(
+            conn, task_id, contract_definition, enforce_contracts=True,
+            record_metrics=True, metrics_source="workflow_create")
+    if (evidence_coverage_matrix is None
+            and isinstance(contract_analysis, dict)):
+        evidence_coverage_matrix = contract_analysis.get("matrix")
 
     template_block = definition.get("template") if isinstance(definition.get("template"), dict) else {}
     seed_block = definition.get("template_seed") if isinstance(definition.get("template_seed"), dict) else {}
@@ -345,17 +397,18 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         "SELECT COALESCE(MAX(execution_no), 0) + 1 AS n FROM workflows WHERE task_id=?",
         (task_id,),
     ).fetchone()["n"]
+    trace_id = request_context.get_request_id()
     conn.execute(
         "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
         "created_at, approved_at, updated_at, template_id, template_version, "
         "previous_workflow_id, execution_no, weight, weight_source, weight_reason, "
         "definition_hash, definition_schema_version, role_snapshot_map, "
-        "role_snapshot_status) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "role_snapshot_status, request_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (wid, task_id, jdumps(definition), "running", created_by, now, now, now,
          template_id, template_version, previous_workflow_id, execution_no,
          weight, weight_source, weight_reason, wf_hash, definition_version,
-         jdumps(snapshot_map), snapshot_status),
+         jdumps(snapshot_map), snapshot_status, trace_id),
     )
     ledger.emit(
         conn, "execution.started", task_id=task_id, workflow_id=wid,
@@ -460,8 +513,12 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             now=now)
     if draft_id:
         cur = conn.execute(
-            "UPDATE board_drafts SET status='approved', decided_at=? "
-            "WHERE id=? AND status='pending'", (now, draft_id))
+            "UPDATE board_drafts SET status='approved', decided_at=?, "
+            "evidence_coverage_matrix_json=? "
+            "WHERE id=? AND status='pending'",
+            (now, jdumps(evidence_coverage_matrix)
+             if isinstance(evidence_coverage_matrix, dict) else None,
+             draft_id))
         if cur.rowcount != 1:
             conn.rollback()
             raise ConflictError(
@@ -470,12 +527,47 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     from .. import knowledge_harvest  # 惰性导入，避免 services 循环
     knowledge_harvest.ensure_task_reminder_by_id(conn, task_id)
     shadow_execution_expand(conn, wid)
+    # #503: flat/static Step contracts are materialized into the canonical
+    # Slice execution projection (loop cycles materialize at Split Plan publish).
+    from .. import evidence_contract as _evidence_contract
+    from .. import workflow_state as _workflow_state
+    flat_nodes = {}
+    for node in (contract_definition.get("steps")
+                 or contract_definition.get("children") or []):
+        if isinstance(node, dict):
+            sid = str(node.get("id") or node.get("step_id") or "")
+            if sid and not isinstance(node.get("loop"), dict):
+                flat_nodes[sid] = node
+    for sid, node in raw.items():
+        if not isinstance(node, dict) or isinstance(node.get("loop"), dict):
+            continue
+        if str(node.get("slice_kind") or "") in ("loop_body", "loop_header"):
+            continue
+        contract_node = flat_nodes.get(sid) or node
+        projection = _evidence_contract.materialize_flat_slice_contract(
+            contract_node, workflow_id=wid, slice_id=sid)
+        if projection is None:
+            # Static slice execute step contracts can be declared on the
+            # slice-level source and carried onto the generated step; try the
+            # expanded node itself when the normal lookup is a no-op.
+            projection = _evidence_contract.materialize_flat_slice_contract(
+                node, workflow_id=wid, slice_id=sid)
+        if projection is None:
+            continue
+        raw_json, contract_hash = (
+            _evidence_contract.dump_slice_evidence_contract(projection))
+        _workflow_state.update_step_fields(
+            conn, wid, sid,
+            {"slice_evidence_contract_json": raw_json,
+             "slice_evidence_contract_hash": contract_hash},
+            now=now, touch_updated_at=False)
     shadow_workflow_revision(
         conn, wid, definition,
         template_id=template_id, template_version=template_version,
         created_by=created_by, approved_by=approved_by or created_by,
         created_at=now, approved_at=now, definition_hash=wf_hash,
         logical_definition=logical_definition,
+        evidence_coverage_matrix=evidence_coverage_matrix,
     )
     conn.commit()
     if previous_workflow_id:

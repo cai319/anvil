@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from anvil import config
+from anvil.services import role_space
 from tests.conftest import API, app_factory, auth_headers, role_payload, runtime_payload, human_headers  # noqa: E402
 
 from tests.api.conftest import seed_echo_runtime_role as _seed
@@ -49,10 +50,14 @@ async def test_skill_crud_versions_and_projection(client):
     # 角色勾选 skill → 派发后投影到 .claude/skills/<name>/SKILL.md
     await client.put(f"{API}/roles/qa-role/catalog", json={"skills": ["my-skill"], "mcp": []},
                      headers=human_headers())
+    published = await client.post(f"{API}/roles/qa-role/publish",
+                                  headers=human_headers())
+    assert published.status_code == 200, published.text
     run = (await client.post(f"{API}/runs", json={"role_slug": "qa-role"}, headers=auth_headers())).json()
-    home = Path(run["worktree_path"]) if run["worktree_path"] else Path(config.AGENTS_DIR) / "qa-role"
-    # 无任务 run 用角色 home 作为工作区
-    target = Path(config.AGENTS_DIR) / "qa-role" / ".claude" / "skills" / "my-skill" / "SKILL.md"
+    # #484: pinned runs project into their materialized snapshot home, never
+    # the live Role home.
+    home = role_space.run_home_path("qa-role", run["id"])
+    target = home / ".claude" / "skills" / "my-skill" / "SKILL.md"
     assert target.is_file()
     assert "v2 content" in target.read_text(encoding="utf-8")
 
@@ -101,8 +106,11 @@ async def test_mcp_crud_probe_and_projection(client, tmp_path):
     # 角色勾选 MCP → 投影到 .mcp.json（Claude Code 通过 --mcp-config 加载）
     await client.put(f"{API}/roles/qa-role/catalog", json={"skills": [], "mcp": ["fake-mcp"]},
                      headers=human_headers())
-    await client.post(f"{API}/runs", json={"role_slug": "qa-role"}, headers=auth_headers())
-    mcp_file = Path(config.AGENTS_DIR) / "qa-role" / ".mcp.json"
+    published = await client.post(f"{API}/roles/qa-role/publish",
+                                  headers=human_headers())
+    assert published.status_code == 200, published.text
+    run = (await client.post(f"{API}/runs", json={"role_slug": "qa-role"}, headers=auth_headers())).json()
+    mcp_file = role_space.run_home_path("qa-role", run["id"]) / ".mcp.json"
     assert mcp_file.is_file()
     import json as _json
     projected = _json.loads(mcp_file.read_text(encoding="utf-8"))

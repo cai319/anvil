@@ -9,9 +9,12 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config, run_status
+from .. import config, db, request_context, run_status
+from ..services import canonical_steps
 from ..services import daemon as daemon_service
+from ..services import daemon_common
 from ..services import dispatch as dispatch_service
+from ..services import durable_recovery
 from ..services import failure_taxonomy
 from ..services import leases
 from ..services import ledger
@@ -22,63 +25,155 @@ from ..services import step_wake_budget
 from ..services import tasks as tasks_service
 from ..services import workflow as workflow_service
 from ..services import workflow_state
-from ..util import ConflictError, seconds_since
+from ..util import ConflictError, parse_utc, seconds_since
 from . import elapsed_seconds
 
 logger = logging.getLogger("anvil.scheduler")
+_UNSET = object()
 
 
 class AdvancePhases:
     def _advance_workflows(self, conn) -> None:
         """推进所有 running workflow：依赖满足且角色空闲的步骤创建 run。"""
-        self._renew_step_leases(conn)
+        now_dt = datetime.now(timezone.utc)
+        stall_gap = self._record_advance_clock(conn, now_dt)
+        if (stall_gap is not None
+                and stall_gap >= self._stall_gap_threshold()):
+            self._rebase_timers_after_stall(conn, stall_gap, now_dt)
+        self._renew_step_leases(conn, stall_gap=stall_gap)
         leases.reap_expired(conn)
         # A holder that never renewed loses the step; the retry path re-dispatches
         # with a new fence so a zombie run cannot submit.
-        expired = conn.execute(
-            "SELECT s.workflow_id, s.step_id FROM workflow_steps s "
-            "JOIN leases l ON l.id=s.lease_id "
-            "WHERE s.status='running' AND l.status='expired'").fetchall()
-        for row in expired:
+        expired_ids = {
+            str(row["id"]) for row in conn.execute(
+                "SELECT id FROM leases WHERE status='expired'").fetchall()
+        }
+        expired_steps: list[tuple[str, str]] = []
+        if expired_ids:
+            candidate_wids = canonical_steps.workflow_ids_for_steps(
+                conn,
+                "SELECT workflow_id, slice_id AS step_id, lease_id "
+                "FROM workflow_slices WHERE status='running' "
+                "AND lease_id IS NOT NULL "
+                "UNION SELECT workflow_id, step_id, lease_id "
+                "FROM workflow_steps WHERE status='running' "
+                "AND lease_id IS NOT NULL")
+            for wid in candidate_wids:
+                for row in canonical_steps.load_step_rows(conn, wid):
+                    if (str(row.get("status") or "") == "running"
+                            and str(row.get("lease_id") or "") in expired_ids):
+                        expired_steps.append((wid, str(row["step_id"])))
+        for wid, step_id in sorted(set(expired_steps)):
             workflow_service.fail_step(
-                conn, row["workflow_id"], row["step_id"],
+                conn, wid, step_id,
                 "lease_expired", "environment", failure_class="lease_expired",
                 daemon=self._get_daemon())
+        # #505: automatic evidence remediation before failed-Slice escalation
+        # so deterministic missing-context Slices never become HumanTodos.
+        try:
+            from ..services import evidence_remediation
+            remediated = evidence_remediation.scan_workflows(conn)
+            if (remediated.get("started")
+                    or remediated.get("completed")
+                    or remediated.get("budget_exhausted")):
+                logger.info(
+                    "evidence remediation started=%s completed=%s exhausted=%s",
+                    len(remediated.get("started") or []),
+                    len(remediated.get("completed") or []),
+                    len(remediated.get("budget_exhausted") or []))
+        except Exception:  # noqa: BLE001 — remediation scan cannot kill advance
+            logger.exception("evidence remediation scan failed")
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+        # #469: generic durable recovery scan for failed Slices (backoff retry
+        # or aggregated escalation + failure-closure cleanup).
+        try:
+            recovered = durable_recovery.scan_failed_slices(
+                conn, daemon=self._get_daemon())
+            if recovered.get("retried") or recovered.get("escalated"):
+                logger.info(
+                    "durable recovery retried=%s escalated=%s skipped=%s",
+                    len(recovered.get("retried") or []),
+                    len(recovered.get("escalated") or []),
+                    len(recovered.get("skipped") or []))
+        except Exception:  # noqa: BLE001 — recovery scan cannot kill advance
+            logger.exception("durable recovery scan failed")
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
         for wf in conn.execute(
-                "SELECT w.id FROM workflows w JOIN tasks t ON t.id=w.task_id "
+                "SELECT w.id, w.request_id FROM workflows w "
+                "JOIN tasks t ON t.id=w.task_id "
                 "WHERE w.status='running' "
                 "AND t.status NOT IN ('done','closed','in_review') "
                 "AND t.archived_at IS NULL").fetchall():
             wid = wf["id"]
+            wf_request_id = wf["request_id"]
 
-            def starter(role, task_id, prompt, step, _wid=wid):
+            def starter(role, task_id, prompt, step, _wid=wid,
+                        _request_id=wf_request_id, commit=True):
                 return runs_service.create_run(
                     conn, role, task_id, prompt=prompt,
                     step_id=step["step_id"], workflow_id=_wid,
                     slice_key=step.get("cycle_key"),
-                    stage=step.get("stage"), origin="step")
+                    stage=step.get("stage"), origin="step",
+                    request_id=_request_id, commit=commit)
 
             try:
-                workflow_service.advance(conn, wid, starter=starter)
+                with request_context.request_scope(wf_request_id):
+                    result = workflow_service.advance(conn, wid, starter=starter)
+                    started = (result or {}).get("started") or []
+                    if started:
+                        logger.info(
+                            "advance workflow=%s started=%s request_id=%s",
+                            wid, started,
+                            request_context.get_request_id() or "-")
             except Exception:  # noqa: BLE001 —— 单个 workflow 异常不阻断其它 workflow
-                logger.exception("advance workflow failed workflow=%s", wid)
+                logger.exception(
+                    "advance workflow failed workflow=%s request_id=%s",
+                    wid, wf_request_id or "-")
                 try:
                     conn.rollback()
                 except sqlite3.Error:
                     pass
         # run 失败/失联 → 步骤进入自动恢复队列（指数退避重试，不 @human）
-        rows = conn.execute(
-            """SELECT s.workflow_id, s.step_id, r.status AS rs, r.failure_class
-                 FROM workflow_steps s JOIN runs r ON r.id = s.run_id
-                WHERE s.status='running' AND r.status IN ('failed','abandoned')"""
-        ).fetchall()
-        for r in rows:
-            fc = r["failure_class"] or r["rs"]
+        failed_run_steps = {
+            (str(row["workflow_id"]), str(row["step_id"]))
+            for row in conn.execute(
+                """SELECT s.workflow_id, s.step_id
+                     FROM workflow_steps s JOIN runs r ON r.id = s.run_id
+                    WHERE s.status='running'
+                      AND r.status IN ('failed','abandoned')
+                   UNION
+                   SELECT s.workflow_id, s.slice_id AS step_id
+                     FROM workflow_slices s JOIN runs r ON r.id = s.run_id
+                    WHERE s.status='running'
+                      AND r.status IN ('failed','abandoned')"""
+            ).fetchall()
+        }
+        for wid, sid in sorted(failed_run_steps):
+            step_row = canonical_steps.get_step_row(conn, wid, sid)
+            run_id = str((step_row or {}).get("run_id") or "")
+            if not run_id:
+                continue
+            run = conn.execute(
+                "SELECT status, failure_class, failure_message FROM runs "
+                "WHERE id=?", (run_id,)).fetchone()
+            if run is None or str(run["status"]) not in ("failed", "abandoned"):
+                continue
+            rs = str(run["status"])
+            fc = str(run["failure_class"] or rs)
+            # Preserve the concrete delivery/context error for escalation and
+            # step summaries instead of collapsing it to the class name.
+            reason = str(run["failure_message"] or "").strip() or fc
             category = (
                 "environment"
                 if fc in ("platform_timeout", "spawn_error", "runtime_env_error")
                 else "agent_error")
-            workflow_service.fail_step(conn, r["workflow_id"], r["step_id"], fc, category,
+            workflow_service.fail_step(conn, wid, sid, reason, category,
                                        failure_class=fc, daemon=self._get_daemon())
         self._nudge_stalled(conn)
 
@@ -178,23 +273,50 @@ class AdvancePhases:
     def _nudge_stalled(self, conn) -> None:
         """步骤 run 挂起且长时间无活动 → 唤醒角色续跑；超过上限交给自动恢复（退避重排队）。"""
         now = datetime.now(timezone.utc)
-        rows = conn.execute(
-            f"""SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
-                      s.nudge_count, s.recovery_count, r.status AS run_status,
-                      r.cycle_key AS run_cycle_key,
-                      r.suspend_kind AS run_suspend_kind,
-                      r.recovery_exhausted AS run_recovery_exhausted,
-                      r.log_path AS run_log_path,
-                      w.task_id AS task_id,
-                      (SELECT MAX(a.created_at) FROM activities a WHERE a.run_id=s.run_id) AS last_act,
-                      s.started_at
-                 FROM workflow_steps s
-                 JOIN workflows w ON w.id = s.workflow_id
-                 JOIN tasks t ON t.id = w.task_id
-                 LEFT JOIN runs r ON r.id = s.run_id
-                WHERE s.status='running' AND t.status NOT IN ('done','closed')
+        active_workflows = conn.execute(
+            """SELECT w.id AS workflow_id, w.task_id
+                 FROM workflows w JOIN tasks t ON t.id = w.task_id
+                WHERE t.status NOT IN ('done','closed')
                   AND t.archived_at IS NULL"""
         ).fetchall()
+        rows: list[dict] = []
+        for wf in active_workflows:
+            wid = str(wf["workflow_id"])
+            for step in canonical_steps.load_step_rows(conn, wid):
+                if str(step.get("status") or "") != "running":
+                    continue
+                run_id = str(step.get("run_id") or "") or None
+                run = None
+                last_act = None
+                if run_id:
+                    run = conn.execute(
+                        "SELECT status, cycle_key, suspend_kind, "
+                        "recovery_exhausted, log_path FROM runs WHERE id=?",
+                        (run_id,)).fetchone()
+                    last_act = conn.execute(
+                        "SELECT MAX(created_at) AS last_act FROM activities "
+                        "WHERE run_id=?", (run_id,)).fetchone()["last_act"]
+                rows.append({
+                    "workflow_id": wid,
+                    "step_id": str(step.get("step_id") or ""),
+                    "role_slug": step.get("role_slug"),
+                    "failure_reason": step.get("failure_reason"),
+                    "run_id": run_id,
+                    "last_nudge_at": step.get("last_nudge_at"),
+                    "nudge_count": step.get("nudge_count"),
+                    "recovery_count": step.get("recovery_count"),
+                    "run_status": run["status"] if run is not None else None,
+                    "run_cycle_key": run["cycle_key"] if run is not None else None,
+                    "run_suspend_kind": (
+                        run["suspend_kind"] if run is not None else None),
+                    "run_recovery_exhausted": (
+                        run["recovery_exhausted"] if run is not None else 0),
+                    "run_log_path": (
+                        run["log_path"] if run is not None else None),
+                    "task_id": wf["task_id"],
+                    "last_act": last_act,
+                    "started_at": step.get("started_at"),
+                })
         for r in rows:
             rs = r["run_status"]
             # 仍在执行/投影/评审的 run 下面只会 continue；先跳过昂贵的外部等待
@@ -265,7 +387,10 @@ class AdvancePhases:
             # refuse when the nudge would exceed it; the step fails with a
             # non-retryable class and one human escalation, and the watchdog
             # never touches it again (it is no longer running).
+            wake_exempt = durable_recovery.recovery_policy(
+                r.get("failure_reason")).wake_budget_exempt
             if (config.STEP_WAKE_BUDGET_ENFORCE
+                    and not wake_exempt
                     and step_wake_budget.nudge_exhausted(
                         nudge_count, recovery_count)):
                 # P3: the stalled run may have died on a provider quota limit
@@ -333,26 +458,226 @@ class AdvancePhases:
                 now=now.isoformat())
             conn.commit()
 
-    def _renew_step_leases(self, conn) -> None:
+    def _record_advance_clock(self, conn, now_dt) -> float | None:
+        """Wall-clock gap since the previous advance pass (scheduler stall/sleep).
+
+        The in-memory timestamp covers the normal long-lived Scheduler. A
+        low-frequency ``settings`` heartbeat lets a fresh Scheduler instance
+        (tests or a restarted worker) detect the same stall gap.
+        """
+        previous = getattr(self, "_last_advance_wall", None)
+        last_persisted = getattr(self, "_heartbeat_persisted_at", None)
+        stale_previous = (
+            previous is not None and last_persisted is not None
+            and (now_dt - last_persisted).total_seconds() >= 60.0)
+        if previous is not None and last_persisted is not None \
+                and not stale_previous:
+            self._last_advance_wall = now_dt
+            return self._positive_gap(previous, now_dt)
+        heartbeat = None
+        try:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key='scheduler.heartbeat_at'"
+            ).fetchone()
+            heartbeat = parse_utc(row["value"] if row else None)
+        except sqlite3.Error:
+            heartbeat = None
+        if previous is None:
+            previous = heartbeat
+        self._last_advance_wall = now_dt
+        # Persist on the first sample of every Scheduler instance (even when a
+        # DB heartbeat was loaded) so a restarted worker refreshes its liveness
+        # instead of leaving the old timestamp behind for the next restart.
+        if last_persisted is None or stale_previous:
+            self._persist_heartbeat(conn, now_dt)
+        return self._positive_gap(previous, now_dt) if previous else None
+
+    @staticmethod
+    def _positive_gap(previous, now_dt) -> float | None:
+        gap = (now_dt - previous).total_seconds()
+        return gap if gap > 0 else None
+
+    def _persist_heartbeat(self, conn, now_dt) -> None:
+        before = conn.total_changes
+        try:
+            db.set_setting(
+                conn, "scheduler.heartbeat_at", now_dt.isoformat(),
+                updated_at=now_dt.isoformat())
+            self._heartbeat_persisted_at = now_dt
+            self._heartbeat_changes = int(
+                getattr(self, "_heartbeat_changes", 0)
+                + (conn.total_changes - before))
+        except sqlite3.Error:
+            pass
+
+    @staticmethod
+    def _stall_gap_threshold() -> float:
+        return max(1.0, float(config.LEASE_TTL_SECONDS) * 0.5)
+
+    @staticmethod
+    def _shift_iso_timestamp(value, gap: float, now_dt):
+        parsed = parse_utc(value)
+        if parsed is None:
+            return None
+        shifted = parsed + timedelta(seconds=gap)
+        if shifted > now_dt:
+            shifted = now_dt
+        return shifted.isoformat()
+
+    def _rebase_timers_after_stall(self, conn, gap: float, now_dt) -> None:
+        """Discount host-sleep time from active run/role timeout clocks.
+
+        A scheduler/host suspension stops lease renewals and also freezes the
+        processes; the suspended interval must not count as execution timeout
+        once the host resumes.
+        """
+        runs = conn.execute(
+            "SELECT id, started_at FROM runs WHERE status IN "
+            "('created','projecting','running') AND started_at IS NOT NULL"
+        ).fetchall()
+        for row in runs:
+            shifted = self._shift_iso_timestamp(row["started_at"], gap, now_dt)
+            if shifted and shifted != row["started_at"]:
+                runs_service.rebase_started_at_after_stall(
+                    conn, str(row["id"]), shifted)
+        role_rows = conn.execute(
+            "SELECT role_slug, busy_since, updated_at FROM role_sessions "
+            "WHERE status IN ('starting','busy') OR busy_since IS NOT NULL"
+        ).fetchall()
+        for row in role_rows:
+            busy_since = self._shift_iso_timestamp(
+                row["busy_since"], gap, now_dt) if row["busy_since"] else None
+            updated_at = self._shift_iso_timestamp(
+                row["updated_at"], gap, now_dt) if row["updated_at"] else None
+            daemon_common.rebase_role_session_after_stall(
+                conn, str(row["role_slug"]),
+                busy_since=(busy_since if busy_since
+                            else row["busy_since"]),
+                updated_at=(updated_at if updated_at
+                            else row["updated_at"]))
+        mgr = self._get_daemon()
+        rebase = getattr(mgr, "rebase_after_stall", None) if mgr else None
+        if callable(rebase):
+            try:
+                rebase(gap)
+            except Exception:  # noqa: BLE001 — memory rebase is best effort
+                logger.debug("daemon stall rebase failed", exc_info=True)
+
+    def _run_process_alive_for_renew(self, run, *, run_id: str,
+                                     daemon) -> bool:
+        """Whether real liveness evidence supports renewing an expired lease.
+
+        Missing/unknown evidence (no native session, no daemon, probe errors)
+        must fail closed: the lease expires and the normal fail_step path runs
+        instead of resurrecting an unverified run.
+        """
+        sid = str(run.get("native_session_id") or "").strip()
+        if not sid:
+            return False
+        if sid.startswith("rs:"):
+            role = str(run.get("role_slug") or sid[3:])
+            mgr = daemon if daemon is not None else self._get_daemon()
+            if mgr is None:
+                return False
+            try:
+                status = mgr.status(role)
+            except Exception:  # noqa: BLE001 — unknown probe cannot authorize
+                return False
+            if status.get("switching"):
+                return True
+            if not status.get("alive"):
+                return False
+            current = status.get("current_run_id")
+            return not (current and str(current) != str(run_id))
+        try:
+            from ..platform import factory
+            probe = factory.get_platform()[0].probe(sid)
+            return bool(getattr(probe, "alive", False))
+        except Exception:  # noqa: BLE001 — unknown probe cannot authorize
+            return False
+
+    def _renew_step_leases(self, conn, stall_gap=_UNSET) -> None:
         """步骤仍在执行（run running/suspended）时续租，避免长步骤 lease_expired。
 
         lease 是 fencing 凭证，不是执行超时；只要 run 还活着就应续租。
         真正的卡死由 monitor（进程/运行超时）与 step watchdog（nudge 上限）处理。
+        宿主/调度器暂停（时长相等于或超过 lease 阈值）后恢复时，对仍绑定同一
+        run/step 且进程证据存活的过期 lease 做显式 stall 续租，不把暂停误判成
+        新的 lease 失败。
         """
-        rows = conn.execute(
-            """SELECT s.lease_id
-                 FROM workflow_steps s
-                 JOIN runs r ON r.id=s.run_id
-                 JOIN leases l ON l.id=s.lease_id AND l.status='active'
-                WHERE s.status='running' AND r.status IN ('running','suspended')"""
-        ).fetchall()
+        now_dt = datetime.now(timezone.utc)
+        if stall_gap is _UNSET:
+            stall_gap = self._record_advance_clock(conn, now_dt)
+        daemon = self._get_daemon()
+        candidate_wids = canonical_steps.workflow_ids_for_steps(
+            conn,
+            "SELECT workflow_id FROM workflow_slices "
+            "WHERE status='running' AND run_id IS NOT NULL "
+            "UNION SELECT workflow_id FROM workflow_steps "
+            "WHERE status='running' AND run_id IS NOT NULL")
         renewed = False
-        for row in rows:
-            try:
-                leases.renew(conn, row["lease_id"], commit=False)
-                renewed = True
-            except ConflictError:
-                continue
+        stall_reconcile = (
+            stall_gap is not None
+            and stall_gap >= self._stall_gap_threshold())
+        for wid in candidate_wids:
+            for row in canonical_steps.load_step_rows(conn, wid):
+                if str(row.get("status") or "") != "running":
+                    continue
+                lease_id = str(row.get("lease_id") or "") or None
+                run_id = str(row.get("run_id") or "") or None
+                if not lease_id or not run_id:
+                    continue
+                run = conn.execute(
+                    "SELECT status, role_slug, native_session_id "
+                    "FROM runs WHERE id=?", (run_id,)).fetchone()
+                if run is None or str(run["status"]) not in (
+                        "running", "suspended"):
+                    continue
+                lease = conn.execute(
+                    "SELECT status, expires_at FROM leases WHERE id=?",
+                    (lease_id,)).fetchone()
+                if lease is None:
+                    continue
+                lease_status = str(lease["status"])
+                expires_at = parse_utc(lease["expires_at"])
+                expired = bool(expires_at is not None and expires_at <= now_dt)
+                if lease_status == "active" and not expired:
+                    try:
+                        leases.renew(
+                            conn, lease_id, commit=False,
+                            owner=row.get("role_slug"),
+                            fence=row.get("fence_token"))
+                        renewed = True
+                    except ConflictError:
+                        continue
+                    continue
+                if (stall_reconcile
+                        and lease_status in ("active", "expired")
+                        and expired
+                        and self._run_process_alive_for_renew(
+                            dict(run), run_id=run_id, daemon=daemon)):
+                    try:
+                        leases.reconcile_after_stall(
+                            conn, lease_id, commit=False,
+                            owner=row.get("role_slug"), run_id=run_id,
+                            fence=row.get("fence_token"))
+                        renewed = True
+                        logger.info(
+                            "reconciled expired lease after scheduler stall "
+                            "workflow=%s step=%s run=%s gap=%.1fs",
+                            wid, row.get("step_id"), run_id, stall_gap or 0.0)
+                        continue
+                    except ConflictError:
+                        pass
+                if lease_status == "active" and expired:
+                    # Persist expiry exactly like the normal renew path so the
+                    # expiry/cleanup loop below fails this step.
+                    try:
+                        leases.renew(
+                            conn, lease_id, commit=False,
+                            owner=row.get("role_slug"),
+                            fence=row.get("fence_token"))
+                    except ConflictError:
+                        continue
         if renewed:
             conn.commit()
-

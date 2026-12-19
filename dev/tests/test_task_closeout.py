@@ -35,9 +35,9 @@ def _task(conn, tid: str = "T1", *, status: str = "in_progress",
 def _workflow(conn, tid: str = "T1", wid: str = "W1",
               status: str = "done", definition: dict | None = None) -> None:
     conn.execute(
-        "INSERT INTO workflows (id, task_id, definition_json, status, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?)",
-        (wid, tid, jdumps(definition or {}), status, NOW, NOW))
+        "INSERT INTO workflows (id, task_id, definition_json, status, weight, "
+        "created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (wid, tid, jdumps(definition or {}), status, "light", NOW, NOW))
 
 
 def _step(conn, wid: str = "W1", sid: str = "S3", *,
@@ -54,16 +54,6 @@ def _step(conn, wid: str = "W1", sid: str = "S3", *,
 def _declare_source(conn) -> None:
     _step(conn, deliverables=[
         {"category": "source", "ref": "src/app.py", "required": True}])
-
-
-def test_decide_done_when_no_final_review_needed(conn):
-    _task(conn)
-    _workflow(conn)
-
-    outcome = task_closeout.decide_closeout(conn, "T1", direct_done=True)
-
-    assert outcome.action is CloseoutAction.DONE
-    assert outcome.ready
 
 
 def test_decide_enter_review_when_ready(conn):
@@ -93,18 +83,18 @@ def test_pending_child_waits_without_dispatching(conn):
         "INSERT INTO tasks (id, title, status, parent_id, created_at, "
         "updated_at) VALUES ('C1','child','todo','T1',?,?)", (NOW, NOW))
 
-    outcome = task_closeout.decide_closeout(conn, "T1", direct_done=True)
+    outcome = task_closeout.decide_closeout(conn, "T1")
 
     assert outcome.action is CloseoutAction.WAIT
     assert outcome.recovery is None
 
 
 def test_missing_deliverable_routes_to_declaring_role(conn):
-    _task(conn)
+    _task(conn, status="in_review")
     _workflow(conn)
     _declare_source(conn)
 
-    outcome = task_closeout.decide_closeout(conn, "T1", direct_done=True)
+    outcome = task_closeout.decide_closeout(conn, "T1")
 
     assert outcome.action is CloseoutAction.RECOVER_AGENT
     assert outcome.recovery is not None
@@ -115,17 +105,17 @@ def test_missing_deliverable_routes_to_declaring_role(conn):
 
 
 def test_missing_deliverable_dispatches_wake_and_does_not_move(conn):
-    _task(conn)
+    _task(conn, status="in_review")
     _workflow(conn)
     _declare_source(conn)
-    outcome = task_closeout.decide_closeout(conn, "T1", direct_done=True)
+    outcome = task_closeout.decide_closeout(conn, "T1")
 
     moved = task_closeout.apply_closeout(conn, outcome)
 
     assert moved is False
     assert conn.execute(
         "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"] == (
-            "in_progress")
+            "in_review")
     wake = conn.execute(
         "SELECT role_slug, reason, step_id FROM wake_requests "
         "WHERE task_id='T1'").fetchone()
@@ -135,17 +125,17 @@ def test_missing_deliverable_dispatches_wake_and_does_not_move(conn):
 
 
 def test_recovery_attempts_escalate_to_platform(conn):
-    _task(conn)
+    _task(conn, status="in_review")
     _workflow(conn)
     _declare_source(conn)
 
     for _ in range(task_closeout.MAX_RECOVERY_ATTEMPTS):
         outcome = task_closeout.decide_closeout(
-            conn, "T1", direct_done=True)
+            conn, "T1")
         assert outcome.action is CloseoutAction.RECOVER_AGENT
         task_closeout.apply_closeout(conn, outcome)
 
-    exhausted = task_closeout.decide_closeout(conn, "T1", direct_done=True)
+    exhausted = task_closeout.decide_closeout(conn, "T1")
     assert exhausted.action is CloseoutAction.RECOVER_PLATFORM
     task_closeout.apply_closeout(conn, exhausted)
 
@@ -159,7 +149,7 @@ def test_recovery_attempts_escalate_to_platform(conn):
 
 
 def test_findings_not_decided_is_a_human_gate(conn):
-    _task(conn, board=1)
+    _task(conn, status="in_review", board=1)
     _workflow(conn)
     conn.execute(
         "INSERT INTO task_finding_boards (task_id, status, summary, "
@@ -171,7 +161,7 @@ def test_findings_not_decided_is_a_human_gate(conn):
         "VALUES ('F1','T1','reviewer','submitted','high','injection',?,?)",
         (NOW, NOW))
     conn.commit()
-    outcome = task_closeout.decide_closeout(conn, "T1", direct_done=True)
+    outcome = task_closeout.decide_closeout(conn, "T1")
 
     assert outcome.action is CloseoutAction.AWAIT_HUMAN
     assert outcome.owner == "human"
@@ -183,17 +173,17 @@ def test_findings_not_decided_is_a_human_gate(conn):
     assert task_closeout.apply_closeout(conn, outcome) is False
     assert conn.execute(
         "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"] == (
-            "in_progress")
+            "in_review")
 
 
-def test_finalize_dispatches_deliverable_recovery(conn, monkeypatch):
-    from anvil import config
+def test_finalize_enters_final_review_without_acceptance_step(conn):
+    """#481: there is no accepts_task direct-done path; workflow completion
+    always hands the task to human final review."""
     from anvil.services import workflow as wf_service
 
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
     _task(conn)
     _workflow(conn, status="running", definition={"steps": [
-        {"id": "S3", "title": "实现", "role": "dev", "accepts_task": True}]})
+        {"id": "S3", "title": "实现", "role": "dev"}]})
     _step(conn, deliverables=[
         {"category": "source", "ref": "src/app.py", "required": True}])
     conn.commit()
@@ -202,12 +192,7 @@ def test_finalize_dispatches_deliverable_recovery(conn, monkeypatch):
 
     assert conn.execute(
         "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"] == (
-            "in_progress")
-    wake = conn.execute(
-        "SELECT role_slug, reason FROM wake_requests WHERE task_id='T1'"
-    ).fetchone()
-    assert wake["role_slug"] == "dev"
-    assert wake["reason"] == "closeout.recover_deliverables"
+            "in_review")
 
 
 def test_review_approval_returns_all_blockers_and_dispatches_recovery(conn):
@@ -241,7 +226,7 @@ def test_review_approval_returns_all_blockers_and_dispatches_recovery(conn):
 
 
 def test_blocker_summary_lists_every_blocker(conn):
-    _task(conn, board=1)
+    _task(conn, status="in_review", board=1)
     _workflow(conn)
     _declare_source(conn)
     conn.execute(
@@ -255,7 +240,7 @@ def test_blocker_summary_lists_every_blocker(conn):
         (NOW, NOW))
     conn.commit()
 
-    outcome = task_closeout.decide_closeout(conn, "T1", direct_done=True)
+    outcome = task_closeout.decide_closeout(conn, "T1")
     summary = task_closeout.blocker_summary(outcome)
 
     assert "findings_not_decided" in summary
@@ -277,22 +262,21 @@ def test_empty_board_without_reviewers_auto_passes_closeout(conn):
     assert outcome.ready
 
 
-def test_empty_board_without_reviewers_auto_passes_direct_done(conn):
-    _task(conn, tid="T-EMPTY-DONE", status="in_progress", board=1)
+def test_empty_board_without_reviewers_auto_passes_final_review(conn):
+    _task(conn, tid="T-EMPTY-DONE", status="in_review", board=1)
     conn.execute(
         "INSERT INTO task_finding_boards (task_id, status, created_at, updated_at) "
         "VALUES ('T-EMPTY-DONE','in_progress',?,?)", (NOW, NOW))
     conn.commit()
 
-    outcome = task_closeout.decide_closeout(
-        conn, "T-EMPTY-DONE", direct_done=True)
+    outcome = task_closeout.decide_closeout(conn, "T-EMPTY-DONE")
 
-    assert outcome.action is CloseoutAction.DONE
+    assert outcome.action is CloseoutAction.READY_FOR_HUMAN
     assert outcome.ready
 
 
 def test_empty_board_with_reviewer_still_blocks_closeout(conn):
-    _task(conn, tid="T-EMPTY-REV", board=1)
+    _task(conn, tid="T-EMPTY-REV", status="in_review", board=1)
     _workflow(conn, tid="T-EMPTY-REV", wid="W-EMPTY-REV")
     conn.execute(
         "INSERT INTO task_reviewers (task_id, role_slug, source, added_at) "
@@ -303,7 +287,7 @@ def test_empty_board_with_reviewer_still_blocks_closeout(conn):
     conn.commit()
 
     outcome = task_closeout.decide_closeout(
-        conn, "T-EMPTY-REV", direct_done=True)
+        conn, "T-EMPTY-REV")
 
     assert outcome.action is CloseoutAction.RECOVER_AGENT
     assert outcome.recovery is not None
@@ -311,7 +295,7 @@ def test_empty_board_with_reviewer_still_blocks_closeout(conn):
 
 
 def test_no_reviewer_incomplete_board_is_human_resolvable_not_platform(conn):
-    _task(conn, tid="T-HUMAN-BOARD", board=1)
+    _task(conn, tid="T-HUMAN-BOARD", status="in_review", board=1)
     _workflow(conn, tid="T-HUMAN-BOARD", wid="W-HUMAN-BOARD")
     conn.execute(
         "INSERT INTO task_finding_boards (task_id, status, created_at, updated_at) "
@@ -324,7 +308,7 @@ def test_no_reviewer_incomplete_board_is_human_resolvable_not_platform(conn):
     conn.commit()
 
     outcome = task_closeout.decide_closeout(
-        conn, "T-HUMAN-BOARD", direct_done=True)
+        conn, "T-HUMAN-BOARD")
 
     assert outcome.action is CloseoutAction.AWAIT_HUMAN
     assert outcome.owner == "human"

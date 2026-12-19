@@ -22,13 +22,13 @@ logger = logging.getLogger("anvil.closeout")
 
 MAX_RECOVERY_ATTEMPTS = 3
 
-HUMAN_CODES = frozenset({"findings_not_decided"})
+HUMAN_CODES = frozenset({"findings_not_decided", "awaiting_human"})
 RECOVER_CODES = frozenset({
     "issue_board_not_completed", "deliverables_missing", "deliverables_stale",
 })
 WAIT_CODES = frozenset({
     "workflow_running", "pending_child", "workflow_not_done",
-    "sibling_steps_incomplete",
+    "sibling_steps_incomplete", "rework_verification_required",
 })
 PLATFORM_CODES = frozenset({"task_missing", "task_not_in_progress"})
 
@@ -79,23 +79,11 @@ def blocker_summary(outcome: CloseoutOutcome) -> str:
 
 
 def task_requires_final_review(conn: sqlite3.Connection, task_id: str) -> bool:
-    """唯一判决点：任务是否还需要任务级最终评审。"""
-    from .. import config
-    from .workflow_common import get_workflow
+    """唯一判决点：任务是否还需要任务级最终评审。
 
-    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        return True
-    latest = conn.execute(
-        "SELECT id FROM workflows WHERE task_id=? "
-        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
-    if latest is None:
-        return True
-    wf = get_workflow(conn, latest["id"])
-    if wf is None:
-        return True
-    for step in wf.get("steps") or []:
-        if step.get("accepts_task") and step.get("status") == "approved":
-            return False
+    v1.88.0 #481 removed the ``accepts_task`` dual path: every task closes
+    through the human final review after independent verifier acceptance.
+    """
     return True
 
 
@@ -177,14 +165,13 @@ def _build_recovery(conn: sqlite3.Connection, task_id: str,
             ref = str(decl.get("ref") or "").strip()
             if ref:
                 refs.add(ref)
-        if steps:
-            placeholders = ",".join("?" for _ in steps)
-            rows = conn.execute(
-                "SELECT DISTINCT role_slug FROM workflow_steps "
-                f"WHERE workflow_id=? AND step_id IN ({placeholders})",
-                (wid, *sorted(steps))).fetchall()
+        if steps and wid:
+            from . import canonical_steps
             deliverable_roles.update(
-                str(r["role_slug"]) for r in rows if r["role_slug"])
+                str(row.get("role_slug"))
+                for row in canonical_steps.load_step_rows(conn, wid)
+                if str(row.get("step_id") or "") in steps
+                and row.get("role_slug"))
         if not deliverable_roles:
             row = conn.execute(
                 "SELECT assignee FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -280,12 +267,12 @@ def classify_readiness(conn: sqlite3.Connection, task_id: str,
     return _classify(conn, task_id, phase, readiness)
 
 
-def decide_closeout(conn: sqlite3.Connection, task_id: str, *,
-                    direct_done: bool = False) -> CloseoutOutcome:
+def decide_closeout(conn: sqlite3.Connection,
+                    task_id: str) -> CloseoutOutcome:
     """Read-only: what should happen next for this task's closeout.
 
-    ``direct_done`` forces the FINAL_REVIEW direct-done branch; the public
-    closeout uses ``task_requires_final_review`` to choose it.
+    v1.88.0 #481: there is no direct-done bypass; every task enters human
+    final review after workflow completion and independent verification.
     """
     task = conn.execute(
         "SELECT status, review_rejected_at FROM tasks WHERE id=?",
@@ -313,16 +300,6 @@ def decide_closeout(conn: sqlite3.Connection, task_id: str, *,
                 moved=False, task_id=task_id, phase=phase, readiness=readiness,
                 action=CloseoutAction.READY_FOR_HUMAN, owner="human",
                 blockers=())
-        return _classify(conn, task_id, phase, readiness)
-
-    if direct_done or not task_requires_final_review(conn, task_id):
-        phase = ReadinessPhase.FINAL_REVIEW
-        readiness = task_readiness.evaluate_task_readiness(
-            conn, task_id, phase)
-        if readiness.ready:
-            return CloseoutOutcome(
-                moved=False, task_id=task_id, phase=phase, readiness=readiness,
-                action=CloseoutAction.DONE, owner="none", blockers=())
         return _classify(conn, task_id, phase, readiness)
 
     phase = ReadinessPhase.ENTER_REVIEW

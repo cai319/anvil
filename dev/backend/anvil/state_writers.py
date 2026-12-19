@@ -9,16 +9,21 @@ starts writing state rows directly instead of going through a service.
 
 Scope note (keep this honest):
 
-* **Slice / Cycle / Loop are not tables.** A Slice is a ``workflow_steps`` row
-  (``slice_id``/``slice_key``); a Cycle is a ``slice_key`` iteration; a Loop is
-  a planning mode (``loop_id``/``loop_phase``) on the same row. Their writers are
-  therefore the ``workflow_steps`` writers below.
+* **Slice is a canonical execution fact (#474).** Flat Step Slices live in
+  ``workflow_slices`` (no ``cycle_id``); ``workflow_steps`` is a same-transaction
+  compatibility projection updated only through ``services.workflow_state``.
+  Cycle is an iteration of a Loop planning item; Loop is a planning mode, not an
+  execution table.
 * The map names the **canonical** writer for each table's lifecycle/status
-  facts. Some modules still contain direct SQL writes for legacy or
-  transactional reasons (recorded in ``DIRECT_WRITE_EXCEPTIONS``). This module
-  documents the boundary. v1.71 #183 consolidated every ``runs`` write into
-  ``services.runs`` (migrations excepted), and #184 did the same for
-  ``workflows`` / ``workflow_steps`` via ``services.workflow_state``.
+  facts. Every runtime writer of a declared state column goes through the
+  canonical module(s) listed here; ``db/`` is exempt only for migrations and
+  bootstrap. Remaining compatibility writers are enumerated explicitly in
+  ``DIRECT_WRITE_EXCEPTIONS`` (never in ``api/``) and are removal-tracked; they
+  do not replace the canonical owner.
+* v1.71 #183 consolidated every ``runs`` write into ``services.runs``
+  (migrations excepted); #184 did the same for ``workflows`` /
+  ``workflow_steps`` via ``services.workflow_state``; #474 made
+  ``workflow_slices`` canonical with ``workflow_steps`` as its projection.
 * Reconcile reporting is read-only. Repairs run only through the human
   ``POST /api/v1/system/reconcile/repair`` endpoint (see
   ``services/reconcile.repair``), never from the scheduler tick.
@@ -62,6 +67,8 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "cycle_split_plans",
     "cycles",
     "cycle_materials",
+    "loop_items",
+    "work_item_edges",
     "cycle_working_sets",
     "working_set_bindings",
     "entry_material_deliveries",
@@ -92,6 +99,12 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "run_deliveries",
     "background_jobs",
     "lesson_consolidation_shadow",
+    # #481: structured ReworkPacket and affected physical Slice targets.
+    "rework_packets",
+    "rework_packet_targets",
+    # #505: automatic evidence remediation fallback state.
+    "evidence_remediations",
+    "evidence_remediation_attempts",
 )
 
 # table -> canonical writer(s).
@@ -143,6 +156,9 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "workflows": {
         "writer": "anvil.services.workflow_state.transition_workflow",
+        "modules": ("anvil.services.workflow_state",),
+        "columns": ("status",),
+        "state_columns": ("status",),
         "fact": "workflows.status (running/done/terminated) and lifecycle metadata",
         "guard": "status-scoped CAS via transition_workflow; terminal irreversibility",
         "tests": (
@@ -154,18 +170,34 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "workflow_steps": {
         "writer": "anvil.services.workflow_state.transition_step",
-        "fact": "step status/slice/cycle/loop fields",
-        "guard": "status-scoped CAS via transition_step; lease fence for running steps",
+        "modules": ("anvil.services.workflow_state",),
+        "columns": ("status", "run_id", "lease_id", "fence_token",
+                    "recovery_count", "failure_reason", "next_retry_at",
+                    "last_cause", "rework_round", "ever_done"),
+        "state_columns": ("status", "last_cause", "rework_round",
+                          "ever_done"),
+        "fact": "compatibility projection of canonical Slice execution state "
+                "(flat/loop step view), including #496 monotonic ever_done "
+                "and rework observability metadata",
+        "guard": "written in the same transaction as workflow_slices by "
+                 "workflow_state; legacy raw writes are mirrored by SQLite "
+                 "compatibility triggers (ever_done only flips 0->1); "
+                 "status-scoped CAS via transition_step; legacy pre-fix "
+                 "ever_done backfill only in db/v18x_rework migration",
         "tests": (
             "tests/test_workflow_state.py",
             "tests/test_workflow.py",
             "tests/test_workflow_revision.py",
             "tests/test_workflow_lock_critical.py",
+            "tests/test_rework_observability.py",
             "tests/graph/test_state_cas.py",
         ),
     },
     "runs": {
         "writer": "anvil.services.runs.set_status",
+        "modules": ("anvil.services.runs",),
+        "columns": ("status",),
+        "state_columns": ("status",),
         "fact": "runs.status / terminal timestamps",
         "guard": "CAS via from_statuses; terminal states irreversible",
         "tests": (
@@ -183,17 +215,25 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "role_sessions": {
         "writer": "anvil.services.daemon_common",
-        "fact": "role session liveness (alive/dead) and current run binding",
-        "guard": "role-scoped UPDATE; dead sessions cleared by daemon",
+        "fact": "role session liveness (alive/dead), busy_since clock and "
+                "current run binding",
+        "guard": "role-scoped UPDATE; dead sessions cleared by daemon; "
+                 "scheduler stall rebase goes through "
+                 "daemon_common.rebase_role_session_after_stall",
         "tests": (
             "tests/test_daemon.py",
+            "tests/test_lease_outage_resilience.py",
             "tests/graph/test_scheduler.py",
         ),
     },
     "role_task_sessions": {
         "writer": "anvil.services.context_engine",
-        "fact": "per-task/slice/stage context slots (slice_id/slice_key/cycle_key/loop_id)",
-        "guard": "slot upsert/clear keyed by role+task+slice+stage",
+        "fact": "legacy per-task/slice/stage context slot mirror "
+                "(canonical v1.8x binding lives in context_slots; "
+                "slice_key/cycle_key columns remain read-compatible)",
+        "guard": "slot upsert/clear keyed by role+task+slice+stage; "
+                 "v1.8x canonical writes go through services/session_slots; "
+                 "context_engine keeps the compatibility mirror",
         "tests": (
             "tests/test_slice_context.py",
             "tests/test_daemon.py",
@@ -213,11 +253,20 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "wake_requests": {
         "writer": "anvil.services.wake",
-        "fact": "wake delivery status (pending/processing/skipped)",
-        "guard": "status-scoped claim/update",
+        "modules": ("anvil.services.wake",),
+        "columns": ("status", "attempts", "claim_token", "fence",
+                    "heartbeat_at", "lease_expires_at", "detail"),
+        "fact": "wake delivery status (pending/processing/skipped) and "
+                "unified durable claim/lease/fence fields",
+        "guard": "claim via work_queue token+fence+lease CAS; completion/"
+                 "requeue validate token+fence and unexpired lease; expired "
+                 "claims reclaimed by scheduler reconcile; legacy status-scoped "
+                 "updates remain fenced",
         "tests": (
             "tests/test_step_watchdog.py",
             "tests/graph/test_scheduler.py",
+            "tests/test_work_queue.py",
+            "tests/test_work_queue_consumers.py",
         ),
     },
     "leases": {
@@ -310,10 +359,17 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         ),
     },
     "settings": {
-        "writer": "anvil.db",
-        "fact": "settings KV (schema.version owned by anvil.db; other keys per owner)",
-        "guard": "UPSERT keyed by settings.key",
-        "tests": ("tests/test_schema_version.py",),
+        "writer": "anvil.db.set_setting",
+        "modules": ("anvil.db",),
+        "fact": "settings KV (schema.version and scheduler heartbeat owned by "
+                "anvil.db; other keys per owner)",
+        "guard": "UPSERT keyed by settings.key via anvil.db.set_setting; "
+                 "scheduler heartbeat uses the canonical helper with explicit "
+                 "clock timestamps",
+        "tests": (
+            "tests/test_schema_version.py",
+            "tests/test_lease_outage_resilience.py",
+        ),
     },
     "lessons": {
         "writer": "anvil.services.memory",
@@ -362,16 +418,28 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     # ---- v1.8x execution / plan / workset / evidence (#237) ----------------
     "workflow_slices": {
-        "writer": "anvil.services.loop_slices.instantiate_cycle_slices",
-        "modules": ("anvil.services.loop_slices",),
-        "columns": ("status", "run_id", "lease_id", "fence_token"),
-        "state_columns": ("status",),
-        "fact": "Slice lifecycle fields (status/run/lease/fence)",
-        "guard": "creation via instantiate_cycle_slices; flat-step mirror only "
-                 "through anvil.db.v18x_expand.sync_flat_slice (db bootstrap owned)",
+        "writer": "anvil.services.workflow_state.transition_step",
+        "modules": ("anvil.services.workflow_state",),
+        "columns": ("status", "run_id", "lease_id", "fence_token",
+                    "recovery_count", "failure_reason", "next_retry_at",
+                    "decision_authority", "last_cause", "rework_round",
+                    "ever_done"),
+        "state_columns": ("status", "last_cause", "rework_round",
+                          "ever_done"),
+        "fact": "canonical Slice execution state (status/run/lease/fence/"
+                "readiness inputs) plus #496 monotonic ever_done and rework "
+                "observability metadata; Flat Step Slices have no cycle_id",
+        "guard": "status-scoped CAS via transition_step/update_step_fields/"
+                 "update_steps_where; terminal transitions set ever_done=1 "
+                 "monotonically; same-transaction projection to legacy "
+                 "workflow_steps; db bootstrap creates/backfills Slice rows "
+                 "and one-time ever_done backfill only in db/v18x_rework",
         "tests": (
+            "tests/test_v18x_canonical_slice_ssot.py",
+            "tests/test_v18x_flat_slice.py",
             "tests/test_v18x_loop_slices.py",
             "tests/test_plan_slices_consumer.py",
+            "tests/test_rework_observability.py",
         ),
     },
     "cycle_split_plans": {
@@ -379,20 +447,32 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "modules": ("anvil.services.cycle_split_plan",),
         "columns": ("state", "plan_json", "plan_hash"),
         "state_columns": ("state",),
-        "fact": "Split Plan lifecycle state (planned/validated/published)",
-        "guard": "planned/validated -> published only; published is terminal "
-                 "and idempotent by plan hash; publish is one transaction",
-        "tests": ("tests/test_v18x_split_plan.py",),
+        "fact": "Split Plan lifecycle state (planned/validated/published/"
+                "rejected)",
+        "guard": "canonical transitions via _transition_plan_state: planned/"
+                 "validated -> published, newer plans supersede older ones to "
+                 "rejected; published is idempotent by plan hash; runtime "
+                 "persistence/repair uses the same service transitions and "
+                 "never writes from db/",
+        "tests": (
+            "tests/test_v18x_split_plan.py",
+            "tests/test_runtime_split_plan_canonical.py",
+        ),
     },
     "cycles": {
         "writer": "anvil.services.cycle_split_plan.publish_split_plan",
         "modules": ("anvil.services.cycle_split_plan",),
         "columns": ("state",),
         "state_columns": ("state",),
-        "fact": "Cycle rows created by publishing a Split Plan",
+        "fact": "Cycle rows created by publishing a Split Plan or attached by "
+                "runtime Split Plan persistence/repair",
         "guard": "cycles and materials appear together with the published plan "
-                 "or not at all (single transaction)",
-        "tests": ("tests/test_v18x_split_plan.py",),
+                 "or not at all (single transaction); runtime repair reuses "
+                 "the same canonical service writer",
+        "tests": (
+            "tests/test_v18x_split_plan.py",
+            "tests/test_runtime_split_plan_canonical.py",
+        ),
     },
     "cycle_materials": {
         "writer": "anvil.services.cycle_split_plan.publish_split_plan",
@@ -400,8 +480,40 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "columns": ("ref", "digest", "archived_path", "must_read"),
         "fact": "Cycle entry materials",
         "guard": "insert-or-ignore keyed by stable material hash; published in "
-                 "the Split Plan transaction",
-        "tests": ("tests/test_v18x_split_plan.py", "tests/test_v18x_working_set.py"),
+                 "the Split Plan transaction; runtime repair recovers "
+                 "materials from producer plan/definition/entry criteria",
+        "tests": (
+            "tests/test_v18x_split_plan.py",
+            "tests/test_v18x_working_set.py",
+            "tests/test_runtime_split_plan_canonical.py",
+        ),
+    },
+    "loop_items": {
+        "writer": "anvil.services.cycle_split_plan.ensure_loop_item",
+        "modules": ("anvil.services.cycle_split_plan",),
+        "columns": ("loop_key", "loop_kind", "path", "status", "created_at"),
+        "state_columns": ("status",),
+        "fact": "runtime-produced Split Plan loop item coordinates and status",
+        "guard": "INSERT OR IGNORE keyed by loop_item_id/path/"
+                 "(workflow,parent,loop_key); status derived from the loop "
+                 "header at creation; db/v18x_migrate backfill is bootstrap "
+                 "only",
+        "tests": (
+            "tests/test_runtime_split_plan_canonical.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "work_item_edges": {
+        "writer": "anvil.services.work_item_graph.materialize_edges",
+        "modules": ("anvil.services.work_item_graph",),
+        "columns": (),
+        "fact": "explicit Work Item Graph edges (dependency / lane_sequence / "
+                "cycle_blocked_by / rework / failure_policy) for canonical "
+                "Slices",
+        "guard": "derived deterministically from canonical Slices + Cycles; "
+                 "replaced per workflow in the instantiation/publish "
+                 "transaction; UNIQUE(workflow_id, kind, source_id, target_id)",
+        "tests": ("tests/test_v18x_loop_slice_edges.py",),
     },
     "cycle_working_sets": {
         "writer": "anvil.services.working_set.publish_working_set",
@@ -458,7 +570,7 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "modules": ("anvil.services.evidence_release",),
         "columns": ("result", "release_id", "invalidated_at"),
         "fact": "engine Acceptance Evidence and release binding",
-        "guard": "engine-only write; older evidence invalidated on new candidate",
+        "guard": "engine-only write; independent verifier; older evidence invalidated on new candidate or deliverable change",
         "tests": ("tests/test_v18x_evidence_release.py",),
     },
     "evidence_releases": {
@@ -688,38 +800,50 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     "run_deliveries": {
         "writer": "anvil.services.run_delivery",
         "modules": ("anvil.services.run_delivery",),
-        "columns": ("status", "attempts", "next_delivery_at", "claimed_at",
+        "columns": ("status", "attempts", "max_attempts", "next_delivery_at",
+                    "next_available_at", "claimed_at", "claim_token", "fence",
+                    "heartbeat_at", "lease_expires_at", "idempotency_key",
                     "delivered_at", "dropped_reason"),
         "state_columns": ("status",),
         "fact": "persistent run delivery queue row (queued/delivering/"
-                "delivered/dropped) with attempts, next deliverable time and "
-                "retry/drop reason",
+                "delivered/dropped) with attempts, next deliverable time, "
+                "retry/drop reason and unified durable claim/fence/lease fields",
         "guard": "one active row per run via partial unique index "
-                 "(queued/delivering); claim increments attempts; delivered/"
-                 "dropped terminal; failure release returns to queued with "
-                 "next_delivery_at + reason; retention deletes terminal rows only",
+                 "(queued/delivering); claim via work_queue token+fence+lease "
+                 "CAS; completion/requeue validate token+fence and unexpired "
+                 "lease; failure release returns to queued with next_delivery_at "
+                 "+ reason; expired claims reclaimed by scheduler reconcile; "
+                 "retention deletes terminal rows only",
         "tests": (
             "tests/test_run_delivery_queue.py",
             "tests/graph/test_run_delivery_flow.py",
             "tests/test_history_retention.py",
+            "tests/test_work_queue.py",
+            "tests/test_work_queue_consumers.py",
         ),
     },
     "background_jobs": {
         "writer": "anvil.services.background_jobs",
         "modules": ("anvil.services.background_jobs",),
-        "columns": ("status", "attempts", "result_json", "error",
-                    "started_at", "finished_at"),
+        "columns": ("status", "attempts", "max_attempts", "result_json",
+                    "error", "started_at", "finished_at", "claim_token",
+                    "fence", "heartbeat_at", "lease_expires_at",
+                    "next_available_at", "idempotency_key"),
         "state_columns": ("status",),
         "fact": "unified background job lifecycle (queued/running/succeeded/"
-                "failed/timed_out/canceled), attempts, timeout, result/error "
-                "and owner",
-        "guard": "status-scoped UPDATE; retry only failed/timed_out/canceled; "
-                 "late results never overwrite terminal rows; retention "
-                 "deletes terminal rows only",
+                "failed/timed_out/canceled), attempts, timeout, result/error, "
+                "owner and unified durable claim/fence/lease fields",
+        "guard": "claim via work_queue token+fence+lease CAS with heartbeat; "
+                 "completion/failure validate token+fence+lease; cancel/retry "
+                 "advance fence; late results never overwrite terminal rows; "
+                 "startup/scheduler reconcile reclaims expired claims; "
+                 "retention deletes terminal rows only",
         "tests": (
             "tests/test_background_jobs.py",
             "tests/api/test_background_jobs_api.py",
             "tests/test_history_retention.py",
+            "tests/test_work_queue.py",
+            "tests/test_work_queue_consumers.py",
         ),
     },
     "lesson_consolidation_shadow": {
@@ -736,6 +860,65 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
             "tests/test_lesson_consolidation_shadow_dedupe.py",
             "tests/test_history_retention.py",
         ),
+    },
+    # #481: final-review rejection ReworkPacket and its target Slices.
+    "rework_packets": {
+        "writer": "anvil.services.rework.persist_packet",
+        "modules": ("anvil.services.rework",),
+        "columns": ("status", "verified_at", "resolved_at", "superseded_by"),
+        "state_columns": ("status",),
+        "fact": "persisted structured ReworkPacket (round, brief/acceptance/"
+                "deliverable/gating/evidence gaps, feedback, targets, status)",
+        "guard": "append/supersede by task and round; status only pending -> "
+                 "verified -> resolved/superseded through rework service; "
+                 "one transaction with target reset and audit",
+        "tests": (
+            "tests/test_rework_packet.py",
+            "tests/api/test_review_feedback_routing_api.py",
+        ),
+    },
+    "rework_packet_targets": {
+        "writer": "anvil.services.rework.start_attempts",
+        "modules": ("anvil.services.rework",),
+        "columns": ("status", "previous_run_id", "attempt_run_id"),
+        "state_columns": ("status",),
+        "fact": "affected physical Slice target and its new rework Attempt run",
+        "guard": "one row per packet/slice; pending -> dispatched when the "
+                 "fresh_with_handoff work Attempt starts; never rewrites "
+                 "workflow structure",
+        "tests": (
+            "tests/test_rework_packet.py",
+            "tests/api/test_review_feedback_routing_api.py",
+        ),
+    },
+    # #505: automatic evidence remediation fallback transaction.
+    "evidence_remediations": {
+        "writer": "anvil.services.evidence_remediation.try_remediate",
+        "modules": ("anvil.services.evidence_remediation",),
+        "columns": ("status", "strategy", "strategy_level", "round",
+                    "attempt_count", "backoff_attempts", "next_at",
+                    "escalated_at", "candidate_changed", "lease_id",
+                    "fence_token", "completed_at"),
+        "state_columns": ("status", "next_at", "completed_at"),
+        "fact": "single-flight evidence remediation per workflow + missing set "
+                "with escalation strategy level, round, per-strategy attempt "
+                "budget, capped backoff schedule (next_at), lease/fence and "
+                "fallback origin",
+        "guard": "workflow lifecycle lock + fenced lease; unique "
+                 "(workflow_id, missing_key); restart-safe idempotent scan; "
+                 "never creates HumanTodo",
+        "tests": ("tests/test_evidence_remediation.py",),
+    },
+    "evidence_remediation_attempts": {
+        "writer": "anvil.services.evidence_remediation.try_remediate",
+        "modules": ("anvil.services.evidence_remediation",),
+        "columns": ("status", "run_id"),
+        "state_columns": ("status",),
+        "fact": "per-Slice remediation Attempt record for the strategy budget "
+                "and fresh_with_handoff run binding",
+        "guard": "append-once per remediation round/slice; status only "
+                 "started/queued -> dispatched/deferred",
+        "tests": ("tests/test_evidence_remediation.py",),
     },
 }
 
@@ -768,7 +951,11 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.db",  # migrations
     ),
     "context_slots": (
-        "anvil.db",  # additive upsert/clear helpers (shadow writer)
+        # Legacy expand-phase helpers below are documented compatibility
+        # exceptions, not a second canonical owner: services/session_slots owns
+        # lifecycle/TTL; anvil.db holds SQL helpers and context_engine mirrors
+        # the loaded slot. Removal/consolidation is tracked with #494.
+        "anvil.db",  # upsert/clear SQL helpers used by session_slots
         "anvil.services.context_engine",  # runtime mirror of the loaded slot
     ),
     "task_reviewers": (
@@ -819,13 +1006,15 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
 }
 
 # Adapter modules must never write these tables directly; they call the owning
-# service instead. The static guard in tests/test_state_writer_map.py enforces
-# this for the two most important lifecycle tables.
+# service instead. The static guards in tests/test_state_writer_map.py enforce
+# the status-column boundary for every table listed here, and the generic
+# single-writer guard enforces all declared state columns.
 ADAPTER_FORBIDDEN_WRITES: dict[str, tuple[str, ...]] = {
     "tasks": ("status",),
     "runs": ("status",),
     "workflows": ("status",),
     "workflow_steps": ("status",),
+    "workflow_slices": ("status",),
 }
 
 

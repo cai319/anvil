@@ -37,14 +37,36 @@ def _set_brief(conn, version: int, *, acceptance=("登录可用",), tid: str = "
 
 
 def _tree(value: str = "登录可用") -> dict:
+    # #472: agent main-planning drafts use the Template/Meeple chain.
     return {
+        "schema_version": 2,
+        "meeple_slots": [
+            {"meeple_key": "meeple_impl", "label": "实现者"},
+            {"meeple_key": "meeple_verify", "label": "验证者"},
+            {"meeple_key": "meeple_decide", "label": "决策者"},
+        ],
+        "meeple_role_binding": {
+            "meeple_impl": "dev",
+            "meeple_verify": "qa",
+            "meeple_decide": "lead",
+        },
         "steps": [
-            {"id": "S1", "title": "实现登录", "role": "dev",
+            {"step_id": "S1", "kind": "flat", "title": "实现登录",
+             "meeple_slot": "meeple_impl", "verifier_meeple": "meeple_verify",
              "acceptance": ["实现登录"]},
-            {"id": "D1", "title": "最终裁决", "role": "lead", "kind": "decision",
-             "depends_on": ["S1"], "on_reject": ["S1"], "brief_refs": ["1"]},
+            {"step_id": "D1", "kind": "decision", "title": "最终裁决",
+             "meeple_slot": "meeple_decide", "verifier_meeple": "meeple_verify",
+             "depends_on": ["S1"], "on_reject": ["S1"],
+             "decision_authority": "human", "brief_refs": ["1"]},
         ],
     }
+
+
+def test_agent_concrete_draft_is_rejected_for_confirmed_brief(conn):
+    _set_brief(conn, 1)
+    with pytest.raises(ConflictError, match="Template/Meeple"):
+        _draft(conn, {"steps": [
+            {"id": "S1", "title": "实现登录", "role": "dev"}]})
 
 
 def _draft(conn, tree=None, *, tid: str = "T1", created_by: str = "agent:cindy"):
@@ -56,7 +78,7 @@ def _draft(conn, tree=None, *, tid: str = "T1", created_by: str = "agent:cindy")
 @pytest.fixture
 def conn(tmp_path):
     c = connect(str(tmp_path / "draft-brief-version.db"))
-    for slug in ("dev", "lead"):
+    for slug in ("dev", "lead", "qa"):
         roles.create(c, slug=slug, display_name=slug, definition={})
     _task(c)
     yield c
@@ -162,3 +184,16 @@ def test_legacy_null_draft_is_not_blocked_by_version_change(conn):
     _set_brief(conn, 3)
     out = board.approve(conn, [draft["id"]], by="human")
     assert out["landed"] == [draft["id"]]
+
+
+def test_agent_concrete_draft_update_rejected_after_brief_confirmed(conn):
+    _task(conn, "T2")
+    draft = _draft(conn, {"steps": [
+        {"id": "S1", "title": "实现登录", "role": "dev"}]}, tid="T2")
+    assert draft["brief_version"] is None
+    _set_brief(conn, 1, tid="T2")
+    with pytest.raises(ConflictError, match="Template/Meeple"):
+        board.update_draft(
+            conn, draft["id"], {"steps": [
+                {"id": "S1", "title": "实现登录", "role": "dev"}]},
+            by="human")

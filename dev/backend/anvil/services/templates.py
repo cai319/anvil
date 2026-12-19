@@ -41,39 +41,6 @@ STEP_FIELDS = {
     "max_rework", "subagent_hint", "loop",
 }
 
-# #293: built-in audit/review workflow template. It is only installed while
-# ACCEPTANCE_STEP_ENABLED is on; with the flag off existing deployments and
-# task behaviour are byte-identical to before the rollout.
-BUILTIN_AUDIT_TEMPLATE_KEY = "audit-release-acceptance"
-BUILTIN_AUDIT_TEMPLATE_NAME = "审计 / 发布评审（显式验收）"
-BUILTIN_AUDIT_TEMPLATE = {
-    "schema_version": 2,
-    "meeple_slots": [
-        {"meeple_key": "meeple_auditor", "label": "审计执行者"},
-        {"meeple_key": "meeple_reviewer", "label": "复核者"},
-        {"meeple_key": "meeple_releaser", "label": "放行决策者"},
-    ],
-    "steps": [
-        {"step_id": "AUDIT", "kind": "flat", "title": "执行审计",
-         "meeple_slot": "meeple_auditor",
-         "acceptance": ["覆盖任务范围并给出可复核证据"]},
-        {"step_id": "REVIEW", "kind": "flat", "title": "复核发现",
-         "meeple_slot": "meeple_reviewer", "depends_on": ["AUDIT"],
-         "acceptance": ["逐条复核发现、证据与误报结论"]},
-        {"step_id": "RELEASE", "kind": "decision", "title": "放行 / 打回",
-         "meeple_slot": "meeple_releaser", "depends_on": ["REVIEW"],
-         "on_reject": ["AUDIT"], "decision_authority": "human",
-         "risk_level": "high", "reversible": True,
-         "decision_question": "审计结论与风险是否可接受并放行？",
-         "decision_options": [
-             {"decision": "approve", "label": "放行"},
-             {"decision": "reject", "label": "打回", "requires_note": True},
-         ],
-         "accepts_task": True},
-    ],
-}
-
-
 def _issue(severity: str, code: str, message: str, *, node_id: str | None = None,
            slot_key: str | None = None) -> dict:
     return {
@@ -132,10 +99,11 @@ def used_slot_keys(definition: dict) -> set[str]:
 
 
 def _slot_role_name(slot: dict) -> str:
-    role = str(slot.get("role") or "").strip()
+    role = str(slot.get("role") or slot.get("default_role")
+               or slot.get("bound_role") or "").strip()
     if role:
         return role
-    key = str(slot.get("key") or "")
+    key = str(slot.get("key") or slot.get("meeple_key") or "")
     if key.startswith("role_"):
         return key[5:]
     suggested = slot.get("suggested_roles") or []
@@ -670,62 +638,6 @@ def create_template(conn: sqlite3.Connection, name: str, description: str = "",
     return get_template(conn, tid)  # type: ignore[return-value]
 
 
-def ensure_builtin_templates(conn: sqlite3.Connection, *,
-                             enabled: bool | None = None) -> list[dict]:
-    """Install the built-in audit acceptance template when the flag is on.
-
-    Idempotent: returns the newly created templates, or ``[]`` when the feature
-    is disabled or the template already exists. Gating here (rather than at
-    apply time) keeps flag-off task behaviour unchanged.
-    """
-    if enabled is None:
-        enabled = bool(getattr(config, "ACCEPTANCE_STEP_ENABLED", False))
-    if not enabled:
-        return []
-    existing = conn.execute(
-        "SELECT id, published_version, draft_version FROM workflow_templates "
-        "WHERE json_extract(source_ref_json, '$.builtin')=?",
-        (BUILTIN_AUDIT_TEMPLATE_KEY,)).fetchone()
-    if existing is not None:
-        if existing["published_version"] is not None:
-            return []
-        # A previous boot created the row but publish failed (validation error or
-        # crash): existence alone is not "installed". Publish the leftover draft
-        # so the built-in template converges instead of staying unreachable.
-        if existing["draft_version"] is None:
-            leftover = conn.execute(
-                "SELECT version FROM workflow_template_versions "
-                "WHERE template_id=? AND state='draft' "
-                "ORDER BY version DESC LIMIT 1",
-                (existing["id"],)).fetchone()
-            if leftover is None:
-                raise ConflictError(
-                    "built-in template exists but has no draft to publish")
-            conn.execute(
-                "UPDATE workflow_templates SET draft_version=?, updated_at=? "
-                "WHERE id=?",
-                (leftover["version"], now_iso(), existing["id"]))
-            conn.commit()
-        return [publish(conn, existing["id"],
-                        change_note="修复未完成的内置审计模板安装",
-                        created_by="system")]
-    created = create_template(
-        conn,
-        name=BUILTIN_AUDIT_TEMPLATE_NAME,
-        description=(
-            "内置审计/发布评审模板：终止放行 decision 声明 accepts_task，"
-            "人类批准即完成任务验收。仅在显式验收步骤功能开启时安装。"),
-        definition=deepcopy(BUILTIN_AUDIT_TEMPLATE),
-        tags=["audit", "review", "acceptance"],
-        use_mode="both",
-        created_by="system",
-        source_kind="builtin",
-        source_ref={"builtin": BUILTIN_AUDIT_TEMPLATE_KEY},
-    )
-    return [publish(conn, created["id"], change_note="内置审计模板（验收步骤）",
-                    created_by="system")]
-
-
 def _draft_version(conn: sqlite3.Connection, template: dict) -> tuple[int, dict | None]:
     if template.get("draft_version"):
         row = conn.execute(
@@ -750,6 +662,13 @@ def save_draft(conn: sqlite3.Connection, tid: str, definition: dict,
         raise LookupError(tid)
     if template["status"] == "archived":
         raise ConflictError("template is archived")
+    existing_def = ((template.get("draft") or {}).get("definition")
+                    or (template.get("published") or {}).get("definition") or {})
+    if (existing_def.get("schema_version") == 2
+            and definition.get("schema_version") != 2):
+        raise ConflictError(
+            "v2 Template/Meeple template cannot be downgraded to legacy v1; "
+            "create a new template and migrate explicitly")
     version, existing = _draft_version(conn, template)
     if base_revision is not None and existing and int(existing["revision"]) != int(base_revision):
         raise ConflictError("template revision conflict; reload before saving")
@@ -1240,6 +1159,9 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
     else:
         # 已确认的意图简报是本次规划的意图源；模板直接套用同样不得静默漏项。
         workflow_service.enforce_brief_coverage(conn, task_id, resolved)
+    # #480: template apply must also land each brief acceptance on an
+    # independent verifier_role (human acknowledgement logs the bypass).
+    workflow_service.enforce_brief_verification(conn, task_id, resolved)
     resolved["template"] = {
         "id": template["id"], "version": ver["version"], "name": template["name"],
         "meeple_role_binding": role_mapping, "meeple_keys": required_meeple,
@@ -1295,16 +1217,6 @@ def clear_plan_seed(conn: sqlite3.Connection, task_id: str) -> None:
     conn.commit()
 
 
-def _without_accepts_task(value):
-    """Copy a definition without accepts_task (flag-off seed rendering)."""
-    if isinstance(value, dict):
-        return {key: _without_accepts_task(item)
-                for key, item in value.items() if key != "accepts_task"}
-    if isinstance(value, list):
-        return [_without_accepts_task(item) for item in value]
-    return value
-
-
 def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
     seed = task.get("plan_seed") or {}
     if not seed.get("template_id"):
@@ -1315,22 +1227,27 @@ def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
     except (LookupError, ConflictError):
         return ""
     definition = ver["definition"]
-    # #293: flag off keeps the marker out of the planner's template skeleton,
-    # even if a pre-created template already carries it.
-    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        definition = _without_accepts_task(definition)
+    # #472: legacy v1 seed templates are converted to the v2 Template view for
+    # the planner prompt only; the stored template stays untouched.
+    if definition.get("schema_version") != 2:
+        try:
+            from .template_v2 import migrate_legacy_template
+            definition = migrate_legacy_template(definition, warnings=[])
+        except ConflictError:
+            pass
     slots = _slots(definition)
     slot_lines: list[str] = []
     for key, slot in slots.items():
         role_name = _slot_role_name(slot)
-        parts = [f"  - {key}（{slot.get('label') or key}；role={role_name}）"]
-        if slot.get("bound_role"):
-            bound = str(slot["bound_role"])
+        parts = [f"  - {key}（{slot.get('label') or key}；建议角色={role_name}）"]
+        bound = slot.get("default_role") or slot.get("bound_role")
+        if bound:
+            bound = str(bound)
             bound_row = roles_service.get(conn, bound)
             if bound_row and bound_row.get("enabled", True):
-                parts.append(f"预绑定角色：{bound}（优先使用；可能带定制 skill）")
+                parts.append(f"建议绑定角色：{bound}（仍须写入 meeple_role_binding）")
             else:
-                parts.append(f"预绑定角色：{bound}（当前不可用，需重新匹配）")
+                parts.append(f"建议绑定角色：{bound}（当前不可用，需重新匹配）")
         if slot.get("description"):
             parts.append(f"描述：{slot['description']}")
         context = _slot_binding_context(definition, key)
@@ -1346,17 +1263,20 @@ def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
         f"- 模板：{seed.get('name') or ver.get('name')}（v{ver['version']}）",
         "- 模板是建议骨架，必须结合任务的实际 Roster、scope 与知识仓库调整；"
         "不要照抄不适合的步骤，也不要虚构角色。",
-        "- Meeple 是一类角色的代表，不是现成角色。先读取 Roster 中每个角色的 "
-        "description / responsibilities / capabilities，再按 Meeple 的 role 名、描述、"
+        "- Meeple 是模板中的逻辑角色，不是现成 Role。先读取 Roster 中每个角色的 "
+        "description / responsibilities / capabilities，再按 Meeple 的描述、"
         "绑定步骤上下文进行能力匹配；不要只看 Meeple 中文名或旧模板的建议角色。",
         "- Meeple 契约：",
         *slot_lines,
-        "- 若 Meeple 有预绑定角色且该角色可用，优先绑定它（可能带定制 skill）；"
-        "否则按 role 名与绑定步骤上下文匹配现有角色；仍无法覆盖时提交 role_suggestion 说明缺失能力，"
+        "- 若 Meeple 有建议角色且该角色可用，优先在 `meeple_role_binding` 中绑定它；"
+        "否则按 Meeple 描述与绑定步骤上下文匹配现有角色；仍无法覆盖时提交 role_suggestion 说明缺失能力，"
         "等待 human 批准，不要虚构角色或把多个 Meeple 硬塞给同一角色。",
-        "- 模板骨架（role_slot 需要你映射为 Roster 中的实际角色）：",
+        "- 模板骨架（v2 Template：步骤用 meeple_slot 引用 Meeple；提交时根级写 "
+        "meeple_role_binding 为每个 Meeple 绑定具体 role_slug）：",
         json.dumps(definition, ensure_ascii=False, indent=2)[:12000],
-        "- 最终仍按正常 workflow 草案提交；不要输出 role_slot 字段，必须写实际角色。",
+        "- 最终按 Template → Meeple → Workflow 主链路提交：保留 meeple_slots/meeple_slot，"
+        "不写具体 role/role_slug/role_slots/role_mapping；根级 meeple_role_binding 必须覆盖"
+        "每个 Meeple（body role_slug 只是编译后的只读投影）。",
     ]
     return "\n".join(lines)
 

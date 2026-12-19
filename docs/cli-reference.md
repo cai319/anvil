@@ -55,9 +55,12 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
   不会在线迁移**，启动与 `--migrate` 都失败关闭，并提示
   `anvil migrate-1.8x --from <v4.db> --to <v5.db>`。源库保持只读不动。
 - `--check` 的 `conversion_status`：v4/更早为 `requires-1.8x-conversion`，v5 为
-  `up-to-date`；转换后必须用新目标库启动，不要把 1.7x 指向 v5 库。
+  `up-to-date`；同时报告 `migration_state`（`up_to_date` / `pending` / `failed` /
+  `requires_conversion` / `newer`）与 `migration` 摘要（applied/pending/failed）。
+  转换后必须用新目标库启动，不要把 1.7x 指向 v5 库。
 - 数据库版本高于当前构建时，`--check`/`--migrate` 返回 3，后端也会拒绝启动。
-- `--doctor` 默认只报告，不改运行态；v5 的 `--migrate` 只做幂等 schema 初始化。
+- `--doctor` 默认只报告，不改运行态，包含 `migrations` 检查项；v5 的 `--migrate`
+  只做幂等 schema 初始化并报告迁移状态。
 
 ## 1. 身份与环境
 
@@ -112,6 +115,14 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
 | `anvil task ...` | 任务：列表/创建/澄清/委派工单/验收/认领/评论/提交/归档/任务知识/交付件 |
 | `anvil step ...` | 工作流步骤：show/plan/submit/decide/escalate/replan/packet |
 | `anvil workflow ledger` | 工作流检查台账与指标报告（N_total、有效红、harness 比例等） |
+| `anvil workflow explain <wf>` | 只读解释调度计划：每个 pending Slice 的 dispatch / Blocked(reason) 与资源容量分配（`dispatch-plan` 同义） |
+| `anvil slice list` / `slice show` | 只读查看 canonical Slice 生命周期与派生阻塞原因 |
+| `anvil workflow split-plan` | Split Planner 提交/发布 Cycle Split Plan；`split-context`/`split-plans` 只读契约 |
+| `anvil workflow approve` | human 批准最新 workflow revision |
+| `anvil memory ...` | 角色记忆：`append` / `search` / `compact` |
+| `anvil job ...` | 后台作业：`list` / `status` / `wait` / `retry` |
+| `anvil eval planning ...` | 离线规划评测：`snapshot` / `run` / `metrics`（本地 DB，不调真实模型） |
+| `anvil init` | 首启引导：发现运行时并确保 Cindy 助理存在 |
 | `anvil check ...` | 引擎执行的验收检查：template/run/list/show/result/logs/artifacts/cancel |
 | `anvil finding ...` | 问题板：安全 finding 的填写/提交/完成（reviewer） |
 | `anvil knowledge ...` | 角色知识：检索/索引/补全/仓库/知识卡 |
@@ -170,7 +181,8 @@ anvil task mention <id> --to <role|human> "正文"  # 也可 --message
   [--need-reply] [--notify] [--park] [--decision] [--reply-to <decision-id>]
   [--request-id <request-id>]
   # @human 默认仅通知（L4；不进收件箱，保留在 /human-todos 与时间线，可手动已阅）；
-  # 需要人类回复/推进时必须加 --need-reply（普通问答）或 --decision（正式拍板）。
+  # 执行期先向责任角色协商或本地重试；只有真实 gating（不可逆/高风险/验收口径冲突/
+  # 正式门禁）才用 --need-reply；正式 slice 决策用 --decision（L1，永不降级）。
   # --to 可重复：`--to a --to b --to c` 只写一条消息，每个收件人独立投递；
   # 多个收件人时不要用逗号分隔。
 anvil task clarify <id> --file <brief.json>      # 更新规划前澄清简报草稿（不确认/不跳过）
@@ -199,21 +211,29 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   slice 切回该槽；`--context-mode` 可显式覆盖（`reuse/switch/dispatch`）。
 - `--cycle-id` 标记来源迭代（`--slice-id` / `--loop-item-id` / `--logical-step-id` 为其他 canonical 坐标）；跨 task/跨迭代的请求会通过一次性 wake_note 带入目标
   上下文，避免只 resume 旧 prompt 而看不到新消息。
-- **slice 级人工决策（v1.63.0）**：角色在 slice run 里用
-  `anvil task mention <id> --to human --decision "..."` 发起（可附 `anvil-questions`
-  块；非法块 400；无块生成通用回复卡）。human 用
-  `anvil task mention <id> --to <role> --reply-to <decision-id> "答复"` 精确答复；
+- **slice 级人工决策（v1.63.0 / v1.88.0 #479）**：仅 **workflow slice run 中的执行
+  角色**可用 `anvil task mention <id> --to human --decision "..."` 发起（必须单独
+  `--to human`；可附 `anvil-questions` 块，非法块 400，无块生成通用回复卡；人类身份、
+  非 slice run、非执行角色或非 human 目标会被拒绝）。`--decision` 是正式 **L1 人工
+  决策门禁，永不降级**——打断必要性策略只做审计，不会把它变成通知/本地恢复/角色协商。
+  human 用 `anvil task mention <id> --to <role> --reply-to <decision-id> "答复"` 精确答复；
   不传 `--reply-to` 时只在唯一 pending 时自动匹配。pending 只阻塞该 slice 及其
   `depends_on` 后继；agent/system mention 不清除；同一 slice 新决策 supersede 旧决策。
   查询：`GET /api/v1/tasks/{tid}/decisions`；slice/cycle/loop 读模型：
   `GET /api/v1/workflows/{wid}/slices`。
-- **@human 回复语义（v1.82 / v1.87.7）**：默认仅通知；v1.87.7 起 L4 通知（普通
-  `@human` 通知、SLA 提醒等）**不进入 `/inbox` items**，仍保留在 `/human-todos`、
-  时间线与审计中，可通过 `POST /inbox/ack` 或 `/human-todos/{id}/ack` 已阅；
-  `notice_count` 保留兼容值 0。需要人类回复时加 `--need-reply`，正式拍板用
-  `--decision`；草案就绪但不需要文字回复时用 `--park` 让 run 继续停住等待审批。
-  显式 `--decision`/`--need-reply` 是收件箱决策条目，`in_review` 期间也保留；
-  默认仅通知的评审说明只留在时间线（见下方澄清与门控规则）。
+- **@human 回复语义（v1.82 / v1.87.7 / v1.88.0 #479）**：默认仅通知；v1.87.7 起 L4
+  通知（普通 `@human` 通知、SLA 提醒等）**不进入 `/inbox` items**，仍保留在
+  `/human-todos`、时间线与审计中，可通过 `POST /inbox/ack` 或 `/human-todos/{id}/ack`
+  已阅；`notice_count` 保留兼容值 0。执行期 L2 求助按打断治理收敛：**先向责任角色
+  协商或本地重试**；无 gating 的 `--need-reply` 会被降级为通知/本地恢复/角色协商
+  （409 提示重试或 @ 责任角色），**不生成阻塞待办**；只有真实 gating（DB 步骤不可逆/
+  critical、hint 标记不可逆/核心交付件、验收未满足/证据过期等）才保留或升级为需要
+  回复的 mention。简报确认、Workflow 草案审批、最终评审与真实风险门是 **L1
+  human-only 门禁**，永不降级；澄清/规划（pre-execution）阶段的提问不受 L2 降级影响。
+  草案/审批就绪但不需要文字回复时用 `--park` 让 run 继续停住等待审批。真实 gating
+  的 `--need-reply`、显式 workflow gate/decision/验收步骤与 `--decision` 是收件箱决策
+  条目（`in_review` 期间真实 gating 的 `--need-reply` 也保留）；默认仅通知的评审说明
+  只留在时间线（见下方澄清与门控规则）。
 - **@ 请求身份与答复路由（v1.86.1）**：每个收件人的 delivery 行是一个独立请求，
   系统在 @ 提示与 wake note 中给出 `request_id`。答复用
   `anvil task mention <id> --to <请求作者> --request-id <request-id> "答复"`：
@@ -225,7 +245,8 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   发送者以新的需回复请求重问才会解除。
 - **规划前澄清**：只有 Cindy 的首次规划阶段会触发。Cindy 用
   `anvil task clarify <id> --file brief.json` 更新简报草稿，再用
-  `anvil task mention <id> --to human --need-reply` 通知。`--file` 只接受任务简报 JSON，
+  `anvil task mention <id> --to human` 通知（结构化 `anvil-questions` 块自动视为需要
+  回复；普通进度默认仅通知）。`--file` 只接受任务简报 JSON，
   只更新草稿，不会确认或跳过；确认/跳过是 human-only 的 Web 动作（`POST
   /tasks/{tid}/clarification/confirm|skip|questions/accept`），CLI 不提供。
   - 结构化问题（#458）：`anvil-questions` 每题必须带固定枚举 `dimension`（不含
@@ -417,7 +438,17 @@ anvil step packet <wf> <step> [--json]
   `anvil task heartbeat`（它同时续租任务与当前步骤 lease）。
 - `anvil step show <wf>` 会在每个 `pending` 步骤下打印未激活原因：
   `dependency`、`retry_backoff_until`、`role_busy_step`、`active_run`、
-  `lease_held`、`governance`（冻结/预算/并发）；`ready` 表示下一轮调度即可派发。
+  `lease_held`、`governance`（冻结/预算/并发），并附带归一化的
+  `blocked_reason=<reason>`；`ready` 表示下一轮调度即可派发。
+- canonical Slice 生命周期与派生阻塞原因（`#474`，不落库）：
+  `anvil slice list <wf> [--cycle-id C1] [--status pending] [--json]`、
+  `anvil slice show <wf> <slice-id> [--json]`；`anvil workflow slices <wf>` 为等价入口。
+  Flat Step 的 Slice 无 `cycle_id`，pending 时输出 `ready=true` 或
+  `blocked_reason=<dependency|failed_dependency|lane_barrier|cycle_gate|retry_backoff|awaiting_human|role_busy|runtime_busy|budget>`。
+- 调度计划解释（`#478`）：`anvil workflow explain <wf> [--json]`（别名
+  `anvil workflow dispatch-plan <wf>`，API `GET /workflows/{wid}/dispatch-plan` 或
+  `/explain`）只读展示确定性 dispatch 顺序、每项 `Blocked(reason)`、角色/运行时/系统
+  容量分配与影子比对模式；不改变任何状态。
 - `anvil step show <wf>` 还会显示待审批的增量修订（`pending_revision`）及影响摘要。
 - `plan_slices` 用 `step plan`，`decision` 用 `step decide`，普通步骤用 `step submit`。
 - 切片只描述范围/粒度/轮次，**不得指定角色或 loop 阶段**；角色由 Cindy 的 loop 模板定义。
@@ -488,6 +519,30 @@ anvil workflow revise <wf> --file revision.json             # 创建修订草案
 - 同一 workflow 同时只允许一个待审修订；有待审完整 workflow 草案时也会 409。
 - 详细设计见本地设计文档（不随仓库发布）。
 
+## 5.1.1 Split Plan 与 Split Planner：`anvil workflow split-plan`
+
+小任务走 Flat Step 工作流，不需要 Split Planner；含 Loop Step 的新 workflow 必须由
+任务专属 Split Planner 在运行时产出 Cycle Split Plan。新计划禁止静态/显式 Cycle 列表
+或 artifact Cycle 预展开（仅旧数据只读兼容）。
+
+```bash
+anvil workflow split-plan <wf> --file plan.json \
+  [--loop-item-id <loop-step-id|loop-key|loop-item-id>] \
+  [--producer-slice-id <split-plan-step>] [--publish] [--json]
+anvil workflow split-context <wf> [--json]       # 获批 Loop Body Logical Steps 契约
+anvil workflow split-plans <wf> [--loop-item-id <id>] [--json]
+```
+
+规则：
+
+- `split-context` 只读输出每个 Loop Step 的生产步骤与获批 Logical Steps（顺序与依赖）。
+- 提交与发布都精确校验：每个 Cycle 覆盖全部获批 Logical Step 各一次（缺失/多出/重复拒绝）；
+  `depends_on` 与获批 Loop Body 一致且 `slice_order` 依赖在前；`entry_logical_step_id`
+  必须是首片且首片无同 Cycle 依赖；每个 Cycle 至少一个物料，`must_read` 需 `digest` 或
+  `archived_path`；最多 50 cycles / 200 slices；`role_overrides` 只能引用获批 Logical Step
+  且角色必须在获批 workflow/roster 授权内并与 verifier 分离。
+- 发布是单事务：Cycles、Materials 与 Slices 一起出现，失败回滚无部分写入；重复提交/发布幂等。
+
 ## 5.2 问题板：`anvil finding`
 
 任务**创建时**启用问题板（`anvil task create --issue-board`）后，由任务 reviewer 在
@@ -498,6 +553,9 @@ agent 会话中用以下命令填写安全 finding；human 在 Web 任务详情�
 anvil finding template                                  # 输出 finding JSON 模板 + 枚举
 anvil finding add --file finding.json [--task <id>] [--submit]
 anvil finding update <fid> --file finding.json [--task <id>]
+anvil finding withdraw <fid> [--note "..."] [--task <id>]
+anvil finding contest <fid> --note "..." [--task <id>]
+anvil finding resubmit <fid> [--task <id>]
 anvil finding submit <fid> [--task <id>]
 anvil finding list [--task <id>] [--status ...] [--severity ...] [--json]
 anvil finding show <fid> [--task <id>] [--json]
@@ -510,6 +568,9 @@ anvil finding delete <fid> [--task <id>]
 - `--task` 默认取 `ANVIL_TASK_ID`；只有 `task_reviewers` 能写入，human 也不能代填。
 - `add` 默认保存草稿；`submit` 会校验全部必填字段（风险类型/严重等级/模块/函数/文件与行号/
   前置条件/推理链/风险描述/攻击路径/触发点/PoC 状态/技术证明/修复优先级/修复建议/置信度）。
+- 作者可在 human 处置前 `withdraw` 自己 submitted 的 finding（终态 `withdrawn`，
+  不计入门禁）；reviewer 可用 `contest --note` 对他人 submitted finding 提异议并唤醒作者；
+  作者在 `changes_requested` 后用 `resubmit` 重新提交。
 - `poc_status=provided` 时 `poc` 填可复现证明；`not_verified` / `not_applicable` 时
   `poc` 必须写明豁免原因。其余 finding 字段一律必填。
 - **空问题板自动放行（v1.87.7）**：启用问题板且 0 条有效 finding（排除 `withdrawn`）、
@@ -525,14 +586,15 @@ anvil finding delete <fid> [--task <id>]
   风险时 gating；low/info 不阻断，可批量确认/已阅）。`enter_review` 允许 submitted
   findings；`final_review` 要求问题板就绪 + 未决 gating findings 为空 + 交付件完整。
 - **workflow 仍在 running 时不要 complete**：工作流步骤 run 只记录本步骤 findings，
-  等所有切片/步骤结束后系统会唤醒收口 run；提前 complete 返回 409。**验收步骤例外**
-  （`ANVIL_ACCEPTANCE_STEP` 开启且只剩终止 `accepts_task` 验收步骤待处理时允许提前
-  complete）。若问题板被提前完成，后续切片写入 finding 会自动重开问题板，不会阻断执行。
+  等所有切片/步骤结束后系统会唤醒收口 run；提前 complete 返回 409。若问题板被提前
+  完成，后续切片写入 finding 会自动重开问题板，不会阻断执行。
 - **终审驳回反馈**：`POST /tasks/{id}/review {approve:false, feedback?, target_slice_id?,
-  target_step_id?}` 不重置 workflow 步骤；feedback 默认路由到最新 workflow 最后物理
-  切片会话（可指定物理 slice/step；loop 需指定具体 cycle 的物理 slice），目标角色按
-  补充/最短路径返工/`task dispatch` 处理后回流；反馈 run 活跃期间非 human `task submit`
-  返回 409。无 workflow/无物理切片时回退 assignee 返工通知。
+  target_step_id?, rework_targets?}` 持久化结构化 `ReworkPacket`，把受影响物理切片
+  重置为 pending 并在同一 workflow 上创建新 Attempt（`fresh_with_handoff`），不改变
+  workflow 结构、不重新澄清、不新建主任务；目标映射显式指定优先，其次按反馈/交付件/
+  路径/验收项匹配，兜底最后可执行物理切片（loop 需指定具体物理切片，歧义 fail-closed）。
+  修复后重新验证并记录新的 Acceptance Evidence 前，任务就绪检查阻止再次进入最终评审；
+  连续多次驳回按既有升级策略处理。无 workflow/无物理切片时回退 assignee 返工通知。
 - human 在页面「要求重新评估」后，reviewer 会收到 `[anvil:findings]` run：
   用 `finding list/show` 读取意见，`finding update` 补证后 `finding submit`，再 `finding complete`。
 - 收件箱中问题板确认位于独立 `board` 桶（「问题板确认」），不在「全部」主决策列表；
@@ -601,6 +663,7 @@ anvil note write notes/<path>.md --content-file <file> \
 
 ```bash
 anvil role list [--json]        # 查找系统已有角色（slug/名称/状态/画像）
+anvil role gc <slug> [--retention-days N] [--limit N] [--dry-run] [--json]  # human 回收无引用发布快照
 anvil role propose --task <id> --file roles.json [--goal "..."] [--json]
 anvil role expand --brief "需要一个安全评审角色" --slug <已批准 slug> [--task <id>] [--json]
 anvil role export <slug> --version <n> [--out role-<slug>-v<n>.anvil.zip] [--json]
@@ -806,10 +869,25 @@ harness 错误红占比、可机械化占比（按 test / command / file_assert 
 ## 10. 其他命令
 
 ```bash
+anvil init [--json]                                # 首启引导：发现运行时并确保 Cindy 存在
 anvil self show | anvil whoami
 anvil self reset-context --task <id> [--reason "..."]
 anvil self edit-instruction --file instruction.md
 anvil self propose --field <field> --file proposal.json
+
+anvil memory append "<内容>" [--practice-task <id>] [--practice-run <id>] [--outcome "..."]
+  [--tags a,b] [--kind personal_lesson] [--repo <repo>] [--durable] [--force] [--json]
+anvil memory search "<关键词>" [--json]
+anvil memory compact [--role <slug>] [--dry-run] [--json]   # human 压缩角色记忆
+
+anvil job list [--kind <kind>] [--status <status>] [--task <id>] [--limit 50] [--json]
+anvil job status <job-id> [--json]
+anvil job wait <job-id> [--interval 0.5] [--timeout 300] [--json]
+anvil job retry <job-id> [--json]                  # 仅 owner 或 human
+
+anvil eval planning snapshot [--label baseline] [--json]
+anvil eval planning run --fixtures <path> | --suite <suite-id> [--db <path>] [--json]
+anvil eval planning metrics [--db <path>] [--json] # 只读本地 DB，不调真实模型
 
 anvil lesson propose "..." [--tags a,b] [--repo shared] \
   [--title "一句话结论"] [--tldr "摘要"] \
@@ -833,8 +911,19 @@ anvil lease list <task-id>
 anvil lease reserve <path>... [--task <id>] [--ttl 600]
 anvil lease release <path>... [--task <id>]
 
+anvil template validate --file template.json
+anvil template create --name "..." --file template.json [--description "..."]
+anvil board validate --task <id> --tree-file wf.json [--kind workflow|role_suggestion|tasks]
 anvil board draft --task <id> --goal "..." --tree-file wf.json --kind workflow
 anvil board drafts [--task <id>]
+anvil workflow approve <workflow-id> [--json]
+anvil workflow bind-roles <workflow-id> --file binding.json
+anvil workflow contract <workflow-id> [--json]
+anvil workflow slices <workflow-id> [--json]
+anvil workflow explain <workflow-id> [--json]     # dispatch-plan 同义
+anvil workflow split-context <workflow-id> [--json]
+anvil workflow split-plan <workflow-id> --file plan.json [--publish] [--json]
+anvil workflow split-plans <workflow-id> [--json]
 
 anvil subagent list --run <run-id> | --task <task-id> | --role <slug> \
   [--status running|completed|interrupted] [--limit 50] [--json]
@@ -880,8 +969,12 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
   [--import-native-sessions [--verify-native-sessions]]
 ```
 
-- 只接受 v4（`schema.version<=4`）源库；目标必须是新的 v5 文件，源库只读不动。
-- 重跑幂等，可从中断处继续；歧义行进入 quarantine，不猜测地址。
+- 只接受 v4（`schema.version<=4`）源库；目标必须是新的 v5 文件或本源库的中断
+  恢复目标，源库只读不动；无效/异源目标 fail-closed 且不修改。
+- 重跑幂等，可从中断处继续；歧义行进入 quarantine，不猜测地址；新目标在单事务
+  内完成写入与对账，失败回滚并清理新建目标。
+- `--json`/报告包含 `migration_state`（`applied`/`planned`/`reconcile_failed`）
+  与对账中的 `target_schema_version`/`migration_state`。
 - v5 目标库不能被 1.7x 打开；不要让两个版本指向同一个在线库。
 - 默认执行行数/关系/逻辑摘要对账；`reconciliation.mismatches` 非空时非零退出。
 - native session 默认不导入；导入活跃会话必须显式 `--verify-native-sessions`，
@@ -912,6 +1005,24 @@ anvil migrate-stuck-tasks --db data/anvil.db \
 - 每个变更写 `migration.*` 审计（actor=system，含 before/after 与原因）；
   重跑幂等，不会重复审计或覆盖已修复状态。
 - 该命令不会在启动或后台 tick 自动运行，必须由操作者显式执行。
+
+## 10.3 只读执行不变量审计：`anvil invariants`
+
+```bash
+anvil invariants --db data/anvil.db [--json]
+anvil invariants --db data/anvil.db --workflow-id W-123 --json
+anvil invariants --db data/anvil.db --task-id T-123
+```
+
+- 以 SQLite `?mode=ro` 只读打开数据库，不初始化 schema、不写业务状态或审计。
+- 审计项：同一 Slice 并发活跃 Attempt、失败闭包/悬空 pending、失败依赖下游
+  越权派发、含 failed 成员的 Loop/Workflow 被聚合完成、WaitFacts 与
+  HumanTodo 不一致（缺 todo、陈旧 todo、无 todo 的等待事实）。
+- 输出包含 `violations[]`（`invariant` / `object_type` / `object_id` /
+  `reason` / `workflow_id` / `task_id` / `evidence`）、`counts`、`audited`。
+- 退出码：`0` 无违规；`3` 发现违规；`2` 参数错误或 schema 版本不匹配。
+- 与 API `GET /api/v1/system/invariants`（human-only，支持
+  `workflow_id`/`task_id` 过滤）同源，均为只读。
 
 ## 11. 常见错误与处理
 
@@ -947,7 +1058,7 @@ anvil migrate-stuck-tasks --db data/anvil.db \
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.87.7
+anvil --version             # 预期 anvil 1.88.0
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿

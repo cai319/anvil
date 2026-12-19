@@ -43,10 +43,33 @@ VALID = {
                 "loop_kind": "delivery",
                 "body": [
                     {"logical_step_id": "L1_impl", "title": "实现",
-                     "meeple_slot": "meeple_impl", "subagent_hint": False},
+                     "meeple_slot": "meeple_impl", "subagent_hint": False,
+                     "acceptance": ["实现完成"],
+                     "evidence_contract": {
+                         "contract_version": 1,
+                         "requirements": [{
+                             "id": "E1", "kind": "file",
+                             "description": "实现与自测输出、复现依据与文件:行号",
+                             "acceptance_refs": ["实现完成"],
+                             "deliverables": ["reports/slice.md"],
+                         }],
+                         "candidate_policy": {
+                             "required": True,
+                             "allowed_kinds": ["artifact", "manifest"],
+                             "preferred_kind": "manifest",
+                             "source": "deliverables",
+                         },
+                     }},
                     {"logical_step_id": "L1_verify", "title": "验证",
                      "meeple_slot": "meeple_verify", "depends_on": ["L1_impl"],
-                     "subagent_hint": False},
+                     "acceptance": ["验证通过"],
+                     "subagent_hint": False,
+                     "verification_contract": {
+                         "required_evidence_refs": [{
+                             "step_id": "L1_impl", "requirement_id": "E1"}],
+                         "acceptance_refs": ["实现完成"],
+                         "method": "独立复现并打开交付件核对",
+                     }},
                 ],
             },
         },
@@ -70,79 +93,21 @@ def test_valid_v2_template_has_no_errors():
     assert [i for i in validate_template_v2(VALID) if i["severity"] == "error"] == []
 
 
-# ---- #293: v2 templates can declare an acceptance decision ---------------
+# ---- #481: accepts_task dual path removed ---------------------------------
 
-def test_v2_decision_template_can_declare_acceptance_step():
+def test_v2_accepts_task_removed_is_rejected():
     definition = _decision_template()
     definition["steps"][1]["accepts_task"] = True
-    assert [i for i in validate_template_v2(definition)
-            if i["severity"] == "error"] == []
-    compiled = compile_template_v2(definition, {
-        "meeple_impl": "developer", "meeple_review": "tester",
-        "meeple_decide": "reviewer",
-    })
-    decision = {s["id"]: s for s in compiled["steps"]}["S2"]
-    assert decision["accepts_task"] is True
-
-
-def test_v2_accepts_task_requires_decision_kind():
-    definition = _decision_template()
-    definition["steps"][0]["accepts_task"] = True
-    assert "accepts_task_requires_decision" in _error_codes(definition)
-
-
-def test_v2_accepts_task_requires_human_or_joint_authority():
-    definition = _decision_template()
-    decision = definition["steps"][1]
-    decision["accepts_task"] = True
-    decision["decision_authority"] = "ai"
-    assert "accepts_task_authority" in _error_codes(definition)
-
-
-def test_v2_accepts_task_must_be_boolean():
-    definition = _decision_template()
-    definition["steps"][1]["accepts_task"] = "yes"
-    assert "accepts_task_boolean" in _error_codes(definition)
-
-
-def test_v2_accepts_task_must_be_unique():
-    definition = _decision_template()
-    definition["steps"][1]["accepts_task"] = True
-    definition["steps"].append({
-        "step_id": "S3", "kind": "decision", "title": "第二次放行",
-        "meeple_slot": "meeple_decide", "depends_on": ["S1"],
-        "on_reject": ["S1"], "decision_authority": "human",
-        "accepts_task": True,
-    })
-    assert "accepts_task_duplicate" in _error_codes(definition)
-
-
-def test_v2_accepts_task_must_be_terminal():
-    definition = _decision_template()
-    definition["steps"][1]["accepts_task"] = True
-    definition["steps"].append({
-        "step_id": "S3", "kind": "flat", "title": "下游报告",
-        "meeple_slot": "meeple_impl", "depends_on": ["S2"],
-    })
-    assert "accepts_task_non_terminal" in _error_codes(definition)
-
-
-def test_v2_accepts_task_not_allowed_in_loop_body():
-    definition = copy.deepcopy(VALID)
-    definition["steps"][1]["loop"]["body"][1]["accepts_task"] = True
-    assert "accepts_task_loop_body" in _error_codes(definition)
+    assert "accepts_task_removed" in _error_codes(definition)
+    body = copy.deepcopy(VALID)
+    body["steps"][1]["loop"]["body"][1]["accepts_task"] = True
+    assert "accepts_task_removed" in _error_codes(body)
 
 
 def test_v2_loop_body_gate_is_rejected():
     definition = copy.deepcopy(VALID)
     definition["steps"][1]["loop"]["body"][0]["gate"] = True
     assert "loop_body_gate" in _error_codes(definition)
-
-
-def test_v2_accepts_task_not_allowed_on_loop_header():
-    definition = copy.deepcopy(VALID)
-    definition["steps"][1]["accepts_task"] = True
-    assert "loop_step_review_fields" in _error_codes(definition)
 
 
 def test_v2_rejects_role_and_cycle_fields():
@@ -192,7 +157,7 @@ def test_legacy_role_slots_migrate_to_meeple(tmp_path):
     assert migrated["steps"][0]["meeple_slot"] == "meeple_executor"
 
 
-def test_concrete_acceptance_workflow_converts_to_template_v2():
+def test_concrete_workflow_with_accepts_task_is_rejected():
     concrete = {
         "steps": [
             {"id": "S1", "title": "执行审计", "role": "developer"},
@@ -201,133 +166,9 @@ def test_concrete_acceptance_workflow_converts_to_template_v2():
              "decision_authority": "human", "accepts_task": True},
         ],
     }
-    converted = concrete_to_template_v2(concrete)
-    decision = next(step for step in converted["steps"]
-                    if step.get("kind") == "decision")
-    assert decision["accepts_task"] is True
-    assert [i for i in validate_template_v2(converted)
-            if i["severity"] == "error"] == []
-
-
-def test_seed_prompt_hides_accepts_task_while_flag_off(tmp_path):
-    """A pre-existing seed template must not leak the marker when the flag is off."""
-    from anvil import config
-
-    conn = _conn(tmp_path)
-    try:
-        definition = _decision_template()
-        definition["steps"][1]["accepts_task"] = True
-        tpl = templates_service.create_template(
-            conn, "审计种子", definition=definition, use_mode="seed")
-        templates_service.publish(conn, tpl["id"])
-        task = tasks_service.create(conn, title="审计任务")
-        templates_service.set_plan_seed(conn, task["id"], tpl["id"], None)
-
-        config.ACCEPTANCE_STEP_ENABLED = False
-        text = templates_service.render_seed_for_prompt(
-            conn, tasks_service.get(conn, task["id"]))
-        assert "accepts_task" not in text
-
-        config.ACCEPTANCE_STEP_ENABLED = True
-        text = templates_service.render_seed_for_prompt(
-            conn, tasks_service.get(conn, task["id"]))
-        assert "accepts_task" in text
-    finally:
-        conn.close()
-
-
-def test_enabling_acceptance_flag_installs_builtin_template(tmp_path):
-    from anvil.services import features as features_service
-
-    conn = _conn(tmp_path)
-    try:
-        features_service.set_flag(conn, "acceptance_step", True, actor="human")
-        rows = conn.execute(
-            "SELECT id FROM workflow_templates "
-            "WHERE json_extract(source_ref_json, '$.builtin')=?",
-            (templates_service.BUILTIN_AUDIT_TEMPLATE_KEY,)).fetchall()
-        assert len(rows) == 1
-    finally:
-        conn.close()
-
-
-# ---- #293: built-in audit template rollout --------------------------------
-
-def test_builtin_templates_are_absent_when_flag_off(tmp_path):
-    from anvil import config
-
-    conn = _conn(tmp_path)
-    try:
-        config.ACCEPTANCE_STEP_ENABLED = False
-        assert templates_service.ensure_builtin_templates(conn) == []
-        assert conn.execute(
-            "SELECT COUNT(*) FROM workflow_templates").fetchone()[0] == 0
-    finally:
-        conn.close()
-
-
-def test_builtin_audit_template_uses_acceptance_step_when_flag_on(tmp_path):
-    from anvil import config
-
-    conn = _conn(tmp_path)
-    try:
-        config.ACCEPTANCE_STEP_ENABLED = True
-        created = templates_service.ensure_builtin_templates(conn)
-        assert len(created) == 1
-        template = templates_service.get_template(conn, created[0]["id"])
-        assert template["published_version"] == 1
-        version = templates_service.get_version(
-            conn, template["id"], template["published_version"])
-        decision = next(
-            step for step in version["definition"]["steps"]
-            if step.get("kind") == "decision")
-        assert decision["accepts_task"] is True
-        assert decision["decision_authority"] in ("human", "joint")
-        compiled = templates_service.compile_definition(
-            version["definition"],
-            {"meeple_auditor": "developer", "meeple_reviewer": "tester",
-             "meeple_releaser": "reviewer"})
-        compiled_decision = next(
-            step for step in compiled["steps"]
-            if step.get("kind") == "decision")
-        assert compiled_decision["accepts_task"] is True
-        # Idempotent on later boots.
-        assert templates_service.ensure_builtin_templates(conn) == []
-    finally:
-        conn.close()
-
-
-def test_partially_installed_builtin_template_is_repaired(tmp_path):
-    """A failed first publish leaves a draft; later boots must finish it."""
-    from anvil import config
-
-    conn = _conn(tmp_path)
-    try:
-        config.ACCEPTANCE_STEP_ENABLED = True
-        # Simulate a publish failure during the first install: the template row
-        # and its draft version exist, but nothing is published.
-        created = templates_service.create_template(
-            conn,
-            name=templates_service.BUILTIN_AUDIT_TEMPLATE_NAME,
-            definition=copy.deepcopy(templates_service.BUILTIN_AUDIT_TEMPLATE),
-            created_by="system",
-            source_kind="builtin",
-            source_ref={"builtin": templates_service.BUILTIN_AUDIT_TEMPLATE_KEY},
-        )
-        assert created["published_version"] is None
-        assert created["draft_version"] == 1
-
-        repaired = templates_service.ensure_builtin_templates(conn)
-        assert len(repaired) == 1
-        template = templates_service.get_template(conn, created["id"])
-        assert template["published_version"] == 1
-        assert template["draft_version"] is None
-        assert conn.execute(
-            "SELECT COUNT(*) FROM workflow_templates").fetchone()[0] == 1
-        # Now that it is fully installed, later boots are no-ops.
-        assert templates_service.ensure_builtin_templates(conn) == []
-    finally:
-        conn.close()
+    with pytest.raises(ConflictError) as exc:
+        concrete_to_template_v2(concrete)
+    assert "accepts_task" in str(exc.value)
 
 
 def test_cli_validates_v2_template(tmp_path):

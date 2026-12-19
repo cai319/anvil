@@ -172,7 +172,9 @@ def test_step_prompt_uses_agent_inbox_and_stays_small(conn):
     # 不把全量历史 push 进上下文（含协作/委派/派遣与人类沟通协议头）。
     # v1.80.1 在人类沟通协议中加入 grill 选项/文字答复规则，基线相应上调。
     # v1.87.1 决策协议补充「本步骤证据过期/上游免 TTL/补交证据」文案。
-    assert len(prompt) < 10800
+    # v1.88.0 #479 增加执行期自治/角色协商与 L1 边界规则，基线相应上调。
+    # v1.88.1 人类沟通协议加入禁止占位消息规则，基线相应上调。
+    assert len(prompt) < 11400
 
 
 def test_projected_protocol_matches_run_kind(conn):
@@ -243,7 +245,9 @@ def test_step_prompt_includes_knowledge_hint(conn, tmp_path, monkeypatch):
     assert "anvil knowledge search" in prompt
     # 交付件显式登记要求并入共享 manifest（#109），步骤 prompt 基线随之 +62 字符。
     # v1.87.1 决策协议补充证据 TTL 文案，基线相应上调。
-    assert len(prompt) < 9950  # v1.80.1: grill options + free-text answer rules
+    # v1.88.0 #479 增加执行期自治/角色协商与 L1 边界规则，基线相应上调。
+    # v1.88.1 人类沟通协议加入禁止占位消息规则，基线相应上调。
+    assert len(prompt) < 10500
 
 
 def test_non_step_prompt_uses_compact_knowledge_hint(conn, tmp_path, monkeypatch):

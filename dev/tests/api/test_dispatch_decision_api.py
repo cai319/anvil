@@ -45,7 +45,8 @@ async def test_dispatch_decision_reports_allow(client, app):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["outcome"] == "allow"
-    assert body["shadow"] is True
+    assert body["shadow"] is False
+    assert body["enforced"] is True
     assert body["task_id"] == "T-DISP"
     assert body["role"] == "qa-role"
     assert "circuit" in body and "evidence" in body
@@ -77,7 +78,6 @@ async def test_enforced_claim_returns_structured_dispatch_denial(
         client, app, monkeypatch):
     """#305: manual claim surfaces the circuit facts, not just prose."""
     _seed(app, failures=("agent_exit_1", "agent_exit_1", "agent_exit_1"))
-    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
 
     r = await client.post(
         f"{API}/tasks/T-DISP/claim", json={},

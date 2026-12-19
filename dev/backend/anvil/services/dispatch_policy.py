@@ -24,10 +24,11 @@ It returns exactly one of four outcomes with a reason and evidence references:
 ``paused_by_quota``
     The runtime is inside the provider quota cool-down.
 
-**Shadow mode.** ``DISPATCH_CIRCUIT_BREAKER`` defaults to off. While off the
-decision is audited and exposed but callers must not change dispatch or claim
-behaviour. Callers gate enforcement on ``config.DISPATCH_CIRCUIT_BREAKER``;
-this module never mutates run/task state.
+**Enforcement.** All non-``allow`` decisions are enforced (provider
+quota/rate-limit runtime circuits and transient task/role backoff/circuits).
+The former shadow switch ``DISPATCH_CIRCUIT_BREAKER`` was removed in v1.88.0;
+the decision is still audited and exposed, and this module never mutates
+run/task state.
 
 Manual override (clearing a circuit and resuming) is *representable* here
 through the ``override`` argument. #305 adds the explicit, persistent reset
@@ -46,6 +47,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from .. import config
 from ..util import ConflictError, jloads, now_iso, now_utc, parse_utc
 from .failure_taxonomy import (
+    CONTEXT_INPUT_FAILURE_CLASSES,
     FAILURE_QUOTA_EXHAUSTED,
     PROVIDER_LIMIT_FAILURE_CLASSES,
 )
@@ -187,7 +189,18 @@ def _ordered(rows: Iterable[Any]) -> list[dict]:
 def _is_circuit_failure(row: dict) -> bool:
     if _status(row) != "failed":
         return False
-    return _failure_class(row) not in _HUMAN_OR_CANCEL_FAILURES
+    # #506: automatic remediation Attempts are governed by their own strategy
+    # budget + capped backoff ladder. Their failures must not open a transient
+    # role backoff/circuit that blocks the scheduled next round.
+    if str(row.get("origin") or "") == "remediation":
+        return False
+    fc = _failure_class(row)
+    # Deterministic context/input failures are not transient platform faults:
+    # retrying the same Slice cannot fix data; #505 evidence remediation or
+    # #509 triage owns them instead of a transient backoff circuit.
+    if fc in CONTEXT_INPUT_FAILURE_CLASSES:
+        return False
+    return fc not in _HUMAN_OR_CANCEL_FAILURES
 
 
 def _is_provider_failure(row: dict) -> bool:
@@ -361,8 +374,8 @@ def _load_task_history(conn: sqlite3.Connection | None, task_id: str,
         return []
     rows = conn.execute(
         "SELECT id, status, failure_class, failure_log_tail_ref, "
-        "recovery_exhausted, started_at, ended_at, role_slug, task_id "
-        "FROM runs WHERE task_id=? AND role_slug=? "
+        "recovery_exhausted, started_at, ended_at, role_slug, task_id, "
+        "origin FROM runs WHERE task_id=? AND role_slug=? "
         "ORDER BY COALESCE(ended_at, started_at) DESC, rowid DESC LIMIT ?",
         (task_id, role, _RUN_HISTORY_LIMIT)).fetchall()
     return [_row(r) for r in rows]
@@ -403,8 +416,8 @@ def _load_runtime_history(conn: sqlite3.Connection | None, runtime_id: str,
     placeholders = ",".join("?" * len(roles))
     rows = conn.execute(
         "SELECT id, status, failure_class, failure_log_tail_ref, "
-        "recovery_exhausted, started_at, ended_at, role_slug, task_id "
-        "FROM runs WHERE role_slug IN (" + placeholders + ") "
+        "recovery_exhausted, started_at, ended_at, role_slug, task_id, "
+        "origin FROM runs WHERE role_slug IN (" + placeholders + ") "
         "AND COALESCE(ended_at, started_at) >= ? "
         "ORDER BY COALESCE(ended_at, started_at) DESC, rowid DESC LIMIT ?",
         (*roles, since, _RUNTIME_HISTORY_LIMIT)).fetchall()
@@ -652,7 +665,7 @@ def evaluate(conn: sqlite3.Connection | None = None, task: Any = None,
     def build(outcome: str, reason: str, *, scope: str | None = None,
               backoff_until: datetime | None = None,
               override_applied: bool = False) -> DispatchDecision:
-        enforced = bool(getattr(config, "DISPATCH_CIRCUIT_BREAKER", False))
+        enforced = True
         return DispatchDecision(
             outcome=outcome,
             reason=reason,
@@ -664,8 +677,8 @@ def evaluate(conn: sqlite3.Connection | None = None, task: Any = None,
             evidence=evidence,
             circuit=circuit,
             observed_at=_iso(observed) or now_iso(),
-            shadow=not enforced,
-            enforced=enforced,
+            shadow=False,
+            enforced=True,
             override_applied=override_applied,
         )
 
@@ -698,11 +711,16 @@ def evaluate(conn: sqlite3.Connection | None = None, task: Any = None,
                 scope=SCOPE_TASK_ROLE,
                 backoff_until=parse_utc(task_circuit.get("open_until")))
     elif task_backoff:
-        decision = build(
-            OUTCOME_BACKOFF,
-            f"transient failure backoff after {len(counted)} failure(s)",
-            scope=SCOPE_TASK_ROLE,
-            backoff_until=parse_utc(task_circuit.get("open_until")))
+        if _override_clears(override, SCOPE_TASK_ROLE):
+            decision = build(
+                OUTCOME_ALLOW, "manual override clears task/role backoff",
+                override_applied=True)
+        else:
+            decision = build(
+                OUTCOME_BACKOFF,
+                f"transient failure backoff after {len(counted)} failure(s)",
+                scope=SCOPE_TASK_ROLE,
+                backoff_until=parse_utc(task_circuit.get("open_until")))
     else:
         decision = build(OUTCOME_ALLOW, "no active failure circuit")
 
@@ -780,17 +798,11 @@ def _audit(conn: sqlite3.Connection, decision: DispatchDecision) -> None:
 def should_block(decision: DispatchDecision) -> bool:
     """Whether a non-allow decision must actually stop dispatch.
 
-    Provider-limit runtime circuits (quota exhausted / rate limited) always
-    constrain dispatch once observed; transient per-(task, role) backoff and
-    circuit decisions keep the existing ``DISPATCH_CIRCUIT_BREAKER`` shadow
-    flag so operators can enable them independently.
+    Every non-allow decision is enforced: provider-limit runtime circuits and
+    transient per-(task, role) backoff/circuit decisions alike. The former
+    shadow rollout switch was removed in v1.88.0.
     """
-    if decision.allows_dispatch():
-        return False
-    if decision.scope == SCOPE_RUNTIME:
-        return decision.outcome in (
-            OUTCOME_PAUSED_BY_QUOTA, OUTCOME_CIRCUIT_OPEN)
-    return bool(getattr(config, "DISPATCH_CIRCUIT_BREAKER", False))
+    return not decision.allows_dispatch()
 
 
 def enforce(decision: DispatchDecision) -> DispatchDecision:
@@ -809,10 +821,9 @@ def guard(conn: sqlite3.Connection, task: Any = None,
           **kwargs: Any) -> DispatchDecision:
     """Shared dispatch gate for workflow/mention/reply/claim surfaces.
 
-    Evaluates the single decision seam and enforces provider runtime circuits
-    unconditionally while keeping transient task/role decisions in shadow mode
-    until ``DISPATCH_CIRCUIT_BREAKER`` is enabled. Emits deduped structured
-    audit rows (``dispatch.decision`` / ``dispatch.enforced``).
+    Evaluates the single decision seam and enforces every non-allow decision
+    (runtime circuits and transient task/role backoff/circuits). Emits deduped
+    structured audit rows (``dispatch.decision`` / ``dispatch.enforced``).
     """
     decision = evaluate(
         conn, task, role, now=now, runtime_id=runtime_id,
@@ -924,7 +935,7 @@ def runtime_circuits(conn: sqlite3.Connection, *, now: Any = None) -> dict:
     return {
         "circuits": circuits,
         "observed_at": _iso(observed) or now_iso(),
-        "enforced": bool(getattr(config, "DISPATCH_CIRCUIT_BREAKER", False)),
+        "enforced": True,
         "cooldown_seconds": _quota_cooldown(),
     }
 

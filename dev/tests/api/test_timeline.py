@@ -78,6 +78,28 @@ async def test_mention_wakes_target_role(client):
     assert any(run["task_id"] == "T-WAKE" and run["role_slug"] == "developer" for run in runs)
 
 
+async def test_agent_placeholder_comments_are_rejected(client):
+    await _seed(client)
+    for body in ("占位", "占位。", "placeholder", " test "):
+        bad = await client.post(
+            f"{API}/tasks/T-TL/comment",
+            json={"body": body},
+            headers=auth_headers("qa-role"))
+        assert bad.status_code == 422, (body, bad.text)
+        assert "placeholder" in bad.text
+    # Humans may still write short remarks, and agents may post real progress.
+    human = await client.post(
+        f"{API}/tasks/T-TL/comment",
+        json={"body": "占位"},
+        headers=human_headers())
+    assert human.status_code == 200, human.text
+    real = await client.post(
+        f"{API}/tasks/T-TL/comment",
+        json={"body": "已完成范围确认"},
+        headers=auth_headers("qa-role"))
+    assert real.status_code == 200, real.text
+
+
 async def test_comment_criteria_is_hidden_and_visible_block_rejected(client):
     await _seed(client)
     ok = await client.post(
@@ -164,7 +186,7 @@ async def test_timeline_mention_payload_exposes_lifecycle_state(client):
                       headers=auth_headers())
     await client.post(
         "/api/v1/tasks/T-LC/mention",
-        json={"target": "human", "message": "请确认规则", "need_reply": True},
+        json={"target": "human", "message": "请确认规则", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
     # 自然人评论回复：该条 mention 变为 answered。
     await client.post(
@@ -174,7 +196,7 @@ async def test_timeline_mention_payload_exposes_lifecycle_state(client):
     # 回复之后的新提醒仍无人回应，保持 live。
     await client.post(
         "/api/v1/tasks/T-LC/mention",
-        json={"target": "human", "message": "这条还没人回", "need_reply": True},
+        json={"target": "human", "message": "这条还没人回", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
 
     resp = await client.get("/api/v1/tasks/T-LC/timeline",
@@ -214,7 +236,7 @@ async def test_timeline_decision_mention_has_no_lifecycle_state(client, app):
     assert decision.status_code == 200, decision.text
     plain = await client.post(
         f"{API}/tasks/{setup['task_id']}/mention",
-        json={"target": "human", "message": "普通提醒", "need_reply": True},
+        json={"target": "human", "message": "普通提醒", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers())
     assert plain.status_code == 200, plain.text
 

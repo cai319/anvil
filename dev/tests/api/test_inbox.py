@@ -169,7 +169,7 @@ async def test_inbox_items_carry_task_title_and_actor(client, seeded):
         id="T-TITLE", title="带任务名的任务"), headers=auth_headers())
     await client.post(
         "/api/v1/tasks/T-TITLE/mention",
-        json={"target": "human", "message": "请确认规则", "need_reply": True},
+        json={"target": "human", "message": "请确认规则", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
 
     item = next(i for i in (await _inbox(client))["items"] if i["kind"] == "mention")
@@ -214,7 +214,7 @@ async def test_inbox_explicit_need_reply_visible_during_in_review(client, seeded
                        headers=human_headers())
     await client.post("/api/v1/tasks/T-REV-NEED/mention",
                       json={"target": "human", "message": "请决定是否接受该风险",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     items = (await _inbox(client))["items"]
     assert any(i["id"] == "review:T-REV-NEED" for i in items)
@@ -228,7 +228,7 @@ async def test_inbox_mention_lifecycle(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-MEN"), headers=auth_headers())
     await client.post("/api/v1/tasks/T-MEN/mention",
                       json={"target": "human", "message": "请确认规则",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     body = await _inbox(client)
     mens = [i for i in body["items"] if i["kind"] == "mention"]
@@ -236,7 +236,7 @@ async def test_inbox_mention_lifecycle(client, seeded):
     # 同任务第二条 @human → 只保留最新一条
     await client.post("/api/v1/tasks/T-MEN/mention",
                       json={"target": "human", "message": "再问一次",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     mens = [i for i in (await _inbox(client))["items"] if i["kind"] == "mention"]
     assert len(mens) == 1 and "再问一次" in mens[0]["title"]
@@ -254,11 +254,11 @@ async def test_inbox_keeps_latest_human_mention_per_sender(client, seeded):
         id="T-MULTI-MEN", assignees=["pm", "qa"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-MULTI-MEN/mention",
                       json={"target": "human", "message": "PM 的问题",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks/T-MULTI-MEN/mention",
                       json={"target": "human", "message": "QA 的问题",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("qa"))
     mens = [i for i in (await _inbox(client))["items"] if i["kind"] == "mention"]
     assert len(mens) == 2
@@ -307,7 +307,7 @@ async def test_inbox_decision_request_cleared_by_human_decision(client, seeded, 
     await client.post(
         "/api/v1/tasks/T-DEC-MEN/mention",
         json={"target": "human",
-              "message": "请完成放行前的最后一步", "need_reply": True},
+              "message": "请完成放行前的最后一步", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
 
@@ -360,7 +360,7 @@ async def test_inbox_mention_cleared_by_cycle_scoped_human_comment(
         id="T-CYCLE-COMMENT"), headers=auth_headers())
     await client.post(
         "/api/v1/tasks/T-CYCLE-COMMENT/mention",
-        json={"target": "human", "message": "请确认规则", "need_reply": True},
+        json={"target": "human", "message": "请确认规则", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
     assert any(i["kind"] == "mention"
                for i in (await _inbox(client))["items"])
@@ -388,7 +388,7 @@ async def test_inbox_mention_cleared_by_cycle_scoped_human_decision(
         id="T-CYCLE-DEC", assignees=["pm"]), headers=auth_headers())
     await client.post(
         "/api/v1/tasks/T-CYCLE-DEC/mention",
-        json={"target": "human", "message": "请做放行决策", "need_reply": True},
+        json={"target": "human", "message": "请做放行决策", "need_reply": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
 
     conn = open_conn(app.state.db_path)
@@ -424,13 +424,13 @@ async def test_inbox_mention_reply_cutoff_is_per_sender(client, seeded):
         id="T-CUTOFF", assignees=["pm", "qa"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-CUTOFF/mention",
                       json={"target": "human", "message": "先问 PM",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks/T-CUTOFF/comment",
                       json={"body": "回复 PM"}, headers=human_headers())
     await client.post("/api/v1/tasks/T-CUTOFF/mention",
                       json={"target": "human", "message": "QA 后问",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("qa"))
     mens = [i for i in (await _inbox(client))["items"] if i["kind"] == "mention"]
     assert len(mens) == 1 and "QA 后问" in mens[0]["title"]
@@ -440,7 +440,7 @@ async def test_inbox_mention_clears_when_human_replies_to_sender(client, seeded)
     await client.post("/api/v1/tasks", json=task_payload(id="T-REPLY"), headers=auth_headers())
     await client.post("/api/v1/tasks/T-REPLY/mention",
                       json={"target": "human", "message": "请确认是否继续",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
     # 自然人回复该角色（而不是评论）也应视为已响应。
@@ -457,7 +457,7 @@ async def test_human_mention_to_other_role_does_not_clear_pending(client, seeded
         id="T-OTHER-ROLE", assignees=["pm", "qa"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-OTHER-ROLE/mention",
                       json={"target": "human", "message": "PM 在等确认",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks/T-OTHER-ROLE/mention",
                       json={"target": "qa", "message": "另一件事"},
@@ -475,7 +475,7 @@ async def test_inbox_mention_clears_on_done_task(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-DONE"), headers=auth_headers())
     await client.post("/api/v1/tasks/T-DONE/mention",
                       json={"target": "human", "message": "规划确认：任务已完成",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
     await client.patch("/api/v1/tasks/T-DONE", json={"status": "in_review"},
@@ -487,8 +487,8 @@ async def test_inbox_mention_clears_on_done_task(client, seeded):
     assert all(i["kind"] != "mention" for i in (await _inbox(client))["items"])
 
 
-async def test_inbox_labels_workflow_sender(client, app, seeded):
-    """workflow 是系统伪发送者，不是 Agent：收件箱要显示“工作流引擎/系统通知”。"""
+async def test_inbox_workflow_sender_mention_is_notification_only(client, app, seeded):
+    """workflow 是系统伪发送者，不是 Agent：历史 reply_required 也按通知处理，不进待办。"""
     await client.post("/api/v1/tasks", json=task_payload(id="T-SYS"), headers=auth_headers())
     conn = open_conn(app.state.db_path)
     try:
@@ -497,16 +497,23 @@ async def test_inbox_labels_workflow_sender(client, app, seeded):
             "VALUES (?,?,?,?,?)",
             ("T-SYS", "workflow", "mention",
              json.dumps({"target": "human",
-                         "reply_required": True, "park_run": True,
+                         "reply_required": True, "interrupt_hints": {"irreversible": True}, "park_run": True,
                          "message": "工作流全部步骤完成，请做最终评审（通过/驳回）"}),
              now_iso()))
         conn.commit()
     finally:
         conn.close()
     body = await _inbox(client)
-    item = next(i for i in body["items"] if i["kind"] == "mention")
-    assert "工作流引擎" in item["title"]
-    assert "系统通知" in item["detail"]
+    assert body["count"] == 0 and body["items"] == []
+    conn = open_conn(app.state.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT kind, action, state FROM human_todos "
+            "WHERE task_id='T-SYS' AND object_type='mention'").fetchall()
+    finally:
+        conn.close()
+    assert [(r["kind"], r["action"], r["state"]) for r in rows] == [
+        ("l4_notice", "acknowledge_notice", "open")]
 
 
 async def test_inbox_draft_lesson_proposal(client, seeded):
@@ -680,7 +687,7 @@ async def test_agent_comment_does_not_clear_human_mention(client, seeded):
         id="T-AGENT", assignees=["pm"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-AGENT/mention",
                       json={"target": "human", "message": "请确认是否继续",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks/T-AGENT/comment",
                       json={"body": "我先继续做别的步骤"},
@@ -699,7 +706,7 @@ async def test_clarification_confirmation_suppresses_older_mention(client, seede
         id="T-CLAR-INBOX", assignees=["pm"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-CLAR-INBOX/mention",
                       json={"target": "human", "message": "请在任务简报卡确认或跳过",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
 
@@ -716,7 +723,7 @@ async def test_clarification_confirmation_suppresses_older_mention(client, seede
 
     await client.post("/api/v1/tasks/T-CLAR-INBOX/mention",
                       json={"target": "human", "message": "确认后再问一个新的问题",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
 
@@ -848,7 +855,7 @@ async def test_inbox_mention_meta_exposes_activity_id_for_deep_link(
                       headers=auth_headers())
     await client.post("/api/v1/tasks/T-ACTID/mention",
                       json={"target": "human", "message": "请确认规则",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
 
     body = await _inbox(client)
@@ -870,7 +877,7 @@ async def test_inbox_need_reply_creates_actionable_mention(client, seeded):
                       headers=auth_headers())
     await client.post("/api/v1/tasks/T-ASK/mention",
                       json={"target": "human", "message": "请确认规则",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     body = await _inbox(client)
     assert body["count"] == 1
@@ -904,7 +911,7 @@ async def test_inbox_reply_required_body_alias_creates_mention(client, seeded):
                       headers=auth_headers())
     r = await client.post(
         "/api/v1/tasks/T-ALIAS/mention",
-        json={"target": "human", "message": "请确认规则", "reply_required": True},
+        json={"target": "human", "message": "请确认规则", "reply_required": True, "interrupt_hints": {"irreversible": True}},
         headers=auth_headers("pm"))
     assert r.status_code == 200, r.text
 
@@ -935,7 +942,7 @@ async def test_inbox_notification_does_not_replace_pending_reply(client, seeded)
                       headers=auth_headers())
     await client.post("/api/v1/tasks/T-ASK-NOTICE/mention",
                       json={"target": "human", "message": "请确认规则",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks/T-ASK-NOTICE/mention",
                       json={"target": "human", "message": "补充进度：已定位问题"},
@@ -951,7 +958,7 @@ async def test_closed_task_mention_hidden(client, seeded, app):
         id="T-CLOSED-MEN", assignees=["pm"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-CLOSED-MEN/mention",
                       json={"target": "human", "message": "请处理",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     conn = open_conn(app.state.db_path)
     try:
@@ -986,16 +993,16 @@ async def _new_task(client, tid: str) -> None:
     assert r.status_code in (200, 201), r.text
 
 
-async def test_mention_policy_flag_off_keeps_reply_and_writes_audit(
-        client, seeded, app, monkeypatch):
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", False)
+async def test_mention_policy_is_always_on_and_downgrades_non_gating_reply(
+        client, seeded, app):
     await _new_task(client, "T-P3A-OFF")
 
     r = await _human_mention(client, "T-P3A-OFF", need_reply=True)
     assert r.status_code == 200, r.text
+    _sync_todos(app)
 
     body = await _inbox(client)
-    assert body["count"] == 1 and body["notice_count"] == 0
+    assert body["count"] == 0 and body["notice_count"] == 0
     audits = _interrupt_audits(app)
     assert len(audits) == 1
     assert audits[0]["producer"] == "api.tasks.decisions.mention_task"
@@ -1006,7 +1013,6 @@ async def test_mention_policy_flag_off_keeps_reply_and_writes_audit(
 
 async def test_mention_policy_downgrades_reply_to_notification(
         client, seeded, app, monkeypatch):
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     await _new_task(client, "T-P3A-DOWN")
 
     r = await _human_mention(client, "T-P3A-DOWN", need_reply=True)
@@ -1020,7 +1026,6 @@ async def test_mention_policy_downgrades_reply_to_notification(
 
 async def test_mention_policy_gating_hint_keeps_reply_required(
         client, seeded, app, monkeypatch):
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     await _new_task(client, "T-P3A-IRREV")
 
     r = await _human_mention(
@@ -1035,7 +1040,6 @@ async def test_mention_policy_gating_hint_keeps_reply_required(
 
 async def test_mention_policy_park_only_stays_a_parked_notification(
         client, seeded, app, monkeypatch):
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     await _new_task(client, "T-P3A-PARK")
 
     r = await client.post(
@@ -1052,7 +1056,6 @@ async def test_mention_policy_park_only_stays_a_parked_notification(
 
 async def test_mention_policy_ignores_unknown_hint_shapes(
         client, seeded, app, monkeypatch):
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     await _new_task(client, "T-P3A-HINTS")
 
     r = await _human_mention(
@@ -1114,7 +1117,6 @@ def _exhaust_recovery(app, setup: dict) -> None:
 async def test_mention_policy_retry_available_uses_local_recovery(
         client, seeded, app, monkeypatch):
     """A reply-required mention in a run context defers to local retry."""
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     await _new_task(client, "T-P3A-RETRY")
     setup = _setup_slice_run(app, "T-P3A-RETRY")
 
@@ -1132,9 +1134,9 @@ async def test_mention_policy_retry_available_uses_local_recovery(
     assert audits[0]["disposition"] == "local_recovery"
 
 
-async def test_mention_policy_retry_exhausted_asks_for_reply(
+async def test_mention_policy_retry_exhausted_downgrades_without_blocking_todo(
         client, seeded, app, monkeypatch):
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    """#479: execution-time non-gating help never creates a blocking todo."""
     await _new_task(client, "T-P3A-EXHAUST")
     setup = _setup_slice_run(app, "T-P3A-EXHAUST")
     _exhaust_recovery(app, setup)
@@ -1146,15 +1148,166 @@ async def test_mention_policy_retry_exhausted_asks_for_reply(
     assert r.status_code == 200, r.text
 
     body = await _inbox(client)
-    assert body["count"] == 1 and body["notice_count"] == 0
-    item = next(i for i in body["items"] if i["kind"] == "mention")
-    assert item["meta"]["reply_required"] is True
+    assert body["count"] == 0 and body["notice_count"] == 0
+    assert body["items"] == []
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "notify"
+    assert audits[0]["reason"] == "recovery_exhausted"
+    conn = open_conn(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM activities WHERE task_id=? "
+            "AND kind='mention' ORDER BY id DESC LIMIT 1",
+            ("T-P3A-EXHAUST",)).fetchone()
+    finally:
+        conn.close()
+    assert json.loads(row["payload_json"])["reply_required"] is False
+
+
+async def test_mention_policy_peer_negotiation_uses_responsible_role(
+        client, seeded, app, monkeypatch):
+    """#479: non-gating help goes to the responsible peer, not the human."""
+    await client.post(f"{API}/roles", json=role_payload("qa"),
+                      headers=auth_headers())
+    r = await client.post(
+        f"{API}/tasks",
+        json=task_payload(id="T-P3A-PEER", assignees=["pm"]),
+        headers=auth_headers())
+    assert r.status_code in (200, 201), r.text
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO task_reviewers (task_id, role_slug, source, added_at) "
+            "VALUES ('T-P3A-PEER','qa','human',?)", (now_iso(),))
+        conn.commit()
+    finally:
+        conn.close()
+    setup = _setup_slice_run(app, "T-P3A-PEER")
+    _exhaust_recovery(app, setup)
+
+    with pytest.raises(ConflictError) as exc:
+        await client.post(
+            f"{API}/tasks/T-P3A-PEER/mention",
+            json={"target": "human", "message": "请确认规则",
+                  "need_reply": True},
+            headers={"X-Anvil-Session": setup["token"]})
+
+    assert "mention_peer_negotiation: negotiate qa" in str(exc.value)
+    body = await _inbox(client)
+    assert body["count"] == 0 and body["notice_count"] == 0
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "peer_negotiation"
+    assert audits[0]["reason"] == "peer_negotiation_available"
+    assert audits[0]["peer_role"] == "qa"
+    assert audits[0]["recovery_action"] == "negotiate"
+    assert audits[0]["evidence"]["peer_role"] == "qa"
+    conn = open_conn(app.state.db_path)
+    try:
+        mentions = conn.execute(
+            "SELECT COUNT(*) FROM activities WHERE task_id='T-P3A-PEER' "
+            "AND kind='mention'").fetchone()[0]
+    finally:
+        conn.close()
+    assert mentions == 0
+
+
+async def test_mention_policy_downgrades_structured_question_in_run(
+        client, seeded, app, monkeypatch):
+    """A non-gating structured question in a run is downgraded too."""
+    await _new_task(client, "T-P3A-BLOCK")
+    setup = _setup_slice_run(app, "T-P3A-BLOCK")
+    _exhaust_recovery(app, setup)
+    question = (
+        "请选一个\n\n```anvil-questions\n"
+        '{"questions":[{"id":"q1","text":"选哪个？","options":'
+        '[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+        '"recommend":"A","why":"默认"}]}\n```')
+    r = await client.post(
+        f"{API}/tasks/T-P3A-BLOCK/mention",
+        json={"target": "human", "message": question, "need_reply": True},
+        headers={"X-Anvil-Session": setup["token"]})
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 0 and body["items"] == []
+    conn = open_conn(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM activities WHERE task_id=? "
+            "AND kind='mention' ORDER BY id DESC LIMIT 1",
+            ("T-P3A-BLOCK",)).fetchone()
+    finally:
+        conn.close()
+    assert json.loads(row["payload_json"])["reply_required"] is False
+
+
+def _setup_pre_execution_run(app, tid: str, *, stage: str,
+                             origin: str | None = None,
+                             clarification_status: str = "in_progress") -> dict:
+    """Bind a real session to a clarify/planning run (pre-execution L1)."""
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE tasks SET clarification_status=? WHERE id=?",
+            (clarification_status, tid))
+        run_id = f"R-PRE-{tid}"
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, stage, origin, "
+            "started_at) VALUES (?,?,?,?,?,?,?)",
+            (run_id, "pm", tid, "running", stage, origin, now_iso()))
+        token = f"tok-pre-{tid}"
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, run_id, task_id, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (token, "pm", run_id, tid, now_iso()))
+        conn.commit()
+        return {"token": token, "run_id": run_id}
+    finally:
+        conn.close()
+
+
+async def test_mention_policy_clarify_run_is_l1_and_not_downgraded(
+        client, seeded, app):
+    """#479: clarification questions are pre-execution L1, not L2 help."""
+    await _new_task(client, "T-PRE-CLAR")
+    setup = _setup_pre_execution_run(
+        app, "T-PRE-CLAR", stage="clarify", origin="clarify")
+
+    r = await client.post(
+        f"{API}/tasks/T-PRE-CLAR/mention",
+        json={"target": "human", "message": "请确认范围", "need_reply": True},
+        headers={"X-Anvil-Session": setup["token"]})
+    assert r.status_code == 200, r.text
+    body = await _inbox(client)
+    mention = next(i for i in body["items"] if i["kind"] == "mention")
+    assert mention["meta"]["reply_required"] is True
+    assert _interrupt_audits(app) == []
+
+
+async def test_mention_policy_planning_run_is_l1_and_not_downgraded(
+        client, seeded, app):
+    """#479: planning/draft approval is a pre-execution L1 gate."""
+    await _new_task(client, "T-PRE-PLAN")
+    setup = _setup_pre_execution_run(
+        app, "T-PRE-PLAN", stage="planning",
+        clarification_status="confirmed")
+
+    r = await client.post(
+        f"{API}/tasks/T-PRE-PLAN/mention",
+        json={"target": "human", "message": "简报存在阻塞性问题",
+              "need_reply": True},
+        headers={"X-Anvil-Session": setup["token"]})
+    assert r.status_code == 200, r.text
+    body = await _inbox(client)
+    assert body["count"] == 1
+    assert _interrupt_audits(app) == []
 
 
 async def test_mention_policy_ask_upgrades_default_notification(
         client, seeded, app, monkeypatch):
     """ASK on a gating fact turns a default notification into a reply."""
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     await _new_task(client, "T-P3A-UPGRADE")
 
     r = await _human_mention(
@@ -1172,7 +1325,6 @@ async def test_mention_policy_ask_upgrades_default_notification(
 async def test_mention_policy_leaves_decision_to_formal_l1_gate(
         client, seeded, app, monkeypatch):
     """H12: the mention flag never downgrades a formal ``--decision`` gate."""
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     await _new_task(client, "T-P3A-DEC")
     setup = _setup_slice_run(app, "T-P3A-DEC")
 
@@ -1196,7 +1348,6 @@ async def test_mention_policy_leaves_decision_to_formal_l1_gate(
 async def test_mention_policy_audit_rolls_back_with_failed_mention(
         client, seeded, app, monkeypatch):
     """The audit is written in the mention's transaction, not committed early."""
-    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", False)
     await _new_task(client, "T-P3A-TX")
 
     def boom(*args, **kwargs):
@@ -1246,7 +1397,7 @@ async def test_todo_inbox_adapter_maps_fields_and_separates_notices(
                       headers=auth_headers())
     await client.post("/api/v1/tasks/T-AD-L2/mention",
                       json={"target": "human", "message": "需要拍板",
-                            "need_reply": True},
+                            "need_reply": True, "interrupt_hints": {"irreversible": True}},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks", json=task_payload(id="T-AD-NOTICE"),
                       headers=auth_headers())

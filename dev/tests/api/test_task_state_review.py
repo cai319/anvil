@@ -38,10 +38,11 @@ async def _make_review_task(client, app, tid: str = "T-RJ", *,
         conn = open_conn(app.state.db_path)
         try:
             conn.execute(
-                "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
-                "created_at, approved_at, updated_at, execution_no) "
-                "VALUES (?,?,?,?,?,?,?,?,1)",
-                ("WF-RJ", tid, "{}", "done", "human", now_iso(), now_iso(), now_iso()))
+                "INSERT INTO workflows (id, task_id, definition_json, status, weight, "
+                "created_by, created_at, approved_at, updated_at, execution_no) "
+                "VALUES (?,?,?,?,?,?,?,?,?,1)",
+                ("WF-RJ", tid, "{}", "done", "light", "human",
+                 now_iso(), now_iso(), now_iso()))
             conn.commit()
         finally:
             conn.close()
@@ -133,7 +134,6 @@ async def test_repeated_final_review_rejects_escalate_once(client, app, monkeypa
     """H9: threshold creates one l1_gate todo; later rejects keep one row."""
     monkeypatch.setattr(app_config, "HITL_REWORK_ESCALATE_AFTER", 2)
     monkeypatch.delenv("HUMAN_TODO_WRITE", raising=False)
-    monkeypatch.setenv("ANVIL_HUMAN_TODO_WRITE", "0")
     tid = "T-RJ-ESC"
     await _make_review_task(client, app, tid)
 
@@ -248,6 +248,28 @@ async def test_rejected_task_reenters_review_when_workflow_completes_after_rejec
             "UPDATE workflows SET status='done', finished_at=? WHERE task_id='T-RWW'",
             (later,))
         conn.commit()
+        Scheduler.__new__(Scheduler)._finalize_ready_tasks(conn)
+        marker = conn.execute(
+            "SELECT review_rejected_at FROM tasks WHERE id='T-RWW'").fetchone()
+        assert marker["review_rejected_at"]
+    finally:
+        conn.close()
+
+    # Structured rework gate: workflow completion alone is not convergence.
+    task = (await client.get(f"{API}/tasks/T-RWW", headers=human_headers())).json()
+    assert task["status"] == "in_progress"
+
+    from anvil.services import evidence_release as ev
+    conn = open_conn(app.state.db_path)
+    try:
+        wf_row = conn.execute(
+            "SELECT id FROM workflows WHERE task_id='T-RWW'").fetchone()
+        candidate = ev.register_candidate(
+            conn, wf_row["id"], kind="git", ref="git:" + "7" * 40)
+        ev.record_acceptance_evidence(
+            conn, wf_row["id"], rule_id="rule-rww", scope=None,
+            result="passed", verified_by="engine", verifier_role="qa-role",
+            candidate_version_id=candidate["candidate_version_id"])
         Scheduler.__new__(Scheduler)._finalize_ready_tasks(conn)
         marker = conn.execute(
             "SELECT review_rejected_at FROM tasks WHERE id='T-RWW'").fetchone()

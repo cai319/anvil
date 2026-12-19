@@ -1,0 +1,296 @@
+{
+  "schema_version": 1,
+  "ticket": 493,
+  "marker": "FROZEN-HISTORICAL",
+  "description": "Frozen historical release/acceptance snapshots. Digests must not change; add new release notes via dev/scripts/check_docs_drift.py --freeze.",
+  "docs": {
+    "docs/v1.40.0-release.md": {
+      "sha256": "aa989a0e74439f7f00d840450fa633f38b5cb37df47d075a86d3b13ff67b69b2",
+      "bytes": 11224
+    },
+    "docs/v1.41.0-release.md": {
+      "sha256": "b0029b78be87583661596844afbf9c0de34c47365830607dee0f1ad49cdec693",
+      "bytes": 2324
+    },
+    "docs/v1.41.1-release.md": {
+      "sha256": "c3fd22c9cc526e4cb4af017873fa499291f41f2a1a1e2da5515c521752c7585f",
+      "bytes": 3171
+    },
+    "docs/v1.41.2-release.md": {
+      "sha256": "5a704344618a19bba6476364bd1f50873777b8be86a3b2dfc3dab0936a62d33e",
+      "bytes": 3137
+    },
+    "docs/v1.41.3-release.md": {
+      "sha256": "ff9346cb78b8f777fe618b4f08d23eef246f20964e9f613fd56b5f56276cd86a",
+      "bytes": 1530
+    },
+    "docs/v1.41.4-release.md": {
+      "sha256": "9498925f85f76e06d54696a40bab36f1c42ff1b82f48fdaf3bc1d925b628356a",
+      "bytes": 2100
+    },
+    "docs/v1.41.5-release.md": {
+      "sha256": "9fc21f215f73747301b57fad45097f8e79171b469407495c18604d3654647767",
+      "bytes": 1425
+    },
+    "docs/v1.42.0-release.md": {
+      "sha256": "0695705540a2d8fdc056659f87d0cdf7a512e857c74f21e22690c59ee1d799d9",
+      "bytes": 5118
+    },
+    "docs/v1.42.1-release.md": {
+      "sha256": "f36ebe5d08d08962852e032ceb9a0421f885d82c53440d62c34a289706c49eb6",
+      "bytes": 2799
+    },
+    "docs/v1.42.2-release.md": {
+      "sha256": "94f42de1007c0cf08041fb5f6081e1d3bf642e07729426af933d05af0c17e4ac",
+      "bytes": 3705
+    },
+    "docs/v1.42.3-release.md": {
+      "sha256": "fb85da754cc031d68d05da58c587fdbd93bc32e444f2e90283c365a3e0871b53",
+      "bytes": 2778
+    },
+    "docs/v1.42.4-release.md": {
+      "sha256": "7b6712ad5102cfba125b8dbf911aab663bdc7e175bd7212481f618e31c6152e4",
+      "bytes": 1712
+    },
+    "docs/v1.42.5-release.md": {
+      "sha256": "c90eb4bc86e9d1c592ded56b3a9123164e8392cece0f383e4cbe2a5c70e7375b",
+      "bytes": 5506
+    },
+    "docs/v1.42.6-release.md": {
+      "sha256": "e3860ef277229fd397df96018929e24012f930287b6cd85319fb615660e576f8",
+      "bytes": 2044
+    },
+    "docs/v1.42.7-release.md": {
+      "sha256": "be160bae4870df09916ebf8365e0aa8d11f78c0788e40f71fe10aa9db39a4aae",
+      "bytes": 2208
+    },
+    "docs/v1.43.0-release.md": {
+      "sha256": "29d2f73658ba56a1562522888feb4e9dfab5da73e22aaeeb16beb30259e2fba1",
+      "bytes": 2368
+    },
+    "docs/v1.44.0-release.md": {
+      "sha256": "af0ec0f74dde5d13231bbe1040067f9c798d7afdf7cdbc42fede853862b7e57c",
+      "bytes": 2937
+    },
+    "docs/v1.44.1-release.md": {
+      "sha256": "b8f6513b73259a9696b1b44d8f799a65a4e7b3dfd8ab4298ad43a3ab243aa077",
+      "bytes": 2473
+    },
+    "docs/v1.45.0-release.md": {
+      "sha256": "f323252202e015f982a450a2879c7bf848b1bb0b42a1d1bb4eb6b0b076952b33",
+      "bytes": 5066
+    },
+    "docs/v1.45.1-release.md": {
+      "sha256": "f2be2b20bcf501b2332c3793074bcb2064c6f405aa8377fa86e87fd680745a84",
+      "bytes": 1446
+    },
+    "docs/v1.45.2-release.md": {
+      "sha256": "4d61f39c893051f178299d0714c0f8ed4973031a3f553acb4d7ecd998d54334f",
+      "bytes": 2229
+    },
+    "docs/v1.46.0-release.md": {
+      "sha256": "08c3439e28f9ea0d98afd93de76b0dda605631760aaae2c5875a3794a2e062f5",
+      "bytes": 5052
+    },
+    "docs/v1.47.0-release.md": {
+      "sha256": "44065d139a0ff8ede0c796c31c6d1ed0fdb05ea45a93fb2841555851eb7b6ee6",
+      "bytes": 4738
+    },
+    "docs/v1.47.1-release.md": {
+      "sha256": "ad5a9161f43a170017949a43d08e4ef234f627de2cf8535ee6eb746fd753ff73",
+      "bytes": 3834
+    },
+    "docs/v1.48.0-release.md": {
+      "sha256": "f12e04cfab811072b7c35610a4b60d9147ac8b3603e31da07f59bd17b04d2280",
+      "bytes": 5145
+    },
+    "docs/v1.48.1-release.md": {
+      "sha256": "5b5569bdd839abb2984226cb0c2faba406202e769525fde5119b9f309f7f0033",
+      "bytes": 2392
+    },
+    "docs/v1.48.2-release.md": {
+      "sha256": "67cf8f2295c0b32ab465334c13dd59b3c75c41f797c060303f714c404f7573dd",
+      "bytes": 2023
+    },
+    "docs/v1.48.3-release.md": {
+      "sha256": "d4f2a301fd72deb1555bb5ece84a032792c9c0dabd82909c4b289196119d022f",
+      "bytes": 3093
+    },
+    "docs/v1.48.4-release.md": {
+      "sha256": "b4d89b26e94dd815455c484590f36c88acf6059ea72a1d97bff14af1b690807e",
+      "bytes": 1814
+    },
+    "docs/v1.48.5-release.md": {
+      "sha256": "566d5745b7623437ece66abf58b96be98c5c33effc3a21947c8b102973b8991a",
+      "bytes": 1508
+    },
+    "docs/v1.48.6-release.md": {
+      "sha256": "2c9f9f56a3d0211d0e3420e90c821fd787c49c1efcdb4383935f95aff65c4606",
+      "bytes": 1808
+    },
+    "docs/v1.48.7-release.md": {
+      "sha256": "b1073bfa6aba644f41bb76451efc45be4436bc4e50648253467830cb583a09a8",
+      "bytes": 2693
+    },
+    "docs/v1.48.8-release.md": {
+      "sha256": "34bb1eb82ddbf6d6fb3514524675d8e0e6fcc2a189299ad08e9c051199e95133",
+      "bytes": 2832
+    },
+    "docs/v1.48.9-release.md": {
+      "sha256": "a83a95cb70efdae0d736701e931e472e9a78cdf5d014f4cb9526a39d2a527e1e",
+      "bytes": 3364
+    },
+    "docs/v1.50.0-release.md": {
+      "sha256": "e4c5eca89fc4dbc936a70267d992882253e6a684285dd3dcf0f430e1e5e69746",
+      "bytes": 7897
+    },
+    "docs/v1.50.1-release.md": {
+      "sha256": "281b0f2c1fdc31a9527270fdc4244ffdd156c785fa664f733887f10545a433b3",
+      "bytes": 4771
+    },
+    "docs/v1.51.1-release.md": {
+      "sha256": "ba9bdf9a5b3b4739d32a06a59bd45daaa86c3e320ccc3e923fb9e7ecde666ce6",
+      "bytes": 19095
+    },
+    "docs/v1.60.0-release.md": {
+      "sha256": "bcec96a5ed0e984f24aa5e2baedba8bdd4f4f28017b479bb6d817ad20fb6ad14",
+      "bytes": 9739
+    },
+    "docs/v1.60.1-release.md": {
+      "sha256": "9cbd0eeed3ad3aea083b97ae410750009085e1e952feb6e2550dd361e0433dc7",
+      "bytes": 2400
+    },
+    "docs/v1.60.2-release.md": {
+      "sha256": "f1c6b5945992b30e974bbd2ce7b0a2477a4e620402cb2543cf530a7d2adf7000",
+      "bytes": 3764
+    },
+    "docs/v1.62.0-release.md": {
+      "sha256": "3324cc72e0f94c06ed274677f9f50df0690773f2083fc0a695d123de549236d0",
+      "bytes": 10424
+    },
+    "docs/v1.62.1-release.md": {
+      "sha256": "f1911563ea6ea5f8b91a304b4e8bd939256e0ab06014e457dc9d31c69fc206f3",
+      "bytes": 3246
+    },
+    "docs/v1.63.0-release.md": {
+      "sha256": "a18c4cfdb095df704c87f91c2781996620f92bff41616d680976eab58db943bb",
+      "bytes": 2896
+    },
+    "docs/v1.64.0-release.md": {
+      "sha256": "0f3678e2f17f49a812a8120ad4c03b999c2e91bb30b037e584690323bfa21cf1",
+      "bytes": 3737
+    },
+    "docs/v1.64.1-release.md": {
+      "sha256": "eb1bc53c7f6a2276497fb4456798e901e3284eb663803daecb739d28dd10e1ce",
+      "bytes": 2823
+    },
+    "docs/v1.65.0-release.md": {
+      "sha256": "71c5914192364f3184e2bd90b9e8be4ad0f9f149718038d1a029f2e1d738f989",
+      "bytes": 4488
+    },
+    "docs/v1.66.0-release.md": {
+      "sha256": "233441a0f678bc1e580dd6c114e5f4fbb79d25a45d6c17e6a941d232c01fcd1b",
+      "bytes": 3794
+    },
+    "docs/v1.67.0-release.md": {
+      "sha256": "46c095cbcf01602c165ee0764cd5c95d3804fbe7b5e804cca1e56d3a45892ccd",
+      "bytes": 3450
+    },
+    "docs/v1.68.0-release.md": {
+      "sha256": "d0b0707131801fb632b88e1d674663363547c3a476e77d752795e35b27615c6c",
+      "bytes": 5490
+    },
+    "docs/v1.68.1-release.md": {
+      "sha256": "fb105f6efdff1183206ad01bcd1ff1c447ec733157ce04928071dd96451b81db",
+      "bytes": 5306
+    },
+    "docs/v1.68.2-release.md": {
+      "sha256": "d153f3839de19711cd38b2f5e559b4d5a2be98959e73dd69722c0d6923999298",
+      "bytes": 2729
+    },
+    "docs/v1.68.3-release.md": {
+      "sha256": "1edc8bd56d1ee3396c594eaa7bc7656ec2e7cf2076682d24604cfbeb1d8d078f",
+      "bytes": 3447
+    },
+    "docs/v1.68.4-release.md": {
+      "sha256": "ec80d59dcf0611a3cdc028c9891d52f4d583e9d4a5d0a7b30e0abda80b54d713",
+      "bytes": 2363
+    },
+    "docs/v1.68.5-release.md": {
+      "sha256": "572dc920e249089fd622ce92ab61a023bc44c91bb62684aadb0f450ff07abd33",
+      "bytes": 3183
+    },
+    "docs/v1.68.6-release.md": {
+      "sha256": "10158a3429c2ce936e3ef0199d1e4024a4f0910b8c4ef207e352608d0dee8202",
+      "bytes": 2841
+    },
+    "docs/v1.70.0-release.md": {
+      "sha256": "acac2051bea900f92e87daea7afb1158b504566f58e93b644c434fd7c8242b66",
+      "bytes": 20517
+    },
+    "docs/v1.71.0-release.md": {
+      "sha256": "e2e6d144167f21cd7e0d3f2353aba485ad5df6b32e5a101e6a44585366a6045e",
+      "bytes": 17991
+    },
+    "docs/v1.72.0-release.md": {
+      "sha256": "308fd0f59d71c5a067acf5f68f5a3e037416c9c998f19ad6f862a1254dfe1018",
+      "bytes": 4948
+    },
+    "docs/v1.72.1-release.md": {
+      "sha256": "96bceccaa4353cb2c3d7c8b885009a097e5c7c0a627831d25ede2e7808a1a1b5",
+      "bytes": 4432
+    },
+    "docs/v1.80.0-acceptance.md": {
+      "sha256": "6bfd2c729a79caf4dd90d242eec5f31b47ffe5d899c63e603ce46cbc87809d06",
+      "bytes": 11671
+    },
+    "docs/v1.80.0-release.md": {
+      "sha256": "cde8464145c64fafc65d567c5f1876c19f5e41fa854b22f2ab49cc9f41057e56",
+      "bytes": 5180
+    },
+    "docs/v1.81.0-release.md": {
+      "sha256": "af41a31cb4e65874538dfbf0f8ae89196d14c9e57343484f8aea4246a90c5b56",
+      "bytes": 17352
+    },
+    "docs/v1.86.0-release.md": {
+      "sha256": "932419960f1781dfba1db85cc846d0938913564b5b45dcdea08f7bb013a4449f",
+      "bytes": 11949
+    },
+    "docs/v1.87.0-release.md": {
+      "sha256": "a2a88c0951f8c3d6b44e7dbb3ba07b844e23646f3869735a6ea4754c07492d54",
+      "bytes": 7026
+    },
+    "docs/v1.87.1-release.md": {
+      "sha256": "16da4208e4eedf6070db780f7a688173fda1aca97b1e387adabc92316a875c49",
+      "bytes": 7222
+    },
+    "docs/v1.87.2-release.md": {
+      "sha256": "d9d2019519b15b3a4e7970ecfcd4c23af87b2fc40b92ad4bdec8e6207bf5b69c",
+      "bytes": 17742
+    },
+    "docs/v1.87.3-release.md": {
+      "sha256": "9a7f89ee3f5ee2073ee80a4827d08892335e7fd6a4a3cdc0a3dca0418881f762",
+      "bytes": 20105
+    },
+    "docs/v1.87.4-release.md": {
+      "sha256": "2e0e1b23c422a289f368c088db649ecab0cc3eeab8e0583eb4d5fb214dddd548",
+      "bytes": 17038
+    },
+    "docs/v1.87.5-release.md": {
+      "sha256": "f3a6bbe962e57e4f63a81b57cd2624299648870dba3f9ea147daa71c56e5aafd",
+      "bytes": 33037
+    },
+    "docs/v1.87.6-release.md": {
+      "sha256": "7eb2798b4c08d8206e22211d613e8d5ebbf03292828e3100672f0e6b330632ed",
+      "bytes": 5600
+    },
+    "docs/v1.87.7-release.md": {
+      "sha256": "092abaadd8700732212f27a41757113cd6350a9d3bd4d5907ff2d401e664a77d",
+      "bytes": 11936
+    },
+    "docs/v1.88.0-release.md": {
+      "sha256": "0d11c9c512561c49e463cb3e1aa9343d8942e5b7d728a94f9accc8ec1f46e1be",
+      "bytes": 7981
+    }
+  }
+}

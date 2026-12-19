@@ -47,9 +47,9 @@ def _task(conn, tid: str = "T1", *, status: str = "done",
 def _workflow(conn, wid: str, tid: str, *, status: str = "done",
               definition: dict | None = None) -> None:
     conn.execute(
-        "INSERT INTO workflows (id, task_id, definition_json, status, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?)",
-        (wid, tid, _json(definition or {}), status, NOW, NOW))
+        "INSERT INTO workflows (id, task_id, definition_json, status, weight, "
+        "created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (wid, tid, _json(definition or {}), status, "light", NOW, NOW))
 
 
 def _step(conn, wid: str, sid: str, role: str, *, status: str = "approved",
@@ -202,7 +202,7 @@ def test_role_kinds_are_scored_with_their_own_policies(tmp_path):
         _task(conn, "T3", status="done", assignee="agg")
         _workflow(conn, "W3", "T3", definition={"steps": [
             {"id": "RELEASE", "role": "agg", "kind": "decision",
-             "accepts_task": True, "deliverables": [{"kind": "report"}]},
+             "deliverables": [{"kind": "report"}]},
             {"id": "EXEC", "role": "exec", "kind": "task"},
         ]})
         _step(conn, "W3", "RELEASE", "agg", kind="decision", run_id="RA")
@@ -1270,16 +1270,14 @@ def test_reopen_then_recomplete_produces_a_new_evaluation_row(tmp_path):
         conn.close()
 
 
-def test_workflow_finalize_done_path_produces_evaluation(tmp_path, monkeypatch):
-    """The workflow finalize seam (``_finalize_if_done``) reaches done + eval."""
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
+def test_workflow_finalize_reaches_final_review_then_done_evaluation(tmp_path):
+    """#481: workflow completion enters human final review; approval scores."""
     from anvil.services.workflow_review import _finalize_if_done
     conn = db.connect(str(tmp_path / "finalize.db"))
     try:
         _task(conn, "F1", status="in_progress")
         _workflow(conn, "WF", "F1", status="running", definition={"steps": [
-            {"id": "DONE", "role": "exec", "kind": "decision",
-             "accepts_task": True}]})
+            {"id": "DONE", "role": "exec", "kind": "decision"}]})
         _step(conn, "WF", "DONE", "exec", status="approved", kind="decision",
               run_id="RF")
         _run(conn, "RF", "exec", "F1")
@@ -1289,10 +1287,17 @@ def test_workflow_finalize_done_path_produces_evaluation(tmp_path, monkeypatch):
 
         assert conn.execute(
             "SELECT status FROM tasks WHERE id='F1'").fetchone()["status"] == (
+                "in_review")
+        assert role_evaluation.for_task(conn, "F1") == []
+
+        tasks_service.review(
+            conn, "F1", True, role="human", notify_rework=False,
+            notify_parent=False)
+        assert conn.execute(
+            "SELECT status FROM tasks WHERE id='F1'").fetchone()["status"] == (
                 "done")
         rows = role_evaluation.for_task(conn, "F1")
         assert len(rows) == 1
         assert rows[0]["completion_status"] == "done"
-        assert rows[0]["completion_key"].startswith("acceptance:")
     finally:
         conn.close()

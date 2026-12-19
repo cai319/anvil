@@ -213,6 +213,9 @@ async def test_legacy_lesson_fields_can_be_completed_then_approved(client, app):
 async def _seed_role(client):
     await client.post(f"{API}/runtimes", json=runtime_payload())
     await client.post(f"{API}/roles", json=role_payload())
+    published = await client.post(
+        f"{API}/roles/{role_payload()['slug']}/publish", headers=human_headers())
+    assert published.status_code == 200, published.text
 
 
 def _insert_legacy_lesson(app, lid: str, *, source_role: str | None = None,

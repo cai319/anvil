@@ -153,3 +153,27 @@ def test_lease_reap_and_fence_monotonic(tmp_path):
     assert leases.reap_expired(conn) == 1
     again = leases.acquire(conn, "path", "T1:a.ts", holder="dev")
     assert again["fence"] == 3
+
+
+@pytest.mark.parametrize("operation", ["acquire", "renew", "release", "complete"])
+def test_expiry_respects_caller_transaction(tmp_path, operation):
+    conn = _conn(tmp_path)
+    try:
+        old = leases.acquire(conn, "step", "w:s", holder="dev")
+        conn.execute("UPDATE leases SET expires_at='2000-01-01' WHERE id=?", (old["id"],))
+        conn.commit()
+        conn.execute("SAVEPOINT dispatch")
+        conn.execute("UPDATE tasks SET title='partial' WHERE id='T1'")
+        if operation == "acquire":
+            new = leases.acquire(conn, "step", "w:s", holder="qa", commit=False)
+            assert new["fence"] > old["fence"]
+        else:
+            with pytest.raises(ConflictError, match="lease_expired"):
+                getattr(leases, operation)(conn, old["id"], owner="dev",
+                                          fence=old["fence"], commit=False)
+        conn.execute("ROLLBACK TO dispatch")
+        conn.execute("RELEASE dispatch")
+        assert conn.execute("SELECT title FROM tasks WHERE id='T1'").fetchone()[0] == "t"
+        assert leases.active(conn, "step", "w:s") is None
+    finally:
+        conn.close()

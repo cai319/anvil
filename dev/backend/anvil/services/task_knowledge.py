@@ -26,7 +26,11 @@ def get(conn: sqlite3.Connection, knowledge_id: str) -> dict | None:
 
 def list_for_task(conn: sqlite3.Connection, task_id: str, *,
                   include_subtasks: bool = False, deep: bool = False) -> list[dict]:
-    task = get_task(conn, task_id)
+    # Only existence/parent_id are needed; full task.get() attaches human-wait
+    # and roster read models (dozens of queries) that are irrelevant here.
+    task = conn.execute(
+        "SELECT id, parent_id FROM tasks WHERE id=?", (task_id,)
+    ).fetchone()
     if task is None:
         raise LookupError(task_id)
     ids = [task_id]

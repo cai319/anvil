@@ -268,7 +268,8 @@ def test_nudge_limit_prefers_provider_limit_from_run_log(env, tmp_path):
     assert row["status"] == "pending"
     assert row["failure_reason"] == "quota_exhausted"
     assert row["next_retry_at"]
-    assert row["recovery_count"] == 0
+    # Unified recovery budgets provider retries like every other class (#470).
+    assert row["recovery_count"] == 1
     # Provider-limit retry waits for its backoff window; no immediate nudge.
     assert orch.pumped == []
 

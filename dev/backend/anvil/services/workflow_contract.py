@@ -66,11 +66,39 @@ def _slot_key(node: dict) -> str:
 
 
 def _resolved_role(node: dict, bindings: dict[str, str]) -> str | None:
+    # A Meeple slot binding is the single writable source; a concrete role on
+    # the same node is only a compiled read-only projection and never wins.
+    key = _slot_key(node)
+    if key and bindings.get(key):
+        return bindings[key]
     role = str(node.get("role") or node.get("role_slug") or "").strip()
     if role:
         return role
-    key = _slot_key(node)
     return bindings.get(key) if key else None
+
+
+def _projection_conflicts(definition: dict, bindings: dict[str, str]) -> list[str]:
+    """Detect a body role projection that contradicts the Meeple binding."""
+    conflicts: list[str] = []
+
+    def check(node: dict, where: str) -> None:
+        key = _slot_key(node)
+        projected = str(node.get("role") or node.get("role_slug") or "").strip()
+        if key and projected and bindings.get(key) and projected != bindings[key]:
+            conflicts.append(
+                f"{where}: {projected} != {bindings[key]} ({key})")
+        loop = node.get("loop")
+        if isinstance(loop, dict):
+            for child in loop.get("body") or []:
+                if isinstance(child, dict):
+                    cid = str(child.get("id") or child.get("logical_step_id")
+                              or "?")
+                    check(child, f"{where}.{cid}")
+
+    for step in _definition_steps(definition):
+        sid = str(step.get("id") or step.get("step_id") or "?")
+        check(step, sid)
+    return conflicts
 
 
 def _resolved_verifier(node: dict, bindings: dict[str, str]) -> str | None:
@@ -151,10 +179,6 @@ def _materialize_approved_binding(conn: sqlite3.Connection, wf: sqlite3.Row,
         if sid and role:
             workflow_state.update_step_fields(
                 conn, workflow_id, sid, {"role_slug": role}, now=now)
-            conn.execute(
-                "UPDATE workflow_slices SET role_slug=?, updated_at=? "
-                "WHERE workflow_id=? AND slice_id=?",
-                (role, now, workflow_id, sid))
         if sid and verifier:
             workflow_state.update_step_fields(
                 conn, workflow_id, sid, {"reviewer": verifier}, now=now)
@@ -174,10 +198,6 @@ def _materialize_approved_binding(conn: sqlite3.Connection, wf: sqlite3.Row,
                 workflow_state.update_steps_where(
                     conn, workflow_id, {"role_slug": body_role},
                     extra_where="body_step_id=?", extra_params=(bid,), now=now)
-                conn.execute(
-                    "UPDATE workflow_slices SET role_slug=?, updated_at=? "
-                    "WHERE workflow_id=? AND logical_step_id=?",
-                    (body_role, now, workflow_id, bid))
             if body_verifier:
                 workflow_state.update_steps_where(
                     conn, workflow_id, {"reviewer": body_verifier},
@@ -203,6 +223,12 @@ def _validate_binding(conn: sqlite3.Connection, task_id: str,
             raise ConflictError(f"invalid Meeple key: {key}")
         if not role:
             raise ConflictError(f"Meeple {key} has no role")
+        if role == "human":
+            raise ConflictError(
+                f"Meeple {key}: human is actor_type=human, not a role_slug")
+        if role.startswith("meeple_"):
+            raise ConflictError(
+                f"Meeple {key}: role_slug {role} must not use meeple_ prefix")
         row = roles_service.get(conn, role)
         if row is None:
             raise ConflictError(f"role does not exist: {role}")
@@ -216,12 +242,36 @@ def _validate_binding(conn: sqlite3.Connection, task_id: str,
                 "(Role Suggestion) before approving the contract")
 
 
+def _validate_required_binding(definition: dict, mapping: dict[str, str]) -> None:
+    required = _required_meeple_keys(definition)
+    if not required:
+        return
+    unknown = sorted(key for key in mapping if key not in required)
+    if unknown:
+        raise ConflictError(
+            "meeple_role_binding references unknown template Meeple: "
+            + ", ".join(unknown))
+    missing = [key for key in required if not mapping.get(key)]
+    if missing:
+        raise ConflictError(
+            "workflow has unbound Meeple: " + ", ".join(missing))
+
+
 def bind_roles(conn: sqlite3.Connection, workflow_id: str,
                meeple_role_binding: dict[str, str], *,
                actor: str = "human") -> dict:
     """Write the single canonical Meeple->Role binding for a workflow."""
     wf = _workflow(conn, workflow_id)
     rev = _latest_revision(conn, workflow_id)
+    definition = json.loads(rev["definition_json"] or "{}")
+    if not isinstance(meeple_role_binding, dict) or not meeple_role_binding:
+        raise ConflictError("meeple_role_binding must be a non-empty object")
+    _validate_required_binding(definition, meeple_role_binding)
+    conflicts = _projection_conflicts(definition, meeple_role_binding)
+    if conflicts:
+        raise ConflictError(
+            "body role is a read-only projection and conflicts with "
+            "meeple_role_binding: " + "; ".join(conflicts))
     _validate_binding(conn, str(wf["task_id"]), meeple_role_binding)
     now = now_iso()
     # 只写“当前可编辑映射”；revision 冻结映射在 approve 事务里才落库，
@@ -272,6 +322,11 @@ def approve_revision(conn: sqlite3.Connection, workflow_id: str, *,
     if missing:
         raise ConflictError(
             "workflow has unbound Meeple: " + ", ".join(missing))
+    conflicts = _projection_conflicts(definition, bindings)
+    if conflicts:
+        raise ConflictError(
+            "body role is a read-only projection and conflicts with "
+            "meeple_role_binding: " + "; ".join(conflicts))
     if bindings or required_meeple:
         _validate_binding(conn, str(wf["task_id"]), bindings)
     # Roster/Role Suggestion 门禁与 board 审批一致：未解决的角色建议
@@ -333,6 +388,18 @@ def reject_revision(conn: sqlite3.Connection, workflow_id: str, *,
         conn, workflow_id, {"approved_revision_id": None}, now=now)
     conn.commit()
     return contract_read_model(conn, workflow_id)
+
+
+def _revision_matrix(rev: sqlite3.Row) -> dict | None:
+    raw = (rev["evidence_coverage_matrix_json"]
+           if "evidence_coverage_matrix_json" in rev.keys() else None)
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def contract_read_model(conn: sqlite3.Connection, workflow_id: str) -> dict:
@@ -414,4 +481,5 @@ def contract_read_model(conn: sqlite3.Connection, workflow_id: str) -> dict:
         "definition_layer": layer,
         "legacy_expanded": legacy_expanded,
         "has_cycles": has_cycles,
+        "evidence_coverage_matrix": _revision_matrix(rev),
     }

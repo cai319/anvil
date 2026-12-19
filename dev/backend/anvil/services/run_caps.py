@@ -339,7 +339,7 @@ def escalate(conn: sqlite3.Connection, wf: dict, step: dict, report: dict) -> bo
                 "signals": signals,
             },
             target="human", message=message,
-            event="run_cap_exceeded",
+            event="run_cap_exceeded", sender="workflow",
         )),
         now=now_iso(), workflow_id=wf["id"], step_id=step.get("step_id"),
         slice_key=_step_cycle(step), execution_no=wf.get("execution_no"),

@@ -831,11 +831,28 @@ def delete_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     conn.execute("DELETE FROM task_findings WHERE id=?", (finding_id,))
     _audit(conn, by, task_id, "finding.delete",
            {"finding_id": finding_id, "title": finding["title"]})
+    _close_board_wait_if_cleared(conn, task_id, by=by, now=now_iso())
     conn.commit()
     return True
 
 
+def _close_board_wait_if_cleared(conn: sqlite3.Connection, task_id: str, *,
+                                  by: str | None = None,
+                                  note: str = "finding_board_decided",
+                                  now: str | None = None) -> bool:
+    """Close the board wait card once the Wait Catalog no longer derives it."""
+    from . import human_todo_sources, wait_catalog
+
+    if wait_catalog.entries_for_source(
+            conn, "finding_board", task_ids=[task_id]):
+        return False
+    return bool(human_todo_sources.close_open(
+        conn, object_type="finding_board", object_id=task_id,
+        actions=("confirm_board",), by=by or "human", note=note, now=now))
+
+
 def _decide(conn: sqlite3.Connection, task_id: str, finding_id: str,
+
             decided_by: str, status: str, note: str | None) -> dict:
     action = ("finding.confirm" if status == "confirmed"
               else "finding.false_positive")
@@ -856,6 +873,7 @@ def _decide(conn: sqlite3.Connection, task_id: str, finding_id: str,
     )
     _audit(conn, decided_by, task_id, f"finding.{status}",
            {"finding_id": finding_id, "note": note})
+    _close_board_wait_if_cleared(conn, task_id, by=decided_by, now=now)
     conn.commit()
     _comment(conn, task_id, decided_by,
              f"问题板：finding「{finding['title']}」{label}。"
@@ -896,6 +914,7 @@ def withdraw_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
         "updated_at=? WHERE id=?", (now, finding_id))
     _audit(conn, role, task_id, "finding.withdraw",
            {"finding_id": finding_id, "note": note})
+    _close_board_wait_if_cleared(conn, task_id, by=role, now=now)
     conn.commit()
     _comment(conn, task_id, role,
              f"问题板：finding「{finding['title']}」已由作者撤回。"
@@ -935,6 +954,7 @@ def _apply_rework(conn: sqlite3.Connection, task_id: str, finding: dict,
         from_statuses=("in_review",), now=now)
     _audit(conn, by, task_id, action,
            {"finding_id": finding_id, "note": note})
+    _close_board_wait_if_cleared(conn, task_id, by=by, now=now)
     conn.commit()
     tasks_service.mention(
         conn, task_id, by or "human", str(finding["author_role"]), message)
@@ -1036,38 +1056,13 @@ def reopen_board(conn: sqlite3.Connection, task_id: str, by: str,
         conn, task_id, "in_progress",
         from_statuses=("in_review",), now=now)
     _audit(conn, by, task_id, "finding_board.reopen", {"note": note})
+    _close_board_wait_if_cleared(conn, task_id, by=by, now=now)
     conn.commit()
     for role in reviewer_roles(conn, task_id):
         tasks_service.mention(
             conn, task_id, "human", role,
             f"问题板已退回重评：{(note or '').strip() or '请复核 findings'}。")
     return ensure_board(conn, task_id)
-
-
-def _only_acceptance_step_open(conn: sqlite3.Connection, workflow_id: str) -> bool:
-    """#291：验收步骤是唯一未完成步骤时，允许先收口问题板。
-
-    ``complete_board`` 原本禁止 workflow 仍在 running 时收口，避免后续 slice
-    继续写 finding。验收步骤（accepts_task）必须先完成问题板才能被人工批准，
-    因此对“只剩验收步骤”的 workflow 放开；开关关闭时保持旧行为。
-    """
-    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        return False
-    from .workflow_common import definition_accepts_task_ids
-    row = conn.execute(
-        "SELECT definition_json FROM workflows WHERE id=?", (workflow_id,)
-    ).fetchone()
-    if row is None:
-        return False
-    accepts = definition_accepts_task_ids(
-        jloads(row["definition_json"] or "{}", {}))
-    if not accepts:
-        return False
-    open_steps = conn.execute(
-        "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
-        "AND status NOT IN ('approved','skipped')", (workflow_id,)).fetchall()
-    return bool(open_steps) and all(
-        str(step["step_id"]) in accepts for step in open_steps)
 
 
 def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
@@ -1115,7 +1110,7 @@ def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
         "SELECT id FROM workflows WHERE task_id=? AND status='running' "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)
     ).fetchone()
-    if running is not None and not _only_acceptance_step_open(conn, running["id"]):
+    if running is not None:
         raise ConflictError(
             "workflow is still running; keep recording findings and complete the issue "
             "board only after all slices/steps finish")
@@ -1135,6 +1130,7 @@ def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
     _audit(conn, role, task_id, "finding_board.complete",
            {"summary": summary, "by_human": human_actor,
             "reviewers": reviewers})
+    _close_board_wait_if_cleared(conn, task_id, by=role, now=now)
     conn.commit()
     _comment(conn, task_id, role,
              f"问题板已由人工完成：{summary}" if human_actor
@@ -1486,6 +1482,7 @@ def batch_confirm(conn: sqlite3.Connection, task_id: str, by: str, *,
                 "filters": payload["filters"],
                 "note": (note or "").strip() or None,
             })
+            _close_board_wait_if_cleared(conn, task_id, by=by, now=now)
             conn.commit()
             _comment(
                 conn, task_id, by,

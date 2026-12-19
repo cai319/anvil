@@ -32,14 +32,18 @@ async def client(tmp_path, monkeypatch):
 
 
 async def _seed(client):
+    # Runtime/role/task creation are human-only setup seams.
     await client.post(f"{API}/runtimes", json={"id": "claude-code", "display_name": "Claude",
                                                "executable_path": "/bin/echo", "status": "ready",
-                                               "capabilities": {}}, headers=H)
+                                               "capabilities": {}}, headers=human_headers())
     await client.post(f"{API}/roles", json={"slug": "dev", "display_name": "Dev",
                                             "runtime": {"id": "claude-code"},
                                             "workspace": {"home": "agents/dev/", "repos": []},
-                                            "tools": {}, "concurrency": {}}, headers=H)
-    await client.post(f"{API}/tasks", json={"id": "T-1", "title": "x"}, headers=H)
+                                            "tools": {}, "concurrency": {}}, headers=human_headers())
+    # #484: default published-snapshot pinning requires a published role snapshot.
+    published = await client.post(f"{API}/roles/dev/publish", headers=human_headers())
+    assert published.status_code == 200, published.text
+    await client.post(f"{API}/tasks", json={"id": "T-1", "title": "x"}, headers=human_headers())
 
 
 async def test_endpoint_run_claim_submit_review(client):

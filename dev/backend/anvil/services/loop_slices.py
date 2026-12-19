@@ -10,12 +10,9 @@ import hashlib
 import json
 import sqlite3
 
-from ..util import ConflictError, now_iso
+from ..util import ConflictError, now_iso, hid as _hid
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def _loop_external_deps(conn: sqlite3.Connection, workflow_id: str,
@@ -173,14 +170,34 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 definition_deps = list(dict.fromkeys(
                     [*definition_deps, *external_step_ids]))
             role = str(
-                logical.get("role_slug")
-                or overrides.get(lid)
+                overrides.get(lid)
+                or logical.get("role_slug")
                 or cycle.get("default_role")
                 or "unassigned")
             from .workflow_definition._shared import _validated_verifier
             verifier = _validated_verifier(
                 conn, logical.get("verifier_role"), role,
                 where=f"logical step {lid}")
+            on_reject = _as_list(logical.get("on_reject"))
+            raw_max_rework = logical.get("max_rework")
+            try:
+                max_rework = (
+                    int(raw_max_rework) if raw_max_rework is not None else 2)
+            except (TypeError, ValueError):
+                max_rework = 2
+            raw_reversible = logical.get("reversible")
+            try:
+                reversible = (
+                    int(raw_reversible) if raw_reversible is not None else 1)
+            except (TypeError, ValueError):
+                reversible = 1
+            projection = logical.get("slice_evidence_contract")
+            contract_json = None
+            contract_hash = None
+            if isinstance(projection, dict):
+                from . import evidence_contract
+                contract_json, contract_hash = (
+                    evidence_contract.dump_slice_evidence_contract(projection))
             values = (
                 _hid("wfs_", workflow_id, slice_id, lid),
                 workflow_id,
@@ -188,6 +205,7 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 loop_item_id,
                 lid,
                 cycle_id,
+                str(cycle.get("cycle_key") or ""),
                 loop_item_id,
                 "loop_slice",
                 index,
@@ -213,16 +231,41 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 "pending",
                 now,
                 now,
+                str(logical.get("kind") or "task"),
+                json.dumps(on_reject, ensure_ascii=False),
+                max_rework,
+                0,
+                str(logical.get("decision_authority") or ""),
+                str(logical.get("risk_level") or "normal"),
+                reversible,
+                json.dumps(_as_list(logical.get("escalate")),
+                           ensure_ascii=False),
+                logical.get("decision_question"),
+                json.dumps(_as_list(logical.get("decision_options")),
+                           ensure_ascii=False),
+                1 if logical.get("evidence_required") else 0,
+                json.dumps(_as_list(logical.get("deliverables")),
+                           ensure_ascii=False),
+                json.dumps(_as_list(logical.get("scope_paths")),
+                           ensure_ascii=False),
+                contract_json,
+                contract_hash,
             )
             cur = conn.execute(
                 "INSERT OR IGNORE INTO workflow_slices "
                 "(id, workflow_id, slice_id, step_id, logical_step_id, cycle_id, "
-                "loop_item_id, slice_kind, slice_index, is_entry_slice, title, "
-                "role_slug, role_binding_source, instructions, entry_json, "
+                "cycle_key, loop_item_id, slice_kind, slice_index, is_entry_slice, "
+                "title, role_slug, role_binding_source, instructions, entry_json, "
                 "acceptance_json, depends_on_json, definition_depends_on_json, "
                 "cycle_blocked_by_json, verifier_role, contract, gate, "
-                "subagent_hint, status, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "subagent_hint, status, created_at, updated_at, kind, "
+                "on_reject_json, max_rework, rework_count, decision_authority, "
+                "risk_level, reversible, escalate_json, decision_question, "
+                "decision_options_json, evidence_required, deliverables_json, "
+                "scope_paths_json, slice_evidence_contract_json, "
+                "slice_evidence_contract_hash) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+                "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 values,
             )
             if cur.rowcount:
@@ -234,48 +277,21 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                     "depends_on": deps,
                     "cycle_blocked_by": blocked_by,
                 })
+    from . import work_item_graph
+    work_item_graph.materialize_edges(conn, str(plan["workflow_id"]))
     return created
 
 
 def reconcile_slice_lifecycle(conn: sqlite3.Connection,
                               workflow_id: str) -> list[str]:
-    """Mirror step lifecycle fields into stale canonical Slice rows.
+    """Compatibility heal of stale canonical Slice rows.
 
-    ``workflow_steps`` remains the scheduler write surface; Slice rows are its
-    read model. A direct/legacy write can leave a Slice stale (most often in
-    unit fixtures), so readers repair lifecycle fields before trusting them.
-    Only lifecycle columns are copied: Slice-only metadata such as role
-    binding, dependencies and cycle identity is left untouched.
-
-    This lives next to the other canonical ``workflow_slices`` writers so the
-    state-writer map stays single-owner.
+    Lifecycle writes now go through :mod:`services.workflow_state` (the
+    canonical writer for ``workflow_slices``); this function delegates there
+    so the module keeps no second UPDATE entry for the Slice table.
     """
-    rows = conn.execute(
-        "SELECT s.slice_id, w.status AS step_status, w.run_id AS step_run_id, "
-        "       w.lease_id AS step_lease_id, "
-        "       w.fence_token AS step_fence_token, "
-        "       w.updated_at AS step_updated_at "
-        "FROM workflow_slices s "
-        "JOIN workflow_steps w ON w.workflow_id=s.workflow_id "
-        "     AND w.step_id=s.slice_id "
-        "WHERE s.workflow_id=? "
-        "  AND COALESCE(s.slice_kind,'')!='loop_header' "
-        "  AND (COALESCE(s.status,'pending') <> COALESCE(w.status,'pending') "
-        "    OR COALESCE(s.run_id,'') <> COALESCE(w.run_id,'') "
-        "    OR COALESCE(s.lease_id,'') <> COALESCE(w.lease_id,'') "
-        "    OR COALESCE(s.fence_token,0) <> COALESCE(w.fence_token,0))",
-        (workflow_id,)).fetchall()
-    repaired: list[str] = []
-    for row in rows:
-        conn.execute(
-            "UPDATE workflow_slices SET status=?, run_id=?, lease_id=?, "
-            "fence_token=?, updated_at=? WHERE workflow_id=? AND slice_id=?",
-            (row["step_status"] or "pending", row["step_run_id"],
-             row["step_lease_id"], int(row["step_fence_token"] or 0),
-             row["step_updated_at"], workflow_id, row["slice_id"]))
-        repaired.append(str(row["slice_id"]))
-    return repaired
-
+    from . import workflow_state
+    return workflow_state.reconcile_slice_lifecycle(conn, workflow_id)
 
 def discard_cycle_slices(conn: sqlite3.Connection, cycle_ids: list[str]) -> int:
     """Remove instantiated Slices for Cycles being replaced by a new plan.
@@ -287,18 +303,35 @@ def discard_cycle_slices(conn: sqlite3.Connection, cycle_ids: list[str]) -> int:
     if not ids:
         return 0
     marks = ",".join("?" for _ in ids)
+    try:
+        conn.execute(
+            "DELETE FROM work_item_edges WHERE cycle_id IN (" + marks + ") "
+            "OR source_cycle_id IN (" + marks + ") "
+            "OR target_cycle_id IN (" + marks + ")",
+            (*ids, *ids, *ids))
+    except sqlite3.OperationalError:
+        pass
     cur = conn.execute(
         f"DELETE FROM workflow_slices WHERE cycle_id IN ({marks})", ids)
     return int(cur.rowcount or 0)
 
 
 def cycle_slices(conn: sqlite3.Connection, workflow_id: str, cycle_id: str) -> list[dict]:
-    return [
-        dict(row) for row in conn.execute(
+    out: list[dict] = []
+    for raw in conn.execute(
             "SELECT slice_id, step_id, logical_step_id, cycle_id, loop_item_id, "
             "slice_index, is_entry_slice, title, role_slug, role_binding_source, "
             "depends_on_json, cycle_blocked_by_json, status, run_id, lease_id, "
-            "fence_token FROM workflow_slices "
+            "fence_token, slice_evidence_contract_json, "
+            "slice_evidence_contract_hash FROM workflow_slices "
             "WHERE workflow_id=? AND cycle_id=? ORDER BY slice_index, slice_id",
-            (workflow_id, cycle_id))
-    ]
+            (workflow_id, cycle_id)):
+        row = dict(raw)
+        try:
+            row["slice_evidence_contract"] = (
+                json.loads(row["slice_evidence_contract_json"])
+                if row.get("slice_evidence_contract_json") else None)
+        except (TypeError, ValueError):
+            row["slice_evidence_contract"] = None
+        out.append(row)
+    return out

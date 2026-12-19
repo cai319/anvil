@@ -9,6 +9,8 @@ no snapshot reference and are never deleted by manifest GC.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from anvil import config, db, run_status
@@ -273,11 +275,20 @@ def test_bounded_gc_reports_counts_and_finishes_on_a_later_run(tmp_path):
 def test_gc_never_deletes_unpinned_diagnostic_rows(tmp_path):
     conn = _conn(tmp_path)
     try:
-        _seed_role(conn)  # never published -> explicit unpinned workflow/run
+        _seed_role(conn)
         _task(conn, "T1")
-        wf = wf_service.create_workflow(conn, "T1", WF_ALPHA)
+        # Migration/legacy workflow: no fixed map, explicitly marked unpinned.
+        # New workflows are sealed/pinned by default (#484), so unpinned is
+        # reproduced here as the legacy record it is.
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO workflows (id, task_id, definition_json, status, "
+            "created_at, updated_at, role_snapshot_status) "
+            "VALUES ('W-LEGACY', 'T1', ?, 'running', ?, ?, 'unpinned')",
+            (json.dumps(WF_ALPHA), now, now))
+        conn.commit()
         run = runs_service.create_run(
-            conn, "alpha", "T1", step_id="S1", workflow_id=wf["id"],
+            conn, "alpha", "T1", step_id="S1", workflow_id="W-LEGACY",
             origin="step")
         assert run["role_snapshot_status"] == "unpinned"
         orphan = _orphan(conn, "alpha", "unreferenced")
@@ -287,8 +298,8 @@ def test_gc_never_deletes_unpinned_diagnostic_rows(tmp_path):
         assert result["deleted"] == [orphan["version"]]
         assert result["retained_unpinned"]["runs"] >= 1
         wf_row = conn.execute(
-            "SELECT role_snapshot_status FROM workflows WHERE id=?",
-            (wf["id"],)).fetchone()
+            "SELECT role_snapshot_status FROM workflows WHERE id='W-LEGACY'"
+        ).fetchone()
         assert wf_row["role_snapshot_status"] == "unpinned"
         run_row = conn.execute(
             "SELECT status, role_snapshot_status FROM runs WHERE id=?",

@@ -159,6 +159,738 @@
       }
     },
     {
+      "name": "context.remediation.attempt",
+      "surface": "context",
+      "description": "Automatic non-evidence context remediation (#507): missing split_plan / working_set / entry_materials / derived blocks are rebuilt idempotently from canonical data or by rerunning the split planner / prior cycle entry producer, reusing the escalation ladder and capped backoff; never fabricates inputs, rewrites the approved definition, bypasses human gates or creates a HumanTodo.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "context.remediation.completed",
+      "surface": "context",
+      "description": "Automatic non-evidence context remediation (#507): missing split_plan / working_set / entry_materials / derived blocks are rebuilt idempotently from canonical data or by rerunning the split planner / prior cycle entry producer, reusing the escalation ladder and capped backoff; never fabricates inputs, rewrites the approved definition, bypasses human gates or creates a HumanTodo.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "context.remediation.escalated",
+      "surface": "context",
+      "description": "Automatic non-evidence context remediation (#507): missing split_plan / working_set / entry_materials / derived blocks are rebuilt idempotently from canonical data or by rerunning the split planner / prior cycle entry producer, reusing the escalation ladder and capped backoff; never fabricates inputs, rewrites the approved definition, bypasses human gates or creates a HumanTodo.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "context.remediation.round_exhausted",
+      "surface": "context",
+      "description": "Automatic non-evidence context remediation (#507): missing split_plan / working_set / entry_materials / derived blocks are rebuilt idempotently from canonical data or by rerunning the split planner / prior cycle entry producer, reusing the escalation ladder and capped backoff; never fabricates inputs, rewrites the approved definition, bypasses human gates or creates a HumanTodo.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "context.remediation.scheduled",
+      "surface": "context",
+      "description": "Automatic non-evidence context remediation (#507): missing split_plan / working_set / entry_materials / derived blocks are rebuilt idempotently from canonical data or by rerunning the split planner / prior cycle entry producer, reusing the escalation ladder and capped backoff; never fabricates inputs, rewrites the approved definition, bypasses human gates or creates a HumanTodo.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "context.remediation.started",
+      "surface": "context",
+      "description": "Automatic non-evidence context remediation (#507): missing split_plan / working_set / entry_materials / derived blocks are rebuilt idempotently from canonical data or by rerunning the split planner / prior cycle entry producer, reusing the escalation ladder and capped backoff; never fabricates inputs, rewrites the approved definition, bypasses human gates or creates a HumanTodo.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "context_slot.reaped",
       "surface": "context",
       "description": "A TTL-expired context slot binding was reclaimed.",
@@ -589,6 +1321,750 @@
           }
         },
         "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "evidence.remediation.attempt",
+      "surface": "evidence",
+      "description": "Automatic evidence remediation fallback (#505/#506): a same-Slice new Attempt fills missing upstream Agent Evidence / requirements / candidate, then escalates to upstream dependency closure/earlier producers with a cold handoff and persisted capped exponential backoff; never fabricates evidence, rewrites the approved definition or creates an exhausted HumanTodo.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "evidence.remediation.completed",
+      "surface": "evidence",
+      "description": "Automatic evidence remediation fallback (#505/#506): a same-Slice new Attempt fills missing upstream Agent Evidence / requirements / candidate, then escalates to upstream dependency closure/earlier producers with a cold handoff and persisted capped exponential backoff; never fabricates evidence, rewrites the approved definition or creates an exhausted HumanTodo.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "evidence.remediation.escalated",
+      "surface": "evidence",
+      "description": "Automatic evidence remediation fallback (#505/#506): a same-Slice new Attempt fills missing upstream Agent Evidence / requirements / candidate, then escalates to upstream dependency closure/earlier producers with a cold handoff and persisted capped exponential backoff; never fabricates evidence, rewrites the approved definition or creates an exhausted HumanTodo.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "evidence.remediation.round_exhausted",
+      "surface": "evidence",
+      "description": "Automatic evidence remediation fallback (#505/#506): a same-Slice new Attempt fills missing upstream Agent Evidence / requirements / candidate, then escalates to upstream dependency closure/earlier producers with a cold handoff and persisted capped exponential backoff; never fabricates evidence, rewrites the approved definition or creates an exhausted HumanTodo.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "evidence.remediation.scheduled",
+      "surface": "evidence",
+      "description": "Automatic evidence remediation fallback (#505/#506): a same-Slice new Attempt fills missing upstream Agent Evidence / requirements / candidate, then escalates to upstream dependency closure/earlier producers with a cold handoff and persisted capped exponential backoff; never fabricates evidence, rewrites the approved definition or creates an exhausted HumanTodo.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "evidence.remediation.started",
+      "surface": "evidence",
+      "description": "Automatic evidence remediation fallback (#505/#506): a same-Slice new Attempt fills missing upstream Agent Evidence / requirements / candidate, then escalates to upstream dependency closure/earlier producers with a cold handoff and persisted capped exponential backoff; never fabricates evidence, rewrites the approved definition or creates an exhausted HumanTodo.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "strategy_level": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "expanded_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "rebuild_actions": {
+            "type": "array"
+          },
+          "rebuilt_blocks": {
+            "type": "array"
+          },
+          "next_at": {
+            "type": "string"
+          },
+          "failed_strategy": {
+            "type": "string"
+          },
+          "failed_strategy_level": {
+            "type": "integer"
+          },
+          "previous_strategy": {
+            "type": "string"
+          },
+          "exhausted_round": {
+            "type": "integer"
+          },
+          "exhausted_target_slice_ids": {
+            "type": "array"
+          },
+          "backoff_seconds": {
+            "type": "number"
+          },
+          "backoff_attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
         "additionalProperties": true
       }
     },

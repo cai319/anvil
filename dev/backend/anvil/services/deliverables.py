@@ -625,13 +625,26 @@ def _check_category(value: str | None) -> str | None:
     return category
 
 
+def _contract_roots(conn: sqlite3.Connection, tid: str) -> list[Path]:
+    """Roots a declared contract deliverable may live in (task workspace only).
+
+    Shared REPOS_DIR/AGENTS_DIR are intentionally excluded: another task's or
+    role's files must never satisfy a contract deliverable fingerprint.
+    """
+    try:
+        return [task_workspace.path_for(tid)]
+    except (ValueError, OSError):
+        return []
+
+
 def _resolve_ref_path(conn: sqlite3.Connection, tid: str,
-                      ref: str) -> Path | None:
+                      ref: str, *, roots: list[Path] | None = None
+                      ) -> Path | None:
     """Resolve a file/dir ref inside an allowed root; None when missing."""
     raw = Path(str(ref))
     if any(part == ".." for part in raw.parts):
         return None
-    for root in _allowed_roots(conn, tid):
+    for root in (roots if roots is not None else _allowed_roots(conn, tid)):
         try:
             root_resolved = root.resolve()
         except OSError:
@@ -692,6 +705,16 @@ def _category_for_ref(ref: str, *, kind: str = "",
     return "other"
 
 
+def _invalidate_evidence_for_task(
+    conn: sqlite3.Connection, tid: str, *,
+    workflow_id: str | None = None, commit: bool,
+) -> int:
+    """A deliverable change invalidates earlier Acceptance Evidence/releases."""
+    from . import evidence_release
+    return evidence_release.invalidate_for_deliverable_change(
+        conn, task_id=tid, workflow_id=workflow_id, commit=commit)
+
+
 def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
                          created_by: str | None = None) -> list[dict]:
     """Materialize a step's declared deliverables exactly once.
@@ -728,19 +751,21 @@ def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
              ref, _snapshot_digest(path), _check_category(decl.get("category")),
              None, created_by, now, now))
         created.append({"id": did, "ref": ref})
+    if created:
+        _invalidate_evidence_for_task(conn, tid, commit=False)
     return created
 
 
 def declarations_for_workflow(conn: sqlite3.Connection,
                               workflow_id: str) -> list[dict]:
     """Canonical declarations for one execution, each annotated with its step."""
+    from . import canonical_steps
+
     out: list[dict] = []
-    for row in conn.execute(
-            "SELECT step_id, deliverables_json FROM workflow_steps "
-            "WHERE workflow_id=? ORDER BY rowid", (workflow_id,)).fetchall():
+    for row in canonical_steps.load_step_rows(conn, workflow_id):
         for decl in normalize_declarations(
-                jloads(row["deliverables_json"] or "[]", [])):
-            out.append({"step_id": str(row["step_id"]), **decl})
+                jloads(row.get("deliverables_json") or "[]", [])):
+            out.append({"step_id": str(row.get("step_id") or ""), **decl})
     return out
 
 
@@ -919,6 +944,7 @@ def create_explicit(conn: sqlite3.Connection, tid: str, *, kind: str, title: str
          coords["cycle_id"], coords["loop_item_id"], coords["run_id"],
          kind, title, description, ref, digest, category, checked_finding,
          created_by, now, now))
+    _invalidate_evidence_for_task(conn, tid, commit=False)
     conn.commit()
     item = get_explicit(conn, tid, did)
     assert item is not None
@@ -957,6 +983,7 @@ def update_explicit(conn: sqlite3.Connection, tid: str, did: str, fields: dict) 
         (kind, title, description, ref, category, step_id, coords["workflow_id"],
          coords["slice_id"], coords["cycle_id"], coords["loop_item_id"],
          coords["run_id"], finding_id, now_iso(), tid, did))
+    _invalidate_evidence_for_task(conn, tid, commit=False)
     conn.commit()
     item = get_explicit(conn, tid, did)
     assert item is not None
@@ -971,6 +998,7 @@ def delete_explicit(conn: sqlite3.Connection, tid: str, did: str) -> None:
         raise LookupError("deliverable not found")
     conn.execute("DELETE FROM task_deliverables WHERE task_id=? AND id=?",
                  (tid, did))
+    _invalidate_evidence_for_task(conn, tid, commit=False)
     conn.commit()
 
 
@@ -1114,3 +1142,89 @@ def archive_directory(conn: sqlite3.Connection, tid: str,
                 continue
             archive.write(resolved, resolved.relative_to(root).as_posix())
     return target, f"{root.name}.zip"
+
+
+# ---- #503: evidence-contract deliverables ---------------------------------
+
+
+def resolve_contract_deliverable(conn: sqlite3.Connection, tid: str,
+                                 ref: str, *, run_id: str | None = None) -> dict:
+    """Resolve a contract-declared deliverable to a real path + fingerprint.
+
+    Returns ``{ref, exists, kind, digest, path}``; never raises for a missing
+    path (callers turn it into an actionable contract error). A run worktree
+    is also considered for relative refs (agent-delivered files).
+    """
+    text = str(ref or "").strip()
+    path = (_resolve_ref_path(
+        conn, tid, text, roots=_contract_roots(conn, tid)) if text else None)
+    if (path is None or not path.exists()) and text and run_id:
+        try:
+            row = conn.execute(
+                "SELECT worktree_path FROM runs WHERE id=?",
+                (str(run_id),)).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        raw = Path(text)
+        if (row is not None and row["worktree_path"]
+                and not raw.is_absolute() and ".." not in raw.parts):
+            root = Path(str(row["worktree_path"]))
+            try:
+                resolved = (root / raw).resolve()
+                if _within(resolved, root) and resolved.exists():
+                    path = resolved
+            except OSError:
+                pass
+    if path is None or not path.exists():
+        return {"ref": text, "exists": False, "kind": "file",
+                "digest": None, "path": str(path) if path else None}
+    kind = "file" if path.is_file() else "artifact"
+    digest = _snapshot_digest(path)
+    return {"ref": text, "exists": bool(digest), "kind": kind,
+            "digest": digest, "path": str(path)}
+
+
+def materialize_contract_deliverables(conn: sqlite3.Connection, tid: str,
+                                      step_id: str, refs,
+                                      *, created_by: str | None = None,
+                                      run_id: str | None = None
+                                      ) -> list[dict]:
+    """Idempotently materialize contract-declared deliverables on submit.
+
+    Runs inside the submit transaction (``commit=False``) and only records
+    paths that resolve to real task-owned/run-worktree content with a
+    fingerprint.
+    """
+    created: list[dict] = []
+    coords = None
+    now = now_iso()
+    for ref in refs or []:
+        state = resolve_contract_deliverable(
+            conn, tid, str(ref), run_id=run_id)
+        if not state["exists"]:
+            continue
+        kind = state["kind"]
+        text = state["ref"]
+        exists = conn.execute(
+            "SELECT 1 FROM task_deliverables WHERE task_id=? AND step_id=? "
+            "AND kind=? AND ref=?", (tid, step_id, kind, text)).fetchone()
+        if exists is not None:
+            continue
+        if coords is None:
+            coords = _resolve_explicit_coordinates(conn, tid, step_id, None)
+        did = f"dlv_{uuid.uuid4().hex[:16]}"
+        conn.execute(
+            "INSERT INTO task_deliverables "
+            "(id, task_id, step_id, workflow_id, slice_id, cycle_id, loop_item_id, "
+            " run_id, kind, title, description, ref, digest, deliverable_category, "
+            " finding_id, created_by, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (did, tid, step_id, coords["workflow_id"], coords["slice_id"],
+             coords["cycle_id"], coords["loop_item_id"], coords["run_id"], kind,
+             text, "", text, state["digest"],
+             _check_category(_category_for_ref(text, kind=kind)),
+             None, created_by, now, now))
+        created.append({"id": did, "ref": text})
+    if created:
+        _invalidate_evidence_for_task(conn, tid, commit=False)
+    return created

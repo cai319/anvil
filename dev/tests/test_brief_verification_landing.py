@@ -60,6 +60,8 @@ def _steps_by_id(tree):
 def conn(tmp_path):
     c = connect(str(tmp_path / "landing.db"))
     _task(c)
+    for slug in ("dev", "qa", "lead", "auditor"):
+        roles.create(c, slug=slug, display_name=slug, definition={})
     return c
 
 
@@ -72,7 +74,8 @@ def test_index_only_refs_expand_into_acceptance_and_persist(conn):
         "steps": [
             {"id": "S1", "title": "实现登录", "role": "dev",
              "acceptance": ["实现登录"]},
-            {"id": "S2", "title": "独立验证", "role": "qa", "depends_on": ["S1"],
+            {"id": "S2", "title": "独立验证", "role": "qa",
+             "verifier_role": "auditor", "depends_on": ["S1"],
              "brief_refs": ["1"]},
         ],
     }
@@ -92,7 +95,8 @@ def test_expansion_is_deduplicated(conn):
         "steps": [
             {"id": "S1", "title": "实现登录", "role": "dev",
              "acceptance": ["实现登录"]},
-            {"id": "S2", "title": "独立验证", "role": "qa", "depends_on": ["S1"],
+            {"id": "S2", "title": "独立验证", "role": "qa",
+             "verifier_role": "auditor", "depends_on": ["S1"],
              "acceptance": ["登录可用"], "brief_refs": ["1"]},
         ],
     }
@@ -181,7 +185,8 @@ def test_decision_kind_is_structural(conn):
             {"id": "S1", "title": "实现登录", "role": "dev",
              "acceptance": ["实现登录"]},
             {"id": "D1", "title": "最终裁决", "role": "lead", "kind": "decision",
-             "depends_on": ["S1"], "on_reject": ["S1"], "brief_refs": ["1"]},
+             "verifier_role": "qa", "depends_on": ["S1"],
+             "on_reject": ["S1"], "brief_refs": ["1"]},
         ],
     })
     assert draft["status"] == "pending"
@@ -259,7 +264,8 @@ def test_task_acceptance_on_final_static_decision_passes(conn):
             {"id": "S1", "title": "实现登录", "role": "dev",
              "acceptance": ["实现登录"]},
             {"id": "D1", "title": "最终裁决", "role": "lead", "kind": "decision",
-             "depends_on": ["S1"], "on_reject": ["S1"], "brief_refs": ["1"]},
+             "verifier_role": "qa", "depends_on": ["S1"],
+             "on_reject": ["S1"], "brief_refs": ["1"]},
         ],
     })
     assert draft["status"] == "pending"
@@ -272,7 +278,7 @@ def test_deferred_with_specific_scope_reason_passes(conn):
     _brief(conn, ["支付可用"])
     draft = _draft(conn, {
         "steps": [{"id": "S1", "title": "实现登录", "role": "dev",
-                   "acceptance": ["别的验收"]}],
+                   "verifier_role": "qa", "acceptance": ["别的验收"]}],
         "deferred": [{
             "acceptance": "支付可用",
             "reason": "支付模块属于下一期交付，本任务范围不包含",
@@ -339,7 +345,8 @@ def test_same_draft_against_two_briefs_differs(conn):
         "steps": [
             {"id": "S1", "title": "实现登录", "role": "dev",
              "acceptance": ["实现登录"]},
-            {"id": "S2", "title": "独立验证", "role": "qa", "depends_on": ["S1"],
+            {"id": "S2", "title": "独立验证", "role": "qa",
+             "verifier_role": "auditor", "depends_on": ["S1"],
              "brief_refs": ["1"]},
         ],
     }
@@ -374,7 +381,7 @@ def _revision_env(tmp_path, *, static_acceptance):
             {"id": "P1", "title": "切片计划", "role": "lead",
              "kind": "plan_slices"},
             {"id": "F1", "title": "最终裁决", "role": "lead", "kind": "decision",
-             "depends_on": ["P1"], "on_reject": ["P1"],
+             "verifier_role": "qa", "depends_on": ["P1"], "on_reject": ["P1"],
              "acceptance": list(static_acceptance)},
         ],
         "loop": {
@@ -386,6 +393,7 @@ def _revision_env(tmp_path, *, static_acceptance):
             "decide": {"role": "lead", "title": "决策"},
         },
     }
+    roles.create(conn, slug="qa", display_name="qa", definition={})
     wf = wf_service.create_workflow(conn, "T-REV", definition)
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
     wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", {"slices": [
@@ -408,7 +416,7 @@ def _completed_revision_env(tmp_path):
             {"id": "P1", "title": "切片计划", "role": "lead",
              "kind": "plan_slices"},
             {"id": "F0", "title": "最终裁决", "role": "lead", "kind": "decision",
-             "depends_on": ["P1"], "on_reject": ["P1"],
+             "verifier_role": "qa", "depends_on": ["P1"], "on_reject": ["P1"],
              "acceptance": ["认证可用"]},
             {"id": "F1", "title": "补充裁决", "role": "lead", "kind": "decision",
              "depends_on": ["F0"], "on_reject": ["F0"]},
@@ -422,6 +430,7 @@ def _completed_revision_env(tmp_path):
             "decide": {"role": "lead", "title": "决策"},
         },
     }
+    roles.create(conn, slug="qa", display_name="qa", definition={})
     wf = wf_service.create_workflow(conn, "T-REV-C", definition)
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
     wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", {"slices": [
