@@ -269,10 +269,16 @@ async def test_step_submit_waits_for_delegations(client, app):
     assert "delegations not all done" in blocked.text
 
     _set_task_status(app, child["id"], "done")
+    from anvil.services import task_workspace
+    evidence_ref = ".anvil/evidence.md"
+    target = task_workspace.path_for("T-WF") / evidence_ref
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("evidence", encoding="utf-8")
     ok = await client.post(
         f"{API}/workflows/{wid}/steps/S1/submit",
         headers=_agent_headers(app, "pm", "tok-delegator-pm"),
-        json={"summary": "执行完成"},
+        json={"summary": "执行完成",
+              "evidence": [{"kind": "file", "ref": evidence_ref}]},
     )
     assert ok.status_code == 200, ok.text
 

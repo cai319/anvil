@@ -1155,6 +1155,28 @@ def _compute_submit_artifacts(conn: sqlite3.Connection, wf: dict, step: dict,
     }
 
 
+def _derive_run_worktree_git_sha(conn: sqlite3.Connection,
+                                 run_id: str | None) -> str | None:
+    """Return the immutable HEAD commit of a run worktree (source=git)."""
+    if not run_id:
+        return None
+    row = conn.execute(
+        "SELECT worktree_path FROM runs WHERE id=?", (run_id,)).fetchone()
+    if row is None or not row["worktree_path"]:
+        return None
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(row["worktree_path"]), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = str(out.stdout or "").strip()
+    if out.returncode != 0 or not sha:
+        return None
+    return sha
+
+
 def submit_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str,
                 summary: str | None, run_id: str | None = None,
                 evidence: list | None = None,
@@ -1225,14 +1247,23 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if step.get("kind") == "plan_slices":
         raise ConflictError(
             f"step {step_id} is a plan_slices step; use `anvil step plan`")
-    # 证据 seam：evidence_required 步骤严格解析（可访问性/sha256），缺失时从
-    # 当前 run 的 worktree、沙箱产物、显式交付件与已有 packet 回填；只有解析
-    # 不到任何有效证据时才拒绝提交。非必需步骤保留既有的声明式证据契约
-    # （deliverables/历史写入依赖任意安全 ref，如未落盘路径或待过滤链接）。
+    # 证据 seam：契约步骤逐项校验 requirement；evidence_required 步骤严格
+    # 解析（可访问性/sha256），缺失时从当前 run 的 worktree、沙箱产物、显式
+    # 交付件与已有 packet 回填；非必需步骤保留既有的声明式证据契约。
     from . import evidence as evidence_service
+    from . import evidence_contract
+    from . import deliverables as deliverables_service
 
     effective_run_id = run_id or step.get("run_id")
-    requires_evidence = bool(step.get("evidence_required"))
+    contract = evidence_contract.runtime_slice_contract(conn, wid, step_id)
+    if contract and contract.get("missing_structured"):
+        raise ConflictError(
+            f"evidence_contract_missing: slice {step_id} has no structured "
+            "evidence/verification contract in an approved contract workflow; "
+            "replan or revise the workflow so the contract is declared")
+    contract_reqs = list((contract or {}).get("requirements") or [])
+    contract_policy = (contract or {}).get("candidate_policy")
+    requires_evidence = bool(step.get("evidence_required")) or bool(contract_reqs)
     if evidence is not None and requires_evidence:
         try:
             normalized = evidence_service.resolve(
@@ -1255,12 +1286,139 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         normalized = evidence_service.resolve_best_effort(
             conn, candidates, task_id=wf["task_id"],
             run_id=effective_run_id).as_entries()
-    if step.get("evidence_required") and not normalized:
+
+    # #503: per-requirement validation + contract deliverables fingerprint.
+    contract_deliverable_refs: list[str] = []
+    for req in contract_reqs:
+        for ref in req.get("deliverables") or []:
+            if str(ref) not in contract_deliverable_refs:
+                contract_deliverable_refs.append(str(ref))
+    for ref in (contract or {}).get("step_deliverables") or []:
+        if str(ref) not in contract_deliverable_refs:
+            contract_deliverable_refs.append(str(ref))
+    deliverable_states: dict[str, dict] = {}
+    for ref in contract_deliverable_refs:
+        deliverable_states[ref] = (
+            deliverables_service.resolve_contract_deliverable(
+                conn, wf["task_id"], ref, run_id=effective_run_id))
+    if contract_reqs:
+        violations = evidence_contract.evaluate_requirement_coverage(
+            contract_reqs, normalized, deliverable_states)
+        if violations:
+            raise ConflictError(
+                evidence_contract.format_contract_missing_error(
+                    step_id, violations, contract_reqs))
+    elif step.get("evidence_required") and not normalized:
         raise ConflictError(
             f"evidence_missing: step {step_id} requires evidence; provide a JSON "
             "array like [{\"kind\":\"file|artifact|job|url\",\"ref\":\"...\","
             "\"sha256\":\"...\"}] pointing at a run worktree file, sandbox job "
             "artifact, or task deliverable, or produce an artifact for autofill")
+
+    # #503: candidate policy — explicit immutable ref wins; otherwise derive a
+    # real artifact:/manifest: digest from deliverables/evidence and register it
+    # in this submit transaction. Fail closed when nothing immutable exists.
+    from . import evidence_release
+    candidate_spec: dict | None = None
+    explicit_ref = str(candidate_version_ref or "").strip()
+    allowed_candidate_kinds = list(
+        (contract_policy or {}).get("allowed_kinds") or [])
+    if explicit_ref:
+        if ":" not in explicit_ref:
+            raise ConflictError(
+                "candidate_version_ref_invalid: use git:<sha>, "
+                "artifact:<digest> or manifest:<sha256>")
+        explicit_kind = explicit_ref.split(":", 1)[0]
+        if allowed_candidate_kinds and explicit_kind not in allowed_candidate_kinds:
+            raise ConflictError(
+                f"candidate_kind_not_allowed: {explicit_kind or explicit_ref!r} "
+                f"is not in candidate_policy.allowed_kinds "
+                f"{allowed_candidate_kinds}")
+        evidence_release.parse_candidate_ref(explicit_kind, explicit_ref)
+        candidate_spec = {"mode": "explicit", "ref": explicit_ref}
+    elif isinstance(contract_policy, dict) and bool(
+            contract_policy.get("required", True)):
+        artifacts: list[dict] = []
+        seen_artifacts: set[tuple[str, str]] = set()
+
+        def _add_artifact(kind: str, ref: str, digest: str | None) -> None:
+            if not digest or not ref:
+                return
+            key = (str(ref), str(digest))
+            if key in seen_artifacts:
+                return
+            seen_artifacts.add(key)
+            artifacts.append({
+                "kind": str(kind or "file"), "ref": str(ref),
+                "digest": str(digest),
+            })
+
+        for ref in contract_deliverable_refs:
+            state = deliverable_states.get(ref) or {}
+            if state.get("exists") and state.get("digest"):
+                _add_artifact(state.get("kind") or "file", ref,
+                              state.get("digest"))
+        for entry in normalized:
+            if not isinstance(entry, dict):
+                continue
+            digest = entry.get("sha256") or entry.get("digest")
+            if not digest:
+                continue
+            ref = str(entry.get("ref") or entry.get("path") or "")
+            _add_artifact(str(entry.get("kind") or "file"), ref, str(digest))
+
+        allowed = allowed_candidate_kinds or list(
+            evidence_release.CANDIDATE_KINDS)
+        source = str(contract_policy.get("source") or "")
+        preferred = str(contract_policy.get("preferred_kind") or "")
+        if not artifacts and source == "git" and "git" in allowed:
+            git_sha = _derive_run_worktree_git_sha(conn, effective_run_id)
+            if git_sha:
+                candidate_spec = {
+                    "mode": "derived", "kind": "git",
+                    "ref": f"git:{git_sha}", "digest": None,
+                    "manifest_digest": None, "artifacts": [],
+                }
+        if candidate_spec is None:
+            force_manifest = (
+                source == "findings_report"
+                or (preferred == "manifest" and len(artifacts) != 1))
+            if len(artifacts) == 1 and not force_manifest and "artifact" in allowed:
+                item = artifacts[0]
+                digest = str(item["digest"])
+                if digest.startswith("sha256:"):
+                    digest = digest[len("sha256:"):]
+                candidate_spec = {
+                    "mode": "derived", "kind": "artifact",
+                    "ref": f"artifact:{digest}", "digest": digest,
+                    "manifest_digest": None, "artifacts": artifacts,
+                }
+            elif artifacts and "manifest" in allowed:
+                sorted_items = sorted(
+                    artifacts, key=lambda item: (item["ref"], item["digest"]))
+                canonical = json.dumps(
+                    sorted_items, sort_keys=True, ensure_ascii=False)
+                manifest_digest = __import__("hashlib").sha256(
+                    canonical.encode("utf-8")).hexdigest()
+                candidate_spec = {
+                    "mode": "derived", "kind": "manifest",
+                    "ref": f"manifest:{manifest_digest}", "digest": None,
+                    "manifest_digest": manifest_digest,
+                    "artifacts": sorted_items,
+                }
+            elif not artifacts:
+                raise ConflictError(
+                    "candidate_version_derivation_failed: step "
+                    f"{step_id} requires an immutable candidate per "
+                    "candidate_policy but no real deliverable/evidence digest "
+                    "is available; submit real file/artifact deliverables or "
+                    "an explicit artifact:<digest>/manifest:<sha256>/git:<sha>")
+            else:
+                derived = "artifact" if len(artifacts) == 1 else "manifest"
+                raise ConflictError(
+                    f"candidate_kind_not_allowed: derived candidate kind "
+                    f"{derived!r} is not in candidate_policy.allowed_kinds "
+                    f"{allowed}")
     # #33 产物落盘门禁：设计/契约步骤按共享分支校验 branch/commit/文件指纹。
     # 提交前完成校验（失败即不落库），门步骤记录证据后进入人工审核再复验。
     task_row = conn.execute(
@@ -1334,11 +1492,19 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     # v1.8x #226: bind the submitted artifact to an immutable candidate. A
     # mutable path/branch is rejected here, before any state is written.
     candidate_id = None
-    if candidate_version_ref:
+    if candidate_spec:
         from . import evidence_release
-        candidate = evidence_release.register_candidate_ref(
-            conn, wid, candidate_version_ref, slice_id=step_id,
-            created_by=role, now=now, commit=False)
+        if candidate_spec.get("mode") == "explicit":
+            candidate = evidence_release.register_candidate_ref(
+                conn, wid, candidate_spec["ref"], slice_id=step_id,
+                created_by=role, now=now, commit=False)
+        else:
+            candidate = evidence_release.register_candidate(
+                conn, wid, kind=candidate_spec["kind"],
+                ref=candidate_spec["ref"], digest=candidate_spec.get("digest"),
+                manifest_digest=candidate_spec.get("manifest_digest"),
+                artifacts=candidate_spec.get("artifacts") or [],
+                slice_id=step_id, created_by=role, now=now, commit=False)
         candidate_id = candidate["candidate_version_id"]
     # CAS：只有仍处于 running 的步骤才能提交，避免与 fail/terminate/rework 竞态
     # 把已结束步骤写回 submitted（形成 orphan run / 重复 packet）。
@@ -1364,6 +1530,10 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     from . import deliverables as deliverables_service
     deliverables_service.materialize_declared(
         conn, wf["task_id"], step, created_by=role)
+    if contract_deliverable_refs:
+        deliverables_service.materialize_contract_deliverables(
+            conn, wf["task_id"], step_id, contract_deliverable_refs,
+            created_by=role, run_id=effective_run_id)
     # v1.8x #213 shadow: agent evidence is input only; old evidence field remains authoritative.
     from ..db.v18x_evidence import shadow_agent_evidence
     shadow_agent_evidence(

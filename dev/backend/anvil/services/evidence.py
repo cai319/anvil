@@ -168,6 +168,10 @@ def _entry(item: dict, *, digest: str | None,
     extra = {"sha256": digest, "source": source}
     if summary:
         extra["summary"] = str(summary)[:240]
+    for key in ("requirement_id", "requirement_ids"):
+        value = raw.get(key)
+        if value not in (None, "", []):
+            extra[key] = value
     return decision_packet.build_entry(
         entry_id=str(raw.get("id") or f"ev_{item['index'] + 1}"),
         kind=item["kind"],

@@ -197,7 +197,7 @@ def test_zero_budget_delivers_required_whole_and_records_overrun(env, tmp_path):
     assert packet.overrun_chars == required_chars
     assert {b["name"] for b in packet.blocks} == {
         "task_shared", "slice_contract", "step_entry_acceptance",
-        "dependency_evidence"}
+        "dependency_evidence", "evidence_contract"}
     assert all(b["required"] and not b["truncated"] for b in packet.blocks)
     assert packet.omitted
     assert all(b["injected"] is False and b["reason"] == "budget"

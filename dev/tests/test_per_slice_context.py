@@ -139,6 +139,16 @@ def test_context_key_uses_step_id_for_per_slice_context():
 
 def test_two_slices_in_one_cycle_are_isolated_and_restore(tmp_path, monkeypatch):
     conn, mgr, spawned, wf_id = _setup(tmp_path, monkeypatch)
+    from anvil.db.v18x_evidence import (
+        shadow_agent_evidence, shadow_candidate_version)
+    shadow_candidate_version(
+        conn, workflow_id=wf_id, slice_id="A.verify", kind="artifact",
+        ref="artifact:" + "a" * 64, digest="a" * 64, created_at=now_iso())
+    shadow_agent_evidence(
+        conn, task_id="T1", workflow_id=wf_id, slice_id="A.verify",
+        payload=[{"kind": "file", "ref": ".anvil/evidence.md"}],
+        submitted_at=now_iso())
+    conn.commit()
     run_exec = runs_service.create_run(
         conn, "dev", "T1", step_id="A.execute", slice_key="A", origin="step",
         workflow_id=wf_id)

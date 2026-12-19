@@ -163,7 +163,9 @@ def _run_checks(conn, db_path, runner=None):
 
 
 def _submit(conn, wid, step_id, role):
-    wf_service.submit_step(conn, wid, step_id, role, "done")
+    wf_service.submit_step(
+        conn, wid, step_id, role, "done",
+        evidence=[{"kind": "file", "ref": STUB_FILE}])
 
 
 def _to_verify2(conn, wid, spec):
