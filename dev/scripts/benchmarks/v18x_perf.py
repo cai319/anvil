@@ -195,18 +195,20 @@ BUDGET_RATIONALE = {
 # ---------------------------------------------------------------------------
 
 CONTEXT_PACKET_BASELINE = {
-    # #503: required evidence_contract/verification_contract blocks grow the
-    # legacy-loop fixture packet deliberately; re-baselined on the fixed
-    # 200-Slice fixture (200 Slices, deterministic mean).
-    "packet_chars_mean": 943.7,
-    "packet_tokens_mean": 366.45,
+    # #500 review: required evidence_contract/verification_contract blocks
+    # necessarily add content to every Slice packet of the legacy-loop fixture.
+    # Rendering was compacted first (from the initial 943.7 chars / 366.45
+    # tokens draft baseline down to the minimal contract text below); the
+    # residual growth is the required contract block itself.
+    "packet_chars_mean": 687.2,
+    "packet_tokens_mean": 262.2,
     "assembly_queries_mean": 82.0,
     "cold_packet_p95_ms": 0.6353,
 }
 
 CONTEXT_PACKET_TARGETS = {
-    "packet_chars_mean_max": 990.8,
-    "packet_tokens_mean_max": 384.7,
+    "packet_chars_mean_max": 721.5,
+    "packet_tokens_mean_max": 275.0,
     "assembly_queries_mean_max": 53.0,
     "cold_packet_p95_ms_max": BUDGETS_MS["cold_packet_p95_ms"],
     "cold_packet_p95_ms_baseline_max_ratio": 1.10,
@@ -214,11 +216,14 @@ CONTEXT_PACKET_TARGETS = {
 
 CONTEXT_PACKET_TARGET_RATIONALE = {
     "packet_chars_mean_max": (
-        "No packet-size growth vs the #503 baseline: at most +5% (943.7 chars "
-        "mean over the 200-Slice fixture)."),
+        "No packet-size growth vs the compacted #500 contract baseline: at "
+        "most +5% (687.2 chars mean over the 200-Slice fixture; the required "
+        "evidence/verification contract blocks add ~130 chars/Slice after "
+        "compaction)."),
     "packet_tokens_mean_max": (
-        "No token-cost growth vs the #503 baseline: at most +5% (366.45 tokens "
-        "mean, well under the 32000-token SLO ceiling)."),
+        "No token-cost growth vs the compacted #500 contract baseline: at "
+        "most +5% (262.2 tokens mean, well under the 32000-token SLO "
+        "ceiling)."),
     "assembly_queries_mean_max": (
         "At least 35% fewer SQL statements per packet than the 82.0-query "
         "baseline; dependency/material/evidence loading must stay batched "

@@ -60,7 +60,8 @@ def conn(tmp_path):
 
 
 def _loop_workflow(conn, *, producer_contract=None, verify_contract=None,
-                   extra_body: list[dict] | None = None) -> str:
+                   extra_body: list[dict] | None = None,
+                   enforce_contracts: bool = True) -> str:
     body = [
         {
             "id": "impl", "title": "实现", "role": "dev",
@@ -95,7 +96,9 @@ def _loop_workflow(conn, *, producer_contract=None, verify_contract=None,
             },
         ],
     }
-    wf = wf_service.create_workflow(conn, "T1", definition)
+    wf = wf_service.create_workflow(
+        conn, "T1", definition,
+        enforce_evidence_contracts=enforce_contracts)
     return wf["id"]
 
 
@@ -268,7 +271,7 @@ def _expect_rejected(conn, wid: str, plan: dict) -> str:
 
 
 def test_split_plan_rejects_cycle_without_resolved_contract(conn):
-    wid = _loop_workflow(conn, extra_body=[{
+    wid = _loop_workflow(conn, enforce_contracts=False, extra_body=[{
         "id": "index", "title": "准备索引", "role": "dev",
         "depends_on": [], "entry": ["拿到任务"], "acceptance": ["索引可用"],
     }])
@@ -825,3 +828,21 @@ def test_template_v2_loop_body_contract_is_inherited_by_cycle_slice(conn):
     assert _contract_of(verify_row)["verification_contract"][
         "required_evidence_refs"] == [
             {"step_id": "L1_impl", "requirement_id": "E1"}]
+
+
+def test_split_plan_contract_failure_rate_is_recorded(conn):
+    from anvil.services import remediation_read_model
+
+    wid = _loop_workflow(conn)
+    plan = _plan(_cycle(
+        "C1",
+        impl={"evidence_contract": None},
+        verify={"verification_contract": None}))
+    _expect_rejected(conn, wid, plan)
+
+    metrics = remediation_read_model.fallback_metrics(conn, task_id="T1")
+    planning = metrics["planning"]
+    assert planning["split_plan_contract"]["total"] >= 1
+    assert planning["split_plan_contract"]["contract_failed"] >= 1
+    assert planning["split_plan_contract"]["contract_failure_rate"] == 1.0
+    assert metrics["split_plan_contract_failure_rate"] == 1.0

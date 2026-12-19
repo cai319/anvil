@@ -625,13 +625,26 @@ def _check_category(value: str | None) -> str | None:
     return category
 
 
+def _contract_roots(conn: sqlite3.Connection, tid: str) -> list[Path]:
+    """Roots a declared contract deliverable may live in (task workspace only).
+
+    Shared REPOS_DIR/AGENTS_DIR are intentionally excluded: another task's or
+    role's files must never satisfy a contract deliverable fingerprint.
+    """
+    try:
+        return [task_workspace.path_for(tid)]
+    except (ValueError, OSError):
+        return []
+
+
 def _resolve_ref_path(conn: sqlite3.Connection, tid: str,
-                      ref: str) -> Path | None:
+                      ref: str, *, roots: list[Path] | None = None
+                      ) -> Path | None:
     """Resolve a file/dir ref inside an allowed root; None when missing."""
     raw = Path(str(ref))
     if any(part == ".." for part in raw.parts):
         return None
-    for root in _allowed_roots(conn, tid):
+    for root in (roots if roots is not None else _allowed_roots(conn, tid)):
         try:
             root_resolved = root.resolve()
         except OSError:
@@ -1143,7 +1156,8 @@ def resolve_contract_deliverable(conn: sqlite3.Connection, tid: str,
     is also considered for relative refs (agent-delivered files).
     """
     text = str(ref or "").strip()
-    path = _resolve_ref_path(conn, tid, text) if text else None
+    path = (_resolve_ref_path(
+        conn, tid, text, roots=_contract_roots(conn, tid)) if text else None)
     if (path is None or not path.exists()) and text and run_id:
         try:
             row = conn.execute(

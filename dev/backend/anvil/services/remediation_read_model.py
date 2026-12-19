@@ -12,9 +12,10 @@ from collections import Counter
 
 from .. import config
 from ..util import jloads
+from .remediation_strategy import (
+    KIND_CONTEXT, KIND_EVIDENCE, KIND_MIXED, strategy_level,
+)
 
-KIND_EVIDENCE = "evidence"
-KIND_CONTEXT = "context"
 KINDS = (KIND_EVIDENCE, KIND_CONTEXT)
 _FIELD_SUFFIXES = (
     "count", "in_progress", "round", "strategy", "next_at",
@@ -47,30 +48,18 @@ def _defaults() -> dict:
 
 
 def _kind_matches(strategy: str, kind: str) -> bool:
-    name = str(strategy or "evidence_remediation").lower()
-    if name.startswith("mixed"):
-        return True
-    if name.startswith("context"):
-        return kind == KIND_CONTEXT
-    if name.startswith("evidence"):
-        return kind == KIND_EVIDENCE
-    return kind == KIND_EVIDENCE
+    from .remediation_strategy import remediation_kind
+
+    matched = remediation_kind(strategy)
+    return matched == KIND_MIXED or matched == kind
 
 
-def _strategy_level(strategy: str) -> int:
-    name = str(strategy or "")
-    if name.endswith("_backoff"):
-        return 3
-    if name.endswith("_expanded"):
-        return 2
-    return 1
-
-
-def _parse_row(row: sqlite3.Row | dict) -> dict:
+def parse_row(row: sqlite3.Row | dict) -> dict:
+    """Normalize one ``evidence_remediations`` row (shared by read/engine)."""
     data = dict(row)
     data["strategy"] = str(data.get("strategy") or "evidence_remediation")
     data["strategy_level"] = int(
-        data.get("strategy_level") or _strategy_level(data["strategy"]))
+        data.get("strategy_level") or strategy_level(data["strategy"]))
     data["round"] = int(data.get("round") or 0)
     data["attempt_count"] = int(data.get("attempt_count") or 0)
     data["backoff_attempts"] = int(data.get("backoff_attempts") or 0)
@@ -84,11 +73,20 @@ def _parse_row(row: sqlite3.Row | dict) -> dict:
     data["source_slice_ids"] = [
         str(x) for x in (jloads(data.get("source_slice_ids_json"), []) or [])
         if x]
+    data["missing_requirements"] = list(
+        jloads(data.get("missing_json"), []) or [])
     handoff = jloads(data.get("handoff_json"), {})
-    data["trigger"] = (
-        str(handoff.get("trigger") or "scan")
-        if isinstance(handoff, dict) else "scan")
+    handoff = handoff if isinstance(handoff, dict) else {}
+    data["handoff"] = handoff
+    data["missing_blocks"] = list(handoff.get("missing_blocks") or [])
+    data["previous_candidates"] = jloads(
+        data.get("previous_candidates_json"), {})
+    data["attempt_runs"] = jloads(data.get("attempt_runs_json"), {})
+    data["trigger"] = str(handoff.get("trigger") or "scan")
     return data
+
+
+_parse_row = parse_row
 
 
 def load_rows(conn: sqlite3.Connection, *, workflow_id: str | None = None,
@@ -365,6 +363,9 @@ def fallback_metrics(conn: sqlite3.Connection, *,
         for r in rows)
     trigger_rate = (round(len(workflow_ids) / float(wf_total), 4)
                     if wf_total else 0.0)
+    from . import planning_metrics
+
+    planning = planning_metrics.summary(conn, task_id=task_id)
     return {
         "total": total,
         "count": total,
@@ -388,6 +389,27 @@ def fallback_metrics(conn: sqlite3.Connection, *,
         "trigger_distribution": dict(by_trigger),
         "by_level": dict(by_level),
         "by_outcome": dict(by_outcome),
+        "planning": planning,
+        "contract_validation_total": planning["contract_validation_total"],
+        "contract_validation_failed": planning["contract_validation_failed"],
+        "contract_validation_failure_rate": planning[
+            "contract_validation_failure_rate"],
+        "split_plan_total": planning["split_plan_total"],
+        "split_plan_failed": planning["split_plan_failed"],
+        "split_plan_contract_failed": planning["split_plan_contract_failed"],
+        "split_plan_failure_rate": planning["split_plan_failure_rate"],
+        "split_plan_contract_failure_rate": planning[
+            "split_plan_contract_failure_rate"],
+        "planning_contract_validation_total": planning[
+            "contract_validation_total"],
+        "planning_contract_validation_failed": planning[
+            "contract_validation_failed"],
+        "planning_contract_validation_failure_rate": planning[
+            "contract_validation_failure_rate"],
+        "planning_split_plan_failure_rate": planning[
+            "split_plan_failure_rate"],
+        "planning_split_plan_contract_failure_rate": planning[
+            "split_plan_contract_failure_rate"],
     }
 
 

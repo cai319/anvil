@@ -851,9 +851,15 @@ def apply_escalation_option(
         from . import workflow_execution
         if not workflow_id or not step_id:
             raise ValueError("escalation todo has no workflow/step target")
-        workflow_execution.retry_step(conn, workflow_id, step_id)
-        return {"option": option, "workflow_id": workflow_id,
-                "step_id": step_id, "retried": True}
+        result = workflow_execution.retry_step(conn, workflow_id, step_id)
+        retried = (bool(result.get("retried", True))
+                   if isinstance(result, dict) else True)
+        out = {"option": option, "workflow_id": workflow_id,
+               "step_id": step_id, "retried": retried}
+        if isinstance(result, dict) and result.get("auto_remediation") is not None:
+            out["status"] = "auto_remediation"
+            out["auto_remediation"] = result["auto_remediation"]
+        return out
     if option == OPTION_RETRY_CYCLE:
         result = retry_cycle(
             conn, workflow_id, str(context.get("loop_id") or ""),

@@ -809,20 +809,40 @@ def _looks_like_loop_header(raw: dict) -> bool:
     return False
 
 
+_NON_VERIFIER_KINDS = ("decision", "plan_slices")
+_CONTRACT_SKIP_KINDS = ("decision", "plan_slices", "split_plan")
+_VERIFIER_FIELDS = ("verifier_role", "reviewer", "verifier")
+_VERIFIER_TEXT_KEYS = (
+    "id", "step_id", "logical_step_id", "title", "role", "role_slug",
+    "meeple_slot",
+)
+
+
+def _verifier_text(node: dict) -> str:
+    return " ".join(str(node.get(key) or "")
+                    for key in _VERIFIER_TEXT_KEYS).lower()
+
+
+def _matches_verify_hints(text: str) -> bool:
+    return any(hint in text for hint in _VERIFY_HINTS)
+
+
+def _has_verifier_id_suffix(value: object) -> bool:
+    text = str(value or "").lower()
+    return text.endswith(".verify") or text.endswith(".verify2")
+
+
+def _has_explicit_verifier_fields(node: dict) -> bool:
+    return any(str(node.get(key) or "").strip() for key in _VERIFIER_FIELDS)
+
+
 def _looks_like_verifier_node(node: dict) -> bool:
     raw = node.get("raw") or {}
-    if str(raw.get("kind") or "task") == "decision":
+    if str(raw.get("kind") or "task") in _NON_VERIFIER_KINDS:
         return False
-    if str(raw.get("kind") or "task") == "plan_slices":
-        return False
-    node_id = str(node.get("local_id") or "").lower()
-    if node_id.endswith(".verify") or node_id.endswith(".verify2"):
+    if _has_verifier_id_suffix(node.get("local_id")):
         return True
-    text = " ".join(str(raw.get(key) or "") for key in (
-        "id", "step_id", "logical_step_id", "title", "role", "role_slug",
-        "meeple_slot",
-    )).lower()
-    return any(hint in text for hint in _VERIFY_HINTS)
+    return _matches_verify_hints(_verifier_text(raw))
 
 
 def _resolve_role(node: dict, *, template: bool, role_mapping: dict) -> str:
@@ -1263,7 +1283,25 @@ def analyze_tree(tree: dict, *, template: bool = False,
                     "\"method\": \"独立复现/打开交付件\"}"))
         else:
             node["verify"] = False
-
+            if (contract_mode
+                    and not contract["has_evidence"]
+                    and node["kind"] not in _CONTRACT_SKIP_KINDS
+                    and not node.get("synthetic_scope")
+                    and not _is_synthetic_verify2(node)
+                    and not _is_synthetic_fix(node)):
+                add_issue(_issue(
+                    "missing_evidence_contract",
+                    f"{node['qualified_id']} does not declare an "
+                    "evidence_contract; every producer Slice in a contract "
+                    "workflow must declare requirements (and candidate_policy "
+                    "when consumed by verify)",
+                    f"{node['qualified_id']}.evidence_contract",
+                    node=node["qualified_id"],
+                    fix='add evidence_contract: {"requirements": [{"id": '
+                        '"E1", "kind": "file", "description": "...", '
+                        '"acceptance_refs": ["..."]}], "candidate_policy": '
+                        '{"required": true, "allowed_kinds": ["artifact", '
+                        '"manifest"], "source": "deliverables"}}'))
     verify_infos: list[dict] = []
     referenced_by_verify: dict[str, dict[str, set[str]]] = {}
     uncovered_acceptance: list[dict] = []
@@ -1736,6 +1774,13 @@ def _is_synthetic_verify2(node: dict) -> bool:
                 and str(node.get("local_id") or "").endswith(".verify2"))
 
 
+def _is_synthetic_fix(node: dict) -> bool:
+    """Generated static-slice fix rows are repair follow-ups, not producers."""
+    raw = node.get("raw") or {}
+    return bool(raw.get("slice_key")
+                and str(node.get("local_id") or "").endswith(".fix"))
+
+
 def _looks_like_verifier_node_without_contract(node: dict,
                                                 contract_mode: bool) -> bool:
     # Implicit verify-like ancestors are verification stages, not producers.
@@ -1748,14 +1793,9 @@ def _looks_like_verifier_node_without_contract(node: dict,
 
 
 def _is_reserved_role(role: str) -> bool:
-    value = str(role or "").strip().lower()
-    if value in ("human", "system", "workflow", "orchestrator", "board"):
-        return True
-    try:
-        from . import roles as roles_service
-        return value in {str(r).lower() for r in roles_service.RESERVED_SLUGS}
-    except Exception:  # noqa: BLE001
-        return False
+    from . import roles as roles_service
+
+    return roles_service.is_non_agent_slug(role)
 
 
 def _lookup_source(node: dict, token: str) -> list[dict]:
@@ -1897,7 +1937,10 @@ def validate_definition_contracts(conn: sqlite3.Connection | None,
                                   role_mapping: dict | None = None,
                                   brief: dict | None = None,
                                   task: dict | None = None,
-                                  enforce_contracts: bool = True) -> dict | None:
+                                  enforce_contracts: bool = True,
+                                  record_metrics: bool = False,
+                                  metrics_source: str | None = None
+                                  ) -> dict | None:
     """Hard-fail new draft/definition validation; legacy callers opt out.
 
     New planning drafts, approvals and new workflow creation enforce structured
@@ -1911,6 +1954,17 @@ def validate_definition_contracts(conn: sqlite3.Connection | None,
         brief=brief if brief is not None else _confirmed_brief(conn, task_id),
         task=task if task is not None else _task_context(conn, task_id),
         enforce_contracts=enforce_contracts)
+    codes = [
+        str(issue.get("code") or "") for issue in analysis["issues"]
+        if issue.get("code")]
+    if record_metrics and conn is not None:
+        from . import planning_metrics
+
+        planning_metrics.record_contract_validation(
+            conn, task_id=task_id,
+            source=metrics_source or (
+                "template" if template else "definition"),
+            failed=bool(analysis["issues"]), error_codes=codes)
     if analysis["issues"]:
         raise ConflictError(format_issues(analysis["issues"]))
     return analysis
@@ -1947,7 +2001,8 @@ def matrix_for_definition(conn: sqlite3.Connection | None,
 def validate_for_approval(conn: sqlite3.Connection | None,
                           task_id: str | None, tree: dict, *,
                           template: bool = False,
-                          role_mapping: dict | None = None) -> dict | None:
+                          role_mapping: dict | None = None,
+                          record_metrics: bool = False) -> dict | None:
     """Re-validate contracts at the final human approval gate."""
     if template and not role_mapping and isinstance(tree, dict):
         binding = tree.get("meeple_role_binding")
@@ -1955,7 +2010,8 @@ def validate_for_approval(conn: sqlite3.Connection | None,
             role_mapping = dict(binding)
     return validate_definition_contracts(
         conn, task_id, tree, template=template, role_mapping=role_mapping,
-        enforce_contracts=True)
+        enforce_contracts=True, record_metrics=record_metrics,
+        metrics_source="approval")
 
 
 def requirement_ids_for_step(step: dict) -> list[str]:
@@ -2183,16 +2239,11 @@ def _req_acceptance_tokens(req: dict, node: dict, known_norms: set[str]
 
 
 def _looks_like_verifier_raw(node: dict) -> bool:
-    if str(node.get("kind") or "task") in ("decision", "plan_slices"):
+    if str(node.get("kind") or "task") in _NON_VERIFIER_KINDS:
         return False
-    for key in ("verifier_role", "reviewer", "verifier"):
-        if str(node.get(key) or "").strip():
-            return True
-    text = " ".join(str(node.get(key) or "") for key in (
-        "id", "step_id", "logical_step_id", "title", "role", "role_slug",
-        "meeple_slot",
-    )).lower()
-    return any(hint in text for hint in _VERIFY_HINTS)
+    if _has_explicit_verifier_fields(node):
+        return True
+    return _matches_verify_hints(_verifier_text(node))
 
 
 def _cycle_issue_text(where: str, lid: str, code: str, message: str,
@@ -2872,25 +2923,6 @@ def materialize_slice_evidence_contract(
 
 # ---- #503: runtime Slice contract resolution, compat topology and checks ---
 
-_LOOP_VERIFY_WORDS = ("verify", "verification", "repair", "fix", "验证", "修复", "复验")
-_FLAT_VERIFY_WORDS = ("verify", "verification", "验证", "复验", "review")
-
-
-def _raw_slice_projection(row: dict | None) -> dict | None:
-    if not isinstance(row, dict):
-        return None
-    raw = row.get("slice_evidence_contract")
-    if isinstance(raw, dict):
-        return raw
-    raw_json = row.get("slice_evidence_contract_json")
-    if raw_json:
-        try:
-            parsed = json.loads(raw_json)
-        except (TypeError, ValueError):
-            parsed = None
-        if isinstance(parsed, dict):
-            return parsed
-    return None
 
 
 def _projection_block(parsed: dict, template_parsed: dict, *, workflow_id: str,
@@ -2988,519 +3020,38 @@ def materialize_flat_slice_contract(node: dict | None, *, workflow_id: str = "",
         logical_step_id=slice_id)
 
 
+# ---- runtime Slice contract projection (extracted module) -----------------
+# The implementation lives in ``evidence_contract_runtime.py``; these thin
+# lazy wrappers keep the historical ``evidence_contract.<name>`` public API
+# without an import cycle.
+
+
 def row_looks_like_verifier(row: dict | None) -> bool:
-    """Whether a workflow_slices row is a verify/verifier Slice.
-
-    Structured contracts take precedence (verification_contract => verify,
-    evidence_contract requirements => producer). Legacy rows fall back to the
-    historical verifier_role / naming heuristic.
-    """
-    if not isinstance(row, dict):
-        return False
-    kind = str(row.get("kind") or "task")
-    slice_kind = str(row.get("slice_kind") or "flat")
-    if kind in ("decision", "plan_slices", "split_plan") or slice_kind in (
-            "decision_gate", "split_plan", "loop_header"):
-        return False
-    projection = _raw_slice_projection(row)
-    if isinstance(projection, dict):
-        if isinstance(projection.get("verification_contract"), dict):
-            return True
-        if projection.get("requirements"):
-            return False
-    logical = str(row.get("logical_step_id") or "").lower()
-    title = str(row.get("title") or "").lower()
-    slice_id = str(row.get("slice_id") or row.get("step_id") or "").lower()
-    text = " ".join((logical, title, slice_id))
-    if slice_kind == "loop_slice":
-        if str(row.get("verifier_role") or row.get("reviewer") or "").strip():
-            return True
-        return any(word in text for word in _LOOP_VERIFY_WORDS)
-    if slice_kind == "flat":
-        return any(word in text for word in _FLAT_VERIFY_WORDS)
-    return False
-
-
-def _definition_nodes_by_id(definition: dict | None) -> dict[str, dict]:
-    index: dict[str, dict] = {}
-
-    def walk(items: Any) -> None:
-        if not isinstance(items, list):
-            return
-        for node in items:
-            if not isinstance(node, dict):
-                continue
-            sid = str(node.get("step_id") or node.get("logical_step_id")
-                      or node.get("id") or "").strip()
-            if sid:
-                index.setdefault(sid, node)
-            loop = node.get("loop")
-            if isinstance(loop, dict):
-                walk(loop.get("body"))
-
-    if isinstance(definition, dict):
-        walk(definition.get("steps") or definition.get("children") or [])
-        walk(definition.get("slices"))
-    return index
+    from .evidence_contract_runtime import row_looks_like_verifier as _impl
+    return _impl(row)
 
 
 def _slice_rows_for_topology(conn: sqlite3.Connection,
                              workflow_id: str) -> list[dict]:
-    rows: list[dict] = []
-    try:
-        slice_rows = conn.execute(
-            "SELECT * FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
-            (workflow_id,)).fetchall()
-    except sqlite3.OperationalError:
-        slice_rows = []
-    for raw in slice_rows:
-        d = dict(raw)
-        sid = str(d.get("slice_id") or d.get("step_id") or "")
-        if not sid:
-            continue
-        d = dict(d)
-        d["slice_id"] = sid
-        d["step_id"] = sid
-        d["logical_step_id"] = d.get("logical_step_id") or d.get("body_step_id")
-        d["verifier_role"] = d.get("verifier_role") or d.get("reviewer")
-        d["reviewer"] = d.get("reviewer") or d.get("verifier_role")
-        d["depends_on"] = _list_json(d.get("depends_on_json"))
-        d["acceptance"] = _list_json(d.get("acceptance_json"))
-        d["deliverables_declared"] = _list_json(d.get("deliverables_json"))
-        d["slice_evidence_contract"] = _raw_slice_projection(d)
-        rows.append(d)
-    if rows:
-        return rows
-    try:
-        legacy = conn.execute(
-            "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
-            (workflow_id,)).fetchall()
-    except sqlite3.OperationalError:
-        legacy = []
-    for raw in legacy:
-        d = dict(raw)
-        if str(d.get("slice_kind") or "") == "loop_header":
-            continue
-        sid = str(d.get("step_id") or "")
-        if not sid:
-            continue
-        d["slice_id"] = sid
-        d["logical_step_id"] = d.get("logical_step_id") or d.get("body_step_id")
-        d["verifier_role"] = d.get("verifier_role") or d.get("reviewer")
-        d["reviewer"] = d.get("reviewer") or d.get("verifier_role")
-        d["depends_on"] = _list_json(d.get("depends_on_json"))
-        d["acceptance"] = _list_json(d.get("acceptance_json"))
-        d["deliverables_declared"] = _list_json(d.get("deliverables_json"))
-        d["slice_evidence_contract"] = _raw_slice_projection(d)
-        rows.append(d)
-    return rows
-
-
-def _list_json(value: Any) -> list:
-    if isinstance(value, list):
-        return list(value)
-    if not value:
-        return []
-    try:
-        parsed = json.loads(value) if isinstance(value, str) else value
-    except (TypeError, ValueError):
-        return []
-    return list(parsed) if isinstance(parsed, list) else []
-
-
-def _deliverable_refs_from_declarations(raw: Any) -> list[str]:
-    refs: list[str] = []
-    for item in raw if isinstance(raw, list) else []:
-        if isinstance(item, str):
-            text = item.strip()
-        elif isinstance(item, dict):
-            text = str(item.get("ref") or item.get("path") or "").strip()
-        else:
-            text = ""
-        if text and text not in refs:
-            refs.append(text)
-    return refs
-
-
-def _is_synthetic_scope_row(row: dict) -> bool:
-    sid = str(row.get("slice_id") or "")
-    logical = str(row.get("logical_step_id") or "")
-    title = str(row.get("title") or "")
-    return bool(
-        sid.endswith(".scope") or logical == "scope"
-        or (str(row.get("slice_kind") or "") == "flat"
-            and "切片范围" in title))
+    from .evidence_contract_runtime import _slice_rows_for_topology as _impl
+    return _impl(conn, workflow_id)
 
 
 def _row_ancestors(row: dict, by_id: dict[str, dict]) -> set[str]:
-    found: set[str] = set()
-    stack = list(row.get("depends_on") or [])
-    while stack:
-        current = str(stack.pop())
-        if current in found or current not in by_id:
-            continue
-        found.add(current)
-        stack.extend(by_id[current].get("depends_on") or [])
-    return found
-
-
-def _topology_roles(rows: list[dict]) -> tuple[
-        set[str], dict[str, list[str]], dict[str, set[str]]]:
-    """Return (verify slice ids, producer -> consumers, verify -> ancestors)."""
-    by_id = {str(r["slice_id"]): r for r in rows}
-    verify_ids: set[str] = set()
-    ancestors_by_verify: dict[str, set[str]] = {}
-    consumers: dict[str, list[str]] = {}
-    for row in rows:
-        sid = str(row["slice_id"])
-        projection = row.get("slice_evidence_contract")
-        looks = row_looks_like_verifier(row)
-        if not looks and isinstance(projection, dict) and isinstance(
-                projection.get("verification_contract"), dict):
-            looks = True
-        if looks:
-            verify_ids.add(sid)
-            ancestors = _row_ancestors(row, by_id)
-            ancestors_by_verify[sid] = ancestors
-            for ancestor in ancestors:
-                producer = by_id.get(ancestor)
-                if producer is None:
-                    continue
-                if ancestor in verify_ids:
-                    continue
-                if str(producer.get("kind") or "task") in (
-                        "decision", "plan_slices", "split_plan"):
-                    continue
-                if _is_synthetic_scope_row(producer):
-                    continue
-                if row_looks_like_verifier(producer):
-                    continue
-                bucket = consumers.setdefault(ancestor, [])
-                if sid not in bucket:
-                    bucket.append(sid)
-    return verify_ids, consumers, ancestors_by_verify
-
-
-def _resolve_ref_slice(token: str, *, verify_row: dict, rows: list[dict],
-                       ancestors: set[str]) -> dict | None:
-    token = str(token or "").strip()
-    if not token:
-        return None
-    by_id = {str(r["slice_id"]): r for r in rows}
-    if token in by_id and token != verify_row.get("slice_id"):
-        return by_id[token]
-    cycle_id = verify_row.get("cycle_id")
-    logical_matches = [
-        r for r in rows
-        if str(r.get("logical_step_id") or "") == token
-        and str(r["slice_id"]) != str(verify_row.get("slice_id"))
-        and (not cycle_id or r.get("cycle_id") == cycle_id)
-    ]
-    if logical_matches:
-        return logical_matches[0]
-    prefix_matches = [
-        r for r in rows
-        if (str(r["slice_id"]).startswith(token + ".")
-            or str(r["slice_id"]).endswith("." + token))
-        and str(r["slice_id"]) != str(verify_row.get("slice_id"))
-        and not row_looks_like_verifier(r)
-        and (not cycle_id or r.get("cycle_id") in (cycle_id, None))
-    ]
-    if prefix_matches:
-        for item in prefix_matches:
-            if str(item["slice_id"]) in ancestors:
-                return item
-        return prefix_matches[0]
-    return None
+    from .evidence_contract_runtime import _row_ancestors as _impl
+    return _impl(row, by_id)
 
 
 def acceptance_contract_binding(conn: sqlite3.Connection, workflow_id: str,
                                 slice_id: str | None) -> dict:
-    """Contract references bound into engine Acceptance Evidence details."""
-    if not slice_id:
-        return {}
-    try:
-        contract = runtime_slice_contract(conn, workflow_id, slice_id)
-    except Exception:  # noqa: BLE001 — binding is best-effort metadata
-        return {}
-    if not isinstance(contract, dict) or contract.get("missing_structured"):
-        return {}
-    refs: dict[str, Any] = {
-        "origin": contract.get("origin"),
-        "requirement_ids": [
-            item.get("id") for item in (contract.get("requirements") or [])
-            if item.get("id")],
-        "consumers": list(contract.get("consumers") or []),
-    }
-    if isinstance(contract.get("verification_contract"), dict):
-        refs["verification_contract"] = copy.deepcopy(
-            contract["verification_contract"])
-    if isinstance(contract.get("candidate_policy"), dict):
-        refs["candidate_policy"] = copy.deepcopy(
-            contract["candidate_policy"])
-    out: dict[str, Any] = {"contract_refs": refs}
-    if contract.get("contract_hash"):
-        out["contract_hash"] = contract["contract_hash"]
-    return out
+    from .evidence_contract_runtime import acceptance_contract_binding as _impl
+    return _impl(conn, workflow_id, slice_id)
 
 
 def runtime_slice_contract(conn: sqlite3.Connection, workflow_id: str,
                            slice_id: str | None) -> dict | None:
-    """Resolve the effective runtime Slice Evidence/Verification Contract.
-
-    Structured contracts come from the persisted execution projection (#502) or
-    the approved definition (flat slices). Legacy slices without any structured
-    contract derive a minimal compatibility contract from dependency topology
-    (never written back to the historical definition).
-    """
-    if not workflow_id or not slice_id:
-        return None
-    try:
-        wf_row = conn.execute(
-            "SELECT definition_json FROM workflows WHERE id=?",
-            (workflow_id,)).fetchone()
-    except sqlite3.OperationalError:
-        wf_row = None
-    definition = {}
-    if wf_row is not None and wf_row["definition_json"]:
-        try:
-            parsed_def = json.loads(wf_row["definition_json"])
-        except (TypeError, ValueError):
-            parsed_def = {}
-        if isinstance(parsed_def, dict):
-            definition = parsed_def
-    rows = _slice_rows_for_topology(conn, workflow_id)
-    by_id = {str(r["slice_id"]): r for r in rows}
-    row = by_id.get(str(slice_id))
-    if row is None:
-        return None
-    contract_tree = tree_has_contract_fields(definition)
-    definition_nodes = _definition_nodes_by_id(definition)
-    verify_ids, consumers_map, ancestors_by_verify = _topology_roles(rows)
-    sid = str(row["slice_id"])
-    is_verify = sid in verify_ids or row_looks_like_verifier(row)
-    consumers = list(consumers_map.get(sid) or [])
-    projection = row.get("slice_evidence_contract")
-    origin = "slice_projection"
-    if not isinstance(projection, dict):
-        node = definition_nodes.get(sid)
-        if node is None and row.get("logical_step_id"):
-            node = definition_nodes.get(str(row["logical_step_id"]))
-        if isinstance(node, dict) and _node_has_contract_fields(node):
-            projection = materialize_flat_slice_contract(
-                node, workflow_id=workflow_id, slice_id=sid)
-            origin = "definition"
-    if isinstance(projection, dict):
-        out = copy.deepcopy(projection)
-        out["origin"] = origin
-        out["compat"] = False
-        out["missing_structured"] = False
-        out["is_verify"] = bool(
-            isinstance(out.get("verification_contract"), dict) or is_verify)
-        out["consumers"] = consumers
-        step_deliverables = list(out.get("step_deliverables") or [])
-        for ref in _deliverable_refs_from_declarations(
-                row.get("deliverables_declared")):
-            if ref not in step_deliverables:
-                step_deliverables.append(ref)
-        out["step_deliverables"] = step_deliverables
-        out["contract_hash"] = out.get("contract_hash") or contract_hash(out)
-        out["expected_evidence"] = _resolve_expected_evidence(
-            out, row, rows, ancestors_by_verify.get(sid) or set(),
-            workflow_id=workflow_id, definition_nodes=definition_nodes,
-            definition=definition)
-        return out
-
-    # No structured contract found for this Slice.
-    non_producer = bool(
-        str(row.get("kind") or "task") in (
-            "decision", "plan_slices", "split_plan")
-        or str(row.get("slice_kind") or "") in (
-            "decision_gate", "split_plan", "loop_header")
-        or _is_synthetic_scope_row(row))
-    if contract_tree and non_producer:
-        return {
-            "slice_id": sid,
-            "origin": "non_producer",
-            "compat": False,
-            "missing_structured": False,
-            "is_verify": False,
-            "requirements": [],
-            "candidate_policy": None,
-            "verification_contract": None,
-            "step_deliverables": [],
-            "consumers": [],
-            "expected_evidence": [],
-            "contract_hash": None,
-        }
-    if contract_tree and (is_verify or consumers):
-        return {
-            "slice_id": sid,
-            "origin": "missing_structured",
-            "compat": False,
-            "missing_structured": True,
-            "is_verify": is_verify,
-            "requirements": [],
-            "candidate_policy": None,
-            "verification_contract": None,
-            "step_deliverables": [],
-            "consumers": consumers,
-            "expected_evidence": [],
-            "contract_hash": None,
-        }
-
-    # Legacy topology-derived compatibility contract (execution projection only).
-    declared_deliverables = _deliverable_refs_from_declarations(
-        row.get("deliverables_declared"))
-    compat_required = bool(consumers)
-    requirements: list[dict] = []
-    if compat_required and not is_verify:
-        requirements.append({
-            "id": "E1",
-            "kind": "file",
-            "kinds": list(EVIDENCE_KINDS),
-            "description": (
-                "提交真实可解析的 Agent Evidence（文件/产物/任务/URL），"
-                "覆盖本 Slice 的验收标准并提供可复现依据"),
-            "acceptance_refs": list(row.get("acceptance") or []) or ["验收"],
-            "deliverables": list(declared_deliverables),
-        })
-    policy = None
-    if consumers and not is_verify:
-        policy = {
-            "required": True,
-            "allowed_kinds": list(CANDIDATE_KINDS),
-            "preferred_kind": "manifest" if len(declared_deliverables) > 1
-            else "artifact",
-            "source": "deliverables" if declared_deliverables else "evidence",
-        }
-    verification = None
-    if is_verify:
-        upstream = []
-        ancestors = ancestors_by_verify.get(sid) or _row_ancestors(row, by_id)
-        for ancestor in sorted(
-                ancestors,
-                key=lambda item: next(
-                    (i for i, r in enumerate(rows) if r["slice_id"] == item),
-                    len(rows))):
-            producer = by_id.get(ancestor)
-            if producer is None or row_looks_like_verifier(producer):
-                continue
-            if str(producer.get("kind") or "task") in (
-                    "decision", "plan_slices", "split_plan"):
-                continue
-            if _is_synthetic_scope_row(producer):
-                continue
-            upstream.append(producer)
-        verification = {
-            "contract_version": CONTRACT_VERSION,
-            "required_evidence_refs": [
-                {"step_id": str(p["slice_id"]), "requirement_id": "E1"}
-                for p in upstream
-            ],
-            "acceptance_refs": list(row.get("acceptance") or []),
-            "acceptance_refs_present": bool(row.get("acceptance")),
-            "method": "逐项核对上游真实 Agent Evidence、交付物与不可变 Candidate，并独立复现验收标准",
-            "verifier_role": (str(row.get("verifier_role") or "").strip()
-                              or None),
-        }
-    out = {
-        "contract_version": CONTRACT_VERSION,
-        "workflow_id": workflow_id,
-        "slice_id": sid,
-        "loop_item_id": row.get("loop_item_id"),
-        "cycle_key": row.get("cycle_key") or "",
-        "logical_step_id": row.get("logical_step_id") or sid,
-        "evidence_required": bool(requirements),
-        "requirements": requirements,
-        "candidate_policy": policy,
-        "verification_contract": verification,
-        "step_deliverables": list(declared_deliverables),
-        "origin": "legacy_topology",
-        "compat": True,
-        "missing_structured": False,
-        "is_verify": is_verify,
-        "consumers": consumers,
-        "lineage": {
-            "template_step_id": None,
-            "template_logical_step_id": row.get("logical_step_id") or sid,
-            "inherited_requirement_ids": [],
-            "added_requirement_ids": ["E1"] if requirements else [],
-            "refined_requirement_ids": [],
-            "cycle_refined": False,
-            "compat": True,
-        },
-    }
-    out["contract_hash"] = contract_hash({
-        key: out[key] for key in (
-            "requirements", "candidate_policy", "verification_contract")
-    })
-    out["expected_evidence"] = _resolve_expected_evidence(
-        out, row, rows, ancestors_by_verify.get(sid) or set(),
-        workflow_id=workflow_id, definition_nodes=definition_nodes,
-        definition=definition)
-    return out
-
-
-def _resolve_expected_evidence(contract: dict, verify_row: dict,
-                               rows: list[dict], ancestors: set[str], *,
-                               workflow_id: str,
-                               definition_nodes: dict | None = None,
-                               definition: dict | None = None) -> list[dict]:
-    verification = contract.get("verification_contract")
-    if not isinstance(verification, dict):
-        return []
-    by_id = {str(r["slice_id"]): r for r in rows}
-    out: list[dict] = []
-    for ref in verification.get("required_evidence_refs") or []:
-        token = str(ref.get("step_id") or "")
-        rid = str(ref.get("requirement_id") or "")
-        source = _resolve_ref_slice(
-            token, verify_row=verify_row, rows=rows, ancestors=ancestors)
-        source_sid = str(source["slice_id"]) if source else token
-        source_contract = None
-        if source is not None:
-            projection = source.get("slice_evidence_contract")
-            if isinstance(projection, dict):
-                source_contract = projection
-            else:
-                # Resolve producer projection from its own persisted row or
-                # the approved definition node.
-                source_contract = _contract_for_row_summary(
-                    source, workflow_id=workflow_id)
-                if source_contract is None and definition_nodes:
-                    node = (definition_nodes.get(source_sid)
-                            or definition_nodes.get(
-                                str(source.get("logical_step_id") or "")))
-                    if isinstance(node, dict) and _node_has_contract_fields(node):
-                        source_contract = materialize_flat_slice_contract(
-                            node, workflow_id=workflow_id, slice_id=source_sid)
-        req = None
-        if isinstance(source_contract, dict):
-            req = next(
-                (item for item in source_contract.get("requirements") or []
-                 if str(item.get("id") or "") == rid), None)
-        out.append({
-            "step_id": token,
-            "slice_id": source_sid,
-            "requirement_id": rid,
-            "requirement": copy.deepcopy(req) if req else None,
-            "candidate_policy": copy.deepcopy(
-                (source_contract or {}).get("candidate_policy"))
-            if isinstance(source_contract, dict) else None,
-            "deliverables": list((req or {}).get("deliverables") or [])
-            if isinstance(req, dict) else [],
-            "source_deliverables": _deliverable_refs_from_declarations(
-                (source or {}).get("deliverables_declared")),
-        })
-    return out
-
-
-def _contract_for_row_summary(row: dict, *, workflow_id: str) -> dict | None:
-    projection = row.get("slice_evidence_contract")
-    if isinstance(projection, dict):
-        return projection
-    return None
+    from .evidence_contract_runtime import runtime_slice_contract as _impl
+    return _impl(conn, workflow_id, slice_id)
 
 
 def _norm_ref_path(ref: Any) -> str:

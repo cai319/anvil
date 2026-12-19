@@ -155,4 +155,66 @@ def workflow_ids_for_steps(conn: sqlite3.Connection, sql: str,
         return []
 
 
-__all__ = ["get_step_row", "load_step_rows", "workflow_ids_for_steps"]
+# ---- shared read helpers (remediation / repair planning) -----------------
+
+HUMAN_GATE_KINDS = ("decision",)
+
+
+def workflow_row(conn: sqlite3.Connection,
+                 workflow_id: str) -> dict | None:
+    """Load a workflow row as a dict (None when absent/unavailable)."""
+    try:
+        row = conn.execute(
+            "SELECT * FROM workflows WHERE id=?", (str(workflow_id),)).fetchone()
+    except sqlite3.Error:
+        return None
+    return dict(row) if row is not None else None
+
+
+def is_human_gate(row: dict | None) -> bool:
+    """Whether a Slice/Step row is a human-authority gate or decision."""
+    if not isinstance(row, dict):
+        return False
+    if int(row.get("gate") or 0):
+        return True
+    if str(row.get("kind") or "task") in HUMAN_GATE_KINDS:
+        return True
+    if str(row.get("decision_authority") or "") == "human":
+        return True
+    return False
+
+
+def has_active_run(conn: sqlite3.Connection, workflow_id: str,
+                   slice_id: str) -> bool:
+    """Whether a Slice has an active Run (directly or via its bound run_id)."""
+    from .. import run_status
+
+    wid = str(workflow_id)
+    sid = str(slice_id)
+    if not wid or not sid:
+        return False
+    placeholders = run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
+    try:
+        row = conn.execute(
+            f"SELECT 1 FROM runs WHERE workflow_id=? AND "
+            f"COALESCE(NULLIF(step_id,''), slice_key)=? "
+            f"AND status IN ({placeholders}) LIMIT 1",
+            (wid, sid, *run_status.ACTIVE_RUN_STATUSES)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is not None:
+        return True
+    slice_row = get_step_row(conn, wid, sid) or {}
+    run_id = str(slice_row.get("run_id") or "").strip()
+    if not run_id:
+        return False
+    run = conn.execute("SELECT status FROM runs WHERE id=?",
+                       (run_id,)).fetchone()
+    return run is not None and str(run["status"] or "") in (
+        run_status.ACTIVE_RUN_STATUSES)
+
+
+__all__ = [
+    "HUMAN_GATE_KINDS", "get_step_row", "has_active_run", "is_human_gate",
+    "load_step_rows", "workflow_ids_for_steps", "workflow_row",
+]

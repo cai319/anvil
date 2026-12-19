@@ -163,7 +163,7 @@ def _strict_binding(conn, tree: dict, declared: list[str]) -> dict[str, str]:
 def _validate_and_compile(
     conn, tree: dict, *, source_task: str | None,
     created_by: str, require_subagent_decisions: bool,
-    enforce_role_coverage: bool,
+    enforce_role_coverage: bool, record_metrics: bool = False,
 ) -> tuple[dict, dict]:
     from . import clarification
     from . import evidence_contract
@@ -212,8 +212,17 @@ def _validate_and_compile(
     # failures before generic brief gates; contract-less drafts are still
     # enforced below (after brief/structural checks) by validate_definition.
     if evidence_contract.tree_has_contract_fields(compiled):
-        evidence_contract.validate_definition_contracts(
-            conn, source_task, compiled, role_mapping=mapping)
+        try:
+            evidence_contract.validate_definition_contracts(
+                conn, source_task, compiled, role_mapping=mapping,
+                record_metrics=False)
+        except ConflictError:
+            if record_metrics:
+                from . import planning_metrics
+                planning_metrics.record_contract_validation(
+                    conn, task_id=source_task, source="template_draft",
+                    failed=True)
+            raise
 
     if source_task:
         workflow_service.reject_legacy_top_level_loop(
@@ -223,7 +232,8 @@ def _validate_and_compile(
         workflow_service.enforce_brief_verification(
             conn, source_task, compiled)
     evidence_contract.validate_definition_contracts(
-        conn, source_task, compiled, role_mapping=mapping)
+        conn, source_task, compiled, role_mapping=mapping,
+        record_metrics=record_metrics, metrics_source="template_draft")
     workflow_service.validate_definition(
         conn, compiled, task_id=source_task,
         require_subagent_decisions=require_subagent_decisions)
@@ -236,26 +246,28 @@ def _validate_and_compile(
 def prepare_workflow_draft(
     conn, tree: dict, *, source_task: str | None = None,
     created_by: str = "human", require_subagent_decisions: bool = False,
-    enforce_role_coverage: bool = True,
+    enforce_role_coverage: bool = True, record_metrics: bool = True,
 ) -> dict:
     """Validate a Template-layer workflow draft and return its canonical tree."""
     working, _compiled = _validate_and_compile(
         conn, tree, source_task=source_task, created_by=created_by,
         require_subagent_decisions=require_subagent_decisions,
-        enforce_role_coverage=enforce_role_coverage)
+        enforce_role_coverage=enforce_role_coverage,
+        record_metrics=record_metrics)
     return working
 
 
 def compile_workflow_draft(
     conn, tree: dict, *, source_task: str | None = None,
     created_by: str = "human", require_subagent_decisions: bool = False,
-    enforce_role_coverage: bool = True,
+    enforce_role_coverage: bool = True, record_metrics: bool = False,
 ) -> dict:
     """Validate a Template-layer workflow draft and return the compiled Workflow."""
     _working, compiled = _validate_and_compile(
         conn, tree, source_task=source_task, created_by=created_by,
         require_subagent_decisions=require_subagent_decisions,
-        enforce_role_coverage=enforce_role_coverage)
+        enforce_role_coverage=enforce_role_coverage,
+        record_metrics=record_metrics)
     return compiled
 
 

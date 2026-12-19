@@ -217,20 +217,35 @@ def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
                     draft_id: str | None = None,
                     sync_participants: bool = False,
                     allow_equal_decide_verify: bool = False,
-                    enforce_evidence_contracts: bool = True) -> dict:
-    with workflow_lifecycle_lock(
-            conn, task_id, required=True, wait_seconds=2.0):
-        return _create_workflow_locked(
-            conn, task_id, definition, created_by,
-            approved_by=approved_by,
-            enforce_role_coverage=enforce_role_coverage,
-            restart_running=restart_running,
-            restart_reason=restart_reason,
-            restart_note=restart_note,
-            draft_id=draft_id,
-            sync_participants=sync_participants,
-            allow_equal_decide_verify=allow_equal_decide_verify,
-            enforce_evidence_contracts=enforce_evidence_contracts)
+                    enforce_evidence_contracts: bool = True,
+                    evidence_coverage_matrix: dict | None = None) -> dict:
+    try:
+        with workflow_lifecycle_lock(
+                conn, task_id, required=True, wait_seconds=2.0):
+            return _create_workflow_locked(
+                conn, task_id, definition, created_by,
+                approved_by=approved_by,
+                enforce_role_coverage=enforce_role_coverage,
+                restart_running=restart_running,
+                restart_reason=restart_reason,
+                restart_note=restart_note,
+                draft_id=draft_id,
+                sync_participants=sync_participants,
+                allow_equal_decide_verify=allow_equal_decide_verify,
+                enforce_evidence_contracts=enforce_evidence_contracts,
+                evidence_coverage_matrix=evidence_coverage_matrix)
+    except ConflictError as exc:
+        # The lifecycle lock rolls back on failure; persist the planning
+        # contract failure metric after the lock has released.
+        if "evidence contract validation failed" in str(exc):
+            from .. import planning_metrics
+            planning_metrics.record_contract_validation(
+                conn, task_id=task_id, source="workflow_create", failed=True)
+            try:
+                conn.commit()
+            except Exception:  # noqa: BLE001 — metric must not mask the error
+                pass
+        raise
 
 
 def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: dict,
@@ -243,7 +258,9 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                             draft_id: str | None = None,
                             sync_participants: bool = False,
                             allow_equal_decide_verify: bool = False,
-                            enforce_evidence_contracts: bool = True) -> dict:
+                            enforce_evidence_contracts: bool = True,
+                            evidence_coverage_matrix: dict | None = None
+                            ) -> dict:
     """落板 workflow（Cindy 草案批准后调用）：创建步骤并把任务置为进行中。
 
     decision 步骤（kind=decision）由决策角色评审后 approve/reject；reject 时把
@@ -266,10 +283,18 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     # the board draft path.
     from .. import template_workflow
     if template_workflow.is_template_draft(definition):
-        definition = template_workflow.compile_workflow_draft(
-            conn, definition, source_task=task_id, created_by=created_by,
-            require_subagent_decisions=False,
-            enforce_role_coverage=enforce_role_coverage)
+        try:
+            definition = template_workflow.compile_workflow_draft(
+                conn, definition, source_task=task_id, created_by=created_by,
+                require_subagent_decisions=False,
+                enforce_role_coverage=enforce_role_coverage)
+        except ConflictError as exc:
+            if "evidence contract validation failed" in str(exc):
+                from .. import planning_metrics
+                planning_metrics.record_contract_validation(
+                    conn, task_id=task_id, source="workflow_create",
+                    failed=True)
+            raise
     source_definition = copy.deepcopy(definition)
     reject_legacy_cycle_sources(definition)
     definition = normalize_definition(conn, definition)
@@ -318,9 +343,14 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     if enforce_role_coverage:
         validate_role_coverage(conn, task_id, definition)
     from .. import evidence_contract as _evidence_contract
+    contract_analysis = None
     if enforce_evidence_contracts:
-        _evidence_contract.validate_definition_contracts(
-            conn, task_id, contract_definition, enforce_contracts=True)
+        contract_analysis = _evidence_contract.validate_definition_contracts(
+            conn, task_id, contract_definition, enforce_contracts=True,
+            record_metrics=True, metrics_source="workflow_create")
+    if (evidence_coverage_matrix is None
+            and isinstance(contract_analysis, dict)):
+        evidence_coverage_matrix = contract_analysis.get("matrix")
 
     template_block = definition.get("template") if isinstance(definition.get("template"), dict) else {}
     seed_block = definition.get("template_seed") if isinstance(definition.get("template_seed"), dict) else {}
@@ -483,8 +513,12 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             now=now)
     if draft_id:
         cur = conn.execute(
-            "UPDATE board_drafts SET status='approved', decided_at=? "
-            "WHERE id=? AND status='pending'", (now, draft_id))
+            "UPDATE board_drafts SET status='approved', decided_at=?, "
+            "evidence_coverage_matrix_json=? "
+            "WHERE id=? AND status='pending'",
+            (now, jdumps(evidence_coverage_matrix)
+             if isinstance(evidence_coverage_matrix, dict) else None,
+             draft_id))
         if cur.rowcount != 1:
             conn.rollback()
             raise ConflictError(
@@ -533,6 +567,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         created_by=created_by, approved_by=approved_by or created_by,
         created_at=now, approved_at=now, definition_hash=wf_hash,
         logical_definition=logical_definition,
+        evidence_coverage_matrix=evidence_coverage_matrix,
     )
     conn.commit()
     if previous_workflow_id:

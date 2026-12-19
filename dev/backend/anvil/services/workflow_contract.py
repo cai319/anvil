@@ -390,6 +390,18 @@ def reject_revision(conn: sqlite3.Connection, workflow_id: str, *,
     return contract_read_model(conn, workflow_id)
 
 
+def _revision_matrix(rev: sqlite3.Row) -> dict | None:
+    raw = (rev["evidence_coverage_matrix_json"]
+           if "evidence_coverage_matrix_json" in rev.keys() else None)
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 def contract_read_model(conn: sqlite3.Connection, workflow_id: str) -> dict:
     wf = _workflow(conn, workflow_id)
     rev = _latest_revision(conn, workflow_id)
@@ -469,4 +481,5 @@ def contract_read_model(conn: sqlite3.Connection, workflow_id: str) -> dict:
         "definition_layer": layer,
         "legacy_expanded": legacy_expanded,
         "has_cycles": has_cycles,
+        "evidence_coverage_matrix": _revision_matrix(rev),
     }

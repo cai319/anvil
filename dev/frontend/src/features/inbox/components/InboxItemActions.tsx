@@ -13,6 +13,8 @@ import {
 } from "../model/inboxLayout";
 import {
   autoRemediationBlockerText,
+  forbiddenContextBlockerText,
+  isForbiddenContextBlocker,
   draftApproveLabel,
   isAutoRemediationBlocker,
   isLessonClusterItem,
@@ -292,6 +294,16 @@ export function InboxItemActions({
                   下次自动重试 {view.autoRemediationNextAt}
                 </span>
               )}
+            </span>
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
+          </>
+        );
+      }
+      if (isForbiddenContextBlocker(it)) {
+        return (
+          <>
+            <span className="muted" data-context-forbidden>
+              {forbiddenContextBlockerText(it)}
             </span>
             {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
           </>

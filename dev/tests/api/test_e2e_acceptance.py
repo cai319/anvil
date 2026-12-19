@@ -124,6 +124,10 @@ async def _task(client, tid: str, assignees: list[str] | None = None) -> None:
         json=task_payload(id=tid, assignees=assignees or list(ROLES)),
         headers=auth_headers())
     assert r.status_code in (200, 201), r.text
+    from anvil.services import task_workspace
+    target = task_workspace.path_for(tid) / "reports" / "e2e.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"evidence for {tid}", encoding="utf-8")
 
 
 def _advance(app) -> None:
@@ -140,7 +144,8 @@ async def _submit(client, wid: str, step_id: str, role: str):
     return await client.post(
         f"{API}/workflows/{wid}/steps/{step_id}/submit",
         headers=auth_headers(role),
-        json={"summary": f"{step_id} 完成"})
+        json={"summary": f"{step_id} 完成",
+              "evidence": [{"kind": "file", "ref": "reports/e2e.md"}]})
 
 
 async def _running(client, wid: str) -> set[str]:

@@ -682,3 +682,76 @@ def test_failed_remediation_attempt_target_creates_no_human_todo(conn):
     assert slices["V"]["status"] == "pending"
     last = _events(conn, remed.EVENT_ATTEMPT)[-1]
     assert last["payload"]["outcome"] == "budget_exhausted"
+
+
+def test_l0_derives_candidate_from_real_deliverable_without_new_attempt(conn):
+    from anvil.services import context_preflight
+    from anvil.services import task_workspace
+    from anvil.db.v18x_evidence import shadow_agent_evidence
+
+    definition = {
+        "weight": "standard",
+        "steps": [
+            {"id": "S1", "title": "实现", "role": "dev",
+             "depends_on": [], "acceptance": ["验证通过"],
+             "evidence_contract": {
+                 "contract_version": 1,
+                 "requirements": [{
+                     "id": "E1", "kind": "file",
+                     "description": "真实实现证据与复现输出",
+                     "acceptance_refs": ["验证通过"],
+                     "deliverables": ["reports/s1.md"]}],
+                 "candidate_policy": {
+                     "required": True,
+                     "allowed_kinds": ["artifact", "manifest"],
+                     "preferred_kind": "artifact",
+                     "source": "deliverables"}}},
+            {"id": "S2", "title": "独立验证", "role": "qa",
+             "depends_on": ["S1"], "acceptance": ["验证通过"],
+             "verification_contract": {
+                 "required_evidence_refs": [
+                     {"step_id": "S1", "requirement_id": "E1"}],
+                 "acceptance_refs": ["验证通过"],
+                 "method": "独立复现并打开交付件核对"}},
+        ],
+    }
+    wf = wf_service.create_workflow(conn, "T1", definition)
+    target = task_workspace.path_for("T1") / "reports" / "s1.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("real deliverable body", encoding="utf-8")
+    stamp = now_iso()
+    workflow_state.transition_step(
+        conn, wf["id"], "S1", "approved", from_statuses=("pending",),
+        fields={"ended_at": stamp}, now=stamp)
+    shadow_agent_evidence(
+        conn, task_id="T1", workflow_id=wf["id"], slice_id="S1",
+        payload=[{"kind": "file", "ref": "reports/s1.md",
+                  "requirement_id": "E1"}], submitted_at=stamp)
+    conn.commit()
+
+    pf = context_preflight.preflight_slice(
+        conn, workflow_id=wf["id"], slice_id="S2", task_id="T1",
+        role_slug="qa")
+    assert pf["missing_blocks"] == ["candidate_version"]
+    actions = {a["action"] for a in pf["repair"]["actions"]}
+    assert "derive_candidate_from_evidence" in actions
+
+    starter = _starter(conn, wf["id"])
+    result = remed.try_remediate(
+        conn, workflow_id=wf["id"], slice_id="S2",
+        preflight_result=pf, starter=starter)
+
+    assert result["handled"] is True
+    assert result.get("candidate_derived") is True
+    assert result["target_slice_ids"] == []
+    assert starter.calls == []
+    assert _runs(conn) == []
+    candidate = conn.execute(
+        "SELECT kind, ref FROM candidate_versions WHERE workflow_id=? "
+        "AND slice_id='S1'", (wf["id"],)).fetchone()
+    assert candidate is not None
+    assert candidate["kind"] == "artifact"
+    assert candidate["ref"].startswith("artifact:")
+    assert conn.execute(
+        "SELECT COUNT(*) FROM agent_evidence WHERE workflow_id=? "
+        "AND slice_id='S1'", (wf["id"],)).fetchone()[0] == 1

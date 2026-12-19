@@ -56,28 +56,32 @@ def _retry_failed_step(conn, retry) -> dict:
         and (bool(step.get("next_retry_at"))
              or str(step.get("failure_reason") or "")
              in PROVIDER_LIMIT_FAILURE_CLASSES))
+    failure_class = str(step.get("failure_reason") or "")
+    runtime_failure = (
+        failure_class in retry_gate.RUNTIME_RECOVERY_FAILURE_CLASSES)
+    # Failed/rejected AND pending steps (e.g. a second resume-and-retry while
+    # automatic remediation already requeued the verify) join the structured
+    # remediation state instead of returning a no-op "step is pending".
+    if step.get("status") in ("failed", "rejected", "pending"):
+        if (triage["action"] == retry_gate.ACTION_AUTO_REMEDIATION
+                and not runtime_failure):
+            auto = retry_gate.run_auto_remediation(
+                conn, workflow_id=workflow_id, step_id=step_id,
+                preflight_result=triage["preflight"], trigger="resume_retry")
+            try:
+                conn.commit()
+            except Exception:  # noqa: BLE001 - remediation owns its commit
+                pass
+            # Leave a historical failure card open (read-only auto-remediation
+            # progress); it auto-closes when remediation completes.
+            return {"requested": True, "retried": False,
+                    "status": "auto_remediation",
+                    "workflow_id": workflow_id, "step_id": step_id,
+                    "auto_remediation": auto}
     if step.get("status") not in ("failed", "rejected") and not pending_scheduled:
         return {"requested": True, "retried": False,
                 "workflow_id": workflow_id, "step_id": step_id,
                 "reason": f"step is {step.get('status')}"}
-    failure_class = str(step.get("failure_reason") or "")
-    runtime_failure = (
-        failure_class in retry_gate.RUNTIME_RECOVERY_FAILURE_CLASSES)
-    if (triage["action"] == retry_gate.ACTION_AUTO_REMEDIATION
-            and not runtime_failure):
-        auto = retry_gate.run_auto_remediation(
-            conn, workflow_id=workflow_id, step_id=step_id,
-            preflight_result=triage["preflight"], trigger="resume_retry")
-        try:
-            conn.commit()
-        except Exception:  # noqa: BLE001 - remediation owns its commit
-            pass
-        # Leave a historical failure card open (read-only auto-remediation
-        # progress); it auto-closes when remediation completes.
-        return {"requested": True, "retried": False,
-                "status": "auto_remediation",
-                "workflow_id": workflow_id, "step_id": step_id,
-                "auto_remediation": auto}
     try:
         result = services.workflow.retry_step(conn, workflow_id, step_id)
     except LookupError as exc:

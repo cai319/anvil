@@ -28,6 +28,9 @@ from typing import Any
 
 from ..util import jloads
 from . import context_packet, evidence_contract
+from .remediation_strategy import (
+    STRATEGY_CONTEXT, STRATEGY_EVIDENCE, STRATEGY_MIXED,
+)
 
 STATUS_OK = "ok"
 STATUS_MISSING = "missing_required"
@@ -46,9 +49,6 @@ FALLBACK_ORDER = (
     FALLBACK_INTEGRITY,
 )
 
-STRATEGY_EVIDENCE = "evidence_remediation"
-STRATEGY_CONTEXT = "context_remediation"
-STRATEGY_MIXED = "mixed_remediation"
 
 SLICE_ADDRESS_TYPES = frozenset({
     context_packet.ADDRESS_FLAT_SLICE,
@@ -545,6 +545,11 @@ def _evaluate_address(conn: sqlite3.Connection,
                     conn, address.workflow_id, address.slice_id)
                 if ancestors:
                     dep_slice_ids = ancestors
+            # Direct + transitive upstream producers (V1 ancestry): verify
+            # context must carry evidence/candidates from every referenced
+            # upstream producer, not only direct dependencies.
+            dep_slice_ids = context_packet._transitive_upstream_slice_ids(
+                conn, address.workflow_id, address.slice_id, dep_slice_ids)
             try:
                 candidates = context_packet._verify_candidates(
                     conn, workflow_id=address.workflow_id,

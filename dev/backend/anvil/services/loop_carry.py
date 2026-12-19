@@ -19,6 +19,7 @@ import json
 import sqlite3
 
 from .. import config
+from ..util import hid as _hid
 from .memory_tiers import truncate_tokens
 
 BLOCK_NAME = "loop_carry"
@@ -26,9 +27,6 @@ _SOURCE_MAX_REFS = 3
 _SOURCE_REF_CHARS = 120
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def _json_list(value: object) -> list:

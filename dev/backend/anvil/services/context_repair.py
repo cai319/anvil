@@ -21,20 +21,16 @@ definition, or bypasses a human gate.
 """
 from __future__ import annotations
 
-import hashlib
 import sqlite3
 from typing import Any
 
-from .. import run_status
-from ..util import jdumps, jloads, now_iso
+from ..util import jdumps, jloads, now_iso, hid as _hid
 from . import (
-    context_preflight, cycle_split_plan, readiness, workflow_state, working_set,
+    canonical_steps, context_preflight, cycle_split_plan, readiness,
+    workflow_state, working_set,
 )
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def context_block_entries(pf: dict) -> list[dict]:
@@ -81,14 +77,7 @@ def compact_entries(entries: list[dict]) -> list[dict]:
 # ---- read helpers ----------------------------------------------------------
 
 
-def _workflow_row(conn: sqlite3.Connection, workflow_id: str) -> dict | None:
-    try:
-        row = conn.execute(
-            "SELECT id, task_id, definition_json FROM workflows WHERE id=?",
-            (workflow_id,)).fetchone()
-    except sqlite3.Error:
-        return None
-    return dict(row) if row is not None else None
+_workflow_row = canonical_steps.workflow_row
 
 
 def _definition(conn: sqlite3.Connection, workflow_id: str) -> dict:
@@ -121,35 +110,8 @@ def _cycle_row(conn: sqlite3.Connection, cycle_id: str | None) -> dict | None:
     return dict(row) if row is not None else None
 
 
-def _is_human_gate(row: dict | None) -> bool:
-    if not isinstance(row, dict):
-        return False
-    if int(row.get("gate") or 0):
-        return True
-    if str(row.get("kind") or "task") == "decision":
-        return True
-    if str(row.get("decision_authority") or "") == "human":
-        return True
-    return False
-
-
-def _has_active_run(conn: sqlite3.Connection, wid: str, sid: str) -> bool:
-    placeholders = run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
-    row = conn.execute(
-        f"SELECT 1 FROM runs WHERE workflow_id=? AND "
-        f"COALESCE(NULLIF(step_id,''), slice_key)=? "
-        f"AND status IN ({placeholders}) LIMIT 1",
-        (wid, sid, *run_status.ACTIVE_RUN_STATUSES)).fetchone()
-    if row is not None:
-        return True
-    slice_row = _slice_row(conn, wid, sid) or {}
-    run_id = str(slice_row.get("run_id") or "").strip()
-    if not run_id:
-        return False
-    run = conn.execute("SELECT status FROM runs WHERE id=?",
-                       (run_id,)).fetchone()
-    return run is not None and str(run["status"] or "") in (
-        run_status.ACTIVE_RUN_STATUSES)
+_is_human_gate = canonical_steps.is_human_gate
+_has_active_run = canonical_steps.has_active_run
 
 
 def _waiting_human_ids(conn: sqlite3.Connection, wid: str) -> set[str]:
