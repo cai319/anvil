@@ -25,7 +25,10 @@ import sqlite3
 from typing import Iterable
 
 from ..util import jloads
-from . import cycle_attention, rework_observability, slice_criteria
+from . import (
+    cycle_attention, remediation_read_model, rework_observability,
+    slice_criteria,
+)
 from . import slice_decisions
 from .slice_state import (
     DONE_STATUSES as STEP_DONE, aggregate_status, progress, select_slice_rows,
@@ -527,6 +530,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             group_order.append(group_key)
         grouped[group_key].append(item)
 
+    remediation_read_model.attach_slice_fields(conn, wid, slices)
     cycle_attention.annotate_slice_attention(slices)
     cycles: list[dict] = []
     for group_key in group_order:
@@ -574,6 +578,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "blocked_by": list(entry.get("blocked_by") or []),
             "phase": entry.get("phase"),
             **attention,
+            **remediation_read_model.aggregate_fields(items),
         })
 
     own_slices: dict[str, list[dict]] = {}
@@ -691,9 +696,13 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "pending_decision_count": sum(
                 1 for item in members if item["pending_decision_id"]),
             **attention,
+            **remediation_read_model.aggregate_fields(members),
         })
 
     workflow_attention = cycle_attention.workflow_metrics(cycles, loops)
+    remediation_fields = remediation_read_model.aggregate_fields(
+        [item for item in slices
+         if str(item.get("slice_kind") or "") != "loop_header"])
     return {
         "workflow_id": str(wf["id"]),
         "task_id": task_id,
@@ -701,6 +710,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         "cycles": cycles,
         "slices": slices,
         **workflow_attention,
+        **remediation_fields,
         **progress(
             [item["status"] for item in progress_items],
             ever_done=[item["ever_done"] for item in progress_items],

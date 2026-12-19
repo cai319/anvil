@@ -509,6 +509,16 @@ EVIDENCE_REMEDIATION_ENABLED = _env(
     "ANVIL_EVIDENCE_REMEDIATION_ENABLED", "1") != "0"
 EVIDENCE_REMEDIATION_MAX_ATTEMPTS = int(
     _env("ANVIL_EVIDENCE_REMEDIATION_MAX_ATTEMPTS", "1"))
+# #506: persisted automatic retry backoff for the escalation ladder. The
+# first scheduled wait is BASE; each further consecutive round multiplies by
+# FACTOR and is capped at MAX (never unbounded, never zero-tight-loop).
+EVIDENCE_REMEDIATION_BACKOFF_SECONDS = max(0.0, float(
+    _env("ANVIL_EVIDENCE_REMEDIATION_BACKOFF_SECONDS", "30")))
+EVIDENCE_REMEDIATION_BACKOFF_FACTOR = max(1.0, float(
+    _env("ANVIL_EVIDENCE_REMEDIATION_BACKOFF_FACTOR", "2")))
+EVIDENCE_REMEDIATION_MAX_BACKOFF_SECONDS = max(
+    EVIDENCE_REMEDIATION_BACKOFF_SECONDS,
+    float(_env("ANVIL_EVIDENCE_REMEDIATION_MAX_BACKOFF_SECONDS", "1800")))
 
 # v1.84 mention delivery outbox：调度器按退避唤醒未被请求内消费的投递。
 # 最多尝试次数与每次失败后的等待秒数（逗号分隔，缺省 30s/2m/10m）。

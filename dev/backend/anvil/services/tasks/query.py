@@ -13,7 +13,7 @@ from pathlib import Path
 from ... import run_status
 from ...util import ConflictError, jdumps, jloads, now_iso
 from .. import delegation_lineage, knowledge, knowledge_binding, repo_catalog
-from .. import task_workspace
+from .. import remediation_read_model, task_workspace
 from ._common import (NON_TERMINAL_TASK_STATUSES, TERMINAL_TASK_STATUSES,
                       _collect_changed_paths, _denied, _git_lines,
                       _ignore_patterns, _in_scope, _validate_task_repo)
@@ -206,6 +206,7 @@ def get(conn: sqlite3.Connection, tid: str) -> dict | None:
     # fields; ``tasks.status`` semantics stay untouched.
     from .. import wait_catalog
     d.update(wait_catalog.task_awaiting_human(conn, d).as_fields())
+    remediation_read_model.attach_task_fields(conn, [d])
     return d
 
 def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
@@ -353,6 +354,7 @@ def list_all(conn: sqlite3.Connection, status: str | None = None, assignee: str 
     # Batched so the lobby list path stays O(1) in queries (see human_wait).
     from .. import wait_catalog
     wait_catalog.attach_awaiting_human(conn, tasks)
+    remediation_read_model.attach_task_fields(conn, tasks)
     return knowledge_binding.attach_bindings(conn, tasks)
 
 
@@ -521,6 +523,7 @@ def list_page(conn: sqlite3.Connection, *, status: str | None = None,
     _attach_workspaces(conn, tasks)
     from .. import wait_catalog
     wait_catalog.attach_awaiting_human(conn, tasks)
+    remediation_read_model.attach_task_fields(conn, tasks)
     next_cursor = None
     if has_more and page_rows:
         oldest = page_rows[-1]

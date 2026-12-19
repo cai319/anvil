@@ -189,6 +189,11 @@ def _ordered(rows: Iterable[Any]) -> list[dict]:
 def _is_circuit_failure(row: dict) -> bool:
     if _status(row) != "failed":
         return False
+    # #506: automatic remediation Attempts are governed by their own strategy
+    # budget + capped backoff ladder. Their failures must not open a transient
+    # role backoff/circuit that blocks the scheduled next round.
+    if str(row.get("origin") or "") == "remediation":
+        return False
     fc = _failure_class(row)
     # Deterministic context/input failures are not transient platform faults:
     # retrying the same Slice cannot fix data; #505 evidence remediation or
@@ -369,8 +374,8 @@ def _load_task_history(conn: sqlite3.Connection | None, task_id: str,
         return []
     rows = conn.execute(
         "SELECT id, status, failure_class, failure_log_tail_ref, "
-        "recovery_exhausted, started_at, ended_at, role_slug, task_id "
-        "FROM runs WHERE task_id=? AND role_slug=? "
+        "recovery_exhausted, started_at, ended_at, role_slug, task_id, "
+        "origin FROM runs WHERE task_id=? AND role_slug=? "
         "ORDER BY COALESCE(ended_at, started_at) DESC, rowid DESC LIMIT ?",
         (task_id, role, _RUN_HISTORY_LIMIT)).fetchall()
     return [_row(r) for r in rows]
@@ -411,8 +416,8 @@ def _load_runtime_history(conn: sqlite3.Connection | None, runtime_id: str,
     placeholders = ",".join("?" * len(roles))
     rows = conn.execute(
         "SELECT id, status, failure_class, failure_log_tail_ref, "
-        "recovery_exhausted, started_at, ended_at, role_slug, task_id "
-        "FROM runs WHERE role_slug IN (" + placeholders + ") "
+        "recovery_exhausted, started_at, ended_at, role_slug, task_id, "
+        "origin FROM runs WHERE role_slug IN (" + placeholders + ") "
         "AND COALESCE(ended_at, started_at) >= ? "
         "ORDER BY COALESCE(ended_at, started_at) DESC, rowid DESC LIMIT ?",
         (*roles, since, _RUNTIME_HISTORY_LIMIT)).fetchall()

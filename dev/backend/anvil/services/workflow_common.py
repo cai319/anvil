@@ -12,7 +12,7 @@ from .. import config
 from ..status_vocab import STEP_DONE_STATUSES as STEP_DONE, WORKFLOW_STATUSES
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
-from . import leases, ledger, workflow_state
+from . import leases, ledger, remediation_read_model, workflow_state
 from .mention_intent import MentionContext
 
 # 保持原有 logger 名称，拆分不改变日志通道。
@@ -211,6 +211,7 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
         step.get("status") for step in d["steps"]
         if str(step.get("slice_kind") or "") != "loop_header"
     ]))
+    d.update(remediation_read_model.workflow_fields(conn, wid))
     return normalize_workflow_payload(d)
 
 
@@ -352,6 +353,7 @@ def _summary_steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
             "updated_at": d.get("updated_at") or "",
         })
         existing_summary_ids.add(sid)
+    remediation_read_model.attach_slice_fields(conn, wid, out)
     from . import readiness
     role_busy = {
         str(step.get("role_slug") or "")
@@ -404,6 +406,7 @@ def get_summary(conn: sqlite3.Connection, wid: str) -> dict | None:
         step.get("status") for step in steps
         if str(step.get("slice_kind") or "") != "loop_header"
     ]))
+    d.update(remediation_read_model.workflow_fields(conn, wid))
     return d
 
 
@@ -569,6 +572,7 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
     # #469: pending steps carry the single readiness verdict. This stays
     # computed from the already-loaded rows (no extra query per step); active
     # run occupancy is added by explain_dispatch / read models.
+    remediation_read_model.attach_slice_fields(conn, wid, out)
     from . import readiness
     role_busy = {
         str(step.get("role_slug") or "")

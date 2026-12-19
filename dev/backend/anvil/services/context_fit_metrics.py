@@ -9,7 +9,7 @@ from collections import Counter
 from datetime import datetime
 
 from ..util import jloads
-from . import context_fit, planning_feedback
+from . import context_fit, planning_feedback, remediation_read_model
 
 
 def _as_int(value, default: int = 0) -> int:
@@ -151,6 +151,8 @@ def summary(conn: sqlite3.Connection, *, task_id: str | None = None) -> dict:
             "rate": _rate(repeated_n, total_groups_n),
         },
         "planning_feedback": planning_feedback.summary(
+            conn, task_id=task_id),
+        "evidence_remediation": remediation_read_model.fallback_metrics(
             conn, task_id=task_id),
         "resolution": _resolution_seconds(conn, task_id),
     }

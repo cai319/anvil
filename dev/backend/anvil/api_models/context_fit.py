@@ -42,6 +42,7 @@ class ContextFitMetricsOut(ApiModel):
     cost: dict = Field(default_factory=dict)
     recurrence: dict = Field(default_factory=dict)
     planning_feedback: dict = Field(default_factory=dict)
+    evidence_remediation: dict = Field(default_factory=dict)
     resolution: dict = Field(default_factory=dict)
 
 
