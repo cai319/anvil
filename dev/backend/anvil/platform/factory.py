@@ -9,7 +9,10 @@ from .sandbox_manager import SandboxProcessManager
 
 def _make() -> tuple[ProcessManager, CredentialStore]:
     system = platform.system()
-    if system == "Darwin":
+    if system in ("Darwin", "Linux"):
+        # The POSIX process manager (own process group + ``ps`` liveness probe)
+        # works on Linux too; the credential store falls back to the file store
+        # when the macOS ``security`` command is unavailable.
         from .darwin import DarwinCredentialStore, DarwinProcessManager
 
         return SandboxProcessManager(DarwinProcessManager()), DarwinCredentialStore()

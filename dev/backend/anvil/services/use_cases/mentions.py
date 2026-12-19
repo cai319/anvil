@@ -298,9 +298,15 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
     target = "human" if "human" in recipients else recipients[0]
     message = services.mentions.strip_leading_mentions(
         conn, str(data.get("message") or ""), recipients)
-    reject_placeholder_message(
-        (principal.role if principal else None) or "human", message,
-        channel="mention")
+    has_blocker = any(
+        data.get(key) is not None
+        for key in ("blocker", "blocker_escalation", "escalation"))
+    if not has_blocker:
+        # Structured blocker escalations may omit a chat body; only plain
+        # agent mentions must carry substantive text.
+        reject_placeholder_message(
+            (principal.role if principal else None) or "human", message,
+            channel="mention")
     source_ctx = auth_run_context(conn, principal, tid)
     # v1.8x #227：公开输入是 cycle_id / slice_id（legacy 输入已在上方 422 拒绝）。
     explicit_slice = str(data.get("cycle_id") or "").strip() or None
