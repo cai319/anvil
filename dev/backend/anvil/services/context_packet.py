@@ -892,16 +892,53 @@ def _split_plan(conn: sqlite3.Connection, cycle: dict | None) -> dict | None:
     return dict(row) if row is not None else None
 
 
-def _candidate(conn: sqlite3.Connection, *, workflow_id: str | None,
-               slice_id: str | None) -> dict | None:
+def _verify_candidates(conn: sqlite3.Connection, *,
+                       workflow_id: str | None,
+                       slice_id: str | None,
+                       dependency_ids: list[str]) -> list[dict]:
+    """Candidate versions a Verify Slice verifies: its own, then deps'.
+
+    Implementer Slices own the submitted candidates; the Verify Slice itself
+    usually has no candidate row.  Resolve candidates from the explicit
+    dependency Slices first while preserving the legacy self/workflow-wide
+    fallback.
+    """
+    ordered_ids = [
+        sid for sid in dict.fromkeys(
+            [str(slice_id or ""),
+             *(str(dep or "") for dep in dependency_ids or [])])
+        if sid
+    ]
+    if not ordered_ids:
+        return []
+    marks = ",".join("?" for _ in ordered_ids)
+    if workflow_id:
+        rows = conn.execute(
+            f"SELECT * FROM candidate_versions WHERE workflow_id=? "
+            f"AND slice_id IN ({marks}) "
+            "ORDER BY created_at DESC, candidate_version_id DESC",
+            (workflow_id, *ordered_ids)).fetchall()
+    else:
+        rows = conn.execute(
+            f"SELECT * FROM candidate_versions WHERE workflow_id IS NULL "
+            f"AND slice_id IN ({marks}) "
+            "ORDER BY created_at DESC, candidate_version_id DESC",
+            ordered_ids).fetchall()
+    by_slice: dict[str, list[dict]] = {}
+    for row in rows:
+        by_slice.setdefault(str(row["slice_id"] or ""), []).append(dict(row))
+    ordered = [item for sid in ordered_ids for item in by_slice.get(sid, [])]
+    if ordered:
+        return ordered
+    # Workflow-wide candidate when no per-Slice candidate exists.
     row = conn.execute(
         "SELECT * FROM candidate_versions WHERE "
         "(workflow_id=? OR workflow_id IS NULL) "
-        "AND (slice_id=? OR slice_id IS NULL) "
-        "ORDER BY (slice_id=?) DESC, (workflow_id=?) DESC, created_at DESC "
+        "AND slice_id IS NULL "
+        "ORDER BY (workflow_id=?) DESC, created_at DESC "
         "LIMIT 1",
-        (workflow_id, slice_id, slice_id, workflow_id)).fetchone()
-    return dict(row) if row is not None else None
+        (workflow_id, workflow_id)).fetchone()
+    return [dict(row)] if row is not None else []
 
 
 def _agent_evidence(conn: sqlite3.Connection, *,
@@ -1185,20 +1222,28 @@ def _render_working_set(conn: sqlite3.Connection, version: str | None, *,
     return "\n".join(lines)
 
 
-def _render_candidate(candidate: dict | None, ref: str | None) -> str:
-    if candidate is None and not ref:
-        return ""
+def _render_candidate(candidates: list[dict] | None, ref: str | None) -> str:
+    candidates = list(candidates or [])
     lines = ["## Candidate Version"]
-    if candidate:
-        lines.append(f"- candidate_version_id：{candidate.get('candidate_version_id')}")
-        lines.append(f"- kind：{candidate.get('kind')}")
-        lines.append(f"- ref：{candidate.get('ref')}")
-        if candidate.get("digest"):
-            lines.append(f"- digest：{candidate['digest']}")
-        if candidate.get("manifest_digest"):
-            lines.append(f"- manifest_digest：{candidate['manifest_digest']}")
+    if candidates:
+        for index, candidate in enumerate(candidates):
+            if index:
+                lines.append("-")
+            lines.append(
+                f"- candidate_version_id：{candidate.get('candidate_version_id')}")
+            if candidate.get("slice_id"):
+                lines.append(f"- slice_id：{candidate['slice_id']}")
+            lines.append(f"- kind：{candidate.get('kind')}")
+            lines.append(f"- ref：{candidate.get('ref')}")
+            if candidate.get("digest"):
+                lines.append(f"- digest：{candidate['digest']}")
+            if candidate.get("manifest_digest"):
+                lines.append(f"- manifest_digest：{candidate['manifest_digest']}")
     elif ref:
         lines.append(f"- ref：{ref}")
+    else:
+        lines.append(
+            "- （上游 Slice 未提交不可变候选版本；验证基于其提交证据与验收规则进行）")
     return "\n".join(lines)
 
 
@@ -1221,7 +1266,9 @@ def _render_agent_evidence(evidence: list[dict]) -> str:
         return "\n".join(lines)
     for item in evidence:
         payload = jloads(item.get("payload_json"), [])
-        lines.append(f"- {item.get('evidence_id')}："
+        slice_label = (f"（slice {item.get('slice_id')}）"
+                       if item.get("slice_id") else "")
+        lines.append(f"- {item.get('evidence_id')}{slice_label}："
                      + json.dumps(payload, ensure_ascii=False)[:600])
     return "\n".join(lines)
 
@@ -1798,29 +1845,39 @@ def build_context_packet(
             source=address.slice_id))
 
     elif address.address_type == ADDRESS_VERIFY_SLICE:
-        candidate = _candidate(
-            conn, workflow_id=address.workflow_id, slice_id=address.slice_id)
-        candidate_ref = (
-            candidate_ref or (candidate or {}).get("ref"))
-        candidate_text = _render_candidate(candidate, candidate_ref)
-        if candidate_text:
-            blocks.append(_Block(
-                "candidate_version", candidate_text, required=True,
-                kind="candidate_version", scope="slice",
-                source=(candidate or {}).get("candidate_version_id")
-                or candidate_ref,
-                version=(candidate or {}).get("ref"),
-                digest=(candidate or {}).get("digest")))
-        else:
-            missing.append("candidate_version")
+        dep_slice_ids = [
+            str(dep.get("slice_id") or "")
+            for dep in deps
+            if not dep.get("missing") and str(dep.get("slice_id") or "")
+        ]
+        candidates = _verify_candidates(
+            conn, workflow_id=address.workflow_id,
+            slice_id=address.slice_id, dependency_ids=dep_slice_ids)
+        primary_candidate = candidates[0] if candidates else None
+        candidate_ref = candidate_ref or (
+            str(primary_candidate.get("ref") or "")
+            if primary_candidate else "")
+        blocks.append(_Block(
+            "candidate_version",
+            _render_candidate(candidates, candidate_ref or None),
+            required=True, kind="candidate_version", scope="slice",
+            source=(primary_candidate or {}).get("candidate_version_id")
+            or candidate_ref or address.slice_id,
+            version=(primary_candidate or {}).get("ref") or candidate_ref or None,
+            digest=(primary_candidate or {}).get("digest")))
         blocks.append(_Block(
             "acceptance_rules", _render_acceptance_rules(slice_row, cycle),
             required=True, kind="acceptance_rules", scope="slice",
             source=address.slice_id,
             version=str((slice_row or {}).get("updated_at") or "") or None))
-        evidence = _agent_evidence_batch(
-            conn, workflow_id=address.workflow_id,
-            slice_ids=[address.slice_id]).get(address.slice_id or "", [])
+        evidence_ids = [address.slice_id or "", *dep_slice_ids]
+        evidence_by_slice = _agent_evidence_batch(
+            conn, workflow_id=address.workflow_id, slice_ids=evidence_ids)
+        evidence = [
+            item for sid in dict.fromkeys(evidence_ids) if sid
+            for item in evidence_by_slice.get(sid, [])
+            if jloads(item.get("payload_json"), [])
+        ]
         if evidence:
             blocks.append(_Block(
                 "agent_evidence", _render_agent_evidence(evidence),
@@ -1837,8 +1894,9 @@ def build_context_packet(
             kind="prior_findings", scope="task", source=address.task_id,
             version=str(findings[0].get("created_at") or "")
             if findings and findings[0].get("created_at") else None))
-        if candidate:
-            candidate_ref = candidate_ref or candidate.get("candidate_version_id")
+        if primary_candidate and not candidate_ref:
+            candidate_ref = str(
+                primary_candidate.get("candidate_version_id") or "") or None
 
     elif address.address_type == ADDRESS_TASK_CLARIFY:
         from . import clarification, planning
