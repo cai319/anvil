@@ -679,3 +679,96 @@ def test_fallback_metrics_expose_trigger_rate_and_source_distribution(conn):
     summary = context_fit_metrics.summary(conn, task_id="T1")
     assert summary["evidence_remediation"]["total"] == 1
     assert summary["evidence_remediation"]["by_origin"]["legacy"] == 1
+
+
+# ---- escalation scope regressions (no successful-step rollback) -----------
+
+
+def test_expansion_does_not_rerun_non_evidence_planning_ancestor(conn):
+    """L2 must not pull a plan_slices root (empty contract) into evidence
+    remediation: otherwise its downstream closure resets every cycle."""
+    definition = {
+        "weight": "light",
+        "steps": [
+            {"id": "P", "title": "项目盘点与切片计划", "role": "dev",
+             "kind": "plan_slices", "depends_on": [], "acceptance": ["计划完成"]},
+            {"id": "A", "title": "审计", "role": "dev",
+             "depends_on": ["P"], "acceptance": ["审计完成"]},
+            {"id": "V", "title": "独立验证", "role": "qa",
+             "depends_on": ["A"], "acceptance": ["验证完成"]},
+        ],
+    }
+    wf = wf_service.create_workflow(
+        conn, "T1", definition, enforce_evidence_contracts=False)
+    _approve(conn, wf["id"], "P", summary="计划已完成")
+    _approve(conn, wf["id"], "A", summary="审计原摘要")
+    starter = _starter(conn, wf["id"])
+
+    first = remed.scan_workflows(conn, starter=starter)
+    assert first["started"]
+    assert [call["slice_id"] for call in starter.calls] == ["A"]
+    _finish_attempt_failed(conn, wf["id"], "A")
+
+    second = remed.scan_workflows(conn, starter=starter)
+    assert second["budget_exhausted"]
+    assert second["escalated"]
+    state = remed.active_for_workflow(conn, wf["id"])[0]
+    assert state["strategy"] == remed.STRATEGY_EXPANDED
+    assert int(state["strategy_level"]) == 2
+    assert set(state["target_slice_ids"]) == {"A"}
+    assert list(state.get("expanded_slice_ids") or []) == []
+    slices = _slices(conn, wf["id"])
+    assert slices["P"]["status"] == "approved"
+    assert slices["P"]["last_cause"] != "evidence_remediation"
+    assert "evidence_remediation" not in (slices["P"]["feedback"] or "")
+    assert slices["A"]["status"] == "pending"
+    assert slices["V"]["status"] == "pending"
+    assert all(call["slice_id"] != "P" for call in starter.calls)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM runs WHERE workflow_id=? AND step_id='P'",
+        (wf["id"],)).fetchone()[0] == 0
+
+
+def test_escalation_drops_target_that_already_succeeded(conn):
+    """One upstream audit finishing its remediation must not be rerun when a
+    sibling target fails and the round escalates."""
+    from anvil.db.v18x_evidence import (
+        shadow_agent_evidence, shadow_candidate_version,
+    )
+    wf = wf_service.create_workflow(
+        conn, "T1", _two_upstream(), enforce_evidence_contracts=False)
+    _approve(conn, wf["id"], "A", summary="done-a")
+    _approve(conn, wf["id"], "B", summary="done-b")
+    starter = _starter(conn, wf["id"])
+    remed.scan_workflows(conn, starter=starter)
+    assert {call["slice_id"] for call in starter.calls} == {"A", "B"}
+
+    stamp = now_iso()
+    workflow_state.transition_step(
+        conn, wf["id"], "A", "approved", from_statuses=("running",),
+        fields={"ended_at": stamp, "summary": "A 证据补齐完成"}, now=stamp)
+    shadow_agent_evidence(
+        conn, task_id="T1", workflow_id=wf["id"], slice_id="A",
+        payload=[{"kind": "file", "ref": "reports/audit-a.md",
+                  "requirement_id": "E1"}],
+        submitted_at=stamp)
+    shadow_candidate_version(
+        conn, workflow_id=wf["id"], slice_id="A", kind="artifact",
+        ref="artifact:" + "a" * 64, digest="a" * 64, created_at=stamp)
+    conn.commit()
+    _finish_attempt_failed(conn, wf["id"], "B")
+
+    report = remed.scan_workflows(conn, starter=starter)
+    assert report["budget_exhausted"]
+    assert report["escalated"]
+    state = remed.active_for_workflow(conn, wf["id"])[0]
+    assert state["strategy"] == remed.STRATEGY_EXPANDED
+    assert set(state["target_slice_ids"]) == {"B"}
+    slices = _slices(conn, wf["id"])
+    assert slices["A"]["status"] == "approved"
+    assert slices["B"]["status"] == "pending"
+    assert slices["V"]["status"] == "pending"
+    assert len([call for call in starter.calls if call["slice_id"] == "A"]) == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM runs WHERE workflow_id=? AND step_id='A'",
+        (wf["id"],)).fetchone()[0] == 1

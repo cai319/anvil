@@ -394,9 +394,29 @@ def _contract_details(conn: sqlite3.Connection, wid: str,
     return sources, target_contracts, consumers
 
 
+def _is_evidence_producer(conn: sqlite3.Connection, wid: str,
+                          slice_id: str) -> bool:
+    """Whether a Slice has an evidence contract/requirement to re-emit.
+
+    Structural ancestors (for example a ``plan_slices`` root with no
+    requirements and no consumers) are upstream dependencies in the graph but
+    not evidence producers; escalating an evidence gap must not rerun them.
+    """
+    try:
+        contract = evidence_contract.runtime_slice_contract(conn, wid, slice_id)
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(contract, dict):
+        return False
+    return bool(contract.get("requirements")) or bool(
+        contract.get("evidence_required"))
+
+
 def _expansion_targets(conn: sqlite3.Connection, wid: str,
                        consuming_slice_id: str,
-                       base_target_ids: list[str]) -> tuple[list[str], list[str]]:
+                       base_target_ids: list[str],
+                       *, require_evidence_producer: bool = False
+                       ) -> tuple[list[str], list[str]]:
     """Widen targets to their explicit upstream dependency closure (#506 L2)."""
     try:
         units, normalized, by_id, edges, order = _normalized_graph(conn, wid)
@@ -427,9 +447,66 @@ def _expansion_targets(conn: sqlite3.Connection, wid: str,
                 continue
             if aid in waiting:
                 continue
+            if require_evidence_producer and not _is_evidence_producer(
+                    conn, wid, aid):
+                continue
             expanded.append(aid)
             added.append(aid)
     return expanded, added
+
+
+def _remaining_target_ids(conn: sqlite3.Connection, wid: str,
+                          consuming_row: dict, pf: dict,
+                          fallback_targets: list[str]) -> list[str]:
+    """Targets still referenced by the fresh preflight missing entries.
+
+    An escalated round must not rebuild the stale target list: targets whose
+    evidence gap is already resolved (for example one of two upstream audit
+    Slices finished its remediation Attempt) are dropped, while failed
+    targets stay so their cold-session retry can proceed.
+    """
+    slice_id = str(consuming_row.get("slice_id")
+                   or consuming_row.get("step_id") or "")
+    evidence_entries = _evidence_entries(pf)
+    context_entries = _context_entries(pf)
+    entries = [*evidence_entries, *context_entries]
+    if not entries:
+        return list(fallback_targets or [])
+    ids: list[str] = []
+    for entry in entries:
+        source_sid = str(entry.get("source_slice_id") or "")
+        if source_sid and source_sid != slice_id and source_sid not in ids:
+            ids.append(source_sid)
+        for tid in entry.get("target_slice_ids") or []:
+            tid = str(tid or "")
+            if tid and tid != slice_id and tid not in ids:
+                ids.append(tid)
+    try:
+        _units, _normalized, by_id, edges, _order = _normalized_graph(conn, wid)
+    except Exception:  # noqa: BLE001
+        return list(fallback_targets or [])
+    evidence_blocks = {
+        str(entry.get("name") or entry.get("block") or "")
+        for entry in evidence_entries}
+    if not ids and evidence_blocks & {"agent_evidence", "candidate_version"}:
+        for dep in edges.get(slice_id, []):
+            if dep in by_id and dep != slice_id and dep not in ids:
+                ids.append(dep)
+    if context_entries:
+        try:
+            for tid in context_repair.rerun_targets(
+                    conn, wid, consuming_row, context_entries):
+                tid = str(tid or "")
+                if tid and tid != slice_id and tid not in ids:
+                    ids.append(tid)
+        except Exception:  # noqa: BLE001
+            pass
+    if not ids:
+        return list(fallback_targets or [])
+    ancestors = _ancestors(slice_id, edges)
+    kept = [sid for sid in ids
+            if sid in ancestors and _raw_slice(conn, wid, sid) is not None]
+    return kept or list(fallback_targets or [])
 
 
 def _with_expanded_targets(conn: sqlite3.Connection, wf: dict,
@@ -441,10 +518,12 @@ def _with_expanded_targets(conn: sqlite3.Connection, wf: dict,
     consuming = _slice_coords(conn, wid, consuming_row)
     base = list(base_targets if base_targets is not None
                 else (payload.get("target_slice_ids") or []))
+    strategy = str(payload.get("strategy") or STRATEGY)
     expanded, added = (
         _expansion_targets(
             conn, wid, str(consuming_row.get("slice_id")
-                           or consuming_row.get("step_id") or ""), base)
+                           or consuming_row.get("step_id") or ""), base,
+            require_evidence_producer=not strategy.startswith("context"))
         if expand else (list(dict.fromkeys(base)), []))
     if not expanded:
         return dict(payload)
@@ -1805,8 +1884,8 @@ def _budget_exhausted_result(conn: sqlite3.Connection, wf: dict, payload: dict,
         (existing or {}).get("strategy") or base.get("strategy") or STRATEGY)
     exhausted_level = strategy_level(exhausted_strategy)
     exhausted_targets = list(
-        (existing or {}).get("target_slice_ids")
-        or base.get("target_slice_ids") or [])
+        base.get("target_slice_ids")
+        or (existing or {}).get("target_slice_ids") or [])
     round_exhausted = int(
         (existing or {}).get("round") or base.get("round") or 1)
     attempt_no = int(
@@ -2067,6 +2146,8 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
             payload, _skip = _plan_payload(
                 conn, wf, consuming_row, pf, trigger=trigger, now=stamp,
                 allow_running_slice=allow_running_slice)
+            fresh_targets = _remaining_target_ids(
+                conn, wid, consuming_row, pf, active_targets)
             base_payload = payload or {
                 "remediation_id": active.get("remediation_id"),
                 "task_id": task_id,
@@ -2076,13 +2157,16 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
                 "missing_key": active.get("missing_key"),
                 "missing_requirements": active.get("missing_requirements") or [],
                 "missing_blocks": active.get("missing_blocks") or [],
-                "source_slice_ids": active.get("source_slice_ids") or [],
-                "target_slice_ids": active_targets,
+                "source_slice_ids": fresh_targets,
+                "target_slice_ids": fresh_targets,
                 "closure_slice_ids": active.get("closure_slice_ids") or [],
                 "fallback_origin": active.get("fallback_origin"),
                 "strategy": active_strategy,
                 "now": stamp,
             }
+            if payload is not None:
+                base_payload["target_slice_ids"] = fresh_targets
+                base_payload["source_slice_ids"] = fresh_targets
             return _budget_exhausted_result(
                 conn, wf, base_payload, base_payload.get("consuming") or {},
                 existing=active, now=stamp, trigger=trigger,
@@ -2141,9 +2225,10 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
             payload["remediation_id"] = existing.get("remediation_id")
             payload["strategy"] = strategy
             payload["strategy_level"] = level
-            base_targets = list(
-                existing.get("target_slice_ids")
-                or payload.get("target_slice_ids") or [])
+            base_targets = _remaining_target_ids(
+                conn, wid, consuming_row, pf,
+                list(existing.get("target_slice_ids")
+                     or payload.get("target_slice_ids") or []))
             payload = _with_expanded_targets(
                 conn, wf, consuming_row, payload,
                 base_targets=base_targets, expand=(level >= 2))
@@ -2190,9 +2275,10 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
             payload["remediation_id"] = existing.get("remediation_id")
             payload["strategy"] = strategy
             payload["strategy_level"] = level
-            base_targets = list(
-                existing.get("target_slice_ids")
-                or payload.get("target_slice_ids") or [])
+            base_targets = _remaining_target_ids(
+                conn, wid, consuming_row, pf,
+                list(existing.get("target_slice_ids")
+                     or payload.get("target_slice_ids") or []))
             payload = _with_expanded_targets(
                 conn, wf, consuming_row, payload,
                 base_targets=base_targets, expand=(level >= 2))
