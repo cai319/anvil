@@ -34,23 +34,40 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from datetime import timedelta
 from typing import Any
 
 from .. import config, run_status
 from ..db.v18x_evidence_remediation import ensure_evidence_remediation_expand
-from ..util import ConflictError, jdumps, jloads, now_iso
+from ..util import (
+    ConflictError, jdumps, jloads, now_iso, now_utc, parse_utc,
+)
 from . import (
     canonical_steps, context_packet, context_preflight, evidence_contract,
     failure_taxonomy, leases, ledger, readiness, step_recovery, workflow_state,
 )
 
 STRATEGY = context_preflight.STRATEGY_EVIDENCE
+# #506 escalation ladder: L1 same-Slice target Attempt -> L2 expanded to the
+# target's upstream dependency closure / earlier producers (cold session +
+# strengthened handoff) -> L3 persisted capped exponential backoff retries.
+STRATEGY_EXPANDED = "evidence_remediation_expanded"
+STRATEGY_BACKOFF = "evidence_remediation_backoff"
+STRATEGY_LEVELS: dict[str, int] = {
+    STRATEGY: 1, STRATEGY_EXPANDED: 2, STRATEGY_BACKOFF: 3,
+}
+STRATEGY_ORDER: tuple[str, ...] = (
+    STRATEGY, STRATEGY_EXPANDED, STRATEGY_BACKOFF,
+)
 CAUSE = step_recovery.EVIDENCE_REMEDIATION
 FRESH_WITH_HANDOFF = "fresh_with_handoff"
 RUN_ORIGIN = "remediation"
 
 EVENT_STARTED = "evidence.remediation.started"
 EVENT_ATTEMPT = "evidence.remediation.attempt"
+EVENT_ESCALATED = "evidence.remediation.escalated"
+EVENT_SCHEDULED = "evidence.remediation.scheduled"
+EVENT_ROUND_EXHAUSTED = "evidence.remediation.round_exhausted"
 EVENT_COMPLETED = "evidence.remediation.completed"
 
 STATUS_STARTED = "started"
@@ -60,6 +77,7 @@ STATUS_BUDGET_EXHAUSTED = "budget_exhausted"
 STATUS_EXHAUSTED = "exhausted"
 STATUS_FAILED = "failed"
 ACTIVE_STATUSES = (STATUS_STARTED, STATUS_ATTEMPT_STARTED)
+SCHEDULED_STATUSES = (STATUS_BUDGET_EXHAUSTED, STATUS_EXHAUSTED)
 SOURCE_DONE_STATUSES = ("approved", "skipped", "done")
 HUMAN_GATE_KINDS = ("decision", "plan_slices", "split_plan")
 
@@ -79,6 +97,84 @@ def max_attempts() -> int:
             config, "EVIDENCE_REMEDIATION_MAX_ATTEMPTS", 1)))
     except (TypeError, ValueError):
         return 1
+
+
+def strategy_level(strategy: str | None) -> int:
+    name = str(strategy or STRATEGY)
+    if name in STRATEGY_LEVELS:
+        return STRATEGY_LEVELS[name]
+    # Context/mixed remediation rows reuse the same engine; infer a level
+    # from a ``..._expanded`` / ``..._backoff`` suffix when present.
+    if name.endswith("_backoff"):
+        return 3
+    if name.endswith("_expanded"):
+        return 2
+    return 1
+
+
+def strategy_for_level(level: int, *, base: str = STRATEGY) -> str:
+    if level >= 3:
+        return f"{base}_backoff" if base == STRATEGY else STRATEGY_BACKOFF
+    if level == 2:
+        return f"{base}_expanded" if base == STRATEGY else STRATEGY_EXPANDED
+    return base
+
+
+def next_strategy(strategy: str | None) -> tuple[str, int]:
+    """Next escalation rung: L1 -> L2 expanded -> L3 backoff (stays L3)."""
+    base = str(strategy or STRATEGY)
+    level = strategy_level(base)
+    if base in (STRATEGY, STRATEGY_EXPANDED, STRATEGY_BACKOFF):
+        return STRATEGY_ORDER[min(level, 2)], min(level + 1, 3)
+    if level >= 3:
+        return base, 3
+    if level == 2:
+        return f"{base.rsplit('_expanded', 1)[0]}_backoff", 3
+    return f"{base}_expanded", 2
+
+
+def backoff_seconds(attempt: int) -> float:
+    """Capped exponential backoff delay for the N-th scheduled retry."""
+    try:
+        base = max(0.0, float(getattr(
+            config, "EVIDENCE_REMEDIATION_BACKOFF_SECONDS", 30.0)))
+    except (TypeError, ValueError):
+        base = 30.0
+    try:
+        cap = max(base, float(getattr(
+            config, "EVIDENCE_REMEDIATION_MAX_BACKOFF_SECONDS", 1800.0)))
+    except (TypeError, ValueError):
+        cap = max(base, 1800.0)
+    try:
+        factor = max(1.0, float(getattr(
+            config, "EVIDENCE_REMEDIATION_BACKOFF_FACTOR", 2.0)))
+    except (TypeError, ValueError):
+        factor = 2.0
+    exponent = max(0, int(attempt) - 1)
+    try:
+        delay = base * (factor ** exponent)
+    except OverflowError:
+        delay = cap
+    return min(cap, delay)
+
+
+def _add_seconds(now: str | None, seconds: float) -> str:
+    base = parse_utc(now) if now else None
+    if base is None:
+        base = parse_utc(now_iso()) or now_utc()
+    return (base + timedelta(seconds=max(0.0, float(seconds)))).isoformat()
+
+
+def _is_due(now: str | None, next_at: str | None) -> bool:
+    if not next_at:
+        return True
+    due = parse_utc(next_at)
+    if due is None:
+        return True
+    current = parse_utc(now) if now else None
+    if current is None:
+        current = parse_utc(now_iso()) or now_utc()
+    return current >= due
 
 
 def _ensure(conn: sqlite3.Connection) -> None:
@@ -304,6 +400,137 @@ def _missing_key(payload: dict) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
+def _contract_details(conn: sqlite3.Connection, wid: str,
+                      target_ids: list[str], consuming_coords: dict
+                      ) -> tuple[list[dict], dict[str, dict], list[dict]]:
+    """Build source coordinates, runtime contracts and consumers for targets."""
+    sources: list[dict] = []
+    target_contracts: dict[str, dict] = {}
+    for tid in target_ids:
+        row = _raw_slice(conn, wid, tid)
+        if row is None:
+            continue
+        coords = _slice_coords(conn, wid, row)
+        try:
+            contract = evidence_contract.runtime_slice_contract(conn, wid, tid)
+        except Exception:  # noqa: BLE001
+            contract = None
+        if isinstance(contract, dict):
+            coords["contract_origin"] = contract.get("origin")
+            coords["contract_compat"] = bool(contract.get("compat"))
+            target_contracts[tid] = {
+                "contract": contract,
+                "compat": bool(contract.get("compat")),
+                "reconstructed": bool(contract.get("compat")),
+                "render": context_packet._render_evidence_contract(contract),
+            }
+        sources.append(coords)
+    consumers: list[dict] = [consuming_coords] if consuming_coords else []
+    known_consumers = {
+        str(consuming_coords.get("slice_id") or "")} if consuming_coords else set()
+    for contract_info in target_contracts.values():
+        for cid in (contract_info.get("contract") or {}).get("consumers") or []:
+            cid = str(cid or "")
+            if not cid or cid in known_consumers:
+                continue
+            crow = _raw_slice(conn, wid, cid)
+            if crow is None:
+                continue
+            known_consumers.add(cid)
+            consumers.append(_slice_coords(conn, wid, crow))
+    return sources, target_contracts, consumers
+
+
+def _expansion_targets(conn: sqlite3.Connection, wid: str,
+                       consuming_slice_id: str,
+                       base_target_ids: list[str]) -> tuple[list[str], list[str]]:
+    """Widen targets to their explicit upstream dependency closure (#506 L2)."""
+    try:
+        units, normalized, by_id, edges, order = _normalized_graph(conn, wid)
+    except Exception:  # noqa: BLE001
+        return list(base_target_ids), []
+    try:
+        waiting = readiness.awaiting_human_ids(conn, wid, normalized)
+    except Exception:  # noqa: BLE001
+        waiting = set()
+    order_index = {sid: idx for idx, sid in enumerate(by_id)}
+    expanded = list(dict.fromkeys(str(x) for x in base_target_ids if x))
+    added: list[str] = []
+    for tid in list(expanded):
+        ancestors = sorted(
+            _ancestors(tid, edges),
+            key=lambda sid: order_index.get(sid, len(order_index)))
+        for aid in ancestors:
+            if aid == consuming_slice_id or aid in expanded:
+                continue
+            row = _raw_slice(conn, wid, aid)
+            if row is None:
+                continue
+            if _slice_status(row) not in SOURCE_DONE_STATUSES:
+                continue
+            if _has_active_run(conn, wid, aid):
+                continue
+            if _is_human_gate(row):
+                continue
+            if aid in waiting:
+                continue
+            expanded.append(aid)
+            added.append(aid)
+    return expanded, added
+
+
+def _with_expanded_targets(conn: sqlite3.Connection, wf: dict,
+                           consuming_row: dict, payload: dict,
+                           *, base_targets: list[str] | None = None,
+                           expand: bool = True) -> dict:
+    """Return a copy of ``payload`` widened to the target dependency closure."""
+    wid = str(wf["id"])
+    consuming = _slice_coords(conn, wid, consuming_row)
+    base = list(base_targets if base_targets is not None
+                else (payload.get("target_slice_ids") or []))
+    expanded, added = (
+        _expansion_targets(
+            conn, wid, str(consuming_row.get("slice_id")
+                           or consuming_row.get("step_id") or ""), base)
+        if expand else (list(dict.fromkeys(base)), []))
+    if not expanded:
+        return dict(payload)
+    out = dict(payload)
+    out["target_slice_ids"] = expanded
+    out["source_slice_ids"] = list(expanded)
+    out["expanded_slice_ids"] = list(added)
+    try:
+        units, _normalized, by_id, _edges, order = _normalized_graph(conn, wid)
+    except Exception:  # noqa: BLE001
+        units, by_id, order = [], {}, []
+    if units:
+        descendants = readiness.downstream_ids(
+            units, expanded, cycle_order=order, include_lane=False)
+        closure = [sid for sid in descendants if sid in by_id]
+    else:
+        closure = []
+    consuming_sid = str(consuming_row.get("slice_id")
+                        or consuming_row.get("step_id") or "")
+    if consuming_sid and consuming_sid in by_id and consuming_sid not in closure:
+        closure.append(consuming_sid)
+    out["closure_slice_ids"] = closure
+    out["reset_slice_ids"] = list(dict.fromkeys([*expanded, *closure]))
+    sources, target_contracts, consumers = _contract_details(
+        conn, wid, expanded, consuming)
+    out["sources"] = sources
+    out["consumers"] = consumers
+    out["target_contracts"] = target_contracts
+    out["consuming"] = consuming
+    out["reconstructed_contract"] = {
+        tid: info.get("contract")
+        for tid, info in target_contracts.items()
+        if info.get("reconstructed")}
+    out["candidate_policies"] = {
+        tid: (info.get("contract") or {}).get("candidate_policy")
+        for tid, info in target_contracts.items()}
+    return out
+
+
 def _plan_payload(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
                   pf: dict, *, trigger: str, now: str,
                   allow_running_slice: str | None = None
@@ -497,15 +724,41 @@ def _plan_payload(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
 
 def render_handoff(payload: dict) -> str:
     """Render the structured evidence-remediation handoff for the role."""
+    strategy = str(payload.get("strategy") or STRATEGY)
+    level = int(payload.get("strategy_level") or strategy_level(strategy))
     lines = [
         f"## 自动证据补齐交接（evidence_remediation，第 {payload.get('round') or 1} 轮）",
         f"- remediation_id：{payload.get('remediation_id') or '-'}",
-        f"- 策略：evidence_remediation；fallback_origin："
+        f"- 策略：{strategy}（L{level}）；fallback_origin："
         f"{payload.get('fallback_origin') or 'legacy'}；trigger："
         f"{payload.get('trigger') or 'scan'}",
         f"- 工作流：{payload.get('workflow_id')}；消费 verify："
         f"{payload.get('slice_id')}",
     ]
+    expanded = list(payload.get("expanded_slice_ids") or [])
+    previous_strategy = payload.get("previous_strategy")
+    if (level >= 2 or expanded or previous_strategy
+            or int(payload.get("round") or 1) > 1):
+        lines.append("### 升级策略（冷会话 + 强化交接）")
+        if level >= 2:
+            lines.append(
+                "- 本次使用全新冷会话（fresh_with_handoff）与强化结构化交接；"
+                "不要依赖旧会话上下文。")
+        if previous_strategy:
+            lines.append(
+                f"- 策略升级：{previous_strategy} -> {strategy}"
+                f"（L{strategy_level(previous_strategy)} -> L{level}）；"
+                "上一策略预算已耗尽/补齐仍缺证据。")
+        if expanded:
+            lines.append(
+                "- 已扩大到上游依赖闭包/更早生产者："
+                + "、".join(expanded)
+                + "；请同时补齐这些来源 Slice 的真实证据。")
+        failed_rounds = payload.get("failed_rounds") or []
+        if failed_rounds:
+            lines.append(
+                "- 已失败轮次：" + "、".join(map(str, failed_rounds))
+                + "；本轮按最新缺失清单重新执行。")
     consuming = payload.get("consuming") or {}
     if consuming:
         lines.append(
@@ -606,16 +859,30 @@ def render_handoff(payload: dict) -> str:
 def _event_payload(row: dict, *, outcome: str | None = None,
                    attempt: int | None = None,
                    attempt_runs: dict | None = None,
-                   candidate_changed: bool | None = None) -> dict:
+                   candidate_changed: bool | None = None,
+                   strategy: str | None = None,
+                   round_no: int | None = None,
+                   next_at: str | None = None,
+                   extra: dict | None = None) -> dict:
+    chosen_strategy = str(strategy or row.get("strategy") or STRATEGY)
+    resolved_level = (
+        strategy_level(chosen_strategy) if strategy is not None
+        else int(row.get("strategy_level")
+                 or strategy_level(chosen_strategy)))
     payload = {
         "remediation_id": row.get("remediation_id"),
-        "strategy": row.get("strategy") or STRATEGY,
-        "round": int(row.get("round") or 0),
+        "strategy": chosen_strategy,
+        "strategy_level": resolved_level,
+        "round": int(round_no if round_no is not None
+                     else row.get("round") or 0),
         "attempt": int(attempt if attempt is not None
                        else row.get("attempt_count") or 0),
         "trigger": row.get("trigger") or "scan",
         "target_slice_ids": list(row.get("target_slice_ids") or []),
         "source_slice_ids": list(row.get("source_slice_ids") or []),
+        "expanded_slice_ids": list(
+            row.get("expanded_slice_ids")
+            or (row.get("handoff") or {}).get("expanded_slice_ids") or []),
         "missing_requirement_ids": [
             str(item.get("requirement_id") or "")
             for item in (row.get("missing_requirements") or [])
@@ -628,8 +895,15 @@ def _event_payload(row: dict, *, outcome: str | None = None,
         "attempt_runs": dict(attempt_runs if attempt_runs is not None
                              else row.get("attempt_runs") or {}),
     }
+    wait = next_at if next_at is not None else row.get("next_at")
+    if wait:
+        payload["next_at"] = wait
+    else:
+        payload["next_at"] = None
     if outcome:
         payload["outcome"] = outcome
+    if extra:
+        payload.update(extra)
     return payload
 
 
@@ -735,24 +1009,30 @@ def _insert_state(conn: sqlite3.Connection, payload: dict, *,
                   trigger: str = "scan") -> dict:
     stamp = str(payload.get("now") or now_iso())
     remediation_id = payload["remediation_id"]
+    chosen_strategy = str(payload.get("strategy") or STRATEGY)
     conn.execute(
         "INSERT INTO evidence_remediations ("
         "remediation_id, task_id, workflow_id, slice_id, missing_key, strategy, "
-        "status, round, attempt_count, missing_json, source_slice_ids_json, "
-        "target_slice_ids_json, closure_slice_ids_json, handoff_json, "
-        "previous_candidates_json, attempt_runs_json, fallback_origin, "
-        "candidate_changed, lease_id, fence_token, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "strategy_level, status, round, attempt_count, backoff_attempts, "
+        "missing_json, source_slice_ids_json, target_slice_ids_json, "
+        "closure_slice_ids_json, handoff_json, previous_candidates_json, "
+        "attempt_runs_json, fallback_origin, candidate_changed, lease_id, "
+        "fence_token, next_at, escalated_at, last_error, created_at, "
+        "updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (remediation_id, payload["task_id"], payload["workflow_id"],
-         payload["slice_id"], payload["missing_key"], STRATEGY, status,
-         int(round_no), int(attempt_count),
+         payload["slice_id"], payload["missing_key"], chosen_strategy,
+         int(payload.get("strategy_level") or strategy_level(chosen_strategy)),
+         status, int(round_no), int(attempt_count),
+         int(payload.get("backoff_attempts") or 0),
          jdumps(payload.get("missing_requirements") or []),
          jdumps(payload.get("source_slice_ids") or []),
          jdumps(payload.get("target_slice_ids") or []),
          jdumps(payload.get("closure_slice_ids") or []),
          jdumps(payload), jdumps(payload.get("previous_candidates") or {}),
          "{}", payload.get("fallback_origin"), 0, lease_id, int(fence),
-         stamp, stamp))
+         payload.get("next_at"), payload.get("escalated_at"),
+         payload.get("last_error"), stamp, stamp))
     state = _get_state_by_id(conn, remediation_id) or {}
     state["trigger"] = trigger
     state["missing_blocks"] = list(payload.get("missing_blocks") or [])
@@ -779,9 +1059,10 @@ def _record_attempt_rows(conn: sqlite3.Connection, payload: dict, *,
                          remediation_id: str, round_no: int,
                          now: str) -> dict[str, str]:
     mapping: dict[str, str] = {}
+    strategy = str(payload.get("strategy") or STRATEGY)
     for tid in payload.get("target_slice_ids") or []:
         attempt_no = _slice_attempt_count(
-            conn, payload["workflow_id"], tid) + 1
+            conn, payload["workflow_id"], tid, strategy) + 1
         attempt_id = "evra_" + hashlib.sha1(
             f"{remediation_id}|{tid}|{attempt_no}|{round_no}".encode("utf-8")
         ).hexdigest()[:20]
@@ -791,7 +1072,7 @@ def _record_attempt_rows(conn: sqlite3.Connection, payload: dict, *,
             "strategy, attempt_no, round, status, created_at, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (attempt_id, remediation_id, payload["task_id"],
-             payload["workflow_id"], tid, STRATEGY, attempt_no, round_no,
+             payload["workflow_id"], tid, strategy, attempt_no, round_no,
              "started", now, now))
         mapping[tid] = attempt_id
     return mapping
@@ -858,47 +1139,80 @@ def _start_attempts(conn: sqlite3.Connection, wid: str,
     return runs
 
 
-def _budget_exhausted_result(conn: sqlite3.Connection, wf: dict, payload: dict,
-                             consuming: dict, *, existing: dict | None,
-                             now: str, trigger: str) -> dict:
+def _latest_for_slice(conn: sqlite3.Connection, wid: str,
+                      slice_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM evidence_remediations WHERE workflow_id=? AND slice_id=? "
+        "AND status NOT IN (?,?) ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+        (wid, slice_id, STATUS_COMPLETED, STATUS_FAILED)).fetchone()
+    return _row_to_state(row)
+
+
+def _payload_from_state(conn: sqlite3.Connection, wf: dict,
+                        consuming_row: dict, pf: dict, state: dict, *,
+                        now: str) -> dict:
+    """Rebuild a remediation payload from persisted state + latest preflight."""
     wid = str(wf["id"])
     task_id = str(wf.get("task_id") or "")
-    if existing is None:
-        state = _insert_state(
-            conn, payload, status=STATUS_BUDGET_EXHAUSTED, round_no=1,
-            attempt_count=0, trigger=trigger)
-        _emit_event(
-            conn, EVENT_STARTED, task_id=task_id, workflow_id=wid,
-            execution_no=wf.get("execution_no"), consuming=consuming,
-            payload=_event_payload(state, outcome="started"))
-        _emit_event(
-            conn, EVENT_ATTEMPT, task_id=task_id, workflow_id=wid,
-            execution_no=wf.get("execution_no"), consuming=consuming,
-            payload=_event_payload(
-                state, outcome="budget_exhausted", attempt=0))
-    else:
-        if str(existing.get("status") or "") not in (
-                STATUS_BUDGET_EXHAUSTED, STATUS_EXHAUSTED):
-            _release_lease(conn, existing)
-            _update_state(
-                conn, existing["remediation_id"],
-                fields={"status": STATUS_BUDGET_EXHAUSTED, "lease_id": None,
-                        "fence_token": 0,
-                        "last_error": "max_attempts_exhausted"},
-                now=now)
-            state = _get_state_by_id(conn, existing["remediation_id"]) or existing
-            _emit_event(
-                conn, EVENT_ATTEMPT, task_id=task_id, workflow_id=wid,
-                execution_no=wf.get("execution_no"), consuming=consuming,
-                payload=_event_payload(
-                    state, outcome="budget_exhausted",
-                    attempt=int(state.get("attempt_count") or 0)))
-        else:
-            state = existing
-    # Keep a deterministic context-missing Slice out of a failed terminal
-    # HumanTodo state: move it back to pending (no manual wait).
-    for sid in [payload.get("slice_id"), *(payload.get("target_slice_ids") or [])]:
-        row = _raw_slice(conn, wid, str(sid)) if sid else None
+    slice_id = str(consuming_row.get("slice_id") or consuming_row.get("step_id"))
+    entries = _evidence_entries(pf)
+    consuming = _slice_coords(conn, wid, consuming_row)
+    strategy = str(state.get("strategy") or STRATEGY)
+    payload = {
+        "remediation_id": state.get("remediation_id"),
+        "task_id": task_id,
+        "execution_no": wf.get("execution_no"),
+        "workflow_id": wid,
+        "slice_id": slice_id,
+        "consuming": consuming,
+        "strategy": strategy,
+        "strategy_level": strategy_level(strategy),
+        "trigger": str(state.get("trigger") or "scan"),
+        "fallback_origin": (pf.get("fallback_origin")
+                            or state.get("fallback_origin") or "legacy"),
+        "missing_requirements": _missing_requirements(pf, entries),
+        "missing_blocks": list(pf.get("missing_blocks") or []),
+        "source_slice_ids": list(state.get("source_slice_ids") or []),
+        "target_slice_ids": list(state.get("target_slice_ids") or []),
+        "closure_slice_ids": list(state.get("closure_slice_ids") or []),
+        "reset_slice_ids": list(dict.fromkeys([
+            *list(state.get("target_slice_ids") or []),
+            *list(state.get("closure_slice_ids") or [])])),
+        "previous_candidates": dict(state.get("previous_candidates") or {}),
+        "required_real_evidence": True,
+        "now": now,
+    }
+    payload["missing_key"] = state.get("missing_key")
+    rebuild = _with_expanded_targets(
+        conn, wf, consuming_row, payload,
+        base_targets=list(state.get("target_slice_ids") or []), expand=False)
+    rebuild["remediation_id"] = state.get("remediation_id")
+    rebuild["missing_key"] = state.get("missing_key")
+    rebuild["strategy"] = strategy
+    rebuild["strategy_level"] = strategy_level(strategy)
+    return rebuild
+
+
+def _failed_rounds_from(state: dict | None) -> list[int]:
+    if not isinstance(state, dict):
+        return []
+    handoff = state.get("handoff") if isinstance(state.get("handoff"), dict) else {}
+    rounds = handoff.get("failed_rounds") or state.get("failed_rounds") or []
+    out: list[int] = []
+    for item in rounds if isinstance(rounds, list) else []:
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            continue
+        if value not in out:
+            out.append(value)
+    return out
+
+
+def _reset_missing_slices(conn: sqlite3.Connection, wid: str,
+                          slice_ids, *, now: str) -> None:
+    for sid in dict.fromkeys(str(sid) for sid in slice_ids if sid):
+        row = _raw_slice(conn, wid, sid)
         if row is None:
             continue
         if _slice_status(row) == "running":
@@ -914,15 +1228,435 @@ def _budget_exhausted_result(conn: sqlite3.Connection, wf: dict, payload: dict,
         if _slice_status(row) != "pending":
             step_recovery.requeue_step(
                 conn, wid, str(sid), cause=CAUSE, now=now)
+
+
+def _begin_round(conn: sqlite3.Connection, wf: dict, payload: dict,
+                 consuming: dict, existing: dict | None, *,
+                 round_no: int, strategy: str, trigger: str, now: str,
+                 starter=None, start_attempts: bool = True,
+                 allow_running_slice: str | None = None) -> dict:
+    """Acquire the fenced lease and start one remediation round/Attempts."""
+    wid = str(wf["id"])
+    task_id = str(wf.get("task_id") or "")
+    slice_id = str(payload.get("slice_id")
+                   or consuming.get("slice_id") or "")
+    data = dict(payload)
+    level = strategy_level(strategy)
+    data.update({
+        "workflow_id": wid,
+        "task_id": task_id,
+        "slice_id": slice_id,
+        "execution_no": wf.get("execution_no"),
+        "strategy": strategy,
+        "strategy_level": level,
+        "trigger": trigger,
+        "round": round_no,
+        "next_at": None,
+        "consuming": consuming or data.get("consuming") or {},
+        "missing_requirements": list(
+            data.get("missing_requirements")
+            or (existing or {}).get("missing_requirements") or []),
+    })
+    data["missing_blocks"] = list(
+        data.get("missing_blocks")
+        or (existing or {}).get("missing_blocks") or [])
+    if existing is not None:
+        data.setdefault("remediation_id", existing.get("remediation_id"))
+        data.setdefault("missing_key", existing.get("missing_key"))
+        if not data.get("failed_rounds"):
+            data["failed_rounds"] = _failed_rounds_from(existing)
+    data["handoff"] = None
+    data["handoff"] = render_handoff(data)
+    targets = list(data.get("target_slice_ids") or [])
+    reset_ids = list(data.get("reset_slice_ids") or [])
+
+    lease = None
+    if existing is not None and existing.get("lease_id"):
+        _release_lease(conn, existing)
+    try:
+        lease = leases.acquire(
+            conn, "workflow",
+            f"evidence_remediation:{wid}:{data.get('missing_key')}",
+            holder_type="system", holder="evidence_remediation",
+            ttl_seconds=getattr(config, "LEASE_TTL_SECONDS", 600),
+            meta={"task_id": task_id, "workflow_id": wid,
+                  "slice_id": slice_id,
+                  "remediation_id": data.get("remediation_id")},
+            commit=False)
+    except ConflictError:
+        return {
+            "status": "in_progress", "handled": True,
+            "remediation_id": (existing or {}).get("remediation_id"),
+            "target_slice_ids": targets,
+            "round": round_no,
+            "strategy": strategy,
+            "strategy_level": level,
+        }
+    lease_id = lease.get("id")
+    fence = int(lease.get("fence") or 0)
+    previous_strategy = data.get("previous_strategy")
+    escalated_at = ((existing or {}).get("escalated_at")
+                    if previous_strategy else None)
+
+    if existing is None:
+        data["backoff_attempts"] = int(data.get("backoff_attempts") or 0)
+        state = _insert_state(
+            conn, data, status=STATUS_ATTEMPT_STARTED,
+            round_no=round_no, attempt_count=1,
+            lease_id=lease_id, fence=fence, trigger=trigger)
+    else:
+        fields = {
+            "status": STATUS_ATTEMPT_STARTED,
+            "strategy": strategy,
+            "strategy_level": level,
+            "round": round_no,
+            "attempt_count": int(existing.get("attempt_count") or 0) + 1,
+            "missing_json": jdumps(data.get("missing_requirements") or []),
+            "source_slice_ids_json": jdumps(
+                data.get("source_slice_ids") or []),
+            "target_slice_ids_json": jdumps(targets),
+            "closure_slice_ids_json": jdumps(
+                data.get("closure_slice_ids") or []),
+            "handoff_json": jdumps(data),
+            "previous_candidates_json": jdumps(
+                existing.get("previous_candidates")
+                or data.get("previous_candidates") or {}),
+            "fallback_origin": data.get("fallback_origin"),
+            "lease_id": lease_id,
+            "fence_token": fence,
+            "next_at": None,
+            "last_error": None,
+        }
+        if previous_strategy and not existing.get("escalated_at"):
+            fields["escalated_at"] = now
+        elif escalated_at:
+            fields["escalated_at"] = escalated_at
+        _update_state(
+            conn, existing["remediation_id"], fields=fields, now=now)
+        state = _get_state_by_id(conn, existing["remediation_id"]) or existing
+        state["trigger"] = trigger
+        state["missing_blocks"] = list(data.get("missing_blocks") or [])
+        state["consuming"] = consuming
+        state["execution_no"] = wf.get("execution_no")
+
+    if existing is None:
+        state["trigger"] = trigger
+        state["missing_blocks"] = list(data.get("missing_blocks") or [])
+        state["consuming"] = consuming
+        state["execution_no"] = wf.get("execution_no")
+        _emit_event(
+            conn, EVENT_STARTED, task_id=task_id, workflow_id=wid,
+            execution_no=wf.get("execution_no"), consuming=consuming,
+            payload=_event_payload(
+                state, outcome="started", strategy=strategy,
+                round_no=round_no, next_at=None))
+
+    attempt_rows = _record_attempt_rows(
+        conn, data, remediation_id=state["remediation_id"],
+        round_no=round_no, now=now)
+
+    target_set = set(targets)
+    for sid in reset_ids:
+        feedback = data["handoff"] if sid in target_set else None
+        _reset_slice(conn, wid, str(sid), feedback=feedback, now=now)
+
+    runs: dict[str, str] = {}
+    if start_attempts:
+        try:
+            runs = _start_attempts(
+                conn, wid, state["remediation_id"], starter=starter, now=now)
+        except Exception as exc:  # noqa: BLE001 — keep pending target for scan
+            runs = {}
+            _update_state(
+                conn, state["remediation_id"],
+                fields={"last_error": f"attempt_start_failed:{exc}"[:500]},
+                now=now)
+    for sid, attempt_id in attempt_rows.items():
+        run_id = runs.get(sid)
+        if run_id:
+            conn.execute(
+                "UPDATE evidence_remediation_attempts SET run_id=?, "
+                "status='dispatched', updated_at=? WHERE attempt_id=?",
+                (run_id, now, attempt_id))
+        else:
+            conn.execute(
+                "UPDATE evidence_remediation_attempts SET status=?, "
+                "updated_at=? WHERE attempt_id=?",
+                ("deferred" if start_attempts else "queued", now,
+                 attempt_id))
+    if runs:
+        _update_state(
+            conn, state["remediation_id"],
+            fields={"attempt_runs_json": jdumps(runs)}, now=now)
+        state["attempt_runs"] = runs
+    _emit_event(
+        conn, EVENT_ATTEMPT, task_id=task_id, workflow_id=wid,
+        execution_no=wf.get("execution_no"), consuming=consuming,
+        payload=_event_payload(
+            state, outcome=("dispatched" if runs else "queued"),
+            attempt=int(state.get("attempt_count") or 0),
+            attempt_runs=runs, strategy=strategy, round_no=round_no,
+            next_at=None,
+            extra=({"previous_strategy": previous_strategy}
+                   if previous_strategy else None)))
     result = {
+        "status": STATUS_ATTEMPT_STARTED,
+        "handled": True,
+        "remediation_id": state["remediation_id"],
+        "target_slice_ids": targets,
+        "reset_slice_ids": reset_ids,
+        "round": round_no,
+        "strategy": strategy,
+        "strategy_level": level,
+        "attempts": runs or {sid: attempt_id
+                             for sid, attempt_id in attempt_rows.items()},
+    }
+    if previous_strategy:
+        result["escalated"] = True
+        result["previous_strategy"] = previous_strategy
+    return result
+
+
+def _budget_exhausted_result(conn: sqlite3.Connection, wf: dict, payload: dict,
+                             consuming: dict, *, existing: dict | None,
+                             now: str, trigger: str,
+                             starter=None, start_attempts: bool = True,
+                             allow_running_slice: str | None = None,
+                             failure_reason: str | None = None) -> dict:
+    """Record round exhaustion, escalate the ladder or schedule backoff.
+
+    Never creates a HumanTodo/manual wait and never fabricates evidence.
+    """
+    wid = str(wf["id"])
+    task_id = str(wf.get("task_id") or "")
+    base = dict(payload or {})
+    base.setdefault("workflow_id", wid)
+    base.setdefault("task_id", task_id)
+    base.setdefault("slice_id", str(
+        consuming.get("slice_id") if consuming else "") or (
+            base.get("slice_id") or ""))
+    if existing is not None:
+        base["remediation_id"] = (existing.get("remediation_id")
+                                  or base.get("remediation_id"))
+        base["missing_key"] = (existing.get("missing_key")
+                               or base.get("missing_key"))
+        base.setdefault("missing_requirements",
+                        existing.get("missing_requirements") or [])
+        base.setdefault("missing_blocks", existing.get("missing_blocks") or [])
+        base.setdefault("source_slice_ids", existing.get("source_slice_ids") or [])
+        base.setdefault("target_slice_ids", existing.get("target_slice_ids") or [])
+        base.setdefault("closure_slice_ids", existing.get("closure_slice_ids") or [])
+        base.setdefault("fallback_origin", existing.get("fallback_origin"))
+        base["consuming"] = consuming or existing.get("consuming") or {}
+    base.setdefault("consuming", consuming or {})
+    if not base.get("consuming"):
+        base["consuming"] = _slice_coords(
+            conn, wid, _raw_slice(conn, wid, str(base.get("slice_id") or "")))
+    consuming = base.get("consuming") or consuming
+    exhausted_strategy = str(
+        (existing or {}).get("strategy") or base.get("strategy") or STRATEGY)
+    exhausted_level = strategy_level(exhausted_strategy)
+    exhausted_targets = list(
+        (existing or {}).get("target_slice_ids")
+        or base.get("target_slice_ids") or [])
+    round_exhausted = int(
+        (existing or {}).get("round") or base.get("round") or 1)
+    attempt_no = int(
+        (existing or {}).get("attempt_count")
+        or base.get("attempt_count") or 0)
+
+    if existing is None:
+        base["strategy"] = exhausted_strategy
+        base["strategy_level"] = exhausted_level
+        state = _insert_state(
+            conn, base, status=STATUS_BUDGET_EXHAUSTED,
+            round_no=round_exhausted, attempt_count=0, trigger=trigger)
+        state["trigger"] = trigger
+        state["missing_blocks"] = list(base.get("missing_blocks") or [])
+        state["consuming"] = consuming
+        state["execution_no"] = wf.get("execution_no")
+        _emit_event(
+            conn, EVENT_STARTED, task_id=task_id, workflow_id=wid,
+            execution_no=wf.get("execution_no"), consuming=consuming,
+            payload=_event_payload(state, outcome="started"))
+        _emit_event(
+            conn, EVENT_ATTEMPT, task_id=task_id, workflow_id=wid,
+            execution_no=wf.get("execution_no"), consuming=consuming,
+            payload=_event_payload(
+                state, outcome="budget_exhausted", attempt=0,
+                strategy=exhausted_strategy, round_no=round_exhausted))
+    else:
+        state = existing
+        _release_lease(conn, existing)
+        if str(existing.get("status") or "") not in SCHEDULED_STATUSES:
+            old_view = dict(existing)
+            old_view["strategy"] = exhausted_strategy
+            old_view["strategy_level"] = exhausted_level
+            old_view["trigger"] = trigger
+            old_view["missing_blocks"] = list(base.get("missing_blocks") or [])
+            _emit_event(
+                conn, EVENT_ATTEMPT, task_id=task_id, workflow_id=wid,
+                execution_no=wf.get("execution_no"), consuming=consuming,
+                payload=_event_payload(
+                    old_view, outcome="budget_exhausted",
+                    attempt=attempt_no, strategy=exhausted_strategy,
+                    round_no=round_exhausted, next_at=None))
+
+    if exhausted_level >= 3:
+        next_strategy_name = STRATEGY_BACKOFF
+        next_level = 3
+        escalated = False
+    else:
+        next_strategy_name, next_level = next_strategy(exhausted_strategy)
+        escalated = next_strategy_name != exhausted_strategy
+
+    next_payload = dict(base)
+    next_payload["strategy"] = next_strategy_name
+    next_payload["strategy_level"] = next_level
+    next_payload["round"] = round_exhausted + 1
+    next_payload["trigger"] = trigger
+    next_payload["previous_strategy"] = (
+        exhausted_strategy if escalated
+        else (existing or {}).get("handoff", {}).get("previous_strategy")
+        if isinstance((existing or {}).get("handoff"), dict) else None)
+    failed_rounds = _failed_rounds_from(existing)
+    if round_exhausted not in failed_rounds:
+        failed_rounds.append(round_exhausted)
+    next_payload["failed_rounds"] = failed_rounds
+    base_targets = exhausted_targets or list(next_payload.get("target_slice_ids") or [])
+    if next_level >= 2:
+        next_payload = _with_expanded_targets(
+            conn, wf, _raw_slice(conn, wid, str(base.get("slice_id") or "")) or {},
+            next_payload, base_targets=base_targets, expand=True)
+    else:
+        next_payload = _with_expanded_targets(
+            conn, wf, _raw_slice(conn, wid, str(base.get("slice_id") or "")) or {},
+            next_payload, base_targets=base_targets, expand=False)
+    expanded_targets = list(next_payload.get("target_slice_ids") or [])
+    expanded_added = list(next_payload.get("expanded_slice_ids") or [])
+    immediate = bool(next_level == 2 and expanded_added and start_attempts)
+
+    previous_backoff = int((existing or {}).get("backoff_attempts") or 0)
+    if immediate:
+        backoff_attempts = previous_backoff
+        delay = 0.0
+        schedule_at = None
+    else:
+        backoff_attempts = previous_backoff + 1
+        delay = backoff_seconds(backoff_attempts)
+        schedule_at = _add_seconds(now, delay)
+
+    fields = {
+        "status": STATUS_BUDGET_EXHAUSTED,
+        "strategy": next_strategy_name,
+        "strategy_level": next_level,
+        "attempt_count": attempt_no if existing is not None else 0,
+        "backoff_attempts": backoff_attempts,
+        "next_at": schedule_at,
+        "missing_json": jdumps(next_payload.get("missing_requirements") or []),
+        "source_slice_ids_json": jdumps(
+            next_payload.get("source_slice_ids") or []),
+        "target_slice_ids_json": jdumps(expanded_targets),
+        "closure_slice_ids_json": jdumps(
+            next_payload.get("closure_slice_ids") or []),
+        "handoff_json": jdumps(next_payload),
+        "fallback_origin": next_payload.get("fallback_origin"),
+        "lease_id": None,
+        "fence_token": 0,
+        "last_error": (failure_reason or "max_attempts_exhausted")[:500],
+    }
+    if escalated:
+        fields["escalated_at"] = now
+    _update_state(
+        conn, state["remediation_id"], fields=fields, now=now)
+    updated = _get_state_by_id(conn, state["remediation_id"]) or state
+    updated["trigger"] = trigger
+    updated["missing_blocks"] = list(next_payload.get("missing_blocks") or [])
+    updated["consuming"] = consuming
+    updated["execution_no"] = wf.get("execution_no")
+
+    _emit_event(
+        conn, EVENT_ROUND_EXHAUSTED, task_id=task_id, workflow_id=wid,
+        execution_no=wf.get("execution_no"), consuming=consuming,
+        payload=_event_payload(
+            updated, outcome="round_exhausted",
+            attempt=attempt_no, strategy=exhausted_strategy,
+            round_no=round_exhausted, next_at=schedule_at,
+            extra={
+                "failed_strategy": exhausted_strategy,
+                "failed_strategy_level": exhausted_level,
+                "exhausted_target_slice_ids": exhausted_targets,
+                "next_strategy": next_strategy_name,
+                "expanded_slice_ids": expanded_added,
+                "backoff_seconds": delay,
+                "backoff_attempts": backoff_attempts,
+                "reason": failure_reason or "max_attempts_exhausted",
+            }))
+    if escalated:
+        _emit_event(
+            conn, EVENT_ESCALATED, task_id=task_id, workflow_id=wid,
+            execution_no=wf.get("execution_no"), consuming=consuming,
+            payload=_event_payload(
+                updated, outcome="escalated",
+                attempt=attempt_no, strategy=next_strategy_name,
+                round_no=round_exhausted + 1, next_at=schedule_at,
+                extra={
+                    "previous_strategy": exhausted_strategy,
+                    "previous_strategy_level": exhausted_level,
+                    "exhausted_round": round_exhausted,
+                    "expanded_slice_ids": expanded_added,
+                    "next_at": schedule_at,
+                }))
+    if immediate:
+        next_payload["failed_rounds"] = failed_rounds
+        next_payload["previous_strategy"] = (
+            exhausted_strategy if escalated else next_payload.get("previous_strategy"))
+        result = _begin_round(
+            conn, wf, next_payload, consuming, updated,
+            round_no=round_exhausted + 1, strategy=next_strategy_name,
+            trigger=trigger, now=now, starter=starter,
+            start_attempts=start_attempts,
+            allow_running_slice=allow_running_slice)
+        result["escalated"] = bool(escalated or result.get("escalated"))
+        if escalated:
+            result["previous_strategy"] = exhausted_strategy
+        return result
+
+    _emit_event(
+        conn, EVENT_SCHEDULED, task_id=task_id, workflow_id=wid,
+        execution_no=wf.get("execution_no"), consuming=consuming,
+        payload=_event_payload(
+            updated, outcome="scheduled",
+            attempt=attempt_no, strategy=next_strategy_name,
+            round_no=round_exhausted + 1, next_at=schedule_at,
+            extra={
+                "failed_strategy": exhausted_strategy,
+                "expanded_slice_ids": expanded_added,
+                "backoff_seconds": delay,
+                "backoff_attempts": backoff_attempts,
+                "reason": failure_reason or "max_attempts_exhausted",
+            }))
+    _reset_missing_slices(
+        conn, wid,
+        [base.get("slice_id"), *expanded_targets,
+         *(next_payload.get("closure_slice_ids") or [])],
+        now=now)
+    return {
         "status": STATUS_BUDGET_EXHAUSTED,
         "handled": True,
-        "remediation_id": state.get("remediation_id"),
-        "target_slice_ids": list(payload.get("target_slice_ids") or []),
-        "round": int(state.get("round") or 0),
+        "remediation_id": updated.get("remediation_id"),
+        "target_slice_ids": expanded_targets,
+        "expanded_slice_ids": expanded_added,
+        "round": round_exhausted + 1,
+        "exhausted_round": round_exhausted,
+        "strategy": next_strategy_name,
+        "strategy_level": next_level,
+        "previous_strategy": exhausted_strategy if escalated else None,
+        "escalated": bool(escalated),
+        "next_at": schedule_at,
+        "backoff_attempts": backoff_attempts,
         "max_attempts": max_attempts(),
     }
-    return result
 
 
 # ---------------------------------------------------------------------------
@@ -938,10 +1672,21 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
     wid = str(wf["id"])
     task_id = str(wf.get("task_id") or "")
     slice_id = str(consuming_row.get("slice_id") or consuming_row.get("step_id"))
+    if str(wf.get("status") or "") != "running":
+        return {"status": "noop", "reason": "workflow_not_running",
+                "handled": False, "slice_id": slice_id}
+    if not _task_active(conn, task_id):
+        return {"status": "noop", "reason": "task_not_active",
+                "handled": False, "slice_id": slice_id}
+    if _workflow_paused(conn, wid):
+        return {"status": "noop", "reason": "workflow_paused",
+                "handled": False, "slice_id": slice_id}
     # Single-flight: an active remediation for this consuming Slice determines
     # progress even if the target Slices are currently pending/running/failed.
     active = _active_for_slice(conn, wid, slice_id)
     if active is not None:
+        active_strategy = str(active.get("strategy") or STRATEGY)
+        active_level = strategy_level(active_strategy)
         active_targets = list(active.get("target_slice_ids") or [])
         target_rows = [_raw_slice(conn, wid, sid) for sid in active_targets]
         target_failed = any(
@@ -955,19 +1700,24 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
                 "remediation_id": active.get("remediation_id"),
                 "target_slice_ids": active_targets,
                 "round": int(active.get("round") or 0),
+                "strategy": active_strategy,
+                "strategy_level": active_level,
+                "next_at": None,
             }
         active_done = all(
             _slice_status(row) in SOURCE_DONE_STATUSES
             for row in target_rows if row is not None)
-        exhausted_now = (target_failed or not active_done) or any(
-            _slice_attempt_count(conn, wid, sid) >= max_attempts()
-            for sid in active_targets)
+        if active_level >= 3:
+            exhausted_now = True
+        else:
+            exhausted_now = (target_failed or not active_done) or any(
+                _slice_attempt_count(
+                    conn, wid, sid, active_strategy) >= max_attempts()
+                for sid in active_targets)
         if exhausted_now:
-            payload, skip = _plan_payload(
+            payload, _skip = _plan_payload(
                 conn, wf, consuming_row, pf, trigger=trigger, now=stamp,
                 allow_running_slice=allow_running_slice)
-            # Even if the source is no longer eligible, record budget
-            # exhaustion for #506 with no reset/attempt side effects.
             base_payload = payload or {
                 "remediation_id": active.get("remediation_id"),
                 "task_id": task_id,
@@ -976,200 +1726,167 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
                 "consuming": _slice_coords(conn, wid, consuming_row),
                 "missing_key": active.get("missing_key"),
                 "missing_requirements": active.get("missing_requirements") or [],
-                "missing_blocks": [],
+                "missing_blocks": active.get("missing_blocks") or [],
                 "source_slice_ids": active.get("source_slice_ids") or [],
                 "target_slice_ids": active_targets,
                 "closure_slice_ids": active.get("closure_slice_ids") or [],
                 "fallback_origin": active.get("fallback_origin"),
+                "strategy": active_strategy,
                 "now": stamp,
             }
             return _budget_exhausted_result(
                 conn, wf, base_payload, base_payload.get("consuming") or {},
-                existing=active, now=stamp, trigger=trigger)
+                existing=active, now=stamp, trigger=trigger,
+                starter=starter, start_attempts=start_attempts,
+                allow_running_slice=allow_running_slice,
+                failure_reason=("attempt_failed" if target_failed
+                                else "round_exhausted"))
+
+    scheduled_existing = _latest_for_slice(conn, wid, slice_id)
+    if (scheduled_existing is not None
+            and str(scheduled_existing.get("status") or "") in SCHEDULED_STATUSES):
+        wait_at = scheduled_existing.get("next_at")
+        if wait_at and not _is_due(stamp, wait_at):
+            return {
+                "status": "in_progress", "handled": True,
+                "scheduled": True,
+                "remediation_id": scheduled_existing.get("remediation_id"),
+                "target_slice_ids": list(
+                    scheduled_existing.get("target_slice_ids") or []),
+                "round": int(scheduled_existing.get("round") or 0),
+                "strategy": scheduled_existing.get("strategy"),
+                "strategy_level": strategy_level(
+                    scheduled_existing.get("strategy")),
+                "next_at": wait_at,
+            }
     payload, skip = _plan_payload(
         conn, wf, consuming_row, pf, trigger=trigger, now=stamp,
         allow_running_slice=allow_running_slice)
     if payload is None:
-        return {**skip, "handled": False, "slice_id": slice_id}
+        if (scheduled_existing is not None
+                and str(scheduled_existing.get("status") or "")
+                in SCHEDULED_STATUSES):
+            payload = _payload_from_state(
+                conn, wf, consuming_row, pf, scheduled_existing, now=stamp)
+        else:
+            return {**skip, "handled": False, "slice_id": slice_id}
     consuming = payload.get("consuming") or {}
-    existing = _get_state(conn, wid, payload["missing_key"])
+    existing = _latest_for_slice(conn, wid, slice_id)
+    if existing is None:
+        existing = _get_state(conn, wid, payload["missing_key"])
     if existing is not None:
         status = str(existing.get("status") or "")
-        if status in (STATUS_BUDGET_EXHAUSTED, STATUS_EXHAUSTED):
-            return {
-                "status": status, "handled": True,
-                "remediation_id": existing.get("remediation_id"),
-                "target_slice_ids": list(payload.get("target_slice_ids") or []),
-                "round": int(existing.get("round") or 0),
-            }
         if status == STATUS_COMPLETED:
             return {
                 "status": STATUS_COMPLETED, "handled": True,
                 "remediation_id": existing.get("remediation_id"),
                 "target_slice_ids": list(payload.get("target_slice_ids") or []),
+                "round": int(existing.get("round") or 0),
+                "strategy": existing.get("strategy"),
+                "next_at": existing.get("next_at"),
             }
         if status in ACTIVE_STATUSES:
-            targets = list(existing.get("target_slice_ids") or [])
-            target_rows = [_raw_slice(conn, wid, sid) for sid in targets]
-            in_progress = any(
-                _slice_status(row) in ("pending", "running")
-                for row in target_rows if row is not None)
-            if in_progress:
+            strategy = str(existing.get("strategy") or STRATEGY)
+            level = strategy_level(strategy)
+            payload["missing_key"] = existing.get("missing_key")
+            payload["remediation_id"] = existing.get("remediation_id")
+            payload["strategy"] = strategy
+            payload["strategy_level"] = level
+            base_targets = list(
+                existing.get("target_slice_ids")
+                or payload.get("target_slice_ids") or [])
+            payload = _with_expanded_targets(
+                conn, wf, consuming_row, payload,
+                base_targets=base_targets, expand=(level >= 2))
+            payload["strategy"] = strategy
+            payload["strategy_level"] = level
+            payload["previous_strategy"] = (
+                (existing.get("handoff") or {}).get("previous_strategy")
+                if isinstance(existing.get("handoff"), dict) else None)
+            if level > 1 and not payload.get("previous_strategy"):
+                payload["previous_strategy"] = STRATEGY
+            payload["failed_rounds"] = _failed_rounds_from(existing)
+            targets = list(payload.get("target_slice_ids") or [])
+            if level < 3 and any(
+                    _slice_attempt_count(conn, wid, sid, strategy)
+                    >= max_attempts() for sid in targets):
+                return _budget_exhausted_result(
+                    conn, wf, payload, consuming, existing=existing,
+                    now=stamp, trigger=trigger, starter=starter,
+                    start_attempts=start_attempts,
+                    allow_running_slice=allow_running_slice)
+            return _begin_round(
+                conn, wf, payload, consuming, existing,
+                round_no=int(existing.get("round") or 0) + 1,
+                strategy=strategy, trigger=trigger, now=stamp,
+                starter=starter, start_attempts=start_attempts,
+                allow_running_slice=allow_running_slice)
+        if status in SCHEDULED_STATUSES:
+            next_at = existing.get("next_at")
+            if next_at and not _is_due(stamp, next_at):
                 return {
                     "status": "in_progress", "handled": True,
+                    "scheduled": True,
                     "remediation_id": existing.get("remediation_id"),
-                    "target_slice_ids": targets,
+                    "target_slice_ids": list(
+                        existing.get("target_slice_ids") or []),
                     "round": int(existing.get("round") or 0),
+                    "strategy": existing.get("strategy"),
+                    "strategy_level": strategy_level(existing.get("strategy")),
+                    "next_at": next_at,
                 }
-        # Prior attempt is no longer active: evaluate its outcome/budget.
-        targets = list(existing.get("target_slice_ids")
-                       or payload.get("target_slice_ids") or [])
-        exhausted_now = any(
-            _slice_attempt_count(conn, wid, sid) >= max_attempts()
-            for sid in targets)
-        if exhausted_now:
-            return _budget_exhausted_result(
-                conn, wf, {**payload, "remediation_id":
-                           existing["remediation_id"]},
-                consuming, existing=existing, now=stamp, trigger=trigger)
+            strategy = str(existing.get("strategy") or STRATEGY)
+            level = strategy_level(strategy)
+            payload["missing_key"] = existing.get("missing_key")
+            payload["remediation_id"] = existing.get("remediation_id")
+            payload["strategy"] = strategy
+            payload["strategy_level"] = level
+            base_targets = list(
+                existing.get("target_slice_ids")
+                or payload.get("target_slice_ids") or [])
+            payload = _with_expanded_targets(
+                conn, wf, consuming_row, payload,
+                base_targets=base_targets, expand=(level >= 2))
+            payload["strategy"] = strategy
+            payload["strategy_level"] = level
+            payload["previous_strategy"] = (
+                (existing.get("handoff") or {}).get("previous_strategy")
+                if isinstance(existing.get("handoff"), dict) else None)
+            if level > 1 and not payload.get("previous_strategy"):
+                payload["previous_strategy"] = STRATEGY
+            payload["failed_rounds"] = _failed_rounds_from(existing)
+            targets = list(payload.get("target_slice_ids") or [])
+            if level < 3 and any(
+                    _slice_attempt_count(conn, wid, sid, strategy)
+                    >= max_attempts() for sid in targets):
+                return _budget_exhausted_result(
+                    conn, wf, payload, consuming, existing=existing,
+                    now=stamp, trigger=trigger, starter=starter,
+                    start_attempts=start_attempts,
+                    allow_running_slice=allow_running_slice)
+            return _begin_round(
+                conn, wf, payload, consuming, existing,
+                round_no=int(existing.get("round") or 0) + 1,
+                strategy=strategy, trigger=trigger, now=stamp,
+                starter=starter, start_attempts=start_attempts,
+                allow_running_slice=allow_running_slice)
 
-    # Budget check before any reset/state mutation.
+    payload["strategy"] = STRATEGY
+    payload["strategy_level"] = 1
+    payload["missing_key"] = payload["missing_key"]
     targets = list(payload.get("target_slice_ids") or [])
-    if any(_slice_attempt_count(conn, wid, sid) >= max_attempts()
-           for sid in targets):
+    if any(_slice_attempt_count(conn, wid, sid, STRATEGY)
+           >= max_attempts() for sid in targets):
         return _budget_exhausted_result(
             conn, wf, payload, consuming, existing=existing,
-            now=stamp, trigger=trigger)
-
-    round_no = (int(existing.get("round") or 0) + 1
-                if existing is not None else 1)
-    payload["round"] = round_no
-    payload["handoff"] = None
-    payload["handoff"] = render_handoff(payload)
-
-    # Fenced remediation lease (single-flight per workflow + missing set).
-    lease = None
-    if existing is not None and existing.get("lease_id"):
-        _release_lease(conn, existing)
-    try:
-        lease = leases.acquire(
-            conn, "workflow",
-            f"evidence_remediation:{wid}:{payload['missing_key']}",
-            holder_type="system", holder="evidence_remediation",
-            ttl_seconds=getattr(config, "LEASE_TTL_SECONDS", 600),
-            meta={"task_id": task_id, "workflow_id": wid,
-                  "slice_id": slice_id,
-                  "remediation_id": payload["remediation_id"]},
-            commit=False)
-    except ConflictError:
-        return {
-            "status": "in_progress", "handled": True,
-            "remediation_id": (existing or {}).get("remediation_id"),
-            "target_slice_ids": targets,
-            "round": round_no,
-        }
-    lease_id = lease.get("id")
-    fence = int(lease.get("fence") or 0)
-
-    if existing is None:
-        state = _insert_state(
-            conn, payload, status=STATUS_ATTEMPT_STARTED,
-            round_no=round_no, attempt_count=1,
-            lease_id=lease_id, fence=fence, trigger=trigger)
-    else:
-        _update_state(
-            conn, existing["remediation_id"],
-            fields={
-                "status": STATUS_ATTEMPT_STARTED,
-                "round": round_no,
-                "attempt_count": int(existing.get("attempt_count") or 0) + 1,
-                "missing_json": jdumps(
-                    payload.get("missing_requirements") or []),
-                "source_slice_ids_json": jdumps(
-                    payload.get("source_slice_ids") or []),
-                "target_slice_ids_json": jdumps(targets),
-                "closure_slice_ids_json": jdumps(
-                    payload.get("closure_slice_ids") or []),
-                "handoff_json": jdumps(payload),
-                "previous_candidates_json": jdumps(
-                    existing.get("previous_candidates")
-                    or payload.get("previous_candidates") or {}),
-                "fallback_origin": payload.get("fallback_origin"),
-                "lease_id": lease_id,
-                "fence_token": fence,
-                "last_error": None,
-            },
-            now=stamp)
-        state = _get_state_by_id(conn, existing["remediation_id"]) or existing
-        state["trigger"] = trigger
-        state["missing_blocks"] = list(payload.get("missing_blocks") or [])
-        state["consuming"] = consuming
-        state["execution_no"] = wf.get("execution_no")
-
-    attempt_rows = _record_attempt_rows(
-        conn, payload, remediation_id=state["remediation_id"],
-        round_no=round_no, now=stamp)
-
-    # Reset targets + explicit downstream closure to pending (preserving
-    # ever_done and audit history; never touches approved definitions).
-    target_set = set(targets)
-    for sid in payload.get("reset_slice_ids") or []:
-        feedback = payload["handoff"] if sid in target_set else None
-        _reset_slice(conn, wid, str(sid), feedback=feedback, now=stamp)
-
-    if existing is None:
-        _emit_event(
-            conn, EVENT_STARTED, task_id=task_id, workflow_id=wid,
-            execution_no=wf.get("execution_no"), consuming=consuming,
-            payload=_event_payload(state, outcome="started"))
-
-    runs: dict[str, str] = {}
-    if start_attempts:
-        try:
-            runs = _start_attempts(
-                conn, wid, state["remediation_id"], starter=starter, now=stamp)
-        except Exception as exc:  # noqa: BLE001 — keep pending target for scan
-            runs = {}
-            _update_state(
-                conn, state["remediation_id"],
-                fields={"last_error": f"attempt_start_failed:{exc}"[:500]},
-                now=stamp)
-    # Persist attempt run ids.
-    for sid, attempt_id in attempt_rows.items():
-        run_id = runs.get(sid)
-        if run_id:
-            conn.execute(
-                "UPDATE evidence_remediation_attempts SET run_id=?, "
-                "status='dispatched', updated_at=? WHERE attempt_id=?",
-                (run_id, stamp, attempt_id))
-        else:
-            conn.execute(
-                "UPDATE evidence_remediation_attempts SET status=?, "
-                "updated_at=? WHERE attempt_id=?",
-                ("deferred" if start_attempts else "queued", stamp,
-                 attempt_id))
-    if runs:
-        _update_state(
-            conn, state["remediation_id"],
-            fields={"attempt_runs_json": jdumps(runs)}, now=stamp)
-        state["attempt_runs"] = runs
-    _emit_event(
-        conn, EVENT_ATTEMPT, task_id=task_id, workflow_id=wid,
-        execution_no=wf.get("execution_no"), consuming=consuming,
-        payload=_event_payload(
-            state, outcome=("dispatched" if runs else "queued"),
-            attempt=int(state.get("attempt_count") or 0),
-            attempt_runs=runs))
-    return {
-        "status": STATUS_ATTEMPT_STARTED,
-        "handled": True,
-        "remediation_id": state["remediation_id"],
-        "target_slice_ids": targets,
-        "reset_slice_ids": list(payload.get("reset_slice_ids") or []),
-        "round": round_no,
-        "attempts": runs or {sid: attempt_id
-                             for sid, attempt_id in attempt_rows.items()},
-    }
+            now=stamp, trigger=trigger, starter=starter,
+            start_attempts=start_attempts,
+            allow_running_slice=allow_running_slice)
+    return _begin_round(
+        conn, wf, payload, consuming, None, round_no=1,
+        strategy=STRATEGY, trigger=trigger, now=stamp,
+        starter=starter, start_attempts=start_attempts,
+        allow_running_slice=allow_running_slice)
 
 
 # ---------------------------------------------------------------------------
@@ -1185,28 +1902,43 @@ def _complete_state(conn: sqlite3.Connection, state: dict, wf: dict,
     current = _candidate_snapshot(
         conn, wid, list(previous) or list(state.get("target_slice_ids") or []))
     candidate_changed = current != previous
+    old_attempt = int(state.get("attempt_count") or 0)
+    old_round = int(state.get("round") or 0)
+    old_strategy = str(state.get("strategy") or STRATEGY)
     _release_lease(conn, state)
+    # #506: success clears consecutive failure/backoff counters and pending
+    # schedule while keeping historical round/strategy readable.
     _update_state(
         conn, state["remediation_id"],
         fields={"status": STATUS_COMPLETED,
                 "candidate_changed": 1 if candidate_changed else 0,
                 "lease_id": None, "fence_token": 0,
+                "attempt_count": 0,
+                "backoff_attempts": 0,
+                "next_at": None,
+                "last_error": None,
                 "completed_at": now},
         now=now)
     updated = _get_state_by_id(conn, state["remediation_id"]) or state
-    consuming = state.get("consuming") or _slice_coords(conn, wid, consuming_row)
+    updated["consuming"] = (
+        state.get("consuming") or _slice_coords(conn, wid, consuming_row))
+    updated["trigger"] = state.get("trigger") or "scan"
+    consuming = updated["consuming"]
     _emit_event(
         conn, EVENT_COMPLETED, task_id=task_id, workflow_id=wid,
         execution_no=wf.get("execution_no") or state.get("execution_no"),
         consuming=consuming,
         payload=_event_payload(
             updated, outcome="completed",
-            attempt=int(updated.get("attempt_count") or 0),
-            candidate_changed=candidate_changed))
+            attempt=old_attempt, strategy=old_strategy, round_no=old_round,
+            next_at=None, candidate_changed=candidate_changed,
+            extra={"backoff_cleared": True, "counters_cleared": True}))
     return {
         "status": STATUS_COMPLETED,
         "remediation_id": state["remediation_id"],
         "candidate_changed": candidate_changed,
+        "round": old_round,
+        "strategy": old_strategy,
     }
 
 
@@ -1222,8 +1954,8 @@ def on_step_approved(conn: sqlite3.Connection, workflow_id: str,
     stamp = now or now_iso()
     rows = conn.execute(
         "SELECT * FROM evidence_remediations WHERE workflow_id=? "
-        "AND slice_id=? AND status IN (?,?) ORDER BY created_at",
-        (workflow_id, step_id, *ACTIVE_STATUSES)).fetchall()
+        "AND slice_id=? AND status NOT IN (?,?) ORDER BY created_at",
+        (workflow_id, step_id, STATUS_COMPLETED, STATUS_FAILED)).fetchall()
     published: list[dict] = []
     consuming_row = _raw_slice(conn, workflow_id, step_id) or {}
     for raw in rows:
@@ -1238,8 +1970,8 @@ def _reconcile_workflow(conn: sqlite3.Connection, wf: dict, *,
     wid = str(wf["id"])
     rows = conn.execute(
         "SELECT * FROM evidence_remediations WHERE workflow_id=? "
-        "AND status IN (?,?) ORDER BY created_at",
-        (wid, *ACTIVE_STATUSES)).fetchall()
+        "AND status NOT IN (?,?) ORDER BY created_at",
+        (wid, STATUS_COMPLETED, STATUS_FAILED)).fetchall()
     events: list[dict] = []
     for raw in rows:
         state = _row_to_state(raw) or {}
@@ -1446,7 +2178,8 @@ def handle_attempt_failure(conn: sqlite3.Connection, *, workflow_id: str,
         }
         results.append(_budget_exhausted_result(
             conn, wf, payload, payload["consuming"], existing=state,
-            now=stamp, trigger="failure"))
+            now=stamp, trigger="failure",
+            failure_reason=str(failure_class or reason or "attempt_failed")))
     return {
         "status": STATUS_BUDGET_EXHAUSTED,
         "handled": True,
@@ -1462,6 +2195,7 @@ def scan_workflows(conn: sqlite3.Connection, *, starter=None,
     report: dict[str, Any] = {
         "enabled": enabled(), "started": [], "in_progress": [],
         "skipped": [], "completed": [], "budget_exhausted": [],
+        "escalated": [], "scheduled": [],
         "busy": [], "errors": [],
     }
     if not enabled():
@@ -1540,11 +2274,19 @@ def scan_workflows(conn: sqlite3.Connection, *, starter=None,
                                    "round", "reason", "attempts")}}
                     if status == STATUS_ATTEMPT_STARTED:
                         report["started"].append(entry)
+                        if result.get("escalated"):
+                            report["escalated"].append(entry)
                     elif status == "in_progress":
                         report["in_progress"].append(entry)
+                        if result.get("scheduled"):
+                            report["scheduled"].append(entry)
                     elif status in (STATUS_BUDGET_EXHAUSTED,
                                     STATUS_EXHAUSTED):
                         report["budget_exhausted"].append(entry)
+                        if result.get("escalated"):
+                            report["escalated"].append(entry)
+                        if result.get("next_at"):
+                            report["scheduled"].append(entry)
                     elif status in ("noop", "blocked", "completed",
                                     "disabled"):
                         if status != "completed":
@@ -1572,10 +2314,26 @@ def active_for_workflow(conn: sqlite3.Connection,
         if item is not None]
 
 
+def fallback_metrics(conn: sqlite3.Connection, *, task_id: str | None = None,
+                     workflow_id: str | None = None) -> dict:
+    """#506: fallback trigger rate + source/strategy distribution metrics."""
+    from . import remediation_read_model
+    return remediation_read_model.fallback_metrics(
+        conn, task_id=task_id, workflow_id=workflow_id)
+
+
+def metrics(conn: sqlite3.Connection, *, task_id: str | None = None,
+            workflow_id: str | None = None) -> dict:
+    return fallback_metrics(conn, task_id=task_id, workflow_id=workflow_id)
+
+
 __all__ = [
-    "CAUSE", "EVENT_ATTEMPT", "EVENT_COMPLETED", "EVENT_STARTED",
-    "FRESH_WITH_HANDOFF", "RUN_ORIGIN", "STRATEGY", "active_for_workflow",
-    "enabled", "handle_attempt_failure", "is_attempt_target", "max_attempts",
-    "on_step_approved", "render_handoff", "scan_workflows", "try_remediate",
+    "CAUSE", "EVENT_ATTEMPT", "EVENT_COMPLETED", "EVENT_ESCALATED",
+    "EVENT_ROUND_EXHAUSTED", "EVENT_SCHEDULED", "EVENT_STARTED",
+    "FRESH_WITH_HANDOFF", "RUN_ORIGIN", "STRATEGY", "STRATEGY_BACKOFF",
+    "STRATEGY_EXPANDED", "active_for_workflow", "backoff_seconds", "enabled",
+    "fallback_metrics", "handle_attempt_failure", "is_attempt_target",
+    "max_attempts", "metrics", "on_step_approved", "render_handoff",
+    "scan_workflows", "strategy_level", "try_remediate",
     "try_remediate_failure",
 ]

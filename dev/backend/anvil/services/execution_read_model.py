@@ -14,7 +14,7 @@ import sqlite3
 from collections import defaultdict
 
 from ..util import jloads
-from . import cycle_attention, rework_observability
+from . import cycle_attention, remediation_read_model, rework_observability
 from .slice_state import (
     DONE_STATUSES as STEP_DONE, aggregate_status, select_slice_rows,
     summary as state_summary,
@@ -119,6 +119,7 @@ def _cycle_slice_snapshot(conn: sqlite3.Connection, workflow_id: str
         entry["items"].append(item)
         items.append(item)
 
+    remediation_read_model.attach_slice_fields(conn, workflow_id, items)
     from . import readiness
     verdicts = readiness.workflow_slice_readiness(conn, workflow_id, items)
     readiness.annotate_steps(items, verdicts)
@@ -327,19 +328,30 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
             "blocked_by": jloads(row["blocked_by_json"], []),
             "split_plan_id": row["split_plan_id"],
             **metrics,
+            **remediation_read_model.aggregate_fields(
+                agg.get("items") or []),
         })
+    loop_summaries = _loop_summaries(
+        conn, workflow_id, loop_item_id,
+        cycle_outputs=all_cycle_outputs,
+        parallel_by_loop=parallel_by_loop,
+    )
+    for summary in loop_summaries:
+        lid = str(summary.get("loop_item_id") or "")
+        members = [
+            item for item in items
+            if str(item.get("loop_item_id") or "") == lid
+        ]
+        summary.update(remediation_read_model.aggregate_fields(members))
     return {
         "workflow_id": workflow_id,
         "cycles": cycles,
-        "loops": _loop_summaries(
-            conn, workflow_id, loop_item_id,
-            cycle_outputs=all_cycle_outputs,
-            parallel_by_loop=parallel_by_loop,
-        ),
+        "loops": loop_summaries,
         "summary": state_summary(conn, workflow_id),
         "total": int(total),
         "limit": limit,
         "offset": offset,
+        **remediation_read_model.workflow_fields(conn, workflow_id),
     }
 
 
@@ -458,6 +470,7 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
                 (bool(row["ever_done"]) if has_obs else False)
                 or str(status or "") in STEP_DONE),
         })
+    remediation_read_model.attach_slice_fields(conn, workflow_id, slices)
     from . import readiness
     verdicts = readiness.workflow_slice_readiness(conn, workflow_id, slices)
     readiness.annotate_steps(slices, verdicts)
@@ -472,4 +485,5 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
         "total": int(total),
         "limit": limit,
         "offset": offset,
+        **remediation_read_model.workflow_fields(conn, workflow_id),
     }

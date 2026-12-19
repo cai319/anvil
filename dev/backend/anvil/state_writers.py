@@ -895,11 +895,14 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     "evidence_remediations": {
         "writer": "anvil.services.evidence_remediation.try_remediate",
         "modules": ("anvil.services.evidence_remediation",),
-        "columns": ("status", "round", "attempt_count", "candidate_changed",
-                    "lease_id", "fence_token", "completed_at"),
-        "state_columns": ("status", "completed_at"),
+        "columns": ("status", "strategy", "strategy_level", "round",
+                    "attempt_count", "backoff_attempts", "next_at",
+                    "escalated_at", "candidate_changed", "lease_id",
+                    "fence_token", "completed_at"),
+        "state_columns": ("status", "next_at", "completed_at"),
         "fact": "single-flight evidence remediation per workflow + missing set "
-                "with round, per-strategy attempt budget, lease/fence and "
+                "with escalation strategy level, round, per-strategy attempt "
+                "budget, capped backoff schedule (next_at), lease/fence and "
                 "fallback origin",
         "guard": "workflow lifecycle lock + fenced lease; unique "
                  "(workflow_id, missing_key); restart-safe idempotent scan; "

@@ -388,26 +388,41 @@ _add("agent_evidence.submitted", "evidence",
 
 _add(
     ("evidence.remediation.started", "evidence.remediation.attempt",
-     "evidence.remediation.completed"), "evidence",
+     "evidence.remediation.escalated", "evidence.remediation.scheduled",
+     "evidence.remediation.round_exhausted", "evidence.remediation.completed"),
+    "evidence",
     description=(
-        "Automatic evidence remediation fallback (#505): a same-Slice new "
-        "Attempt fills missing upstream Agent Evidence / requirements / "
-        "candidate; never fabricates evidence or rewrites the approved "
-        "definition."),
+        "Automatic evidence remediation fallback (#505/#506): a same-Slice "
+        "new Attempt fills missing upstream Agent Evidence / requirements / "
+        "candidate, then escalates to upstream dependency closure/earlier "
+        "producers with a cold handoff and persisted capped exponential "
+        "backoff; never fabricates evidence, rewrites the approved definition "
+        "or creates an exhausted HumanTodo."),
     payload={
         "remediation_id": "string",
         "strategy": "string",
+        "strategy_level": "integer",
         "round": "integer",
         "attempt": "integer",
         "outcome": "string",
         "trigger": "string",
         "target_slice_ids": "array",
         "source_slice_ids": "array",
+        "expanded_slice_ids": "array",
         "missing_requirement_ids": "array",
         "missing_blocks": "array",
         "fallback_origin": "string",
         "candidate_changed": "boolean",
         "attempt_runs": "object",
+        "next_at": "string",
+        "failed_strategy": "string",
+        "failed_strategy_level": "integer",
+        "previous_strategy": "string",
+        "exhausted_round": "integer",
+        "exhausted_target_slice_ids": "array",
+        "backoff_seconds": "number",
+        "backoff_attempts": "integer",
+        "reason": "string",
         "slice_id": "string",
         "cycle_id": "string",
         "cycle_key": "string",

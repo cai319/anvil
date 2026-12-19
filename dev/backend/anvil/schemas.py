@@ -428,7 +428,31 @@ class StepDelegationBlockOut(BaseModel):
     lineage: str | None = None
 
 
-class WorkflowStepOut(BaseModel):
+class RemediationReadFields(BaseModel):
+    """#506: automatic evidence/context remediation status, distinct from rework.
+
+    Exposed on Slice/Cycle/Loop/Task read models; ``count`` is historical
+    remediation rounds, ``round`` the current round, ``next_at`` the persisted
+    backoff schedule, ``strategy`` the current escalation rung.
+    """
+
+    evidence_remediation_count: int = 0
+    evidence_remediation_in_progress: bool = False
+    evidence_remediation_round: int = 0
+    evidence_remediation_strategy: str | None = None
+    evidence_remediation_next_at: str | None = None
+    evidence_remediation_target_slice_ids: list[str] = Field(
+        default_factory=list)
+    context_remediation_count: int = 0
+    context_remediation_in_progress: bool = False
+    context_remediation_round: int = 0
+    context_remediation_strategy: str | None = None
+    context_remediation_next_at: str | None = None
+    context_remediation_target_slice_ids: list[str] = Field(
+        default_factory=list)
+
+
+class WorkflowStepOut(RemediationReadFields):
     workflow_id: str
     step_id: str
     title: str
@@ -516,7 +540,7 @@ class SliceCriteriaOut(BaseModel):
     warning: str | None = None
 
 
-class WorkflowSliceOut(BaseModel):
+class WorkflowSliceOut(RemediationReadFields):
     """一个 slice（workflow_steps 行）；不含多个逻辑 step。"""
 
     step_id: str
@@ -566,7 +590,7 @@ class WorkflowSliceOut(BaseModel):
     blocked_predecessor: WorkflowBlockedPredecessorOut | None = None
 
 
-class WorkflowCycleOut(BaseModel):
+class WorkflowCycleOut(RemediationReadFields):
     cycle_key: str
     title: str | None = None
     loop_item_id: str | None = None
@@ -613,7 +637,7 @@ class WorkflowCycleOut(BaseModel):
     phase: Literal["expand", "migrate", "contract"] | None = None
 
 
-class WorkflowLoopOut(BaseModel):
+class WorkflowLoopOut(RemediationReadFields):
     loop_item_id: str
     title: str | None = None
     kind: Literal["delivery", "verification", "integration", "refactor"] | None = None
@@ -654,7 +678,7 @@ class WorkflowLoopOut(BaseModel):
         default_factory=list)
 
 
-class WorkflowSlicesOut(BaseModel):
+class WorkflowSlicesOut(RemediationReadFields):
     workflow_id: str
     task_id: str
     loops: list[WorkflowLoopOut] = Field(default_factory=list)
@@ -684,7 +708,7 @@ class WorkflowSlicesOut(BaseModel):
     waiting_since: str | None = None
 
 
-class WorkflowOut(BaseModel):
+class WorkflowOut(RemediationReadFields):
     @model_validator(mode="before")
     @classmethod
     def _normalize_payload(cls, data):
@@ -731,7 +755,7 @@ class WorkflowOut(BaseModel):
     waiting_since: str | None = None
 
 
-class WorkflowStepSummaryOut(BaseModel):
+class WorkflowStepSummaryOut(RemediationReadFields):
     """Compact step row for workflow polling (#448); excludes heavy definition fields."""
 
     workflow_id: str
@@ -770,7 +794,7 @@ class WorkflowStepSummaryOut(BaseModel):
     blocked: dict | None = None
 
 
-class WorkflowSummaryOut(BaseModel):
+class WorkflowSummaryOut(RemediationReadFields):
     """Workflow polling summary (#448): status, step summaries, progress, WaitFacts.
 
     Full definition, history, slices and execution read models stay on their
@@ -1017,7 +1041,7 @@ class WeightAuthoritiesOut(BaseModel):
     running_weight: Literal["light", "standard", "strict"] | None = None
 
 
-class TaskOut(BaseModel):
+class TaskOut(RemediationReadFields):
     id: str
     title: str
     type: str | None = None
@@ -1093,7 +1117,7 @@ class TaskOut(BaseModel):
     archived_at: str | None = None
 
 
-class TaskListItemOut(BaseModel):
+class TaskListItemOut(RemediationReadFields):
     """Compact task projection for paginated lobby/window lists (#449).
 
     Omits heavy detail fields (description, intent brief, scope/acceptance,

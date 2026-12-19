@@ -19,9 +19,11 @@ _EVIDENCE_REMEDIATION_SCHEMA = (
         slice_id TEXT NOT NULL,
         missing_key TEXT NOT NULL,
         strategy TEXT NOT NULL DEFAULT 'evidence_remediation',
+        strategy_level INTEGER NOT NULL DEFAULT 1,
         status TEXT NOT NULL DEFAULT 'started',
         round INTEGER NOT NULL DEFAULT 0,
         attempt_count INTEGER NOT NULL DEFAULT 0,
+        backoff_attempts INTEGER NOT NULL DEFAULT 0,
         missing_json TEXT NOT NULL DEFAULT '[]',
         source_slice_ids_json TEXT NOT NULL DEFAULT '[]',
         target_slice_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -34,6 +36,7 @@ _EVIDENCE_REMEDIATION_SCHEMA = (
         lease_id TEXT,
         fence_token INTEGER NOT NULL DEFAULT 0,
         next_at TEXT,
+        escalated_at TEXT,
         last_error TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -68,6 +71,38 @@ _EVIDENCE_REMEDIATION_SCHEMA = (
 )
 
 
+#: #506 additive columns for the escalation ladder/backoff state. Older DBs
+#: created by #505 receive them via ``ALTER TABLE`` on the next ensure call.
+_EVIDENCE_REMEDIATION_ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("strategy_level", "INTEGER NOT NULL DEFAULT 1"),
+    ("backoff_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("escalated_at", "TEXT"),
+)
+
+
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    try:
+        existing = {
+            str(row[1]) for row in conn.execute(
+                "PRAGMA table_info(evidence_remediations)").fetchall()
+        }
+    except sqlite3.OperationalError:
+        return
+    if not existing:
+        return
+    for name, definition in _EVIDENCE_REMEDIATION_ADDED_COLUMNS:
+        if name in existing:
+            continue
+        try:
+            conn.execute(
+                f"ALTER TABLE evidence_remediations ADD COLUMN {name} "
+                f"{definition}")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
+
+
 def ensure_evidence_remediation_expand(conn: sqlite3.Connection) -> None:
     for statement in _EVIDENCE_REMEDIATION_SCHEMA:
         conn.execute(statement)
+    _ensure_columns(conn)

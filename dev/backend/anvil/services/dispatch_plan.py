@@ -364,10 +364,12 @@ def _load_task_history(conn: sqlite3.Connection, task_id: str
     """Latest 40 runs per role for the task (one query)."""
     sql = (
         "SELECT id, role_slug, task_id, status, failure_class, "
-        "failure_log_tail_ref, recovery_exhausted, started_at, ended_at "
+        "failure_log_tail_ref, recovery_exhausted, started_at, ended_at, "
+        "origin "
         "FROM ("
         " SELECT id, role_slug, task_id, status, failure_class, "
         " failure_log_tail_ref, recovery_exhausted, started_at, ended_at, "
+        " origin, "
         " ROW_NUMBER() OVER (PARTITION BY role_slug "
         "  ORDER BY COALESCE(ended_at, started_at) DESC, rowid DESC) AS rn "
         " FROM runs WHERE task_id=?"
@@ -378,7 +380,8 @@ def _load_task_history(conn: sqlite3.Connection, task_id: str
         rows = _table_rows(
             conn,
             "SELECT id, role_slug, task_id, status, failure_class, "
-            "failure_log_tail_ref, recovery_exhausted, started_at, ended_at "
+            "failure_log_tail_ref, recovery_exhausted, started_at, ended_at, "
+            "origin "
             "FROM runs WHERE task_id=? ORDER BY COALESCE(ended_at, started_at) "
             "DESC, rowid DESC", (task_id,))
     grouped: dict[str, list[dict]] = {}

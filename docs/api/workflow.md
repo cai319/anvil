@@ -694,12 +694,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -873,12 +879,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -913,12 +925,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowSummaryO
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -994,12 +1012,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -1921,39 +1945,16 @@ Success status: `200`, content type `application/json`, schema `WorkflowSlicesOu
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "workflow_id": "workflow-1",
-  "task_id": "task-1",
-  "loops": [
-    {
-      "loop_item_id": "loop_item-1",
-      "title": "Example",
-      "kind": "string",
-      "parent_loop_item_id": "parent_loop_item-1",
-      "depth": 1,
-      "status": "string"
-    }
-  ],
-  "cycles": [
-    {
-      "cycle_key": "string",
-      "title": "Example",
-      "loop_item_id": "loop_item-1",
-      "status": "string",
-      "slice_count": 1,
-      "done_count": 1
-    }
-  ],
-  "slices": [
-    {
-      "step_id": "step-1",
-      "slice_id": "slice-1",
-      "title": "Example",
-      "role_slug": "string",
-      "cycle_key": "string",
-      "loop_item_id": "loop_item-1"
-    }
-  ],
-  "done_count": 1
+  "task_id": "task-1"
 }
 ```
 
@@ -2046,12 +2047,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -2103,12 +2110,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -2249,12 +2262,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -2301,12 +2320,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -2342,12 +2367,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -2400,12 +2431,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -2457,12 +2494,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowOut`
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```
@@ -2497,12 +2540,18 @@ Success status: `200`, content type `application/json`, schema `WorkflowSummaryO
 
 ```json
 {
+  "evidence_remediation_count": 1,
+  "evidence_remediation_in_progress": true,
+  "evidence_remediation_round": 1,
+  "evidence_remediation_strategy": "string",
+  "evidence_remediation_next_at": "string",
+  "evidence_remediation_target_slice_ids": [
+    "string"
+  ],
   "id": "item-1",
   "task_id": "task-1",
   "status": "running",
-  "created_by": "string",
   "created_at": "string",
-  "approved_at": "string",
   "updated_at": "string"
 }
 ```

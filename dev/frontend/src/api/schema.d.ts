@@ -9315,6 +9315,10 @@ export interface components {
             planning_feedback?: {
                 [key: string]: unknown;
             };
+            /** Evidence Remediation */
+            evidence_remediation?: {
+                [key: string]: unknown;
+            };
             /** Resolution */
             resolution?: {
                 [key: string]: unknown;
@@ -17169,6 +17173,48 @@ export interface components {
          *     status, waiting-human, roster/claims and workflow summaries.
          */
         TaskListItemOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Id */
             id: string;
             /** Title */
@@ -17280,6 +17326,48 @@ export interface components {
         };
         /** TaskOut */
         TaskOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Id */
             id: string;
             /** Title */
@@ -18065,6 +18153,48 @@ export interface components {
         };
         /** WorkflowCycleOut */
         WorkflowCycleOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Cycle Key */
             cycle_key: string;
             /** Title */
@@ -18333,6 +18463,48 @@ export interface components {
         };
         /** WorkflowLoopOut */
         WorkflowLoopOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Loop Item Id */
             loop_item_id: string;
             /** Title */
@@ -18808,6 +18980,48 @@ export interface components {
         };
         /** WorkflowOut */
         WorkflowOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Id */
             id: string;
             /** Task Id */
@@ -18934,6 +19148,48 @@ export interface components {
          * @description 一个 slice（workflow_steps 行）；不含多个逻辑 step。
          */
         WorkflowSliceOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Step Id */
             step_id: string;
             /** Slice Id */
@@ -19046,6 +19302,48 @@ export interface components {
         };
         /** WorkflowSlicesOut */
         WorkflowSlicesOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Workflow Id */
             workflow_id: string;
             /** Task Id */
@@ -19142,6 +19440,48 @@ export interface components {
         };
         /** WorkflowStepOut */
         WorkflowStepOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Workflow Id */
             workflow_id: string;
             /** Step Id */
@@ -19338,6 +19678,48 @@ export interface components {
          * @description Compact step row for workflow polling (#448); excludes heavy definition fields.
          */
         WorkflowStepSummaryOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Workflow Id */
             workflow_id: string;
             /** Step Id */
@@ -19437,6 +19819,48 @@ export interface components {
          *     dedicated on-demand endpoints.
          */
         WorkflowSummaryOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
             /** Id */
             id: string;
             /** Task Id */
