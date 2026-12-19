@@ -196,6 +196,7 @@ async def test_stale_reentry_via_api_only_gates_new_open_question(
     assert (await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
         json={})).status_code == 200
+    _fail_planner_run(app, tid)
 
     patch = await client.patch(
         f"{API}/tasks/{tid}", headers=human_headers(),
