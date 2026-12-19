@@ -24,6 +24,7 @@ function slices(workflowId = "W1"): WorkflowSlices {
     task_id: "T1",
     loops: [{
       loop_item_id: "L1",
+      title: null,
       kind: "delivery",
       parent_loop_item_id: null,
       depth: 0,

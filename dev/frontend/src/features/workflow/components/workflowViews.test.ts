@@ -182,7 +182,8 @@ function taskModel(
 }
 
 function expectSharedSlicesFields(html: string) {
-  expect(html).toContain("阶段 expand");
+  expect(html).toContain("阶段 扩展");
+  expect(html).not.toContain("阶段 expand");
   expect(html).toContain("待决策 2");
   expect(html).toContain("等待人工");
   expect(html).toContain("decision_pending");
@@ -201,6 +202,10 @@ describe("workflow views render consistently from one WorkflowViewModel", () => 
     }));
     expect(graphHtml).toContain("循环");
     expect(graphHtml).toContain("认证");
+    expect(graphHtml).toContain("循环 L1");
+    expect(graphHtml).toContain("认证循环");
+    expect(graphHtml).toContain("迭代 0/1 · 块 0/2");
+    expect(graphHtml).toContain("关注：认证 · 进行中 · 执行 0/2 · 阶段 扩展");
     expectSharedSlicesFields(graphHtml);
 
     const listHtml = renderToStaticMarkup(createElement(TaskWorkflowPanel, {
@@ -208,6 +213,10 @@ describe("workflow views render consistently from one WorkflowViewModel", () => 
     }));
     expect(listHtml).toContain("列表");
     expect(listHtml).toContain("认证");
+    expect(listHtml).toContain("循环 L1");
+    expect(listHtml).toContain("认证循环");
+    expect(listHtml).toContain("迭代 0/1 · 块 0/2");
+    expect(listHtml).toContain("关注：认证 · 进行中 · 执行 0/2 · 阶段 扩展");
     expectSharedSlicesFields(listHtml);
 
     const execHtml = renderToStaticMarkup(createElement(ExecutionPanel, {

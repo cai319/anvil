@@ -14,6 +14,7 @@ import {
 import type { BlockedReason } from "../../../shared/domain/vocabulary";
 import { aggregateSliceStatus } from "../../../shared/domain/transitions";
 import { isRecord, text, textOrNull } from "../../../shared/domain/valueUtils";
+import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "./sliceModel";
 import type {
   BlockedPredecessorView,
   CycleAttentionKind,
@@ -457,6 +458,76 @@ export function loopConcurrencyTitle(loop: {
   return ready + running > 0
     ? `当前 ${ready} 个就绪、${running} 个活跃迭代；按依赖与同轨道前驱顺序推进`
     : "按依赖与同轨道前驱顺序推进";
+}
+
+const CYCLE_PHASE_LABELS: Record<CyclePhase, string> = {
+  expand: "扩展",
+  migrate: "迁移",
+  contract: "收敛",
+};
+
+export function cyclePhaseLabel(value: unknown): string {
+  const phase = cyclePhaseOf(value);
+  return phase ? CYCLE_PHASE_LABELS[phase] : "";
+}
+
+export function loopTitleText(
+  loop: { title?: string | null },
+  fallbackId?: string | null,
+): string {
+  const title = text(loop.title);
+  if (title) return title;
+  const id = text(fallbackId);
+  return id ? `${LOOP_TERM} ${id}` : LOOP_TERM;
+}
+
+export function loopProgressText(loop: {
+  done_cycles: number;
+  total_cycles: number;
+  done_steps: number;
+  total_steps: number;
+}): string {
+  return `${CYCLE_TERM} ${loop.done_cycles}/${loop.total_cycles}`
+    + ` · ${SLICE_TERM} ${loop.done_steps}/${loop.total_steps}`;
+}
+
+export function cycleCurrentText(
+  cycle: WorkflowViewModelCycle | null | undefined,
+  fallback: { phase: string; progress: string },
+): string {
+  if (!cycle) return "全部完成";
+  const name = text(cycle.title) || text(cycle.cycle_key);
+  const phase = text(cycle.phase_label) || text(fallback.phase);
+  const progress = text(fallback.progress);
+  const refactorPhase = cyclePhaseLabel(cycle.phase);
+  const parts = [name];
+  if (phase) parts.push(progress ? `${phase}（${progress}）` : phase);
+  else if (progress) parts.push(progress);
+  if (refactorPhase && refactorPhase !== phase) parts.push(`阶段 ${refactorPhase}`);
+  return parts.join(" · ");
+}
+
+export function attentionCycleInline(
+  cycle: WorkflowViewModelCycle,
+  current: WorkflowViewModelCycle | null | undefined,
+): string {
+  const name = text(cycle.title) || text(cycle.cycle_key);
+  const label = cycleAttentionLabel(cycle);
+  const base = name && label ? `${name} · ${label}` : (name || label);
+  if (current && cycle.cycle_key === current.cycle_key
+      && cycle.attention_kind === "active" && cycle.phase_label) {
+    const refactor = cyclePhaseLabel(cycle.phase);
+    return `${base} · ${cycle.phase_label} ${cycle.done_count}/${cycle.slice_count}`
+      + (refactor ? ` · 阶段 ${refactor}` : "");
+  }
+  return base;
+}
+
+export function cycleRefactorPhaseText(
+  cycle: { phase?: CyclePhase | null } | null | undefined,
+): string {
+  const label = cyclePhaseLabel(cycle?.phase);
+  return label ? `阶段 ${label}` : "";
 }
 
 interface DisplayStepLike {

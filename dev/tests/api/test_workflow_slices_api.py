@@ -326,6 +326,7 @@ async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app)
     assert [c["cycle_key"] for c in body["cycles"]] == ["a", "b"]
     assert body["loops"] == [{
         "loop_item_id": "L1",
+        "title": "L1",
         "kind": None,
         "parent_loop_item_id": None,
         "depth": 0,
@@ -415,6 +416,7 @@ async def test_loop_read_model_exposes_kind_cycles_and_concurrency(client, app):
 
     assert body["loops"] == [{
         "loop_item_id": "deliver",
+        "title": "交付循环",
         "kind": "delivery",
         "parent_loop_item_id": None,
         "depth": 0,
