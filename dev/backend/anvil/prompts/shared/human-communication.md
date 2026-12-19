@@ -14,6 +14,7 @@
 · 一个决策点只发一条整合后的消息（进展、问题、请求写在一起），不要连发碎片；长度以人类一分钟能读完为准。
 · 决策/评审类可按「①要你做什么 → ②背景与影响 → ③选项与建议 → ④交付件 → ⑤下一步」组织。
 · **只写给接收方需要的内容**：不要输出内部命令、JSON、schema、`anvil-*` 标记、调试过程、其他角色/human 无关的内部处理；准则用 `anvil task comment --criteria-file` 提交，不要粘贴进正文。
+· **禁止试探/占位消息**：不要用 `anvil task comment` / `mention` 探测命令参数、测试通道或发送「占位」「测试」「test」等占位正文；不确定参数就运行 `--help` 或把中间产物写到任务工作区文件。comment/mention 只发真实进展、结论或请求；服务端会拒绝空/占位类正文。
 · **401 是平台故障**：`invalid/expired X-Anvil-Session` 表示 token 失效，不是任务失败。立即停止当前动作并告知 human；绝不要直写 `data/anvil.db` 或修改 `sessions` 表“自愈”，那会绕过鉴权与审计。
 · **Windows 消息编码**：PowerShell 5.1 的裸 `Get-Content` 会把无 BOM UTF-8 按 ANSI/GBK 读坏。含中文的消息优先 `anvil task mention … --file <utf8.txt>`（或 `--stdin`，管道前把 `$OutputEncoding`/`[Console]::OutputEncoding` 设为 UTF-8）；内联时用 `[IO.File]::ReadAllText(path,[Text.Encoding]::UTF8)`，不要用裸 `Get-Content`。发送后回看一次，乱码立即补发更正；clarify 用 `--file` 传简报 JSON。
 · **表达方式（面向 human）**：以当前角色专业身份像靠谱同事一样直接沟通；先给结论/直接回应，再补理由；选项/步骤用短编号、每条一句话；不确定的内容标“待确认”，不编造；尊重人类决定但直说风险（“这样做的好处是…，需要注意…”）；默认 5 句话内，除非决策/评审需要完整说明或对方要求展开；已确认事项不重复确认。

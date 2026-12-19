@@ -32,6 +32,7 @@ from typing import Iterable, Mapping
 from .. import run_status
 from ..status_vocab import STEP_DONE_STATUSES
 from ..util import parse_utc
+from .work_item_graph import failure_evidence
 
 # ---- blocked reason vocabulary --------------------------------------------
 
@@ -271,27 +272,6 @@ def _failed_like(unit: Mapping | None) -> bool:
     return False
 
 
-def _failed_ancestors(start: str, by_id: dict[str, dict],
-                      edges: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Return failed dependency id -> shortest path from ``start``."""
-    from collections import deque
-
-    queue = deque([(start, [start])])
-    visited = {start}
-    found: dict[str, list[str]] = {}
-    while queue:
-        node, path = queue.popleft()
-        for dep in edges.get(node, []):
-            if dep in visited:
-                continue
-            visited.add(dep)
-            next_path = path + [dep]
-            if _failed_like(by_id.get(dep)):
-                found.setdefault(dep, next_path)
-            queue.append((dep, next_path))
-    return found
-
-
 # ---- pure readiness --------------------------------------------------------
 
 
@@ -394,17 +374,15 @@ def readiness(unit: Mapping, facts: Mapping | None = None) -> Readiness | None:
                           "cycle_blocked_by": cycle_blockers})
 
     # 5) Transitive failed dependency (e.g. downstream of a failed Lane Slice).
-    failed = _failed_ancestors(sid, by_id, edges)
+    failures = facts.get("failure_ids")
+    if failures is None:  # standalone readiness() without a batch snapshot
+        failures = {key for key, row in by_id.items() if _failed_like(row)}
+    failed = failure_evidence(sid, edges, failures)
     if failed:
-        failed_ids = sorted(failed)
-        primary = failed_ids[0]
+        primary = failed["failed_dependencies"][0]
         return Blocked(
             FAILED_DEPENDENCY, object_id=primary,
-            detail=f"failed_dependency={primary}",
-            evidence={
-                "failed_dependencies": failed_ids,
-                "dependency_path": failed[primary],
-            })
+            detail=f"failed_dependency={primary}", evidence=failed)
 
     # 6) Ordinary not-yet-done dependency.
     for dep in direct_deps:
@@ -503,6 +481,7 @@ def evaluate(units: Iterable[Mapping], *,
         now_dt = now
     facts = {
         "by_id": by_id,
+        "failure_ids": {key for key, row in by_id.items() if _failed_like(row)},
         "edges": edges,
         "lane_pred": lane_pred,
         "cycle_members": _cycle_members(normalized),

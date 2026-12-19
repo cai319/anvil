@@ -488,8 +488,12 @@ def create_app(
         def _on_project(role: str, run_id: str, task_id: str | None,
                         workspace_path: str | None, memo=None) -> None:
             """实际投递前投影当前任务（延迟投影）；memo 与上下文包共享。"""
+            from pathlib import Path
             from .graph import nodes as graph_nodes
-            graph_nodes.project_run_by_path(path, run_id, memo=memo)
+            missing = bool(workspace_path) and not (
+                Path(workspace_path) / ".mcp.json").is_file()
+            graph_nodes.project_run_by_path(
+                path, run_id, memo=memo, force=missing)
         role_daemon.on_project = _on_project
 
         def _on_render(run_id: str) -> str | None:

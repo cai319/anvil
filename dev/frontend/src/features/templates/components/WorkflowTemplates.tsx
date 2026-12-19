@@ -3,18 +3,12 @@ import type { WorkflowTemplate } from "../../../app/api";
 import { PageHeader } from "../../../shared/ui/ui";
 import { Icon } from "../../../shared/ui/Icon";
 import { DraftDiffDialog, ImportDialog, VersionDialog } from "./workflowTemplates/WorkflowDialogs";
-import { DraftWorkflowView } from "../../workflow/components/DraftWorkflowView";
 import { WorkflowEditor } from "./workflowTemplates/WorkflowEditor";
 import { WorkflowInspector } from "./workflowTemplates/WorkflowInspector";
 import { useWorkflowTemplatesWorkspace } from "../hooks/useWorkflowTemplatesWorkspace";
-import { isTemplateDraftTree } from "../model/draftView";
 
 export function WorkflowTemplates() {
   const ws = useWorkflowTemplatesWorkspace();
-  // v2 模板实现已移除；遇到历史/外部 v2 数据时明确拒绝，不静默降级。
-  const unsupportedV2 = ws.definition.schema_version === 2
-    || ws.template?.schema_version === 2
-    || isTemplateDraftTree(ws.draftSource?.tree);
   const inspectorRef = useRef<HTMLDivElement>(null);
   // 只读模板：除了降低视觉权重，还要把整块 inspector 移出键盘 Tab 顺序。
   useEffect(() => {
@@ -35,7 +29,6 @@ export function WorkflowTemplates() {
     >
       <span className="wft-template-name">{item.name}</span>
       <span className="wft-template-meta">
-        {item.schema_version === 2 ? "不支持 v2 · " : ""}
         {item.published_version ? `v${item.published_version}` : "未发布"}
         {item.has_draft ? " · 草稿" : ""}
         {item.use_mode === "seed" ? " · 规划种子" : item.use_mode === "manual" ? " · 人工套用" : " · 通用"}
@@ -98,34 +91,13 @@ export function WorkflowTemplates() {
           </div>
         </aside>
 
-        {unsupportedV2 ? (
-          <section className="wft-canvas-wrap">
-            <div className="wft-canvas" style={{ padding: 24 }}>
-              <p className="error">
-                该模板使用 schema_version=2（Meeple / Logical Step）；v2 模板在此页只读展示。
-              </p>
-              <p className="muted">
-                请在任务审批页审阅并批准/驳回 Template 草案；v2 数据不会被自动改写。
-              </p>
-              <div className="card" style={{ marginTop: 12 }}>
-                <DraftWorkflowView
-                  tree={ws.draftSource?.tree ?? ws.definition}
-                  matrix={ws.draftSource?.evidence_coverage_matrix}
-                />
-              </div>
-            </div>
-          </section>
-        ) : <WorkflowEditor ws={ws} />}
+        <WorkflowEditor ws={ws} />
 
         <aside className="wft-inspector">
-          {unsupportedV2 ? (
-            <p className="muted" style={{ padding: 12 }}>v2 模板不支持编辑或发布。</p>
-          ) : (
-            <div ref={inspectorRef}
-              style={!ws.editable && ws.template ? { pointerEvents: "none", opacity: 0.62 } : undefined}>
-              <WorkflowInspector ws={ws} />
-            </div>
-          )}
+          <div ref={inspectorRef}
+            style={!ws.editable && ws.template ? { pointerEvents: "none", opacity: 0.62 } : undefined}>
+            <WorkflowInspector ws={ws} />
+          </div>
         </aside>
       </div>
 

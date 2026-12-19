@@ -122,11 +122,29 @@ def build_profile(*, workspace: str, role_home: str, instance_dir: str,
         except ValueError:
             continue
 
+    # 角色进程与 CLI 会对允许目录及其祖先做 realpath/stat；祖先目录若被
+    # `deny file-read* (subpath ...)` 一并拒绝，会返回 EPERM 并让 Bash/Read
+    # 工具在启动前失败。deny 只保留对文件内容（read-data）的拒绝。
+    role_dir_line = None
+    try:
+        instance_path = Path(instance_dir).resolve(strict=False)
+        instances_root = Path(config.SANDBOX_INSTANCES_DIR).resolve(strict=False)
+        if instance_path.parent.parent == instances_root:
+            role_dir_line = f'(allow file-read-data (literal "{_q(instance_path.parent)}"))'
+    except (OSError, ValueError):
+        role_dir_line = None
+
     lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
     lines += write_rules
     lines += ["; ---- targeted read denies (last match wins) ----"]
     lines += read_denies
     lines += read_allows
+    lines.append("; path resolution needs metadata on denied parent directories")
+    lines.append("(allow file-read-metadata)")
+    if role_dir_line:
+        # CLI resolves its TMPDIR beneath the role instance folder by opening
+        # the immediate parent; listing sibling instances stays denied.
+        lines.append(role_dir_line)
     return "\n".join(lines) + "\n"
 
 

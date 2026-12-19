@@ -15,6 +15,7 @@ from . import inputs
 from .errors import (
     BadRequest, Conflict, Forbidden, NotFound, UseCaseError, ValidationFailed,
 )
+from .message_guard import reject_placeholder_message
 from .planning import clarify_if_needed as _clarify_if_needed
 from .principal import Principal
 from .runtime import RuntimeHooks
@@ -297,6 +298,9 @@ def mention_task(conn, principal: Principal | None, tid: str, body, *,
     target = "human" if "human" in recipients else recipients[0]
     message = services.mentions.strip_leading_mentions(
         conn, str(data.get("message") or ""), recipients)
+    reject_placeholder_message(
+        (principal.role if principal else None) or "human", message,
+        channel="mention")
     source_ctx = auth_run_context(conn, principal, tid)
     # v1.8x #227：公开输入是 cycle_id / slice_id（legacy 输入已在上方 422 拒绝）。
     explicit_slice = str(data.get("cycle_id") or "").strip() or None

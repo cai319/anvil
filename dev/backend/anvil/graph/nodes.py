@@ -1001,15 +1001,19 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
             recovery_reason=recovery_reason)
 
 
-def project_run_by_path(db_path: str, run_id: str, *, memo=None) -> bool:
+def project_run_by_path(db_path: str, run_id: str, *, memo=None,
+                        force: bool = False) -> bool:
     """供 daemon 在实际投递前调用：打开独立连接投影一次，幂等。
 
     ``memo`` 由投递队列按唤醒创建，投影与随后的上下文包共享同一份计算。
+    ``force`` 允许同 run 的上下文轮换/重投在投影文件丢失时重建投影。
     """
     conn = open_conn(db_path)
     try:
         run = _run(conn, run_id)
-        if not run or run.get("native_session_id"):
+        if not run:
+            return False
+        if run.get("native_session_id") and not force:
             return False
         # 终态不可复活：daemon 投递前也不再为已取消/完成的 run 投影。
         if runs_service.is_terminal_status(run.get("status")):

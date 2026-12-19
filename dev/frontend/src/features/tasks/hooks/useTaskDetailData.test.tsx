@@ -9,6 +9,7 @@ import type {
   ClarificationState, FindingSummary, TaskDeliverables, TaskLeases, Workflow,
   WorkflowGraphResponse, WorkflowHistoryItem, WorkflowSlices,
 } from "../../../app/api";
+import { useTaskDetailChatTab } from "./useTaskDetailChatTab";
 import { useTaskDetailData } from "./useTaskDetailData";
 
 function task(overrides: Record<string, unknown> = {}): Task {
@@ -115,6 +116,32 @@ describe("useTaskDetailData controller", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it("continues forward after a burst without losing previously loaded history", async () => {
+    const page = (n: number, cursor: string | null) => ({
+      items: [{ key: "activity-" + n, ts: "t" }], next_cursor: cursor, has_more: !!cursor,
+    } as Awaited<ReturnType<typeof api.getTaskTimeline>>);
+    const timeline = vi.mocked(queries.taskTimeline)
+      .mockResolvedValueOnce(page(2, "older"))
+      .mockResolvedValueOnce(page(3, "forward-3"))
+      .mockResolvedValueOnce(page(4, "forward-4"))
+      .mockResolvedValueOnce(page(5, null));
+    vi.spyOn(api, "getTaskTimeline").mockResolvedValueOnce(page(1, null));
+    const { result } = renderHook(() => useTaskDetailChatTab({ id: "T1", task: task(), roles: [] }));
+    await act(() => result.current.refreshChat());
+    await act(() => result.current.loadEarlierTimeline());
+    await act(() => result.current.refreshChat());
+    expect(timeline).toHaveBeenCalledTimes(3);
+    await act(() => result.current.refreshChat());
+    expect(timeline.mock.calls.map(([, opts]) => opts?.after_id))
+      .toEqual([undefined, "activity-2", "forward-3", "forward-4"]);
+    expect(result.current.timeline.map(e => e.key)).toEqual(
+      [1, 2, 3, 4, 5].map(n => "activity-" + n));
+    expect(result.current.timelineHasMore).toBe(false);
+    const events = result.current.timeline;
+    await act(() => result.current.refreshChat());
+    expect(result.current.timeline).toBe(events);
   });
 
   it("loads the task shell and chat-tab data through the refresh plan", async () => {

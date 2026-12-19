@@ -9,6 +9,7 @@ import time
 import traceback
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from .. import config
 from .. import shutdown as shutdown_service
@@ -21,6 +22,35 @@ from .daemon_common import (
     _is_context_overflow, _is_payload_overflow, _is_resume_unavailable,
     clear_session, extract_turn_usage, logger, task_id_of,
 )
+
+
+def ensure_mcp_config_files(args: list[str] | None) -> list[str]:
+    """Create missing ``--mcp-config`` files before spawning an agent CLI.
+
+    The runtime args always pass ``--mcp-config <workspace>/.mcp.json``. If a
+    rotation/retry races with workspace cleanup or projection skipped, Claude
+    CLI exits with "MCP config file not found" and the daemon only sees a
+    broken pipe, burning all delivery retries. Writing an empty config keeps
+    startup working; the next projection restores the managed content.
+    """
+    created: list[str] = []
+    items = [str(a) for a in (args or [])]
+    for i, arg in enumerate(items[:-1]):
+        if arg != "--mcp-config":
+            continue
+        target = items[i + 1].strip()
+        if not target or "{{" in target:
+            continue
+        path = Path(target).expanduser()
+        try:
+            if path.is_file():
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('{"mcpServers": {}}\n', encoding="utf-8")
+            created.append(str(path))
+        except OSError:
+            continue
+    return created
 
 
 class RuntimeProcessMixin:
@@ -352,6 +382,11 @@ class RuntimeProcessMixin:
         tpl = spec.args_resume if resume else spec.args_new
         full_ctx = dict(spec.ctx, session_id=sid, session_token=token)
         args = [render_template(str(a), full_ctx) for a in tpl]
+        created_mcp = ensure_mcp_config_files(args)
+        if created_mcp:
+            self._log(
+                r.role,
+                f"[anvil] created missing MCP config: {', '.join(created_mcp)}")
         merged_env = _clean_env(dict(spec.env, ANVIL_TOKEN=token, ANVIL_AGENT_SLUG=r.role))
         # ANVIL_TASK_ID 保留 spawn 时的任务 id（跨任务时以消息前缀为准），
         # 避免 agent 执行 `anvil inbox check` 等命令时 task_id 为空。

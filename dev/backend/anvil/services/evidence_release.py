@@ -340,7 +340,7 @@ def register_candidate_ref(
         raise ConflictError(
             "candidate_version_ref_invalid: use git:<sha>, artifact:<digest> "
             "or manifest:<sha256>")
-    kind = raw.split(":", 1)[0]
+    kind = raw.split(":", 1)[0].strip().lower()
     digest = None
     manifest_digest = None
     if kind in ("artifact", "manifest"):

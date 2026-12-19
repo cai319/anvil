@@ -1,7 +1,7 @@
 /**
  * Meeple 槽位的只读展示格式。
  *
- * 模板仍存 v1 槽位时，key 是 `role_<slug>`；界面按 v2 语义显示
+ * 模板槽位 key 为 `role_<slug>` 时，界面按 Meeple 语义显示
  * `meeple_<slug>`，并把自动生成的名称显示为 `Meeple · <slug>`，避免用户把
  * Meeple 槽位误认为具体 Role。
  */

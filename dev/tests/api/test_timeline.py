@@ -78,6 +78,28 @@ async def test_mention_wakes_target_role(client):
     assert any(run["task_id"] == "T-WAKE" and run["role_slug"] == "developer" for run in runs)
 
 
+async def test_agent_placeholder_comments_are_rejected(client):
+    await _seed(client)
+    for body in ("占位", "占位。", "placeholder", " test "):
+        bad = await client.post(
+            f"{API}/tasks/T-TL/comment",
+            json={"body": body},
+            headers=auth_headers("qa-role"))
+        assert bad.status_code == 422, (body, bad.text)
+        assert "placeholder" in bad.text
+    # Humans may still write short remarks, and agents may post real progress.
+    human = await client.post(
+        f"{API}/tasks/T-TL/comment",
+        json={"body": "占位"},
+        headers=human_headers())
+    assert human.status_code == 200, human.text
+    real = await client.post(
+        f"{API}/tasks/T-TL/comment",
+        json={"body": "已完成范围确认"},
+        headers=auth_headers("qa-role"))
+    assert real.status_code == 200, real.text
+
+
 async def test_comment_criteria_is_hidden_and_visible_block_rejected(client):
     await _seed(client)
     ok = await client.post(

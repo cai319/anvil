@@ -17,6 +17,7 @@ from .. import runs as runs_service, task_knowledge, tasks as tasks_service
 from .. import workflow as workflow_service
 from . import inputs
 from .errors import Conflict, Forbidden, NotFound, ValidationFailed
+from .message_guard import reject_placeholder_message
 from .principal import Principal, require_human
 from .runtime import RuntimeHooks
 from .task_context import auth_run_context, held_conflict
@@ -685,6 +686,7 @@ def comment_task(conn, principal: Principal | None, tid: str, body, *,
     _assert_session_task(conn, principal, tid)
     role = (principal.role if principal else None) or "human"
     message = body.body or ""
+    reject_placeholder_message(role, message, channel="comment")
     if (principal and principal.role and principal.role != "human"
             and "```anvil-slice-criteria" in message):
         raise ValidationFailed(

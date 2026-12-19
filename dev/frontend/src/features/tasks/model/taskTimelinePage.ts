@@ -112,30 +112,15 @@ export function latestTimelineEventKey(
 /**
  * Apply an incremental (`after_id`) delta (#450).
  *
- * Delta rows are strictly newer than the previous anchor, so they merge into
- * the held window by key instead of replacing it: earlier pages the user
- * loaded stay intact and the older-history continuation cursor is preserved.
- * Callers fall back to a full latest-page refresh when the delta overflows
- * (`has_more` true) so no rows are skipped.
+ * Raw anchors can replay same-timestamp siblings. Merge by key while
+ * preserving the separate older-history cursor across forward pages.
  */
 export function applyTimelineDeltaPage(
   state: TimelinePageState,
   page: TimelinePage,
 ): TimelinePageState {
-  if (state.events.length === 0) {
-    return {
-      events: [...page.items].sort(compareTimelineEvents),
-      nextCursor: state.nextCursor,
-      hasMore: state.hasMore,
-      loadedEarlier: state.loadedEarlier,
-    };
-  }
-  return {
-    events: mergeTimelineEvents(state.events, page.items),
-    nextCursor: state.nextCursor,
-    hasMore: state.hasMore,
-    loadedEarlier: state.loadedEarlier,
-  };
+  if (!page.items.length) return state;
+  return { ...state, events: mergeTimelineEvents(state.events, page.items) };
 }
 
 export interface TimelineRenderWindow {

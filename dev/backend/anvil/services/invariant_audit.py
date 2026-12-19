@@ -30,11 +30,11 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections import deque
 
 from .. import run_status
 from ..status_vocab import STEP_DONE_STATUSES
 from ..util import jloads, now_iso, hid as _hid
+from .work_item_graph import failure_evidence
 
 INVARIANTS: tuple[str, ...] = (
     "slice_concurrent_attempts",
@@ -334,41 +334,24 @@ def _dependency_edges(units: list[dict]) -> dict[str, list[str]]:
     return edges
 
 
-def _failed_ancestors(start: str, units: dict[str, dict],
-                      edges: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Map failed dependency id -> shortest dependency path (including start)."""
-    queue: deque[tuple[str, list[str]]] = deque([(start, [start])])
-    visited = {start}
-    found: dict[str, list[str]] = {}
-    while queue:
-        node, path = queue.popleft()
-        for dep in edges.get(node, []):
-            if dep in visited:
-                continue
-            visited.add(dep)
-            next_path = path + [dep]
-            unit = units.get(dep)
-            if unit is not None and unit["status"] in FAILED_STATUSES:
-                found.setdefault(dep, next_path)
-            queue.append((dep, next_path))
-    return found
-
-
 def _audit_failed_closure(workflows: list[dict],
                           units_by_wf: dict[str, list[dict]],
                           violations: list[dict]) -> None:
     wf_status = {str(wf["id"]): str(wf.get("status") or "") for wf in workflows}
     for wid, units in units_by_wf.items():
-        by_id = {unit["slice_id"]: unit for unit in units}
-        edges = _dependency_edges(units)
+        failures = {unit["slice_id"] for unit in units
+                    if unit["status"] in FAILED_STATUSES}
+        terminal = wf_status.get(wid) in _TERMINAL_WORKFLOW_STATUSES
+        if not failures and not terminal:
+            continue
+        edges = _dependency_edges(units) if failures else {}
         for unit in units:
             sid = unit["slice_id"]
             if unit["status"] != "pending":
                 continue
-            failed = _failed_ancestors(sid, by_id, edges)
+            failed = failure_evidence(sid, edges, failures)
             if failed:
-                failed_ids = sorted(failed)
-                primary = failed_ids[0]
+                primary = failed["failed_dependencies"][0]
                 violations.append(_violation(
                     "failed_closure_pending",
                     object_type="slice",
@@ -376,11 +359,8 @@ def _audit_failed_closure(workflows: list[dict],
                     workflow_id=wid,
                     task_id=unit.get("task_id"),
                     reason=f"failed_dependency:{primary}",
-                    evidence={
-                        "failed_dependencies": failed_ids,
-                        "dependency_path": failed[primary],
-                    }))
-            if wf_status.get(wid) in _TERMINAL_WORKFLOW_STATUSES:
+                    evidence=failed))
+            if terminal:
                 violations.append(_violation(
                     "dangling_pending",
                     object_type="slice",
@@ -392,12 +372,10 @@ def _audit_failed_closure(workflows: list[dict],
         for unit in units:
             if unit["status"] not in ("running", "submitted", "approved"):
                 continue
-            failed = _failed_ancestors(
-                unit["slice_id"], by_id, edges)
+            failed = failure_evidence(unit["slice_id"], edges, failures)
             if not failed:
                 continue
-            failed_ids = sorted(failed)
-            primary = failed_ids[0]
+            primary = failed["failed_dependencies"][0]
             violations.append(_violation(
                 "failed_barrier_violation",
                 object_type="slice",
@@ -408,8 +386,7 @@ def _audit_failed_closure(workflows: list[dict],
                 evidence={
                     "slice_id": unit["slice_id"],
                     "slice_status": unit["status"],
-                    "failed_dependencies": failed_ids,
-                    "dependency_path": failed[primary],
+                    **failed,
                 }))
 
 

@@ -145,6 +145,30 @@
       "sha256": "f736c728dc2c905fd81b3cf1e084554135071822859d4eb4057b868a07d4596a",
       "bytes": 32726
     },
+    "docs/design/anvil-v1.88-client-audit.md": {
+      "sha256": "755f2c7d5e24d639b6f1ffa4d41cb41f9839c4d87b490d3190f44ccb32b5b5bb",
+      "bytes": 14429
+    },
+    "docs/design/anvil-v1.88-glossary-audit.md": {
+      "sha256": "0c583e38b6c96a7ad49a2cefa6a5d7c974f80bea78908ed16c624c7348b0959f",
+      "bytes": 28414
+    },
+    "docs/design/anvil-v1.88-issues.md": {
+      "sha256": "dc545bfb265ea5e3a6059cc599f21e3c1849ecf7a96ed7af518c207c9317cc03",
+      "bytes": 50844
+    },
+    "docs/design/anvil-v1.88-kernel-audit.md": {
+      "sha256": "c32a628f38ea1b82a9f09581bde8d550147520080c4c807c5b9d5f1b426b81c5",
+      "bytes": 14511
+    },
+    "docs/design/anvil-v1.88-measurements.md": {
+      "sha256": "48f9f12b995284f7dec3c0afd25b057c227f9fb46538746e72a69adf1fc74b3e",
+      "bytes": 5740
+    },
+    "docs/design/anvil-v1.88-spec.md": {
+      "sha256": "92f96e2c36600c90f40979aa9623cfa9b48c9b67a87bece1deedc0ce73f9d67b",
+      "bytes": 21842
+    },
     "docs/superpowers/plans/2026-10-23-comic-ui-reskin-and-role-avatars.md": {
       "sha256": "05f526c4791503e311f0b6db06971f1e882ee933d0b0eefa13b650f0fcb6d362",
       "bytes": 122241

@@ -148,9 +148,9 @@ export interface WorkflowTemplate {
   has_published?: boolean;
   /** 当前 draft（优先）或 published 的 schema_version；列表徽标用。 */
   schema_version?: number | null;
-  /** true 表示 v1 legacy 模板；列表/编辑器只读并可显式迁移到 v2。 */
+  /** true 表示旧版槽位模板；编辑器按图形模型统一展示。 */
   legacy?: boolean;
-  /** 迁移到 v2 后返回的提示（不静默丢弃无法转换的内容）。 */
+  /** 转换后返回的提示（不静默丢弃无法转换的内容）。 */
   migration_warnings?: string[];
   migration_issues?: TemplateValidationIssue[];
   usage_count?: number;

@@ -24,14 +24,11 @@ interface CacheEntry {
 
 interface InflightEntry {
   promise: Promise<unknown>;
-  epoch: number;
   signal?: AbortSignal;
 }
 
 const entries = new Map<QueryKey, CacheEntry>();
 const inflight = new Map<QueryKey, InflightEntry>();
-/** Per-key invalidation generation: an in-flight response from an older epoch is dropped. */
-const epochs = new Map<QueryKey, number>();
 
 interface QueryCacheStats {
   hits: number;
@@ -328,11 +325,8 @@ export function queryFetch<T>(
     return Promise.resolve(cached.value as T);
   }
 
-  const startEpoch = epochs.get(key) ?? 0;
   const running = inflight.get(key);
-  // Only dedupe onto a request from the current epoch. A request that was
-  // invalidated while running must not absorb readers that arrived after it.
-  if (running && running.epoch === startEpoch && !running.signal?.aborted) {
+  if (running && !running.signal?.aborted) {
     stats.deduped += 1;
     return running.promise as Promise<T>;
   }
@@ -340,20 +334,14 @@ export function queryFetch<T>(
   stats.network += 1;
   const record: InflightEntry = {
     promise: Promise.resolve(),
-    epoch: startEpoch,
     signal: options.signal,
   };
   record.promise = fetcher().then(
     (value) => {
-      // Do not delete a newer request that replaced this one after invalidation.
-      if (inflight.get(key) === record) inflight.delete(key);
-      // Only cache if no invalidation/abort happened while the request was running.
-      if (
-        !record.signal?.aborted
-        && (epochs.get(key) ?? 0) === startEpoch
-      ) {
-        entries.set(key, { value, updatedAt: Date.now() });
-      }
+      // Invalidation, reset or replacement revokes this request's right to write.
+      if (inflight.get(key) !== record) return value;
+      inflight.delete(key);
+      if (!record.signal?.aborted) entries.set(key, { value, updatedAt: Date.now() });
       return value;
     },
     (error: unknown) => {
@@ -382,12 +370,11 @@ export function invalidateForEvent(
 /** Drop cached values matching any of the given prefixes. */
 export function invalidateQuery(keys: QueryKey | QueryKey[]): void {
   const roots = Array.isArray(keys) ? keys : [keys];
-  const affected = new Set<QueryKey>([...entries.keys(), ...inflight.keys()]);
-  for (const root of roots) affected.add(root);
-  for (const key of affected) {
-    if (!roots.some((root) => matchesQueryKey(root, key))) continue;
-    entries.delete(key);
-    epochs.set(key, (epochs.get(key) ?? 0) + 1);
+  if (!roots.length) return;
+  for (const cache of [entries, inflight]) {
+    for (const key of cache.keys()) {
+      if (roots.some(root => matchesQueryKey(root, key))) cache.delete(key);
+    }
   }
 }
 
@@ -405,7 +392,6 @@ export function getQueryCacheStats(): QueryCacheStats {
 export function resetQueryCache(): void {
   entries.clear();
   inflight.clear();
-  epochs.clear();
   stats.hits = 0;
   stats.deduped = 0;
   stats.network = 0;

@@ -39,7 +39,12 @@ import {
   type FlowNode,
   type Snap,
 } from "../model/workflowView";
-import { isTemplateDraftTree } from "../model/draftView";
+import {
+  compilePersistedTemplate,
+  definitionFromPersistedTemplate,
+  isPersistedTemplateRoot,
+  normalizeMeepleKey,
+} from "../model/templateGraphModel";
 
 /**
  * 工作流模板页的数据与动作状态。
@@ -69,6 +74,8 @@ export function useWorkflowTemplatesWorkspace() {
   const [showVersions, setShowVersions] = useState(false);
   const [draftOrigin, setDraftOrigin] = useState<WorkflowTemplateDefinition | null>(null);
   const [showDraftDiff, setShowDraftDiff] = useState(false);
+  // 编辑 Template/Meeple 图形模型时保留持久化根上的扩展字段，保存时原样写回。
+  const [templateOriginal, setTemplateOriginal] = useState<Record<string, unknown> | null>(null);
   const flowRef = useRef<ReactFlowInstance<FlowNode, Edge> | null>(null);
 
   const selectedEdgeId = selectedEdge?.id ?? null;
@@ -94,6 +101,7 @@ export function useWorkflowTemplatesWorkspace() {
     setDraftSource(null);
     setDraftMapping({});
     setDraftOrigin(null);
+    setTemplateOriginal(null);
     setPast([]);
     setFuture([]);
     setDirty(false);
@@ -117,8 +125,15 @@ export function useWorkflowTemplatesWorkspace() {
   const loadTemplate = async (id: string) => {
     const data = await api.getWorkflowTemplate(id);
     const version = data.draft || data.published;
+    const rawDefinition = version?.definition as Record<string, unknown> | undefined;
+    const graphDefinition = rawDefinition && isPersistedTemplateRoot(rawDefinition)
+      ? definitionFromPersistedTemplate(rawDefinition)
+      : null;
     setTemplate(data);
-    setDefinition(version?.definition || blankDefinition());
+    setDefinition(graphDefinition?.definition
+      || (version?.definition as WorkflowTemplateDefinition | undefined)
+      || blankDefinition());
+    setTemplateOriginal(graphDefinition ? rawDefinition! : null);
     setLayout(version?.layout || {});
     setIssues(version?.validation || []);
     setMeta({
@@ -128,7 +143,7 @@ export function useWorkflowTemplatesWorkspace() {
     });
     setSelectedNodeId(null);
     setDraftSource(null);
-    setDraftMapping({});
+    setDraftMapping(graphDefinition?.mapping || {});
     setPast([]);
     setFuture([]);
     setDirty(false);
@@ -141,27 +156,16 @@ export function useWorkflowTemplatesWorkspace() {
     if ((draft.kind || "tasks") !== "workflow") {
       throw new Error("该草案不是 workflow 草案");
     }
-    if (isTemplateDraftTree(draft.tree)) {
-      // v2 Template 草案只读展示 Meeple/Logical Step 与绑定，避免 v1 编辑器改写。
-      setTemplate(null);
-      setDraftSource(draft);
-      setDraftOrigin(null);
-      setDraftMapping({ ...(draft.tree.meeple_role_binding ?? {}) });
-      setDefinition(blankDefinition());
-      setLayout({});
-      setIssues([]);
-      setMeta({ name: draft.goal || "工作流草案", description: "", use_mode: "both" });
-      setSelectedNodeId(null);
-      setPast([]);
-      setFuture([]);
-      setDirty(false);
-      setError(null);
-      setNotice("Template v2 草案以只读方式展示 Meeple 与绑定关系；请在任务审批页批准或驳回。");
-      return;
-    }
-    const converted = definitionFromConcrete(draft.tree);
+    const rawTree = draft.tree as Record<string, unknown>;
+    const templateConverted = isPersistedTemplateRoot(rawTree)
+      ? definitionFromPersistedTemplate(rawTree)
+      : null;
+    const converted = templateConverted
+      ? { definition: templateConverted.definition, roleMapping: templateConverted.mapping }
+      : definitionFromConcrete(draft.tree);
     setTemplate(null);
     setDraftSource(draft);
+    setTemplateOriginal(templateConverted ? rawTree : null);
     setDraftOrigin(converted.definition);
     setDraftMapping(converted.roleMapping);
     setDefinition(converted.definition);
@@ -196,11 +200,20 @@ export function useWorkflowTemplatesWorkspace() {
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const exportDefinition = (forDraft = false): Record<string, unknown> => (
+    templateOriginal
+      ? compilePersistedTemplate(definition, draftMapping, templateOriginal, { forDraft })
+      : compileTemplate(definition, draftMapping) as Record<string, unknown>
+  );
+
   const saveDraftSource = async () => {
     if (!draftSource) return null;
-    const tree = compileTemplate(definition, draftMapping);
+    const tree = templateOriginal
+      ? exportDefinition(true)
+      : compileTemplate(definition, draftMapping);
     const updated = await api.updateDraft(draftSource.id, { tree });
     setDraftSource(updated);
+    if (templateOriginal) setTemplateOriginal(updated.tree as Record<string, unknown>);
     setDirty(false);
     setNotice("草案已更新；仍在收件箱等待人工审批，不会自动启动。");
     return updated;
@@ -212,7 +225,7 @@ export function useWorkflowTemplatesWorkspace() {
       const created = await api.createWorkflowTemplate({
         name: `${meta.name || "工作流草案"} · 模板`,
         description: meta.description || "",
-        definition, layout, use_mode: meta.use_mode,
+        definition: exportDefinition(Boolean(draftSource)), layout, use_mode: meta.use_mode,
       });
       await refresh(created.id);
       setNotice("已另存为模板草稿。");
@@ -404,7 +417,8 @@ export function useWorkflowTemplatesWorkspace() {
   const saveDraft = async (): Promise<WorkflowTemplate | null> => {
     if (!template) return null;
     const saved = await api.saveWorkflowTemplateDraft(template.id, {
-      definition, layout, name: meta.name, description: meta.description,
+      definition: templateOriginal ? exportDefinition(false) : definition,
+      layout, name: meta.name, description: meta.description,
       use_mode: meta.use_mode, base_revision: template.draft?.revision,
     });
     setTemplate(saved);
@@ -424,7 +438,9 @@ export function useWorkflowTemplatesWorkspace() {
     if (!template) return;
     setBusy(true); setError(null);
     try {
-      const result = await api.validateWorkflowTemplate(template.id, { definition, layout });
+      const result = await api.validateWorkflowTemplate(template.id, {
+        definition: templateOriginal ? exportDefinition(false) : definition, layout,
+      });
       setIssues(result.issues || []);
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
@@ -442,7 +458,6 @@ export function useWorkflowTemplatesWorkspace() {
   const createBlank = async () => {
     setBusy(true); setError(null);
     try {
-      // 新建模板走 v1 图形编辑（角色/步骤/loop）；v2 仅保留旧数据兼容。
       const created = await api.createWorkflowTemplate({
         name: "新工作流模板",
         definition: blankDefinition(),
@@ -520,10 +535,15 @@ export function useWorkflowTemplatesWorkspace() {
     });
   };
   const addSlot = (label: string, role: string) => {
+    const key = templateOriginal ? normalizeMeepleKey(meepleKey(role)) : meepleKey(role);
+    if (templateOriginal) {
+      setDraftMapping((current) => ({ ...current, [key]: role }));
+    }
     changeDefinition({
       ...definition,
       role_slots: [...definition.role_slots, {
-        key: meepleKey(role), label, role,
+        key, label, role,
+        ...(templateOriginal ? { bound_role: role } : {}),
       }],
     });
   };

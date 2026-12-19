@@ -468,7 +468,7 @@ function buildPhases(
   for (const key of customOrder) {
     labels.set(key, key.slice("custom:".length));
   }
-  // v2 loop 的 body 自定义顺序优先；旧形状保持 scope → execute → … → decide。
+  // step-level loop 的 body 自定义顺序优先；旧形状保持 scope → execute → … → decide。
   const keys: { key: string; label: string }[] = customOrder.length > 0
     ? [...new Set(slices.map(phaseKeyOfSlice))].map((key) => ({
         key,

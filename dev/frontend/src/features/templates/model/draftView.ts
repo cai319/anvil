@@ -1,7 +1,7 @@
 /**
  * 待审 workflow 草案在任务会话里的只读展示模型。
  *
- * 草案既可能是 concrete workflow tree，也可能是 v2 Template（Meeple 逻辑角色 +
+ * 草案既可能是 concrete workflow tree，也可能是 Template（Meeple 逻辑角色 +
  * Logical Step + 根级 meeple_role_binding）。loop 是 step-level 的，cycles 可能来自
  * 运行时 Split Plan（from_step / artifact），loop.body 是该任务自定义的 Logical Step
  * 序列。这里只做纯数据归一化，供审批页展示。
@@ -79,7 +79,7 @@ export interface MeepleBindingRow {
   roleSlug: string;
 }
 
-/** A draft carries the v2 Template/Meeple layer instead of concrete roles. */
+/** A draft carries the Template/Meeple layer instead of concrete roles. */
 export function isTemplateDraftTree(tree: unknown): boolean {
   if (!isRec(tree)) return false;
   if (Array.isArray(tree.meeple_slots) || isRec(tree.meeple_role_binding)) {
@@ -131,7 +131,7 @@ export function meepleBindingRows(tree: unknown): MeepleBindingRow[] {
   return rows;
 }
 
-/** 草案里的步骤用 role（concrete）或 meeple_slot（v2 形状）。 */
+/** 草案里的步骤用 role（concrete）或 meeple_slot（Template 形状）。 */
 export function draftAssignment(spec: unknown,
   mapping: BindingMap = {}): string {
   if (!isRec(spec)) return "未指派";

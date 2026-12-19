@@ -1,7 +1,11 @@
 """#478: read-only dispatch plan -> single-transaction commit kernel."""
 from __future__ import annotations
 
-from anvil.services import dispatch_plan
+import sqlite3
+
+import pytest
+
+from anvil.services import dispatch_plan, leases
 from anvil.services import workflow as wf_service
 from tests.runtime_model import ScenarioHarness
 
@@ -284,8 +288,9 @@ def test_plan_query_count_is_constant_not_per_slice(tmp_path, monkeypatch):
         harness.close()
 
 
+@pytest.mark.parametrize("expired_lease", [False, True])
 def test_commit_failure_rolls_back_every_planned_dispatch(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, expired_lease):
     harness = ScenarioHarness(tmp_path, monkeypatch)
     try:
         task_id = harness.create_task("T-ATOMIC")
@@ -296,6 +301,12 @@ def test_commit_failure_rolls_back_every_planned_dispatch(
         wid = wf["id"]
         plan = dispatch_plan.build_plan(harness.conn, wid)
         assert len(plan["dispatches"]) == 2
+        if expired_lease:
+            key = f"{wid}:{plan['dispatches'][1]['slice_id']}"
+            old = leases.acquire(harness.conn, "step", key, holder="previous")
+            harness.conn.execute("UPDATE leases SET expires_at='2000-01-01' WHERE id=?",
+                                 (old["id"],))
+            harness.conn.commit()
         calls = {"n": 0}
         base_starter = harness.executor._starter_for(harness.conn, wid)
 
@@ -305,7 +316,6 @@ def test_commit_failure_rolls_back_every_planned_dispatch(
                 raise RuntimeError("starter failed on second dispatch")
             return base_starter(role, task_id, prompt, step)
 
-        import pytest
         with pytest.raises(RuntimeError, match="starter failed"):
             dispatch_plan.commit_plan(
                 harness.conn, plan, starter=flaky_starter, commit=True)
@@ -314,9 +324,11 @@ def test_commit_failure_rolls_back_every_planned_dispatch(
         assert harness.conn.execute(
             "SELECT COUNT(*) FROM runs WHERE workflow_id=?", (wid,)
         ).fetchone()[0] == 0
+        if expired_lease:
+            assert leases.active(harness.conn, "step", key) is None
         assert harness.conn.execute(
             "SELECT COUNT(*) FROM leases WHERE resource_key LIKE ?",
-            (f"{wid}:%",)).fetchone()[0] == 0
+            (f"{wid}:%",)).fetchone()[0] == int(expired_lease)
     finally:
         harness.close()
 
@@ -620,3 +632,32 @@ def test_scheduler_tick_commits_plan_atomically_and_recovers_restart(
         assert after["Q1"] == (rows["Q1"]["run_id"], 1)
     finally:
         harness.close()
+
+
+@pytest.mark.parametrize(("deny", "outer"), [
+    (sqlite3.SQLITE_TRANSACTION, False),
+    (sqlite3.SQLITE_SAVEPOINT, False),
+    (sqlite3.SQLITE_SAVEPOINT, True),
+])
+def test_failed_transaction_setup_preserves_caller_state(deny, outer):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("CREATE TABLE workflows (id TEXT, status TEXT)")
+        conn.execute("INSERT INTO workflows VALUES ('w', 'running')")
+        if not outer:
+            conn.commit()
+
+        def authorize(action, operation, *_):
+            if action == deny and operation == "BEGIN":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        conn.set_authorizer(authorize)
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            dispatch_plan.commit_plan(conn, {"workflow_id": "w"})
+        assert not dispatch_plan.in_plan_commit()
+        assert conn.in_transaction == outer
+        assert conn.execute("SELECT COUNT(*) FROM workflows").fetchone()[0] == 1
+    finally:
+        conn.close()

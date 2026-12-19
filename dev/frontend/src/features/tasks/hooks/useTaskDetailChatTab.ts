@@ -39,6 +39,7 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
   const [timelineLoading, setTimelineLoading] = useState(true);
   const [timelineEarlierError, setTimelineEarlierError] = useState<string | null>(null);
   const timelineStateRef = useRef<TimelinePageState>(EMPTY_TIMELINE_PAGE_STATE);
+  const forwardCursor = useRef<string | null>(null);
   const timelineIdRef = useRef(id);
   timelineIdRef.current = id;
   const timelineLoadingRef = useRef(false);
@@ -114,36 +115,25 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
     const targetId = id;
     if (timelineStateRef.current.events.length === 0) setTimelineLoading(true);
     try {
-      const current = timelineStateRef.current;
-      const anchor = latestTimelineEventKey(current.events);
-      let result: {
-        page: Awaited<ReturnType<typeof api.getTaskTimeline>>;
-        incremental: boolean;
-      };
-      if (!anchor) {
+      // Keep the two-request refresh budget. A larger backlog resumes at the
+      // forward cursor on the next poll, independently of older history.
+      let after = forwardCursor.current ?? latestTimelineEventKey(timelineStateRef.current.events);
+      for (let i = 0; i < 2; i++) {
         const page = await queries.taskTimeline(id, {
-          limit: TIMELINE_PAGE_SIZE, signal: request.signal,
+          limit: TIMELINE_PAGE_SIZE, ...(after ? { after_id: after } : {}), signal: request.signal,
         });
-        result = { page, incremental: false };
-      } else {
-        const delta = await queries.taskTimeline(id, {
-          limit: TIMELINE_PAGE_SIZE, after_id: anchor, signal: request.signal,
-        });
-        if (!delta.has_more) {
-          result = { page: delta, incremental: true };
-        } else {
-          // More newer rows than one delta page: refetch the latest page so no
-          // rows are skipped and the older-history cursor stays truthful.
-          const latest = await queries.taskTimeline(id, {
-            limit: TIMELINE_PAGE_SIZE, signal: request.signal,
-          });
-          result = { page: latest, incremental: false };
+        if (!request.isCurrent() || timelineIdRef.current !== targetId) return;
+        if (!after) {
+          applyTimelineState(applyLatestTimelinePage(timelineStateRef.current, page));
+          return;
         }
+        if (page.has_more && (!page.next_cursor || page.next_cursor === after)) {
+          throw new Error("时间线增量游标未前进");
+        }
+        applyTimelineState(applyTimelineDeltaPage(timelineStateRef.current, page));
+        forwardCursor.current = after = page.has_more ? page.next_cursor : null;
+        if (!after) return;
       }
-      if (!request.isCurrent() || timelineIdRef.current !== targetId) return;
-      applyTimelineState(result.incremental
-        ? applyTimelineDeltaPage(timelineStateRef.current, result.page)
-        : applyLatestTimelinePage(timelineStateRef.current, result.page));
     } catch (error) {
       if (!request.isCurrent() || isAbortError(error)) return;
       if (timelineIdRef.current === targetId) {
@@ -211,6 +201,7 @@ export function useTaskDetailChatTab({ id, task, roles }: TaskChatTabInput) {
     timelineScopeRef.current.cancel();
     earlierScopeRef.current.cancel();
     timelineLoadingRef.current = false;
+    forwardCursor.current = null;
     setTimelineEarlierError(null);
     setTimelineError(null);
     setTimelineLoading(true);

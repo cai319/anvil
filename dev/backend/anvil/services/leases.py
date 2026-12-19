@@ -36,8 +36,7 @@ def active(conn: sqlite3.Connection, resource_type: str,
     d = dict(row)
     if d.get("expires_at") and d["expires_at"] <= now_iso():
         conn.execute("UPDATE leases SET status='expired' WHERE id=?", (d["id"],))
-        # 过期标记必须立即持久化，不依赖调用方后续是否提交：外层 lifecycle
-        # lock 的异常回滚不能把已过期的 lease 改回 active 再次发放。
+        # 默认立即落库。外层事务拥有提交权时，回滚后仍按 expires_at 拒绝过期租约。
         if commit:
             conn.commit()
         slo_metrics.note_lease(
@@ -55,7 +54,7 @@ def acquire(conn: sqlite3.Connection, resource_type: str, resource_key: str, *,
         raise ConflictError(f"invalid lease resource type: {resource_type}")
     now = now_iso()
     seconds = _ttl(ttl_seconds)
-    existing = active(conn, resource_type, resource_key)
+    existing = active(conn, resource_type, resource_key, commit=commit)
     if existing is not None:
         slo_metrics.note_lease(
             "conflict", resource_type=resource_type, resource_key=resource_key,
@@ -155,8 +154,8 @@ def _load_active(conn: sqlite3.Connection, lease_id: str, *,
         conn.execute(
             "UPDATE leases SET status='expired' WHERE id=? AND status='active'",
             (lease_id,))
-        # Expiry is authoritative and must survive an outer rollback.
-        conn.commit()
+        if commit:
+            conn.commit()
         slo_metrics.note_lease(
             "expired", resource_type=row["resource_type"],
             resource_key=row["resource_key"], kind="lease_expired",
@@ -291,7 +290,8 @@ def release(conn: sqlite3.Connection, lease_id: str | None,
             conn.execute(
                 "UPDATE leases SET status='expired' WHERE id=? AND status='active'",
                 (lease_id,))
-            conn.commit()
+            if commit:
+                conn.commit()
             slo_metrics.note_lease(
                 "expired", resource_type=row["resource_type"],
                 resource_key=row["resource_key"], kind="lease_expired")

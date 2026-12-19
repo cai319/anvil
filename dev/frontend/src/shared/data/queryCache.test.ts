@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   eventInvalidations,
   getQueryCacheStats,
+  invalidateForEvent,
   invalidateQuery,
   isQueryCacheEnabled,
   matchesQueryKey,
@@ -237,8 +238,24 @@ describe("eventInvalidations", () => {
     expect(matchesQueryKey("roles", "roles:runtime")).toBe(true);
   });
 
-  it("does not invalidate on the high-frequency tick event", () => {
+  it("does not let a pre-reset response overwrite a new session", async () => {
+    let finish!: (value: string) => void;
+    const stale = queryFetch("roles", () => new Promise<string>(resolve => { finish = resolve; }));
+    resetQueryCache();
+    await queryFetch("roles", async () => "new");
+    finish("old");
+    await stale;
+    expect(peekQuery("roles")).toBe("new");
+  });
+
+  it("preserves cached and in-flight results across ticks", async () => {
     expect(eventInvalidations("tick")).toEqual([]);
+    await queryFetch("tasks", async () => ["cached"]);
+    const pending = queryFetch("inbox", async () => ["new"]);
+    invalidateForEvent("tick");
+    expect(peekQuery("tasks")).toEqual(["cached"]);
+    await pending;
+    expect(peekQuery("inbox")).toEqual(["new"]);
   });
 
   it("forces a full refresh after a reconnection", () => {

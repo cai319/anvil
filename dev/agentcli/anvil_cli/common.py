@@ -8,9 +8,11 @@ import codecs
 import json
 import locale
 import os
+import ipaddress
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import typer
@@ -211,8 +213,33 @@ TOKEN = os.environ.get("ANVIL_TOKEN", "").strip() or _read_token_file()
 AGENT_SLUG = os.environ.get("ANVIL_AGENT_SLUG", "")
 DEFAULT_TASK = os.environ.get("ANVIL_TASK_ID", "")
 
+def _is_loopback_endpoint(endpoint: str) -> bool:
+    """Whether ``endpoint`` points at this machine.
+
+    Agent CLI calls talk to a local Anvil backend. On hosts with a system or
+    environment HTTP proxy (for example Clash on macOS), httpx's ``trust_env``
+    routes ``127.0.0.1``/``localhost`` through the proxy, which returns an
+    opaque 502 before the request reaches Anvil. Local endpoints must never be
+    proxied; remote endpoints still honor the host's proxy settings.
+    """
+    try:
+        host = (urlsplit(str(endpoint or "")).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _client() -> httpx.Client:
-    return httpx.Client(base_url=ENDPOINT, timeout=30.0)
+    return httpx.Client(
+        base_url=ENDPOINT, timeout=30.0,
+        trust_env=not _is_loopback_endpoint(ENDPOINT))
 
 
 def _headers() -> dict[str, str]:
@@ -281,6 +308,8 @@ def _call(method: str, path: str, body: Any = None, params: dict | None = None) 
             pass
         if isinstance(detail, (dict, list)):
             detail = json.dumps(detail, ensure_ascii=False)
+        if not str(detail).strip():
+            detail = f"HTTP {r.status_code}"
         typer.echo(f"error: {detail}", err=True)
         hint = _server_hint(r.status_code)
         if hint:

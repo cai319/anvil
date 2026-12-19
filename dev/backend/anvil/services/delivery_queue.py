@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from .. import config, perf_metrics, run_status
 from ..db import open_conn
@@ -1077,11 +1078,29 @@ class DeliveryQueueMixin:
         self._observe_queue_after_change_locked(conn, r)
         self._mark_idle_locked(conn, r)
 
+    @staticmethod
+    def _projection_files_present(item: _Queued) -> bool:
+        """Whether the runtime's referenced MCP config still exists."""
+        spec = getattr(item, "spec", None)
+        if spec is None:
+            return False
+        templates = [
+            str(a) for a in (*getattr(spec, "args_new", []),
+                             *getattr(spec, "args_resume", []))
+        ]
+        if not any(".mcp.json" in a for a in templates):
+            return True
+        workspace = getattr(spec, "workspace_path", None) or getattr(spec, "cwd", None)
+        if not workspace:
+            return True
+        return (Path(workspace) / ".mcp.json").is_file()
+
     def _project_before_delivery(self, conn, r: _Role, item: _Queued) -> None:
         """实际投递前投影当前任务；失败不阻断投递（spawn 仍可用旧投影）。"""
         if not item.run_id or self.on_project is None:
             return
-        if r.last_projected_run_id == item.run_id:
+        if (r.last_projected_run_id == item.run_id
+                and self._projection_files_present(item)):
             return
         try:
             self.on_project(

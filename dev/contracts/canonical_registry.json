@@ -628,6 +628,13 @@
           "path": "frontend/src/features/templates/model/templateWording.ts",
           "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
           "remove_in": "n/a (legacy vocabulary display)"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
         }
       ]
     },
@@ -675,6 +682,13 @@
           "path": "frontend/src/features/templates/model/templateWording.ts",
           "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
           "remove_in": "n/a (legacy vocabulary display)"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
         }
       ]
     },
@@ -717,6 +731,20 @@
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
           "remove_in": "#467",
           "path": "frontend/src/features/templates/components/workflowTemplates/WorkflowInspector.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "bound_role",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "bound_role",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/hooks/useWorkflowTemplatesWorkspace.ts"
         }
       ]
     },
@@ -750,12 +778,27 @@
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
           "remove_in": "#467",
           "path": "frontend/src/features/templates/model/templateDiff.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "reviewer_slot",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
         }
       ]
     },
     "default_role": {
       "replacement": "meeple_role_binding",
-      "allowlist": []
+      "allowlist": [
+        {
+          "surface": "frontend",
+          "name": "default_role",
+          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
+          "remove_in": "#467",
+          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
+        }
+      ]
     },
     "loop_header_id": {
       "replacement": "loop_item_id",

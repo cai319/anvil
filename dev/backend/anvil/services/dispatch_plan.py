@@ -1626,7 +1626,6 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
     data_changed = False
 
     savepoint = "dispatch_plan_commit"
-    token = _PLAN_COMMIT_DEPTH.set(_PLAN_COMMIT_DEPTH.get() + 1)
     # Acquire the SQLite write lock before any read inside this commit. In
     # WAL mode a deferred transaction that reads first and upgrades later can
     # fail immediately with SQLITE_BUSY_SNAPSHOT when another task commits in
@@ -1634,7 +1633,13 @@ def commit_plan(conn: sqlite3.Connection, plan: Mapping, *,
     started_tx = not conn.in_transaction
     if started_tx:
         conn.execute("BEGIN IMMEDIATE")
-    conn.execute(f"SAVEPOINT {savepoint}")
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+    except BaseException:
+        if started_tx:
+            conn.rollback()
+        raise
+    token = _PLAN_COMMIT_DEPTH.set(_PLAN_COMMIT_DEPTH.get() + 1)
     try:
         actions = list(plan.get("actions") or [])
         # Collect deferred events/audits separately so they execute even when
