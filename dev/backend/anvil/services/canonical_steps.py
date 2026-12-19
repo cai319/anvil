@@ -172,16 +172,18 @@ def workflow_row(conn: sqlite3.Connection,
 
 
 def is_human_gate(row: dict | None) -> bool:
-    """Whether a Slice/Step row is a human-authority gate or decision."""
+    """Whether a Slice/Step row is a human-authority gate or decision.
+
+    Decision slices with ``decision_authority="ai"`` are ordinary automated
+    results and may be reset as part of a remediation closure; only explicit
+    human/joint decisions or gate steps are never re-run automatically.
+    """
     if not isinstance(row, dict):
         return False
     if int(row.get("gate") or 0):
         return True
-    if str(row.get("kind") or "task") in HUMAN_GATE_KINDS:
-        return True
-    if str(row.get("decision_authority") or "") == "human":
-        return True
-    return False
+    authority = str(row.get("decision_authority") or "").strip().lower()
+    return authority in ("human", "joint")
 
 
 def has_active_run(conn: sqlite3.Connection, workflow_id: str,

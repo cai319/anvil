@@ -507,6 +507,45 @@ def test_scan_skips_human_gate_and_paused_workflow(conn):
     assert not _events(conn, remed.EVENT_STARTED)
 
 
+def test_is_human_gate_distinguishes_ai_decision_and_human_joint_gate():
+    from anvil.services import canonical_steps
+
+    assert canonical_steps.is_human_gate(
+        {"kind": "decision", "decision_authority": "ai", "gate": 0}) is False
+    assert canonical_steps.is_human_gate(
+        {"kind": "decision", "decision_authority": "human", "gate": 0}) is True
+    assert canonical_steps.is_human_gate(
+        {"kind": "decision", "decision_authority": "joint", "gate": 0}) is True
+    assert canonical_steps.is_human_gate(
+        {"kind": "task", "decision_authority": "", "gate": 1}) is True
+    assert canonical_steps.is_human_gate(
+        {"kind": "task", "decision_authority": "", "gate": 0}) is False
+
+
+def test_scan_resets_ai_decision_closure_without_blocking_on_human_gate(conn):
+    definition = _legacy_two_upstream()
+    definition["steps"].append({
+        "id": "D", "kind": "decision", "title": "AI 决策", "role": "lead",
+        "depends_on": ["V"], "acceptance": ["决策完成"],
+        "decision_authority": "ai", "on_reject": ["V"],
+    })
+    wf = wf_service.create_workflow(
+        conn, "T1", definition, enforce_evidence_contracts=False)
+    _approve(conn, wf["id"], "A", summary="审计一")
+    _approve(conn, wf["id"], "B", summary="审计二")
+    conn.commit()
+    starter = _starter(conn, wf["id"])
+
+    report = remed.scan_workflows(conn, starter=starter)
+
+    assert "V" in report["started"] or any(
+        item.get("slice_id") == "V" for item in report["started"])
+    assert sorted(call["slice_id"] for call in starter.calls) == ["A", "B"]
+    slices = _slices(conn, wf["id"])
+    assert slices["D"]["status"] == "pending"
+    assert slices["D"]["last_cause"] == "evidence_remediation"
+
+
 def _finish_attempt_empty(conn, wid: str, sid: str, *, status="failed") -> None:
     row = _slices(conn, wid)[sid]
     if row.get("run_id"):
