@@ -30,8 +30,8 @@ function TaskSidePanelImpl({ model }: { model: TaskDetailSideModel }) {
   const task = model.task;
   if (!task) return null;
   const {
-    roles, panel, descRef, descOpen, descOverflow, setDescOpen,
-    refresh,
+    roles, roleLiveFor, panel, descRef, descOpen, descOverflow, setDescOpen,
+    liveSlugs, refresh,
   } = model;
 
   const lead = task.assignee
@@ -137,6 +137,60 @@ function TaskSidePanelImpl({ model }: { model: TaskDetailSideModel }) {
           <ul className="side-list">
             {scope.length === 0 && <li className="muted">（未限制）</li>}
             {scope.map((path, index) => <li key={index} className="mono">{path}</li>)}
+          </ul>
+        </div>
+      </SideSection>
+
+      <SideSection icon="users" title="协作">
+        <div className="side-block">
+          <div className="side-subhead-row">
+            <span className="side-subhead">参与角色</span>
+            <span className="side-count">{liveSlugs.length}</span>
+          </div>
+          <ul className="side-roles">
+            {liveSlugs.length === 0 && <li className="muted">（未指派角色）</li>}
+            {liveSlugs.map((slug) => {
+              const live = roleLiveFor(slug);
+              const role = roles.find((item) => item.slug === slug);
+              return (
+                <li key={slug} className="side-role">
+                  <RoleAvatar
+                    slug={slug}
+                    name={role?.display_name ?? slug}
+                    avatar={role?.avatar}
+                    color={role?.avatar_color}
+                    size={22}
+                    tone={live.state.tone}
+                  />
+                  <div className="side-role-body">
+                    <div className="side-role-line">
+                      <span className="side-role-name">{slug}</span>
+                      <span className={`status tone-${live.state.tone} side-role-state`}>
+                        {live.state.label}
+                      </span>
+                      {(live.rt?.active_subagents?.length ?? 0) > 0 && (
+                        <span className="chip" title="运行时原生子代理，不是 Anvil 任务">
+                          子代理 {live.rt?.active_subagents?.length}
+                        </span>
+                      )}
+                      {live.queued > 0 && (
+                        <span className="side-role-queue">待处理 {live.queued}</span>
+                      )}
+                    </div>
+                    {live.detail && (
+                      live.detail !== live.state.detail
+                      || live.state.key === "working"
+                      || live.state.key === "busy_other_cycle"
+                    ) && (
+                      <div className="side-role-detail muted">{live.detail}</div>
+                    )}
+                    {live.claim?.summary && (
+                      <div className="side-role-summary muted">{live.claim.summary}</div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </div>
       </SideSection>
