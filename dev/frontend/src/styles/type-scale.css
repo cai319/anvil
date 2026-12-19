@@ -620,6 +620,9 @@ select { height: var(--control-h); }
   gap: clamp(6px, 0.5vw, 10px);
 }
 .task-page .task-sheet-top { margin-bottom: 4px; }
+/* 任务页签紧贴下方内容：页签自身底距 + 外层 task-sheet 底距原本叠加到 ~24-30px。 */
+.task-page > .task-sheet { margin-bottom: 0; }
+.task-page .detail-tabs { margin-bottom: 8px; }
 /* 任务生命周期操作放在任务页顶部，不随会话区滚走。 */
 .task-sheet-top {
   display: flex;
