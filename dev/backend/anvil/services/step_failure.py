@@ -162,7 +162,56 @@ def resolve(conn: sqlite3.Connection, *, workflow_id: str, step_id: str,
         now=now)
 
 
+def resolve_context_missing_cards(
+    conn: sqlite3.Connection, *, workflow_id: str,
+    slice_id: str | None = None, by: str = "system",
+    note: str = "auto_remediation_completed",
+    now: str | None = None,
+) -> list[str]:
+    """Auto-close historical deterministic-missing cards (#509).
+
+    Matches open ``step_failure`` cards whose persisted context carries
+    ``failure_class == context_input_missing`` for the workflow (and optional
+    consuming Slice / aggregate failed-Slice group). Idempotent; caller owns
+    the transaction.
+    """
+    from ..util import jloads
+    from . import failure_taxonomy, human_todo_sources
+
+    rows = conn.execute(
+        "SELECT id, object_id, action, context FROM human_todos "
+        "WHERE state='open' AND source=?",
+        (TODO_SOURCE,)).fetchall()
+    closed: list[str] = []
+    wanted_slice = str(slice_id or "")
+    for row in rows:
+        context = jloads(row["context"], {}) or {}
+        if not isinstance(context, dict):
+            continue
+        if str(context.get("workflow_id") or "") != str(workflow_id):
+            continue
+        failure_class = str(context.get("failure_class") or "")
+        if failure_class != failure_taxonomy.FAILURE_CONTEXT_INPUT_MISSING:
+            continue
+        if wanted_slice:
+            ids = {str(context.get(key) or "")
+                   for key in ("step_id", "slice_id", "object_id")}
+            ids.update(str(item) for item in (
+                context.get("failed_slice_ids") or []) if item)
+            for item in context.get("failed_slices") or []:
+                if isinstance(item, dict):
+                    ids.add(str(item.get("step_id")
+                               or item.get("slice_id") or ""))
+            if wanted_slice not in ids:
+                continue
+        if human_todo_sources.close(
+                conn, TODO_SOURCE, object_id=row["object_id"],
+                action=row["action"], by=by, note=note, now=now):
+            closed.append(str(row["id"]))
+    return closed
+
+
 __all__ = [
     "FAILURE_CLASS", "TODO_ACTION", "TODO_SOURCE", "escalate", "escalate_group",
-    "resolve", "resolve_object",
+    "resolve", "resolve_context_missing_cards", "resolve_object",
 ]

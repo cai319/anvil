@@ -163,6 +163,8 @@ _EXPORTS: dict[str, str] = {
     "RuntimeCircuitOut": ".governance",
     "RuntimeCircuitsOut": ".governance",
     "RuntimeCircuitResumeOut": ".governance",
+    "AutoRemediationOut": ".workflow",
+    "RetryActionOut": ".workflow",
     "TokenSummaryOut": ".governance",
     "TokenResetOut": ".governance",
     "WorkItemOut": ".governance",

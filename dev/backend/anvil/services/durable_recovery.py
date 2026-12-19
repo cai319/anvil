@@ -530,7 +530,9 @@ def record_terminal_failure(
     else:
         title = None
         expected = None
-    if not specialized:
+    if not specialized and not (
+            str(failure_class or step.get("failure_reason") or "")
+            == failure_taxonomy.FAILURE_CONTEXT_INPUT_MISSING):
         step_failure.escalate_group(
             conn, workflow_id=wid, object_id=group["object_id"],
             task_id=wf.get("task_id"), step_id=step_id,

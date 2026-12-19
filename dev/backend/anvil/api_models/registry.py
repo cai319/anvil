@@ -11,6 +11,7 @@ from ..schemas import (
     TaskDispatchOut,
     TaskKnowledgeOut,
     WorkflowOut,
+    WorkflowRetryOut,
     WorkspaceKnowledgeOut,
 )
 from .board import (
@@ -391,7 +392,7 @@ _register("workflow", {
     "replan_step": WorkflowOut,
     "plan_step": WorkflowOut,
     "review_step": WorkflowOut,
-    "retry_step": WorkflowOut,
+    "retry_step": WorkflowRetryOut,
 })
 
 _register("memory", {

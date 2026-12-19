@@ -2361,7 +2361,7 @@ No request body.
 
 #### Response
 
-Success status: `200`, content type `application/json`, schema `WorkflowOut`
+Success status: `200`, content type `application/json`, schema `WorkflowRetryOut`
 
 **Response example**
 

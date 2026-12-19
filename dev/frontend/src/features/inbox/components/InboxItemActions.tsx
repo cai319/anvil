@@ -8,6 +8,7 @@ import { taskDeliverablesHref, taskTabHref } from "../../../shared/domain/taskTa
 import { toolingHref } from "../../../shared/domain/toolingRoute";
 import type { InboxController } from "../hooks/useInboxController";
 import {
+  blockerCardView,
   findingBoardCardView,
 } from "../model/inboxLayout";
 import {
@@ -265,28 +266,53 @@ export function InboxItemActions({
       );
     }
     case "blocker": {
-      const incident = it.meta?.runtime_quota_incident;
-      const runtimeId = incident?.runtime_id || it.meta?.runtime_id || "";
-      const retryWid = incident?.workflow_id || it.meta?.workflow_id || "";
-      const retrySid = incident?.step_id || it.meta?.step_id || "";
-      const canRetry = Boolean(runtimeId && retryWid && retrySid);
+      const view = blockerCardView(it);
+      if (view?.readOnlyAutoRemediation) {
+        return (
+          <>
+            <span className="inbox-auto-remediation" data-testid="inbox-auto-remediation">
+              <span className="inbox-meta-chip">{view.autoRemediationText}</span>
+              {view.autoRemediationRound > 0
+                && !view.autoRemediationText.includes(`第 ${view.autoRemediationRound} 轮`) && (
+                <span className="inbox-meta-chip">第 {view.autoRemediationRound} 轮</span>
+              )}
+              {view.autoRemediationTargets.length > 0 && (
+                <span className="inbox-meta-chip">
+                  目标 Slice {view.autoRemediationTargets.join("、")}
+                </span>
+              )}
+              {view.autoRemediationNextAt && (
+                <span className="inbox-meta-muted">
+                  下次自动重试 {view.autoRemediationNextAt}
+                </span>
+              )}
+            </span>
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
+          </>
+        );
+      }
       const todoId = it.meta?.todo_id || "";
       return (
         <>
-          {canRetry && (
+          {view?.canResumeAndRetry && (
             <button className="primary small" disabled={disabled}
-              onClick={() => act(it.id, () => api.resumeRuntimeCircuit(runtimeId, {
-                reason: "inbox_resume_and_retry",
-                retry: { workflow_id: retryWid, step_id: retrySid },
-              }))}>恢复运行时并重试</button>
+              onClick={() => act(it.id, () => api.resumeRuntimeCircuit(
+                view.resumeRuntimeId, {
+                  reason: "inbox_resume_and_retry",
+                  retry: {
+                    workflow_id: view.retryWorkflowId,
+                    step_id: view.retryStepId,
+                  },
+                }))}>恢复运行时并重试</button>
           )}
-          {runtimeId && !canRetry && (
+          {view?.canResume && (
             <button className="small" disabled={disabled}
-              onClick={() => act(it.id, () => api.resumeRuntimeCircuit(runtimeId, {
-                reason: "inbox_resume",
-              }))}>恢复运行时</button>
+              onClick={() => act(it.id, () => api.resumeRuntimeCircuit(
+                view.resumeRuntimeId, {
+                  reason: "inbox_resume",
+                }))}>恢复运行时</button>
           )}
-          {todoId && (
+          {todoId && view?.canDismiss && (
             <button className="small" disabled={disabled}
               onClick={() => act(it.id, () => api.dismissHumanTodo(todoId))}>关闭卡片</button>
           )}

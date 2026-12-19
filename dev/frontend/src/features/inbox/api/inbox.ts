@@ -151,6 +151,38 @@ export interface InboxDraftMeta {
     step_id?: string | null;
     task_id?: string | null;
   };
+  /** #509: deterministic context-missing cards are read-only progress. */
+  auto_remediation?: AutoRemediationMeta;
+  /** #509: runtime/quota recovery availability (needs circuit/incident). */
+  runtime_recovery?: RuntimeRecoveryMeta;
+  /** #509: true when the card has no manual actions to advance it. */
+  read_only?: boolean;
+}
+
+export interface AutoRemediationMeta {
+  read_only?: boolean;
+  status?: string;
+  in_progress?: boolean;
+  scheduled?: boolean;
+  round?: number;
+  strategy?: string | null;
+  strategy_level?: number | null;
+  next_at?: string | null;
+  target_slice_ids?: string[];
+  target_slice?: string | null;
+  remediation_id?: string | null;
+  kind?: "evidence" | "context" | "mixed" | string;
+  enabled?: boolean;
+  disabled?: boolean;
+}
+
+export interface RuntimeRecoveryMeta {
+  available?: boolean;
+  runtime_id?: string | null;
+  workflow_id?: string | null;
+  step_id?: string | null;
+  failure_class?: string | null;
+  circuit_active?: boolean;
 }
 
 export interface InboxItem {

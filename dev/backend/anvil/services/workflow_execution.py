@@ -1660,6 +1660,10 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         step = next((s for s in wf.get("steps") or [] if s["step_id"] == step_id), None)
         if step is None:
             raise LookupError(step_id)
+        # #509: terminated workflow/task targets fail explicitly before any
+        # preflight/remediation/card mutation.
+        from . import retry_gate
+        retry_gate.validate_retry_target(conn, wid, step_id)
         pending_scheduled = (
             step["status"] == "pending"
             and (bool(step.get("next_retry_at"))
@@ -1670,11 +1674,34 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             and bool(step.get("failure_reason"))
             and not step.get("next_retry_at")
             and int(step.get("recovery_count") or 0) == 0)
+        # #509: read-only preflight before any human retry action. A repairable
+        # deterministic missing-context gap triggers/joins automatic
+        # remediation instead of queuing a doomed verify run. Runtime/quota/
+        # transient failures keep the existing human retry semantics.
+        if step["status"] in ("failed", "rejected", "pending"):
+            triage = retry_gate.preflight_retry_action(conn, wid, step_id)
+            failure_class = str(step.get("failure_reason") or "")
+            runtime_failure = (
+                failure_class in retry_gate.RUNTIME_RECOVERY_FAILURE_CLASSES)
+            if (triage["action"] == retry_gate.ACTION_AUTO_REMEDIATION
+                    and not runtime_failure):
+                auto = retry_gate.run_auto_remediation(
+                    conn, workflow_id=wid, step_id=step_id,
+                    preflight_result=triage["preflight"], trigger="retry")
+                conn.commit()
+                view = get_workflow(conn, wid) or {}
+                view["retried"] = False
+                view["auto_remediation"] = auto
+                if state is not None:
+                    state["changed"] = False
+                return view  # type: ignore[return-value]
         if already_clean_pending:
             # Duplicate/concurrent human retry after the step was already
             # requeued is idempotent: no second event, lease or budget reset.
             conn.commit()
-            return get_workflow(conn, wid)  # type: ignore[return-value]
+            view = get_workflow(conn, wid) or {}
+            view["retried"] = True
+            return view  # type: ignore[return-value]
         if step["status"] not in ("failed", "rejected") and not pending_scheduled:
             raise ConflictError(
                 f"step {step_id} is {step['status']}; "
@@ -1721,7 +1748,9 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
     except BaseException:
         conn.rollback()
         raise
-    return get_workflow(conn, wid)  # type: ignore[return-value]
+    view = get_workflow(conn, wid) or {}
+    view["retried"] = True
+    return view  # type: ignore[return-value]
 
 
 def check_step_run_restart(conn: sqlite3.Connection, wid: str, step_id: str,

@@ -9,6 +9,38 @@ from .base import ApiModel
 from .shared import DecisionOut, GatePacketOut
 
 
+class AutoRemediationOut(ApiModel):
+    """#509: structured automatic remediation state returned by retry APIs."""
+
+    status: str | None = None
+    handled: bool | None = None
+    remediation_id: str | None = None
+    target_slice_ids: list[str] = Field(default_factory=list)
+    target_slice: str | None = None
+    strategy: str | None = None
+    strategy_level: int | None = None
+    round: int = 0
+    next_at: str | None = None
+    in_progress: bool = False
+    scheduled: bool = False
+    disabled: bool = False
+    enabled: bool | None = None
+    rebuilt: bool = False
+    reason: str | None = None
+
+
+class RetryActionOut(ApiModel):
+    """#509: result of a step retry / resume-and-retry action."""
+
+    requested: bool = True
+    retried: bool = False
+    status: str | None = None
+    workflow_id: str | None = None
+    step_id: str | None = None
+    reason: str | None = None
+    auto_remediation: AutoRemediationOut | None = None
+
+
 class CheckLedgerRatioOut(ApiModel):
     count: int = 0
     total: int | None = None

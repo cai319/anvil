@@ -12,7 +12,9 @@ from pydantic import (
     model_validator,
 )
 
-from .api_models.workflow import WorkflowBlockedPredecessorOut
+from .api_models.workflow import (
+    AutoRemediationOut, WorkflowBlockedPredecessorOut,
+)
 from .status_vocab import (
     CLAIM_STATUSES,
     FINDING_STATUSES,
@@ -753,6 +755,13 @@ class WorkflowOut(RemediationReadFields):
     waiting_for_human: bool = False
     waiting_reason: str | None = None
     waiting_since: str | None = None
+
+
+class WorkflowRetryOut(WorkflowOut):
+    """#509: workflow retry response plus structured auto-remediation state."""
+
+    retried: bool = True
+    auto_remediation: AutoRemediationOut | None = None
 
 
 class WorkflowStepSummaryOut(RemediationReadFields):

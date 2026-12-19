@@ -159,10 +159,11 @@ def test_failed_context_run_keeps_reason_and_skips_wake_budget(
         assert row["next_retry_at"] is None
         assert row["recovery_count"] == 2
         assert "split_plan" in (row["summary"] or "")
+        # #509: deterministic context missing never creates an actionable
+        # HumanTodo; the failed step stays failed with its real cause for
+        # automatic remediation / audit instead of a manual retry card.
         todos = [t for t in human_todos.list_todos(conn)
                  if t.source == "step_failure"]
-        assert len(todos) == 1
-        assert todos[0].context["failure_class"] == FAILURE_CLASS
-        assert "split_plan" in (todos[0].context.get("reason") or "")
+        assert todos == []
     finally:
         conn.close()

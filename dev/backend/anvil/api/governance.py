@@ -27,10 +27,11 @@ def _actor(auth: Auth) -> str:
 def _retry_failed_step(conn, retry) -> dict:
     """Retry a failed workflow step after a manual runtime resume (P3).
 
-    ``retry`` is ``{"workflow_id": ..., "step_id": ...}``. A ``failed`` /
-    ``rejected`` step, or a ``pending`` step waiting on automatic retry
-    backoff (``next_retry_at``), is requeued; any other state stays a no-op so
-    the endpoint never resurrects a running/approved step.
+    ``retry`` is ``{"workflow_id": ..., "step_id": ...}``. The target is
+    validated with the read-only Context Preflight first (#509): terminated
+    workflow/task targets raise 409, repairable deterministic context gaps
+    trigger/join automatic remediation with structured state (no doomed verify
+    run), and runtime/quota/transient failures keep the existing retry path.
     """
     retry = retry if isinstance(retry, dict) else {}
     workflow_id = str(retry.get("workflow_id") or "").strip()
@@ -39,13 +40,16 @@ def _retry_failed_step(conn, retry) -> dict:
         raise HTTPException(
             status_code=400,
             detail="retry requires workflow_id and step_id")
-    wf = services.workflow.get_workflow(conn, workflow_id)
-    if wf is None:
-        raise HTTPException(status_code=404, detail="workflow not found")
-    step = next((s for s in wf.get("steps") or []
-                 if s["step_id"] == step_id), None)
-    if step is None:
-        raise HTTPException(status_code=404, detail="step not found")
+    from ..services import retry_gate
+    try:
+        triage = retry_gate.preflight_retry_action(
+            conn, workflow_id, step_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    wf = triage["workflow"]
+    step = triage["step"]
     from ..services.failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
     pending_scheduled = (
         step.get("status") == "pending"
@@ -56,21 +60,47 @@ def _retry_failed_step(conn, retry) -> dict:
         return {"requested": True, "retried": False,
                 "workflow_id": workflow_id, "step_id": step_id,
                 "reason": f"step is {step.get('status')}"}
+    failure_class = str(step.get("failure_reason") or "")
+    runtime_failure = (
+        failure_class in retry_gate.RUNTIME_RECOVERY_FAILURE_CLASSES)
+    if (triage["action"] == retry_gate.ACTION_AUTO_REMEDIATION
+            and not runtime_failure):
+        auto = retry_gate.run_auto_remediation(
+            conn, workflow_id=workflow_id, step_id=step_id,
+            preflight_result=triage["preflight"], trigger="resume_retry")
+        try:
+            conn.commit()
+        except Exception:  # noqa: BLE001 - remediation owns its commit
+            pass
+        # Leave a historical failure card open (read-only auto-remediation
+        # progress); it auto-closes when remediation completes.
+        return {"requested": True, "retried": False,
+                "status": "auto_remediation",
+                "workflow_id": workflow_id, "step_id": step_id,
+                "auto_remediation": auto}
     try:
-        services.workflow.retry_step(conn, workflow_id, step_id)
+        result = services.workflow.retry_step(conn, workflow_id, step_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    # The human acted on the step_failure card; close it so it does not linger
-    # after the step is queued again (no-op when there is no such card).
-    from ..services import step_failure
-    try:
-        step_failure.resolve(conn, workflow_id=workflow_id, step_id=step_id)
-        conn.commit()
-    except (ValueError, LookupError):
-        pass
-    return {"requested": True, "retried": True,
+    auto = result.get("auto_remediation") if isinstance(result, dict) else None
+    retried = bool(result.get("retried", True)) if isinstance(result, dict) else True
+    if auto is not None:
+        return {"requested": True, "retried": False,
+                "status": "auto_remediation",
+                "workflow_id": workflow_id, "step_id": step_id,
+                "auto_remediation": auto}
+    if retried:
+        # The human acted on the step_failure card; close it so it does not
+        # linger after the step is queued again (no-op when absent).
+        from ..services import step_failure
+        try:
+            step_failure.resolve(conn, workflow_id=workflow_id, step_id=step_id)
+            conn.commit()
+        except (ValueError, LookupError):
+            pass
+    return {"requested": True, "retried": retried,
             "workflow_id": workflow_id, "step_id": step_id}
 
 
@@ -165,10 +195,15 @@ def resume_runtime_circuit(runtime_id: str, body: dict | None = None,
             conn, runtime_id, actor=_actor(auth), reason=reason, retry=retry)
     except LookupError:
         raise HTTPException(status_code=404, detail="runtime not found")
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     # P3: optional resume-and-retry. Backward compatible: without ``retry``
     # the response is exactly the #308 resume result.
     if retry is not None:
-        result["retry"] = _retry_failed_step(conn, retry)
+        try:
+            result["retry"] = _retry_failed_step(conn, retry)
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
     return result
 
 

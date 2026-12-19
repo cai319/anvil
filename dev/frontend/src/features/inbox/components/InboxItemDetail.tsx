@@ -1,5 +1,6 @@
 import type { InboxItem } from "../../../app/api";
 import {
+  blockerCardView,
   findingBoardCardView,
   plainMarkdown,
 } from "../model/inboxLayout";
@@ -8,6 +9,7 @@ import { roleBlockerText } from "../model/inboxRules";
 /** Expanded row detail: pure projection of inbox metadata. */
 export function InboxItemDetail({ item: it }: { item: InboxItem }) {
   const boardView = findingBoardCardView(it);
+  const blockerView = blockerCardView(it);
   return (
     <div className="inbox-row-detail">
       {boardView && (
@@ -106,6 +108,23 @@ export function InboxItemDetail({ item: it }: { item: InboxItem }) {
       {it.kind === "blocker" && (
         <>
           <div className="inbox-lesson-meta">
+            {blockerView?.readOnlyAutoRemediation && (
+              <>
+                <span className="inbox-meta-chip">
+                  {blockerView.autoRemediationText}
+                </span>
+                {blockerView.autoRemediationTargets.length > 0 && (
+                  <span className="inbox-meta-chip">
+                    目标 Slice {blockerView.autoRemediationTargets.join("、")}
+                  </span>
+                )}
+                {blockerView.autoRemediationNextAt && (
+                  <span className="inbox-meta-chip">
+                    下次自动重试 {blockerView.autoRemediationNextAt}
+                  </span>
+                )}
+              </>
+            )}
             {it.meta?.failure_class && (
               <span className="inbox-meta-chip">{it.meta.failure_class}</span>
             )}

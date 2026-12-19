@@ -2098,6 +2098,19 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
 # ---------------------------------------------------------------------------
 
 
+def _close_context_failure_cards(conn: sqlite3.Connection, wid: str, *,
+                                 slice_id: str | None = None,
+                                 now: str | None = None) -> list[str]:
+    """Close historical deterministic-missing failure cards (#509)."""
+    try:
+        from . import step_failure
+        return step_failure.resolve_context_missing_cards(
+            conn, workflow_id=wid, slice_id=slice_id, by="system",
+            note="auto_remediation_completed", now=now)
+    except Exception:  # noqa: BLE001 — card cleanup must not break remediation
+        return []
+
+
 def _complete_state(conn: sqlite3.Connection, state: dict, wf: dict,
                     consuming_row: dict, *, now: str) -> dict:
     wid = str(state.get("workflow_id") or wf["id"])
@@ -2137,6 +2150,11 @@ def _complete_state(conn: sqlite3.Connection, state: dict, wf: dict,
             attempt=old_attempt, strategy=old_strategy, round_no=old_round,
             next_at=None, candidate_changed=candidate_changed,
             extra={"backoff_cleared": True, "counters_cleared": True}))
+    _close_context_failure_cards(
+        conn, wid,
+        slice_id=str(consuming_row.get("slice_id")
+                     or state.get("slice_id") or "") or None,
+        now=now)
     return {
         "status": STATUS_COMPLETED,
         "remediation_id": state["remediation_id"],
@@ -2166,6 +2184,9 @@ def on_step_approved(conn: sqlite3.Connection, workflow_id: str,
         state = _row_to_state(raw) or {}
         published.append(_complete_state(
             conn, state, wf, consuming_row, now=stamp))
+    # Historical deterministic-missing cards auto-close once the consuming
+    # Slice is approved, even when no active remediation row remains.
+    _close_context_failure_cards(conn, workflow_id, slice_id=step_id, now=stamp)
     return published
 
 
@@ -2392,6 +2413,48 @@ def handle_attempt_failure(conn: sqlite3.Connection, *, workflow_id: str,
     }
 
 
+def _reconcile_context_failure_cards(conn: sqlite3.Connection, wid: str,
+                                     *, now: str) -> list[str]:
+    """Close historical cards whose deterministic context gap is resolved."""
+    from ..util import jloads
+    closed: list[str] = []
+    try:
+        rows = conn.execute(
+            "SELECT context FROM human_todos WHERE state='open' AND "
+            "source='step_failure'").fetchall()
+    except sqlite3.Error:
+        return closed
+    seen: set[str] = set()
+    for raw in rows:
+        context = jloads(raw["context"], {}) or {}
+        if not isinstance(context, dict):
+            continue
+        if str(context.get("workflow_id") or "") != str(wid):
+            continue
+        if str(context.get("failure_class") or "") != (
+                failure_taxonomy.FAILURE_CONTEXT_INPUT_MISSING):
+            continue
+        sid = str(context.get("step_id") or context.get("slice_id") or "")
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        row = _raw_slice(conn, wid, sid)
+        if row is None:
+            continue
+        if _slice_status(row) in ("approved", "skipped"):
+            closed.extend(_close_context_failure_cards(
+                conn, wid, slice_id=sid, now=now))
+            continue
+        pf = context_preflight.preflight_slice(
+            conn, workflow_id=wid, slice_id=sid,
+            task_id=str(context.get("task_id") or "") or None,
+            role_slug=str(context.get("role_slug") or "") or None)
+        if not context_preflight.should_intercept(pf):
+            closed.extend(_close_context_failure_cards(
+                conn, wid, slice_id=sid, now=now))
+    return closed
+
+
 def scan_workflows(conn: sqlite3.Connection, *, starter=None,
                    now: str | None = None, workflow_ids=None,
                    start_attempts: bool = True,
@@ -2439,6 +2502,7 @@ def scan_workflows(conn: sqlite3.Connection, *, starter=None,
                 for item in completed:
                     if item.get("status") == STATUS_COMPLETED:
                         report["completed"].append(item["remediation_id"])
+                _reconcile_context_failure_cards(conn, wid, now=stamp)
                 # Candidate slices: pending or deterministic-missing failed.
                 units = readiness.load_slice_units(conn, wid)
                 if not units:
