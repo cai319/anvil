@@ -142,7 +142,9 @@
     "background_jobs",
     "lesson_consolidation_shadow",
     "rework_packets",
-    "rework_packet_targets"
+    "rework_packet_targets",
+    "evidence_remediations",
+    "evidence_remediation_attempts"
   ],
   "schema_version": 1,
   "writers": {
@@ -535,6 +537,48 @@
         "tests/test_v18x_evidence_release.py"
       ],
       "writer": "anvil.services.evidence_release.release_candidate"
+    },
+    "evidence_remediation_attempts": {
+      "columns": [
+        "status",
+        "run_id"
+      ],
+      "fact": "per-Slice remediation Attempt record for the strategy budget and fresh_with_handoff run binding",
+      "guard": "append-once per remediation round/slice; status only started/queued -> dispatched/deferred",
+      "modules": [
+        "anvil.services.evidence_remediation"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_evidence_remediation.py"
+      ],
+      "writer": "anvil.services.evidence_remediation.try_remediate"
+    },
+    "evidence_remediations": {
+      "columns": [
+        "status",
+        "round",
+        "attempt_count",
+        "candidate_changed",
+        "lease_id",
+        "fence_token",
+        "completed_at"
+      ],
+      "fact": "single-flight evidence remediation per workflow + missing set with round, per-strategy attempt budget, lease/fence and fallback origin",
+      "guard": "workflow lifecycle lock + fenced lease; unique (workflow_id, missing_key); restart-safe idempotent scan; never creates HumanTodo",
+      "modules": [
+        "anvil.services.evidence_remediation"
+      ],
+      "state_columns": [
+        "status",
+        "completed_at"
+      ],
+      "tests": [
+        "tests/test_evidence_remediation.py"
+      ],
+      "writer": "anvil.services.evidence_remediation.try_remediate"
     },
     "gate_packets": {
       "fact": "HITL gate packet status/packet_id",

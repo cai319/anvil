@@ -712,6 +712,22 @@ def _rework_packet_block(conn: sqlite3.Connection,
         priority=8, order=0, min_chars=40)
 
 
+def _remediation_handoff_block(slice_row: dict | None) -> "_Block | None":
+    """#505: render the structured evidence-remediation handoff for a target."""
+    if not isinstance(slice_row, dict):
+        return None
+    if str(slice_row.get("last_cause") or "") != "evidence_remediation":
+        return None
+    text = str(slice_row.get("feedback") or "").strip()
+    if not text:
+        return None
+    return _Block(
+        "remediation_handoff", text, required=False, kind="handoff",
+        scope="slice", source=slice_row.get("slice_id"),
+        version="evidence_remediation",
+        priority=8, order=0, min_chars=40)
+
+
 def _slice_row(conn: sqlite3.Connection, *, workflow_id: str | None,
                slice_id: str | None) -> dict | None:
     if not slice_id:
@@ -1866,6 +1882,9 @@ def build_context_packet(
         rework_block = _rework_packet_block(conn, address.run_id)
         if rework_block is not None:
             blocks.append(rework_block)
+        remediation_block = _remediation_handoff_block(slice_row)
+        if remediation_block is not None:
+            blocks.append(remediation_block)
         parts, delivered, omitted, _required_chars = _allocate_blocks(
             blocks, budget)
         text = "\n\n".join(parts)
@@ -2305,6 +2324,9 @@ def build_context_packet(
     rework_block = _rework_packet_block(conn, address.run_id)
     if rework_block is not None:
         blocks.append(rework_block)
+    remediation_block = _remediation_handoff_block(slice_row)
+    if remediation_block is not None:
+        blocks.append(remediation_block)
     status_text = _workflow_status_block(conn, address.workflow_id)
     if status_text:
         blocks.append(_Block(

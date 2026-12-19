@@ -593,6 +593,261 @@
       }
     },
     {
+      "name": "evidence.remediation.attempt",
+      "surface": "evidence",
+      "description": "Automatic evidence remediation fallback (#505): a same-Slice new Attempt fills missing upstream Agent Evidence / requirements / candidate; never fabricates evidence or rewrites the approved definition.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "evidence.remediation.completed",
+      "surface": "evidence",
+      "description": "Automatic evidence remediation fallback (#505): a same-Slice new Attempt fills missing upstream Agent Evidence / requirements / candidate; never fabricates evidence or rewrites the approved definition.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "evidence.remediation.started",
+      "surface": "evidence",
+      "description": "Automatic evidence remediation fallback (#505): a same-Slice new Attempt fills missing upstream Agent Evidence / requirements / candidate; never fabricates evidence or rewrites the approved definition.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "remediation_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "target_slice_ids": {
+            "type": "array"
+          },
+          "source_slice_ids": {
+            "type": "array"
+          },
+          "missing_requirement_ids": {
+            "type": "array"
+          },
+          "missing_blocks": {
+            "type": "array"
+          },
+          "fallback_origin": {
+            "type": "string"
+          },
+          "candidate_changed": {
+            "type": "boolean"
+          },
+          "attempt_runs": {
+            "type": "object"
+          },
+          "slice_id": {
+            "type": "string"
+          },
+          "cycle_id": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "loop_item_id": {
+            "type": "string"
+          },
+          "logical_step_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "remediation_id",
+          "strategy",
+          "fallback_origin"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "execution.finished",
       "surface": "execution",
       "description": "Workflow execution generation lifecycle.",

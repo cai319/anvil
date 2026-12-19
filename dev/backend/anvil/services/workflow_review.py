@@ -232,6 +232,12 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "approved", feedback or None)
+            try:
+                from . import evidence_remediation
+                evidence_remediation.on_step_approved(
+                    conn, wid, step_id, now=now)
+            except Exception:  # noqa: BLE001 — completion audit is best effort
+                pass
             decision_reasons = reasons
             if is_human and approval_triggers:
                 decision_reasons = sorted(
@@ -715,6 +721,12 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             rework_closure.resolve_step_escalation(
                 conn, wid, step_id, by="human",
                 note="gate approved", now=now)
+            try:
+                from . import evidence_remediation
+                evidence_remediation.on_step_approved(
+                    conn, wid, step_id, now=now)
+            except Exception:  # noqa: BLE001 — completion audit is best effort
+                pass
         else:
             count += 1
             reset_ids, _rework_round = _reset_rework_steps(
