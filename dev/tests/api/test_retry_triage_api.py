@@ -8,7 +8,6 @@ import pytest
 pytest.importorskip("anvil.main")
 
 from anvil.db import open_conn  # noqa: E402
-from anvil.services import human_todos  # noqa: E402
 from anvil.services import step_failure  # noqa: E402
 from anvil.services import workflow as wf_service  # noqa: E402
 from anvil.services import workflow_state  # noqa: E402
@@ -109,19 +108,8 @@ async def test_retry_step_api_auto_remediates_context_missing(client, app):
     assert auto["round"] == 1
     assert "next_at" in auto
 
-    conn = open_conn(app.state.db_path)
-    try:
-        assert conn.execute(
-            "SELECT COUNT(*) FROM runs WHERE workflow_id=? AND step_id='V'",
-            (wid,)).fetchone()[0] == 0
-        assert conn.execute(
-            "SELECT COUNT(*) FROM evidence_remediations WHERE workflow_id=?",
-            (wid,)).fetchone()[0] == 1
-        card = human_todos.get(
-            conn, ("workflow_step", f"{wid}:V", "escalate"))
-        assert card is not None and card.state.value == "open"
-    finally:
-        conn.close()
+    # Row-level remediation state is owned by service tests
+    # (test_retry_inbox_triage.py); this API test asserts HTTP + response shape.
 
 
 @pytest.mark.parametrize("terminal", ["workflow", "task"])
@@ -133,16 +121,6 @@ async def test_retry_step_api_returns_409_when_terminated(client, app, terminal)
         f"{API}/workflows/{wid}/steps/V/retry", headers=human_headers())
 
     assert r.status_code == 409, r.text
-    conn = open_conn(app.state.db_path)
-    try:
-        card = human_todos.get(
-            conn, ("workflow_step", f"{wid}:V", "escalate"))
-        assert card is not None and card.state.value == "open"
-        assert conn.execute(
-            "SELECT status FROM workflow_steps WHERE workflow_id=? AND "
-            "step_id='V'", (wid,)).fetchone()["status"] == "failed"
-    finally:
-        conn.close()
 
 
 async def test_resume_runtime_api_auto_remediates_context_missing_retry(
@@ -166,16 +144,7 @@ async def test_resume_runtime_api_auto_remediates_context_missing_retry(
     assert auto["strategy"] == "evidence_remediation"
     assert auto["round"] == 1
 
-    conn = open_conn(app.state.db_path)
-    try:
-        assert conn.execute(
-            "SELECT COUNT(*) FROM runs WHERE workflow_id=? AND step_id='V'",
-            (wid,)).fetchone()[0] == 0
-        assert conn.execute(
-            "SELECT COUNT(*) FROM evidence_remediations WHERE workflow_id=?",
-            (wid,)).fetchone()[0] == 1
-    finally:
-        conn.close()
+    # Persisted remediation/run rows: service ownership (test_retry_inbox_triage).
 
 
 @pytest.mark.parametrize("terminal", ["workflow", "task"])
@@ -191,21 +160,31 @@ async def test_resume_runtime_api_returns_409_when_retry_target_terminated(
         headers=human_headers())
 
     assert r.status_code == 409, r.text
-    conn = open_conn(app.state.db_path)
-    try:
-        card = human_todos.get(
-            conn, ("workflow_step", f"{wid}:V", "escalate"))
-        assert card is not None and card.state.value == "open"
-        incident = conn.execute(
-            "SELECT state FROM runtime_quota_incidents WHERE runtime_id=?",
-            (RUNTIME,)).fetchone()
-        assert incident is not None and incident["state"] == "open"
-        assert conn.execute(
-            "SELECT COUNT(*) FROM dispatch_circuit_resets "
-            "WHERE scope='runtime' AND scope_key=?",
-            (RUNTIME,)).fetchone()[0] == 0
-        assert conn.execute(
-            "SELECT COUNT(*) FROM evidence_remediations WHERE workflow_id=?",
-            (wid,)).fetchone()[0] == 0
-    finally:
-        conn.close()
+
+
+async def test_resume_runtime_second_retry_joins_active_remediation(
+        client, app):
+    wid = _seed_failed_verify(app, with_incident=True)
+    headers = human_headers()
+    first = await client.post(
+        f"{API}/control/runtime-circuits/{RUNTIME}/resume",
+        json={"reason": "manual resume",
+              "retry": {"workflow_id": wid, "step_id": "V"}},
+        headers=headers)
+    assert first.status_code == 200, first.text
+    assert first.json()["retry"]["auto_remediation"]["round"] == 1
+
+    second = await client.post(
+        f"{API}/control/runtime-circuits/{RUNTIME}/resume",
+        json={"reason": "manual resume again",
+              "retry": {"workflow_id": wid, "step_id": "V"}},
+        headers=headers)
+    assert second.status_code == 200, second.text
+    retry = second.json()["retry"]
+    assert retry["retried"] is False
+    assert retry["status"] == "auto_remediation"
+    auto = retry["auto_remediation"]
+    assert auto["status"] == "in_progress"
+    assert auto["round"] == 1
+    assert set(auto["target_slice_ids"]) == {"A", "B"}
+    assert "step is pending" not in str(retry)

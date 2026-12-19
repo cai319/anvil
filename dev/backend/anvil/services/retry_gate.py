@@ -379,14 +379,10 @@ def auto_remediation_meta(conn: sqlite3.Connection, context: dict) -> dict:
         status in remediation_read_model.ACTIVE_STATUSES and not scheduled)
     targets = [str(sid) for sid in latest.get("target_slice_ids") or []
                if sid]
+    from .remediation_strategy import remediation_kind
+
     strategy = latest.get("strategy")
-    name = str(strategy or "")
-    if name.startswith("mixed"):
-        kind = "mixed"
-    elif name.startswith("context"):
-        kind = "context"
-    else:
-        kind = "evidence"
+    kind = remediation_kind(strategy)
     return {
         "read_only": failure_class == CONTEXT_MISSING,
         "status": status,

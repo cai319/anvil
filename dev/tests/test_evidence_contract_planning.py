@@ -789,3 +789,92 @@ def test_historical_explicit_legacy_create_path_stays_compatible(conn):
     matrix = ec.matrix_for_definition(
         conn, "T1", wf["definition"], enforce_contracts=False)
     assert matrix["ok"] is True
+
+
+def test_contract_bearing_draft_rejects_contractless_non_verify_step(conn):
+    tree = _flat_tree(
+        producer_contract=_producer_contract(),
+        verify_contract=_verify_contract())
+    tree["steps"].append({
+        "id": "S3", "title": "文档", "role": "dev",
+        "depends_on": ["S1"], "acceptance": ["登录可用"],
+    })
+    with pytest.raises(ConflictError) as exc:
+        _draft(conn, tree)
+    message = str(exc.value)
+    assert "missing_evidence_contract" in message
+    assert "S3" in message
+
+
+def test_approval_snapshot_persists_evidence_coverage_matrix(conn, monkeypatch):
+    from anvil.services import workflow_contract
+
+    tree = _flat_tree(
+        producer_contract=_producer_contract(),
+        verify_contract=_verify_contract())
+    tree["weight"] = "light"
+    draft = _draft(conn, tree)
+    result = board.approve(conn, [draft["id"]], by="human")
+    assert draft["id"] in result["landed"]
+
+    wf_row = conn.execute(
+        "SELECT id FROM workflows WHERE task_id='T1' "
+        "ORDER BY created_at DESC LIMIT 1").fetchone()
+    rev = conn.execute(
+        "SELECT evidence_coverage_matrix_json FROM workflow_revisions "
+        "WHERE workflow_id=? ORDER BY revision_no DESC LIMIT 1",
+        (wf_row["id"],)).fetchone()
+    persisted = json.loads(rev["evidence_coverage_matrix_json"])
+    assert persisted["ok"] is True
+    assert persisted["rows"][0]["requirement_id"] == "E1"
+
+    contract = workflow_contract.contract_read_model(conn, wf_row["id"])
+    assert contract["evidence_coverage_matrix"]["rows"] == persisted["rows"]
+
+    # The approved draft read uses the persisted snapshot instead of a
+    # best-effort recomputation that could silently vanish.
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("approved draft must not recompute matrix")
+
+    monkeypatch.setattr(board, "_matrix_for_tree", _boom)
+    read_back = board.get_draft(conn, draft["id"])
+    assert read_back["evidence_coverage_matrix"]["rows"] == persisted["rows"]
+
+
+def test_planning_contract_validation_failure_rate_is_recorded(conn):
+    from anvil.services import remediation_read_model
+
+    with pytest.raises(ConflictError):
+        _draft(conn, _flat_tree())  # contract-less draft fails
+    _draft(conn, _flat_tree(
+        producer_contract=_producer_contract(),
+        verify_contract=_verify_contract()))
+
+    metrics = remediation_read_model.fallback_metrics(conn, task_id="T1")
+    planning = metrics["planning"]
+    assert planning["contract_validation"]["total"] == 2
+    assert planning["contract_validation"]["failed"] == 1
+    assert planning["contract_validation"]["failure_rate"] == 0.5
+    assert planning["contract_validation"]["by_source"]
+    assert metrics["contract_validation_failure_rate"] == 0.5
+
+
+def test_workflow_create_contract_failure_metric_is_persisted(conn):
+    from anvil.services import remediation_read_model
+
+    contractless = {"weight": "light", "steps": [
+        {"id": "S1", "title": "实现登录", "role": "dev", "depends_on": [],
+         "acceptance": ["登录可用"]},
+        {"id": "S2", "title": "独立验证", "role": "qa", "depends_on": ["S1"],
+         "acceptance": ["验证通过"]},
+    ]}
+    with pytest.raises(ConflictError):
+        wf_service.create_workflow(conn, "T1", contractless)
+
+    metrics = remediation_read_model.fallback_metrics(conn, task_id="T1")
+    planning = metrics["planning"]
+    assert planning["contract_validation"]["failed"] >= 1
+    assert planning["contract_validation"]["failure_rate"] > 0
+    assert any(
+        entry["failed"] >= 1
+        for entry in planning["contract_validation"]["by_source"].values())

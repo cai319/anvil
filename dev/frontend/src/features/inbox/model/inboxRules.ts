@@ -81,9 +81,13 @@ export function isLessonClusterItem(item: InboxItem): boolean {
 const DETERMINISTIC_CONTEXT_FAILURE_CLASSES = [
   "context_input_missing",
   "context_input_invalid",
-  "context_packet_forbidden",
   "context_input_remediation",
   "evidence_contract_missing",
+];
+
+/** Fail-closed integrity errors: read-only, never auto-repaired or retried. */
+const FORBIDDEN_CONTEXT_FAILURE_CLASSES = [
+  "context_packet_forbidden",
 ];
 
 const AUTO_REMEDIATION_PREFIXES = [
@@ -94,26 +98,47 @@ const AUTO_REMEDIATION_PREFIXES = [
 
 /** #508/#509: deterministic context failures self-heal automatically; they
  * must never render manual runtime-resume / retry repair buttons. */
-export function isAutoRemediationBlocker(item: InboxItem): boolean {
-  if (item.kind !== "blocker") return false;
+function blockerFailureCandidates(item: InboxItem): string[] {
   const meta = item.meta;
-  if (!meta) return false;
-  if (meta.auto_remediation && typeof meta.auto_remediation === "object") {
-    return true;
-  }
-  const candidates = [
+  if (!meta) return [];
+  return [
     meta.failure_class,
     meta.runtime_quota_incident?.failure_class,
     meta.reason,
   ].map((value) => String(value ?? "").trim()).filter(Boolean);
+}
+
+function matchesFailureClasses(candidates: string[], classes: string[]): boolean {
   return candidates.some((candidate) => (
-    DETERMINISTIC_CONTEXT_FAILURE_CLASSES.some((failureClass) => (
+    classes.some((failureClass) => (
       candidate === failureClass
       || candidate.startsWith(`${failureClass}:`)
       || candidate.includes(failureClass)
     ))
-    || AUTO_REMEDIATION_PREFIXES.some((prefix) => candidate.startsWith(prefix))
   ));
+}
+
+export function isForbiddenContextBlocker(item: InboxItem): boolean {
+  if (item.kind !== "blocker") return false;
+  return matchesFailureClasses(
+    blockerFailureCandidates(item), FORBIDDEN_CONTEXT_FAILURE_CLASSES);
+}
+
+export function isAutoRemediationBlocker(item: InboxItem): boolean {
+  if (item.kind !== "blocker") return false;
+  const meta = item.meta;
+  if (!meta) return false;
+  if (isForbiddenContextBlocker(item)) return false;
+  if (meta.auto_remediation && typeof meta.auto_remediation === "object") {
+    return true;
+  }
+  const candidates = blockerFailureCandidates(item);
+  return (
+    matchesFailureClasses(candidates, DETERMINISTIC_CONTEXT_FAILURE_CLASSES)
+    || candidates.some((candidate) => (
+      AUTO_REMEDIATION_PREFIXES.some((prefix) => candidate.startsWith(prefix))
+    ))
+  );
 }
 
 /** Read-only status copy for a blocker card handled by automatic remediation. */
@@ -127,13 +152,10 @@ export function autoRemediationBlockerText(item: InboxItem): string {
       return `已安排自动重试（${nextAt}），无需人工操作`;
     }
   }
-  const failureText = [
-    item.meta?.failure_class,
-    item.meta?.reason,
-  ].map((value) => String(value ?? "")).join(" ");
-  if (failureText.includes("context_packet_forbidden")) {
-    // Forbidden/integrity errors remain fail-closed and are not auto-repaired.
-    return "上下文完整性校验失败，已阻止人工重试";
-  }
   return "系统自动修复中，无需人工操作";
+}
+
+/** Read-only copy for fail-closed forbidden/integrity blockers. */
+export function forbiddenContextBlockerText(_item: InboxItem): string {
+  return "上下文完整性校验失败，已阻止人工重试";
 }

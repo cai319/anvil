@@ -162,6 +162,11 @@ def test_retry_step_returns_backoff_next_at_when_scheduled(conn, monkeypatch):
     assert auto["scheduled"] is True
     assert auto["next_at"]
     assert auto["round"] == 2
+    row = conn.execute(
+        "SELECT round, strategy FROM evidence_remediations WHERE workflow_id=?",
+        (wid,)).fetchone()
+    assert int(row["round"]) == 2
+    assert row["strategy"] == remed.STRATEGY_EXPANDED
     assert [r for r in _runs(conn, wid) if r["step_id"] == "V"] == []
     assert human_todos.list_todos(conn) == []
 
@@ -269,7 +274,8 @@ def test_runtime_quota_card_exposes_resume_and_retry_metadata(conn):
 
     wf = wf_service.create_workflow(
         conn, "T1", {"steps": [
-            {"id": "S1", "title": "x", "role": "dev"}]})
+            {"id": "S1", "title": "x", "role": "dev"}]},
+        enforce_evidence_contracts=False)
     wid = wf["id"]
     now = now_iso()
     conn.execute(
@@ -309,7 +315,8 @@ def test_runtime_quota_card_exposes_resume_and_retry_metadata(conn):
 def test_step_failure_card_without_runtime_circuit_is_not_resumable(conn):
     wf = wf_service.create_workflow(
         conn, "T1", {"steps": [
-            {"id": "S1", "title": "x", "role": "dev"}]})
+            {"id": "S1", "title": "x", "role": "dev"}]},
+        enforce_evidence_contracts=False)
     wid = wf["id"]
     step_failure.escalate(
         conn, workflow_id=wid, step_id="S1", task_id="T1", role_slug="dev",
@@ -319,3 +326,154 @@ def test_step_failure_card_without_runtime_circuit_is_not_resumable(conn):
     item = _open_inbox_item(conn, wid, "S1")
     assert item is not None
     assert not (item["meta"].get("runtime_recovery") or {}).get("available")
+
+
+def test_retry_step_auto_remediation_owns_persisted_state_and_card(conn):
+    wf = _failed_verify(conn)
+    wid = wf["id"]
+    step_failure.escalate(
+        conn, workflow_id=wid, step_id="V", task_id="T1", role_slug="qa",
+        reason="agent_evidence missing", failure_class="context_input_missing")
+    conn.commit()
+
+    result = workflow_execution.retry_step(conn, wid, "V")
+
+    assert result["retried"] is False
+    assert set(result["auto_remediation"]["target_slice_ids"]) == {"A", "B"}
+    assert [r for r in _runs(conn, wid) if r["step_id"] == "V"] == []
+    assert conn.execute(
+        "SELECT COUNT(*) FROM evidence_remediations WHERE workflow_id=?",
+        (wid,)).fetchone()[0] == 1
+    card = _card(conn, wid)
+    assert card is not None and card.state.value == "open"
+
+
+@pytest.mark.parametrize("terminal", ["workflow", "task"])
+def test_retry_step_terminated_target_keeps_card_and_step_failed(
+        conn, terminal):
+    wf = _failed_verify(conn)
+    wid = wf["id"]
+    step_failure.escalate(
+        conn, workflow_id=wid, step_id="V", task_id="T1", role_slug="qa",
+        reason="agent_evidence missing", failure_class="context_input_missing")
+    conn.commit()
+    if terminal == "workflow":
+        conn.execute("UPDATE workflows SET status='terminated' WHERE id=?", (wid,))
+    else:
+        conn.execute("UPDATE tasks SET status='done' WHERE id='T1'")
+    conn.commit()
+
+    with pytest.raises(ConflictError):
+        workflow_execution.retry_step(conn, wid, "V")
+
+    card = _card(conn, wid)
+    assert card is not None and card.state.value == "open"
+    row = conn.execute(
+        "SELECT status FROM workflow_steps WHERE workflow_id=? AND "
+        "step_id='V'", (wid,)).fetchone()
+    assert row["status"] == "failed"
+    assert conn.execute(
+        "SELECT COUNT(*) FROM evidence_remediations WHERE workflow_id=?",
+        (wid,)).fetchone()[0] == 0
+
+
+def _seed_incident(conn, wid: str) -> None:
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO runtime_quota_incidents (runtime_id, state, "
+        "incident_started_at, open_until, failure_class, run_id, task_id, "
+        "created_at, updated_at) VALUES "
+        "('rt-retry-resume', 'open', ?, '2999-01-01T00:00:00+00:00', "
+        "'quota_exhausted', 'R-QUOTA', 'T1', ?, ?)",
+        (now, now, now))
+    step_failure.escalate(
+        conn, workflow_id=wid, step_id="V", task_id="T1", role_slug="qa",
+        reason="agent_evidence missing", failure_class="context_input_missing",
+        runtime_id="rt-retry-resume")
+    conn.commit()
+
+
+def test_resume_runtime_retry_auto_remediation_persists_state(conn):
+    from anvil.services import runtime_quota
+
+    wf = _failed_verify(conn)
+    wid = wf["id"]
+    _seed_incident(conn, wid)
+
+    resumed = runtime_quota.resume_runtime(
+        conn, "rt-retry-resume", actor="human", reason="manual resume",
+        retry={"workflow_id": wid, "step_id": "V"})
+    assert resumed["resumed"] is True
+    result = workflow_execution.retry_step(conn, wid, "V")
+
+    assert result["retried"] is False
+    assert set(result["auto_remediation"]["target_slice_ids"]) == {"A", "B"}
+    assert [r for r in _runs(conn, wid) if r["step_id"] == "V"] == []
+    assert conn.execute(
+        "SELECT COUNT(*) FROM evidence_remediations WHERE workflow_id=?",
+        (wid,)).fetchone()[0] == 1
+    incident = conn.execute(
+        "SELECT state FROM runtime_quota_incidents WHERE runtime_id=?",
+        ("rt-retry-resume",)).fetchone()
+    assert incident["state"] != "open"
+
+
+@pytest.mark.parametrize("terminal", ["workflow", "task"])
+def test_resume_runtime_terminated_retry_keeps_incident_and_no_reset(
+        conn, terminal):
+    from anvil.services import runtime_quota
+
+    wf = _failed_verify(conn)
+    wid = wf["id"]
+    _seed_incident(conn, wid)
+    if terminal == "workflow":
+        conn.execute("UPDATE workflows SET status='terminated' WHERE id=?", (wid,))
+    else:
+        conn.execute("UPDATE tasks SET status='done' WHERE id='T1'")
+    conn.commit()
+
+    with pytest.raises(ConflictError):
+        runtime_quota.resume_runtime(
+            conn, "rt-retry-resume", actor="human", reason="manual resume",
+            retry={"workflow_id": wid, "step_id": "V"})
+
+    card = _card(conn, wid)
+    assert card is not None and card.state.value == "open"
+    incident = conn.execute(
+        "SELECT state FROM runtime_quota_incidents WHERE runtime_id=?",
+        ("rt-retry-resume",)).fetchone()
+    assert incident is not None and incident["state"] == "open"
+    assert conn.execute(
+        "SELECT COUNT(*) FROM dispatch_circuit_resets "
+        "WHERE scope='runtime' AND scope_key='rt-retry-resume'",
+        ()).fetchone()[0] == 0
+    assert conn.execute(
+        "SELECT COUNT(*) FROM evidence_remediations WHERE workflow_id=?",
+        (wid,)).fetchone()[0] == 0
+    row = conn.execute(
+        "SELECT status FROM workflow_steps WHERE workflow_id=? AND "
+        "step_id='V'", (wid,)).fetchone()
+    assert row["status"] == "failed"
+
+
+def test_apply_escalation_option_retry_slice_reports_auto_remediation(conn):
+    from anvil.services import durable_recovery
+
+    wf = _failed_verify(conn)
+    wid = wf["id"]
+    step_failure.escalate(
+        conn, workflow_id=wid, step_id="V", task_id="T1", role_slug="qa",
+        reason="agent_evidence missing", failure_class="context_input_missing")
+    conn.commit()
+    todo = human_todos.get(conn, ("workflow_step", f"{wid}:V", "escalate"))
+    assert todo is not None
+
+    result = durable_recovery.apply_escalation_option(
+        conn, todo.id, durable_recovery.OPTION_RETRY_SLICE)
+
+    assert result["retried"] is False
+    assert result["status"] == "auto_remediation"
+    auto = result["auto_remediation"]
+    assert auto["round"] == 1
+    assert set(auto["target_slice_ids"]) == {"A", "B"}
+    assert [r for r in _runs(conn, wid) if r["step_id"] == "V"] == []

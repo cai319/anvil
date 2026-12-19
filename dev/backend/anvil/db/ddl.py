@@ -811,7 +811,9 @@ CREATE TABLE IF NOT EXISTS board_drafts (
     created_at   TEXT NOT NULL,
     decided_at   TEXT,
     -- tree_json 的形状版本；NULL/1 = legacy，2 = 严格 schema。
-    tree_schema_version INTEGER
+    tree_schema_version INTEGER,
+    -- #500: persisted Evidence Coverage Matrix snapshot at human approval.
+    evidence_coverage_matrix_json TEXT
 );
 
 -- 可复用工作流模板：模板行保存元数据；definition/layout 放在版本行。

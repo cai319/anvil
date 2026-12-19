@@ -583,3 +583,91 @@ def test_acceptance_evidence_binds_contract_and_candidate_change_invalidates(con
         "SELECT invalidated_at FROM acceptance_evidence WHERE evidence_id=?",
         (accepted["evidence_id"],)).fetchone()
     assert row["invalidated_at"]
+
+
+def _chain_definition() -> dict:
+    return {
+        "weight": "standard",
+        "steps": [
+            {
+                "id": "A", "title": "审计一", "role": "dev",
+                "depends_on": [], "acceptance": ["审计完成"],
+                "evidence_contract": _producer_contract(
+                    requirement={"id": "E1", "acceptance_refs": ["验证通过"],
+                                 "deliverables": ["reports/a.md"]}),
+            },
+            {
+                "id": "B", "title": "整合二", "role": "dev",
+                "depends_on": ["A"], "acceptance": ["整合完成"],
+                "evidence_contract": _producer_contract(
+                    requirement={"id": "E1", "acceptance_refs": ["验证通过"],
+                                 "deliverables": ["reports/b.md"]}),
+            },
+            {
+                "id": "V", "title": "独立验证", "role": "qa",
+                "depends_on": ["B"], "acceptance": ["验证通过"],
+                "verification_contract": _verify_contract(
+                    required_evidence_refs=[
+                        {"step_id": "A", "requirement_id": "E1"},
+                        {"step_id": "B", "requirement_id": "E1"}],
+                    acceptance_refs=["验证通过"]),
+            },
+        ],
+    }
+
+
+def test_verify_context_delivers_transitive_upstream_evidence_and_candidate(conn):
+    from anvil.services import context_preflight
+    from anvil.services import workflow_state
+
+    wf = wf_service.create_workflow(conn, "T1", _chain_definition())
+    shadow_candidate_version(
+        conn, workflow_id=wf["id"], slice_id="A", kind="artifact",
+        ref="artifact:" + "a" * 64, digest="a" * 64, created_at=now_iso())
+    shadow_agent_evidence(
+        conn, task_id="T1", workflow_id=wf["id"], slice_id="A",
+        payload=[{"kind": "file", "ref": "reports/a.md",
+                  "requirement_id": "E1"}],
+        submitted_at=now_iso())
+    conn.commit()
+
+    # Preflight sees A's transitive evidence/candidate but still reports B's
+    # missing requirement (A is not dropped just because it is indirect).
+    pf = context_preflight.preflight_slice(
+        conn, workflow_id=wf["id"], slice_id="V", task_id="T1",
+        role_slug="qa")
+    assert "agent_evidence" not in pf.get("missing_blocks", [])
+    assert [r["source_slice_id"] for r in pf["missing_requirements"]] == ["B"]
+
+    run = _run(conn, wf["id"], "V", run_id="R-CHAIN", role="qa")
+    packet = context_packet.build_context_packet(
+        conn, run_id=run, role_slug="qa")
+    text = packet.render()
+    assert "reports/a.md" in text
+    assert "artifact:" + "a" * 64 in text
+    assert "A" in text and "E1" in text
+
+
+def test_contract_bearing_workflow_non_producer_contractless_is_not_legacy_compat(
+        conn):
+    definition = {
+        "weight": "standard",
+        "steps": [
+            {"id": "S1", "title": "实现", "role": "dev",
+             "depends_on": [], "acceptance": ["验证通过"],
+             "evidence_contract": _producer_contract(
+                 requirement={"acceptance_refs": ["验证通过"]})},
+            {"id": "S2", "title": "独立验证", "role": "qa",
+             "depends_on": ["S1"], "acceptance": ["验证通过"],
+             "verification_contract": _verify_contract(
+                 acceptance_refs=["验证通过"])},
+            {"id": "S3", "title": "收尾", "role": "dev",
+             "depends_on": ["S2"], "acceptance": ["验证通过"]},
+        ],
+    }
+    wf = wf_service.create_workflow(
+        conn, "T1", definition, enforce_evidence_contracts=False)
+    contract = evidence_contract.runtime_slice_contract(conn, wf["id"], "S3")
+    assert contract["compat"] is False
+    assert contract["origin"] == "missing_structured"
+    assert contract["missing_structured"] is True

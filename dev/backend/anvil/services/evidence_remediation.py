@@ -37,7 +37,7 @@ import sqlite3
 from datetime import timedelta
 from typing import Any
 
-from .. import config, run_status
+from .. import config
 from ..db.v18x_evidence_remediation import ensure_evidence_remediation_expand
 from ..util import (
     ConflictError, jdumps, jloads, now_iso, now_utc, parse_utc,
@@ -45,23 +45,17 @@ from ..util import (
 from . import (
     canonical_steps, context_packet, context_preflight, context_repair,
     evidence_contract, failure_taxonomy, leases, ledger, readiness,
-    step_recovery, workflow_state,
+    remediation_read_model, step_recovery, workflow_state,
+)
+from .remediation_read_model import fallback_metrics
+from .remediation_strategy import (
+    STRATEGY, STRATEGY_BACKOFF, STRATEGY_CONTEXT, STRATEGY_EXPANDED,
+    STRATEGY_MIXED, next_strategy, strategy_level,
 )
 
-STRATEGY = context_preflight.STRATEGY_EVIDENCE
-STRATEGY_CONTEXT = context_preflight.STRATEGY_CONTEXT
-STRATEGY_MIXED = context_preflight.STRATEGY_MIXED
 # #506 escalation ladder: L1 same-Slice target Attempt -> L2 expanded to the
 # target's upstream dependency closure / earlier producers (cold session +
 # strengthened handoff) -> L3 persisted capped exponential backoff retries.
-STRATEGY_EXPANDED = "evidence_remediation_expanded"
-STRATEGY_BACKOFF = "evidence_remediation_backoff"
-STRATEGY_LEVELS: dict[str, int] = {
-    STRATEGY: 1, STRATEGY_EXPANDED: 2, STRATEGY_BACKOFF: 3,
-}
-STRATEGY_ORDER: tuple[str, ...] = (
-    STRATEGY, STRATEGY_EXPANDED, STRATEGY_BACKOFF,
-)
 CAUSE = step_recovery.EVIDENCE_REMEDIATION
 FRESH_WITH_HANDOFF = "fresh_with_handoff"
 RUN_ORIGIN = "remediation"
@@ -82,7 +76,10 @@ STATUS_FAILED = "failed"
 ACTIVE_STATUSES = (STATUS_STARTED, STATUS_ATTEMPT_STARTED)
 SCHEDULED_STATUSES = (STATUS_BUDGET_EXHAUSTED, STATUS_EXHAUSTED)
 SOURCE_DONE_STATUSES = ("approved", "skipped", "done")
-HUMAN_GATE_KINDS = ("decision",)
+HUMAN_GATE_KINDS = canonical_steps.HUMAN_GATE_KINDS
+_workflow_row = canonical_steps.workflow_row
+_is_human_gate = canonical_steps.is_human_gate
+_has_active_run = canonical_steps.has_active_run
 
 
 # ---------------------------------------------------------------------------
@@ -100,45 +97,6 @@ def max_attempts() -> int:
             config, "EVIDENCE_REMEDIATION_MAX_ATTEMPTS", 1)))
     except (TypeError, ValueError):
         return 1
-
-
-def strategy_level(strategy: str | None) -> int:
-    name = str(strategy or STRATEGY)
-    if name in STRATEGY_LEVELS:
-        return STRATEGY_LEVELS[name]
-    # Context/mixed remediation rows reuse the same engine; infer a level
-    # from a ``..._expanded`` / ``..._backoff`` suffix when present.
-    if name.endswith("_backoff"):
-        return 3
-    if name.endswith("_expanded"):
-        return 2
-    return 1
-
-
-def strategy_for_level(level: int, *, base: str = STRATEGY) -> str:
-    name = str(base or STRATEGY)
-    root = name
-    for suffix in ("_expanded", "_backoff"):
-        if root.endswith(suffix):
-            root = root[: -len(suffix)]
-    if level >= 3:
-        return f"{root}_backoff"
-    if level == 2:
-        return f"{root}_expanded"
-    return root
-
-
-def next_strategy(strategy: str | None) -> tuple[str, int]:
-    """Next escalation rung: L1 -> L2 expanded -> L3 backoff (stays L3)."""
-    base = str(strategy or STRATEGY)
-    level = strategy_level(base)
-    if base in (STRATEGY, STRATEGY_EXPANDED, STRATEGY_BACKOFF):
-        return STRATEGY_ORDER[min(level, 2)], min(level + 1, 3)
-    if level >= 3:
-        return base, 3
-    if level == 2:
-        return f"{base.rsplit('_expanded', 1)[0]}_backoff", 3
-    return f"{base}_expanded", 2
 
 
 def backoff_seconds(attempt: int) -> float:
@@ -200,12 +158,6 @@ def _task_active(conn: sqlite3.Connection, task_id: str | None) -> bool:
     return str(row["status"] or "") not in ("done", "closed")
 
 
-def _workflow_row(conn: sqlite3.Connection, workflow_id: str) -> dict | None:
-    row = conn.execute(
-        "SELECT * FROM workflows WHERE id=?", (workflow_id,)).fetchone()
-    return dict(row) if row is not None else None
-
-
 def _raw_slice(conn: sqlite3.Connection, wid: str,
                sid: str) -> dict | None:
     try:
@@ -222,37 +174,6 @@ def _raw_slice(conn: sqlite3.Connection, wid: str,
 
 def _slice_status(row: dict | None) -> str:
     return str((row or {}).get("status") or "")
-
-
-def _is_human_gate(row: dict | None) -> bool:
-    if not isinstance(row, dict):
-        return False
-    if int(row.get("gate") or 0):
-        return True
-    if str(row.get("kind") or "task") in HUMAN_GATE_KINDS:
-        return True
-    if str(row.get("decision_authority") or "") == "human":
-        return True
-    return False
-
-
-def _has_active_run(conn: sqlite3.Connection, wid: str, sid: str) -> bool:
-    placeholders = run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
-    row = conn.execute(
-        f"SELECT 1 FROM runs WHERE workflow_id=? AND "
-        f"COALESCE(NULLIF(step_id,''), slice_key)=? AND status IN ({placeholders}) "
-        "LIMIT 1",
-        (wid, sid, *run_status.ACTIVE_RUN_STATUSES)).fetchone()
-    if row is not None:
-        return True
-    slice_row = _raw_slice(conn, wid, sid) or {}
-    run_id = str(slice_row.get("run_id") or "").strip()
-    if not run_id:
-        return False
-    run = conn.execute("SELECT status FROM runs WHERE id=?",
-                       (run_id,)).fetchone()
-    return run is not None and str(run["status"] or "") in (
-        run_status.ACTIVE_RUN_STATUSES)
 
 
 def _workflow_paused(conn: sqlite3.Connection, wid: str) -> bool:
@@ -584,6 +505,14 @@ def _plan_payload(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
         return None, {"status": "noop", "reason": "no_evidence_gap"}
     context_summary = context_repair.compact_entries(context_entries)
     strategy = _strategy_for_entries(evidence_entries, context_entries)
+    candidate_derivation: list[str] = []
+    for entry in entries:
+        if str(entry.get("action") or "") != "derive_candidate_from_evidence":
+            continue
+        for tid in entry.get("target_slice_ids") or []:
+            sid = str(tid or "")
+            if sid and sid not in candidate_derivation:
+                candidate_derivation.append(sid)
     units, normalized, by_id, edges, order = _normalized_graph(conn, wid)
     if slice_id not in by_id:
         return None, {"status": "noop", "reason": "unknown_slice"}
@@ -757,6 +686,7 @@ def _plan_payload(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
             for tid, info in target_contracts.items()},
         "fallback_reason": pf.get("strategy"),
         "context_entries": context_summary,
+        "candidate_derivation": candidate_derivation,
         "rebuild_blocks": [item["block"] for item in context_summary],
         "rebuild_actions": [
             {"block": item["block"], "action": item["action"],
@@ -1047,19 +977,7 @@ def _emit_event(conn: sqlite3.Connection, event_type: str, *,
 def _row_to_state(row: sqlite3.Row | dict | None) -> dict | None:
     if row is None:
         return None
-    data = dict(row)
-    data["missing_requirements"] = list(jloads(data.get("missing_json"), []))
-    data["source_slice_ids"] = list(jloads(data.get("source_slice_ids_json"), []))
-    data["target_slice_ids"] = list(jloads(data.get("target_slice_ids_json"), []))
-    data["closure_slice_ids"] = list(jloads(data.get("closure_slice_ids_json"), []))
-    handoff = jloads(data.get("handoff_json"), {})
-    data["handoff"] = handoff if isinstance(handoff, dict) else {}
-    data["missing_blocks"] = list(
-        data["handoff"].get("missing_blocks") or [])
-    data["previous_candidates"] = jloads(
-        data.get("previous_candidates_json"), {})
-    data["attempt_runs"] = jloads(data.get("attempt_runs_json"), {})
-    return data
+    return remediation_read_model.parse_row(row)
 
 
 def _get_state(conn: sqlite3.Connection, wid: str,
@@ -1348,6 +1266,179 @@ def _reset_missing_slices(conn: sqlite3.Connection, wid: str,
                 conn, wid, str(sid), cause=cause, now=now)
 
 
+def _candidate_artifacts_for_slice(
+        conn: sqlite3.Connection, wid: str, task_id: str, tid: str,
+        contract: dict, row: dict) -> list[dict]:
+    """Collect real immutable digests from deliverables + Agent Evidence."""
+    from . import deliverables as deliverables_service
+
+    refs: list[str] = []
+    for req in contract.get("requirements") or []:
+        for ref in req.get("deliverables") or []:
+            if str(ref) not in refs:
+                refs.append(str(ref))
+    for ref in contract.get("step_deliverables") or []:
+        if str(ref) not in refs:
+            refs.append(str(ref))
+    for item in jloads(row.get("deliverables_json"), []) or []:
+        if isinstance(item, dict):
+            item_ref = str(item.get("ref") or item.get("path") or "").strip()
+        else:
+            item_ref = str(item or "").strip()
+        if item_ref and item_ref not in refs:
+            refs.append(item_ref)
+    artifacts: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(kind: str, ref: str, digest: object) -> None:
+        value = str(digest or "").strip().lower()
+        if value.startswith("sha256:"):
+            value = value[len("sha256:"):]
+        if not value or not ref:
+            return
+        key = (str(ref), value)
+        if key in seen:
+            return
+        seen.add(key)
+        artifacts.append({"kind": str(kind or "file"), "ref": str(ref),
+                          "digest": value})
+
+    run_id = str(row.get("run_id") or "").strip() or None
+    for ref in refs:
+        try:
+            state = deliverables_service.resolve_contract_deliverable(
+                conn, task_id, ref, run_id=run_id)
+        except Exception:  # noqa: BLE001 — missing deliverable is not derivable
+            continue
+        if state.get("exists") and state.get("digest"):
+            add(str(state.get("kind") or "file"), ref, state.get("digest"))
+
+    try:
+        ev_rows = context_packet._agent_evidence_batch(
+            conn, workflow_id=wid, slice_ids=[tid]).get(tid, [])
+    except Exception:  # noqa: BLE001
+        ev_rows = []
+    evidence_service = None
+    for ev_row in ev_rows:
+        payload = jloads(ev_row.get("payload_json"), [])
+        items = payload if isinstance(payload, list) else (
+            [payload] if isinstance(payload, dict) else [])
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            ref = str(item.get("ref") or item.get("path") or item.get("url")
+                      or item.get("job_id") or "").strip()
+            kind = str(item.get("kind") or "file")
+            digest = item.get("sha256") or item.get("digest")
+            if digest and ref:
+                add(kind, ref, digest)
+                continue
+            if not ref:
+                continue
+            try:
+                if evidence_service is None:
+                    from . import evidence as evidence_service_module
+                    evidence_service = evidence_service_module
+                resolved = evidence_service.resolve(
+                    conn, [item], task_id=task_id,
+                    run_id=run_id or ev_row.get("run_id"))
+            except Exception:  # noqa: BLE001 — unresolvable evidence is skipped
+                continue
+            for entry in resolved.as_entries():
+                got = entry.get("sha256") or entry.get("digest")
+                if got:
+                    add(str(entry.get("kind") or kind),
+                        str(entry.get("ref") or ref), got)
+    return artifacts
+
+
+def _derive_candidate_for_slice(
+        conn: sqlite3.Connection, wid: str, task_id: str, tid: str,
+        contract: dict, now: str) -> dict | None:
+    """Derive + register one immutable candidate from real evidence/deliverables."""
+    from . import evidence_release
+
+    row = _raw_slice(conn, wid, tid)
+    if row is None:
+        return None
+    exists = conn.execute(
+        "SELECT 1 FROM candidate_versions WHERE workflow_id=? "
+        "AND COALESCE(slice_id,'')=? LIMIT 1", (wid, tid)).fetchone()
+    if exists is not None:
+        return None
+    artifacts = _candidate_artifacts_for_slice(
+        conn, wid, task_id, tid, contract, row)
+    if not artifacts:
+        return None
+    policy = contract.get("candidate_policy")
+    policy = policy if isinstance(policy, dict) else {}
+    allowed = list(policy.get("allowed_kinds")
+                   or evidence_release.CANDIDATE_KINDS)
+    source = str(policy.get("source") or "")
+    preferred = str(policy.get("preferred_kind") or "")
+    kind = ref = digest = manifest_digest = None
+    artifacts_used: list[dict] = []
+    force_manifest = (
+        source == "findings_report"
+        or (preferred == "manifest" and len(artifacts) != 1))
+    if len(artifacts) == 1 and not force_manifest and "artifact" in allowed:
+        item = artifacts[0]
+        kind = "artifact"
+        ref = f"artifact:{item['digest']}"
+        digest = item["digest"]
+        artifacts_used = artifacts
+    elif "manifest" in allowed:
+        sorted_items = sorted(
+            artifacts, key=lambda item: (item["ref"], item["digest"]))
+        canonical = json.dumps(
+            sorted_items, sort_keys=True, ensure_ascii=False)
+        manifest_digest = hashlib.sha256(
+            canonical.encode("utf-8")).hexdigest()
+        kind = "manifest"
+        ref = f"manifest:{manifest_digest}"
+        artifacts_used = sorted_items
+    if kind is None or ref is None:
+        return None
+    registered = evidence_release.register_candidate(
+        conn, wid, kind=kind, ref=ref, digest=digest,
+        manifest_digest=manifest_digest, artifacts=artifacts_used,
+        slice_id=tid, created_by="system", now=now, commit=False)
+    return {
+        "slice_id": tid,
+        "kind": kind,
+        "ref": ref,
+        "candidate_version_id": registered.get("candidate_version_id"),
+    }
+
+
+def _derive_missing_candidates(conn: sqlite3.Connection, wf: dict,
+                               data: dict, *, now: str) -> list[dict]:
+    """L0: mechanically derive candidates for preflight target Slices."""
+    wid = str(wf["id"])
+    task_id = str(wf.get("task_id") or "")
+    derived: list[dict] = []
+    target_contracts = data.get("target_contracts") or {}
+    for tid in data.get("candidate_derivation") or []:
+        tid = str(tid or "")
+        if not tid:
+            continue
+        info = target_contracts.get(tid) or {}
+        contract = info.get("contract")
+        if not isinstance(contract, dict):
+            try:
+                contract = evidence_contract.runtime_slice_contract(
+                    conn, wid, tid)
+            except Exception:  # noqa: BLE001
+                contract = None
+        if not isinstance(contract, dict):
+            continue
+        item = _derive_candidate_for_slice(
+            conn, wid, task_id, tid, contract, now)
+        if item is not None:
+            derived.append(item)
+    return derived
+
+
 def _begin_round(conn: sqlite3.Connection, wf: dict, payload: dict,
                  consuming: dict, existing: dict | None, *,
                  round_no: int, strategy: str, trigger: str, now: str,
@@ -1548,6 +1639,61 @@ def _begin_round(conn: sqlite3.Connection, wf: dict, payload: dict,
             exhausted["rebuild_actions"] = data.get("rebuild_actions") or []
             exhausted["rebuilt_blocks"] = data.get("rebuilt_blocks") or []
             return exhausted
+
+    # #500 L0: derive + register immutable candidates from real evidence /
+    # deliverables when the preflight only lacks candidate_version. No fake
+    # evidence and no new producer Slice/Attempt when the candidate resolves
+    # the gap.
+    if data.get("candidate_derivation"):
+        try:
+            derived = _derive_missing_candidates(conn, wf, data, now=now)
+        except Exception as exc:  # noqa: BLE001 — fall through to rerun path
+            derived = []
+            _update_state(
+                conn, state["remediation_id"],
+                fields={"last_error": f"candidate_derivation_failed:{exc}"[:500]},
+                now=now)
+        if derived:
+            data["derived_candidates"] = derived
+            data["handoff"] = render_handoff(data)
+            _update_state(
+                conn, state["remediation_id"],
+                fields={"handoff_json": jdumps(data)}, now=now)
+            state["handoff"] = data
+            pf_after = context_preflight.preflight_slice(
+                conn, workflow_id=wid, slice_id=slice_id,
+                task_id=task_id or None,
+                role_slug=str(consuming.get("role_slug") or "") or None)
+            if not context_preflight.should_intercept(pf_after):
+                _reset_slice(
+                    conn, wid, slice_id, feedback=None, now=now,
+                    cause=_cause_for_strategy(strategy))
+                current = _get_state_by_id(
+                    conn, state["remediation_id"]) or state
+                current["trigger"] = trigger
+                current["missing_blocks"] = list(data.get("missing_blocks") or [])
+                current["consuming"] = consuming
+                current["execution_no"] = wf.get("execution_no")
+                current["handoff"] = data
+                _emit_event(
+                    conn, EVENT_ATTEMPT, task_id=task_id, workflow_id=wid,
+                    execution_no=wf.get("execution_no"), consuming=consuming,
+                    payload=_event_payload(
+                        state, outcome="candidate_derived",
+                        attempt=int(state.get("attempt_count") or 0),
+                        strategy=strategy, round_no=round_no, next_at=None,
+                        extra={"derived_candidates": derived}))
+                completed = _complete_state(
+                    conn, current, wf,
+                    _raw_slice(conn, wid, slice_id) or {}, now=now)
+                return {
+                    **completed,
+                    "handled": True,
+                    "rebuilt": True,
+                    "candidate_derived": True,
+                    "derived_candidates": derived,
+                    "target_slice_ids": [],
+                }
 
     attempt_rows = _record_attempt_rows(
         conn, data, remediation_id=state["remediation_id"],
@@ -1752,6 +1898,7 @@ def _budget_exhausted_result(conn: sqlite3.Connection, wf: dict, payload: dict,
         "status": STATUS_BUDGET_EXHAUSTED,
         "strategy": next_strategy_name,
         "strategy_level": next_level,
+        "round": round_exhausted + 1,
         "attempt_count": attempt_no if existing is not None else 0,
         "backoff_attempts": backoff_attempts,
         "next_at": schedule_at,
@@ -2583,17 +2730,8 @@ def active_for_workflow(conn: sqlite3.Connection,
         if item is not None]
 
 
-def fallback_metrics(conn: sqlite3.Connection, *, task_id: str | None = None,
-                     workflow_id: str | None = None) -> dict:
-    """#506: fallback trigger rate + source/strategy distribution metrics."""
-    from . import remediation_read_model
-    return remediation_read_model.fallback_metrics(
-        conn, task_id=task_id, workflow_id=workflow_id)
-
-
-def metrics(conn: sqlite3.Connection, *, task_id: str | None = None,
-            workflow_id: str | None = None) -> dict:
-    return fallback_metrics(conn, task_id=task_id, workflow_id=workflow_id)
+# Backward-compatible alias for callers that used the old ``metrics`` name.
+metrics = fallback_metrics
 
 
 __all__ = [

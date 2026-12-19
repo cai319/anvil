@@ -13,6 +13,7 @@ import logging
 import sqlite3
 
 from .constants import _add_column, _has_column, _set_setting, _setting
+from ..util import hid as _hid
 from .v18x_edges import materialize_edges
 from .v18x_split_plan import ensure_split_plan_expand
 
@@ -356,9 +357,6 @@ def ensure_execution_expand(conn: sqlite3.Connection) -> None:
     _ensure_sync_triggers(conn)
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def _json(value: object, default: list | dict) -> str:

@@ -6,6 +6,8 @@ import {
 } from "../model/inboxLayout";
 import {
   autoRemediationBlockerText,
+  forbiddenContextBlockerText,
+  isForbiddenContextBlocker,
   isAutoRemediationBlocker,
   roleBlockerText,
 } from "../model/inboxRules";
@@ -111,7 +113,12 @@ export function InboxItemDetail({ item: it }: { item: InboxItem }) {
       )}
       {it.kind === "blocker" && (
         <>
-          {isAutoRemediationBlocker(it) && !blockerView?.readOnlyAutoRemediation && (
+          {isForbiddenContextBlocker(it) && (
+            <p className="inbox-row-detail-text" data-context-forbidden>
+              {forbiddenContextBlockerText(it)}
+            </p>
+          )}
+          {!isForbiddenContextBlocker(it) && isAutoRemediationBlocker(it) && !blockerView?.readOnlyAutoRemediation && (
             <p className="inbox-row-detail-text" data-auto-remediation>
               {autoRemediationBlockerText(it)}
             </p>

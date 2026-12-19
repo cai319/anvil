@@ -25,7 +25,7 @@ import hashlib
 import json
 import sqlite3
 
-from ..util import now_iso
+from ..util import now_iso, hid as _hid
 
 EDGE_DEPENDENCY = "dependency"
 EDGE_LANE_SEQUENCE = "lane_sequence"
@@ -76,9 +76,6 @@ def ensure_edge_expand(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def _as_list(value: object) -> list[str]:

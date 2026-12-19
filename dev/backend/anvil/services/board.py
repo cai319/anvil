@@ -155,7 +155,8 @@ def _attach_template_seed(conn: sqlite3.Connection, source_task: str | None,
 
 def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
                    created_by: str, source_task: str | None,
-                   enforce_role_coverage: bool = True) -> dict:
+                   enforce_role_coverage: bool = True,
+                   record_metrics: bool = True) -> dict:
     """Run every draft constraint without writing.
 
     Shared by ``create_draft`` and ``validate_draft`` so a planner can prove a
@@ -214,7 +215,8 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
                 conn, tree, source_task=source_task, created_by=created_by,
                 require_subagent_decisions=(
                     not str(created_by).startswith("human")),
-                enforce_role_coverage=enforce_role_coverage)
+                enforce_role_coverage=enforce_role_coverage,
+                record_metrics=record_metrics)
             return _attach_template_seed(conn, source_task, tree)
         # 把 Cindy 的 slices 确定性展开成每片闭环，并在草案阶段就拦下
         # 「大型多角色但无决策点」的串行工作流，让 planner 当场修正。
@@ -229,12 +231,21 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
             tree = workflow_service.expand_brief_refs(conn, source_task, tree)
             from . import evidence_contract as evidence_contract_service
             if evidence_contract_service.tree_has_contract_fields(tree):
-                evidence_contract_service.validate_definition_contracts(
-                    conn, source_task, tree)
+                try:
+                    evidence_contract_service.validate_definition_contracts(
+                        conn, source_task, tree, record_metrics=False)
+                except ConflictError:
+                    if record_metrics:
+                        from . import planning_metrics
+                        planning_metrics.record_contract_validation(
+                            conn, task_id=source_task,
+                            source=f"{kind}_draft", failed=True)
+                    raise
             workflow_service.enforce_brief_coverage(conn, source_task, tree)
             workflow_service.enforce_brief_verification(conn, source_task, tree)
             evidence_contract_service.validate_definition_contracts(
-                conn, source_task, tree)
+                conn, source_task, tree, record_metrics=record_metrics,
+                metrics_source=f"{kind}_draft")
         workflow_service.validate_definition(
             conn, tree, task_id=source_task,
             require_subagent_decisions=not str(created_by).startswith("human"))
@@ -256,7 +267,8 @@ def validate_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
     prepared = _prepare_draft(
         conn, kind=kind, tree=tree, created_by=created_by,
         source_task=source_task,
-        enforce_role_coverage=enforce_role_coverage)
+        enforce_role_coverage=enforce_role_coverage,
+        record_metrics=False)
     kind = str(kind or "tasks")
     if kind in ("workflow", "workflow_revision") and source_task:
         blockers = role_suggestion_blockers(
@@ -748,7 +760,7 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
             conn, tree, source_task=source_task, created_by=by,
             require_subagent_decisions=(
                 str(draft.get("created_by") or "").startswith("agent:")),
-            enforce_role_coverage=True)
+            enforce_role_coverage=True, record_metrics=True)
     else:
         tree = workflow_service.normalize_definition(conn, tree)
         # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
@@ -759,12 +771,20 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
         tree = workflow_service.expand_brief_refs(conn, source_task, tree)
         from . import evidence_contract as evidence_contract_service
         if evidence_contract_service.tree_has_contract_fields(tree):
-            evidence_contract_service.validate_definition_contracts(
-                conn, source_task, tree)
+            try:
+                evidence_contract_service.validate_definition_contracts(
+                    conn, source_task, tree, record_metrics=False)
+            except ConflictError:
+                from . import planning_metrics
+                planning_metrics.record_contract_validation(
+                    conn, task_id=source_task,
+                    source="workflow_draft_update", failed=True)
+                raise
         workflow_service.enforce_brief_coverage(conn, source_task, tree)
         workflow_service.enforce_brief_verification(conn, source_task, tree)
         evidence_contract_service.validate_definition_contracts(
-            conn, source_task, tree)
+            conn, source_task, tree, record_metrics=True,
+            metrics_source="workflow_draft_update")
         workflow_service.validate_definition(conn, tree, task_id=source_task)
         workflow_service.validate_role_coverage(conn, source_task, tree)
     conn.execute(
@@ -811,9 +831,15 @@ def _decorate_draft(d: dict, conn: sqlite3.Connection | None = None) -> dict:
             if isinstance(slot, dict)
         ]
     if (d.get("kind") or "tasks") == "workflow" and isinstance(tree, dict):
-        matrix = _matrix_for_tree(conn, tree, source_task=d.get("source_task"))
-        if matrix is not None:
-            d["evidence_coverage_matrix"] = matrix
+        persisted = jloads(
+            d.get("evidence_coverage_matrix_json"), None)
+        if isinstance(persisted, dict):
+            d["evidence_coverage_matrix"] = persisted
+        else:
+            matrix = _matrix_for_tree(
+                conn, tree, source_task=d.get("source_task"))
+            if matrix is not None:
+                d["evidence_coverage_matrix"] = matrix
     return d
 
 
@@ -1365,12 +1391,20 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             template_layer = template_workflow.is_template_draft(
                 draft.get("tree") or {})
             if template_layer:
-                approval_tree = template_workflow.compile_workflow_draft(
-                    conn, draft["tree"], source_task=draft["source_task"],
-                    created_by=draft.get("created_by") or by,
-                    require_subagent_decisions=(
-                        str(draft.get("created_by") or "").startswith("agent:")),
-                    enforce_role_coverage=True)
+                try:
+                    approval_tree = template_workflow.compile_workflow_draft(
+                        conn, draft["tree"], source_task=draft["source_task"],
+                        created_by=draft.get("created_by") or by,
+                        require_subagent_decisions=(
+                            str(draft.get("created_by") or "").startswith("agent:")),
+                        enforce_role_coverage=True)
+                except ConflictError as exc:
+                    if "evidence contract validation failed" in str(exc):
+                        from . import planning_metrics
+                        planning_metrics.record_contract_validation(
+                            conn, task_id=draft["source_task"],
+                            source="approval", failed=True)
+                    raise
                 template_bindings[did] = {
                     "meeple_role_binding": dict(
                         approval_tree.get("meeple_role_binding") or {}),
@@ -1412,13 +1446,26 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             # drafts are still rejected after existing brief gates.
             from . import evidence_contract as evidence_contract_service
             if evidence_contract_service.tree_has_contract_fields(approval_tree):
-                evidence_contract_service.validate_for_approval(
-                    conn, draft["source_task"], approval_tree)
+                try:
+                    evidence_contract_service.validate_for_approval(
+                        conn, draft["source_task"], approval_tree,
+                        record_metrics=False)
+                except ConflictError:
+                    from . import planning_metrics
+                    planning_metrics.record_contract_validation(
+                        conn, task_id=draft["source_task"], source="approval",
+                        failed=True)
+                    raise
             workflow_service.enforce_brief_coverage(
                 conn, draft["source_task"], approval_tree)
             workflow_service.enforce_brief_verification(
                 conn, draft["source_task"], approval_tree)
             evidence_contract_service.validate_for_approval(
+                conn, draft["source_task"], approval_tree,
+                record_metrics=True)
+            # #500: the human-approved snapshot materializes the Evidence
+            # Coverage Matrix (never a best-effort recomputation on read).
+            approval_matrix = evidence_contract_service.matrix_for_definition(
                 conn, draft["source_task"], approval_tree)
             if template_layer:
                 template_workflow.register_board_reviewers(
@@ -1442,7 +1489,8 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                 created_by=draft["created_by"],
                 approved_by=by,
                 restart_running=restart_running, restart_reason=restart_reason,
-                restart_note=restart_note, draft_id=did, sync_participants=True)
+                restart_note=restart_note, draft_id=did, sync_participants=True,
+                evidence_coverage_matrix=approval_matrix)
             if template_layer and created_wf:
                 template_bindings[did]["workflow_id"] = created_wf.get("id")
             n = len((approval_tree or {}).get("steps") or []) or 1

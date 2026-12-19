@@ -1129,6 +1129,46 @@ def _dependency_rows_batch(conn: sqlite3.Connection, rows) -> dict[str, list[dic
     return out
 
 
+def _transitive_upstream_slice_ids(
+        conn: sqlite3.Connection, workflow_id: str | None,
+        slice_id: str | None, direct_ids: list[str]) -> list[str]:
+    """Ordered direct + transitive upstream Slice ids (BFS from dependencies)."""
+    own = str(slice_id or "")
+    ordered = [str(dep) for dep in dict.fromkeys(direct_ids or [])
+               if dep and str(dep) != own]
+    if not workflow_id:
+        return ordered
+    depends: dict[str, list[str]] = {}
+    for table, id_col in (("workflow_slices", "slice_id"),
+                          ("workflow_steps", "step_id")):
+        try:
+            rows = conn.execute(
+                f"SELECT {id_col} AS sid, depends_on_json FROM {table} "
+                "WHERE workflow_id=?", (workflow_id,)).fetchall()
+        except sqlite3.Error:
+            continue
+        for row in rows:
+            sid = str(row["sid"] or "")
+            if not sid or sid in depends:
+                continue
+            depends[sid] = [
+                str(dep) for dep in (jloads(row["depends_on_json"], []) or [])
+                if str(dep or "").strip()]
+    out: list[str] = []
+    seen: set[str] = set()
+    queue = list(ordered)
+    while queue:
+        cur = queue.pop(0)
+        if not cur or cur == own or cur in seen:
+            continue
+        seen.add(cur)
+        out.append(cur)
+        for dep in depends.get(cur, []):
+            if dep not in seen and dep != own:
+                queue.append(dep)
+    return out
+
+
 def _dependency_satisfied(dep: dict) -> bool:
     if dep.get("missing"):
         return False
@@ -1320,60 +1360,47 @@ def _render_candidate(candidates: list[dict] | None, ref: str | None) -> str:
 def _render_evidence_contract(contract: dict | None) -> str:
     if not isinstance(contract, dict):
         return ""
-    lines = ["## Evidence Contract（证据契约）"]
-    if contract.get("compat"):
-        lines.append("- 来源：依赖拓扑派生的兼容契约（旧 workflow 执行投影，不改写历史定义）")
-    else:
-        lines.append(f"- 来源：{contract.get('origin') or 'approved_contract'}")
-    if contract.get("contract_hash"):
-        lines.append(f"- contract_hash：{contract['contract_hash']}")
     requirements = contract.get("requirements") or []
-    if not requirements:
-        lines.append("- 要求：本 Slice 无强制证据提交要求（非生产 Slice 或无 verify 消费方）")
-    else:
-        lines.append("- 证据要求（逐项满足；提交证据请携带 requirement_id）：")
-        for req in requirements:
-            rid = req.get("id") or "?"
-            kinds = req.get("kinds") or ([req.get("kind")] if req.get("kind") else [])
-            lines.append(
-                f"  - [{rid}] kind={req.get('kind') or (kinds[0] if kinds else '?')}"
-                f" allowed={','.join(kinds) or '—'}")
-            if req.get("description"):
-                lines.append(f"    - 最小内容：{req['description']}")
-            acceptance = req.get("acceptance_refs") or []
-            lines.append("    - acceptance："
-                         + ("；".join(map(str, acceptance)) if acceptance else "—"))
-            deliverables = req.get("deliverables") or []
-            lines.append("    - 交付件："
-                         + ("；".join(map(str, deliverables)) if deliverables else "—"))
     policy = contract.get("candidate_policy")
+    consumers = contract.get("consumers") or []
+    compat = bool(contract.get("compat"))
+    source = ("依赖拓扑兼容（旧 workflow 投影）" if compat
+              else str(contract.get("origin") or "approved_contract"))
+    if not requirements and not isinstance(policy, dict):
+        if consumers:
+            return ("## 证据契约\n- 兼容；无强制证据要求；verify："
+                    + ", ".join(map(str, consumers)))
+        return "## 证据契约\n- 兼容；无强制证据要求"
+    lines = ["## 证据契约",
+             "- 兼容契约" if compat else f"- 来源：{source}"]
+    for req in requirements:
+        rid = req.get("id") or "?"
+        kinds = (req.get("kinds")
+                 or ([req.get("kind")] if req.get("kind") else []))
+        kind_label = req.get("kind") or (kinds[0] if kinds else "?")
+        parts = [f"[{rid}] kind={kind_label}"]
+        if kinds:
+            parts.append("allowed=" + ",".join(map(str, kinds)))
+        if req.get("description"):
+            parts.append("要求：" + str(req["description"]))
+        acceptance = req.get("acceptance_refs") or []
+        parts.append("验收：" + (
+            "；".join(map(str, acceptance)) if acceptance else "—"))
+        deliverables = req.get("deliverables") or []
+        parts.append("交付件：" + (
+            "；".join(map(str, deliverables)) if deliverables else "—"))
+        lines.append("- " + "；".join(parts))
     if isinstance(policy, dict):
         lines.append(
-            "- Candidate 策略：required={} allowed={} preferred={} source={}".format(
+            "- 候选：required={} allowed={} preferred={} source={}".format(
                 bool(policy.get("required", True)),
                 ",".join(policy.get("allowed_kinds") or []) or "—",
                 policy.get("preferred_kind") or "—",
                 policy.get("source") or "—"))
     else:
-        lines.append("- Candidate 策略：无强制候选（未声明 candidate_policy）")
-    consumers = contract.get("consumers") or []
-    lines.append("- 消费 verify：" + (", ".join(map(str, consumers))
-                                       if consumers else "—"))
-    if requirements:
-        sample_req = requirements[0]
-        kinds = sample_req.get("kinds") or [sample_req.get("kind") or "file"]
-        deliverables = sample_req.get("deliverables") or []
-        sample_kind = "file" if kinds[0] == "deliverable" else (kinds[0] or "file")
-        sample_ref = deliverables[0] if deliverables else {
-            "url": "https://example.test/evidence",
-            "job": "<job_id>/<artifact_path>",
-            "artifact": "reports/evidence.bin",
-        }.get(sample_kind, "reports/evidence.md")
-        example = [{"kind": sample_kind, "ref": sample_ref,
-                    "requirement_id": sample_req.get("id") or "E1"}]
-        lines.append(
-            "- 提交格式示例：`anvil step submit --evidence-file evidence.json`，"
-            "内容示例 " + json.dumps(example, ensure_ascii=False))
+        lines.append("- 候选：无强制候选")
+    lines.append("- verify：" + (
+        ", ".join(map(str, consumers)) if consumers else "—"))
     return "\n".join(lines)
 
 
@@ -1381,45 +1408,42 @@ def _render_verification_contract(contract: dict | None) -> str:
     if not isinstance(contract, dict):
         return ""
     verification = contract.get("verification_contract") or {}
-    lines = ["## Verification Contract（验证契约）"]
-    if contract.get("compat"):
-        lines.append("- 来源：依赖拓扑派生的兼容契约（旧 workflow 执行投影）")
-    else:
-        lines.append(f"- 来源：{contract.get('origin') or 'approved_contract'}")
-    if contract.get("contract_hash"):
-        lines.append(f"- contract_hash：{contract['contract_hash']}")
-    lines.append("- 必须核验的上游证据：")
+    compat = bool(contract.get("compat"))
+    source = ("依赖拓扑兼容（旧 workflow 投影）" if compat
+              else str(contract.get("origin") or "approved_contract"))
+    lines = ["## 验证契约", "- 兼容契约" if compat else f"- 来源：{source}"]
     expected = contract.get("expected_evidence") or []
     if not expected:
-        lines.append("  - （未声明上游 requirement）")
+        lines.append("- 上游证据：（未声明 requirement）")
     for item in expected:
         rid = item.get("requirement_id") or "?"
         sid = item.get("slice_id") or item.get("step_id") or "?"
         req = item.get("requirement") or {}
-        kinds = req.get("kinds") or ([req.get("kind")] if req.get("kind") else [])
-        lines.append(f"  - 来源 Slice {sid} · requirement {rid}")
-        if req.get("description"):
-            lines.append(f"    - 最小内容：{req['description']}")
+        kinds = (req.get("kinds")
+                 or ([req.get("kind")] if req.get("kind") else []))
+        parts = [f"来源 {sid} · requirement {rid}"]
         if kinds:
-            lines.append("    - 证据形态：" + ",".join(map(str, kinds)))
+            parts.append("形态=" + ",".join(map(str, kinds)))
+        if req.get("description"):
+            parts.append("要求：" + str(req["description"]))
         deliverables = (item.get("deliverables")
                         or item.get("source_deliverables") or [])
         if deliverables:
-            lines.append("    - 交付件：" + "；".join(map(str, deliverables)))
+            parts.append("交付件：" + "；".join(map(str, deliverables)))
         policy = item.get("candidate_policy")
         if isinstance(policy, dict):
-            lines.append(
-                "    - Candidate 要求：allowed={} preferred={} source={}".format(
+            parts.append(
+                "Candidate：allowed={} preferred={} source={}".format(
                     ",".join(policy.get("allowed_kinds") or []) or "—",
                     policy.get("preferred_kind") or "—",
                     policy.get("source") or "—"))
+        lines.append("- " + "；".join(parts))
     acceptance = verification.get("acceptance_refs") or []
     lines.append("- 核验 acceptance："
                  + ("；".join(map(str, acceptance)) if acceptance else "—"))
-    lines.append(f"- 验证方法：{verification.get('method') or '—'}")
+    lines.append(f"- 方法：{verification.get('method') or '—'}")
     lines.append(f"- verifier_role：{verification.get('verifier_role') or '—'}")
-    lines.append("- 实际 Agent Evidence 与 Candidate Version 见后续区块；"
-                 "Agent Evidence 仅为输入，Acceptance Evidence 由引擎生成。")
+    lines.append("- 实际证据/候选见后续区块；Acceptance Evidence 由引擎生成")
     return "\n".join(lines)
 
 
@@ -2081,11 +2105,11 @@ def build_context_packet(
         _append_evidence_contract_block(conn, address, blocks)
 
     elif address.address_type == ADDRESS_VERIFY_SLICE:
-        dep_slice_ids = [
-            str(dep.get("slice_id") or "")
-            for dep in deps
-            if not dep.get("missing") and str(dep.get("slice_id") or "")
-        ]
+        dep_slice_ids = _transitive_upstream_slice_ids(
+            conn, address.workflow_id, address.slice_id,
+            [str(dep.get("slice_id") or "")
+             for dep in deps
+             if not dep.get("missing") and str(dep.get("slice_id") or "")])
         candidates = _verify_candidates(
             conn, workflow_id=address.workflow_id,
             slice_id=address.slice_id, dependency_ids=dep_slice_ids)

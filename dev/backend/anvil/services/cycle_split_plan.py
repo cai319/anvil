@@ -16,7 +16,7 @@ import json
 import re
 import sqlite3
 
-from ..util import ConflictError, now_iso
+from ..util import ConflictError, now_iso, hid as _hid
 from . import evidence_contract
 
 MAX_CYCLES = 50
@@ -24,9 +24,6 @@ MAX_SLICES = 200
 _CYCLE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def _plan_hash(plan: dict) -> str:
@@ -431,7 +428,9 @@ def _validate_role_override(conn: sqlite3.Connection, *, where: str,
 
 def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
                         loop_item_id: str, producer_slice_id: str,
-                        plan: dict) -> list[str]:
+                        plan: dict, *,
+                        contract_errors_out: list[str] | None = None
+                        ) -> list[str]:
     errors: list[str] = []
     if not loop_item_id:
         errors.append("loop_item_id is required")
@@ -643,12 +642,15 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
                         f"onboarding assistant: {verifier}")
 
     if strict is not None:
-        errors.extend(evidence_contract.validate_cycle_contract_plan(
+        contract_errors = evidence_contract.validate_cycle_contract_plan(
             loop_step_id=str(strict.get("step_id") or ""),
             body_order=approved_order,
             body_by_id=body_by_id,
             body_deps=body_deps,
-            cycles=cycles))
+            cycles=cycles)
+        if contract_errors_out is not None:
+            contract_errors_out.extend(contract_errors)
+        errors.extend(contract_errors)
     if total > MAX_SLICES:
         errors.append(f"plan expands to {total} slices; max is {MAX_SLICES}")
     for index, cycle in enumerate(cycles):
@@ -765,12 +767,45 @@ def _normalize_plan(conn: sqlite3.Connection, workflow_id: str,
     return stored
 
 
+def _task_id_for_workflow(conn: sqlite3.Connection,
+                          workflow_id: str) -> str | None:
+    try:
+        row = conn.execute(
+            "SELECT task_id FROM workflows WHERE id=?",
+            (str(workflow_id),)).fetchone()
+    except sqlite3.Error:
+        return None
+    return str(row["task_id"] or "") or None if row is not None else None
+
+
+def _record_split_plan_metric(conn: sqlite3.Connection, workflow_id: str,
+                              loop_item_id: str | None,
+                              errors: list[str],
+                              contract_errors: list[str]) -> None:
+    from . import planning_metrics
+
+    codes: list[str] = []
+    for text in [*(contract_errors or []), *(errors or [])]:
+        for match in re.findall(r"\[([a-z][a-z0-9_]+)\]", str(text)):
+            if match not in codes:
+                codes.append(match)
+    planning_metrics.record_split_plan_validation(
+        conn, task_id=_task_id_for_workflow(conn, workflow_id),
+        workflow_id=workflow_id, loop_step_id=loop_item_id,
+        failed=bool(errors), contract_failed=bool(contract_errors),
+        error_codes=codes)
+
+
 def submit_split_plan(conn: sqlite3.Connection, workflow_id: str,
                       loop_item_id: str, producer_slice_id: str,
                       plan: dict, *, created_by: str = "role") -> dict:
     loop_item_id = canonical_loop_item_id(conn, workflow_id, loop_item_id)
+    contract_errors: list[str] = []
     errors = validate_split_plan(
-        conn, workflow_id, loop_item_id, producer_slice_id, plan)
+        conn, workflow_id, loop_item_id, producer_slice_id, plan,
+        contract_errors_out=contract_errors)
+    _record_split_plan_metric(
+        conn, workflow_id, loop_item_id, errors, contract_errors)
     if errors:
         raise ConflictError("; ".join(errors[:3]))
     stored_plan = _normalize_plan(conn, workflow_id, loop_item_id, plan)
@@ -963,6 +998,7 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
         raise ConflictError(f"plan is {row['state']}, not publishable")
     plan = json.loads(row["plan_json"])
     now = now_iso()
+    contract_errors: list[str] = []
     try:
         loop_item_id = canonical_loop_item_id(
             conn, row["workflow_id"], row["loop_item_id"])
@@ -973,7 +1009,10 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
         # Revalidate against the current approved Loop Body before any write.
         errors = validate_split_plan(
             conn, row["workflow_id"], loop_item_id,
-            str(row["producer_slice_id"] or ""), plan)
+            str(row["producer_slice_id"] or ""), plan,
+            contract_errors_out=contract_errors)
+        _record_split_plan_metric(
+            conn, row["workflow_id"], loop_item_id, errors, contract_errors)
         if errors:
             raise ConflictError("; ".join(errors[:3]))
         # A revised plan for the same loop replaces its Cycles atomically.
@@ -1028,6 +1067,11 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
         conn.commit()
     except ConflictError as exc:
         conn.rollback()
+        # The rollback above also discards any metric written inside the
+        # validation transaction; record the failure after rollback.
+        _record_split_plan_metric(
+            conn, row["workflow_id"], row["loop_item_id"], [str(exc)],
+            contract_errors)
         _transition_plan_state(
             conn, plan_id, "rejected",
             from_states=("planned", "validated"),
@@ -1619,6 +1663,8 @@ def _runtime_cycle_plan_payload(
             body_by_id=strict.get("body_by_id") or {},
             body_deps=body_deps,
             cycles=prepared)
+        _record_split_plan_metric(
+            conn, workflow_id, loop_item_id, errors, errors)
         if errors:
             raise ConflictError("; ".join(errors[:3]))
     return _normalize_plan(conn, workflow_id, loop_item_id, payload)

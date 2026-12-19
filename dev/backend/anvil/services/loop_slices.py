@@ -10,12 +10,9 @@ import hashlib
 import json
 import sqlite3
 
-from ..util import ConflictError, now_iso
+from ..util import ConflictError, now_iso, hid as _hid
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def _loop_external_deps(conn: sqlite3.Connection, workflow_id: str,

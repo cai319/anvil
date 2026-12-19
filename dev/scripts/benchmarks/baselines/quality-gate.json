@@ -97,8 +97,8 @@
         "baseline": {
           "assembly_queries_mean": 82.0,
           "cold_packet_p95_ms": 0.6353,
-          "packet_chars_mean": 943.7,
-          "packet_tokens_mean": 366.45
+          "packet_chars_mean": 687.2,
+          "packet_tokens_mean": 262.2
         },
         "cold_packet_p95_ms": 0.7876951538491994,
         "comparison": {
@@ -119,18 +119,18 @@
             "mean": 48.75
           },
           "packet_chars": {
-            "mean": 943.7
+            "mean": 687.2
           },
           "packet_tokens": {
-            "mean": 366.45
+            "mean": 262.2
           }
         },
         "targets": {
           "assembly_queries_mean_max": 53.0,
           "cold_packet_p95_ms_baseline_max_ratio": 1.1,
           "cold_packet_p95_ms_max": 25.0,
-          "packet_chars_mean_max": 990.8,
-          "packet_tokens_mean_max": 384.7
+          "packet_chars_mean_max": 721.5,
+          "packet_tokens_mean_max": 275.0
         }
       },
       "isolation": {
@@ -167,7 +167,7 @@
     },
     "historical": {
       "path": "scripts/benchmarks/results/historical-baseline.json",
-      "sha256": "c1b818e720b9908d3b75d0b3a32764dbf22265830d1a39de67ad4f04bcfa6865"
+      "sha256": "907fa6a40f5775c3192bbf65a61369fe0bc055d9cc089a0cd7dd1bad0b2cc059"
     },
     "p1_gate": {
       "path": "scripts/benchmarks/results/p1-gate.json",

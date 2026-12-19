@@ -34,7 +34,7 @@ from collections import deque
 
 from .. import run_status
 from ..status_vocab import STEP_DONE_STATUSES
-from ..util import jloads, now_iso
+from ..util import jloads, now_iso, hid as _hid
 
 INVARIANTS: tuple[str, ...] = (
     "slice_concurrent_attempts",
@@ -87,9 +87,6 @@ _SIGNAL_SOURCES: dict[str, frozenset[str]] = {
 _ACTIVE_ATTEMPT_STATUSES = frozenset(run_status.ACTIVE_RUN_STATUSES)
 
 
-def _hid(prefix: str, *parts: object) -> str:
-    raw = "|".join(str(part or "") for part in parts)
-    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
 def _json_list(value: object) -> list[str]:
