@@ -831,6 +831,18 @@ def _legacy_advance_locked(conn: sqlite3.Connection, wid: str, starter=None, *,
                      "dispatch_policy": facts})
                 _rec(s, "defer", blocked_reason)
                 continue
+        # #504 read-only Context Preflight: do not lease or create a run when
+        # the canonical packet would deterministically fail on missing input.
+        from . import context_preflight
+        pf = context_preflight.preflight_slice(
+            conn, workflow_id=wid,
+            slice_id=str(s.get("slice_id") or s["step_id"]),
+            task_id=str(wf["task_id"]), role_slug=role)
+        if context_preflight.should_intercept(pf):
+            _rec(s, "defer", "context_preflight_missing",
+                 missing_blocks=list(pf.get("missing_blocks") or []),
+                 fallback_origin=pf.get("fallback_origin"))
+            continue
         try:
             lease = leases.acquire(
                 conn, "step", f"{wid}:{s['step_id']}", holder_type="role",

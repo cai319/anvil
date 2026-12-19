@@ -26,7 +26,7 @@ import time
 
 from .. import config, slo_metrics
 from ..util import jdumps, now_iso
-from . import context_packet, context_window_policy, ledger
+from . import context_packet, context_preflight, context_window_policy, ledger
 
 
 PATH_CONTEXT_PACKET = "context_packet"
@@ -165,6 +165,18 @@ class ContextDelivery:
         cold = _cold(request.cic_pending)
         warm = not cold
         session = self._session_info(conn, request, warm=warm)
+        if not warm:
+            # #504 read-only Context Preflight: a repairable missing-input
+            # address is intercepted before packet build / blocked-manifest
+            # write. Hard errors (invalid address/forbidden) still go through
+            # the normal fail-closed build+audit path below.
+            preflight_result = context_preflight.preflight_context(
+                conn, run_id=request.run_id, task_id=request.task_id,
+                workflow_id=request.workflow_id, slice_id=request.slice_id,
+                stage=request.stage or None, role_slug=request.role)
+            if context_preflight.should_intercept(preflight_result):
+                raise context_preflight.missing_error(
+                    conn, preflight_result, role_slug=request.role)
         try:
             packet = self._build_packet(
                 conn, request, warm=warm, handoff_active=handoff_active,
