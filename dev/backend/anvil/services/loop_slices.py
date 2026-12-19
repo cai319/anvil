@@ -194,6 +194,13 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                     int(raw_reversible) if raw_reversible is not None else 1)
             except (TypeError, ValueError):
                 reversible = 1
+            projection = logical.get("slice_evidence_contract")
+            contract_json = None
+            contract_hash = None
+            if isinstance(projection, dict):
+                from . import evidence_contract
+                contract_json, contract_hash = (
+                    evidence_contract.dump_slice_evidence_contract(projection))
             values = (
                 _hid("wfs_", workflow_id, slice_id, lid),
                 workflow_id,
@@ -244,6 +251,8 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                            ensure_ascii=False),
                 json.dumps(_as_list(logical.get("scope_paths")),
                            ensure_ascii=False),
+                contract_json,
+                contract_hash,
             )
             cur = conn.execute(
                 "INSERT OR IGNORE INTO workflow_slices "
@@ -256,9 +265,10 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 "on_reject_json, max_rework, rework_count, decision_authority, "
                 "risk_level, reversible, escalate_json, decision_question, "
                 "decision_options_json, evidence_required, deliverables_json, "
-                "scope_paths_json) "
+                "scope_paths_json, slice_evidence_contract_json, "
+                "slice_evidence_contract_hash) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
-                "?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 values,
             )
             if cur.rowcount:
@@ -310,12 +320,21 @@ def discard_cycle_slices(conn: sqlite3.Connection, cycle_ids: list[str]) -> int:
 
 
 def cycle_slices(conn: sqlite3.Connection, workflow_id: str, cycle_id: str) -> list[dict]:
-    return [
-        dict(row) for row in conn.execute(
+    out: list[dict] = []
+    for raw in conn.execute(
             "SELECT slice_id, step_id, logical_step_id, cycle_id, loop_item_id, "
             "slice_index, is_entry_slice, title, role_slug, role_binding_source, "
             "depends_on_json, cycle_blocked_by_json, status, run_id, lease_id, "
-            "fence_token FROM workflow_slices "
+            "fence_token, slice_evidence_contract_json, "
+            "slice_evidence_contract_hash FROM workflow_slices "
             "WHERE workflow_id=? AND cycle_id=? ORDER BY slice_index, slice_id",
-            (workflow_id, cycle_id))
-    ]
+            (workflow_id, cycle_id)):
+        row = dict(raw)
+        try:
+            row["slice_evidence_contract"] = (
+                json.loads(row["slice_evidence_contract_json"])
+                if row.get("slice_evidence_contract_json") else None)
+        except (TypeError, ValueError):
+            row["slice_evidence_contract"] = None
+        out.append(row)
+    return out

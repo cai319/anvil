@@ -18978,6 +18978,12 @@ export interface components {
             cycle_spec?: {
                 [key: string]: unknown;
             } | null;
+            /** Slice Evidence Contract */
+            slice_evidence_contract?: {
+                [key: string]: unknown;
+            } | null;
+            /** Slice Evidence Contract Hash */
+            slice_evidence_contract_hash?: string | null;
             criteria?: components["schemas"]["SliceCriteriaOut"] | null;
             /**
              * Waiting For Human

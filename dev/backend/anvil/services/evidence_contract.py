@@ -17,6 +17,7 @@ tree actually declares contract fields.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import sqlite3
@@ -1969,3 +1970,901 @@ def requirement_ids_for_step(step: dict) -> list[str]:
         str(item.get("id")).strip()
         for item in raw if isinstance(item, dict) and str(item.get("id") or "").strip()
     ]
+
+
+# ---- #502: Loop Split Plan contract inheritance / cycle refinement --------
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def contract_hash(contract: dict) -> str:
+    """Deterministic sha256 of a materialized Slice Evidence Contract."""
+    return hashlib.sha256(_canonical_json(contract).encode("utf-8")).hexdigest()
+
+
+def dump_slice_evidence_contract(contract: dict) -> tuple[str, str]:
+    """Return canonical JSON text and its sha256 hash."""
+    raw = _canonical_json(contract)
+    return raw, hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def node_has_contract_fields(node: dict) -> bool:
+    """Public predicate: whether a node declares any contract field."""
+    return _node_has_contract_fields(node)
+
+
+def loop_body_has_contract_fields(body_by_id: dict[str, dict] | None) -> bool:
+    return any(
+        _node_has_contract_fields(spec)
+        for spec in (body_by_id or {}).values()
+        if isinstance(spec, dict)
+    )
+
+
+def _merge_cycle_requirements(t_raw: Any, c_raw: Any) -> Any:
+    """Merge cycle-specific requirements over inherited template requirements.
+
+    Missing inherited ids are intentionally NOT re-added: validation compares the
+    resolved contract with the template and rejects the deletion as weakening.
+    """
+    if not isinstance(c_raw, list):
+        return copy.deepcopy(c_raw)
+    if not isinstance(t_raw, list):
+        return copy.deepcopy(c_raw)
+    template_by_id = {
+        str(item.get("id") or "").strip(): item
+        for item in t_raw if isinstance(item, dict)
+        and str(item.get("id") or "").strip()
+    }
+    consumed: set[str] = set()
+    merged_list: list[Any] = []
+    for item in c_raw:
+        if not isinstance(item, dict):
+            merged_list.append(copy.deepcopy(item))
+            continue
+        rid = str(item.get("id") or "").strip()
+        base = template_by_id.get(rid)
+        if base is None or rid in consumed:
+            merged_list.append(copy.deepcopy(item))
+            continue
+        consumed.add(rid)
+        merged = copy.deepcopy(base)
+        # A cycle-level kind/kinds declaration replaces the template's form
+        # declaration so narrowing is detectable instead of silently unioned.
+        if "kind" in item or "kinds" in item:
+            merged.pop("kind", None)
+            merged.pop("kinds", None)
+        merged.update(copy.deepcopy(item))
+        merged_list.append(merged)
+    return merged_list
+
+
+def _merge_candidate_policy(t_raw: Any, c_raw: Any) -> Any:
+    if not isinstance(c_raw, dict):
+        return copy.deepcopy(c_raw)
+    merged = copy.deepcopy(t_raw) if isinstance(t_raw, dict) else {}
+    merged.update(copy.deepcopy(c_raw))
+    return merged
+
+
+def resolve_cycle_contract_fields(template_spec: dict | None,
+                                  cycle_spec: dict | None) -> dict:
+    """Resolve inherited template contract fields plus cycle refinements.
+
+    Returns canonical raw ``evidence_contract`` / ``verification_contract``
+    fields (no shape validation here; callers validate the merged node).
+    """
+    template_spec = template_spec if isinstance(template_spec, dict) else {}
+    cycle_spec = cycle_spec if isinstance(cycle_spec, dict) else {}
+    t_fields = canonical_contract_fields(template_spec)
+    c_fields = canonical_contract_fields(cycle_spec)
+    out: dict[str, Any] = {}
+
+    t_ec = t_fields.get("evidence_contract")
+    c_ec = c_fields.get("evidence_contract")
+    if isinstance(c_ec, dict):
+        merged: dict[str, Any] = {}
+        if isinstance(t_ec, dict):
+            merged.update(copy.deepcopy(t_ec))
+        if "contract_version" in c_ec:
+            merged["contract_version"] = copy.deepcopy(c_ec["contract_version"])
+        if "requirements" in c_ec:
+            merged["requirements"] = _merge_cycle_requirements(
+                t_ec.get("requirements") if isinstance(t_ec, dict) else None,
+                c_ec.get("requirements"))
+        elif isinstance(t_ec, dict) and "requirements" in t_ec:
+            merged["requirements"] = copy.deepcopy(t_ec["requirements"])
+        if "candidate_policy" in c_ec:
+            merged["candidate_policy"] = _merge_candidate_policy(
+                t_ec.get("candidate_policy") if isinstance(t_ec, dict) else None,
+                c_ec.get("candidate_policy"))
+        elif isinstance(t_ec, dict) and "candidate_policy" in t_ec:
+            merged["candidate_policy"] = copy.deepcopy(
+                t_ec["candidate_policy"])
+        for key, value in c_ec.items():
+            if key not in ("requirements", "candidate_policy", "contract_version"):
+                merged[key] = copy.deepcopy(value)
+        out["evidence_contract"] = merged
+    elif isinstance(t_ec, dict):
+        out["evidence_contract"] = copy.deepcopy(t_ec)
+
+    t_vc = t_fields.get("verification_contract")
+    c_vc = c_fields.get("verification_contract")
+    if isinstance(c_vc, dict):
+        merged_vc: dict[str, Any] = {}
+        if isinstance(t_vc, dict):
+            merged_vc.update(copy.deepcopy(t_vc))
+        merged_vc.update(copy.deepcopy(c_vc))
+        out["verification_contract"] = merged_vc
+    elif isinstance(t_vc, dict):
+        out["verification_contract"] = copy.deepcopy(t_vc)
+    return out
+
+
+def _merge_union_items(a: Any, b: Any) -> list:
+    out: list = []
+    seen: set[str] = set()
+    for source in (a, b):
+        if not isinstance(source, list):
+            continue
+        for item in source:
+            key = _canonical_json(item)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(copy.deepcopy(item))
+    return out
+
+
+def merge_cycle_contract_node(template_spec: dict | None,
+                              cycle_spec: dict | None) -> dict:
+    """Return the effective node for one cycle Logical Step.
+
+    Template fields are inherited; cycle-specific fields overlay them. Step
+    ``deliverables`` / ``scope_paths`` are unioned so cycle detail can only add.
+    """
+    template_spec = template_spec if isinstance(template_spec, dict) else {}
+    cycle_spec = cycle_spec if isinstance(cycle_spec, dict) else {}
+    node = copy.deepcopy(template_spec)
+    for field in (
+            "title", "kind", "instructions", "contract", "entry", "acceptance",
+            "gate", "subagent_hint", "decision_authority", "risk_level",
+            "reversible", "escalate", "decision_question", "decision_options",
+            "evidence_required", "artifact", "on_reject", "max_rework",
+            "depends_on", "verifier_role", "reviewer", "verifier"):
+        if field in cycle_spec and cycle_spec.get(field) is not None:
+            node[field] = copy.deepcopy(cycle_spec[field])
+    for field in ("deliverables", "scope_paths"):
+        if field in cycle_spec and cycle_spec.get(field) is not None:
+            node[field] = _merge_union_items(
+                template_spec.get(field), cycle_spec.get(field))
+    fields = resolve_cycle_contract_fields(template_spec, cycle_spec)
+    node.pop("evidence_requirements", None)
+    node.pop("candidate_policy", None)
+    for key in ("evidence_contract", "verification_contract"):
+        if key in fields:
+            node[key] = fields[key]
+        else:
+            node.pop(key, None)
+    return node
+
+
+def _cycle_lookup_logical(token: Any, order: list[str], *,
+                          loop_step_id: str = "",
+                          cycle_key: str = "") -> str | None:
+    text = str(token or "").strip()
+    if not text:
+        return None
+    order_set = set(order)
+    candidates = [text]
+    for prefix in (
+            f"{loop_step_id}.", f"{loop_step_id}:", f"{cycle_key}.",
+            f"{cycle_key}:"):
+        if prefix not in (".", ":") and text.startswith(prefix):
+            candidates.append(text[len(prefix):])
+    for candidate in candidates:
+        if candidate in order_set:
+            return candidate
+    for lid in order:
+        if text.endswith("." + lid) or text.endswith(":" + lid):
+            return lid
+    return None
+
+
+def _req_acceptance_tokens(req: dict, node: dict, known_norms: set[str]
+                           ) -> set[str]:
+    tokens, _raw = _resolve_ref_tokens(
+        req.get("acceptance_refs") or [],
+        own_acceptance=_acceptance_texts(node),
+        known_norms=known_norms, brief_acceptance=[])
+    return tokens
+
+
+def _looks_like_verifier_raw(node: dict) -> bool:
+    if str(node.get("kind") or "task") in ("decision", "plan_slices"):
+        return False
+    for key in ("verifier_role", "reviewer", "verifier"):
+        if str(node.get(key) or "").strip():
+            return True
+    text = " ".join(str(node.get(key) or "") for key in (
+        "id", "step_id", "logical_step_id", "title", "role", "role_slug",
+        "meeple_slot",
+    )).lower()
+    return any(hint in text for hint in _VERIFY_HINTS)
+
+
+def _cycle_issue_text(where: str, lid: str, code: str, message: str,
+                      requirement_id: str | None = None) -> str:
+    req = f" requirement {requirement_id}" if requirement_id else ""
+    return f"{where} logical step {lid}{req}: [{code}] {message}"
+
+
+def _requirement_semantic(req: dict) -> dict:
+    return {
+        "kinds": list(req.get("kinds") or []),
+        "description": _norm_text(req.get("description")),
+        "acceptance_refs": sorted(
+            _norm_text(str(ref)) for ref in (req.get("acceptance_refs") or [])),
+        "deliverables": sorted(
+            _norm_text(path) for path in (req.get("deliverables") or [])),
+    }
+
+
+def _policy_semantic(policy: dict | None) -> dict | None:
+    if not isinstance(policy, dict):
+        return None
+    return {
+        "required": bool(policy.get("required", True)),
+        "allowed_kinds": list(policy.get("allowed_kinds") or []),
+        "preferred_kind": policy.get("preferred_kind"),
+        "source": policy.get("source"),
+    }
+
+
+def _verification_semantic(info: dict | None) -> dict | None:
+    if not isinstance(info, dict):
+        return None
+    return {
+        "required_evidence_refs": [
+            (str(ref.get("step_id") or ""), str(ref.get("requirement_id") or ""))
+            for ref in (info.get("required_evidence_refs") or [])],
+        "acceptance_refs": [
+            _norm_text(str(ref)) for ref in (info.get("acceptance_refs") or [])],
+        "acceptance_refs_present": bool(info.get("acceptance_refs_present")),
+        "method": _norm_text(info.get("method")),
+        "verifier_role": info.get("verifier_role"),
+    }
+
+
+def validate_cycle_contract_plan(*, loop_step_id: str = "",
+                                 body_order: list[str] | None,
+                                 body_by_id: dict[str, dict] | None,
+                                 body_deps: dict[str, list[str]] | None,
+                                 cycles: list | None) -> list[str]:
+    """Validate resolved Split Plan cycle contracts against the approved body.
+
+    Returns human-readable errors localized to cycle / logical step /
+    requirement. Legacy loops whose approved body declares no contracts are
+    skipped so historical plans stay compatible.
+    """
+    layout = {
+        str(lid): spec for lid, spec in (body_by_id or {}).items()
+        if isinstance(spec, dict) and str(lid).strip()
+    }
+    order_body = [str(lid) for lid in (body_order or layout.keys())]
+    cycle_contract_mode = False
+    for cycle in cycles or []:
+        if not isinstance(cycle, dict):
+            continue
+        for item in cycle.get("logical_steps") or []:
+            if isinstance(item, dict) and _node_has_contract_fields(item):
+                cycle_contract_mode = True
+                break
+        if cycle_contract_mode:
+            break
+    if not layout or not (
+            loop_body_has_contract_fields(layout) or cycle_contract_mode):
+        return []
+    deps_by_lid = {
+        lid: [str(dep) for dep in (body_deps or {}).get(lid)
+              or _list(layout.get(lid, {}).get("depends_on"))
+              if str(dep).strip()]
+        for lid in order_body
+    }
+    errors: list[str] = []
+
+    for index, cycle in enumerate(cycles or []):
+        if not isinstance(cycle, dict):
+            continue
+        key = str(cycle.get("cycle_key") or cycle.get("key") or "").strip()
+        where = f"cycles[{index}] (cycle {key or '?'})"
+        entries: dict[str, dict] = {}
+        for item in cycle.get("logical_steps") or []:
+            if not isinstance(item, dict):
+                continue
+            lid = str(item.get("logical_step_id") or item.get("id")
+                      or "").strip()
+            if lid:
+                entries.setdefault(lid, item)
+        raw_order = cycle.get("slice_order")
+        if isinstance(raw_order, list) and raw_order:
+            order = [
+                str(entry.get("logical_step_id") or entry.get("id")
+                    or entry).strip() if isinstance(entry, dict)
+                else str(entry).strip()
+                for entry in raw_order
+            ]
+        elif entries:
+            order = list(entries.keys())
+        else:
+            order = list(order_body)
+        order = [lid for lid in order if lid and lid in layout]
+        if not order:
+            continue
+
+        cycle_acceptance = [
+            _acceptance_text(item) for item in
+            (cycle.get("acceptance") if isinstance(cycle.get("acceptance"), list)
+             else [])
+        ]
+        cycle_acceptance = [item for item in cycle_acceptance if item]
+        known_display: dict[str, str] = {}
+        for text in cycle_acceptance:
+            known_display.setdefault(_norm_text(text), text)
+
+        resolved_nodes: dict[str, dict] = {}
+        parsed: dict[str, dict] = {}
+        template_parsed: dict[str, dict] = {}
+        for lid in order:
+            template = layout[lid]
+            source = entries.get(lid) or {}
+            for ckey in ("evidence_contract", "verification_contract"):
+                if (ckey in source and source.get(ckey) is None
+                        and _node_has_contract_fields(template)):
+                    errors.append(_cycle_issue_text(
+                        where, lid, "weakened_template_contract",
+                        f"cycle cannot clear inherited {ckey} "
+                        f"(弱化模板契约)"))
+            for ckey in ("evidence_contract", "verification_contract"):
+                if (ckey in source and source.get(ckey) is not None
+                        and not isinstance(source.get(ckey), dict)):
+                    errors.append(_cycle_issue_text(
+                        where, lid, f"invalid_{ckey}",
+                        f"{ckey} must be an object"))
+            node = merge_cycle_contract_node(template, source)
+            resolved_nodes[lid] = node
+            for text in _acceptance_texts(node):
+                known_display.setdefault(_norm_text(text), text)
+            label = f"{where} logical step {lid}"
+            parsed[lid] = parse_node_contract(node, label=label)
+            template_parsed[lid] = parse_node_contract(
+                template, label=f"template {lid}")
+
+        known_norms = set(known_display)
+
+        for lid in order:
+            node = resolved_nodes[lid]
+            p = parsed[lid]
+            for issue in p["issues"]:
+                path = str(issue.get("path") or "")
+                rid = None
+                match = re.search(r"requirements\[([^\]]+)\]", path)
+                if match:
+                    rid = match.group(1)
+                errors.append(_cycle_issue_text(
+                    where, lid, str(issue.get("code") or "invalid_contract"),
+                    str(issue.get("message") or ""), requirement_id=rid))
+
+        # Step roles: decision steps do not produce evidence contracts.
+        kind_of = {
+            lid: str(resolved_nodes[lid].get("kind") or "task")
+            for lid in order
+        }
+        is_verify: dict[str, bool] = {}
+        for lid in order:
+            p = parsed[lid]
+            if kind_of[lid] == "decision":
+                is_verify[lid] = False
+                continue
+            looks_verify = _looks_like_verifier_raw(resolved_nodes[lid])
+            is_verify[lid] = bool(
+                p["has_verification"]
+                or (looks_verify and not p["has_evidence"]))
+
+        # Required contracts per step.
+        loop_containers = {
+            lid for lid in order
+            if isinstance(layout.get(lid, {}).get("loop"), dict)
+        }
+        for lid in order:
+            if kind_of[lid] == "decision" or lid in loop_containers:
+                continue
+            p = parsed[lid]
+            if is_verify[lid]:
+                if not p["has_verification"]:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "missing_verification_contract",
+                        "cycle logical step looks like a verifier but has no "
+                        "resolved verification_contract (缺少证据契约)"))
+            elif not p["has_evidence"]:
+                errors.append(_cycle_issue_text(
+                    where, lid, "missing_evidence_contract",
+                    "cycle logical step has no resolved evidence_contract "
+                    "with requirements (缺少证据契约)"))
+
+        # Weakening checks against the approved template contract.
+        for lid in order:
+            if kind_of[lid] == "decision" or lid in loop_containers:
+                continue
+            t_p = template_parsed[lid]
+            p = parsed[lid]
+            node = resolved_nodes[lid]
+            template = layout[lid]
+            resolved_by_id = {
+                req["id"]: req for req in p["requirements"]
+                if req.get("id")
+            }
+            for t_req in t_p["requirements"]:
+                rid = t_req.get("id") or "?"
+                r_req = resolved_by_id.get(rid)
+                if r_req is None:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "weakened_template_contract",
+                        f"cycle removed inherited evidence requirement "
+                        f"{rid} (弱化模板契约：不能删除继承 requirement)",
+                        requirement_id=rid))
+                    continue
+                missing_kinds = [
+                    kind for kind in t_req["kinds"]
+                    if kind not in r_req["kinds"]]
+                if missing_kinds:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "weakened_template_contract",
+                        f"requirement {rid} narrows inherited kinds; missing "
+                        f"{', '.join(missing_kinds)} (弱化模板契约)",
+                        requirement_id=rid))
+                t_desc = _norm_text(t_req["description"])
+                r_desc = _norm_text(r_req["description"])
+                if t_desc and t_desc not in r_desc:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "weakened_template_contract",
+                        f"requirement {rid} description does not preserve "
+                        f"the inherited description (弱化模板契约)",
+                        requirement_id=rid))
+                t_tokens = _req_acceptance_tokens(t_req, template, known_norms)
+                r_tokens = _req_acceptance_tokens(r_req, node, known_norms)
+                if t_tokens - r_tokens:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "weakened_template_contract",
+                        f"requirement {rid} drops inherited acceptance_refs "
+                        f"(弱化模板契约)",
+                        requirement_id=rid))
+                r_deliv = {
+                    _norm_text(path) for path in (r_req["deliverables"] or [])
+                }
+                missing_deliv = [
+                    path for path in (t_req["deliverables"] or [])
+                    if _norm_text(path) not in r_deliv]
+                if missing_deliv:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "weakened_template_contract",
+                        f"requirement {rid} drops inherited deliverables: "
+                        f"{', '.join(missing_deliv)} (弱化模板契约)",
+                        requirement_id=rid))
+            t_policy = t_p["candidate_policy"]
+            if t_policy is not None:
+                r_policy = p["candidate_policy"]
+                if r_policy is None:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "weakened_template_contract",
+                        "cycle removed inherited candidate_policy "
+                        "(弱化模板契约)"))
+                else:
+                    if t_policy.get("required") and not r_policy.get("required"):
+                        errors.append(_cycle_issue_text(
+                            where, lid, "weakened_template_contract",
+                            "candidate_policy.required cannot change "
+                            "true -> false (弱化模板契约)"))
+                    missing_allowed = [
+                        kind for kind in (t_policy.get("allowed_kinds") or [])
+                        if kind not in (r_policy.get("allowed_kinds") or [])]
+                    if missing_allowed:
+                        errors.append(_cycle_issue_text(
+                            where, lid, "weakened_template_contract",
+                            "candidate_policy.allowed_kinds drops inherited "
+                            f"kinds: {', '.join(missing_allowed)} "
+                            "(弱化模板契约)"))
+                    if (t_policy.get("source")
+                            and r_policy.get("source") != t_policy.get("source")):
+                        errors.append(_cycle_issue_text(
+                            where, lid, "weakened_template_contract",
+                            "candidate_policy.source changed from inherited "
+                            f"{t_policy.get('source')!r} to "
+                            f"{r_policy.get('source')!r} (弱化模板契约)"))
+                    if (t_policy.get("preferred_kind")
+                            and r_policy.get("preferred_kind")
+                            != t_policy.get("preferred_kind")):
+                        errors.append(_cycle_issue_text(
+                            where, lid, "weakened_template_contract",
+                            "candidate_policy.preferred_kind changed from "
+                            f"inherited {t_policy.get('preferred_kind')!r} "
+                            "(弱化模板契约)"))
+            t_info = t_p["verification"]
+            if t_info is not None:
+                r_info = p["verification"]
+                if r_info is None:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "weakened_template_contract",
+                        "cycle removed inherited verification_contract "
+                        "(弱化模板契约)"))
+                else:
+                    t_pairs = {
+                        (_cycle_lookup_logical(
+                            ref["step_id"], order,
+                            loop_step_id=loop_step_id, cycle_key=key)
+                         or ref["step_id"], ref["requirement_id"])
+                        for ref in (t_info.get("required_evidence_refs") or [])
+                    }
+                    r_pairs = {
+                        (_cycle_lookup_logical(
+                            ref["step_id"], order,
+                            loop_step_id=loop_step_id, cycle_key=key)
+                         or ref["step_id"], ref["requirement_id"])
+                        for ref in (r_info.get("required_evidence_refs") or [])
+                    }
+                    missing_pairs = sorted(t_pairs - r_pairs)
+                    if missing_pairs:
+                        errors.append(_cycle_issue_text(
+                            where, lid, "weakened_template_contract",
+                            "cycle breaks inherited verify consumption mapping; "
+                            "missing refs: " + ", ".join(
+                                f"{sid}:{rid}" for sid, rid in missing_pairs)
+                            + " (弱化模板契约)"))
+                    t_acc_raw = (
+                        t_info.get("acceptance_refs")
+                        if t_info.get("acceptance_refs_present")
+                        else _acceptance_texts(template))
+                    r_acc_raw = (
+                        r_info.get("acceptance_refs")
+                        if r_info.get("acceptance_refs_present")
+                        else _acceptance_texts(node))
+                    t_acc_tokens, _ = _resolve_ref_tokens(
+                        t_acc_raw or [],
+                        own_acceptance=_acceptance_texts(template),
+                        known_norms=known_norms, brief_acceptance=[])
+                    r_acc_tokens, _ = _resolve_ref_tokens(
+                        r_acc_raw or [],
+                        own_acceptance=_acceptance_texts(node),
+                        known_norms=known_norms, brief_acceptance=[])
+                    if t_acc_tokens - r_acc_tokens:
+                        errors.append(_cycle_issue_text(
+                            where, lid, "weakened_template_contract",
+                            "verification_contract.acceptance_refs drops "
+                            "inherited checks (弱化模板契约)"))
+                    t_method = _norm_text(t_info.get("method"))
+                    r_method = _norm_text(r_info.get("method"))
+                    if t_method and t_method not in r_method:
+                        errors.append(_cycle_issue_text(
+                            where, lid, "weakened_template_contract",
+                            "verification_contract.method does not preserve "
+                            "the inherited method (弱化模板契约)"))
+                    if (t_info.get("verifier_role")
+                            and r_info.get("verifier_role")
+                            != t_info.get("verifier_role")):
+                        errors.append(_cycle_issue_text(
+                            where, lid, "weakened_template_contract",
+                            "verification_contract.verifier_role cannot "
+                            "change from inherited "
+                            f"{t_info.get('verifier_role')!r} "
+                            "(弱化模板契约)"))
+
+        # Dependency graph inside the cycle for verify resolution.
+        def ancestors(lid: str) -> set[str]:
+            found: set[str] = set()
+            stack = list(deps_by_lid.get(lid) or [])
+            while stack:
+                current = stack.pop()
+                if current in found or current not in resolved_nodes:
+                    continue
+                found.add(current)
+                stack.extend(deps_by_lid.get(current) or [])
+            return found
+
+        consumed_by: dict[str, set[str]] = {lid: set() for lid in order}
+        for lid in order:
+            if not is_verify.get(lid) or kind_of[lid] == "decision":
+                continue
+            p = parsed[lid]
+            info = p["verification"]
+            if not isinstance(info, dict):
+                continue
+            node = resolved_nodes[lid]
+            refs_for_this: dict[str, set[str]] = {}
+            for ref in info.get("required_evidence_refs") or []:
+                token = ref["step_id"]
+                rid = ref["requirement_id"]
+                target = _cycle_lookup_logical(
+                    token, order, loop_step_id=loop_step_id, cycle_key=key)
+                if target is None:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "verify_unknown_evidence_source",
+                        f"required_evidence_refs source {token!r} does not "
+                        "match a logical step in this cycle",
+                        requirement_id=rid))
+                    continue
+                if target == lid or target not in ancestors(lid):
+                    errors.append(_cycle_issue_text(
+                        where, lid, "verify_evidence_ref_not_upstream",
+                        f"required_evidence_refs {token}/{rid} is not an "
+                        "upstream producer in this cycle",
+                        requirement_id=rid))
+                    continue
+                if is_verify.get(target) or kind_of[target] == "decision":
+                    errors.append(_cycle_issue_text(
+                        where, lid, "verify_evidence_ref_not_producer",
+                        f"required_evidence_refs target {target!r} is not a "
+                        "producer slice with agent evidence",
+                        requirement_id=rid))
+                    continue
+                target_p = parsed[target]
+                target_ids = {
+                    req["id"] for req in target_p["requirements"]
+                    if req.get("id")
+                }
+                if not target_p["has_evidence"] or not target_ids:
+                    errors.append(_cycle_issue_text(
+                        where, target, "verify_upstream_missing_evidence_requirement",
+                        f"upstream producer of verify {lid} has no resolved "
+                        "evidence requirements (缺少证据契约)",
+                        requirement_id=rid))
+                    continue
+                if rid not in target_ids:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "verify_unknown_evidence_requirement",
+                        f"requirement {rid!r} does not exist on upstream "
+                        f"producer {target!r}; declared: "
+                        f"{', '.join(sorted(target_ids))}",
+                        requirement_id=rid))
+                    continue
+                refs_for_this.setdefault(target, set()).add(rid)
+
+            for producer in sorted(
+                    ancestors(lid),
+                    key=lambda item: order.index(item) if item in order else 0):
+                if producer not in resolved_nodes:
+                    continue
+                if is_verify.get(producer) or kind_of[producer] == "decision":
+                    continue
+                p_prod = parsed[producer]
+                if (not p_prod["has_evidence"]
+                        or not p_prod["requirements"]):
+                    errors.append(_cycle_issue_text(
+                        where, producer,
+                        "verify_upstream_missing_evidence_requirement",
+                        f"upstream producer of verify {lid} has no resolved "
+                        "evidence requirements (缺少证据契约)"))
+                elif not refs_for_this.get(producer):
+                    errors.append(_cycle_issue_text(
+                        where, lid,
+                        "verify_upstream_missing_evidence_requirement",
+                        f"does not reference any evidence requirement of "
+                        f"upstream producer {producer!r}"))
+                else:
+                    consumed_by[producer].add(lid)
+
+            # Verify acceptance coverage (V2).
+            verify_acceptance = _acceptance_texts(node) or cycle_acceptance
+            if info.get("acceptance_refs_present"):
+                checked = [
+                    (ref, _display_acceptance(
+                        ref, own_acceptance=verify_acceptance,
+                        known_display=known_display,
+                        brief_acceptance=[]), ref)
+                    for ref in (info.get("acceptance_refs") or [])
+                ]
+            else:
+                checked = []
+                for item in node.get("acceptance") or []:
+                    display = _acceptance_text(item)
+                    if display:
+                        checked.append((display, display, item))
+            if not checked:
+                errors.append(_cycle_issue_text(
+                    where, lid, "verify_acceptance_missing",
+                    "verify cycle step declares no acceptance item to check"))
+            covered_tokens: set[str] = set()
+            referenced_req_labels: list[str] = []
+            for producer, rids in refs_for_this.items():
+                target_p = parsed[producer]
+                target_by_id = {req["id"]: req for req in target_p["requirements"]}
+                for rid in sorted(rids):
+                    req = target_by_id.get(rid)
+                    if req is None:
+                        continue
+                    referenced_req_labels.append(f"{producer}:{rid}")
+                    covered_tokens |= _req_acceptance_tokens(
+                        req, resolved_nodes[producer], known_norms)
+            deferred = _deferred_entries(cycle)
+            for raw_ref, display, original in checked:
+                if (isinstance(original, dict)
+                        and str(original.get("kind") or "").strip().lower()
+                        == "manual"):
+                    continue
+                tokens, _raw = _resolve_ref_tokens(
+                    [raw_ref], own_acceptance=verify_acceptance,
+                    known_norms=known_norms, brief_acceptance=[])
+                tokens.add(_norm_text(display))
+                tokens.discard("")
+                if _deferred_matches(deferred, raw=str(raw_ref), tokens=tokens):
+                    continue
+                if tokens & covered_tokens:
+                    continue
+                errors.append(_cycle_issue_text(
+                    where, lid, "verify_acceptance_uncovered",
+                    f"checks acceptance «{display}» but no upstream evidence "
+                    "requirement covers it in this cycle (referenced: "
+                    f"{', '.join(referenced_req_labels) or '<none>'})"))
+
+        # Candidate policy / deliverables for each producer.
+        for lid in order:
+            if (kind_of[lid] == "decision" or is_verify.get(lid)
+                    or lid in loop_containers):
+                continue
+            p = parsed[lid]
+            if not p["has_evidence"]:
+                continue
+            all_deliverables: list[str] = []
+            for req in p["requirements"]:
+                all_deliverables.extend(req.get("deliverables") or [])
+            for path in p.get("step_deliverables") or []:
+                if path not in all_deliverables:
+                    all_deliverables.append(path)
+            consumers = sorted(consumed_by.get(lid, set()),
+                               key=lambda item: order.index(item))
+            policy = p.get("candidate_policy")
+            policy_present = p.get("candidate_policy_present")
+            if policy is None and not policy_present:
+                if consumers:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "verify_consumer_missing_candidate_source",
+                        f"slice is consumed by verify {', '.join(consumers)} "
+                        "but declares no candidate_policy (缺少 candidate 来源)"))
+                continue
+            if policy is None:
+                continue
+            source = policy.get("source")
+            allowed = policy.get("allowed_kinds") or []
+            if consumers and policy.get("required") is False:
+                errors.append(_cycle_issue_text(
+                    where, lid, "candidate_policy_not_required",
+                    f"candidate_policy.required must be true when consumed "
+                    f"by verify {', '.join(consumers)}"))
+            if source == "git":
+                if "git" not in allowed:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "candidate_source_unsupported",
+                        "candidate_policy.source='git' requires 'git' in "
+                        "allowed_kinds"))
+            elif source in ("deliverables", "artifacts"):
+                if not all_deliverables:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "verify_consumer_missing_candidate_source",
+                        f"candidate_policy.source={source!r} requires "
+                        "declared deliverables (缺少 deliverables/candidate 来源)"))
+                elif not (set(allowed) & {"artifact", "manifest"}):
+                    errors.append(_cycle_issue_text(
+                        where, lid, "candidate_source_unsupported",
+                        f"candidate_policy.source={source!r} must allow "
+                        "'artifact' or 'manifest' in allowed_kinds"))
+            elif source == "findings_report":
+                if not all_deliverables:
+                    errors.append(_cycle_issue_text(
+                        where, lid, "verify_consumer_missing_candidate_source",
+                        "candidate_policy.source='findings_report' requires "
+                        "declared report deliverables (缺少 deliverables/"
+                        "candidate 来源)"))
+                elif not (set(allowed) & {"artifact", "manifest"}):
+                    errors.append(_cycle_issue_text(
+                        where, lid, "candidate_source_unsupported",
+                        "candidate_policy.source='findings_report' must allow "
+                        "'artifact' or 'manifest' in allowed_kinds"))
+    return errors
+
+
+def materialize_slice_evidence_contract(
+        template_spec: dict | None, cycle_spec: dict | None, *,
+        workflow_id: str = "", loop_item_id: str = "",
+        loop_step_id: str = "", cycle_key: str = "",
+        logical_step_id: str = "") -> dict | None:
+    """Build the materialized execution projection for one cycle Slice.
+
+    Returns ``None`` for legacy contract-less logical steps or invalid shapes
+    (invalid plans are rejected by :func:`validate_cycle_contract_plan` first).
+    """
+    template_spec = template_spec if isinstance(template_spec, dict) else {}
+    cycle_spec = cycle_spec if isinstance(cycle_spec, dict) else {}
+    node = merge_cycle_contract_node(template_spec, cycle_spec)
+    parsed = parse_node_contract(
+        node, label=f"cycle {cycle_key} logical step {logical_step_id}")
+    if parsed["issues"]:
+        return None
+    if not parsed["has_evidence"] and not parsed["has_verification"]:
+        return None
+
+    requirements: list[dict] = []
+    for req in parsed["requirements"]:
+        kinds = list(req.get("kinds") or [])
+        requirements.append({
+            "id": req.get("id") or "",
+            "kind": kinds[0] if kinds else "",
+            "kinds": kinds,
+            "description": req.get("description") or "",
+            "acceptance_refs": copy.deepcopy(req.get("acceptance_refs") or []),
+            "deliverables": list(req.get("deliverables") or []),
+        })
+    policy = None
+    if isinstance(parsed.get("candidate_policy"), dict):
+        policy = _policy_semantic(parsed["candidate_policy"])
+    verification = None
+    if isinstance(parsed.get("verification"), dict):
+        info = parsed["verification"]
+        verification = {
+            "contract_version": CONTRACT_VERSION,
+            "required_evidence_refs": [
+                {"step_id": ref["step_id"],
+                 "requirement_id": ref["requirement_id"]}
+                for ref in (info.get("required_evidence_refs") or [])
+            ],
+            "acceptance_refs": copy.deepcopy(
+                info.get("acceptance_refs") or []),
+            "acceptance_refs_present": bool(
+                info.get("acceptance_refs_present")),
+            "method": info.get("method") or "",
+            "verifier_role": info.get("verifier_role"),
+        }
+
+    t_parsed = parse_node_contract(
+        template_spec, label=f"template logical step {logical_step_id}")
+    template_reqs = {
+        req["id"]: req for req in t_parsed["requirements"]
+        if req.get("id")
+    }
+    template_ids = list(template_reqs.keys())
+    resolved_by_id = {req["id"]: req for req in parsed["requirements"]}
+    inherited = [rid for rid in template_ids if rid in resolved_by_id]
+    added = [req["id"] for req in parsed["requirements"]
+             if req["id"] not in template_reqs]
+    refined = [
+        rid for rid in inherited
+        if _requirement_semantic(template_reqs[rid])
+        != _requirement_semantic(resolved_by_id[rid])
+    ]
+    template_policy = _policy_semantic(t_parsed.get("candidate_policy"))
+    template_vc = _verification_semantic(t_parsed.get("verification"))
+    current_vc = _verification_semantic(parsed.get("verification"))
+    policy_changed = policy != template_policy
+    verification_changed = current_vc != template_vc
+    lineage = {
+        "template_step_id": loop_step_id or None,
+        "template_logical_step_id": logical_step_id,
+        "inherited_requirement_ids": inherited,
+        "added_requirement_ids": added,
+        "refined_requirement_ids": refined,
+        "cycle_refined": bool(
+            added or refined or policy_changed or verification_changed),
+    }
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "workflow_id": workflow_id,
+        "loop_item_id": loop_item_id or None,
+        "loop_step_id": loop_step_id or None,
+        "cycle_key": cycle_key,
+        "logical_step_id": logical_step_id,
+        "evidence_required": bool(requirements),
+        "requirements": requirements,
+        "candidate_policy": policy,
+        "verification_contract": verification,
+        "lineage": lineage,
+    }
