@@ -1277,7 +1277,7 @@ class DeliveryQueueMixin:
         self._project_before_delivery(conn, r, item)
         self._spawn(conn, r, item.spec)
         try:
-            return self._send_locked(conn, r, item)
+            return self._send_locked(conn, r, item, project=False)
         except _DeliveryError as exc:
             if not resume:
                 raise
@@ -1288,7 +1288,7 @@ class DeliveryQueueMixin:
                 r.role, run_id=item.run_id, task_id=item.task_id,
                 reason="resume_fallback")
             self._spawn(conn, r, item.spec)
-            return self._send_locked(conn, r, item)
+            return self._send_locked(conn, r, item, project=False)
 
     def _step_wake_is_stale(self, conn, item: _Queued) -> bool:
         """步骤已 approved/pending/rebound 时，排队中的旧唤醒不应再投递。"""
@@ -1385,7 +1385,8 @@ class DeliveryQueueMixin:
             "<!-- ANVIL:UNREAD_END -->")
         return text[:start] + block + text[end:]
 
-    def _send_locked(self, conn, r: _Role, item: _Queued) -> bool:
+    def _send_locked(self, conn, r: _Role, item: _Queued, *,
+                     project: bool = True) -> bool:
         # 状态门禁：队列项可能在排队期间被 scheduler/治理置为终态或 HITL 态。
         from . import runs as runs_service
         item.drop_reason = None
@@ -1414,7 +1415,8 @@ class DeliveryQueueMixin:
             if context_preflight.should_intercept(pf):
                 raise context_preflight.missing_error(
                     conn, pf, role_slug=r.role)
-        self._project_before_delivery(conn, r, item)
+        if project:
+            self._project_before_delivery(conn, r, item)
         memo = getattr(item, "wake_memo", None)
         spec = item.spec
         r.loaded_spec = spec

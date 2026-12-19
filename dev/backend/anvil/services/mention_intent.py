@@ -334,10 +334,15 @@ def classify(*, target: str, message: str,
 
     if (str(target) == "human"
             and str(sender or "").strip().lower() in PSEUDO_SENDERS):
+        # Pseudo senders cannot ask for a reply, but a notify+park producer
+        # context (review request, dispatch completion, ...) still parks the
+        # sender's run. Actionable signals downgrade to a notice and only
+        # park when the caller explicitly asked for it.
+        ctx = _value(context)
         return MentionIntentResult(
             intent=MentionIntent.NOTIFY,
             reply_required=False,
-            park_run=False,
+            park_run=bool(park) or ctx in NOTIFY_CONTEXTS,
             question_block=block,
         )
 
@@ -432,11 +437,20 @@ def resolve(payload: dict[str, Any] | None, message: str | None = None,
     data = payload if isinstance(payload, dict) else {}
     text = message if message is not None else str(data.get("message") or "")
     block = parse_question_block(text, strict=False)
-    if str(sender or "").strip().lower() in PSEUDO_SENDERS:
+    if (str(data.get("target") or "human") == "human"
+            and str(sender or "").strip().lower() in PSEUDO_SENDERS):
+        # Read rows remain notifications (never reply requests) but keep their
+        # persisted parking flag so ``parked_sql`` and resolve() agree.
+        if "park_run" in data:
+            park_run = bool(data.get("park_run"))
+        elif "reply_required" in data:
+            park_run = bool(data.get("reply_required"))
+        else:
+            park_run = True
         return MentionIntentResult(
             intent=MentionIntent.NOTIFY,
             reply_required=False,
-            park_run=False,
+            park_run=park_run,
             question_block=block,
         )
     persisted_invalid = data.get("invalid_question")

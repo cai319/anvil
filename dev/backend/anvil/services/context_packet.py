@@ -212,13 +212,9 @@ def warm_state_block(conn: sqlite3.Connection, task: dict | None,
         if weight:
             lines.append(f"- 流程强度：{weight}")
     if task_id:
-        try:
-            from . import workflow as workflow_service
-            wf = workflow_service.get_for_task(conn, task_id)
-        except Exception:  # noqa: BLE001 —— 状态摘要失败不阻断增量唤醒
-            wf = None
+        wf = _warm_workflow_summary(conn, task_id)
         if wf:
-            steps = wf.get("steps") or []
+            steps = wf["steps"]
             approved = sum(1 for s in steps if s.get("status") == "approved")
             lines.append(
                 f"- workflow：{wf.get('id')} 状态={wf.get('status')} "
@@ -237,6 +233,59 @@ def warm_state_block(conn: sqlite3.Connection, task: dict | None,
                 lines.append(context)
     # 只有状态本身：没有实际状态行时不要产出空块。
     return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def _warm_workflow_summary(conn: sqlite3.Connection,
+                           task_id: str) -> dict | None:
+    """Compact workflow state for warm wakes without loading every Slice."""
+    try:
+        row = conn.execute(
+            "SELECT id, status FROM workflows WHERE task_id=? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (task_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    wid = str(row["id"])
+    steps: list[dict] = []
+    try:
+        rows = conn.execute(
+            "SELECT step_id, title, role_slug, status FROM workflow_steps "
+            "WHERE workflow_id=? ORDER BY rowid", (wid,)).fetchall()
+    except sqlite3.Error:
+        rows = []
+    seen: set[str] = set()
+    for item in rows:
+        sid = str(item["step_id"] or "")
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        steps.append({
+            "step_id": sid,
+            "title": item["title"] or sid,
+            "role_slug": item["role_slug"],
+            "status": item["status"] or "pending",
+        })
+    try:
+        canonical = conn.execute(
+            "SELECT slice_id, title, role_slug, status FROM workflow_slices "
+            "WHERE workflow_id=? AND slice_kind='loop_slice' ORDER BY rowid",
+            (wid,)).fetchall()
+    except sqlite3.Error:
+        canonical = []
+    for item in canonical:
+        sid = str(item["slice_id"] or "")
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        steps.append({
+            "step_id": sid,
+            "title": item["title"] or sid,
+            "role_slug": item["role_slug"],
+            "status": item["status"] or "pending",
+        })
+    return {"id": wid, "status": row["status"], "steps": steps}
 
 
 class ContextPacketError(Exception):

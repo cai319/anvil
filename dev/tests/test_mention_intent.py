@@ -428,6 +428,23 @@ def test_classify_pseudo_sender_is_always_notification(sender):
     assert result.park_run is False
 
 
+@pytest.mark.parametrize("sender", ["workflow", "system"])
+@pytest.mark.parametrize("context", [
+    MentionContext.DRAFT_READY,
+    MentionContext.REVIEW_REQUESTED,
+    MentionContext.FINAL_REVIEW,
+    MentionContext.DISPATCH_COMPLETED,
+    MentionContext.ROLE_CREATED,
+])
+def test_classify_pseudo_sender_keeps_notify_park_contexts(sender, context):
+    result = classify(
+        target="human", message=_message(VALID_PAYLOAD),
+        context=context, sender=sender)
+    assert result.intent is MentionIntent.NOTIFY
+    assert result.reply_required is False
+    assert result.park_run is True
+
+
 @pytest.mark.parametrize("context", [
     MentionContext.DELEGATION_SUBMITTED,
     MentionContext.REWORK_UNASSIGNED,
@@ -570,7 +587,8 @@ def test_resolve_pseudo_sender_ignores_persisted_reply_required(sender):
         sender=sender)
     assert result.intent is MentionIntent.NOTIFY
     assert result.reply_required is False
-    assert result.park_run is False
+    # Parking is independent of reply semantics and matches parked_sql.
+    assert result.park_run is True
 
 
 def test_resolve_renderable_block_marker_is_ask():
