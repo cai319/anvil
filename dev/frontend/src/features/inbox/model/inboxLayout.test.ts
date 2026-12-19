@@ -4,6 +4,8 @@ import type { Lesson } from "../../knowledge/api/lessons";
 import {
   INBOX_BUCKETS,
   INBOX_KIND_META,
+  autoRemediationLabel,
+  blockerCardView,
   bucketCounts,
   bucketOf,
   filterInbox,
@@ -112,6 +114,144 @@ describe("legacy notification rows", () => {
     expect(bucketCounts([notice])).toEqual({
       all: 0, decide: 0, respond: 0, follow: 0, board: 0,
     });
+  });
+});
+
+describe("#509 blocker recovery triage", () => {
+  it("keeps resume-and-retry only for runtime/quota failures with a circuit or incident", () => {
+    const quota = item({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      meta: {
+        todo_id: "todo-1",
+        failure_class: "quota_exhausted",
+        runtime_quota_incident: {
+          runtime_id: "rt-1",
+          failure_class: "quota_exhausted",
+          workflow_id: "W1",
+          step_id: "V",
+        },
+      },
+    });
+    const view = blockerCardView(quota)!;
+    expect(view.readOnlyAutoRemediation).toBe(false);
+    expect(view.canResumeAndRetry).toBe(true);
+    expect(view.canResume).toBe(false);
+    expect(view.resumeRuntimeId).toBe("rt-1");
+    expect(view.retryWorkflowId).toBe("W1");
+    expect(view.retryStepId).toBe("V");
+    expect(view.canDismiss).toBe(true);
+
+    const runtimeAvailable = item({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      meta: {
+        failure_class: "network_outage",
+        runtime_recovery: {
+          available: true,
+          runtime_id: "rt-2",
+          workflow_id: "W1",
+          step_id: "V",
+        },
+      },
+    });
+    expect(blockerCardView(runtimeAvailable)!.canResumeAndRetry).toBe(true);
+
+    // Without a runtime circuit/incident (or outside runtime/quota classes)
+    // the manual resume action is not offered.
+    const noCircuit = item({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      meta: {
+        todo_id: "todo-1",
+        failure_class: "quota_exhausted",
+        runtime_id: "rt-1",
+      },
+    });
+    const noCircuitView = blockerCardView(noCircuit)!;
+    expect(noCircuitView.canResumeAndRetry).toBe(false);
+    expect(noCircuitView.canResume).toBe(false);
+    expect(noCircuitView.canDismiss).toBe(true);
+
+    const semantic = item({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      meta: {
+        failure_class: "verification_failed",
+        runtime_quota_incident: {
+          runtime_id: "rt-1", workflow_id: "W1", step_id: "V",
+        },
+      },
+    });
+    expect(blockerCardView(semantic)!.canResumeAndRetry).toBe(false);
+  });
+
+  it("renders deterministic context missing as read-only auto remediation progress", () => {
+    const inProgress = item({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      meta: {
+        todo_id: "todo-v",
+        failure_class: "context_input_missing",
+        auto_remediation: {
+          read_only: true,
+          in_progress: true,
+          round: 2,
+          strategy: "evidence_remediation",
+          target_slice_ids: ["A", "B"],
+          kind: "evidence",
+        },
+        runtime_quota_incident: {
+          runtime_id: "rt-1",
+          failure_class: "quota_exhausted",
+          workflow_id: "W1",
+          step_id: "V",
+        },
+      },
+    });
+    const view = blockerCardView(inProgress)!;
+    expect(view.readOnlyAutoRemediation).toBe(true);
+    expect(view.autoRemediationText).toBe("自动补齐证据中（第 2 轮）");
+    expect(view.autoRemediationTargets).toEqual(["A", "B"]);
+    expect(view.canResumeAndRetry).toBe(false);
+    expect(view.canResume).toBe(false);
+    expect(view.canDismiss).toBe(false);
+
+    const scheduled = item({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      meta: {
+        failure_class: "context_input_missing",
+        auto_remediation: {
+          read_only: true,
+          scheduled: true,
+          round: 3,
+          next_at: "2026-12-19T10:00:00+00:00",
+          target_slice_ids: ["A"],
+        },
+      },
+    });
+    const scheduledView = blockerCardView(scheduled)!;
+    expect(scheduledView.autoRemediationText).toBe("已安排自动重试");
+    expect(scheduledView.autoRemediationNextAt).toBe("2026-12-19T10:00:00+00:00");
+    expect(scheduledView.autoRemediationTargets).toEqual(["A"]);
+
+    // Historical cards without a remediation row are still read-only.
+    const historical = item({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      meta: {
+        todo_id: "todo-v",
+        failure_class: "context_input_missing",
+      },
+    });
+    const historicalView = blockerCardView(historical)!;
+    expect(historicalView.readOnlyAutoRemediation).toBe(true);
+    expect(historicalView.autoRemediationText).toBe("等待自动修复（补齐证据）");
+    expect(historicalView.canResumeAndRetry).toBe(false);
+    expect(historicalView.canDismiss).toBe(false);
+    expect(autoRemediationLabel({ kind: "context", in_progress: true, round: 1 }))
+      .toBe("自动补齐上下文中（第 1 轮）");
   });
 });
 

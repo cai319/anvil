@@ -1,4 +1,4 @@
-import type { InboxItem } from "../api/inbox";
+import type { AutoRemediationMeta, InboxItem } from "../api/inbox";
 import {
   INBOX_KIND_META,
   bucketOf,
@@ -204,6 +204,139 @@ export function secondaryOf(item: InboxItem): string | null {
     default:
       return null;
   }
+}
+
+export const RUNTIME_RECOVERY_FAILURE_CLASSES = new Set([
+  "quota_exhausted",
+  "rate_limited",
+  "network_outage",
+  "step_stalled",
+  "lease_expired",
+  "system_restart",
+  "restart",
+  "runtime_env_error",
+  "spawn_error",
+  "platform_env",
+  "platform_timeout",
+  "environment",
+]);
+
+const CONTEXT_MISSING_FAILURE_CLASSES = new Set([
+  "context_input_missing",
+]);
+
+function autoRemediationKindLabel(kind: string | undefined): string {
+  if (kind === "context") return "上下文";
+  if (kind === "mixed") return "证据与上下文";
+  return "证据";
+}
+
+/** Primary read-only status line for an automatic remediation card. */
+export function autoRemediationLabel(
+  auto: AutoRemediationMeta | null | undefined,
+): string {
+  if (!auto) return "";
+  const kind = autoRemediationKindLabel(auto.kind);
+  const round = Number(auto.round ?? 0);
+  if (auto.scheduled) return "已安排自动重试";
+  if (auto.in_progress) {
+    return round > 0
+      ? `自动补齐${kind}中（第 ${round} 轮）`
+      : `自动补齐${kind}中`;
+  }
+  if (auto.disabled) return `自动补齐${kind}已暂停`;
+  if (round > 0) return `等待自动修复（补齐${kind}，第 ${round} 轮）`;
+  return `等待自动修复（补齐${kind}）`;
+}
+
+/** Target Slice ids carried by an automatic remediation state. */
+export function autoRemediationTargets(
+  auto: AutoRemediationMeta | null | undefined,
+): string[] {
+  if (!auto) return [];
+  const ids = (auto.target_slice_ids ?? []).filter(Boolean);
+  if (ids.length > 0) return ids;
+  return auto.target_slice ? [auto.target_slice] : [];
+}
+
+export interface BlockerCardView {
+  readOnlyAutoRemediation: boolean;
+  autoRemediation: AutoRemediationMeta | null;
+  autoRemediationText: string;
+  autoRemediationTargets: string[];
+  autoRemediationNextAt: string | null;
+  autoRemediationRound: number;
+  canResumeAndRetry: boolean;
+  canResume: boolean;
+  resumeRuntimeId: string;
+  retryWorkflowId: string;
+  retryStepId: string;
+  canDismiss: boolean;
+}
+
+/**
+ * #509 blocker card policy: deterministic context-missing cards become
+ * read-only auto-remediation progress; resume-and-retry stays only for
+ * runtime/quota/transient failures with an active runtime circuit/incident.
+ */
+export function blockerCardView(item: InboxItem): BlockerCardView | null {
+  if (item.kind !== "blocker") return null;
+  const meta = item.meta ?? {};
+  const incident = meta.runtime_quota_incident;
+  const failureClass = String(
+    meta.failure_class || incident?.failure_class || "",
+  ).trim();
+  const isContextMissing = CONTEXT_MISSING_FAILURE_CLASSES.has(failureClass);
+  const explicitAuto = meta.auto_remediation;
+  const auto: AutoRemediationMeta | null = explicitAuto
+    ?? (isContextMissing
+      ? {
+        read_only: true,
+        status: "pending",
+        in_progress: false,
+        scheduled: false,
+        round: 0,
+        target_slice_ids: [],
+        kind: "evidence",
+      }
+      : null);
+  const readOnly = Boolean(
+    meta.read_only || auto?.read_only || isContextMissing,
+  );
+  const runtime = meta.runtime_recovery;
+  const runtimeClassOk = RUNTIME_RECOVERY_FAILURE_CLASSES.has(failureClass);
+  const hasCircuit = runtime
+    ? Boolean(runtime.available)
+    : Boolean(incident?.runtime_id);
+  const runtimeId = String(
+    runtime?.runtime_id || incident?.runtime_id || "",
+  );
+  const retryWid = String(
+    runtime?.workflow_id || incident?.workflow_id || meta.workflow_id || "",
+  );
+  const retrySid = String(
+    runtime?.step_id || incident?.step_id || meta.step_id || "",
+  );
+  const resumeBase = Boolean(
+    !readOnly && runtimeClassOk && hasCircuit && runtimeId,
+  );
+  const canResumeAndRetry = Boolean(resumeBase && retryWid && retrySid);
+  const canResume = Boolean(resumeBase && !canResumeAndRetry);
+  const targets = autoRemediationTargets(auto);
+  return {
+    readOnlyAutoRemediation: readOnly,
+    autoRemediation: auto,
+    autoRemediationText: readOnly ? autoRemediationLabel(auto) : "",
+    autoRemediationTargets: readOnly ? targets : [],
+    autoRemediationNextAt: readOnly ? (auto?.next_at ?? null) : null,
+    autoRemediationRound: readOnly ? Number(auto?.round ?? 0) : 0,
+    canResumeAndRetry,
+    canResume,
+    resumeRuntimeId: resumeBase ? runtimeId : "",
+    retryWorkflowId: canResumeAndRetry ? retryWid : "",
+    retryStepId: canResumeAndRetry ? retrySid : "",
+    canDismiss: Boolean(!readOnly && meta.todo_id),
+  };
 }
 
 export interface FindingBoardCardView {

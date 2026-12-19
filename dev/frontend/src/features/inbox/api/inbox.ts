@@ -141,16 +141,6 @@ export interface InboxDraftMeta {
   // blocker escalation (#307)
   failure_class?: string | null;
   blocker_fingerprint?: string;
-  /** #508/#509: automatic remediation progress/status carried by a blocker card. */
-  auto_remediation?: {
-    in_progress?: boolean | null;
-    round?: number | null;
-    strategy?: string | null;
-    next_at?: string | null;
-    target_slice_ids?: string[] | null;
-    label?: string | null;
-    [key: string]: unknown;
-  } | null;
   contributors?: { sender?: string | null; at?: string | null; reason?: string | null }[];
   /** P3: runtime quota incident carried by a provider-limit blocker card. */
   runtime_quota_incident?: {
@@ -161,6 +151,39 @@ export interface InboxDraftMeta {
     step_id?: string | null;
     task_id?: string | null;
   };
+  /** #508/#509: automatic remediation progress/status carried by a blocker card. */
+  auto_remediation?: AutoRemediationMeta;
+  /** #509: runtime/quota recovery availability (needs circuit/incident). */
+  runtime_recovery?: RuntimeRecoveryMeta;
+  /** #509: true when the card has no manual actions to advance it. */
+  read_only?: boolean;
+}
+
+export interface AutoRemediationMeta {
+  read_only?: boolean;
+  status?: string;
+  in_progress?: boolean;
+  scheduled?: boolean;
+  round?: number;
+  strategy?: string | null;
+  strategy_level?: number | null;
+  next_at?: string | null;
+  target_slice_ids?: string[];
+  target_slice?: string | null;
+  remediation_id?: string | null;
+  kind?: "evidence" | "context" | "mixed" | string;
+  label?: string | null;
+  enabled?: boolean;
+  disabled?: boolean;
+}
+
+export interface RuntimeRecoveryMeta {
+  available?: boolean;
+  runtime_id?: string | null;
+  workflow_id?: string | null;
+  step_id?: string | null;
+  failure_class?: string | null;
+  circuit_active?: boolean;
 }
 
 export interface InboxItem {

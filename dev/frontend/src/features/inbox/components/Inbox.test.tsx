@@ -188,6 +188,89 @@ describe("Inbox controller", () => {
     expect(dialogMocks.promptDialog).toHaveBeenCalledTimes(1);
   });
 
+  it("renders deterministic context failure cards as read-only auto remediation", async () => {
+    mockInbox([inboxItem({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      title: "步骤 V 失败：agent_evidence missing",
+      task_id: "T-1",
+      meta: {
+        todo_id: "todo-v",
+        failure_class: "context_input_missing",
+        workflow_id: "W1",
+        step_id: "V",
+        auto_remediation: {
+          read_only: true,
+          in_progress: true,
+          round: 1,
+          strategy: "evidence_remediation",
+          target_slice_ids: ["A", "B"],
+          kind: "evidence",
+        },
+        runtime_quota_incident: {
+          runtime_id: "rt-1",
+          failure_class: "quota_exhausted",
+          workflow_id: "W1",
+          step_id: "V",
+        },
+      },
+    })]);
+    render(<Inbox />);
+    expect(await screen.findByText("自动补齐证据中（第 1 轮）")).toBeTruthy();
+    expect(screen.getByText(/目标 Slice A、B/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "恢复运行时并重试" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "恢复运行时" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "关闭卡片" })).toBeNull();
+    expect(screen.queryByText(/需要补充上游证据/)).toBeNull();
+  });
+
+  it("shows resume-and-retry on runtime quota cards and posts the retry target", async () => {
+    const resume = vi.spyOn(api, "resumeRuntimeCircuit").mockResolvedValue({});
+    mockInbox([inboxItem({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      title: "步骤 V 失败：quota_exhausted",
+      task_id: "T-1",
+      meta: {
+        todo_id: "todo-v",
+        failure_class: "quota_exhausted",
+        runtime_quota_incident: {
+          runtime_id: "rt-1",
+          failure_class: "quota_exhausted",
+          workflow_id: "W1",
+          step_id: "V",
+        },
+      },
+    })]);
+    render(<Inbox />);
+    fireEvent.click(await screen.findByRole("button", { name: "恢复运行时并重试" }));
+    await waitFor(() => expect(resume).toHaveBeenCalledWith("rt-1", {
+      reason: "inbox_resume_and_retry",
+      retry: { workflow_id: "W1", step_id: "V" },
+    }));
+  });
+
+  it("does not offer resume-and-retry without an active runtime circuit", async () => {
+    mockInbox([inboxItem({
+      id: "step_failure:W1:V",
+      kind: "blocker",
+      title: "步骤 V 失败：quota_exhausted",
+      task_id: "T-1",
+      meta: {
+        todo_id: "todo-v",
+        failure_class: "quota_exhausted",
+        runtime_id: "rt-1",
+        workflow_id: "W1",
+        step_id: "V",
+      },
+    })]);
+    render(<Inbox />);
+    expect(await screen.findByText(/步骤 V 失败/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "恢复运行时并重试" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "恢复运行时" })).toBeNull();
+    expect(screen.getByRole("button", { name: "关闭卡片" })).toBeTruthy();
+  });
+
   it("sends rework feedback when rejecting an editable workflow draft", async () => {
     mockInbox([revisionDraft]);
     const reject = vi.spyOn(api, "rejectDraftById").mockResolvedValue({});

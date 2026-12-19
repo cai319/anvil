@@ -5,6 +5,7 @@ from pydantic import Field
 
 from .base import ApiModel
 from .memory import TokenUsageOut
+from .workflow import RetryActionOut
 
 
 class TickOut(ApiModel):
@@ -87,6 +88,7 @@ class RuntimeCircuitResumeOut(ApiModel):
     resumed: bool = False
     incident_cleared: bool = False
     resolved_escalation_todo_id: str | None = None
+    retry: RetryActionOut | None = None
 
 
 class TokenSummaryOut(TokenUsageOut):

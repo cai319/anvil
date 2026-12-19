@@ -8014,6 +8014,59 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * AutoRemediationOut
+         * @description #509: structured automatic remediation state returned by retry APIs.
+         */
+        AutoRemediationOut: {
+            /** Status */
+            status?: string | null;
+            /** Handled */
+            handled?: boolean | null;
+            /** Remediation Id */
+            remediation_id?: string | null;
+            /** Target Slice Ids */
+            target_slice_ids?: string[];
+            /** Target Slice */
+            target_slice?: string | null;
+            /** Strategy */
+            strategy?: string | null;
+            /** Strategy Level */
+            strategy_level?: number | null;
+            /**
+             * Round
+             * @default 0
+             */
+            round: number;
+            /** Next At */
+            next_at?: string | null;
+            /**
+             * In Progress
+             * @default false
+             */
+            in_progress: boolean;
+            /**
+             * Scheduled
+             * @default false
+             */
+            scheduled: boolean;
+            /**
+             * Disabled
+             * @default false
+             */
+            disabled: boolean;
+            /** Enabled */
+            enabled?: boolean | null;
+            /**
+             * Rebuilt
+             * @default false
+             */
+            rebuilt: boolean;
+            /** Reason */
+            reason?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** BackgroundJobOut */
         BackgroundJobOut: {
             /** Id */
@@ -13345,6 +13398,33 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * RetryActionOut
+         * @description #509: result of a step retry / resume-and-retry action.
+         */
+        RetryActionOut: {
+            /**
+             * Requested
+             * @default true
+             */
+            requested: boolean;
+            /**
+             * Retried
+             * @default false
+             */
+            retried: boolean;
+            /** Status */
+            status?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Step Id */
+            step_id?: string | null;
+            /** Reason */
+            reason?: string | null;
+            auto_remediation?: components["schemas"]["AutoRemediationOut"] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ReviewActionOut */
         ReviewActionOut: {
             card?: components["schemas"]["KnowledgeCardOut"] | null;
@@ -15141,6 +15221,7 @@ export interface components {
             incident_cleared: boolean;
             /** Resolved Escalation Todo Id */
             resolved_escalation_todo_id?: string | null;
+            retry?: components["schemas"]["RetryActionOut"] | null;
         } & {
             [key: string]: unknown;
         };
@@ -19129,6 +19210,140 @@ export interface components {
             note?: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * WorkflowRetryOut
+         * @description #509: workflow retry response plus structured auto-remediation state.
+         */
+        WorkflowRetryOut: {
+            /**
+             * Evidence Remediation Count
+             * @default 0
+             */
+            evidence_remediation_count: number;
+            /**
+             * Evidence Remediation In Progress
+             * @default false
+             */
+            evidence_remediation_in_progress: boolean;
+            /**
+             * Evidence Remediation Round
+             * @default 0
+             */
+            evidence_remediation_round: number;
+            /** Evidence Remediation Strategy */
+            evidence_remediation_strategy?: string | null;
+            /** Evidence Remediation Next At */
+            evidence_remediation_next_at?: string | null;
+            /** Evidence Remediation Target Slice Ids */
+            evidence_remediation_target_slice_ids?: string[];
+            /**
+             * Context Remediation Count
+             * @default 0
+             */
+            context_remediation_count: number;
+            /**
+             * Context Remediation In Progress
+             * @default false
+             */
+            context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Round
+             * @default 0
+             */
+            context_remediation_round: number;
+            /** Context Remediation Strategy */
+            context_remediation_strategy?: string | null;
+            /** Context Remediation Next At */
+            context_remediation_next_at?: string | null;
+            /** Context Remediation Target Slice Ids */
+            context_remediation_target_slice_ids?: string[];
+            /** Id */
+            id: string;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "done" | "terminated";
+            /** Created By */
+            created_by?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Approved At */
+            approved_at?: string | null;
+            /** Updated At */
+            updated_at: string;
+            /** Termination Reason */
+            termination_reason?: string | null;
+            /** Terminated At */
+            terminated_at?: string | null;
+            /** Previous Workflow Id */
+            previous_workflow_id?: string | null;
+            /**
+             * Execution No
+             * @default 1
+             */
+            execution_no: number;
+            /** Weight */
+            weight?: ("light" | "standard" | "strict") | null;
+            /** Weight Source */
+            weight_source?: string | null;
+            /** Weight Reason */
+            weight_reason?: string | null;
+            /** Definition Hash */
+            definition_hash?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Template Id */
+            template_id?: string | null;
+            /** Template Version */
+            template_version?: number | null;
+            definition?: components["schemas"]["WorkflowDefinitionOut"];
+            /** Role Snapshot Map */
+            role_snapshot_map?: {
+                [key: string]: unknown;
+            } | null;
+            /** Role Snapshot Status */
+            role_snapshot_status?: string | null;
+            /** Steps */
+            steps?: components["schemas"]["WorkflowStepOut"][];
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count: number;
+            /**
+             * Total Count
+             * @default 0
+             */
+            total_count: number;
+            /**
+             * Aggregate Status
+             * @default pending
+             */
+            aggregate_status: string;
+            /** Dispatch */
+            dispatch?: {
+                [key: string]: unknown;
+            } | null;
+            pending_revision?: components["schemas"]["PendingRevisionOut"] | null;
+            /**
+             * Waiting For Human
+             * @default false
+             */
+            waiting_for_human: boolean;
+            /** Waiting Reason */
+            waiting_reason?: string | null;
+            /** Waiting Since */
+            waiting_since?: string | null;
+            /**
+             * Retried
+             * @default true
+             */
+            retried: boolean;
+            auto_remediation?: components["schemas"]["AutoRemediationOut"] | null;
         };
         /** WorkflowRevisionIn */
         WorkflowRevisionIn: {
@@ -27687,7 +27902,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkflowOut"];
+                    "application/json": components["schemas"]["WorkflowRetryOut"];
                 };
             };
             /** @description Validation Error */

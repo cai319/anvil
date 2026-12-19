@@ -1411,7 +1411,7 @@ export interface OperationResponses {
   "resume_runtime_circuit_api_v1_control_runtime_circuits__runtime_id__resume_post": components["schemas"]["RuntimeCircuitResumeOut"];
   "retro_api_v1_rsi_roles__slug__retro_post": components["schemas"]["RetroOut"];
   "retry_job_api_v1_jobs__job_id__retry_post": components["schemas"]["BackgroundJobOut"];
-  "retry_step_api_v1_workflows__wid__steps__sid__retry_post": components["schemas"]["WorkflowOut"];
+  "retry_step_api_v1_workflows__wid__steps__sid__retry_post": components["schemas"]["WorkflowRetryOut"];
   "review_step_api_v1_workflows__wid__steps__sid__review_post": components["schemas"]["WorkflowOut"];
   "review_task_api_v1_tasks__tid__review_post": components["schemas"]["TaskOut"];
   "review_workspace_knowledge_api_v1_workspaces__ws_id__knowledge_review_get": components["schemas"]["WorkspaceKnowledgeReviewOut"];

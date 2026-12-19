@@ -764,9 +764,26 @@ def _project_notice(conn, todo) -> InboxProjection:
     return _project_mention(conn, todo, notice=True)
 
 
+def _failure_card_meta(conn: sqlite3.Connection, todo) -> dict:
+    """#509: read-only auto-remediation progress / runtime recovery meta."""
+    from . import retry_gate
+
+    context = _context(todo)
+    meta: dict = {}
+    auto = retry_gate.auto_remediation_meta(conn, context)
+    if auto:
+        meta["auto_remediation"] = auto
+        meta["read_only"] = bool(auto.get("read_only"))
+    recovery = retry_gate.runtime_recovery_meta(conn, context)
+    if recovery:
+        meta["runtime_recovery"] = recovery
+    return meta
+
+
 def _project_blocker_escalation(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"blocker:{todo.object_id}", inbox_kind="blocker")
+    return _base_projection(
+        conn, todo, item_id=f"blocker:{todo.object_id}",
+        inbox_kind="blocker", meta_extra=_failure_card_meta(conn, todo))
 
 
 def _project_rework_escalation(conn, todo) -> InboxProjection:
@@ -783,9 +800,9 @@ def _project_context_fit_r4(conn, todo) -> InboxProjection:
 
 
 def _project_step_failure(conn, todo) -> InboxProjection:
-    return _project_plain(
+    return _base_projection(
         conn, todo, item_id=f"step_failure:{todo.object_id}",
-        inbox_kind="blocker")
+        inbox_kind="blocker", meta_extra=_failure_card_meta(conn, todo))
 
 
 def _project_sla_overdue(conn, todo) -> InboxProjection:
