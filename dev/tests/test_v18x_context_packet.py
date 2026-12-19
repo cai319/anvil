@@ -272,6 +272,65 @@ def test_verify_slice_gets_candidate_acceptance_and_agent_evidence(conn):
     assert "raw implementer" not in text
 
 
+def test_verify_slice_reads_candidate_and_evidence_from_dependencies(conn):
+    wid, slices, _cycle_id = _loop(conn)
+    build_id = slices["build"]
+    verify_id = slices["verify"]
+    shadow_candidate_version(
+        conn, workflow_id=wid, slice_id=build_id, kind="git",
+        ref="git:dependency123", created_at=now_iso())
+    shadow_agent_evidence(
+        conn, task_id="T1", workflow_id=wid, slice_id=build_id,
+        payload=[{"check": "dependency suite passed"}],
+        submitted_at=now_iso())
+    conn.commit()
+
+    packet = context_packet.build_context_packet(
+        conn, task_id="T1", workflow_id=wid, slice_id=verify_id,
+        role_slug="tester")
+
+    assert packet.address.address_type == context_packet.ADDRESS_VERIFY_SLICE
+    assert packet.missing_required == ()
+    names = _names(packet)
+    assert {"candidate_version", "acceptance_rules",
+            "agent_evidence", "prior_findings"} <= names
+    text = packet.render()
+    assert "git:dependency123" in text
+    assert "dependency suite passed" in text
+    assert build_id in text
+    assert "raw implementer" not in text
+
+
+def test_verify_slice_explains_absent_candidate_but_still_delivers(conn):
+    wid, slices, _cycle_id = _loop(conn)
+    build_id = slices["build"]
+    verify_id = slices["verify"]
+    shadow_agent_evidence(
+        conn, task_id="T1", workflow_id=wid, slice_id=build_id,
+        payload=[{"check": "evidence without immutable candidate"}],
+        submitted_at=now_iso())
+    conn.commit()
+
+    packet = context_packet.build_context_packet(
+        conn, task_id="T1", workflow_id=wid, slice_id=verify_id,
+        role_slug="tester")
+
+    assert packet.missing_required == ()
+    assert _block(packet, "candidate_version")["injected"] is True
+    text = packet.render()
+    assert "未提交不可变候选版本" in text
+    assert "evidence without immutable candidate" in text
+
+
+def test_verify_slice_still_blocks_without_any_evidence(conn):
+    wid, slices, _cycle_id = _loop(conn)
+    with pytest.raises(context_packet.MissingRequiredInput) as exc:
+        context_packet.build_context_packet(
+            conn, task_id="T1", workflow_id=wid,
+            slice_id=slices["verify"], role_slug="tester")
+    assert "agent_evidence" in exc.value.missing
+
+
 # ---- Task clarify / Reply Run --------------------------------------------
 
 
