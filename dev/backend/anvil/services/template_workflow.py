@@ -166,6 +166,7 @@ def _validate_and_compile(
     enforce_role_coverage: bool,
 ) -> tuple[dict, dict]:
     from . import clarification
+    from . import evidence_contract
     from . import workflow as workflow_service
     from .template_v2 import compile_template_v2, validate_template_v2
 
@@ -176,6 +177,8 @@ def _validate_and_compile(
         working = clarification.apply_confirmed_weight(
             conn, source_task, working)
     _reject_legacy_and_projection(working)
+    working = evidence_contract.normalize_definition_contracts(
+        working, template=True)
 
     issues = [issue for issue in validate_template_v2(working)
               if issue["severity"] == "error"]
@@ -204,6 +207,11 @@ def _validate_and_compile(
         "meeple_slots": _clone(working.get("meeple_slots") or []),
         "meeple_role_binding": dict(mapping),
     }
+
+    # #501: report structured Evidence Contract failures before generic brief
+    # coverage/verifier gates so the planner gets actionable contract errors.
+    evidence_contract.validate_definition_contracts(
+        conn, source_task, compiled, role_mapping=mapping)
 
     if source_task:
         workflow_service.reject_legacy_top_level_loop(

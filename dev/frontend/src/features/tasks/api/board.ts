@@ -3,6 +3,7 @@ import type { Schemas } from "../../../shared/api/http";
 import type { RevisionImpact } from "../../../shared/api/errors";
 import type { RoleSuggestionBlocker, RoleSuggestionOutcome } from "../../roles-runtime/api/roles";
 import type { Run } from "../../roles-runtime/api/runs";
+import type { EvidenceCoverageMatrix } from "../../../shared/domain/evidenceCoverage";
 
 /** 草案 loop 的 cycle 规格（legacy 预置或运行时读模型）。 */
 export interface BoardDraftCycleSpec {
@@ -36,6 +37,8 @@ export interface BoardDraftLogicalStep {
   gate?: boolean;
   reviewer?: string;
   subagent_hint?: boolean;
+  evidence_contract?: Record<string, unknown>;
+  verification_contract?: Record<string, unknown>;
 }
 
 export interface BoardDraftMeepleSlot {
@@ -61,6 +64,7 @@ export interface BoardDraft {
   template_mode?: boolean;
   meeple_role_binding?: Record<string, string>;
   meeple_slots?: BoardDraftMeepleSlot[];
+  evidence_coverage_matrix?: EvidenceCoverageMatrix | null;
   tree: {
     base_workflow_id?: string;
     base_execution_no?: number;
@@ -106,6 +110,8 @@ export interface BoardDraft {
       reviewer?: string;
       contract?: string;
       subagent_hint?: boolean;
+      evidence_contract?: Record<string, unknown>;
+      verification_contract?: Record<string, unknown>;
       max_rework?: number;
       split_plan_producer_step_id?: string;
       // step-level loop（schema_version=2）：审批页展示每个 cycle 的交付物/验收，

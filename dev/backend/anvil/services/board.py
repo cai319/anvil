@@ -227,6 +227,9 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
             clarification.enforce_plan_shape(conn, source_task, tree)
             # 展开 brief_refs 序号 → 验收原文并写回草案（D11），再跑覆盖与落点检查。
             tree = workflow_service.expand_brief_refs(conn, source_task, tree)
+            from . import evidence_contract as evidence_contract_service
+            evidence_contract_service.validate_definition_contracts(
+                conn, source_task, tree)
             workflow_service.enforce_brief_coverage(conn, source_task, tree)
             workflow_service.enforce_brief_verification(conn, source_task, tree)
         workflow_service.validate_definition(
@@ -257,7 +260,7 @@ def validate_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
             conn, source_task, include_unconsumed=(kind == "workflow"))
         if blockers:
             raise RoleSuggestionGateError(blockers)
-    return {
+    result = {
         "ok": True,
         "kind": kind,
         "definition_schema_version": (
@@ -265,6 +268,11 @@ def validate_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
             if kind == "workflow" and isinstance(prepared, dict) else None),
         "normalized_tree": prepared,
     }
+    if kind == "workflow" and isinstance(prepared, dict):
+        matrix = _matrix_for_tree(conn, prepared, source_task=source_task)
+        if matrix is not None:
+            result["evidence_coverage_matrix"] = matrix
+    return result
 
 
 def _pending_draft_rows(conn: sqlite3.Connection, *, source_task: str | None,
@@ -746,6 +754,9 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
         from . import clarification as clarification_service
         clarification_service.enforce_plan_shape(conn, source_task, tree)
         tree = workflow_service.expand_brief_refs(conn, source_task, tree)
+        from . import evidence_contract as evidence_contract_service
+        evidence_contract_service.validate_definition_contracts(
+            conn, source_task, tree)
         workflow_service.enforce_brief_coverage(conn, source_task, tree)
         workflow_service.enforce_brief_verification(conn, source_task, tree)
         workflow_service.validate_definition(conn, tree, task_id=source_task)
@@ -765,7 +776,24 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
     return get_draft(conn, did)  # type: ignore[return-value]
 
 
-def _decorate_draft(d: dict) -> dict:
+def _matrix_for_tree(conn: sqlite3.Connection | None, tree: dict,
+                     *, source_task: str | None = None) -> dict | None:
+    """Best-effort Evidence Coverage Matrix for draft approval display (#501)."""
+    if not isinstance(tree, dict):
+        return None
+    from . import evidence_contract, template_workflow
+    template = template_workflow.is_template_draft(tree)
+    mapping = (tree.get("meeple_role_binding")
+               if isinstance(tree.get("meeple_role_binding"), dict) else None)
+    try:
+        return evidence_contract.matrix_for_definition(
+            conn, source_task, tree, template=template,
+            role_mapping=mapping)
+    except Exception:  # noqa: BLE001——读模型降级不阻断草案读取
+        return None
+
+
+def _decorate_draft(d: dict, conn: sqlite3.Connection | None = None) -> dict:
     """Expose read-only Template/Meeple fields for template-layer drafts."""
     from . import template_workflow
     tree = d.get("tree") or {}
@@ -776,6 +804,10 @@ def _decorate_draft(d: dict) -> dict:
             dict(slot) for slot in (tree.get("meeple_slots") or [])
             if isinstance(slot, dict)
         ]
+    if (d.get("kind") or "tasks") == "workflow" and isinstance(tree, dict):
+        matrix = _matrix_for_tree(conn, tree, source_task=d.get("source_task"))
+        if matrix is not None:
+            d["evidence_coverage_matrix"] = matrix
     return d
 
 
@@ -785,7 +817,7 @@ def get_draft(conn: sqlite3.Connection, did: str) -> dict | None:
         return None
     d = dict(r)
     d["tree"] = jloads(d.get("tree_json"), {})  # 保留 tree_json（契约），另附解析后 tree
-    return _decorate_draft(d)
+    return _decorate_draft(d, conn)
 
 
 def list_drafts(conn: sqlite3.Connection, workspace_id: str | None = None,
@@ -805,7 +837,7 @@ def list_drafts(conn: sqlite3.Connection, workspace_id: str | None = None,
     for r in conn.execute(q, params):
         d = dict(r)
         d["tree"] = jloads(d.get("tree_json"), {})
-        _decorate_draft(d)
+        _decorate_draft(d, conn)
         kind = d.get("kind") or "tasks"
         if kind in ("workflow", "workflow_revision") and d.get("source_task"):
             d["role_suggestion_blockers"] = role_suggestion_blockers(
@@ -1367,6 +1399,11 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             # 审批是最后一道门：确认草案的出口准则仍覆盖已确认简报（人工可编辑草案）。
             # 放在任何副作用之前，避免门禁失败时留下半套绑定。
             approval_tree = workflow_service.expand_brief_refs(
+                conn, draft["source_task"], approval_tree)
+            # #501: contracts must be valid at the final human approval gate;
+            # the approved definition/hash snapshot includes them.
+            from . import evidence_contract as evidence_contract_service
+            evidence_contract_service.validate_for_approval(
                 conn, draft["source_task"], approval_tree)
             workflow_service.enforce_brief_coverage(
                 conn, draft["source_task"], approval_tree)

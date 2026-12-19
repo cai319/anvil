@@ -312,7 +312,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                           ? `（${d.tree.children.length} 个子任务）`
                           : ""}
                     </summary>
-                    <DraftWorkflowView tree={d.tree} />
+                    <DraftWorkflowView tree={d.tree} matrix={d.evidence_coverage_matrix} />
                     {d.tree?.feedback_rules?.length ? (
                       <div className="muted">反馈路径：{d.tree.feedback_rules.join("；")}</div>
                     ) : null}

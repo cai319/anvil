@@ -1,3 +1,5 @@
+import { EvidenceCoverageMatrixSection } from "./EvidenceCoverageMatrixSection";
+import type { EvidenceCoverageMatrix } from "../../../shared/domain/evidenceCoverage";
 import { CYCLE_TERM } from "../model/sliceModel";
 import { cyclePhaseOf } from "../model/workflowViewModel";
 import {
@@ -81,7 +83,12 @@ function LoopBody({ loop }: { loop: DraftLoopView }) {
 }
 
 /** 待审 workflow 草案的只读视图：任务审批页和模板工作台共用。 */
-export function DraftWorkflowView({ tree }: { tree: unknown }) {
+export function DraftWorkflowView({
+  tree, matrix,
+}: {
+  tree: unknown;
+  matrix?: EvidenceCoverageMatrix | null;
+}) {
   const steps = draftStepViews(tree);
   const note = draftSummaryNote(tree);
   const templateMode = isTemplateDraftTree(tree);
@@ -89,6 +96,7 @@ export function DraftWorkflowView({ tree }: { tree: unknown }) {
   return (
     <div className="draft-workflow-view">
       {note && <div className="muted" style={{ margin: "4px 0" }}>{note}</div>}
+      {matrix && <EvidenceCoverageMatrixSection matrix={matrix} />}
       {templateMode && (
         <div className="draft-meeple-binding" data-testid="draft-meeple-binding"
           style={{ margin: "4px 0 8px" }}>

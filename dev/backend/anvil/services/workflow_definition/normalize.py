@@ -17,13 +17,32 @@ from ._shared import (
     _hint_flag, _merge_unique, _slice_brief_refs, _validated_verifier,
     validate_loop_body_metadata_tree,
 )
-from .. import definition_contract
+from .. import definition_contract, evidence_contract
 from ._shared import (
     LOOP_HINT_PHASES, LOOP_V2_BODY_MAX, LOOP_V2_BODY_MIN, LOOP_V2_KINDS,
     LOOP_V2_MAX_CYCLES, LOOP_V2_MAX_DEPTH, LOOP_V2_MAX_EXPANDED_SLICES,
     LOOP_V2_MAX_TOP_LEVEL, REFACTOR_CYCLE_PHASES, SLICE_ID_RE,
     _LOOP_V2_DEFAULT_BODY, _LOOP_V2_DEFAULT_REWORK,
 )
+
+
+def _slice_evidence_fields(spec: dict | None, fallback: dict | None) -> dict:
+    """Evidence contract fields for a generated static-slice producer step."""
+    for source in (spec or {}, fallback or {}):
+        fields = evidence_contract.canonical_contract_fields(source)
+        if "evidence_contract" in fields:
+            return {"evidence_contract": fields["evidence_contract"]}
+    return {}
+
+
+def _slice_verification_fields(spec: dict | None,
+                               fallback: dict | None) -> dict:
+    """Verification contract fields for a generated static-slice verify step."""
+    for source in (spec or {}, fallback or {}):
+        fields = evidence_contract.canonical_contract_fields(source)
+        if "verification_contract" in fields:
+            return {"verification_contract": fields["verification_contract"]}
+    return {}
 
 
 def _expand_slices(definition: dict) -> dict:
@@ -181,6 +200,9 @@ def _expand_slices(definition: dict) -> dict:
                                   f"slice {base}.execute")) else 0,
                 # 交付契约：静态切片的声明挂在 execute step 上。
                 "deliverables": raw_execute.get("deliverables"),
+                # Evidence contract: per-execute declaration wins over the
+                # slice-level declaration; both are canonicalized.
+                **_slice_evidence_fields(raw_execute, raw_slice),
             })
             execute_ids.append(execute_id)
             declared_execute_steps.append({
@@ -211,6 +233,7 @@ def _expand_slices(definition: dict) -> dict:
             # 展开后运行期切片也能看到验收原文。
             "brief_refs": slice_refs,
             "subagent_hint": 1 if (slice_hint or _hint_flag(verify_spec.get("subagent_hint"), f"slice {base}.verify")) else 0,
+            **_slice_verification_fields(verify_spec, raw_slice),
         })
 
         fix_spec = raw_slice.get("fix") if isinstance(raw_slice.get("fix"), dict) else {}
@@ -232,6 +255,7 @@ def _expand_slices(definition: dict) -> dict:
             "entry": _entry_list(
                 fix_spec.get("entry"), where=f"slice {base}.fix"),
             "subagent_hint": 1 if (slice_hint or _hint_flag(fix_spec.get("subagent_hint"), f"slice {base}.fix")) else 0,
+            **_slice_evidence_fields(fix_spec, {}),
         })
 
         verify2_spec = (raw_slice.get("verify2")
@@ -750,13 +774,16 @@ def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
         # 避免把非法形状悄悄改写成看似合法的字符串/列表。
         validate_definition_shapes(definition)
         if definition.get("slices"):
-            return _expand_slices(definition)
-        return definition
+            definition = _expand_slices(definition)
+        return evidence_contract.normalize_definition_contracts(definition)
     if definition.get("steps") or definition.get("children"):
-        return normalize_definition_payload(definition)
+        return evidence_contract.normalize_definition_contracts(
+            normalize_definition_payload(definition))
     if definition.get("slices"):
-        return normalize_definition_payload(_expand_slices(definition))
-    return normalize_definition_payload(definition)
+        return evidence_contract.normalize_definition_contracts(
+            normalize_definition_payload(_expand_slices(definition)))
+    return evidence_contract.normalize_definition_contracts(
+        normalize_definition_payload(definition))
 
 
 def _iter_loop_body_specs(steps: list) -> list[dict]:

@@ -933,6 +933,11 @@ def validate_definition(conn: sqlite3.Connection, definition: dict, *,
     definition = normalize_definition(conn, definition)
     validate_accepts_task_definition(definition)
     reject_legacy_top_level_loop(conn, task_id, definition)
+    # #501: planning-time Evidence Contract hard validation (no-op for legacy
+    # definitions without contract fields).
+    from .. import evidence_contract
+    evidence_contract.validate_definition_contracts(
+        conn, task_id, definition)
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:

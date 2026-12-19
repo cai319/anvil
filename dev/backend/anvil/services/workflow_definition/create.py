@@ -276,6 +276,8 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     logical_definition = copy.deepcopy(
         definition.get("logical_definition") or definition)
     validate_accepts_task_definition(definition)
+    from .. import evidence_contract as _evidence_contract
+    _evidence_contract.validate_definition_contracts(conn, task_id, definition)
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:

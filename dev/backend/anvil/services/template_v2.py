@@ -10,7 +10,7 @@ import re
 
 from ..util import ConflictError
 from ..workflow_limits import UNLIMITED_REWORK
-from . import definition_contract
+from . import definition_contract, evidence_contract
 from .definition_contract import (
     DECISION_AUTHORITIES, DECISION_META_FIELDS, DECISION_OPTION_DECISIONS,
     RISK_LEVELS,
@@ -30,6 +30,8 @@ LOOP_HEADER_FORBIDDEN_FIELDS = (
     "gate", "verifier_meeple", "reviewer_meeple", "on_reject", "max_rework",
     "decision_authority", "risk_level", "reversible", "decision_question",
     "decision_options", "escalate", "evidence_required",
+    "evidence_contract", "verification_contract", "evidence_requirements",
+    "candidate_policy",
 )
 FORBIDDEN_KEYS = {
     "role_slots", "role_slot", "role_slug", "role", "execute_role",
@@ -158,6 +160,30 @@ def _decision_meta_issues(node: dict, issues: list, *, node_id: str,
         issues.append(_issue(
             item["severity"], item["code"], item["message"],
             node_id=issue_node_id))
+
+
+def _contract_issues(node: dict, issues: list, *, node_id: str,
+                     slots: dict[str, dict] | None = None) -> None:
+    """Adapter: EvidenceContract shape issues -> template_v2 issue dicts."""
+    if not evidence_contract.tree_has_contract_fields(node):
+        return
+    label = f"步骤 {node_id}"
+    for item in evidence_contract.contract_shape_issues(
+            node, label=label, template=True):
+        issues.append(_issue(
+            "error", item.get("code") or "invalid_contract",
+            item.get("message") or f"{label} 的 evidence contract 非法",
+            node_id=node_id))
+    vc = evidence_contract.canonical_contract_fields(node).get(
+        "verification_contract")
+    if isinstance(vc, dict) and slots is not None:
+        meeple = str(vc.get("verifier_meeple") or "").strip()
+        if meeple and meeple not in slots:
+            issues.append(_issue(
+                "error", "unknown_meeple_ref",
+                f"步骤 {node_id} 的 verification_contract.verifier_meeple "
+                f"引用未知 Meeple {meeple}",
+                node_id=node_id, slot_key=meeple))
 
 
 def _validate_decision_edges(node: dict, issues: list, *, node_id: str,
@@ -306,6 +332,7 @@ def validate_template_v2(definition: dict) -> list[dict]:
                                   executor=slot)
             _decision_meta_issues(raw, issues, node_id=sid,
                                   is_decision=kind == "decision")
+            _contract_issues(raw, issues, node_id=sid, slots=slots)
             _text_list(raw.get("entry"), field="entry", issues=issues, node_id=sid)
             _text_list(raw.get("acceptance"), field="acceptance", issues=issues,
                        node_id=sid)
@@ -432,6 +459,8 @@ def validate_template_v2(definition: dict) -> list[dict]:
                     is_decision=logical_kind == "decision",
                     node_kind="Logical Step", in_loop_body=True,
                     loop_owner_id=sid)
+                _contract_issues(logical, issues, node_id=f"{sid}.{lid}",
+                                 slots=slots)
                 _text_list(logical.get("entry"), field="entry", issues=issues,
                            node_id=f"{sid}.{lid}")
                 _text_list(logical.get("acceptance"), field="acceptance",
@@ -446,6 +475,31 @@ def validate_template_v2(definition: dict) -> list[dict]:
                         f"Logical Step {sid}.{lid} 的 on_reject 只用于 decision",
                         node_id=sid))
     return issues
+
+
+def _copy_read_contract_fields(target: dict, raw: dict) -> None:
+    fields = evidence_contract.canonical_contract_fields(raw)
+    for key in ("evidence_contract", "verification_contract"):
+        if key in fields:
+            target[key] = _clone_json(fields[key])
+
+
+def _copy_template_contract_fields(node: dict, raw: dict,
+                                   mapper: "_MeepleMapper", *,
+                                   where: str, node_role: str) -> None:
+    """Carry evidence/verification contracts into a v2 Template node."""
+    fields = evidence_contract.canonical_contract_fields(raw)
+    if "evidence_contract" in fields:
+        node["evidence_contract"] = _clone_json(fields["evidence_contract"])
+    if "verification_contract" in fields:
+        vc = _clone_json(fields["verification_contract"])
+        if isinstance(vc, dict):
+            legacy_role = str(vc.pop("verifier_role", "") or "").strip()
+            vc.pop("verifier_meeple", None)
+            if legacy_role and not node.get("verifier_meeple") and legacy_role != node_role:
+                node["verifier_meeple"] = mapper.key_for(
+                    legacy_role, where=f"{where} 的 verification verifier")
+        node["verification_contract"] = vc
 
 
 def _decision_meta_out(node: dict) -> dict:
@@ -544,7 +598,9 @@ def declared_meeple_keys(definition: dict) -> list[str]:
 
 
 def _copy_work_node_fields(target: dict, raw: dict, *,
-                           allow_deliverables: bool = True) -> None:
+                           allow_deliverables: bool = True,
+                           mapping: dict[str, str] | None = None,
+                           role: str | None = None) -> None:
     """Carry template work content into the compiled concrete node."""
     instructions = raw.get("instructions")
     if isinstance(instructions, str) and instructions.strip():
@@ -557,6 +613,26 @@ def _copy_work_node_fields(target: dict, raw: dict, *,
             target[field] = _clone_json(raw[field])
     if allow_deliverables and raw.get("deliverables") is not None:
         target["deliverables"] = _clone_json(raw["deliverables"])
+    contract_fields = evidence_contract.canonical_contract_fields(raw)
+    if "evidence_contract" in contract_fields:
+        ec = contract_fields["evidence_contract"]
+        if isinstance(ec, dict):
+            ec.setdefault("contract_version",
+                          evidence_contract.CONTRACT_VERSION)
+        target["evidence_contract"] = ec
+    if "verification_contract" in contract_fields:
+        vc = contract_fields["verification_contract"]
+        if isinstance(vc, dict):
+            vc.setdefault("contract_version",
+                          evidence_contract.CONTRACT_VERSION)
+            meeple = str(vc.get("verifier_meeple")
+                         or raw.get("verifier_meeple") or "").strip()
+            if not str(vc.get("verifier_role") or "").strip() and meeple:
+                bound = (mapping or {}).get(meeple)
+                if bound:
+                    vc["verifier_role"] = bound
+            vc.pop("verifier_meeple", None)
+        target["verification_contract"] = vc
 
 
 def _clone_json(value):
@@ -605,7 +681,8 @@ def compile_template_v2(definition: dict,
         }
         if kind in ("flat", "split_plan", "decision"):
             base["role"] = mapping[str(raw["meeple_slot"])]
-            _copy_work_node_fields(base, raw)
+            _copy_work_node_fields(base, raw, mapping=mapping,
+                                   role=base["role"])
             if kind == "split_plan":
                 base["kind"] = "plan_slices"
             elif kind == "decision":
@@ -643,7 +720,8 @@ def compile_template_v2(definition: dict,
                 "depends_on": list(logical.get("depends_on") or []),
                 "subagent_hint": bool(logical.get("subagent_hint")),
             }
-            _copy_work_node_fields(item, logical)
+            _copy_work_node_fields(item, logical, mapping=mapping,
+                                   role=role)
             if logical.get("gate") is True:
                 item["gate"] = True
             verifier = _verifier_role(logical, mapping)
@@ -750,6 +828,7 @@ def template_read_model(definition: dict) -> dict:
             "logical_steps": [],
         }
         item.update(_decision_meta_out(raw))
+        _copy_read_contract_fields(item, raw)
         loop = raw.get("loop")
         if isinstance(loop, dict):
             item["loop_key"] = loop.get("loop_key")
@@ -773,6 +852,7 @@ def template_read_model(definition: dict) -> dict:
                     "acceptance": list(logical.get("acceptance") or []),
                 }
                 logical_item.update(_decision_meta_out(logical))
+                _copy_read_contract_fields(logical_item, logical)
                 logical_items.append(logical_item)
             item["logical_steps"] = logical_items
         steps.append(item)
@@ -1239,6 +1319,9 @@ def _convert_logical(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
         node["subagent_hint"] = bool(raw.get("subagent_hint"))
     _apply_review(node, raw, mapper, where=where)
     _copy_decision_meta(node, raw, kind=kind)
+    _copy_template_contract_fields(
+        node, raw, mapper, where=where,
+        node_role=str(raw.get("role") or raw.get("role_slug") or "").strip())
     if kind == "decision":
         _ensure_decision_edges(
             node, raw, prior_id=prior_id, warnings=warnings, where=where)
@@ -1357,6 +1440,9 @@ def _convert_step(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
         node["subagent_hint"] = bool(raw.get("subagent_hint"))
     _apply_review(node, raw, mapper, where=f"步骤 {sid}")
     _copy_decision_meta(node, raw, kind=kind)
+    _copy_template_contract_fields(
+        node, raw, mapper, where=f"步骤 {sid}",
+        node_role=str(raw.get("role") or raw.get("role_slug") or "").strip())
     if kind == "decision":
         _ensure_decision_edges(
             node, raw, prior_id=prior_id, warnings=warnings,

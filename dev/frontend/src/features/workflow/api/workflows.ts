@@ -520,6 +520,7 @@ interface PlanReview {
   brief: { present: boolean; acceptance_count: number; non_goals: string[] };
   slices: PlanSliceRow[];
   coverage: PlanCoverageRow[];
+  evidence_coverage_matrix?: import("../../../shared/domain/evidenceCoverage").EvidenceCoverageMatrix | null;
   manual_estimate: PlanManualEstimate;
   enabling: PlanEnablingSlice[];
   non_goal_conflicts: PlanNonGoalConflict[];
