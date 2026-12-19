@@ -350,8 +350,8 @@ Slice 冷包的字符数、估算 token 数（`memory_tiers.estimate_tokens`）�
 
 | 指标 | 基线（#483 优化前） | 约定目标 | gate 键 |
 |---|---|---|---|
-| `packet_chars` mean | 538.45 chars | ≤ 565.0（≤ +5%） | `packet_size` |
-| `packet_tokens` mean | 196.9 tokens | ≤ 206.5（≤ +5%） | `token_cost` |
+| `packet_chars` mean | 943.7 chars | ≤ 990.8（≤ +5%） | `packet_size` |
+| `packet_tokens` mean | 366.45 tokens | ≤ 384.7（≤ +5%） | `token_cost` |
 | `assembly_queries` mean | 82.0 SQL/packet | ≤ 53.0（≥ 35% 更少） | `assembly_queries` |
 | `cold_packet` p95 | 0.635 ms（#492 基线） | ≤ 25 ms 硬预算或 ≤1.10× 基线 | `assembly_time` |
 
@@ -360,7 +360,9 @@ Slice 冷包的字符数、估算 token 数（`memory_tiers.estimate_tokens`）�
 `context_packet.comparison` 给出比值与查询数下降百分比。字符/token/查询数是
 确定性的，故门禁严格；冷包耗时遵循 spec Appendix I（硬预算或 ≤1.10× 基线）。
 本地实测（2026-12-18）查询数从 82.0 降至 48.75（-40.6%），冷包 p95 从
-0.73 ms 降至 0.60 ms；包大小与 token 成本保持不变。
+0.73 ms 降至 0.60 ms；包大小与 token 成本保持不变。#503 为每个 Slice 增加
+必需证据契约块后，200-Slice fixture 的确定性基线更新为 943.7 chars / 366.45
+tokens（仍按 +5% 上限门禁）。
 
 运行：
 

@@ -101,6 +101,15 @@ async def _task(client, tid: str) -> None:
     assert r.status_code in (200, 201), r.text
 
 
+def _evidence(tid: str) -> list[dict]:
+    from anvil.services import task_workspace
+    ref = ".anvil/evidence.md"
+    target = task_workspace.path_for(tid) / ref
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("evidence", encoding="utf-8")
+    return [{"kind": "file", "ref": ref}]
+
+
 def _scheduler_advance(app) -> None:
     conn = open_conn(app.state.db_path)
     try:
@@ -206,6 +215,7 @@ async def test_loop_slices_run_serially_and_header_completes(client, app):
         "implement": "developer",
         "test": "tester",
     }
+    evidence = _evidence("T-LOOP-RUN")
     for step_id in expected:
         _scheduler_advance(app)
         body = await _slices(client, wf["id"])
@@ -215,7 +225,7 @@ async def test_loop_slices_run_serially_and_header_completes(client, app):
         r = await client.post(
             f"/api/v1/workflows/{wf['id']}/steps/{step_id}/submit",
             headers=auth_headers(roles[body_step]),
-            json={"summary": f"{step_id} 完成"})
+            json={"summary": f"{step_id} 完成", "evidence": evidence})
         assert r.status_code == 200, r.text
 
     # 所有 slice 完成后：header 聚合完成，workflow done。
@@ -309,6 +319,7 @@ async def test_v2_default_body_scheduler_advances_cycles_in_dependency_order(
     wf = _create_workflow(app, "T-V2-RUN", V2_DELIVERY)
     roles = {"implement": "developer", "verify": "tester",
              "fix": "developer", "decide": "pm"}
+    evidence = _evidence("T-V2-RUN")
 
     async def _running() -> list[str]:
         body = await _slices(client, wf["id"])
@@ -328,7 +339,8 @@ async def test_v2_default_body_scheduler_advances_cycles_in_dependency_order(
                 r = await client.post(
                     f"/api/v1/workflows/{wf['id']}/steps/{step_id}/submit",
                     headers=auth_headers(roles[body_step]),
-                    json={"summary": f"{step_id} 完成"})
+                    json={"summary": f"{step_id} 完成",
+                          "evidence": evidence})
             assert r.status_code == 200, r.text
 
     _scheduler_advance(app)

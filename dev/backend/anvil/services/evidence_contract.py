@@ -2868,3 +2868,820 @@ def materialize_slice_evidence_contract(
         "verification_contract": verification,
         "lineage": lineage,
     }
+
+
+# ---- #503: runtime Slice contract resolution, compat topology and checks ---
+
+_LOOP_VERIFY_WORDS = ("verify", "verification", "repair", "fix", "验证", "修复", "复验")
+_FLAT_VERIFY_WORDS = ("verify", "verification", "验证", "复验", "review")
+
+
+def _raw_slice_projection(row: dict | None) -> dict | None:
+    if not isinstance(row, dict):
+        return None
+    raw = row.get("slice_evidence_contract")
+    if isinstance(raw, dict):
+        return raw
+    raw_json = row.get("slice_evidence_contract_json")
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _projection_block(parsed: dict, template_parsed: dict, *, workflow_id: str,
+                      slice_id: str, loop_item_id: str | None,
+                      loop_step_id: str | None, cycle_key: str | None,
+                      logical_step_id: str) -> dict:
+    requirements: list[dict] = []
+    for req in parsed["requirements"]:
+        kinds = list(req.get("kinds") or [])
+        requirements.append({
+            "id": req.get("id") or "",
+            "kind": kinds[0] if kinds else "",
+            "kinds": kinds,
+            "description": req.get("description") or "",
+            "acceptance_refs": copy.deepcopy(req.get("acceptance_refs") or []),
+            "deliverables": list(req.get("deliverables") or []),
+        })
+    policy = None
+    if isinstance(parsed.get("candidate_policy"), dict):
+        policy = _policy_semantic(parsed["candidate_policy"])
+    verification = None
+    if isinstance(parsed.get("verification"), dict):
+        info = parsed["verification"]
+        verification = {
+            "contract_version": CONTRACT_VERSION,
+            "required_evidence_refs": [
+                {"step_id": ref["step_id"],
+                 "requirement_id": ref["requirement_id"]}
+                for ref in (info.get("required_evidence_refs") or [])
+            ],
+            "acceptance_refs": copy.deepcopy(
+                info.get("acceptance_refs") or []),
+            "acceptance_refs_present": bool(
+                info.get("acceptance_refs_present")),
+            "method": info.get("method") or "",
+            "verifier_role": info.get("verifier_role"),
+        }
+    template_reqs = {
+        req["id"]: req for req in template_parsed["requirements"]
+        if req.get("id")
+    }
+    resolved_by_id = {req["id"]: req for req in parsed["requirements"]}
+    inherited = [rid for rid in template_reqs if rid in resolved_by_id]
+    added = [req["id"] for req in parsed["requirements"]
+             if req["id"] not in template_reqs]
+    refined = [
+        rid for rid in inherited
+        if _requirement_semantic(template_reqs[rid])
+        != _requirement_semantic(resolved_by_id[rid])
+    ]
+    template_policy = _policy_semantic(template_parsed.get("candidate_policy"))
+    template_vc = _verification_semantic(template_parsed.get("verification"))
+    current_vc = _verification_semantic(parsed.get("verification"))
+    policy_changed = policy != template_policy
+    verification_changed = current_vc != template_vc
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "workflow_id": workflow_id,
+        "slice_id": slice_id or None,
+        "loop_item_id": loop_item_id or None,
+        "loop_step_id": loop_step_id or None,
+        "cycle_key": cycle_key or "",
+        "logical_step_id": logical_step_id or slice_id,
+        "evidence_required": bool(requirements),
+        "requirements": requirements,
+        "candidate_policy": policy,
+        "verification_contract": verification,
+        "step_deliverables": list(parsed.get("step_deliverables") or []),
+        "lineage": {
+            "template_step_id": loop_step_id or None,
+            "template_logical_step_id": logical_step_id or slice_id,
+            "inherited_requirement_ids": inherited,
+            "added_requirement_ids": added,
+            "refined_requirement_ids": refined,
+            "cycle_refined": bool(
+                added or refined or policy_changed or verification_changed),
+        },
+    }
+
+
+def materialize_flat_slice_contract(node: dict | None, *, workflow_id: str = "",
+                                    slice_id: str = "") -> dict | None:
+    """Build the materialized execution projection for a flat/static Slice."""
+    if not isinstance(node, dict):
+        return None
+    parsed = parse_node_contract(node, label=f"slice {slice_id}")
+    if parsed["issues"]:
+        return None
+    if not parsed["has_evidence"] and not parsed["has_verification"]:
+        return None
+    template_parsed = parse_node_contract(node, label=f"slice {slice_id}")
+    return _projection_block(
+        parsed, template_parsed, workflow_id=workflow_id, slice_id=slice_id,
+        loop_item_id=None, loop_step_id=None, cycle_key=None,
+        logical_step_id=slice_id)
+
+
+def row_looks_like_verifier(row: dict | None) -> bool:
+    """Whether a workflow_slices row is a verify/verifier Slice.
+
+    Structured contracts take precedence (verification_contract => verify,
+    evidence_contract requirements => producer). Legacy rows fall back to the
+    historical verifier_role / naming heuristic.
+    """
+    if not isinstance(row, dict):
+        return False
+    kind = str(row.get("kind") or "task")
+    slice_kind = str(row.get("slice_kind") or "flat")
+    if kind in ("decision", "plan_slices", "split_plan") or slice_kind in (
+            "decision_gate", "split_plan", "loop_header"):
+        return False
+    projection = _raw_slice_projection(row)
+    if isinstance(projection, dict):
+        if isinstance(projection.get("verification_contract"), dict):
+            return True
+        if projection.get("requirements"):
+            return False
+    logical = str(row.get("logical_step_id") or "").lower()
+    title = str(row.get("title") or "").lower()
+    slice_id = str(row.get("slice_id") or row.get("step_id") or "").lower()
+    text = " ".join((logical, title, slice_id))
+    if slice_kind == "loop_slice":
+        if str(row.get("verifier_role") or row.get("reviewer") or "").strip():
+            return True
+        return any(word in text for word in _LOOP_VERIFY_WORDS)
+    if slice_kind == "flat":
+        return any(word in text for word in _FLAT_VERIFY_WORDS)
+    return False
+
+
+def _definition_nodes_by_id(definition: dict | None) -> dict[str, dict]:
+    index: dict[str, dict] = {}
+
+    def walk(items: Any) -> None:
+        if not isinstance(items, list):
+            return
+        for node in items:
+            if not isinstance(node, dict):
+                continue
+            sid = str(node.get("step_id") or node.get("logical_step_id")
+                      or node.get("id") or "").strip()
+            if sid:
+                index.setdefault(sid, node)
+            loop = node.get("loop")
+            if isinstance(loop, dict):
+                walk(loop.get("body"))
+
+    if isinstance(definition, dict):
+        walk(definition.get("steps") or definition.get("children") or [])
+        walk(definition.get("slices"))
+    return index
+
+
+def _slice_rows_for_topology(conn: sqlite3.Connection,
+                             workflow_id: str) -> list[dict]:
+    rows: list[dict] = []
+    try:
+        slice_rows = conn.execute(
+            "SELECT * FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
+            (workflow_id,)).fetchall()
+    except sqlite3.OperationalError:
+        slice_rows = []
+    for raw in slice_rows:
+        d = dict(raw)
+        sid = str(d.get("slice_id") or d.get("step_id") or "")
+        if not sid:
+            continue
+        d = dict(d)
+        d["slice_id"] = sid
+        d["step_id"] = sid
+        d["logical_step_id"] = d.get("logical_step_id") or d.get("body_step_id")
+        d["verifier_role"] = d.get("verifier_role") or d.get("reviewer")
+        d["reviewer"] = d.get("reviewer") or d.get("verifier_role")
+        d["depends_on"] = _list_json(d.get("depends_on_json"))
+        d["acceptance"] = _list_json(d.get("acceptance_json"))
+        d["deliverables_declared"] = _list_json(d.get("deliverables_json"))
+        d["slice_evidence_contract"] = _raw_slice_projection(d)
+        rows.append(d)
+    if rows:
+        return rows
+    try:
+        legacy = conn.execute(
+            "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
+            (workflow_id,)).fetchall()
+    except sqlite3.OperationalError:
+        legacy = []
+    for raw in legacy:
+        d = dict(raw)
+        if str(d.get("slice_kind") or "") == "loop_header":
+            continue
+        sid = str(d.get("step_id") or "")
+        if not sid:
+            continue
+        d["slice_id"] = sid
+        d["logical_step_id"] = d.get("logical_step_id") or d.get("body_step_id")
+        d["verifier_role"] = d.get("verifier_role") or d.get("reviewer")
+        d["reviewer"] = d.get("reviewer") or d.get("verifier_role")
+        d["depends_on"] = _list_json(d.get("depends_on_json"))
+        d["acceptance"] = _list_json(d.get("acceptance_json"))
+        d["deliverables_declared"] = _list_json(d.get("deliverables_json"))
+        d["slice_evidence_contract"] = _raw_slice_projection(d)
+        rows.append(d)
+    return rows
+
+
+def _list_json(value: Any) -> list:
+    if isinstance(value, list):
+        return list(value)
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        return []
+    return list(parsed) if isinstance(parsed, list) else []
+
+
+def _deliverable_refs_from_declarations(raw: Any) -> list[str]:
+    refs: list[str] = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, str):
+            text = item.strip()
+        elif isinstance(item, dict):
+            text = str(item.get("ref") or item.get("path") or "").strip()
+        else:
+            text = ""
+        if text and text not in refs:
+            refs.append(text)
+    return refs
+
+
+def _is_synthetic_scope_row(row: dict) -> bool:
+    sid = str(row.get("slice_id") or "")
+    logical = str(row.get("logical_step_id") or "")
+    title = str(row.get("title") or "")
+    return bool(
+        sid.endswith(".scope") or logical == "scope"
+        or (str(row.get("slice_kind") or "") == "flat"
+            and "切片范围" in title))
+
+
+def _row_ancestors(row: dict, by_id: dict[str, dict]) -> set[str]:
+    found: set[str] = set()
+    stack = list(row.get("depends_on") or [])
+    while stack:
+        current = str(stack.pop())
+        if current in found or current not in by_id:
+            continue
+        found.add(current)
+        stack.extend(by_id[current].get("depends_on") or [])
+    return found
+
+
+def _topology_roles(rows: list[dict]) -> tuple[
+        set[str], dict[str, list[str]], dict[str, set[str]]]:
+    """Return (verify slice ids, producer -> consumers, verify -> ancestors)."""
+    by_id = {str(r["slice_id"]): r for r in rows}
+    verify_ids: set[str] = set()
+    ancestors_by_verify: dict[str, set[str]] = {}
+    consumers: dict[str, list[str]] = {}
+    for row in rows:
+        sid = str(row["slice_id"])
+        projection = row.get("slice_evidence_contract")
+        looks = row_looks_like_verifier(row)
+        if not looks and isinstance(projection, dict) and isinstance(
+                projection.get("verification_contract"), dict):
+            looks = True
+        if looks:
+            verify_ids.add(sid)
+            ancestors = _row_ancestors(row, by_id)
+            ancestors_by_verify[sid] = ancestors
+            for ancestor in ancestors:
+                producer = by_id.get(ancestor)
+                if producer is None:
+                    continue
+                if ancestor in verify_ids:
+                    continue
+                if str(producer.get("kind") or "task") in (
+                        "decision", "plan_slices", "split_plan"):
+                    continue
+                if _is_synthetic_scope_row(producer):
+                    continue
+                if row_looks_like_verifier(producer):
+                    continue
+                bucket = consumers.setdefault(ancestor, [])
+                if sid not in bucket:
+                    bucket.append(sid)
+    return verify_ids, consumers, ancestors_by_verify
+
+
+def _resolve_ref_slice(token: str, *, verify_row: dict, rows: list[dict],
+                       ancestors: set[str]) -> dict | None:
+    token = str(token or "").strip()
+    if not token:
+        return None
+    by_id = {str(r["slice_id"]): r for r in rows}
+    if token in by_id and token != verify_row.get("slice_id"):
+        return by_id[token]
+    cycle_id = verify_row.get("cycle_id")
+    logical_matches = [
+        r for r in rows
+        if str(r.get("logical_step_id") or "") == token
+        and str(r["slice_id"]) != str(verify_row.get("slice_id"))
+        and (not cycle_id or r.get("cycle_id") == cycle_id)
+    ]
+    if logical_matches:
+        return logical_matches[0]
+    prefix_matches = [
+        r for r in rows
+        if (str(r["slice_id"]).startswith(token + ".")
+            or str(r["slice_id"]).endswith("." + token))
+        and str(r["slice_id"]) != str(verify_row.get("slice_id"))
+        and not row_looks_like_verifier(r)
+        and (not cycle_id or r.get("cycle_id") in (cycle_id, None))
+    ]
+    if prefix_matches:
+        for item in prefix_matches:
+            if str(item["slice_id"]) in ancestors:
+                return item
+        return prefix_matches[0]
+    return None
+
+
+def acceptance_contract_binding(conn: sqlite3.Connection, workflow_id: str,
+                                slice_id: str | None) -> dict:
+    """Contract references bound into engine Acceptance Evidence details."""
+    if not slice_id:
+        return {}
+    try:
+        contract = runtime_slice_contract(conn, workflow_id, slice_id)
+    except Exception:  # noqa: BLE001 — binding is best-effort metadata
+        return {}
+    if not isinstance(contract, dict) or contract.get("missing_structured"):
+        return {}
+    refs: dict[str, Any] = {
+        "origin": contract.get("origin"),
+        "requirement_ids": [
+            item.get("id") for item in (contract.get("requirements") or [])
+            if item.get("id")],
+        "consumers": list(contract.get("consumers") or []),
+    }
+    if isinstance(contract.get("verification_contract"), dict):
+        refs["verification_contract"] = copy.deepcopy(
+            contract["verification_contract"])
+    if isinstance(contract.get("candidate_policy"), dict):
+        refs["candidate_policy"] = copy.deepcopy(
+            contract["candidate_policy"])
+    out: dict[str, Any] = {"contract_refs": refs}
+    if contract.get("contract_hash"):
+        out["contract_hash"] = contract["contract_hash"]
+    return out
+
+
+def runtime_slice_contract(conn: sqlite3.Connection, workflow_id: str,
+                           slice_id: str | None) -> dict | None:
+    """Resolve the effective runtime Slice Evidence/Verification Contract.
+
+    Structured contracts come from the persisted execution projection (#502) or
+    the approved definition (flat slices). Legacy slices without any structured
+    contract derive a minimal compatibility contract from dependency topology
+    (never written back to the historical definition).
+    """
+    if not workflow_id or not slice_id:
+        return None
+    try:
+        wf_row = conn.execute(
+            "SELECT definition_json FROM workflows WHERE id=?",
+            (workflow_id,)).fetchone()
+    except sqlite3.OperationalError:
+        wf_row = None
+    definition = {}
+    if wf_row is not None and wf_row["definition_json"]:
+        try:
+            parsed_def = json.loads(wf_row["definition_json"])
+        except (TypeError, ValueError):
+            parsed_def = {}
+        if isinstance(parsed_def, dict):
+            definition = parsed_def
+    rows = _slice_rows_for_topology(conn, workflow_id)
+    by_id = {str(r["slice_id"]): r for r in rows}
+    row = by_id.get(str(slice_id))
+    if row is None:
+        return None
+    contract_tree = tree_has_contract_fields(definition)
+    definition_nodes = _definition_nodes_by_id(definition)
+    verify_ids, consumers_map, ancestors_by_verify = _topology_roles(rows)
+    sid = str(row["slice_id"])
+    is_verify = sid in verify_ids or row_looks_like_verifier(row)
+    consumers = list(consumers_map.get(sid) or [])
+    projection = row.get("slice_evidence_contract")
+    origin = "slice_projection"
+    if not isinstance(projection, dict):
+        node = definition_nodes.get(sid)
+        if node is None and row.get("logical_step_id"):
+            node = definition_nodes.get(str(row["logical_step_id"]))
+        if isinstance(node, dict) and _node_has_contract_fields(node):
+            projection = materialize_flat_slice_contract(
+                node, workflow_id=workflow_id, slice_id=sid)
+            origin = "definition"
+    if isinstance(projection, dict):
+        out = copy.deepcopy(projection)
+        out["origin"] = origin
+        out["compat"] = False
+        out["missing_structured"] = False
+        out["is_verify"] = bool(
+            isinstance(out.get("verification_contract"), dict) or is_verify)
+        out["consumers"] = consumers
+        step_deliverables = list(out.get("step_deliverables") or [])
+        for ref in _deliverable_refs_from_declarations(
+                row.get("deliverables_declared")):
+            if ref not in step_deliverables:
+                step_deliverables.append(ref)
+        out["step_deliverables"] = step_deliverables
+        out["contract_hash"] = out.get("contract_hash") or contract_hash(out)
+        out["expected_evidence"] = _resolve_expected_evidence(
+            out, row, rows, ancestors_by_verify.get(sid) or set(),
+            workflow_id=workflow_id, definition_nodes=definition_nodes,
+            definition=definition)
+        return out
+
+    # No structured contract found for this Slice.
+    non_producer = bool(
+        str(row.get("kind") or "task") in (
+            "decision", "plan_slices", "split_plan")
+        or str(row.get("slice_kind") or "") in (
+            "decision_gate", "split_plan", "loop_header")
+        or _is_synthetic_scope_row(row))
+    if contract_tree and non_producer:
+        return {
+            "slice_id": sid,
+            "origin": "non_producer",
+            "compat": False,
+            "missing_structured": False,
+            "is_verify": False,
+            "requirements": [],
+            "candidate_policy": None,
+            "verification_contract": None,
+            "step_deliverables": [],
+            "consumers": [],
+            "expected_evidence": [],
+            "contract_hash": None,
+        }
+    if contract_tree and (is_verify or consumers):
+        return {
+            "slice_id": sid,
+            "origin": "missing_structured",
+            "compat": False,
+            "missing_structured": True,
+            "is_verify": is_verify,
+            "requirements": [],
+            "candidate_policy": None,
+            "verification_contract": None,
+            "step_deliverables": [],
+            "consumers": consumers,
+            "expected_evidence": [],
+            "contract_hash": None,
+        }
+
+    # Legacy topology-derived compatibility contract (execution projection only).
+    declared_deliverables = _deliverable_refs_from_declarations(
+        row.get("deliverables_declared"))
+    compat_required = bool(consumers)
+    requirements: list[dict] = []
+    if compat_required and not is_verify:
+        requirements.append({
+            "id": "E1",
+            "kind": "file",
+            "kinds": list(EVIDENCE_KINDS),
+            "description": (
+                "提交真实可解析的 Agent Evidence（文件/产物/任务/URL），"
+                "覆盖本 Slice 的验收标准并提供可复现依据"),
+            "acceptance_refs": list(row.get("acceptance") or []) or ["验收"],
+            "deliverables": list(declared_deliverables),
+        })
+    policy = None
+    if consumers and not is_verify:
+        policy = {
+            "required": True,
+            "allowed_kinds": list(CANDIDATE_KINDS),
+            "preferred_kind": "manifest" if len(declared_deliverables) > 1
+            else "artifact",
+            "source": "deliverables" if declared_deliverables else "evidence",
+        }
+    verification = None
+    if is_verify:
+        upstream = []
+        ancestors = ancestors_by_verify.get(sid) or _row_ancestors(row, by_id)
+        for ancestor in sorted(
+                ancestors,
+                key=lambda item: next(
+                    (i for i, r in enumerate(rows) if r["slice_id"] == item),
+                    len(rows))):
+            producer = by_id.get(ancestor)
+            if producer is None or row_looks_like_verifier(producer):
+                continue
+            if str(producer.get("kind") or "task") in (
+                    "decision", "plan_slices", "split_plan"):
+                continue
+            if _is_synthetic_scope_row(producer):
+                continue
+            upstream.append(producer)
+        verification = {
+            "contract_version": CONTRACT_VERSION,
+            "required_evidence_refs": [
+                {"step_id": str(p["slice_id"]), "requirement_id": "E1"}
+                for p in upstream
+            ],
+            "acceptance_refs": list(row.get("acceptance") or []),
+            "acceptance_refs_present": bool(row.get("acceptance")),
+            "method": "逐项核对上游真实 Agent Evidence、交付物与不可变 Candidate，并独立复现验收标准",
+            "verifier_role": (str(row.get("verifier_role") or "").strip()
+                              or None),
+        }
+    out = {
+        "contract_version": CONTRACT_VERSION,
+        "workflow_id": workflow_id,
+        "slice_id": sid,
+        "loop_item_id": row.get("loop_item_id"),
+        "cycle_key": row.get("cycle_key") or "",
+        "logical_step_id": row.get("logical_step_id") or sid,
+        "evidence_required": bool(requirements),
+        "requirements": requirements,
+        "candidate_policy": policy,
+        "verification_contract": verification,
+        "step_deliverables": list(declared_deliverables),
+        "origin": "legacy_topology",
+        "compat": True,
+        "missing_structured": False,
+        "is_verify": is_verify,
+        "consumers": consumers,
+        "lineage": {
+            "template_step_id": None,
+            "template_logical_step_id": row.get("logical_step_id") or sid,
+            "inherited_requirement_ids": [],
+            "added_requirement_ids": ["E1"] if requirements else [],
+            "refined_requirement_ids": [],
+            "cycle_refined": False,
+            "compat": True,
+        },
+    }
+    out["contract_hash"] = contract_hash({
+        key: out[key] for key in (
+            "requirements", "candidate_policy", "verification_contract")
+    })
+    out["expected_evidence"] = _resolve_expected_evidence(
+        out, row, rows, ancestors_by_verify.get(sid) or set(),
+        workflow_id=workflow_id, definition_nodes=definition_nodes,
+        definition=definition)
+    return out
+
+
+def _resolve_expected_evidence(contract: dict, verify_row: dict,
+                               rows: list[dict], ancestors: set[str], *,
+                               workflow_id: str,
+                               definition_nodes: dict | None = None,
+                               definition: dict | None = None) -> list[dict]:
+    verification = contract.get("verification_contract")
+    if not isinstance(verification, dict):
+        return []
+    by_id = {str(r["slice_id"]): r for r in rows}
+    out: list[dict] = []
+    for ref in verification.get("required_evidence_refs") or []:
+        token = str(ref.get("step_id") or "")
+        rid = str(ref.get("requirement_id") or "")
+        source = _resolve_ref_slice(
+            token, verify_row=verify_row, rows=rows, ancestors=ancestors)
+        source_sid = str(source["slice_id"]) if source else token
+        source_contract = None
+        if source is not None:
+            projection = source.get("slice_evidence_contract")
+            if isinstance(projection, dict):
+                source_contract = projection
+            else:
+                # Resolve producer projection from its own persisted row or
+                # the approved definition node.
+                source_contract = _contract_for_row_summary(
+                    source, workflow_id=workflow_id)
+                if source_contract is None and definition_nodes:
+                    node = (definition_nodes.get(source_sid)
+                            or definition_nodes.get(
+                                str(source.get("logical_step_id") or "")))
+                    if isinstance(node, dict) and _node_has_contract_fields(node):
+                        source_contract = materialize_flat_slice_contract(
+                            node, workflow_id=workflow_id, slice_id=source_sid)
+        req = None
+        if isinstance(source_contract, dict):
+            req = next(
+                (item for item in source_contract.get("requirements") or []
+                 if str(item.get("id") or "") == rid), None)
+        out.append({
+            "step_id": token,
+            "slice_id": source_sid,
+            "requirement_id": rid,
+            "requirement": copy.deepcopy(req) if req else None,
+            "candidate_policy": copy.deepcopy(
+                (source_contract or {}).get("candidate_policy"))
+            if isinstance(source_contract, dict) else None,
+            "deliverables": list((req or {}).get("deliverables") or [])
+            if isinstance(req, dict) else [],
+            "source_deliverables": _deliverable_refs_from_declarations(
+                (source or {}).get("deliverables_declared")),
+        })
+    return out
+
+
+def _contract_for_row_summary(row: dict, *, workflow_id: str) -> dict | None:
+    projection = row.get("slice_evidence_contract")
+    if isinstance(projection, dict):
+        return projection
+    return None
+
+
+def _norm_ref_path(ref: Any) -> str:
+    text = str(ref or "").strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text.rstrip("/")
+
+
+def _ref_matches_deliverables(ref: Any, deliverables: list[str]) -> bool:
+    value = _norm_ref_path(ref)
+    if not value:
+        return False
+    for raw in deliverables or []:
+        decl = _norm_ref_path(raw)
+        if not decl:
+            continue
+        if value == decl or value.startswith(decl + "/"):
+            return True
+        if decl.endswith("/") and value.startswith(decl):
+            return True
+    return False
+
+
+def _entry_requirement_ids(entry: dict) -> set[str]:
+    ids: set[str] = set()
+    for key in ("requirement_id", "requirement_ids"):
+        value = entry.get(key)
+        if isinstance(value, str):
+            for part in value.replace(",", " ").split():
+                if part.strip():
+                    ids.add(part.strip())
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                text = str(item or "").strip()
+                if text:
+                    ids.add(text)
+    return ids
+
+
+def _kind_allowed(entry_kind: str, allowed: list[str]) -> bool:
+    kind = str(entry_kind or "").strip().lower()
+    allowed_set = {str(item or "").strip().lower() for item in allowed}
+    if kind in allowed_set:
+        return True
+    if "deliverable" in allowed_set and kind in ("file", "artifact"):
+        return True
+    return False
+
+
+def evaluate_requirement_coverage(requirements: list[dict],
+                                  entries: list[dict],
+                                  deliverable_states: dict | None = None
+                                  ) -> list[dict]:
+    """Check each evidence requirement against resolved Agent Evidence.
+
+    ``entries`` are resolved evidence entries (kind/ref/requirement_id). An
+    entry satisfies a requirement when explicitly tagged with its id or when
+    its ref matches a declared deliverable; evidence kind must be allowed.
+    Returns actionable violations (empty = contract satisfied).
+    """
+    reqs = [req for req in requirements or [] if isinstance(req, dict)]
+    if not reqs:
+        return []
+    states = deliverable_states or {}
+    req_by_id = {str(req.get("id") or ""): req for req in reqs}
+    matched: dict[str, list[dict]] = {rid: [] for rid in req_by_id}
+    wrong_kind: dict[str, list[dict]] = {rid: [] for rid in req_by_id}
+    floating: list[dict] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        entry_kind = str(entry.get("kind") or "").strip().lower()
+        ref = entry.get("ref") or entry.get("path") or ""
+        explicit = _entry_requirement_ids(entry)
+        targets: set[str] = set()
+        for rid in explicit:
+            if rid in req_by_id:
+                targets.add(rid)
+        for rid, req in req_by_id.items():
+            if _ref_matches_deliverables(ref, req.get("deliverables") or []):
+                targets.add(rid)
+        if not targets:
+            floating.append(entry)
+            continue
+        for rid in targets:
+            req = req_by_id[rid]
+            allowed = req.get("kinds") or (
+                [req.get("kind")] if req.get("kind") else [])
+            if _kind_allowed(entry_kind, allowed):
+                matched[rid].append(entry)
+            else:
+                wrong_kind[rid].append(entry)
+    for entry in floating:
+        entry_kind = str(entry.get("kind") or "").strip().lower()
+        for req in reqs:
+            rid = str(req.get("id") or "")
+            if matched[rid]:
+                continue
+            allowed = req.get("kinds") or (
+                [req.get("kind")] if req.get("kind") else [])
+            if _kind_allowed(entry_kind, allowed):
+                matched[rid].append(entry)
+                break
+    violations: list[dict] = []
+    for req in reqs:
+        rid = str(req.get("id") or "?")
+        allowed = list(req.get("kinds") or (
+            [req.get("kind")] if req.get("kind") else []))
+        deliverables = list(req.get("deliverables") or [])
+        missing_deliverables = [
+            ref for ref in deliverables
+            if ref in states and not (states.get(ref) or {}).get("exists")
+        ]
+        if missing_deliverables or not matched.get(rid):
+            if missing_deliverables:
+                reason = "deliverable_missing"
+            elif wrong_kind.get(rid):
+                reason = "kind_not_allowed"
+            else:
+                reason = "missing"
+            violations.append({
+                "requirement_id": rid,
+                "reason": reason,
+                "kinds": allowed,
+                "description": req.get("description") or "",
+                "acceptance_refs": list(req.get("acceptance_refs") or []),
+                "deliverables": deliverables,
+                "missing_deliverables": missing_deliverables,
+            })
+    return violations
+
+
+def format_contract_missing_error(step_id: str,
+                                  violations: list[dict],
+                                  requirements: list[dict]) -> str:
+    """Actionable evidence_contract_missing error text."""
+    lines = [
+        f"evidence_contract_missing: step {step_id} does not satisfy its "
+        "evidence contract; resubmit in the same run with real resolved "
+        "Agent Evidence for every requirement."
+    ]
+    first_example = None
+    for item in violations:
+        rid = item.get("requirement_id") or "?"
+        reason = item.get("reason") or "missing"
+        kinds = item.get("kinds") or []
+        detail = (
+            f"- requirement {rid} [{reason}]: expected kind={','.join(kinds) or '?'}"
+            f"; acceptance={item.get('acceptance_refs') or []}"
+            f"; deliverables={item.get('deliverables') or []}")
+        if item.get("missing_deliverables"):
+            detail += f"; missing deliverables={item['missing_deliverables']}"
+        if item.get("description"):
+            detail += f"; min_content={item['description']}"
+        lines.append(detail)
+        if first_example is None:
+            kind = next((k for k in kinds if k in ("file", "artifact", "job", "url")),
+                        "file")
+            refs = item.get("deliverables") or []
+            if refs:
+                ref = refs[0]
+            elif kind == "url":
+                ref = "https://example.test/evidence"
+            elif kind == "job":
+                ref = "<job_id>/<artifact_path>"
+            elif kind == "artifact":
+                ref = "reports/evidence.bin"
+            else:
+                ref = "reports/evidence.md"
+            first_example = [{"kind": kind, "ref": ref, "requirement_id": rid}]
+    if first_example is None:
+        req = (requirements or [{}])[0]
+        kind = req.get("kind") or "file"
+        refs = req.get("deliverables") or []
+        first_example = [{
+            "kind": kind if kind != "deliverable" else "file",
+            "ref": refs[0] if refs else "reports/evidence.md",
+            "requirement_id": req.get("id") or "E1",
+        }]
+    lines.append(
+        "Provide an evidence JSON array (anvil step submit --evidence-file) "
+        "example (示例): " + json.dumps(first_example, ensure_ascii=False))
+    return "\n".join(lines)

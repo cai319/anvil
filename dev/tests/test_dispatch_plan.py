@@ -482,9 +482,14 @@ def test_canonical_split_plan_lane_pipeline_and_parallel_cycles(
             "SELECT role_slug, run_id FROM workflow_slices "
             "WHERE workflow_id=? AND slice_id=?",
             (wid, slices[("C1", "impl")])).fetchone()
+        from anvil.services import task_workspace
+        evidence_file = task_workspace.path_for(task_id) / ".anvil" / "evidence.md"
+        evidence_file.parent.mkdir(parents=True, exist_ok=True)
+        evidence_file.write_text("done", encoding="utf-8")
         wf_service.submit_step(
             harness.conn, wid, slices[("C1", "impl")], row["role_slug"],
-            "done", run_id=row["run_id"])
+            "done", run_id=row["run_id"],
+            evidence=[{"kind": "file", "ref": ".anvil/evidence.md"}])
         second = wf_service.advance(
             harness.conn, wid,
             starter=harness.executor._starter_for(harness.conn, wid))

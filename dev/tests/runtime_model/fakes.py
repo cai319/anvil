@@ -284,9 +284,20 @@ class FakeRoleExecutor:
                         feedback=action.feedback or None, run_id=run_id)
                     event_name = "decided"
                 else:
+                    from anvil.services import task_workspace
+                    task_row = conn.execute(
+                        "SELECT task_id FROM workflows WHERE id=?",
+                        (workflow_id,)).fetchone()
+                    evidence_ref = ".anvil/evidence.md"
+                    evidence_root = task_workspace.path_for(
+                        str(task_row["task_id"]) if task_row else "task")
+                    evidence_file = evidence_root / evidence_ref
+                    evidence_file.parent.mkdir(parents=True, exist_ok=True)
+                    evidence_file.write_text("evidence", encoding="utf-8")
                     wf_service.submit_step(
                         conn, workflow_id, step_id, role, action.summary,
-                        run_id=run_id)
+                        run_id=run_id,
+                        evidence=[{"kind": "file", "ref": evidence_ref}])
                     event_name = "submitted"
             elif action.kind == "plan":
                 wf_service.apply_slice_plan(

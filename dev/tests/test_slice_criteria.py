@@ -210,14 +210,22 @@ def _run_step(conn, wf: dict, step_id: str) -> None:
     [None, "```anvil-slice-criteria\n{broken}\n```"],
     ids=["missing", "invalid"],
 )
-def test_missing_or_invalid_criteria_does_not_block_step_submit(conn, comment):
+def test_missing_or_invalid_criteria_does_not_block_step_submit(
+        conn, comment, tmp_path):
+    from anvil import config
+    root = config.TASK_WORKSPACES_DIR / "T1"
+    ref = ".anvil/evidence.md"
+    target = root / ref
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("evidence", encoding="utf-8")
     wf = wf_service.create_workflow(conn, "T1", _definition())
     if comment is not None:
         _comment(conn, "deliver.c1.implement", "c1", "developer", comment)
     _run_step(conn, wf, "deliver.c1.implement")
 
     submitted = wf_service.submit_step(
-        conn, wf["id"], "deliver.c1.implement", "developer", "实现完成")
+        conn, wf["id"], "deliver.c1.implement", "developer", "实现完成",
+        evidence=[{"kind": "file", "ref": ref}])
 
     step = next(s for s in submitted["steps"]
                 if s["step_id"] == "deliver.c1.implement")

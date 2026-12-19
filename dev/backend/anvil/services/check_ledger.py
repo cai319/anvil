@@ -99,6 +99,14 @@ def _insert(conn: sqlite3.Connection, fields: dict) -> None:
         # v1.8x #213/#226 shadow: engine check is acceptance evidence input; the
         # existing check_ledger row remains authoritative.
         from ..db.v18x_evidence import shadow_acceptance_evidence
+        details = dict(fields)
+        try:
+            from . import evidence_contract
+            details.update(evidence_contract.acceptance_contract_binding(
+                conn, str(fields.get("workflow_id") or ""),
+                fields.get("step_id") or fields.get("scope_step_id")))
+        except Exception:  # noqa: BLE001 — binding is best-effort metadata
+            pass
         shadow_acceptance_evidence(
             conn,
             task_id=fields.get("task_id"),
@@ -112,7 +120,7 @@ def _insert(conn: sqlite3.Connection, fields: dict) -> None:
             scope=fields.get("scope_step_id"),
             result=str(fields.get("classification")),
             verified_at=fields.get("created_at") or now_iso(),
-            details=fields,
+            details=details,
         )
 
 

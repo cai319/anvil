@@ -1129,3 +1129,88 @@ def archive_directory(conn: sqlite3.Connection, tid: str,
                 continue
             archive.write(resolved, resolved.relative_to(root).as_posix())
     return target, f"{root.name}.zip"
+
+
+# ---- #503: evidence-contract deliverables ---------------------------------
+
+
+def resolve_contract_deliverable(conn: sqlite3.Connection, tid: str,
+                                 ref: str, *, run_id: str | None = None) -> dict:
+    """Resolve a contract-declared deliverable to a real path + fingerprint.
+
+    Returns ``{ref, exists, kind, digest, path}``; never raises for a missing
+    path (callers turn it into an actionable contract error). A run worktree
+    is also considered for relative refs (agent-delivered files).
+    """
+    text = str(ref or "").strip()
+    path = _resolve_ref_path(conn, tid, text) if text else None
+    if (path is None or not path.exists()) and text and run_id:
+        try:
+            row = conn.execute(
+                "SELECT worktree_path FROM runs WHERE id=?",
+                (str(run_id),)).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        raw = Path(text)
+        if (row is not None and row["worktree_path"]
+                and not raw.is_absolute() and ".." not in raw.parts):
+            root = Path(str(row["worktree_path"]))
+            try:
+                resolved = (root / raw).resolve()
+                if _within(resolved, root) and resolved.exists():
+                    path = resolved
+            except OSError:
+                pass
+    if path is None or not path.exists():
+        return {"ref": text, "exists": False, "kind": "file",
+                "digest": None, "path": str(path) if path else None}
+    kind = "file" if path.is_file() else "artifact"
+    digest = _snapshot_digest(path)
+    return {"ref": text, "exists": bool(digest), "kind": kind,
+            "digest": digest, "path": str(path)}
+
+
+def materialize_contract_deliverables(conn: sqlite3.Connection, tid: str,
+                                      step_id: str, refs,
+                                      *, created_by: str | None = None,
+                                      run_id: str | None = None
+                                      ) -> list[dict]:
+    """Idempotently materialize contract-declared deliverables on submit.
+
+    Runs inside the submit transaction (``commit=False``) and only records
+    paths that resolve to real task-owned/run-worktree content with a
+    fingerprint.
+    """
+    created: list[dict] = []
+    coords = None
+    now = now_iso()
+    for ref in refs or []:
+        state = resolve_contract_deliverable(
+            conn, tid, str(ref), run_id=run_id)
+        if not state["exists"]:
+            continue
+        kind = state["kind"]
+        text = state["ref"]
+        exists = conn.execute(
+            "SELECT 1 FROM task_deliverables WHERE task_id=? AND step_id=? "
+            "AND kind=? AND ref=?", (tid, step_id, kind, text)).fetchone()
+        if exists is not None:
+            continue
+        if coords is None:
+            coords = _resolve_explicit_coordinates(conn, tid, step_id, None)
+        did = f"dlv_{uuid.uuid4().hex[:16]}"
+        conn.execute(
+            "INSERT INTO task_deliverables "
+            "(id, task_id, step_id, workflow_id, slice_id, cycle_id, loop_item_id, "
+            " run_id, kind, title, description, ref, digest, deliverable_category, "
+            " finding_id, created_by, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (did, tid, step_id, coords["workflow_id"], coords["slice_id"],
+             coords["cycle_id"], coords["loop_item_id"], coords["run_id"], kind,
+             text, "", text, state["digest"],
+             _check_category(_category_for_ref(text, kind=kind)),
+             None, created_by, now, now))
+        created.append({"id": did, "ref": text})
+    if created:
+        _invalidate_evidence_for_task(conn, tid, commit=False)
+    return created

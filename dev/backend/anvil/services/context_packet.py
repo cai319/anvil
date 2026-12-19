@@ -66,14 +66,16 @@ ADDRESS_TYPES = (
 REQUIRED_BLOCKS: dict[str, tuple[str, ...]] = {
     ADDRESS_FLAT_SLICE: (
         "slice_contract", "step_entry_acceptance", "dependency_evidence",
-        "task_shared"),
+        "evidence_contract", "task_shared"),
     ADDRESS_LOOP_FIRST_SLICE: (
-        "cycle_spec", "entry_materials", "split_plan", "task_shared"),
+        "cycle_spec", "entry_materials", "split_plan", "evidence_contract",
+        "task_shared"),
     ADDRESS_LOOP_SUBSEQUENT_SLICE: (
-        "working_set", "logical_step_contract", "dependency_outputs"),
+        "working_set", "logical_step_contract", "dependency_outputs",
+        "evidence_contract"),
     ADDRESS_VERIFY_SLICE: (
-        "candidate_version", "acceptance_rules", "agent_evidence",
-        "prior_findings"),
+        "verification_contract", "candidate_version", "acceptance_rules",
+        "agent_evidence", "prior_findings"),
     ADDRESS_TASK_CLARIFY: (
         "intent_brief", "understanding_contract", "roster", "plan_shape"),
     ADDRESS_TASK_WAKE: (
@@ -742,11 +744,22 @@ def _classify_slice(row: dict | None, *, stage: str) -> str:
         return ADDRESS_FLAT_SLICE
     slice_kind = str(row.get("slice_kind") or "flat")
     if slice_kind == "flat":
+        try:
+            from . import evidence_contract
+            if evidence_contract.row_looks_like_verifier(row):
+                return ADDRESS_VERIFY_SLICE
+        except Exception:  # noqa: BLE001 — classification stays conservative
+            pass
         return ADDRESS_FLAT_SLICE
     if slice_kind == "loop_slice":
         logical = str(row.get("logical_step_id") or "").lower()
         title = str(row.get("title") or "").lower()
-        if (row.get("verifier_role")
+        try:
+            from . import evidence_contract
+            structured_verify = evidence_contract.row_looks_like_verifier(row)
+        except Exception:  # noqa: BLE001
+            structured_verify = False
+        if (structured_verify or row.get("verifier_role")
                 or any(word in logical or word in title for word in _VERIFY_WORDS)):
             return ADDRESS_VERIFY_SLICE
         if int(row.get("is_entry_slice") or 0):
@@ -1242,8 +1255,113 @@ def _render_candidate(candidates: list[dict] | None, ref: str | None) -> str:
     elif ref:
         lines.append(f"- ref：{ref}")
     else:
+        return ""
+    return "\n".join(lines)
+
+
+def _render_evidence_contract(contract: dict | None) -> str:
+    if not isinstance(contract, dict):
+        return ""
+    lines = ["## Evidence Contract（证据契约）"]
+    if contract.get("compat"):
+        lines.append("- 来源：依赖拓扑派生的兼容契约（旧 workflow 执行投影，不改写历史定义）")
+    else:
+        lines.append(f"- 来源：{contract.get('origin') or 'approved_contract'}")
+    if contract.get("contract_hash"):
+        lines.append(f"- contract_hash：{contract['contract_hash']}")
+    requirements = contract.get("requirements") or []
+    if not requirements:
+        lines.append("- 要求：本 Slice 无强制证据提交要求（非生产 Slice 或无 verify 消费方）")
+    else:
+        lines.append("- 证据要求（逐项满足；提交证据请携带 requirement_id）：")
+        for req in requirements:
+            rid = req.get("id") or "?"
+            kinds = req.get("kinds") or ([req.get("kind")] if req.get("kind") else [])
+            lines.append(
+                f"  - [{rid}] kind={req.get('kind') or (kinds[0] if kinds else '?')}"
+                f" allowed={','.join(kinds) or '—'}")
+            if req.get("description"):
+                lines.append(f"    - 最小内容：{req['description']}")
+            acceptance = req.get("acceptance_refs") or []
+            lines.append("    - acceptance："
+                         + ("；".join(map(str, acceptance)) if acceptance else "—"))
+            deliverables = req.get("deliverables") or []
+            lines.append("    - 交付件："
+                         + ("；".join(map(str, deliverables)) if deliverables else "—"))
+    policy = contract.get("candidate_policy")
+    if isinstance(policy, dict):
         lines.append(
-            "- （上游 Slice 未提交不可变候选版本；验证基于其提交证据与验收规则进行）")
+            "- Candidate 策略：required={} allowed={} preferred={} source={}".format(
+                bool(policy.get("required", True)),
+                ",".join(policy.get("allowed_kinds") or []) or "—",
+                policy.get("preferred_kind") or "—",
+                policy.get("source") or "—"))
+    else:
+        lines.append("- Candidate 策略：无强制候选（未声明 candidate_policy）")
+    consumers = contract.get("consumers") or []
+    lines.append("- 消费 verify：" + (", ".join(map(str, consumers))
+                                       if consumers else "—"))
+    if requirements:
+        sample_req = requirements[0]
+        kinds = sample_req.get("kinds") or [sample_req.get("kind") or "file"]
+        deliverables = sample_req.get("deliverables") or []
+        sample_kind = "file" if kinds[0] == "deliverable" else (kinds[0] or "file")
+        sample_ref = deliverables[0] if deliverables else {
+            "url": "https://example.test/evidence",
+            "job": "<job_id>/<artifact_path>",
+            "artifact": "reports/evidence.bin",
+        }.get(sample_kind, "reports/evidence.md")
+        example = [{"kind": sample_kind, "ref": sample_ref,
+                    "requirement_id": sample_req.get("id") or "E1"}]
+        lines.append(
+            "- 提交格式示例：`anvil step submit --evidence-file evidence.json`，"
+            "内容示例 " + json.dumps(example, ensure_ascii=False))
+    return "\n".join(lines)
+
+
+def _render_verification_contract(contract: dict | None) -> str:
+    if not isinstance(contract, dict):
+        return ""
+    verification = contract.get("verification_contract") or {}
+    lines = ["## Verification Contract（验证契约）"]
+    if contract.get("compat"):
+        lines.append("- 来源：依赖拓扑派生的兼容契约（旧 workflow 执行投影）")
+    else:
+        lines.append(f"- 来源：{contract.get('origin') or 'approved_contract'}")
+    if contract.get("contract_hash"):
+        lines.append(f"- contract_hash：{contract['contract_hash']}")
+    lines.append("- 必须核验的上游证据：")
+    expected = contract.get("expected_evidence") or []
+    if not expected:
+        lines.append("  - （未声明上游 requirement）")
+    for item in expected:
+        rid = item.get("requirement_id") or "?"
+        sid = item.get("slice_id") or item.get("step_id") or "?"
+        req = item.get("requirement") or {}
+        kinds = req.get("kinds") or ([req.get("kind")] if req.get("kind") else [])
+        lines.append(f"  - 来源 Slice {sid} · requirement {rid}")
+        if req.get("description"):
+            lines.append(f"    - 最小内容：{req['description']}")
+        if kinds:
+            lines.append("    - 证据形态：" + ",".join(map(str, kinds)))
+        deliverables = (item.get("deliverables")
+                        or item.get("source_deliverables") or [])
+        if deliverables:
+            lines.append("    - 交付件：" + "；".join(map(str, deliverables)))
+        policy = item.get("candidate_policy")
+        if isinstance(policy, dict):
+            lines.append(
+                "    - Candidate 要求：allowed={} preferred={} source={}".format(
+                    ",".join(policy.get("allowed_kinds") or []) or "—",
+                    policy.get("preferred_kind") or "—",
+                    policy.get("source") or "—"))
+    acceptance = verification.get("acceptance_refs") or []
+    lines.append("- 核验 acceptance："
+                 + ("；".join(map(str, acceptance)) if acceptance else "—"))
+    lines.append(f"- 验证方法：{verification.get('method') or '—'}")
+    lines.append(f"- verifier_role：{verification.get('verifier_role') or '—'}")
+    lines.append("- 实际 Agent Evidence 与 Candidate Version 见后续区块；"
+                 "Agent Evidence 仅为输入，Acceptance Evidence 由引擎生成。")
     return "\n".join(lines)
 
 
@@ -1575,6 +1693,32 @@ def _session_defaults(warm: bool, requested: str | None,
     return requested or default, actual or requested or default
 
 
+def _runtime_contract(conn: sqlite3.Connection,
+                      address: ContextAddress) -> dict | None:
+    try:
+        from . import evidence_contract
+        return evidence_contract.runtime_slice_contract(
+            conn, address.workflow_id or "", address.slice_id)
+    except Exception:  # noqa: BLE001 — contract resolution must stay fail-closed
+        return None
+
+
+def _append_evidence_contract_block(conn: sqlite3.Connection,
+                                    address: ContextAddress,
+                                    blocks: list) -> None:
+    contract = _runtime_contract(conn, address)
+    if contract is None or contract.get("missing_structured"):
+        return
+    text = _render_evidence_contract(contract)
+    if not text:
+        return
+    blocks.append(_Block(
+        "evidence_contract", text, required=True, kind="evidence_contract",
+        scope="slice", source=address.slice_id,
+        version=str(contract.get("origin") or "") or None,
+        digest=contract.get("contract_hash")))
+
+
 def build_context_packet(
         conn: sqlite3.Connection, *,
         run_id: str | None = None,
@@ -1776,6 +1920,7 @@ def build_context_packet(
             "dependency_evidence", _render_dependencies(deps),
             required=True, kind="dependency_evidence", scope="slice",
             source=address.slice_id))
+        _append_evidence_contract_block(conn, address, blocks)
 
     elif address.address_type == ADDRESS_LOOP_FIRST_SLICE:
         if task:
@@ -1814,6 +1959,7 @@ def build_context_packet(
                 version=str(plan.get("plan_hash") or "") or None))
         else:
             missing.append("split_plan")
+        _append_evidence_contract_block(conn, address, blocks)
 
     elif address.address_type == ADDRESS_LOOP_SUBSEQUENT_SLICE:
         ws_version, ws_source = _resolve_working_set(
@@ -1843,6 +1989,7 @@ def build_context_packet(
             "dependency_outputs", _render_dependencies(deps),
             required=True, kind="dependency_outputs", scope="slice",
             source=address.slice_id))
+        _append_evidence_contract_block(conn, address, blocks)
 
     elif address.address_type == ADDRESS_VERIFY_SLICE:
         dep_slice_ids = [
@@ -1857,14 +2004,35 @@ def build_context_packet(
         candidate_ref = candidate_ref or (
             str(primary_candidate.get("ref") or "")
             if primary_candidate else "")
-        blocks.append(_Block(
-            "candidate_version",
-            _render_candidate(candidates, candidate_ref or None),
-            required=True, kind="candidate_version", scope="slice",
-            source=(primary_candidate or {}).get("candidate_version_id")
-            or candidate_ref or address.slice_id,
-            version=(primary_candidate or {}).get("ref") or candidate_ref or None,
-            digest=(primary_candidate or {}).get("digest")))
+        verification_contract = _runtime_contract(conn, address)
+        if verification_contract is None or verification_contract.get(
+                "missing_structured"):
+            missing.append("verification_contract")
+        else:
+            verification_text = _render_verification_contract(
+                verification_contract)
+            if verification_text:
+                blocks.append(_Block(
+                    "verification_contract", verification_text,
+                    required=True, kind="verification_contract", scope="slice",
+                    source=address.slice_id,
+                    version=str(verification_contract.get("origin") or "")
+                    or None,
+                    digest=verification_contract.get("contract_hash")))
+            else:
+                missing.append("verification_contract")
+        candidate_text = _render_candidate(candidates, candidate_ref or None)
+        if candidate_text:
+            blocks.append(_Block(
+                "candidate_version", candidate_text,
+                required=True, kind="candidate_version", scope="slice",
+                source=(primary_candidate or {}).get("candidate_version_id")
+                or candidate_ref or address.slice_id,
+                version=(primary_candidate or {}).get("ref")
+                or candidate_ref or None,
+                digest=(primary_candidate or {}).get("digest")))
+        else:
+            missing.append("candidate_version")
         blocks.append(_Block(
             "acceptance_rules", _render_acceptance_rules(slice_row, cycle),
             required=True, kind="acceptance_rules", scope="slice",

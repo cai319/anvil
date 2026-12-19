@@ -86,9 +86,15 @@ def test_lane_pipeline_advances_after_logical_step_done_without_waiting_siblings
 
         # Approve C1 implement; C1 verify and C2 implement may now run.
         run_id = harness.executor.run_id_for(wid, "deliver.C1.implement")
+        from anvil.services import task_workspace
+        evidence_ref = ".anvil/evidence.md"
+        evidence_file = task_workspace.path_for(task_id) / evidence_ref
+        evidence_file.parent.mkdir(parents=True, exist_ok=True)
+        evidence_file.write_text("evidence", encoding="utf-8")
         wf_service.submit_step(
             harness.conn, wid, "deliver.C1.implement", "developer", "done",
-            run_id=run_id)
+            run_id=run_id,
+            evidence=[{"kind": "file", "ref": evidence_ref}])
         harness.executor.scripts.pop("deliver.C1.implement")
         second = harness.executor.run_until_idle(harness.conn, wid)
         statuses = _step_statuses(harness, wid)

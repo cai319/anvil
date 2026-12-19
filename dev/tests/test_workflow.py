@@ -603,7 +603,15 @@ SLICED = {
 
 def _finish(conn, wf: dict, sid: str, summary: str = "done") -> dict:
     step = _step(wf_service.get_workflow(conn, wf["id"]), sid)
-    return wf_service.submit_step(conn, wf["id"], sid, step["role_slug"], summary)
+    task_id = str(wf.get("task_id") or "T1")
+    root = config.TASK_WORKSPACES_DIR / task_id
+    evidence_file = root / ".anvil" / "contract-evidence.md"
+    if not evidence_file.exists():
+        evidence_file.parent.mkdir(parents=True, exist_ok=True)
+        evidence_file.write_text("evidence", encoding="utf-8")
+    return wf_service.submit_step(
+        conn, wf["id"], sid, step["role_slug"], summary,
+        evidence=[{"kind": "file", "ref": ".anvil/contract-evidence.md"}])
 
 
 def test_slices_expand_to_per_slice_loop(conn):

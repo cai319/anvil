@@ -301,7 +301,7 @@ def test_verify_slice_reads_candidate_and_evidence_from_dependencies(conn):
     assert "raw implementer" not in text
 
 
-def test_verify_slice_explains_absent_candidate_but_still_delivers(conn):
+def test_verify_slice_blocks_without_candidate_instead_of_fail_open(conn):
     wid, slices, _cycle_id = _loop(conn)
     build_id = slices["build"]
     verify_id = slices["verify"]
@@ -311,15 +311,18 @@ def test_verify_slice_explains_absent_candidate_but_still_delivers(conn):
         submitted_at=now_iso())
     conn.commit()
 
+    with pytest.raises(context_packet.MissingRequiredInput) as exc:
+        context_packet.build_context_packet(
+            conn, task_id="T1", workflow_id=wid, slice_id=verify_id,
+            role_slug="tester")
+    assert "candidate_version" in exc.value.missing
+
     packet = context_packet.build_context_packet(
         conn, task_id="T1", workflow_id=wid, slice_id=verify_id,
-        role_slug="tester")
-
-    assert packet.missing_required == ()
-    assert _block(packet, "candidate_version")["injected"] is True
-    text = packet.render()
-    assert "未提交不可变候选版本" in text
-    assert "evidence without immutable candidate" in text
+        role_slug="tester", allow_blocked=True)
+    assert packet.blocked is True
+    assert "candidate_version" in packet.missing_required
+    assert "evidence without immutable candidate" in packet.render()
 
 
 def test_verify_slice_still_blocks_without_any_evidence(conn):

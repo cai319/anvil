@@ -493,6 +493,40 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     from .. import knowledge_harvest  # 惰性导入，避免 services 循环
     knowledge_harvest.ensure_task_reminder_by_id(conn, task_id)
     shadow_execution_expand(conn, wid)
+    # #503: flat/static Step contracts are materialized into the canonical
+    # Slice execution projection (loop cycles materialize at Split Plan publish).
+    from .. import evidence_contract as _evidence_contract
+    from .. import workflow_state as _workflow_state
+    flat_nodes = {}
+    for node in (contract_definition.get("steps")
+                 or contract_definition.get("children") or []):
+        if isinstance(node, dict):
+            sid = str(node.get("id") or node.get("step_id") or "")
+            if sid and not isinstance(node.get("loop"), dict):
+                flat_nodes[sid] = node
+    for sid, node in raw.items():
+        if not isinstance(node, dict) or isinstance(node.get("loop"), dict):
+            continue
+        if str(node.get("slice_kind") or "") in ("loop_body", "loop_header"):
+            continue
+        contract_node = flat_nodes.get(sid) or node
+        projection = _evidence_contract.materialize_flat_slice_contract(
+            contract_node, workflow_id=wid, slice_id=sid)
+        if projection is None:
+            # Static slice execute step contracts can be declared on the
+            # slice-level source and carried onto the generated step; try the
+            # expanded node itself when the normal lookup is a no-op.
+            projection = _evidence_contract.materialize_flat_slice_contract(
+                node, workflow_id=wid, slice_id=sid)
+        if projection is None:
+            continue
+        raw_json, contract_hash = (
+            _evidence_contract.dump_slice_evidence_contract(projection))
+        _workflow_state.update_step_fields(
+            conn, wid, sid,
+            {"slice_evidence_contract_json": raw_json,
+             "slice_evidence_contract_hash": contract_hash},
+            now=now, touch_updated_at=False)
     shadow_workflow_revision(
         conn, wid, definition,
         template_id=template_id, template_version=template_version,

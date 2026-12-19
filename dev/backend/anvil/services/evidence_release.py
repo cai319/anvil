@@ -68,6 +68,39 @@ def _revision_exists(conn: sqlite3.Connection, workflow_id: str,
     return row is not None
 
 
+def _affected_slice_scope(conn: sqlite3.Connection, workflow_id: str,
+                          scope: str) -> list[str]:
+    """A candidate change affects the producer Slice and its downstream slices."""
+    affected = [str(scope)]
+    try:
+        rows = conn.execute(
+            "SELECT slice_id, depends_on_json FROM workflow_slices "
+            "WHERE workflow_id=?", (str(workflow_id),)).fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    depends: dict[str, list[str]] = {}
+    for row in rows:
+        sid = str(row["slice_id"] or "")
+        if not sid:
+            continue
+        raw = row["depends_on_json"]
+        try:
+            deps = json.loads(raw) if raw else []
+        except (TypeError, ValueError):
+            deps = []
+        depends[sid] = [str(dep) for dep in deps if str(dep).strip()]
+    stack = [str(scope)]
+    seen = {str(scope)}
+    while stack:
+        current = stack.pop()
+        for sid, deps in depends.items():
+            if current in deps and sid not in seen:
+                seen.add(sid)
+                affected.append(sid)
+                stack.append(sid)
+    return affected
+
+
 def parse_candidate_ref(kind: str, ref: str) -> tuple[str, str]:
     """Validate an immutable candidate reference and return (kind, canonical).
 
@@ -224,17 +257,21 @@ def register_candidate(
             "AND candidate_version_id<>? AND invalidated_at IS NULL",
             (stamp, workflow_id, candidate_id))
     else:
+        affected = _affected_slice_scope(conn, workflow_id, scope)
+        marks = ",".join("?" for _ in affected)
         conn.execute(
             "UPDATE acceptance_evidence SET invalidated_at=? "
-            "WHERE workflow_id=? AND slice_id=? "
+            "WHERE workflow_id=? AND invalidated_at IS NULL "
             "AND candidate_version_id IS NOT NULL "
-            "AND candidate_version_id<>? AND invalidated_at IS NULL",
-            (stamp, workflow_id, scope, candidate_id))
+            "AND candidate_version_id<>? "
+            f"AND (slice_id IN ({marks}) OR scope IN ({marks}))",
+            (stamp, workflow_id, candidate_id, *affected, *affected))
         conn.execute(
             "UPDATE evidence_releases SET status='invalidated', "
-            "invalidated_at=? WHERE workflow_id=? AND slice_id=? "
-            "AND candidate_version_id<>? AND invalidated_at IS NULL",
-            (stamp, workflow_id, scope, candidate_id))
+            "invalidated_at=? WHERE workflow_id=? "
+            "AND candidate_version_id<>? AND invalidated_at IS NULL "
+            f"AND slice_id IN ({marks})",
+            (stamp, workflow_id, candidate_id, *affected))
     if commit:
         conn.commit()
     row = conn.execute(
@@ -304,8 +341,20 @@ def register_candidate_ref(
             "candidate_version_ref_invalid: use git:<sha>, artifact:<digest> "
             "or manifest:<sha256>")
     kind = raw.split(":", 1)[0]
+    digest = None
+    manifest_digest = None
+    if kind in ("artifact", "manifest"):
+        _kind, canonical = parse_candidate_ref(kind, raw)
+        value = canonical.split(":", 1)[1].strip().lower()
+        if value.startswith("sha256:"):
+            value = value[len("sha256:"):]
+        if kind == "artifact":
+            digest = value
+        else:
+            manifest_digest = value
     return register_candidate(
-        conn, workflow_id, kind=kind, ref=raw, slice_id=slice_id,
+        conn, workflow_id, kind=kind, ref=raw, digest=digest,
+        manifest_digest=manifest_digest, slice_id=slice_id,
         created_by=created_by, now=now, commit=commit)
 
 
@@ -569,6 +618,12 @@ def record_acceptance_evidence(
     }
     if resolved_verifier:
         details_payload["verifier_role"] = resolved_verifier
+    try:
+        from . import evidence_contract
+        details_payload.update(evidence_contract.acceptance_contract_binding(
+            conn, workflow_id, slice_id or scope))
+    except Exception:  # noqa: BLE001 — contract binding is best-effort
+        pass
     evidence_id = shadow_acceptance_evidence(
         conn,
         task_id=task_id,

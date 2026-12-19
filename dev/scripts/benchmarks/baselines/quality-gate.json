@@ -97,8 +97,8 @@
         "baseline": {
           "assembly_queries_mean": 82.0,
           "cold_packet_p95_ms": 0.6353,
-          "packet_chars_mean": 538.45,
-          "packet_tokens_mean": 196.9
+          "packet_chars_mean": 943.7,
+          "packet_tokens_mean": 366.45
         },
         "cold_packet_p95_ms": 0.7876951538491994,
         "comparison": {
@@ -119,18 +119,18 @@
             "mean": 48.75
           },
           "packet_chars": {
-            "mean": 538.45
+            "mean": 943.7
           },
           "packet_tokens": {
-            "mean": 196.9
+            "mean": 366.45
           }
         },
         "targets": {
           "assembly_queries_mean_max": 53.0,
           "cold_packet_p95_ms_baseline_max_ratio": 1.1,
           "cold_packet_p95_ms_max": 25.0,
-          "packet_chars_mean_max": 565.0,
-          "packet_tokens_mean_max": 206.5
+          "packet_chars_mean_max": 990.8,
+          "packet_tokens_mean_max": 384.7
         }
       },
       "isolation": {
