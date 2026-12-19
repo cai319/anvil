@@ -3,7 +3,11 @@ import {
   findingBoardCardView,
   plainMarkdown,
 } from "../model/inboxLayout";
-import { roleBlockerText } from "../model/inboxRules";
+import {
+  autoRemediationBlockerText,
+  isAutoRemediationBlocker,
+  roleBlockerText,
+} from "../model/inboxRules";
 
 /** Expanded row detail: pure projection of inbox metadata. */
 export function InboxItemDetail({ item: it }: { item: InboxItem }) {
@@ -105,6 +109,11 @@ export function InboxItemDetail({ item: it }: { item: InboxItem }) {
       )}
       {it.kind === "blocker" && (
         <>
+          {isAutoRemediationBlocker(it) && (
+            <p className="inbox-row-detail-text" data-auto-remediation>
+              {autoRemediationBlockerText(it)}
+            </p>
+          )}
           <div className="inbox-lesson-meta">
             {it.meta?.failure_class && (
               <span className="inbox-meta-chip">{it.meta.failure_class}</span>

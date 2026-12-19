@@ -16,7 +16,7 @@ import { isDoneStatus } from "../../../shared/domain/stepProgress";
 import { isActiveSliceStatus } from "../../../shared/domain/transitions";
 import { SLICE_TERM } from "./sliceModel";
 import { isRecord, numberOr, text, textList, textOrNull } from "../../../shared/domain/valueUtils";
-import { aggregateWorkflowStatus } from "./workflowDisplay";
+import { aggregateWorkflowStatus, normalizeRemediations } from "./workflowDisplay";
 import type {
   CandidateView,
   EvidenceView,
@@ -25,6 +25,7 @@ import type {
   ExecutionLoopView,
   ExecutionPhase,
   ExecutionSliceView,
+  RemediationRawFields,
   SubIssueCard,
   WorkflowExecutionInput,
   WorkflowStatusMeta,
@@ -44,6 +45,29 @@ export const EXECUTION_PHASE_META: Record<ExecutionPhase, WorkflowStatusMeta> = 
 
 function countOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function pickRemediationRaw(raw: Record<string, unknown>): RemediationRawFields {
+  const count = (value: unknown): number | null => countOrNull(value);
+  const list = (value: unknown): string[] => textList(value);
+  return {
+    evidence_remediation_count: count(raw.evidence_remediation_count),
+    evidence_remediation_in_progress:
+      raw.evidence_remediation_in_progress === true,
+    evidence_remediation_round: count(raw.evidence_remediation_round),
+    evidence_remediation_strategy: textOrNull(raw.evidence_remediation_strategy),
+    evidence_remediation_next_at: textOrNull(raw.evidence_remediation_next_at),
+    evidence_remediation_target_slice_ids: list(
+      raw.evidence_remediation_target_slice_ids),
+    context_remediation_count: count(raw.context_remediation_count),
+    context_remediation_in_progress:
+      raw.context_remediation_in_progress === true,
+    context_remediation_round: count(raw.context_remediation_round),
+    context_remediation_strategy: textOrNull(raw.context_remediation_strategy),
+    context_remediation_next_at: textOrNull(raw.context_remediation_next_at),
+    context_remediation_target_slice_ids: list(
+      raw.context_remediation_target_slice_ids),
+  };
 }
 
 /** git:<sha> / artifact:<digest> 等不可变引用只展示短摘要。 */
@@ -188,6 +212,7 @@ function toExecutionSliceView(slice: ExecutionSlice): ExecutionSliceView {
     waitingReason: null,
     waitingSince: null,
     cyclePhase: null,
+    remediations: normalizeRemediations(slice),
   };
 }
 
@@ -234,6 +259,7 @@ function toExecutionCycleView(
     waitingForHuman: false,
     waitingReason: null,
     waitingSince: null,
+    remediations: normalizeRemediations(cycle),
   };
 }
 
@@ -279,6 +305,7 @@ function parseExecutionCycle(raw: Record<string, unknown>): ExecutionCycle | nul
     acceptance_evidence_status: textOrNull(raw.acceptance_evidence_status),
     candidate_version_ref: textOrNull(raw.candidate_version_ref),
     candidate_status: textOrNull(raw.candidate_status),
+    ...pickRemediationRaw(raw),
   };
 }
 
@@ -296,6 +323,7 @@ function parseExecutionLoop(
     rework_in_progress_count: countOrNull(raw.rework_in_progress_count),
     rework_round: countOrNull(raw.rework_round),
     cycle_count: numberOr(raw.cycle_count, 0),
+    ...pickRemediationRaw(raw),
   };
 }
 
@@ -343,6 +371,7 @@ function parseExecutionSlice(raw: Record<string, unknown>): ExecutionSlice | nul
     acceptance_evidence_status: textOrNull(raw.acceptance_evidence_status),
     candidate_version_ref: textOrNull(raw.candidate_version_ref),
     candidate_status: textOrNull(raw.candidate_status),
+    ...pickRemediationRaw(raw),
   };
 }
 
@@ -467,6 +496,9 @@ function enrichExecutionBoard(
       reworkCount: primarySlice ? primarySlice.rework_count : slice.reworkCount,
       feedback: primarySlice ? primarySlice.feedback : slice.feedback,
       everDone: primarySlice ? primarySlice.ever_done : slice.everDone,
+      remediations: primarySlice && primarySlice.remediations.length > 0
+        ? primarySlice.remediations
+        : slice.remediations,
     };
   };
   const cycles = board.cycles.map((cycle) => {
@@ -484,6 +516,9 @@ function enrichExecutionBoard(
       waitingForHuman: primaryCycle?.waiting_for_human ?? false,
       waitingReason: primaryCycle?.waiting_reason ?? null,
       waitingSince: primaryCycle?.waiting_since ?? null,
+      remediations: primaryCycle && primaryCycle.remediations.length > 0
+        ? primaryCycle.remediations
+        : cycle.remediations,
       slices: cycle.slices.map((slice) => enrichSlice(slice, primaryCycle)),
     };
   });
@@ -534,6 +569,7 @@ export function buildExecutionBoard(
     reworkInProgressCount: numberOr(loop.rework_in_progress_count, 0),
     reworkRound: numberOr(loop.rework_round, 0),
     cycleCount: numberOr(loop.cycle_count, 0),
+    remediations: normalizeRemediations(loop),
   }));
   const summary = slicesResponse?.summary ?? cyclesResponse?.summary;
   const totalSlices = summary?.total_count ?? slices.length;

@@ -25,12 +25,16 @@ import {
   textOrNull,
 } from "../../../shared/domain/valueUtils";
 import {
+  aggregateRemediations,
   aggregateWorkflowStatus,
   concurrencyLabel,
   cyclePhaseOf,
+  hasRemediationFields,
   isLoopHeader,
   loopKindLabel,
   loopKindOf,
+  normalizeRemediations,
+  remediationCarrierOf,
   workflowStatusMeta,
 } from "./workflowDisplay";
 import { buildExecutionBoard } from "./workflowExecutionBoard";
@@ -377,6 +381,7 @@ function toSliceFromSlicesInput(
     blocked_predecessor: blockedPredecessor,
     subagent_hint: Boolean(raw.subagent_hint ?? rawStep?.subagent_hint),
     step: rawStep,
+    ...remediationCarrierOf(normalizeRemediations(raw)),
     ...normalizeWait({
       waiting_for_human: raw.waiting_for_human ?? rawStep?.waiting_for_human,
       waiting_reason: raw.waiting_reason ?? rawStep?.waiting_reason,
@@ -911,6 +916,9 @@ function toCycleFromSlicesInput(
   const rawRetry = textOrNull(raw.next_retry_at);
   const readySliceCount = numberOr(raw.ready_slice_count, readySlices.length);
   const ready = raw.ready === true || readySliceCount > 0;
+  const remediations = hasRemediationFields(raw)
+    ? normalizeRemediations(raw)
+    : aggregateRemediations(cycleSlices);
 
   return finalizeCycle({
     cycle_key: text(raw.cycle_key),
@@ -965,6 +973,7 @@ function toCycleFromSlicesInput(
     entry: textList(raw.entry),
     blocked_by: textList(raw.blocked_by),
     slices: cycleSlices,
+    ...remediationCarrierOf(remediations),
     ...mergeWait(cycleSlices, raw),
   });
 }
@@ -1001,6 +1010,9 @@ function toLoopFromSlicesInput(
     || (explicitParallel === null && rawConcurrency === "parallel");
   const concurrency: LoopConcurrency = parallel ? "parallel" : "serial";
   const kind = loopKindOf(raw.kind);
+  const remediations = hasRemediationFields(raw)
+    ? normalizeRemediations(raw)
+    : aggregateRemediations(loopSlices);
   return finalizeLoop({
     loop_id: loopId,
     title: textOrNull(raw.title) ?? textOrNull(fallbackTitle),
@@ -1028,6 +1040,7 @@ function toLoopFromSlicesInput(
     ),
     cycles: loopCycles,
     slices: loopSlices,
+    ...remediationCarrierOf(remediations),
     ...mergeWait(loopSlices, raw),
   });
 }
@@ -1149,6 +1162,9 @@ function viewModelFromSlices(
     standalone: slices.filter(
       (slice) => !slice.loop_id && slice.slice_kind !== "loop_header",
     ),
+    ...remediationCarrierOf(hasRemediationFields(input)
+      ? normalizeRemediations(input)
+      : aggregateRemediations(slices)),
     ...mergeWait(slices, input),
   }, slices, rawSteps);
 }
@@ -1224,6 +1240,7 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
     // Legacy fallback steps are full WorkflowStep objects from the API; only the
     // legacy row aliases differ, so the structural cast is confined here.
     step: step as WorkflowStep,
+    ...remediationCarrierOf(normalizeRemediations(step)),
     ...normalizeWait(step),
   };
 }
@@ -1318,6 +1335,7 @@ function toFallbackCycle(
     entry: [],
     blocked_by: [],
     slices: cycleSlices,
+    ...remediationCarrierOf(aggregateRemediations(cycleSlices)),
     ...mergeWait(cycleSlices),
   });
 }
@@ -1415,6 +1433,7 @@ function viewModelFromSteps(
         pending_decision_count: pendingDecisionCount(loopSlices),
         cycles,
         slices: loopSlices,
+        ...remediationCarrierOf(aggregateRemediations(loopSlices)),
         ...mergeWait(loopSlices),
       });
     })
@@ -1443,6 +1462,9 @@ function viewModelFromSteps(
     loops,
     cycles,
     standalone,
+    ...remediationCarrierOf(hasRemediationFields(workflow)
+      ? normalizeRemediations(workflow)
+      : aggregateRemediations(allSlices)),
     ...mergeWait(allSlices, workflow),
   }, allSlices, rawSteps);
 }

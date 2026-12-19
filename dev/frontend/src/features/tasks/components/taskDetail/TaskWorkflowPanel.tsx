@@ -21,6 +21,7 @@ import {
   loopProgressText,
   loopReference,
   loopTitleText,
+  remediationActive,
   reworkProgressLabel,
   stepStatusTitle,
   waitingFactTitle,
@@ -28,6 +29,7 @@ import {
   type WorkflowViewModelSlice,
 } from "../../../workflow/model/workflowViewModel";
 import { CycleAttentionList } from "../../../workflow/components/CycleAttentionList";
+import { RemediationBadges } from "../../../workflow/components/RemediationStatus";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../../../workflow/model/sliceModel";
 import { childState } from "../ChildTaskCard";
 import { delegationBlockLabel } from "../../model/delegationObservability";
@@ -140,6 +142,11 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
             <span className={`status tone-${tone}`}
               title={stepStatusTitle(slice, suspendedStepIds)}>{label}</span>
           </div>
+          {slice.remediations.length > 0 && (
+            <div className="muted wf-deps wf-remediation-line">
+              <RemediationBadges items={slice.remediations} />
+            </div>
+          )}
           {slice.waiting_for_human && slice.waiting_reason && (
             <div className="muted wf-deps">
               等待原因：{slice.waiting_reason}
@@ -204,7 +211,8 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               {st.kind === "decision" ? "人工决策" : "审查"}
             </button>
           )}
-          {!isViewingHistory && st && isFailedSliceStatus(slice.status) && (
+          {!isViewingHistory && st && isFailedSliceStatus(slice.status)
+            && !remediationActive(slice) && (
             <button className="small" onClick={() => act(async () => {
               const w = await api.retryWorkflowStep(displayWorkflow!.id, slice.step_id);
               setWorkflow(w);
@@ -264,6 +272,9 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
             <span className="muted">{progressText}</span>
             {loop.pending_decision_count > 0 && (
               <span className="muted">待决策 {loop.pending_decision_count}</span>
+            )}
+            {loop.remediations.length > 0 && (
+              <RemediationBadges items={loop.remediations} />
             )}
             {loop.rework_in_progress_count > 0 && (
               <span className="badge wf-rework"
@@ -342,6 +353,9 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                     title={cycleBlocked.tooltip}>
                     {cycleBlocked.label}
                   </span>
+                )}
+                {g.remediations.length > 0 && (
+                  <RemediationBadges items={g.remediations} />
                 )}
                 {g.attention && (
                   <span className="wf-cycle-attention"

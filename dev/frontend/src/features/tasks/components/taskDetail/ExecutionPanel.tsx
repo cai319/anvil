@@ -18,6 +18,7 @@ import {
   type ExecutionSliceView,
   type WorkflowViewModel,
 } from "../../../workflow/model/workflowViewModel";
+import { RemediationBadges } from "../../../workflow/components/RemediationStatus";
 
 function IdChip({ label, value }: { label: string; value: string }) {
   return (
@@ -87,6 +88,9 @@ const SliceRow = memo(function SliceRow(
             {reworkProgressLabel(slice.reworkRound)}
           </span>
         )}
+        {slice.remediations.length > 0 && (
+          <RemediationBadges items={slice.remediations} />
+        )}
         {slice.ready && slice.status === "pending" && (
           <span className="badge exec-ready" title="readiness: ready">
             可执行
@@ -154,6 +158,9 @@ const CycleCard = memo(function CycleCard(
           <span className="badge wf-rework">
             {reworkProgressLabel(cycle.reworkRound)}
           </span>
+        )}
+        {cycle.remediations.length > 0 && (
+          <RemediationBadges items={cycle.remediations} />
         )}
         <WaitBadge wait={cycle} />
         <span className="muted exec-progress">{sliceProgress(cycle)}</span>

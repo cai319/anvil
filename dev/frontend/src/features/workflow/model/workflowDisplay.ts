@@ -13,7 +13,7 @@ import {
 } from "../../../shared/domain/labels";
 import type { BlockedReason } from "../../../shared/domain/vocabulary";
 import { aggregateSliceStatus } from "../../../shared/domain/transitions";
-import { isRecord, text, textOrNull } from "../../../shared/domain/valueUtils";
+import { isRecord, text, textOrNull, textList } from "../../../shared/domain/valueUtils";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "./sliceModel";
 import type {
   BlockedPredecessorView,
@@ -21,6 +21,11 @@ import type {
   CyclePhase,
   LoopConcurrency,
   LoopKind,
+  RemediationCarrier,
+  RemediationKind,
+  RemediationRawFields,
+  RemediationStatus,
+  RemediationView,
   SliceAttentionKind,
   SliceFailureState,
   WorkflowDisplayStatusMeta,
@@ -156,6 +161,227 @@ export function reworkProgressLabel(round: unknown): string {
 
 export function reworkDisplayMeta(round: unknown): WorkflowDisplayStatusMeta {
   return { ...REWORK_IN_PROGRESS_META, label: reworkProgressLabel(round) };
+}
+
+/** #508: automatic remediation state is visually/semantically separate from rework. */
+const REMEDIATION_KIND_NOUN: Record<RemediationKind, string> = {
+  evidence: "证据",
+  context: "上下文",
+};
+
+const REMEDIATION_KINDS: RemediationKind[] = ["evidence", "context"];
+
+function nonNegativeInt(value: unknown): number {
+  const parsed = typeof value === "number"
+    ? value
+    : (typeof value === "string" && value.trim() ? Number(value) : 0);
+  return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0;
+}
+
+function remediationField(
+  raw: RemediationRawFields | null | undefined,
+  kind: RemediationKind,
+  suffix: string,
+): unknown {
+  const key = `${kind}_remediation_${suffix}` as keyof RemediationRawFields;
+  return raw ? raw[key] : undefined;
+}
+
+export function remediationStrategyLabel(strategy: unknown): string {
+  const name = text(strategy);
+  if (!name) return "";
+  const suffix = name.endsWith("_backoff")
+    ? "_backoff"
+    : name.endsWith("_expanded")
+      ? "_expanded"
+      : "";
+  const root = suffix ? name.slice(0, -suffix.length) : name;
+  const level = suffix === "_backoff" ? "L3" : suffix === "_expanded" ? "L2" : "L1";
+  const action = suffix === "_backoff"
+    ? "退避自动重试"
+    : suffix === "_expanded"
+      ? "扩大上游范围"
+      : root.startsWith("context")
+        ? "上下文补齐"
+        : root.startsWith("mixed")
+          ? "证据与上下文补齐"
+          : "目标 Slice 重试";
+  return `${level} ${action}`;
+}
+
+function buildRemediationView(
+  kind: RemediationKind,
+  fields: {
+    count: number;
+    in_progress: boolean;
+    round: number;
+    strategy: string | null;
+    next_at: string | null;
+    target_slice_ids: string[];
+  },
+): RemediationView | null {
+  const { count, in_progress: inProgress } = fields;
+  const nextAt = textOrNull(fields.next_at);
+  if (!inProgress && !nextAt && count <= 0) return null;
+  const strategy = textOrNull(fields.strategy);
+  const targets = fields.target_slice_ids.filter(Boolean);
+  const round = fields.round;
+  const status: RemediationStatus = inProgress
+    ? (nextAt ? "scheduled" : "in_progress")
+    : (nextAt ? "paused" : "completed");
+  const effectiveRound = Math.max(1, round || (count > 0 ? count : 1));
+  const noun = REMEDIATION_KIND_NOUN[kind];
+  const label = status === "in_progress"
+    ? `自动补齐${noun}中（第 ${effectiveRound} 轮）`
+    : status === "scheduled"
+      ? "已安排自动重试"
+      : status === "paused"
+        ? "自动重试已暂停"
+        : "自动补齐已完成";
+  const parts: string[] = [];
+  if (status === "scheduled" || status === "paused") {
+    parts.push(`第 ${effectiveRound} 轮`);
+  } else if (status === "completed") {
+    parts.push(count > 0 ? `共 ${count} 轮` : "已完成");
+  }
+  const strategyLabel = remediationStrategyLabel(strategy);
+  if (strategy && strategyLabel) {
+    parts.push(`策略：${strategyLabel}（${strategy}）`);
+  }
+  if (nextAt) {
+    parts.push(status === "paused"
+      ? `原计划重试：${nextAt}`
+      : `下次重试：${nextAt}`);
+  }
+  if (targets.length > 0) {
+    parts.push(`目标 Slice：${targets.join("、")}`);
+  }
+  const detail = parts.join(" · ");
+  return {
+    kind,
+    status,
+    in_progress: inProgress,
+    count,
+    round,
+    strategy,
+    next_at: nextAt,
+    target_slice_ids: targets,
+    label,
+    detail,
+    title: detail ? `${label} · ${detail}` : label,
+  };
+}
+
+/** #508: normalize the #506 remediation read-model fields for display. */
+export function normalizeRemediations(
+  raw: RemediationRawFields | null | undefined,
+): RemediationView[] {
+  if (!raw) return [];
+  const out: RemediationView[] = [];
+  for (const kind of REMEDIATION_KINDS) {
+    const view = buildRemediationView(kind, {
+      count: nonNegativeInt(remediationField(raw, kind, "count")),
+      in_progress:
+        remediationField(raw, kind, "in_progress") === true,
+      round: nonNegativeInt(remediationField(raw, kind, "round")),
+      strategy: textOrNull(remediationField(raw, kind, "strategy")),
+      next_at: textOrNull(remediationField(raw, kind, "next_at")),
+      target_slice_ids: textList(
+        remediationField(raw, kind, "target_slice_ids")),
+    });
+    if (view) out.push(view);
+  }
+  return out;
+}
+
+const REMEDIATION_RAW_KEYS: ReadonlyArray<keyof RemediationRawFields> = [
+  "evidence_remediation_count",
+  "evidence_remediation_in_progress",
+  "evidence_remediation_round",
+  "evidence_remediation_strategy",
+  "evidence_remediation_next_at",
+  "evidence_remediation_target_slice_ids",
+  "context_remediation_count",
+  "context_remediation_in_progress",
+  "context_remediation_round",
+  "context_remediation_strategy",
+  "context_remediation_next_at",
+  "context_remediation_target_slice_ids",
+];
+
+export function hasRemediationFields(raw: unknown): boolean {
+  if (!isRecord(raw)) return false;
+  return REMEDIATION_RAW_KEYS.some((key) => key in raw);
+}
+
+/**
+ * #508: derive a parent (Cycle/Loop/Workflow) remediation state from members,
+ * mirroring backend `remediation_read_model.aggregate_fields`: max count/round,
+ * any in-progress, earliest next retry schedule and union of target slices.
+ */
+export function aggregateRemediations(
+  children: ReadonlyArray<Partial<RemediationCarrier> | null | undefined>,
+): RemediationView[] {
+  const members = children.filter((item): item is Partial<RemediationCarrier> =>
+    Boolean(item));
+  const out: RemediationView[] = [];
+  for (const kind of REMEDIATION_KINDS) {
+    const views = members
+      .map((item) => (kind === "evidence"
+        ? item.evidence_remediation : item.context_remediation))
+      .filter((item): item is RemediationView => Boolean(item));
+    if (views.length === 0) continue;
+    const count = views.reduce((top, item) => Math.max(top, item.count), 0);
+    const round = views.reduce((top, item) => Math.max(top, item.round), 0);
+    const inProgress = views.some((item) => item.in_progress);
+    const active = views.filter((item) => item.in_progress);
+    const strategy = active.find((item) => item.strategy)?.strategy
+      ?? views.find((item) => item.in_progress && item.strategy)?.strategy
+      ?? views.find((item) => item.strategy)?.strategy
+      ?? null;
+    const waits = views
+      .filter((item) => item.status !== "completed")
+      .map((item) => item.next_at)
+      .filter((item): item is string => Boolean(item))
+      .sort();
+    const targets: string[] = [];
+    for (const item of views) {
+      for (const sid of item.target_slice_ids) {
+        if (sid && !targets.includes(sid)) targets.push(sid);
+      }
+    }
+    const view = buildRemediationView(kind, {
+      count,
+      in_progress: inProgress,
+      round,
+      strategy,
+      next_at: waits[0] ?? null,
+      target_slice_ids: targets,
+    });
+    if (view) out.push(view);
+  }
+  return out;
+}
+
+export function remediationCarrierOf(
+  views: ReadonlyArray<RemediationView>,
+): RemediationCarrier {
+  return {
+    evidence_remediation:
+      views.find((view) => view.kind === "evidence") ?? null,
+    context_remediation:
+      views.find((view) => view.kind === "context") ?? null,
+    remediations: [...views],
+  };
+}
+
+/** #508: active auto-remediation states should not surface manual repair buttons. */
+export function remediationActive(
+  item: Partial<RemediationCarrier> | null | undefined,
+): boolean {
+  return (item?.remediations ?? []).some((view) => (
+    view.status === "in_progress" || view.status === "scheduled"
+  ));
 }
 
 function displayMetaFor(

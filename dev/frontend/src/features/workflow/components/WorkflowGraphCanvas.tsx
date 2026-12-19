@@ -12,6 +12,9 @@ import {
 } from "../model/workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM } from "../model/sliceModel";
 import {
+  remediationInlineOf, remediationTitleOf,
+} from "./RemediationStatus";
+import {
   CHIP_H, CHIP_W, NODE_W, PAD_X,
   fitNodeTitle, nodeHeight, nodeTitleClass,
   type DelegationChip, type VisualNode, type WorkflowGraphEdge,
@@ -137,6 +140,10 @@ export function WorkflowGraphCanvas({
                 : "";
               const attentionNote = attentionCount > 0
                 ? ` · 关注${CYCLE_TERM} ${attentionCount}` : "";
+              const remediationLabel = remediationInlineOf(loop.remediations);
+              const remediationTitle = remediationTitleOf(loop.remediations);
+              const remediationNote = remediationLabel
+                ? ` · ${remediationLabel}` : "";
               return (
                 <button
                   key={node.id}
@@ -144,8 +151,8 @@ export function WorkflowGraphCanvas({
                   style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
                     borderColor: meta.color, background: meta.bg }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
-                  aria-label={`${title} · ${meta.label} · ${progressText}`}
-                  title={`${LOOP_TERM} ${loopRef} · ${title}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${progressText}${pendingNote}${reworkNote}${attentionNote}${blocked ? ` · ${blocked.label}` : ""}${waitTitle ? ` · ${waitTitle}` : ""}${attentionTitle ? `\n${attentionTitle}` : ""}${blocked ? `\n${blocked.tooltip}` : ""}`}
+                  aria-label={`${title} · ${meta.label} · ${progressText}${remediationNote}`}
+                  title={`${LOOP_TERM} ${loopRef} · ${title}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${progressText}${pendingNote}${reworkNote}${remediationNote}${attentionNote}${blocked ? ` · ${blocked.label}` : ""}${waitTitle ? ` · ${waitTitle}` : ""}${remediationTitle ? `\n${remediationTitle}` : ""}${attentionTitle ? `\n${attentionTitle}` : ""}${blocked ? `\n${blocked.tooltip}` : ""}`}
                 >
                   <span className="wf-node-top">
                     <span className="wf-node-id mono"><Icon name="refresh" size={12} /> {LOOP_TERM} {loopRef}</span>
@@ -165,8 +172,8 @@ export function WorkflowGraphCanvas({
                     {title}
                   </span>
                   <span className="wf-node-role wf-loop-meta"
-                    title={`${progressText}${pendingNote}${reworkNote}`}>
-                    {progressText}{pendingNote}{reworkNote}
+                    title={`${progressText}${pendingNote}${reworkNote}${remediationNote}`}>
+                    {progressText}{pendingNote}{reworkNote}{remediationNote}
                   </span>
                   {attentionText && (
                     <span className="wf-node-role wf-loop-attention"
@@ -200,6 +207,8 @@ export function WorkflowGraphCanvas({
             const roleSlug = slice.role_slug ?? s?.role_slug ?? "";
             const meta = displayStepMeta(slice, suspendedStepIds);
             const statusTitle = stepStatusTitle(slice, suspendedStepIds);
+            const remediationLabel = remediationInlineOf(slice.remediations);
+            const remediationTitle = remediationTitleOf(slice.remediations);
             const nodeTags = [
               s?.gate ? "审核门" : "",
               s?.kind === "decision"
@@ -218,8 +227,8 @@ export function WorkflowGraphCanvas({
                 style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
                   borderColor: meta.color, background: meta.bg }}
                 onClick={() => setSelected(selected === node.id ? null : node.id)}
-                aria-label={`${stepId} ${title} · ${meta.label}`}
-                title={`${stepId} ${title} · ${statusTitle ?? meta.label}${s?.gate ? " · 审核门" : ""}${s?.kind === "decision" ? " · 决策" : ""}${s?.kind === "external" ? " · 旁路验证" : ""}`}
+                aria-label={`${stepId} ${title} · ${meta.label}${remediationLabel ? ` · ${remediationLabel}` : ""}`}
+                title={`${stepId} ${title} · ${statusTitle ?? meta.label}${s?.gate ? " · 审核门" : ""}${s?.kind === "decision" ? " · 决策" : ""}${s?.kind === "external" ? " · 旁路验证" : ""}${remediationTitle ? `\n${remediationTitle}` : ""}`}
               >
                 <span className="wf-node-top">
                   <span className="wf-node-id mono">{stepId}</span>
@@ -235,6 +244,12 @@ export function WorkflowGraphCanvas({
                   {fitNodeTitle(title)}
                 </span>
                 <span className="wf-node-role" title={roleName(roleSlug)}>{roleName(roleSlug)}</span>
+                {remediationLabel && (
+                  <span className="wf-node-role wf-slice-remediation"
+                    title={remediationTitle}>
+                    {remediationLabel}
+                  </span>
+                )}
               </button>
             );
           })}

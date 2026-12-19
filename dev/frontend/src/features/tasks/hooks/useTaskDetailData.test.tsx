@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type Task, type WorkflowSummary } from "../../../app/api";
 import { queries } from "../../../app/queries";
 import { ApiError } from "../../../shared/api/errors";
+import { resetQueryCache } from "../../../shared/data/queryCache";
 import type {
   ClarificationState, FindingSummary, TaskDeliverables, TaskLeases, Workflow,
   WorkflowGraphResponse, WorkflowHistoryItem, WorkflowSlices,
@@ -284,5 +285,69 @@ describe("useTaskDetailData controller", () => {
     const afterCalls = (api.getTaskDeliverables as ReturnType<typeof vi.fn>).mock.calls.length;
     expect(afterCalls).toBe(deliverableCalls);
     expect(result.current.displayWorkflow?.id).toBe("W1");
+  });
+});
+
+describe("workflow remediation auto-refresh (#508)", () => {
+  beforeEach(() => {
+    resetQueryCache();
+    window.history.replaceState({}, "", "/tasks/T1?tab=workflow");
+    stubHappyPath();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("reloads workflow slices and updates the view model when remediation state changes", async () => {
+    const slicesSpy = vi.spyOn(api, "getWorkflowSlices");
+    const { result } = renderHook(() => useTaskDetailData("T1"));
+    await waitFor(() => expect(result.current.displayWorkflow?.id).toBe("W1"));
+    await waitFor(() => expect(slicesSpy).toHaveBeenCalled());
+    const callsBefore = slicesSpy.mock.calls.length;
+
+    const updatedSummary = {
+      ...workflowSummary(),
+      evidence_remediation_count: 2,
+      evidence_remediation_in_progress: true,
+      evidence_remediation_round: 2,
+      evidence_remediation_strategy: "evidence_remediation",
+      evidence_remediation_next_at: null,
+      evidence_remediation_target_slice_ids: ["S1"],
+      context_remediation_count: 0,
+      context_remediation_in_progress: false,
+      context_remediation_round: 0,
+      context_remediation_strategy: null,
+      context_remediation_next_at: null,
+      context_remediation_target_slice_ids: [],
+    } as unknown as WorkflowSummary;
+    vi.mocked(queries.taskWorkflowSummary).mockResolvedValue(updatedSummary);
+    vi.mocked(api.getWorkflowSlices).mockResolvedValue({
+      workflow_id: "W1",
+      task_id: "T1",
+      loops: [],
+      cycles: [],
+      slices: [{
+        step_id: "S1",
+        slice_id: "S1",
+        status: "failed",
+        evidence_remediation_count: 2,
+        evidence_remediation_in_progress: true,
+        evidence_remediation_round: 2,
+        evidence_remediation_strategy: "evidence_remediation",
+        evidence_remediation_next_at: null,
+        evidence_remediation_target_slice_ids: ["S1"],
+      }],
+    } as unknown as WorkflowSlices);
+
+    resetQueryCache();
+    await act(async () => {
+      await result.current.refresh();
+    });
+    await waitFor(() => expect(slicesSpy.mock.calls.length).toBeGreaterThan(callsBefore));
+    await waitFor(() => expect(
+      result.current.workflowViewModel?.evidence_remediation?.label,
+    ).toBe("自动补齐证据中（第 2 轮）"));
   });
 });

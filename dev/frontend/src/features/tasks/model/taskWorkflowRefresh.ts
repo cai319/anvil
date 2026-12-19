@@ -9,6 +9,36 @@
 import type { WorkflowSummary } from "../../workflow/api/workflows";
 import type { TaskTab } from "../../../shared/domain/taskTab";
 
+function remediationFingerprint(source: {
+  evidence_remediation_count?: number | null;
+  evidence_remediation_in_progress?: boolean | null;
+  evidence_remediation_round?: number | null;
+  evidence_remediation_strategy?: string | null;
+  evidence_remediation_next_at?: string | null;
+  evidence_remediation_target_slice_ids?: string[] | null;
+  context_remediation_count?: number | null;
+  context_remediation_in_progress?: boolean | null;
+  context_remediation_round?: number | null;
+  context_remediation_strategy?: string | null;
+  context_remediation_next_at?: string | null;
+  context_remediation_target_slice_ids?: string[] | null;
+}): unknown[] {
+  return [
+    source.evidence_remediation_count ?? 0,
+    source.evidence_remediation_in_progress === true,
+    source.evidence_remediation_round ?? 0,
+    source.evidence_remediation_strategy ?? null,
+    source.evidence_remediation_next_at ?? null,
+    source.evidence_remediation_target_slice_ids ?? [],
+    source.context_remediation_count ?? 0,
+    source.context_remediation_in_progress === true,
+    source.context_remediation_round ?? 0,
+    source.context_remediation_strategy ?? null,
+    source.context_remediation_next_at ?? null,
+    source.context_remediation_target_slice_ids ?? [],
+  ];
+}
+
 function stepFingerprint(step: WorkflowSummary["steps"][number]): unknown[] {
   return [
     step.step_id,
@@ -21,6 +51,7 @@ function stepFingerprint(step: WorkflowSummary["steps"][number]): unknown[] {
     step.waiting_for_human,
     step.waiting_reason,
     step.waiting_since,
+    remediationFingerprint(step),
   ];
 }
 
@@ -49,6 +80,7 @@ export function workflowSummaryFingerprint(
     summary.waiting_reason,
     summary.waiting_since,
     summary.pending_revision?.draft_id ?? null,
+    remediationFingerprint(summary),
     (summary.steps ?? []).map(stepFingerprint),
   ]);
 }
