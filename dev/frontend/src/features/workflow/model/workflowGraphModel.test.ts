@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { TaskChild } from "../../../app/api";
 import type { WorkflowViewModel } from "./workflowViewModel";
 import {
-  NODE_W, buildVisualModel, computeLayers, fitNodeTitle,
-  layoutWorkflowGraph, nodeTitleClass,
+  LOOP_NODE_H, NODE_W, buildVisualModel, computeLayers, fitNodeTitle,
+  layoutWorkflowGraph, nodeHeight, nodeTitleClass,
 } from "./workflowGraphModel";
 
 function slice(stepId: string, dependsOn: string[] = [], extra: Record<string, unknown> = {}) {
@@ -138,5 +138,7 @@ describe("workflowGraphModel", () => {
     expect(nodes).toHaveLength(1);
     expect(nodes[0].kind).toBe("loop");
     if (nodes[0].kind === "loop") expect(nodes[0].id).toBe("loop:L1");
+    expect(nodeHeight({ kind: "loop" })).toBe(LOOP_NODE_H);
+    expect(nodeHeight({ kind: "loop" })).toBeGreaterThan(nodeHeight({ kind: "step" }));
   });
 });

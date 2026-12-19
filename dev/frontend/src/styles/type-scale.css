@@ -326,6 +326,57 @@ button.small,
   white-space: nowrap;
 }
 .wf-graph .wf-loop-progress { margin-top: auto; }
+/* 循环卡片信息密度更高：独立加高，禁止 flex 压缩文字，保证 12px+ 可读字号。 */
+.wf-graph .wf-loop-node { gap: 4px; padding: 10px 11px; }
+.wf-graph .wf-loop-node > * { flex: 0 0 auto; }
+.wf-graph .wf-loop-node .wf-node-top {
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.25;
+}
+.wf-graph .wf-loop-node .wf-node-id {
+  font-size: 11px;
+  color: var(--text-on-ink);
+}
+.wf-graph .wf-loop-node .wf-node-kind,
+.wf-graph .wf-loop-node .wf-node-concurrency {
+  font-size: 10.5px;
+  line-height: 1.25;
+  padding: 1px 5px;
+}
+.wf-graph .wf-loop-node .wf-node-status {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.wf-graph .wf-loop-node .wf-loop-title {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-on-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-line-clamp: unset;
+}
+.wf-graph .wf-loop-node .wf-loop-meta,
+.wf-graph .wf-loop-node .wf-loop-attention,
+.wf-graph .wf-loop-node .wf-loop-blocked,
+.wf-graph .wf-loop-node .wf-loop-current {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-on-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wf-graph .wf-loop-node .wf-loop-meta { color: var(--text-on-ink-muted); }
+.wf-graph .wf-loop-node .wf-loop-progress {
+  height: 4px;
+  margin-top: auto;
+}
 .wf-slice-row-btn {
   min-height: 0;
   padding: 0;

@@ -12,8 +12,8 @@ import {
 } from "../model/workflowViewModel";
 import { CYCLE_TERM, LOOP_TERM } from "../model/sliceModel";
 import {
-  CHIP_H, CHIP_W, NODE_H, NODE_W, PAD_X,
-  fitNodeTitle, nodeTitleClass,
+  CHIP_H, CHIP_W, NODE_W, PAD_X,
+  fitNodeTitle, nodeHeight, nodeTitleClass,
   type DelegationChip, type VisualNode, type WorkflowGraphEdge,
 } from "../model/workflowGraphModel";
 import type { ReworkEdgeGeometry } from "../model/workflowGraphLayout";
@@ -141,7 +141,7 @@ export function WorkflowGraphCanvas({
                 <button
                   key={node.id}
                   className={`wf-node wf-loop-node ${selected === node.id ? "selected" : ""}`}
-                  style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
+                  style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
                     borderColor: meta.color, background: meta.bg }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
                   aria-label={`${title} · ${meta.label} · ${progressText}`}
@@ -215,7 +215,7 @@ export function WorkflowGraphCanvas({
               <button
                 key={node.id}
                 className={`wf-node ${selected === node.id ? "selected" : ""}`}
-                style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
+                style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
                   borderColor: meta.color, background: meta.bg }}
                 onClick={() => setSelected(selected === node.id ? null : node.id)}
                 aria-label={`${stepId} ${title} · ${meta.label}`}
