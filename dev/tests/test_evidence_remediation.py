@@ -794,3 +794,96 @@ def test_l0_derives_candidate_from_real_deliverable_without_new_attempt(conn):
     assert conn.execute(
         "SELECT COUNT(*) FROM agent_evidence WHERE workflow_id=? "
         "AND slice_id='S1'", (wf["id"],)).fetchone()[0] == 1
+
+
+def test_recovery_dispatch_limits_actions_to_attempt_targets(conn):
+    tree = _legacy_two_upstream()
+    tree["steps"].append(dict(id="C", title="独立", role="lead",
+                              depends_on=[], acceptance=["独立完成"]))
+    wid = wf_service.create_workflow(
+        conn, "T1", tree, enforce_evidence_contracts=False)["id"]
+    for sid in ("A", "B"):
+        _approve(conn, wid, sid)
+    report = remed.scan_workflows(conn)
+    assert report["errors"] == []
+    assert set(report["started"][0]["target_slice_ids"]) == {"A", "B"}
+    assert {r["step_id"] for r in _runs(conn)} == {"A", "B"}
+    assert _slices(conn, wid)["C"]["status"] == "pending"
+    assert all(r["origin"] == "remediation" for r in _runs(conn))
+    started = _starter(conn, wid)
+    wf_service.advance(conn, wid, starter=started)
+    assert [r["slice_id"] for r in started.calls] == ["C"]
+
+
+def test_interrupted_attempt_rolls_back_runs_and_budget(conn, monkeypatch):
+    from anvil.services import dispatch_plan
+    wid = _seed_shape(conn)["id"]
+    commit_plan = dispatch_plan.commit_plan
+
+    def interrupt(*args, **kw):
+        result = commit_plan(*args, **kw)
+        assert set(result["started"]) == {"A", "B"}
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(dispatch_plan, "commit_plan", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            remed.scan_workflows(conn)
+    assert not _runs(conn)
+    assert not remed.active_for_workflow(conn, wid)
+    assert not conn.execute("SELECT * FROM evidence_remediation_attempts").fetchall()
+    assert not _events(conn, remed.EVENT_ATTEMPT)
+    assert _slices(conn, wid)["A"]["status"] == "approved"
+    assert remed.scan_workflows(conn)["started"]
+    assert not remed.scan_workflows(conn)["started"]
+    assert len(_events(conn, remed.EVENT_ATTEMPT)) == 1
+    assert {r["id"] for r in _runs(conn)} == {
+        r[0] for r in conn.execute("SELECT run_id FROM evidence_remediation_attempts")}
+    assert len(_runs(conn)) == 2
+
+
+@pytest.mark.parametrize("n", [99, 100, 101, 201])
+def test_scan_rotates_past_busy_prefix_across_restarts(conn, n, monkeypatch):
+    from anvil.services import workflow_common
+    stamp = now_iso()
+    ids = [f"w{i}" for i in range(n)]
+    for wid in ids:
+        _task(conn, wid)
+        conn.execute(
+            "INSERT INTO workflows(id,task_id,definition_json,created_at,updated_at) "
+            "VALUES (?,?,'{}',?,?)", (wid, wid, stamp, stamp))
+    conn.commit()
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    visited = []
+    original = remed._scan_candidates
+
+    def observe(c, wid, tid):
+        visited.append(wid)
+        return original(c, wid, tid)
+
+    def unnecessary_lock(*args, **kwargs):
+        pytest.fail("idle Workflow must not acquire a lifecycle lease")
+
+    monkeypatch.setattr(remed, "_scan_candidates", observe)
+    monkeypatch.setattr(workflow_common, "workflow_lifecycle_lock", unnecessary_lock)
+    for _ in range((n + 99) // 100):
+        c = connect(path)
+        try:
+            assert not remed.scan_workflows(c)["errors"]
+        finally:
+            c.close()
+    assert visited[:n] == ids
+
+
+def test_remediation_rejects_non_transactional_starter_before_side_effect(conn):
+    wid = _seed_shape(conn)["id"]
+
+    def legacy(role, task_id, prompt, step):
+        pytest.fail("legacy starter must not be called")
+
+    report = remed.scan_workflows(conn, starter=legacy)
+    assert "commit=False" in report["errors"][0]["error"]
+    assert not report["started"]
+    assert not _runs(conn)
+    assert not remed.active_for_workflow(conn, wid)
+    assert _slices(conn, wid)["A"]["status"] == "approved"

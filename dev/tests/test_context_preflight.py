@@ -764,3 +764,54 @@ def test_context_delivery_preflight_missing_skips_blocked_manifest(conn):
     ).fetchone()[0] == 0
     assert conn.execute(
         "SELECT COUNT(*) FROM context_manifests").fetchone()[0] == 0
+
+
+def test_batch_preflight_shares_graph_but_observes_next_transaction(conn):
+    wf = wf_service.create_workflow(
+        conn, "T1", _legacy_definition(), enforce_evidence_contracts=False)
+    wid = wf["id"]
+    rows = [dict(slice_id="S1", role_slug="dev"), dict(slice_id="S2", role_slug="qa")]
+    expected = {r["slice_id"]: preflight.preflight_slice(
+        conn, workflow_id=wid, task_id="T1", **r) for r in rows}
+    conn.commit()
+    trace = []
+    conn.set_trace_callback(trace.append)
+    try:
+        actual = preflight.preflight_slices(conn, workflow_id=wid, task_id="T1", slices=rows)
+    finally:
+        conn.set_trace_callback(None)
+    assert not conn.in_transaction
+    assert actual == expected
+    assert actual["S2"]["missing_requirements"]
+    assert sum("SELECT * FROM workflow_slices WHERE workflow_id=" in sql and
+               "ORDER BY rowid" in sql for sql in trace) == 1
+    assert sum("SELECT * FROM agent_evidence WHERE" in sql for sql in trace) == 1
+    _shadow_evidence(conn, wid, "S1", [{"kind": "file", "ref": "reports/file.md"}])
+    _shadow_candidate(conn, wid, "S1")
+    conn.execute("BEGIN")
+    try:
+        result = preflight.preflight_slices(conn, workflow_id=wid, task_id="T1", slices=rows)
+        assert result["S2"]["status"] == "ok"
+        assert conn.in_transaction
+    finally:
+        conn.rollback()
+
+
+def test_large_verify_uses_bounded_sql_parameters_and_ordered_sources(conn):
+    import sqlite3
+
+    tree = _legacy_definition()
+    ids = [f"p{i}" for i in range(32)]
+    tree["steps"] = [dict(tree["steps"][0], id=sid) for sid in ids] + [
+        dict(tree["steps"][1], depends_on=ids),
+        dict(id="D", title="决策", role="dev", kind="decision",
+             depends_on=["S2"], on_reject=["S2"], acceptance=["放行"])]
+    wf = wf_service.create_workflow(conn, "T1", tree, enforce_evidence_contracts=False)
+    limit = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 16)
+    try:
+        result = preflight.preflight_slice(
+            conn, workflow_id=wf["id"], slice_id="S2", task_id="T1", role_slug="qa")
+    finally:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+    assert result["status"] == "missing_required"
+    assert [r["source_slice_id"] for r in result["missing_requirements"]] == ids

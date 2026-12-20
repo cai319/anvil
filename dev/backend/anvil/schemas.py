@@ -440,6 +440,7 @@ class RemediationReadFields(BaseModel):
 
     evidence_remediation_count: int = 0
     evidence_remediation_in_progress: bool = False
+    evidence_remediation_paused: bool = False
     evidence_remediation_round: int = 0
     evidence_remediation_strategy: str | None = None
     evidence_remediation_next_at: str | None = None
@@ -447,6 +448,7 @@ class RemediationReadFields(BaseModel):
         default_factory=list)
     context_remediation_count: int = 0
     context_remediation_in_progress: bool = False
+    context_remediation_paused: bool = False
     context_remediation_round: int = 0
     context_remediation_strategy: str | None = None
     context_remediation_next_at: str | None = None

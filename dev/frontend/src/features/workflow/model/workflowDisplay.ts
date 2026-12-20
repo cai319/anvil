@@ -213,6 +213,7 @@ function buildRemediationView(
   kind: RemediationKind,
   fields: {
     count: number;
+    paused: boolean;
     in_progress: boolean;
     round: number;
     strategy: string | null;
@@ -228,7 +229,7 @@ function buildRemediationView(
   const round = fields.round;
   const status: RemediationStatus = inProgress
     ? (nextAt ? "scheduled" : "in_progress")
-    : (nextAt ? "paused" : "completed");
+    : (fields.paused || nextAt ? "paused" : "completed");
   const effectiveRound = Math.max(1, round || (count > 0 ? count : 1));
   const noun = REMEDIATION_KIND_NOUN[kind];
   const label = status === "in_progress"
@@ -281,6 +282,7 @@ export function normalizeRemediations(
   for (const kind of REMEDIATION_KINDS) {
     const view = buildRemediationView(kind, {
       count: nonNegativeInt(remediationField(raw, kind, "count")),
+      paused: remediationField(raw, kind, "paused") === true,
       in_progress:
         remediationField(raw, kind, "in_progress") === true,
       round: nonNegativeInt(remediationField(raw, kind, "round")),
@@ -296,12 +298,14 @@ export function normalizeRemediations(
 
 const REMEDIATION_RAW_KEYS: ReadonlyArray<keyof RemediationRawFields> = [
   "evidence_remediation_count",
+  "evidence_remediation_paused",
   "evidence_remediation_in_progress",
   "evidence_remediation_round",
   "evidence_remediation_strategy",
   "evidence_remediation_next_at",
   "evidence_remediation_target_slice_ids",
   "context_remediation_count",
+  "context_remediation_paused",
   "context_remediation_in_progress",
   "context_remediation_round",
   "context_remediation_strategy",
@@ -315,8 +319,7 @@ export function hasRemediationFields(raw: unknown): boolean {
 }
 
 /**
- * #508: derive a parent (Cycle/Loop/Workflow) remediation state from members,
- * mirroring backend `remediation_read_model.aggregate_fields`: max count/round,
+ * Legacy fallback when authoritative parent totals are absent: max count/round,
  * any in-progress, earliest next retry schedule and union of target slices.
  */
 export function aggregateRemediations(
@@ -352,6 +355,7 @@ export function aggregateRemediations(
     }
     const view = buildRemediationView(kind, {
       count,
+      paused: views.some((v) => v.status === "paused"),
       in_progress: inProgress,
       round,
       strategy,

@@ -115,6 +115,7 @@ def _slice_rows_for_topology(conn: sqlite3.Connection,
         d = dict(d)
         d["slice_id"] = sid
         d["step_id"] = sid
+        d["physical_logical_step_id"] = d.get("logical_step_id")
         d["logical_step_id"] = d.get("logical_step_id") or d.get("body_step_id")
         d["verifier_role"] = d.get("verifier_role") or d.get("reviewer")
         d["reviewer"] = d.get("reviewer") or d.get("verifier_role")
@@ -244,11 +245,10 @@ def _topology_roles(rows: list[dict]) -> tuple[
 
 
 def _resolve_ref_slice(token: str, *, verify_row: dict, rows: list[dict],
-                       ancestors: set[str]) -> dict | None:
+                       ancestors: set[str], by_id: dict) -> dict | None:
     token = str(token or "").strip()
     if not token:
         return None
-    by_id = {str(r["slice_id"]): r for r in rows}
     if token in by_id and token != verify_row.get("slice_id"):
         return by_id[token]
     cycle_id = verify_row.get("cycle_id")
@@ -317,6 +317,10 @@ def runtime_slice_contract(conn: sqlite3.Connection, workflow_id: str,
     """
     if not workflow_id or not slice_id:
         return None
+    return ContractSnapshot(conn, workflow_id).resolve(slice_id)
+
+
+def workflow_definition(conn: sqlite3.Connection, workflow_id: str) -> dict:
     try:
         wf_row = conn.execute(
             "SELECT definition_json FROM workflows WHERE id=?",
@@ -331,14 +335,40 @@ def runtime_slice_contract(conn: sqlite3.Connection, workflow_id: str,
             parsed_def = {}
         if isinstance(parsed_def, dict):
             definition = parsed_def
-    rows = _slice_rows_for_topology(conn, workflow_id)
-    by_id = {str(r["slice_id"]): r for r in rows}
-    row = by_id.get(str(slice_id))
-    if row is None:
-        return None
-    contract_tree = _ec.tree_has_contract_fields(definition)
-    definition_nodes = _definition_nodes_by_id(definition)
-    verify_ids, consumers_map, ancestors_by_verify = _topology_roles(rows)
+    return definition
+
+
+class ContractSnapshot:
+    """One Workflow's graph and approved definition for a single read pass."""
+
+    def __init__(self, conn: sqlite3.Connection, workflow_id: str):
+        self.workflow_id = workflow_id
+        self.definition = workflow_definition(conn, workflow_id)
+        self.structured = _ec.tree_has_contract_fields(self.definition)
+        self.nodes = _definition_nodes_by_id(self.definition)
+        self.rows = _slice_rows_for_topology(conn, workflow_id)
+        self.by_id = {r["slice_id"]: r for r in self.rows}
+        self.roles = _topology_roles(self.rows)
+
+    def ordered_ancestors(self, slice_id: str) -> list[str]:
+        row = self.by_id.get(slice_id)
+        if not row:
+            return []
+        ancestors = self.roles[2].get(slice_id)
+        if ancestors is None:
+            ancestors = _row_ancestors(row, self.by_id)
+        return [sid for sid in self.by_id if sid in ancestors]
+
+    def resolve(self, slice_id: str | None) -> dict | None:
+        row = self.by_id.get(slice_id)
+        return _resolve_contract(self, row) if row else None
+
+
+def _resolve_contract(snapshot: ContractSnapshot, row: dict) -> dict:
+    workflow_id = snapshot.workflow_id
+    rows, by_id = snapshot.rows, snapshot.by_id
+    contract_tree, definition_nodes = snapshot.structured, snapshot.nodes
+    verify_ids, consumers_map, ancestors_by_verify = snapshot.roles
     sid = str(row["slice_id"])
     is_verify = sid in verify_ids or row_looks_like_verifier(row)
     consumers = list(consumers_map.get(sid) or [])
@@ -370,7 +400,7 @@ def runtime_slice_contract(conn: sqlite3.Connection, workflow_id: str,
         out["expected_evidence"] = _resolve_expected_evidence(
             out, row, rows, ancestors_by_verify.get(sid) or set(),
             workflow_id=workflow_id, definition_nodes=definition_nodes,
-            definition=definition)
+            by_id=by_id)
         return out
 
     # No structured contract found for this Slice.
@@ -442,12 +472,7 @@ def runtime_slice_contract(conn: sqlite3.Connection, workflow_id: str,
     verification = None
     if is_verify:
         upstream = []
-        ancestors = ancestors_by_verify.get(sid) or _row_ancestors(row, by_id)
-        for ancestor in sorted(
-                ancestors,
-                key=lambda item: next(
-                    (i for i, r in enumerate(rows) if r["slice_id"] == item),
-                    len(rows))):
+        for ancestor in snapshot.ordered_ancestors(sid):
             producer = by_id.get(ancestor)
             if producer is None or row_looks_like_verifier(producer):
                 continue
@@ -503,7 +528,7 @@ def runtime_slice_contract(conn: sqlite3.Connection, workflow_id: str,
     out["expected_evidence"] = _resolve_expected_evidence(
         out, row, rows, ancestors_by_verify.get(sid) or set(),
         workflow_id=workflow_id, definition_nodes=definition_nodes,
-        definition=definition)
+        by_id=by_id)
     return out
 
 
@@ -511,17 +536,16 @@ def _resolve_expected_evidence(contract: dict, verify_row: dict,
                                rows: list[dict], ancestors: set[str], *,
                                workflow_id: str,
                                definition_nodes: dict | None = None,
-                               definition: dict | None = None) -> list[dict]:
+                               by_id: dict) -> list[dict]:
     verification = contract.get("verification_contract")
     if not isinstance(verification, dict):
         return []
-    by_id = {str(r["slice_id"]): r for r in rows}
     out: list[dict] = []
     for ref in verification.get("required_evidence_refs") or []:
         token = str(ref.get("step_id") or "")
         rid = str(ref.get("requirement_id") or "")
         source = _resolve_ref_slice(
-            token, verify_row=verify_row, rows=rows, ancestors=ancestors)
+            token, verify_row=verify_row, rows=rows, ancestors=ancestors, by_id=by_id)
         source_sid = str(source["slice_id"]) if source else token
         source_contract = None
         if source is not None:
@@ -529,11 +553,7 @@ def _resolve_expected_evidence(contract: dict, verify_row: dict,
             if isinstance(projection, dict):
                 source_contract = projection
             else:
-                # Resolve producer projection from its own persisted row or
-                # the approved definition node.
-                source_contract = _contract_for_row_summary(
-                    source, workflow_id=workflow_id)
-                if source_contract is None and definition_nodes:
+                if definition_nodes:
                     node = (definition_nodes.get(source_sid)
                             or definition_nodes.get(
                                 str(source.get("logical_step_id") or "")))
@@ -559,12 +579,3 @@ def _resolve_expected_evidence(contract: dict, verify_row: dict,
                 (source or {}).get("deliverables_declared")),
         })
     return out
-
-
-def _contract_for_row_summary(row: dict, *, workflow_id: str) -> dict | None:
-    projection = row.get("slice_evidence_contract")
-    if isinstance(projection, dict):
-        return projection
-    return None
-
-

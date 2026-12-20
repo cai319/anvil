@@ -843,13 +843,18 @@ def _decorate_draft(d: dict, conn: sqlite3.Connection | None = None) -> dict:
     return d
 
 
-def get_draft(conn: sqlite3.Connection, did: str) -> dict | None:
+def _load_draft(conn: sqlite3.Connection, did: str) -> dict | None:
     r = conn.execute("SELECT * FROM board_drafts WHERE id=?", (did,)).fetchone()
     if not r:
         return None
     d = dict(r)
     d["tree"] = jloads(d.get("tree_json"), {})  # 保留 tree_json（契约），另附解析后 tree
-    return _decorate_draft(d, conn)
+    return d
+
+
+def get_draft(conn: sqlite3.Connection, did: str) -> dict | None:
+    draft = _load_draft(conn, did)
+    return _decorate_draft(draft, conn) if draft else None
 
 
 def list_drafts(conn: sqlite3.Connection, workspace_id: str | None = None,
@@ -1306,7 +1311,7 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
     # 后面的 draft 再报 409。
     drafts: list[dict] = []
     for did in draft_ids:
-        draft = get_draft(conn, did)
+        draft = _load_draft(conn, did)
         if draft is None or draft["status"] != "pending":
             raise ConflictError(
                 f"draft {did} is missing or not pending; refresh before approving")
@@ -1445,11 +1450,11 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             # bearing drafts surface contract errors first; contract-less
             # drafts are still rejected after existing brief gates.
             from . import evidence_contract as evidence_contract_service
+            analysis = None
             if evidence_contract_service.tree_has_contract_fields(approval_tree):
                 try:
-                    evidence_contract_service.validate_for_approval(
-                        conn, draft["source_task"], approval_tree,
-                        record_metrics=False)
+                    analysis = evidence_contract_service.validate_for_approval(
+                        conn, draft["source_task"], approval_tree)
                 except ConflictError:
                     from . import planning_metrics
                     planning_metrics.record_contract_validation(
@@ -1460,13 +1465,21 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                 conn, draft["source_task"], approval_tree)
             workflow_service.enforce_brief_verification(
                 conn, draft["source_task"], approval_tree)
-            evidence_contract_service.validate_for_approval(
-                conn, draft["source_task"], approval_tree,
-                record_metrics=True)
-            # #500: the human-approved snapshot materializes the Evidence
-            # Coverage Matrix (never a best-effort recomputation on read).
-            approval_matrix = evidence_contract_service.matrix_for_definition(
-                conn, draft["source_task"], approval_tree)
+            if analysis is None:
+                analysis = evidence_contract_service.validate_for_approval(
+                    conn, draft["source_task"], approval_tree,
+                    record_metrics=True)
+            else:
+                # Brief gates may reject the draft before a successful metric.
+                from . import planning_metrics
+                planning_metrics.record_contract_validation(
+                    conn, task_id=draft["source_task"], source="approval",
+                    failed=False)
+            # Explicit legacy replay may opt out of structured validation.
+            approval_matrix = (
+                analysis["matrix"] if analysis is not None
+                else evidence_contract_service.matrix_for_definition(
+                    conn, draft["source_task"], approval_tree))
             if template_layer:
                 template_workflow.register_board_reviewers(
                     conn, draft["source_task"], approval_tree, actor=by)

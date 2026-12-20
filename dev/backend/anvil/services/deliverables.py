@@ -523,7 +523,7 @@ def collect_merged(conn: sqlite3.Connection, tid: str, *,
     for item in explicit_items:
         key = key_of(item)
         if key not in used:
-            merged.append(item)
+            merged.append(by_key[key])
             used.add(key)
     return merged
 
@@ -716,29 +716,53 @@ def _invalidate_evidence_for_task(
 
 
 def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
-                         created_by: str | None = None) -> list[dict]:
-    """Materialize a step's declared deliverables exactly once.
+                         created_by: str | None = None,
+                         workflow_id: str | None = None,
+                         run_id: str | None = None,
+                         contract_states: dict[str, dict] | None = None
+                         ) -> list[dict]:
+    """Persist the same content snapshots used for Candidate derivation.
 
-    Declarations are the machine-readable contract; this runs inside the step
-    submit transaction (``commit=False``) and is idempotent by
-    ``(task_id, step_id, kind, ref)``.
+    The caller owns the transaction. Keep historical versions, but never
+    duplicate a replay of the current submission. Declarations supply display
+    metadata even when the same path is also required by the contract.
     """
     step_id = str(step.get("step_id") or "")
+    declarations = normalize_declarations(step.get("deliverables"))
+    states = dict(contract_states or {})
+    declared_refs = {decl["ref"] for decl in declarations}
+    for ref, state in states.items():
+        if state["exists"] and ref not in declared_refs:
+            declarations.append({
+                "ref": ref, "kind": state["kind"],
+                "category": _category_for_ref(ref, kind=state["kind"]),
+            })
+    if not declarations:
+        return []
+    wid = _workflow_for_task(conn, tid, workflow_id or step.get("workflow_id"))
+    run_id = run_id or step.get("run_id")
+    coords = _slice_coordinates(conn, wid, step_id, run_id)
+    if run_id and coords["run_id"] != run_id:
+        raise ValueError("deliverable Run no longer owns this Slice")
     created: list[dict] = []
-    for decl in normalize_declarations(step.get("deliverables")):
+    for decl in declarations:
         ref = decl["ref"]
-        path = _resolve_ref_path(conn, tid, ref)
-        kind = str(decl.get("kind") or "").strip().lower()
-        if kind not in _EXPLICIT_KIND_SET:
-            kind = "file" if path is not None and path.is_file() else "artifact"
-        exists = conn.execute(
-            "SELECT 1 FROM task_deliverables WHERE task_id=? AND step_id=? "
-            "AND kind=? AND ref=?", (tid, step_id, kind, ref)).fetchone()
-        if exists is not None:
+        if ref not in states:
+            states[ref] = resolve_contract_deliverable(
+                conn, tid, ref, run_id=run_id)
+        state = states[ref]
+        kind = decl.get("kind") or (
+            state["kind"] if state["exists"] else "artifact")
+        previous = conn.execute(
+            "SELECT digest, run_id FROM task_deliverables WHERE task_id=? "
+            "AND workflow_id IS ? AND step_id=? AND kind=? AND ref=? "
+            "AND finding_id IS NULL ORDER BY rowid DESC LIMIT 1",
+            (tid, wid, step_id, kind, ref)).fetchone()
+        if (previous is not None and previous["digest"] == state["digest"]
+                and previous["run_id"] == coords["run_id"]):
             continue
         did = f"dlv_{uuid.uuid4().hex[:16]}"
         now = now_iso()
-        coords = _resolve_explicit_coordinates(conn, tid, step_id, None)
         conn.execute(
             "INSERT INTO task_deliverables "
             "(id, task_id, step_id, workflow_id, slice_id, cycle_id, loop_item_id, "
@@ -748,7 +772,7 @@ def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
             (did, tid, step_id, coords["workflow_id"], coords["slice_id"],
              coords["cycle_id"], coords["loop_item_id"], coords["run_id"], kind,
              str(decl.get("title") or ref), str(decl.get("description") or ""),
-             ref, _snapshot_digest(path), _check_category(decl.get("category")),
+             ref, state["digest"], _check_category(decl.get("category")),
              None, created_by, now, now))
         created.append({"id": did, "ref": ref})
     if created:
@@ -1161,8 +1185,8 @@ def resolve_contract_deliverable(conn: sqlite3.Connection, tid: str,
     if (path is None or not path.exists()) and text and run_id:
         try:
             row = conn.execute(
-                "SELECT worktree_path FROM runs WHERE id=?",
-                (str(run_id),)).fetchone()
+                "SELECT worktree_path FROM runs WHERE id=? AND task_id=?",
+                (str(run_id), tid)).fetchone()
         except sqlite3.OperationalError:
             row = None
         raw = Path(text)
@@ -1187,44 +1211,14 @@ def resolve_contract_deliverable(conn: sqlite3.Connection, tid: str,
 def materialize_contract_deliverables(conn: sqlite3.Connection, tid: str,
                                       step_id: str, refs,
                                       *, created_by: str | None = None,
-                                      run_id: str | None = None
+                                      run_id: str | None = None,
+                                      workflow_id: str | None = None
                                       ) -> list[dict]:
-    """Idempotently materialize contract-declared deliverables on submit.
-
-    Runs inside the submit transaction (``commit=False``) and only records
-    paths that resolve to real task-owned/run-worktree content with a
-    fingerprint.
-    """
-    created: list[dict] = []
-    coords = None
-    now = now_iso()
-    for ref in refs or []:
-        state = resolve_contract_deliverable(
-            conn, tid, str(ref), run_id=run_id)
-        if not state["exists"]:
-            continue
-        kind = state["kind"]
-        text = state["ref"]
-        exists = conn.execute(
-            "SELECT 1 FROM task_deliverables WHERE task_id=? AND step_id=? "
-            "AND kind=? AND ref=?", (tid, step_id, kind, text)).fetchone()
-        if exists is not None:
-            continue
-        if coords is None:
-            coords = _resolve_explicit_coordinates(conn, tid, step_id, None)
-        did = f"dlv_{uuid.uuid4().hex[:16]}"
-        conn.execute(
-            "INSERT INTO task_deliverables "
-            "(id, task_id, step_id, workflow_id, slice_id, cycle_id, loop_item_id, "
-            " run_id, kind, title, description, ref, digest, deliverable_category, "
-            " finding_id, created_by, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (did, tid, step_id, coords["workflow_id"], coords["slice_id"],
-             coords["cycle_id"], coords["loop_item_id"], coords["run_id"], kind,
-             text, "", text, state["digest"],
-             _check_category(_category_for_ref(text, kind=kind)),
-             None, created_by, now, now))
-        created.append({"id": did, "ref": text})
-    if created:
-        _invalidate_evidence_for_task(conn, tid, commit=False)
-    return created
+    """Compatibility entry for callers supplying contract references only."""
+    states = {
+        ref: resolve_contract_deliverable(conn, tid, ref, run_id=run_id)
+        for ref in dict.fromkeys(str(r).strip() for r in refs or [])
+    }
+    return materialize_declared(
+        conn, tid, {"step_id": step_id}, created_by=created_by,
+        workflow_id=workflow_id, run_id=run_id, contract_states=states)

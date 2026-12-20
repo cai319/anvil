@@ -32,8 +32,10 @@ Design constraints (spec #500 / ticket #505):
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import sqlite3
+import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -1216,7 +1218,7 @@ def _starter_for(conn: sqlite3.Connection, wid: str, remediation_id: str,
 
 
 def _start_attempts(conn: sqlite3.Connection, wid: str,
-                    remediation_id: str, *, starter=None,
+                    remediation_id: str, *, targets: set[str], starter=None,
                     now: str) -> dict[str, str]:
     """Dispatch the reset target Slice(s) via the plan/commit kernel."""
     from . import dispatch_plan
@@ -1224,23 +1226,27 @@ def _start_attempts(conn: sqlite3.Connection, wid: str,
     wf = _workflow_row(conn, wid)
     if wf is None or str(wf.get("status") or "") != "running":
         return {}
+    if starter is not None:
+        # A four-argument starter can commit independently of the Attempt.
+        try:
+            inspect.signature(starter).bind(None, None, None, None, commit=False)
+        except (TypeError, ValueError) as exc:
+            raise ConflictError("remediation starter must accept commit=False") from exc
     chosen_starter = starter or _starter_for(
         conn, wid, remediation_id, wf.get("request_id"))
-    if dispatch_plan.dispatch_mode() == dispatch_plan.MODE_LEGACY:
-        from . import workflow as wf_service
-        result = wf_service.advance(conn, wid, starter=chosen_starter)
-        started = list(result.get("started") or [])
-    else:
-        plan = dispatch_plan.build_plan(conn, wid, now=now)
-        committed = dispatch_plan.commit_plan(
-            conn, plan, starter=chosen_starter, commit=True, now=now)
-        started = list(committed.get("started") or [])
+    # The ordinary legacy advance commits independently and can dispatch
+    # unrelated work. Recovery always uses the targeted transaction kernel.
+    plan = dispatch_plan.build_plan(conn, wid, now=now, target_ids=targets)
+    committed = dispatch_plan.commit_plan(
+        conn, plan, starter=chosen_starter, commit=False, now=now)
+    started = committed["started"]
     runs: dict[str, str] = {}
     for sid in started:
         row = _raw_slice(conn, wid, sid) or {}
         run_id = str(row.get("run_id") or "")
-        if run_id:
-            runs[sid] = run_id
+        if not run_id:
+            raise ConflictError("remediation starter did not bind a Run")
+        runs[sid] = run_id
     return runs
 
 
@@ -1670,7 +1676,7 @@ def _begin_round(conn: sqlite3.Connection, wf: dict, payload: dict,
             conn, workflow_id=wid, slice_id=slice_id,
             task_id=task_id or None,
             role_slug=str(consuming.get("role_slug") or "") or None)
-        if not context_preflight.should_intercept(pf_after):
+        if pf_after.get("ok"):
             # Repaired mechanically: return the consuming Slice to pending so
             # the scheduler/advance dispatches verify/downstream automatically.
             _reset_slice(
@@ -1743,7 +1749,7 @@ def _begin_round(conn: sqlite3.Connection, wf: dict, payload: dict,
                 conn, workflow_id=wid, slice_id=slice_id,
                 task_id=task_id or None,
                 role_slug=str(consuming.get("role_slug") or "") or None)
-            if not context_preflight.should_intercept(pf_after):
+            if pf_after.get("ok"):
                 _reset_slice(
                     conn, wid, slice_id, feedback=None, now=now,
                     cause=_cause_for_strategy(strategy))
@@ -1785,17 +1791,9 @@ def _begin_round(conn: sqlite3.Connection, wf: dict, payload: dict,
         _reset_slice(conn, wid, str(sid), feedback=feedback, now=now,
                      cause=cause)
 
-    runs: dict[str, str] = {}
-    if start_attempts:
-        try:
-            runs = _start_attempts(
-                conn, wid, state["remediation_id"], starter=starter, now=now)
-        except Exception as exc:  # noqa: BLE001 — keep pending target for scan
-            runs = {}
-            _update_state(
-                conn, state["remediation_id"],
-                fields={"last_error": f"attempt_start_failed:{exc}"[:500]},
-                now=now)
+    runs = (_start_attempts(
+        conn, wid, state["remediation_id"], targets=target_set,
+        starter=starter, now=now) if start_attempts and target_set else {})
     for sid, attempt_id in attempt_rows.items():
         run_id = runs.get(sid)
         if run_id:
@@ -2212,17 +2210,15 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
     existing = _latest_for_slice(conn, wid, slice_id)
     if existing is None:
         existing = _get_state(conn, wid, payload["missing_key"])
+        if existing and existing["status"] in (STATUS_COMPLETED, STATUS_FAILED):
+            # Preserve the old episode. The current locked preflight proves
+            # the gap recurred, even at the same timestamp and coordinates.
+            episode = uuid.uuid4().hex
+            payload["missing_key"] += ":" + episode
+            payload["remediation_id"] = "evr_" + episode[:20]
+            existing = None
     if existing is not None:
         status = str(existing.get("status") or "")
-        if status == STATUS_COMPLETED:
-            return {
-                "status": STATUS_COMPLETED, "handled": True,
-                "remediation_id": existing.get("remediation_id"),
-                "target_slice_ids": list(payload.get("target_slice_ids") or []),
-                "round": int(existing.get("round") or 0),
-                "strategy": existing.get("strategy"),
-                "next_at": existing.get("next_at"),
-            }
         if status in ACTIVE_STATUSES:
             strategy = str(existing.get("strategy") or STRATEGY)
             level = strategy_level(strategy)
@@ -2315,7 +2311,6 @@ def _apply_locked(conn: sqlite3.Connection, wf: dict, consuming_row: dict,
     payload["strategy"] = strategy
     payload["strategy_level"] = strategy_level(strategy)
     payload["cause"] = _cause_for_strategy(strategy)
-    payload["missing_key"] = payload["missing_key"]
     targets = list(payload.get("target_slice_ids") or [])
     if any(_slice_attempt_count(conn, wid, sid, strategy)
            >= max_attempts() for sid in targets):
@@ -2445,22 +2440,6 @@ def _reconcile_workflow(conn: sqlite3.Connection, wf: dict, *,
         if _slice_status(consuming_row) in ("approved", "skipped"):
             events.append(_complete_state(
                 conn, state, wf, consuming_row, now=now))
-            continue
-        targets = list(state.get("target_slice_ids") or [])
-        target_rows = [_raw_slice(conn, wid, sid) for sid in targets]
-        if any(_slice_status(row) in ("pending", "running")
-               for row in target_rows if row is not None):
-            continue
-        # All target attempts finished but the consuming verify is not
-        # approved: leave the active row for the scan/apply budget path so it
-        # records exhaustion/escalation state exactly once (no HumanTodo).
-        pf = context_preflight.preflight_slice(
-            conn, workflow_id=wid,
-            slice_id=str(consuming_row.get("slice_id") or ""),
-            task_id=str(wf.get("task_id") or "") or None,
-            role_slug=str(consuming_row.get("role_slug") or "") or None)
-        if not context_preflight.should_intercept(pf):
-            continue
     return events
 
 
@@ -2687,10 +2666,81 @@ def _reconcile_context_failure_cards(conn: sqlite3.Connection, wid: str,
             conn, workflow_id=wid, slice_id=sid,
             task_id=str(context.get("task_id") or "") or None,
             role_slug=str(context.get("role_slug") or "") or None)
-        if not context_preflight.should_intercept(pf):
+        if pf.get("ok"):
             closed.extend(_close_context_failure_cards(
                 conn, wid, slice_id=sid, now=now))
     return closed
+
+
+_SCAN_CURSOR = "scheduler.evidence_remediation.cursor"
+
+
+def _scan_page(conn, workflow_ids, limit, stamp):
+    """Reserve a rotating page before locking, even if some leases are busy."""
+    clauses = ["w.status='running'", "t.archived_at IS NULL",
+               "t.status NOT IN ('done','closed')"]
+    params: list[Any] = []
+    if workflow_ids is not None:
+        ids = [str(wid) for wid in workflow_ids if wid]
+        if not ids:
+            return []
+        clauses.append("w.id IN (" + ",".join("?" for _ in ids) + ")")
+        params.extend(ids)
+    query = (
+        "SELECT w.id, w.task_id, w.created_at, w.rowid AS seq "
+        "FROM workflows w JOIN tasks t ON t.id=w.task_id WHERE "
+        + " AND ".join(clauses))
+    if workflow_ids is not None:
+        return conn.execute(query + " ORDER BY w.created_at,w.rowid LIMIT ?",
+                            (*params, limit)).fetchall()
+
+    previous = conn.execute(
+        "SELECT value FROM settings WHERE key=?", (_SCAN_CURSOR,)).fetchone()
+    cursor = jloads(previous["value"], []) if previous else []
+    if not isinstance(cursor, list) or len(cursor) != 2:
+        cursor = ["", 0]
+    # Reserve at least half the budget for the ring, so even a permanent
+    # backlog of due retries cannot starve new gaps or missed notifications.
+    due = conn.execute(
+        query + " AND w.id IN (SELECT workflow_id FROM evidence_remediations "
+        "WHERE next_at IS NOT NULL AND next_at<=? AND status IN (?,?)) "
+        "ORDER BY w.created_at,w.rowid LIMIT ?",
+        (stamp, *SCHEDULED_STATUSES, limit // 2)).fetchall()
+    page = conn.execute(
+        query + " ORDER BY (w.created_at,w.rowid) <= (?,?), "
+        "w.created_at,w.rowid LIMIT ?", (*cursor, limit + 1)).fetchall()
+    if len(page) <= limit:
+        return page
+    chosen = {row["id"]: row for row in due}
+    for row in page:
+        chosen[row["id"]] = row
+        if len(chosen) == limit:
+            break
+    owned = not conn.in_transaction
+    conn.execute(
+        "INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+        "updated_at=excluded.updated_at",
+        (_SCAN_CURSOR, jdumps([row["created_at"], row["seq"]]), stamp))
+    if owned:
+        conn.commit()
+    return list(chosen.values())
+
+
+def _candidate(row):
+    return (_slice_status(row) == "pending" or (
+        _slice_status(row) == "failed" and row.get("failure_reason")
+        == failure_taxonomy.FAILURE_CONTEXT_INPUT_MISSING))
+
+
+def _scan_candidates(conn, wid, task_id):
+    units = (readiness.load_slice_units(conn, wid)
+             or readiness.load_step_units(conn, wid))
+    hints = context_preflight.preflight_slices(
+        conn, workflow_id=wid, task_id=task_id,
+        slices=[row for row in units if _candidate(row)])
+    return [sid for sid, pf in hints.items()
+            if context_preflight.should_intercept(pf) and _all_entries(pf)]
 
 
 def scan_workflows(conn: sqlite3.Connection, *, starter=None,
@@ -2708,23 +2758,31 @@ def scan_workflows(conn: sqlite3.Connection, *, starter=None,
         return report
     _ensure(conn)
     stamp = now or now_iso()
-    clauses = ["w.status='running'", "t.archived_at IS NULL",
-               "t.status NOT IN ('done','closed')"]
-    params: list[Any] = []
-    if workflow_ids:
-        ids = [str(wid) for wid in workflow_ids if wid]
-        if not ids:
-            return report
-        clauses.append("w.id IN (" + ",".join("?" for _ in ids) + ")")
-        params.extend(ids)
-    rows = conn.execute(
-        "SELECT w.id, w.task_id FROM workflows w JOIN tasks t ON t.id=w.task_id "
-        "WHERE " + " AND ".join(clauses) + " ORDER BY w.created_at, w.rowid "
-        "LIMIT ?", (*params, max(1, int(limit)))).fetchall()
+    rows = _scan_page(conn, workflow_ids, max(1, int(limit)), stamp)
+    report["scanned"] = len(rows)
+    if not rows:
+        return report
+    # A workflow may need reconciliation even when no new preflight fails.
+    reconcile = {row[0] for row in conn.execute(
+        "SELECT DISTINCT workflow_id FROM evidence_remediations "
+        "WHERE status NOT IN (?,?)", (STATUS_COMPLETED, STATUS_FAILED))}
+    for card in conn.execute(
+            "SELECT context FROM human_todos WHERE state='open' "
+            "AND source='step_failure'"):
+        context = jloads(card[0], {})
+        if isinstance(context, dict):
+            reconcile.add(context.get("workflow_id"))
     from .workflow_common import workflow_lifecycle_lock
     for raw in rows:
         wid = str(raw["id"])
         task_id = str(raw["task_id"])
+        try:
+            candidates = _scan_candidates(conn, wid, task_id)
+        except Exception as exc:
+            report["errors"].append({"workflow_id": wid, "error": str(exc)[:300]})
+            continue
+        if not candidates and wid not in reconcile:
+            continue
         with workflow_lifecycle_lock(
                 conn, task_id, required=False, wait_seconds=0.0,
                 operation="evidence_remediation") as acquired:
@@ -2736,33 +2794,15 @@ def scan_workflows(conn: sqlite3.Connection, *, starter=None,
                 if wf is None or str(wf.get("status") or "") != "running":
                     conn.commit()
                     continue
+                pending = {key: [] for key, value in report.items() if isinstance(value, list)}
                 completed = _reconcile_workflow(conn, wf, now=stamp)
                 for item in completed:
                     if item.get("status") == STATUS_COMPLETED:
-                        report["completed"].append(item["remediation_id"])
+                        pending["completed"].append(item["remediation_id"])
                 _reconcile_context_failure_cards(conn, wid, now=stamp)
-                # Candidate slices: pending or deterministic-missing failed.
-                units = readiness.load_slice_units(conn, wid)
-                if not units:
-                    units = readiness.load_step_units(conn, wid)
-                seen: set[str] = set()
-                for unit in units:
-                    sid = str(unit.get("slice_id") or unit.get("id")
-                              or unit.get("step_id") or "")
-                    if not sid or sid in seen:
-                        continue
-                    seen.add(sid)
+                for sid in candidates:
                     row = _raw_slice(conn, wid, sid)
-                    if row is None:
-                        continue
-                    status = _slice_status(row)
-                    if status == "pending":
-                        pass
-                    elif (status == "failed" and str(
-                            row.get("failure_reason") or "")
-                          == failure_taxonomy.FAILURE_CONTEXT_INPUT_MISSING):
-                        pass
-                    else:
+                    if not row or not _candidate(row):
                         continue
                     pf = context_preflight.preflight_slice(
                         conn, workflow_id=wid, slice_id=sid, task_id=task_id,
@@ -2780,27 +2820,27 @@ def scan_workflows(conn: sqlite3.Connection, *, starter=None,
                         if key in ("remediation_id", "target_slice_ids",
                                    "round", "reason", "attempts")}}
                     if status == STATUS_ATTEMPT_STARTED:
-                        report["started"].append(entry)
+                        pending["started"].append(entry)
                         if result.get("escalated"):
-                            report["escalated"].append(entry)
+                            pending["escalated"].append(entry)
                     elif status == "in_progress":
-                        report["in_progress"].append(entry)
+                        pending["in_progress"].append(entry)
                         if result.get("scheduled"):
-                            report["scheduled"].append(entry)
+                            pending["scheduled"].append(entry)
                     elif status == STATUS_COMPLETED:
-                        report["completed"].append(entry)
+                        pending["completed"].append(entry)
                     elif status in (STATUS_BUDGET_EXHAUSTED,
                                     STATUS_EXHAUSTED):
-                        report["budget_exhausted"].append(entry)
+                        pending["budget_exhausted"].append(entry)
                         if result.get("escalated"):
-                            report["escalated"].append(entry)
+                            pending["escalated"].append(entry)
                         if result.get("next_at"):
-                            report["scheduled"].append(entry)
-                    elif status in ("noop", "blocked", "disabled"):
-                        report["skipped"].append(entry)
+                            pending["scheduled"].append(entry)
                     else:
-                        report["skipped"].append(entry)
+                        pending["skipped"].append(entry)
                 conn.commit()
+                for key, values in pending.items():
+                    report[key].extend(values)
             except Exception as exc:  # noqa: BLE001 — one workflow must not stop scan
                 report["errors"].append({"workflow_id": wid,
                                          "error": str(exc)[:300]})

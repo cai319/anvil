@@ -17,10 +17,6 @@ from .remediation_strategy import (
 )
 
 KINDS = (KIND_EVIDENCE, KIND_CONTEXT)
-_FIELD_SUFFIXES = (
-    "count", "in_progress", "round", "strategy", "next_at",
-    "target_slice_ids",
-)
 ACTIVE_STATUSES = ("started", "attempt_started")
 WAIT_STATUSES = ("budget_exhausted", "exhausted")
 
@@ -33,6 +29,7 @@ def _default_fields(kind: str) -> dict:
     return {
         f"{kind}_remediation_count": 0,
         f"{kind}_remediation_in_progress": False,
+        f"{kind}_remediation_paused": False,
         f"{kind}_remediation_round": 0,
         f"{kind}_remediation_strategy": None,
         f"{kind}_remediation_next_at": None,
@@ -118,7 +115,9 @@ def load_rows(conn: sqlite3.Connection, *, workflow_id: str | None = None,
     try:
         rows = conn.execute(
             "SELECT er.*, w.status AS workflow_status, "
-            "w.task_id AS wf_task_id, t.status AS task_status, "
+            "EXISTS (SELECT 1 FROM runs r WHERE r.workflow_id=er.workflow_id "
+            "AND r.status='suspended' AND r.suspend_kind='workflow_paused') "
+            "AS workflow_paused, w.task_id AS wf_task_id, t.status AS task_status, "
             "t.archived_at AS task_archived_at "
             "FROM evidence_remediations er "
             "LEFT JOIN workflows w ON w.id=er.workflow_id "
@@ -137,7 +136,7 @@ def _workflow_active(row: dict) -> bool:
     task_status = str(row.get("task_status") or "")
     if task_status in ("done", "closed"):
         return False
-    if row.get("task_archived_at"):
+    if row.get("task_archived_at") or row.get("workflow_paused"):
         return False
     return True
 
@@ -157,10 +156,9 @@ def _summarize(rows: list[dict], kind: str) -> dict:
     if not matched:
         return _default_fields(kind)
     count = sum(max(1, int(row.get("round") or 0)) for row in matched)
-    in_progress = any(_row_in_progress(row) for row in matched)
-    round_no = max(int(row.get("round") or 0) for row in matched)
     active_rows = [row for row in matched if _row_in_progress(row)]
-    ordered = active_rows or matched
+    unfinished = [row for row in matched if row.get("status") != "completed"]
+    ordered = active_rows or unfinished or matched
     chosen = sorted(
         ordered,
         key=lambda row: (
@@ -170,7 +168,7 @@ def _summarize(rows: list[dict], kind: str) -> dict:
             str(row.get("remediation_id") or ""),
         ))[-1]
     wait_candidates = [
-        str(row["next_at"]) for row in matched
+        str(row["next_at"]) for row in ordered
         if row.get("next_at")
         and str(row.get("status") or "") != "completed"]
     next_at = min(wait_candidates) if wait_candidates else None
@@ -185,8 +183,9 @@ def _summarize(rows: list[dict], kind: str) -> dict:
                 targets.append(sid)
     return {
         f"{kind}_remediation_count": int(count),
-        f"{kind}_remediation_in_progress": bool(in_progress),
-        f"{kind}_remediation_round": int(round_no),
+        f"{kind}_remediation_in_progress": bool(active_rows),
+        f"{kind}_remediation_paused": bool(unfinished and not active_rows),
+        f"{kind}_remediation_round": max(int(row.get("round") or 0) for row in ordered),
         f"{kind}_remediation_strategy": chosen.get("strategy"),
         f"{kind}_remediation_next_at": next_at,
         f"{kind}_remediation_target_slice_ids": targets,
@@ -209,49 +208,34 @@ def summarize_rows(rows: list[dict]) -> dict:
     return out
 
 
-def slice_fields(conn: sqlite3.Connection, workflow_id: str,
-                 slice_ids: list[str] | None = None) -> dict[str, dict]:
-    rows = load_rows(conn, workflow_id=workflow_id)
-    ids = [str(x) for x in (slice_ids or []) if x]
-    if not ids:
-        for row in rows:
+class RemediationSnapshot:
+    """One row per persisted remediation, possibly shared by many Slices."""
+
+    def __init__(self, conn: sqlite3.Connection, workflow_id: str):
+        self.rows = load_rows(conn, workflow_id=workflow_id)
+        self.by_slice: dict[str, list[int]] = {}
+        for index, row in enumerate(self.rows):
             for sid in _row_slice_ids(row):
-                if sid not in ids:
-                    ids.append(sid)
-    out: dict[str, dict] = {}
-    for sid in ids:
-        matched = [row for row in rows if sid in _row_slice_ids(row)]
-        out[sid] = summarize_rows(matched) if matched else _defaults()
-    return out
+                self.by_slice.setdefault(sid, []).append(index)
+
+    def aggregate_fields(self, items: list[dict]) -> dict:
+        indices = {index for item in items
+                   for index in self.by_slice.get(
+                       item.get("slice_id") or item.get("step_id"), ())}
+        return summarize_rows([self.rows[i] for i in sorted(indices)])
+
+    def attach(self, items: list[dict]) -> list[dict]:
+        for item in items:
+            item.update(self.aggregate_fields([item]))
+        return items
+
+    def summary(self) -> dict:
+        return summarize_rows(self.rows)
 
 
 def attach_slice_fields(conn: sqlite3.Connection, workflow_id: str,
-                        items: list[dict], *,
-                        id_keys: tuple[str, ...] = ("slice_id", "step_id")
-                        ) -> list[dict]:
-    if not items:
-        return items
-    ids: list[str] = []
-    for item in items:
-        sid = ""
-        for key in id_keys:
-            value = item.get(key)
-            if value:
-                sid = str(value)
-                break
-        if sid and sid not in ids:
-            ids.append(sid)
-    fields = slice_fields(conn, workflow_id, ids)
-    defaults = _defaults()
-    for item in items:
-        sid = ""
-        for key in id_keys:
-            value = item.get(key)
-            if value:
-                sid = str(value)
-                break
-        item.update({**defaults, **fields.get(sid, {})})
-    return items
+                        items: list[dict]) -> list[dict]:
+    return RemediationSnapshot(conn, workflow_id).attach(items) if items else items
 
 
 def workflow_fields(conn: sqlite3.Connection, workflow_id: str) -> dict:
@@ -276,44 +260,6 @@ def attach_task_fields(conn: sqlite3.Connection, tasks: list[dict]) -> list[dict
         tid = str(task.get("id") or "")
         task.update(summarize_rows(grouped.get(tid, [])))
     return tasks
-
-
-def aggregate_fields(items: list[dict]) -> dict:
-    """Aggregate per-Slice remediation fields for a Cycle/Loop/Workflow."""
-    out: dict = {}
-    for kind in KINDS:
-        members = [item for item in items if isinstance(item, dict)]
-        count = max(
-            (int(item.get(f"{kind}_remediation_count") or 0)
-             for item in members), default=0)
-        in_progress = any(
-            bool(item.get(f"{kind}_remediation_in_progress"))
-            for item in members)
-        round_no = max(
-            (int(item.get(f"{kind}_remediation_round") or 0)
-             for item in members), default=0)
-        active_strategy = next((
-            item.get(f"{kind}_remediation_strategy") for item in members
-            if item.get(f"{kind}_remediation_in_progress")
-            and item.get(f"{kind}_remediation_strategy")), None)
-        strategy = active_strategy or next((
-            item.get(f"{kind}_remediation_strategy") for item in members
-            if item.get(f"{kind}_remediation_strategy")), None)
-        waits = [str(item.get(f"{kind}_remediation_next_at"))
-                 for item in members
-                 if item.get(f"{kind}_remediation_next_at")]
-        targets: list[str] = []
-        for item in members:
-            for sid in item.get(f"{kind}_remediation_target_slice_ids") or []:
-                if sid not in targets:
-                    targets.append(sid)
-        out[f"{kind}_remediation_count"] = count
-        out[f"{kind}_remediation_in_progress"] = in_progress
-        out[f"{kind}_remediation_round"] = round_no
-        out[f"{kind}_remediation_strategy"] = strategy
-        out[f"{kind}_remediation_next_at"] = min(waits) if waits else None
-        out[f"{kind}_remediation_target_slice_ids"] = targets
-    return out
 
 
 def fallback_metrics(conn: sqlite3.Connection, *,

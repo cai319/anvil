@@ -363,7 +363,7 @@ def task_role_states(conn, task_id: str, manager=None, *,
         run_status = None
         latest_run = None
         current_run_id = runtime.get("current_run_id")
-        if current_run_id and runtime.get("current_task_id") == task_id:
+        if not focus_active and current_run_id and runtime.get("current_task_id") == task_id:
             latest_run = next((r for r in runs if r["id"] == current_run_id), None)
             run_status = latest_run["status"] if latest_run else None
         if run_status is None:
@@ -400,29 +400,21 @@ def task_role_states(conn, task_id: str, manager=None, *,
                 r for r in runs if r.get("role_slug") == role
                 and str(r.get("id")) in step_run_ids
             ]
-            candidates = step_runs or role_runs
+            candidates = step_runs if slice_id else (step_runs or role_runs)
             if not candidates and not focus_active:
                 candidates = [r for r in runs if r.get("role_slug") == role]
             candidates.sort(
                 key=lambda r: str(r.get("started_at") or ""), reverse=True)
             latest_run = candidates[0] if candidates else None
             run_status = latest_run["status"] if latest_run else None
-        # 最新 run 绑定的 slice 若在等人工决策 → waiting_human；最新 run 在别的
-        # slice 上则沿用该 run 的状态（活动时显示 working）。这里以角色在该任务
-        # 的全局最新 run 为准，不受上下文槽聚焦的 slice 影响。
-        pending_run = None
-        if current_run_id and runtime.get("current_task_id") == task_id:
-            pending_run = next((r for r in runs if r["id"] == current_run_id), None)
-        if (focus_active and pending_run is not None
-                and (pending_run.get("cycle_key") or None) != focus_cycle_key):
-            pending_run = None
-        if pending_run is None:
-            role_runs = sorted(
-                (r for r in runs if r.get("role_slug") == role
-                 and (not focus_active
-                      or (r.get("cycle_key") or None) == focus_cycle_key)),
-                key=lambda r: str(r.get("started_at") or ""), reverse=True)
-            pending_run = role_runs[0] if role_runs else None
+        # A physical focus owns its decision, even when another Run is newer.
+        pending_run = latest_run if focus_active else next(
+            (r for r in runs if r["id"] == current_run_id
+             and runtime.get("current_task_id") == task_id), None)
+        if not focus_active and pending_run is None:
+            pending_run = max(
+                (r for r in runs if r.get("role_slug") == role),
+                key=lambda r: str(r.get("started_at") or ""), default=None)
         pending_decision = False
         if pending_run and pending_run.get("workflow_id") and pending_run.get("step_id"):
             from . import slice_decisions

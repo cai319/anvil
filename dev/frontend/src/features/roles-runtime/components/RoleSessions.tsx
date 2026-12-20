@@ -50,7 +50,7 @@ export function RoleSessions({
   dispatches?: TaskDispatch[];
   relatedTaskIds?: string[];
   roleStates?: Record<string, TaskRoleState>;
-  focus?: { role: string; sliceKey: string | null } | null;
+  focus?: { role: string; sliceKey: string | null; runId?: string | null; sliceId?: string | null } | null;
 }) {
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [runsLoaded, setRunsLoaded] = useState(false);
@@ -162,14 +162,14 @@ export function RoleSessions({
     if (isPageVisible()) load();
   }, [task.id, task.status, slugKey, expanded]);
 
-  const focusKey = focus && focus.sliceKey !== null
-    ? `${task.id}:${focus.role}:${focus.sliceKey}`
+  const focusKey = focus && (focus.sliceId || focus.sliceKey !== null)
+    ? `${task.id}:${focus.role}:${focus.sliceKey}:${focus.sliceId}:${focus.runId}`
     : null;
   // Focus mode asks the server for the per-cycle projection instead of
   // reusing task-level states and appending the wrong cycle detail.
   useEffect(() => {
     const scope = loadScopes.focus;
-    if (!focusKey || !focus || focus.sliceKey === null) {
+    if (!focusKey || !focus) {
       scope.cancel();
       setFocusedLoad({ key: "", states: {} });
       return undefined;
@@ -177,7 +177,7 @@ export function RoleSessions({
     const request = scope.begin();
     const cycleKey = focus.sliceKey;
     api.getTaskRoleStates(task.id, {
-      cycleKey,
+      cycleKey, sliceId: focus.sliceId,
       signal: request.signal,
     }).then((res) => {
       if (!request.isCurrent()) return;
@@ -290,27 +290,31 @@ export function RoleSessions({
     loadRunContext(run);
   };
 
-  const focusAppliedRef = useRef<{ role: string; sliceKey: string | null } | null>(null);
+  const exactFocus = Boolean(focus?.runId || focus?.sliceId);
+  const focusedRun = focus && (exactFocus
+    ? runs.find((r) => r.role_slug === focus.role && r.id === focus.runId
+        && (!focus.sliceId || r.step_id === focus.sliceId))
+    : runs.filter((r) => r.role_slug === focus.role && (r.cycle_key ?? null) === focus.sliceKey)
+        .sort((a, b) => String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")))[0]);
+  const focusAppliedRef = useRef<{ role: string; sliceKey: string | null; runId?: string | null; sliceId?: string | null } | null>(null);
   useEffect(() => {
     if (!focus || focusAppliedRef.current === focus || !runsLoaded) return;
-    const candidate = runs
-      .filter((r) => r.role_slug === focus.role
-        && (r.cycle_key ?? null) === (focus.sliceKey ?? null))
-      .sort((a, b) => String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")))[0];
+    const candidate = focusedRun;
     if (candidate) {
       setExpanded(candidate.id);
       setExpandedCtx(null);
       loadRunContext(candidate);
     } else {
       setExpanded(null);
-      setExpandedCtx(focus.role);
+      setExpandedCtx(exactFocus ? null : focus.role);
     }
-    focusAppliedRef.current = focus;
+    if (candidate || !exactFocus) focusAppliedRef.current = focus;
   }, [focus, runsLoaded, runs]);
 
   // 本任务出现过的所有角色（含被 @ 拉入、但不在 assignees 里的角色）。
   const visibleSlugs = Array.from(new Set([
     ...slugs,
+    ...(focus ? [focus.role] : []),
     ...runs.map((r) => r.role_slug),
   ]));
 
@@ -346,7 +350,7 @@ export function RoleSessions({
         const currentRun = rt?.current_run_id && rt.current_task_id === task.id
           ? runs.find((r) => r.id === rt.current_run_id)
           : undefined;
-        const run = currentRun
+        const run = focus?.role === slug ? focusedRun ?? undefined : currentRun
           || sliceRun
           || (stepRunId && runs.find((r) => r.id === stepRunId))
           || latestByRole.get(slug);
@@ -400,7 +404,8 @@ export function RoleSessions({
         }
         const subagents = rt?.active_subagents ?? [];
         const runOpen = expanded === run?.id && !!run;
-        const ctxOpen = expandedCtx === slug;
+        const missingRun = isFocusedRole && exactFocus && !run;
+        const ctxOpen = !missingRun && expandedCtx === slug;
         const isOpen = runOpen || ctxOpen;
         let detail = roleLiveDetail({
           detail: state.detail,
@@ -416,7 +421,8 @@ export function RoleSessions({
         }
         return (
           <div key={slug} className={`rs-row-wrap ${focus?.role === slug ? "is-focused" : ""}`}>
-            <button className="rs-row" onClick={() => open(run, slug)}>
+            {missingRun && runsLoaded && <p className="muted">所选会话不可用</p>}
+            <button className="rs-row" disabled={missingRun} onClick={() => open(run, slug)}>
               <span
                 className={`role-live-dot ${state.tone}`}
                 title={state.title}

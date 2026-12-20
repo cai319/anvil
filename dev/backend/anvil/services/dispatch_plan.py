@@ -944,7 +944,8 @@ def _legacy_reasons(unit: Mapping, verdict: Any, *, by_id: Mapping,
 
 def build_plan(conn: sqlite3.Connection, workflow_id: str, *,
                now: datetime | str | None = None,
-               snapshot: Mapping | None = None) -> dict:
+               snapshot: Mapping | None = None,
+               target_ids: set[str] | None = None) -> dict:
     """Build a deterministic, read-only dispatch plan for one workflow."""
     snap = dict(snapshot) if snapshot is not None else load_snapshot(
         conn, workflow_id, now=now)
@@ -1087,6 +1088,10 @@ def build_plan(conn: sqlite3.Connection, workflow_id: str, *,
 
     for original_index, unit in ordered:
         sid = str(unit["slice_id"])
+        # Retain the full dependency graph, but never allocate capacity or
+        # produce actions for unrelated work during targeted recovery.
+        if target_ids is not None and sid not in target_ids:
+            continue
         if str(unit.get("status") or "pending") != "pending":
             continue
         priority = _priority_key(unit, original_index)

@@ -1539,14 +1539,10 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if not submitted:
         raise ConflictError(
             f"step {step_id} state changed while submitting; refresh and retry")
-    # 交付契约：步骤声明的交付件在同一事务内物化（幂等）。
-    from . import deliverables as deliverables_service
+    # Candidate and deliverable records refer to the same captured bytes.
     deliverables_service.materialize_declared(
-        conn, wf["task_id"], step, created_by=role)
-    if contract_deliverable_refs:
-        deliverables_service.materialize_contract_deliverables(
-            conn, wf["task_id"], step_id, contract_deliverable_refs,
-            created_by=role, run_id=effective_run_id)
+        conn, wf["task_id"], step, created_by=role, workflow_id=wid,
+        run_id=effective_run_id, contract_states=deliverable_states)
     # v1.8x #213 shadow: agent evidence is input only; old evidence field remains authoritative.
     from ..db.v18x_evidence import shadow_agent_evidence
     shadow_agent_evidence(

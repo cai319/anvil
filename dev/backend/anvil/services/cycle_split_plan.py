@@ -19,6 +19,8 @@ import sqlite3
 from ..util import ConflictError, now_iso, hid as _hid
 from . import evidence_contract
 
+_ResolvedContracts = dict[tuple[str, str], evidence_contract.CycleContract]
+
 MAX_CYCLES = 50
 MAX_SLICES = 200
 _CYCLE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -429,6 +431,7 @@ def _validate_role_override(conn: sqlite3.Connection, *, where: str,
 def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
                         loop_item_id: str, producer_slice_id: str,
                         plan: dict, *,
+                        resolved: _ResolvedContracts | None = None,
                         contract_errors_out: list[str] | None = None
                         ) -> list[str]:
     errors: list[str] = []
@@ -647,7 +650,7 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
             body_order=approved_order,
             body_by_id=body_by_id,
             body_deps=body_deps,
-            cycles=cycles)
+            cycles=cycles, resolved=resolved)
         if contract_errors_out is not None:
             contract_errors_out.extend(contract_errors)
         errors.extend(contract_errors)
@@ -672,7 +675,8 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
 
 
 def _normalize_plan(conn: sqlite3.Connection, workflow_id: str,
-                    loop_item_id: str, plan: dict) -> dict:
+                    loop_item_id: str, plan: dict, *,
+                    resolved: _ResolvedContracts) -> dict:
     """Enrich a validated Split Plan with approved Loop Body metadata.
 
     Strict plans inherit title/entry/acceptance/role/dependencies from the
@@ -727,16 +731,16 @@ def _normalize_plan(conn: sqlite3.Connection, workflow_id: str,
                 evidence_contract.node_has_contract_fields(body)
                 or evidence_contract.node_has_contract_fields(source))
             if contract_mode:
-                merged_node = evidence_contract.merge_cycle_contract_node(
-                    body, source)
-                for field in ("deliverables", "scope_paths"):
-                    if field in merged_node and merged_node.get(field) is not None:
-                        item[field] = copy.deepcopy(merged_node[field])
-                for field in ("evidence_contract", "verification_contract"):
-                    if field in merged_node and merged_node.get(field) is not None:
-                        item[field] = copy.deepcopy(merged_node[field])
-                projection = evidence_contract.materialize_slice_evidence_contract(
-                    body, source,
+                contract = resolved.get((cycle_key, lid))
+                if contract is None or contract.template != body or contract.source != source:
+                    contract = evidence_contract.resolve_cycle_contract(
+                        body, source, lid=lid,
+                        label=f"cycle {cycle_key} logical step {lid}")
+                for field in ("deliverables", "scope_paths", "evidence_contract",
+                              "verification_contract"):
+                    if contract.node.get(field) is not None:
+                        item[field] = copy.deepcopy(contract.node[field])
+                projection = contract.projection(
                     workflow_id=workflow_id,
                     loop_item_id=loop_item_id,
                     loop_step_id=str(strict.get("step_id") or ""),
@@ -801,14 +805,16 @@ def submit_split_plan(conn: sqlite3.Connection, workflow_id: str,
                       plan: dict, *, created_by: str = "role") -> dict:
     loop_item_id = canonical_loop_item_id(conn, workflow_id, loop_item_id)
     contract_errors: list[str] = []
+    resolved: _ResolvedContracts = {}
     errors = validate_split_plan(
         conn, workflow_id, loop_item_id, producer_slice_id, plan,
-        contract_errors_out=contract_errors)
+        contract_errors_out=contract_errors, resolved=resolved)
     _record_split_plan_metric(
         conn, workflow_id, loop_item_id, errors, contract_errors)
     if errors:
         raise ConflictError("; ".join(errors[:3]))
-    stored_plan = _normalize_plan(conn, workflow_id, loop_item_id, plan)
+    stored_plan = _normalize_plan(
+        conn, workflow_id, loop_item_id, plan, resolved=resolved)
     plan_hash = _plan_hash(stored_plan)
     existing = conn.execute(
         "SELECT * FROM cycle_split_plans WHERE workflow_id=? AND loop_item_id=? "
@@ -1649,6 +1655,7 @@ def _runtime_cycle_plan_payload(
             if existing_entry:
                 item["entry_logical_step_id"] = existing_entry
         prepared.append(item)
+    resolved: _ResolvedContracts = {}
     payload: dict = {"schema_version": 2, "cycles": prepared}
     if rationale:
         payload["rationale"] = rationale
@@ -1662,12 +1669,13 @@ def _runtime_cycle_plan_payload(
             body_order=body_order,
             body_by_id=strict.get("body_by_id") or {},
             body_deps=body_deps,
-            cycles=prepared)
+            cycles=prepared, resolved=resolved)
         _record_split_plan_metric(
             conn, workflow_id, loop_item_id, errors, errors)
         if errors:
             raise ConflictError("; ".join(errors[:3]))
-    return _normalize_plan(conn, workflow_id, loop_item_id, payload)
+    return _normalize_plan(
+        conn, workflow_id, loop_item_id, payload, resolved=resolved)
 
 
 def ensure_loop_item(

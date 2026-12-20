@@ -70,7 +70,7 @@ export function useTaskDetailData(id: string) {
   }, []);
   const descRef = useRef<HTMLDivElement>(null);
   const [dispatchNote, setDispatchNote] = useState<string | null>(null);
-  const [runtimeFocus, setRuntimeFocus] = useState<{ role: string; sliceKey: string | null } | null>(null);
+  const [runtimeFocus, setRuntimeFocus] = useState<{ role: string; sliceKey: string | null; runId?: string | null; sliceId?: string | null } | null>(null);
   const [tlKind, setTlKind] = useState<TimelineFilter>(DEFAULT_TL_KIND);
   const threadRef = useRef<HTMLElement>(null);
   const [highlightKey, setHighlightKey] = useState<string | null>(readHighlightKey);

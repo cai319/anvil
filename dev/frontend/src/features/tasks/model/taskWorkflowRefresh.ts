@@ -11,12 +11,14 @@ import type { TaskTab } from "../../../shared/domain/taskTab";
 
 function remediationFingerprint(source: {
   evidence_remediation_count?: number | null;
+  evidence_remediation_paused?: boolean | null;
   evidence_remediation_in_progress?: boolean | null;
   evidence_remediation_round?: number | null;
   evidence_remediation_strategy?: string | null;
   evidence_remediation_next_at?: string | null;
   evidence_remediation_target_slice_ids?: string[] | null;
   context_remediation_count?: number | null;
+  context_remediation_paused?: boolean | null;
   context_remediation_in_progress?: boolean | null;
   context_remediation_round?: number | null;
   context_remediation_strategy?: string | null;
@@ -25,12 +27,14 @@ function remediationFingerprint(source: {
 }): unknown[] {
   return [
     source.evidence_remediation_count ?? 0,
+    source.evidence_remediation_paused === true,
     source.evidence_remediation_in_progress === true,
     source.evidence_remediation_round ?? 0,
     source.evidence_remediation_strategy ?? null,
     source.evidence_remediation_next_at ?? null,
     source.evidence_remediation_target_slice_ids ?? [],
     source.context_remediation_count ?? 0,
+    source.context_remediation_paused === true,
     source.context_remediation_in_progress === true,
     source.context_remediation_round ?? 0,
     source.context_remediation_strategy ?? null,

@@ -27,7 +27,7 @@ export function WorkflowGraph({ viewModel, roles, busy, readOnly = false, suspen
   suspendedStepIds?: Set<string>;
   onOpenReview: (step: WorkflowStep) => void;
   onRetry: (step: WorkflowStep) => void;
-  onOpenRoleContext?: (role: string, sliceKey: string | null, runId?: string | null) => void;
+  onOpenRoleContext?: (role: string, sliceKey: string | null, runId?: string | null, sliceId?: string | null) => void;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedSliceKey, setSelectedSliceKey] = useState<string | null>(null);

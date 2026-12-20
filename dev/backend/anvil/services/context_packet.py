@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections import deque
 from dataclasses import dataclass
 
 from .. import config
@@ -1031,19 +1032,12 @@ def _verify_candidates(conn: sqlite3.Connection, *,
     ]
     if not ordered_ids:
         return []
-    marks = ",".join("?" for _ in ordered_ids)
-    if workflow_id:
-        rows = conn.execute(
-            f"SELECT * FROM candidate_versions WHERE workflow_id=? "
-            f"AND slice_id IN ({marks}) "
-            "ORDER BY created_at DESC, candidate_version_id DESC",
-            (workflow_id, *ordered_ids)).fetchall()
-    else:
-        rows = conn.execute(
-            f"SELECT * FROM candidate_versions WHERE workflow_id IS NULL "
-            f"AND slice_id IN ({marks}) "
-            "ORDER BY created_at DESC, candidate_version_id DESC",
-            ordered_ids).fetchall()
+    # Bind the ordered set as one parameter, even for very large fan-in.
+    rows = conn.execute(
+        "SELECT * FROM candidate_versions WHERE workflow_id IS ? "
+        "AND slice_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY created_at DESC, candidate_version_id DESC",
+        (workflow_id or None, json.dumps(ordered_ids)))
     by_slice: dict[str, list[dict]] = {}
     for row in rows:
         by_slice.setdefault(str(row["slice_id"] or ""), []).append(dict(row))
@@ -1079,11 +1073,10 @@ def _agent_evidence_batch(conn: sqlite3.Connection, *,
     out: dict[str, list[dict]] = {sid: [] for sid in ids}
     if not ids:
         return out
-    marks = ",".join("?" for _ in ids)
     rows = conn.execute(
-        f"SELECT * FROM agent_evidence WHERE workflow_id=? "
-        f"AND slice_id IN ({marks}) ORDER BY submitted_at DESC, rowid DESC",
-        (workflow_id, *ids))
+        "SELECT * FROM agent_evidence WHERE workflow_id=? "
+        "AND slice_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY submitted_at DESC, rowid DESC", (workflow_id, json.dumps(ids)))
     limit = max(1, int(per_slice_limit or 10))
     for row in rows:
         sid = str(row["slice_id"])
@@ -1119,7 +1112,7 @@ def _dependency_rows_batch(conn: sqlite3.Connection, rows) -> dict[str, list[dic
     Set resolution are served from two queries regardless of dependency count.
     """
     parsed: dict[str, list[str]] = {}
-    dep_ids: list[str] = []
+    dep_ids: set[str] = set()
     workflow_id = None
     for row in rows or []:
         if not row:
@@ -1130,26 +1123,24 @@ def _dependency_rows_batch(conn: sqlite3.Connection, rows) -> dict[str, list[dic
         workflow_id = workflow_id or row.get("workflow_id")
         deps = [str(dep) for dep in jloads(row.get("depends_on_json"), [])]
         parsed[sid] = deps
-        for dep in deps:
-            if dep not in dep_ids:
-                dep_ids.append(dep)
+        dep_ids.update(deps)
     out: dict[str, list[dict]] = {sid: [] for sid in parsed}
     if not dep_ids:
         return out
-    marks = ",".join("?" for _ in dep_ids)
+    params = (workflow_id, json.dumps(sorted(dep_ids)))
     dep_rows: dict[str, dict] = {}
     latest_run: dict[str, dict] = {}
     latest_ws_run: dict[str, dict] = {}
     if workflow_id:
         for dep_row in conn.execute(
                 f"SELECT * FROM workflow_slices WHERE workflow_id=? "
-                f"AND slice_id IN ({marks})", (workflow_id, *dep_ids)):
+                "AND slice_id IN (SELECT value FROM json_each(?))", params):
             dep_rows[str(dep_row["slice_id"])] = dict(dep_row)
         run_rows = conn.execute(
             "SELECT id, step_id, status, working_set_hash, started_at, "
             "ended_at FROM runs WHERE workflow_id=? "
-            f"AND step_id IN ({marks}) ORDER BY started_at DESC, rowid DESC",
-            (workflow_id, *dep_ids)).fetchall()
+            "AND step_id IN (SELECT value FROM json_each(?)) "
+            "ORDER BY started_at DESC, rowid DESC", params).fetchall()
         for raw_run in run_rows:
             run = dict(raw_run)
             sid = str(run.get("step_id") or "")
@@ -1178,15 +1169,7 @@ def _dependency_rows_batch(conn: sqlite3.Connection, rows) -> dict[str, list[dic
     return out
 
 
-def _transitive_upstream_slice_ids(
-        conn: sqlite3.Connection, workflow_id: str | None,
-        slice_id: str | None, direct_ids: list[str]) -> list[str]:
-    """Ordered direct + transitive upstream Slice ids (BFS from dependencies)."""
-    own = str(slice_id or "")
-    ordered = [str(dep) for dep in dict.fromkeys(direct_ids or [])
-               if dep and str(dep) != own]
-    if not workflow_id:
-        return ordered
+def _workflow_dependencies(conn, workflow_id):
     depends: dict[str, list[str]] = {}
     for table, id_col in (("workflow_slices", "slice_id"),
                           ("workflow_steps", "step_id")):
@@ -1203,11 +1186,25 @@ def _transitive_upstream_slice_ids(
             depends[sid] = [
                 str(dep) for dep in (jloads(row["depends_on_json"], []) or [])
                 if str(dep or "").strip()]
+    return depends
+
+
+def _transitive_upstream_slice_ids(
+        conn: sqlite3.Connection, workflow_id: str | None,
+        slice_id: str | None, direct_ids: list[str], *,
+        dependencies: dict | None = None) -> list[str]:
+    """Ordered direct + transitive upstream Slice ids (BFS from dependencies)."""
+    own = str(slice_id or "")
+    ordered = [str(dep) for dep in dict.fromkeys(direct_ids or [])
+               if dep and str(dep) != own]
+    if not workflow_id:
+        return ordered
+    depends = dependencies if dependencies is not None else _workflow_dependencies(conn, workflow_id)
     out: list[str] = []
     seen: set[str] = set()
-    queue = list(ordered)
+    queue = deque(ordered)
     while queue:
-        cur = queue.pop(0)
+        cur = queue.popleft()
         if not cur or cur == own or cur in seen:
             continue
         seen.add(cur)
