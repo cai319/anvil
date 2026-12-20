@@ -183,6 +183,12 @@ def reconcile_loop_headers(conn: sqlite3.Connection, wid: str,
     return approved
 
 
+def workflow_lifecycle_row(conn: sqlite3.Connection, wid: str) -> sqlite3.Row | None:
+    """Only the lock key and lifecycle state. Re-read after acquiring the lock."""
+    return conn.execute(
+        "SELECT task_id, status FROM workflows WHERE id=?", (wid,)).fetchone()
+
+
 def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     r = conn.execute("SELECT * FROM workflows WHERE id=?", (wid,)).fetchone()
     if not r:

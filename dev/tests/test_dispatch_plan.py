@@ -661,3 +661,37 @@ def test_failed_transaction_setup_preserves_caller_state(deny, outer):
         assert conn.execute("SELECT COUNT(*) FROM workflows").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("mode", ["plan", "shadow", "legacy"])
+def test_idle_advance_keeps_owner_without_building_repeated_detail_views(
+        tmp_path, monkeypatch, mode):
+    from anvil import config
+
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "SCHEDULER_DISPATCH_MODE", mode)
+    try:
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S1", "title": "Build", "role": "developer"},
+            {"id": "S2", "title": "Check", "role": "tester", "depends_on": ["S1"]},
+        ]})["id"]
+        assert harness.advance(wid)["started"] == ["S1"]
+        owner = harness.executor.run_id_for(wid, "S1")
+        harness.restart()
+        queries = []
+        harness.conn.set_trace_callback(queries.append)
+        try:
+            result = harness.advance(wid)
+        finally:
+            harness.conn.set_trace_callback(None)
+        assert result["started"] == [] and not result["done"]
+        assert _statuses(harness.conn, wid) == {"S1": "running", "S2": "pending"}
+        assert harness.conn.execute(
+            "SELECT run_id FROM workflow_steps WHERE workflow_id=? AND step_id='S1'",
+            (wid,)).fetchone()[0] == owner
+        assert harness.conn.execute("SELECT count(*) FROM runs").fetchone()[0] == 1
+        # No task-board fetch on the plan path. Rollback modes need one detailed view.
+        detail_reads = [sql for sql in queries if "FROM task_reviewers" in sql]
+        assert len(detail_reads) <= (0 if mode == "plan" else 2)
+    finally:
+        harness.close()

@@ -21,7 +21,8 @@ from . import (
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done,
     _step_activity, close_step_delegations, get_workflow,
-    reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
+    reconcile_loop_headers, record_slice_completion,
+    workflow_lifecycle_lock, workflow_lifecycle_row,
 )
 from .workflow_definition import LOOP_HINT_PHASES, _loop_spec
 from .workflow_review import _finalize_if_done
@@ -524,7 +525,7 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
 
 def advance(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
     """串行化工作流推进；跨进程用 task 生命周期锁，抢不到锁则本轮跳过。"""
-    wf = get_workflow(conn, wid)
+    wf = workflow_lifecycle_row(conn, wid)
     task_id = wf["task_id"] if wf else None
     with workflow_lifecycle_lock(conn, task_id, required=False) as acquired:
         if not acquired:
@@ -538,7 +539,7 @@ def advance(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         return result
 
 
-def _clamp_unlimited_rework(conn: sqlite3.Connection, wid: str) -> bool:
+def _clamp_unlimited_rework(conn: sqlite3.Connection, wid: str) -> None:
     """#371: tighten existing ``max_rework=-1`` rows to the configured ceiling.
 
     Creation already persists the effective limit; this covers workflows created
@@ -547,103 +548,74 @@ def _clamp_unlimited_rework(conn: sqlite3.Connection, wid: str) -> bool:
     """
     ceiling = rework_ceiling()
     if ceiling <= 0:
-        return False
+        return
     rows = conn.execute(
         "SELECT step_id FROM workflow_steps WHERE workflow_id=? AND max_rework=?",
         (wid, UNLIMITED_REWORK)).fetchall()
-    clamped = False
     for row in rows:
         changed = workflow_state.update_step_fields(
             conn, wid, row["step_id"], {"max_rework": ceiling},
             extra_where="max_rework=?", extra_params=(UNLIMITED_REWORK,),
             touch_updated_at=False)
         if changed:
-            clamped = True
             ledger.emit(
                 conn, REWORK_CEILING_CLAMPED_EVENT, workflow_id=wid,
                 step_id=row["step_id"], actor_type="system", actor="workflow",
                 payload={"requested_max_rework": UNLIMITED_REWORK,
                          "effective_max_rework": ceiling,
                          "source": "advance"})
-    return clamped
 
 
 def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
     """推进工作流：只读计划 → 单事务提交（#478）；保留旧调度回滚/影子比对。"""
-    mode = dispatch_plan.dispatch_mode()
-    if mode == dispatch_plan.MODE_LEGACY:
-        return _legacy_advance_locked(conn, wid, starter)
-
-    wf = get_workflow(conn, wid)
-    if not wf or wf["status"] != "running":
+    wf = workflow_lifecycle_row(conn, wid)
+    if wf is None or wf["status"] != "running":
         return {"started": [], "done": wf is not None and wf["status"] == "done"}
-    if _clamp_unlimited_rework(conn, wid):
-        wf = get_workflow(conn, wid)
-    # loop header 是聚合节点：先按 slice 状态收口，再让依赖它的下游步骤可派发。
-    if reconcile_loop_headers(conn, wid):
-        wf = get_workflow(conn, wid)
+    _clamp_unlimited_rework(conn, wid)
+    reconcile_loop_headers(conn, wid)
 
-    if mode == dispatch_plan.MODE_SHADOW:
-        plan = dispatch_plan.build_plan(conn, wid)
+    mode = dispatch_plan.dispatch_mode()
+    plan = None if mode == dispatch_plan.MODE_LEGACY else dispatch_plan.build_plan(conn, wid)
+    if mode == dispatch_plan.MODE_PLAN:
+        committed = dispatch_plan.commit_plan(conn, plan, starter=starter, commit=True)
+        result = {key: committed[key] for key in (
+            "started", "waiting_human", "deferred", "failed", "skipped")}
+    else:
         legacy_decisions: dict = {}
-        result = _legacy_advance_locked(
-            conn, wid, starter, decisions=legacy_decisions, prepared_wf=wf)
-        comparison = dispatch_plan.compare_decisions(legacy_decisions, plan)
-        payload = dispatch_plan.record_shadow(
-            conn, wid, comparison, task_id=str(wf.get("task_id") or "") or None)
-        conn.commit()
-        result["shadow"] = payload
-        result["plan_summary"] = plan["summary"]
-        return result
+        result = _legacy_advance_locked(conn, wid, starter, decisions=legacy_decisions)
 
-    plan = dispatch_plan.build_plan(conn, wid)
-    committed = dispatch_plan.commit_plan(
-        conn, plan, starter=starter, commit=True)
     _finalize_if_done(conn, wid)
-    wf = get_workflow(conn, wid)
-    all_done = wf is not None and wf["status"] == "done"
-    return {
-        "started": committed["started"],
-        "waiting_human": committed["waiting_human"],
-        "done": all_done,
-        "deferred": committed["deferred"],
-        "failed": committed["failed"],
-        "skipped": committed["skipped"],
-        "plan_summary": plan["summary"],
-    }
+    current = workflow_lifecycle_row(conn, wid)
+    result["done"] = current is not None and current["status"] == "done"
+    if mode == dispatch_plan.MODE_SHADOW:
+        comparison = dispatch_plan.compare_decisions(legacy_decisions, plan)
+        result["shadow"] = dispatch_plan.record_shadow(
+            conn, wid, comparison, task_id=wf["task_id"])
+        conn.commit()
+    if plan is not None:
+        result["plan_summary"] = plan["summary"]
+    return result
 
 
 def _legacy_advance_locked(conn: sqlite3.Connection, wid: str, starter=None, *,
-                           decisions: dict | None = None,
-                           prepared_wf: dict | None = None) -> dict:
+                           decisions: dict) -> dict:
     """旧内联调度（回退开关 + 影子比对基线，保留 #469 语义）。
 
     starter(role, task_id, prompt, step) -> run dict（由 scheduler/API 注入）。
     同一工作流内同角色一次只有 running/submitted 步骤；全局该角色已有活跃 run 时也跳过。
     """
-    decision_log = decisions if decisions is not None else {}
 
     def _rec(step: dict, action: str, reason: str, **extra) -> None:
         if str(step.get("slice_kind") or "") == "loop_header":
             return
         sid = str(step.get("slice_id") or step.get("step_id") or "")
         if sid:
-            decision_log[sid] = {
+            decisions[sid] = {
                 "slice_id": sid, "action": action, "reason": reason, **extra}
 
-    if prepared_wf is not None:
-        wf = prepared_wf
-        if not wf or wf["status"] != "running":
-            return {"started": [], "done": wf is not None and wf["status"] == "done"}
-    else:
-        wf = get_workflow(conn, wid)
-        if not wf or wf["status"] != "running":
-            return {"started": [], "done": wf is not None and wf["status"] == "done"}
-        if _clamp_unlimited_rework(conn, wid):
-            wf = get_workflow(conn, wid)
-        # loop header 是聚合节点：先按 slice 状态收口，再让依赖它的下游步骤可派发。
-        if reconcile_loop_headers(conn, wid):
-            wf = get_workflow(conn, wid)
+    wf = get_workflow(conn, wid)
+    if not wf or wf["status"] != "running":
+        return {"started": [], "done": wf is not None and wf["status"] == "done"}
     steps = wf["steps"]
     by_id = {s["step_id"]: s for s in steps}
     task = conn.execute("SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
@@ -903,10 +875,7 @@ def _legacy_advance_locked(conn: sqlite3.Connection, wid: str, starter=None, *,
         started.append(s["step_id"])
         _rec(s, "dispatch", "ready")
     conn.commit()
-    _finalize_if_done(conn, wid)
-    wf = get_workflow(conn, wid)
-    all_done = wf is not None and wf["status"] == "done"
-    return {"started": started, "waiting_human": waiting_human, "done": all_done}
+    return {"started": started, "waiting_human": waiting_human}
 
 
 def resume_runs_for_task(conn: sqlite3.Connection, task_id: str) -> list[dict]:
