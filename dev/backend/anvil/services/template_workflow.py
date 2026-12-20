@@ -164,6 +164,7 @@ def _validate_and_compile(
     conn, tree: dict, *, source_task: str | None,
     created_by: str, require_subagent_decisions: bool,
     enforce_role_coverage: bool, record_metrics: bool = False,
+    strict_text: bool = False,
 ) -> tuple[dict, dict]:
     from . import clarification
     from . import evidence_contract
@@ -191,7 +192,7 @@ def _validate_and_compile(
 
     if source_task:
         working = workflow_service.expand_brief_refs(
-            conn, source_task, working)
+            conn, source_task, working, strict_text=strict_text)
 
     logical = {
         "schema_version": 2,
@@ -253,7 +254,7 @@ def prepare_workflow_draft(
         conn, tree, source_task=source_task, created_by=created_by,
         require_subagent_decisions=require_subagent_decisions,
         enforce_role_coverage=enforce_role_coverage,
-        record_metrics=record_metrics)
+        record_metrics=record_metrics, strict_text=True)
     return working
 
 

@@ -67,9 +67,10 @@ def infer(task: dict | None, definition: dict) -> tuple[str, str]:
     if any(k in text or k in tags for k in STRICT_KEYWORDS):
         return "strict", "任务涉及安全/发布/迁移/权限/支付等高风险面"
     steps = definition.get("steps") or definition.get("children") or []
-    roles = _roles(definition)
-    if (len(steps) <= 4 and len(roles) <= 2 and not _human_gates(definition)
-            and not definition.get("loop")):
+    # A step-level consumer loop can hide arbitrary roles, gates and cycles.
+    if (len(steps) <= 4 and not definition.get("loop")
+            and not any(step.get("loop") or step.get("kind") == "loop" for step in steps)
+            and len(_roles(definition)) <= 2 and not _human_gates(definition)):
         return "light", "小型、可逆、少量角色的扁平等价流程"
     return "standard", "默认标准流程"
 

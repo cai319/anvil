@@ -226,6 +226,20 @@ def brief_acceptance_items(brief: dict | None) -> list[tuple[int, str]]:
     return items
 
 
+def brief_evidence_warnings(brief: dict | None, tree: dict, matrix: dict) -> list[str]:
+    """Preview unlinked criteria. Text equivalence alone cannot prove coverage."""
+    linked = {_norm_text(row.get("acceptance")) for row in matrix.get("rows", [])
+              if row.get("covered_by_verify")}
+    deferred = {_norm_text(item["ref"]) for item in _definition_deferred(tree)
+                if item["reason"]}
+    covered = linked | deferred
+    return [
+        f"简报验收 #{index}「{text}」没有同名的独立验证证据行，请核对生产者和验证者的 acceptance_refs。"
+        for index, text in brief_acceptance_items(brief)
+        if _norm_text(text) not in covered and str(index) not in deferred
+    ]
+
+
 def _resolve_brief_ref(ref, items: list[tuple[int, str]]) -> str | None:
     """把 brief_refs 的一项解析为验收原文；序号越界直接拒绝。"""
     value = str(ref or "").strip()
@@ -246,12 +260,21 @@ def _resolve_brief_ref(ref, items: list[tuple[int, str]]) -> str | None:
     return None
 
 
-def _expand_node_brief_refs(node: dict, items: list[tuple[int, str]]) -> None:
+def _expand_node_brief_refs(node: dict, items: list[tuple[int, str]], *,
+                            strict_text: bool) -> None:
     refs = _slice_brief_refs(node)
     if not refs:
         return
-    resolved = [text for text in (_resolve_brief_ref(ref, items) for ref in refs)
-                if text]
+    resolved = []
+    for ref in refs:
+        text = _resolve_brief_ref(ref, items)
+        if text:
+            resolved.append(text)
+        elif strict_text and node.get("brief_refs") is not None:
+            sid = node.get("logical_step_id") or node.get("step_id") or node.get("id")
+            raise ConflictError(
+                f"{sid or 'step'} brief_refs 引用 {ref!r} 不在已确认简报中，"
+                f"请使用验收原文或 1–{len(items)} 内的序号")
     if resolved:
         node["acceptance"] = _merge_unique(node.get("acceptance"), resolved)
 
@@ -284,7 +307,8 @@ def _tree_has_brief_refs(tree: dict) -> bool:
 
 
 def expand_brief_refs(conn: sqlite3.Connection, task_id: str | None,
-                      tree: dict, *, brief: dict | None = None) -> dict:
+                      tree: dict, *, brief: dict | None = None,
+                      strict_text: bool = False) -> dict:
     """把节点 ``brief_refs`` 序号展开为当前已确认简报的验收原文。
 
     展开在覆盖/D11 检查之前执行并就地写回树（调用方落库），去重后追加到该节点
@@ -312,10 +336,10 @@ def expand_brief_refs(conn: sqlite3.Connection, task_id: str | None,
     def walk(step) -> None:
         if not isinstance(step, dict):
             return
-        _expand_node_brief_refs(step, items)
+        _expand_node_brief_refs(step, items, strict_text=strict_text)
         loop = step.get("loop")
         if isinstance(loop, dict):
-            _expand_node_brief_refs(loop, items)
+            _expand_node_brief_refs(loop, items, strict_text=strict_text)
             for child in _as_list(loop.get("body")):
                 walk(child)
 
@@ -326,7 +350,7 @@ def expand_brief_refs(conn: sqlite3.Connection, task_id: str | None,
         for phase in LOOP_HINT_PHASES:
             spec = loop.get(phase)
             if isinstance(spec, dict):
-                _expand_node_brief_refs(spec, items)
+                _expand_node_brief_refs(spec, items, strict_text=strict_text)
     return tree
 
 

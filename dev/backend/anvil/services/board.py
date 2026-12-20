@@ -287,6 +287,17 @@ def validate_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
         matrix = _matrix_for_tree(conn, prepared, source_task=source_task)
         if matrix is not None:
             result["evidence_coverage_matrix"] = matrix
+        from . import clarification, template_v2, template_workflow
+        from .workflow_definition.validate import brief_evidence_warnings
+        if template_workflow.is_template_draft(prepared):
+            warnings = template_v2.loop_dependency_warnings(prepared["steps"])
+            if matrix is None:
+                warnings.append("证据覆盖矩阵不可用，请核查后再提交。")
+            elif source_task:
+                warnings.extend(brief_evidence_warnings(
+                    clarification.confirmed_brief(conn, source_task), prepared, matrix))
+            if warnings:
+                result["planning_warnings"] = warnings
     return result
 
 
