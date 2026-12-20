@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 
 from .. import config, db, request_context, run_status
 from ..services import canonical_steps
@@ -27,12 +28,17 @@ from ..services import workflow as workflow_service
 from ..services import workflow_state
 from ..util import ConflictError, parse_utc, seconds_since
 from . import elapsed_seconds
+from .workflow_candidates import WorkflowCandidates
 
 logger = logging.getLogger("anvil.scheduler")
 _UNSET = object()
 
 
 class AdvancePhases:
+    @cached_property
+    def _workflow_candidates(self) -> WorkflowCandidates:
+        return WorkflowCandidates()
+
     def _advance_workflows(self, conn) -> None:
         """推进变更、到期和轮转选中的工作流，保留全量租约和恢复检查。"""
         now_dt = datetime.now(timezone.utc)

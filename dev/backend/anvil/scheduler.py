@@ -27,7 +27,6 @@ from .api.events import publish
 from .db import open_conn
 from .scheduler_phases import RecoveryHelpersMixin
 from .scheduler_phases.advance import AdvancePhases
-from .scheduler_phases.workflow_candidates import WorkflowCandidates
 from .scheduler_phases.autoheal import AutohealPhases
 from .scheduler_phases.dispatch import DispatchPhases
 from .scheduler_phases.evolution import EvolutionPhases
@@ -106,7 +105,6 @@ class Scheduler(
         self.interval = interval if interval is not None else config.SCHEDULER_INTERVAL
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._workflow_candidates = WorkflowCandidates()
         self._last_advance_wall = None
         self._heartbeat_persisted_at = None
         self._heartbeat_changes = 0

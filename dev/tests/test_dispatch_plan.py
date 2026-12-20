@@ -695,3 +695,34 @@ def test_idle_advance_keeps_owner_without_building_repeated_detail_views(
         assert len(detail_reads) <= (0 if mode == "plan" else 2)
     finally:
         harness.close()
+
+
+@pytest.mark.parametrize("layout", ["canonical", "legacy", "mixed"])
+def test_snapshot_keeps_prompt_order_and_canonical_dispatch_order(tmp_path, monkeypatch, layout):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task("T-MIXED"), {"steps": [
+            {"id": "A", "title": "first", "role": "developer"},
+            {"id": "B", "title": "second", "role": "tester", "depends_on": ["A"]},
+            {"id": "C", "title": "third", "role": "developer", "depends_on": ["B"]},
+        ]})["id"]
+        if layout == "legacy":
+            conn.execute("DELETE FROM workflow_slices WHERE workflow_id=?", (wid,))
+        elif layout == "mixed":
+            # A has no canonical row. B is canonical-only. C has both.
+            conn.execute("DELETE FROM workflow_slices WHERE workflow_id=? AND slice_id='A'", (wid,))
+            conn.execute("DELETE FROM workflow_steps WHERE workflow_id=? AND step_id='B'", (wid,))
+        plan = dispatch_plan.build_plan(_ReadOnlyConnection(conn), wid)
+        snapshot = plan["_snapshot"]
+        steps = snapshot["workflow"]["steps"]
+        units = snapshot["units"]
+        assert [s["step_id"] for s in steps] == (list("ACB") if layout == "mixed" else list("ABC"))
+        assert [u["slice_id"] for u in units] == (list("BCA") if layout == "mixed" else list("ABC"))
+        assert [u["row_order"] for u in units] == [0, 1, 2]
+        assert [d["slice_id"] for d in plan["dispatches"]] == ["A"]
+        assert {u["slice_id"]: u["step_payload"] for u in units} == {
+            s["step_id"]: s for s in steps}
+        assert plan["summary"]["blocked_by_reason"] == {"dependency": 2}
+    finally:
+        harness.close()
