@@ -31,7 +31,7 @@
 
 ## 2. 已测基线
 
-以下数据来自 bdd36fa9，仅供比较，新基线复测见 [第一批实施记录](STATUS.md)。50 轮计时、3 轮预热。macOS arm64、Python 3.14.5，固定 20 Run、80 Step，见 [execution.json](execution.json)。读请求合计 265 次，包含预热。此处没有生产流量的端到端基线。
+以下数据来自 bdd36fa9，仅供比较，新基线复测见 [实施记录](STATUS.md)。50 轮计时、3 轮预热。macOS arm64、Python 3.14.5，固定 20 Run、80 Step，见 [execution.json](execution.json)。读请求合计 265 次，包含预热。此处没有生产流量的端到端基线。
 
 | 路径 | p50 ms | p95 ms | 平均 SQL | 若该路径独立快 100 倍的 p95 ms |
 |---|---:|---:|---:|---:|
