@@ -228,6 +228,22 @@ def _workflow_summary(wf: dict) -> str:
     return "\n".join(lines)
 
 
+def planning_checkpoint(run: dict | None) -> str:
+    """Keep the same task-workspace draft through cold redeliveries."""
+    if not run or not run.get("id"):
+        return ""
+    path = f"work/workflow-{run['id']}.json"
+    rotations = int(run.get("context_rotation_count") or 0)
+    phase = f"第 {rotations} 次轮换，继续本轮规划。" if rotations else ""
+    return (
+        f"## 规划进度\n{phase}先用 anvil board drafts --task $ANVIL_TASK_ID "
+        "核对已提交草案，避免重复提交。当前任务工作区的本轮文件为 "
+        f"{path}。存在则先校验并就地修正，否则根据已确认简报和 Roster "
+        "尽早写出完整初稿。不要重放其他轮次的临时文件。\n"
+        f"anvil board validate --task $ANVIL_TASK_ID --kind workflow --tree-file {path}\n"
+        "仅在校验通过后用同一文件执行 anvil board draft --kind workflow，等待人工批准。角色不足时先处理角色建议。")
+
+
 def _brief_block(task: dict) -> str:
     """已确认任务简报 → planner prompt 的强约束块。"""
     if str(task.get("clarification_status") or "") != "confirmed":
@@ -248,8 +264,9 @@ def _brief_block(task: dict) -> str:
         if not values:
             continue
         if key == "acceptance":
+            from .workflow_definition.validate import brief_acceptance_items
             numbered = "\n".join(
-                f"  {index}. {value}" for index, value in enumerate(values, 1))
+                f"  {index}. {value}" for index, value in brief_acceptance_items(brief))
             lines.append(
                 "- 验收标准（必须逐条映射到 step/loop 阶段的 acceptance，"
                 "或在草案根级 deferred 写明理由；序号可直接用于 brief_refs）：\n"

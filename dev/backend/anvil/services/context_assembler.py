@@ -24,6 +24,7 @@ from .context_packet import (
     STAGE_PLANNING,
     STAGE_REPLY,
     STAGE_STEP,
+    strip_stage_input,
     clarify_state_context,
     stage_from_prompt,
     stage_protocol as canonical_stage_protocol,
@@ -320,25 +321,6 @@ def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
     return knowledge_text, timeline_text, manifest_blocks
 
 
-_STAGE_MARKERS = {
-    STAGE_PLANNING: "[anvil:plan]",
-    STAGE_CLARIFY: "[anvil:clarify]",
-    STAGE_REPLY: "[anvil:reply]",
-}
-
-
-def _strip_stage_input(run_prompt: str, stage: str, protocol: str) -> str:
-    """从冻结的 run prompt 中取出最小阶段输入（去掉标记与协议）。"""
-    text = str(run_prompt or "")
-    marker = _STAGE_MARKERS.get(stage)
-    if marker and text.startswith(marker):
-        text = text[len(marker):]
-    text = text.lstrip("\n")
-    if protocol and text.startswith(protocol):
-        text = text[len(protocol):]
-    return text.strip()
-
-
 # Python 的 \b 对 CJK 字符不生效（“关于B1的” 里 B1 前后都不是 ASCII 单词边界），
 # 用显式 lookaround 才不会漏掉紧贴中文的编号。
 _BLOCKER_ID_RE = re.compile(r"(?<![A-Za-z0-9])B\d+(?![A-Za-z0-9])")
@@ -424,7 +406,7 @@ def _plan_stage_input(conn: sqlite3.Connection, task: dict | None,
     from . import repo_catalog, templates as template_service
 
     parts: list[str] = []
-    extra = _strip_stage_input(run_prompt, STAGE_PLANNING, protocol)
+    extra = strip_stage_input(run_prompt, STAGE_PLANNING, protocol)
     if extra:
         parts.append(extra)
     if task:
@@ -653,12 +635,14 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         _clarify_state_block(conn, task) if stage == STAGE_CLARIFY else "")
 
     if stage == STAGE_PLANNING:
+        from .planning import planning_checkpoint
+        brief = "\n\n".join(filter(None, (brief, planning_checkpoint(run))))
         stage_input = _plan_stage_input(conn, task, task_id, prompt, protocol)
     elif stage == STAGE_STEP:
         # 步骤说明即最小阶段输入；时间线/知识由下方区块按切片范围提供。
-        stage_input = _strip_stage_input(prompt, stage, "")
+        stage_input = strip_stage_input(prompt, stage, "")
     else:
-        stage_input = _strip_stage_input(prompt, stage, protocol)
+        stage_input = strip_stage_input(prompt, stage, protocol)
 
     wake_text = (
         "## 回到原切片上下文\n" + str(wake_note).strip()

@@ -625,3 +625,38 @@ def test_manifest_explain_records_sources_versions_trims_and_degrade_reason(conn
     assert doc["session"]["reason"] == doc["degrade_reason"]
     assert doc["session"]["requested_mode"] == "resume"
     assert doc["session"]["actual_mode"] == "fresh"
+
+
+def test_planning_rotation_keeps_brief_indices_and_run_checkpoint(conn):
+    from anvil.services import runs
+    brief = dict(BRIEF, acceptance=["甲；乙", "丙"])
+    conn.execute("UPDATE tasks SET clarification_status='confirmed', "
+                 "intent_brief_json=? WHERE id='T1'", (json.dumps(brief),))
+    run = runs.create_run(conn, "developer", "T1", stage="planning",
+                          prompt="[anvil:plan]")
+    def render():
+        return context_packet.build_context_packet(
+            conn, run_id=run["id"], budget_chars=800).render()
+
+    path = f"work/workflow-{run['id']}.json"
+    first = render()
+    assert "1. 甲；乙" in first and "2. 丙" in first
+    assert "brief_refs" in first and path in first
+    assert "board validate" in first
+    conn.execute("UPDATE runs SET context_rotation_count=1 WHERE id=?", (run["id"],))
+    resumed = render()
+    assert path in resumed and "第 1 次轮换" in resumed
+    assert "board drafts" in resumed and "board validate" in resumed
+    assert path not in context_packet.build_context_packet(
+        conn, task_id="T1", role_slug="developer", stage="clarify").render()
+
+
+def test_planning_upgrade_preserves_extra_constraint_without_stale_protocol():
+    protocol = context_packet.stage_protocol("planning")
+    first, rest = protocol.split("\n", 1)
+    old = first + "\n旧规则\n" + rest
+    prompt = "[anvil:plan]\n" + old + "\n\n## 规划约束\n只读"
+    assert context_packet.strip_stage_input(
+        prompt, "planning", protocol) == "## 规划约束\n只读"
+    assert context_packet.strip_stage_input(
+        "[anvil:plan]\n保留自定义输入", "planning", protocol) == "保留自定义输入"

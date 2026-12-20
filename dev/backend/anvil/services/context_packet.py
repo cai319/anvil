@@ -143,16 +143,25 @@ def stage_protocol(stage: str, *, conn: sqlite3.Connection | None = None,
     raise ValueError(f"unknown packet stage: {stage!r}")
 
 
-def _strip_stage_input(run_prompt: str, stage: str,
+def strip_stage_input(run_prompt: str, stage: str,
                        protocol: str = "") -> str:
     """从冻结的 run prompt 中取出最小阶段输入（去掉标记与协议）。"""
     text = str(run_prompt or "")
     marker = _STAGE_MARKERS.get(stage)
-    if marker and text.startswith(marker):
+    marked = marker and text.startswith(marker)
+    if marked:
         text = text[len(marker):]
     text = text.lstrip("\n")
     if protocol and text.startswith(protocol):
         text = text[len(protocol):]
+    elif stage == STAGE_PLANNING and protocol and marked:
+        # A run may outlive an edit to planning.md. Only strip a recognized
+        # planner prefix ending in the complete shared revision protocol.
+        from ..graph import render
+        end = "\n\n" + render.REVISION_PROTOCOL
+        if (protocol.endswith(end) and text.startswith(protocol.split("\n", 1)[0] + "\n")
+                and end in text):
+            text = text.partition(end)[2]
     return text.strip()
 
 
@@ -2242,8 +2251,13 @@ def build_context_packet(
                 brief = clarification.confirmed_brief(
                     conn, address.task_id) or brief
         if isinstance(brief, dict):
+            if address.stage == "planning" and status == "confirmed":
+                brief_text = "## 已确认任务简报\n" + planning._brief_block({
+                    "clarification_status": status, "intent_brief": brief})
+            else:
+                brief_text = _render_brief(brief, status)
             blocks.append(_Block(
-                "intent_brief", _render_brief(brief, status), required=True,
+                "intent_brief", brief_text, required=True,
                 kind="brief", scope="task", source=address.task_id,
                 version=f"v{int((task or {}).get('intent_brief_version') or 0)}"))
         elif address.stage == "clarify" and status != "confirmed":
@@ -2274,8 +2288,11 @@ def build_context_packet(
             "roster", roster_text, required=True, kind="roster",
             scope="task", source=address.task_id))
         plan_shape = str((brief or {}).get("plan_shape") or "auto")
+        shape_text = "## 计划形态\n- plan_shape：" + plan_shape
+        if address.stage == "planning" and run_row:
+            shape_text += "\n\n" + planning.planning_checkpoint(run_row)
         blocks.append(_Block(
-            "plan_shape", "## 计划形态\n- plan_shape：" + plan_shape,
+            "plan_shape", shape_text,
             required=True, kind="plan_shape", scope="task",
             source=address.task_id, version=plan_shape))
         clarification_text = (
@@ -2301,7 +2318,7 @@ def build_context_packet(
                 "protocol", protocol, required=False, kind="protocol",
                 source=address.task_id))
         prompt = str((run_row or {}).get("prompt") or "")
-        stage_input = _strip_stage_input(prompt, stage_name, protocol)
+        stage_input = strip_stage_input(prompt, stage_name, protocol)
         if stage_input:
             blocks.append(_Block(
                 "stage_input", stage_input, required=False, kind="stage",

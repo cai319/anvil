@@ -1179,6 +1179,36 @@ def format_issues(issues: list[dict]) -> str:
     return "evidence contract validation failed: " + "; ".join(lines)
 
 
+def _verification_hint(node: dict, by_id: dict[str, dict]) -> str:
+    """Show direct producer IDs as repair hints, never infer approved coverage."""
+    refs = []
+    missing = []
+    for dep in node["deps"][:8]:
+        upstream = by_id[dep]
+        sid = (upstream["local_id"] if upstream["parent_loop"] == node["parent_loop"]
+               else dep)
+        if not upstream["req_by_id"]:
+            missing.append(sid)
+        for rid in upstream["req_by_id"]:
+            refs.append({"step_id": sid, "requirement_id": rid})
+            if len(refs) == 8:
+                break
+        if len(refs) == 8:
+            break
+    hint = ""
+    if missing:
+        hint = ("检查上游 " + ", ".join(missing)
+                + "，为实际生产者补 evidence_contract.requirements 和 candidate_policy。")
+    if node["explicit_verifier"]:
+        hint += "若本节点产出交付物且另有验证者，请声明 evidence_contract。"
+    example = {
+        "required_evidence_refs": refs or [{"step_id": "<producer>", "requirement_id": "E1"}],
+        "acceptance_refs": ["<生产者验收原文>"], "method": "<独立核验方法>",
+    }
+    return hint + "验证节点按实际依赖选取并补全 verification_contract " + json.dumps(
+        example, ensure_ascii=False)
+
+
 def analyze_tree(tree: dict, *, template: bool = False,
                  role_mapping: dict | None = None,
                  brief: dict | None = None,
@@ -1279,9 +1309,7 @@ def analyze_tree(tree: dict, *, template: bool = False,
                 "independent verifier",
                 f"{node['qualified_id']}.verification_contract",
                 node=node["qualified_id"],
-                fix="e.g. {\"required_evidence_refs\": [{\"step_id\": \"<producer>\", "
-                    "\"requirement_id\": \"E1\"}], \"acceptance_refs\": [\"<acceptance>\"], "
-                    "\"method\": \"独立复现/打开交付件\"}"))
+                fix=_verification_hint(node, by_qualified)))
         else:
             node["verify"] = False
             if (contract_mode

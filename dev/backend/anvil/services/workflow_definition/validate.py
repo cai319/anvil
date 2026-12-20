@@ -171,11 +171,7 @@ def enforce_brief_coverage(conn: sqlite3.Connection, task_id: str, tree: dict) -
         # human 在模板直接套用/草案中明确知会覆盖缺口；草案创建层拒绝 agent
         # 自带该标记（见 board.create_draft），所以这里只信任 human 路径。
         return
-    items: list[tuple[int, str]] = []
-    for index, raw in enumerate(_as_list(brief.get("acceptance"))):
-        text = _acceptance_text(raw)
-        if text:
-            items.append((index + 1, text))
+    items = brief_acceptance_items(brief)
     if not items:
         return
     nodes = _exit_criteria_nodes(tree)
@@ -221,7 +217,7 @@ _DEFERRED_BOILERPLATE = (
 )
 
 
-def _brief_acceptance_items(brief: dict | None) -> list[tuple[int, str]]:
+def brief_acceptance_items(brief: dict | None) -> list[tuple[int, str]]:
     items: list[tuple[int, str]] = []
     for index, raw in enumerate(_as_list((brief or {}).get("acceptance"))):
         text = _acceptance_text(raw)
@@ -306,7 +302,7 @@ def expand_brief_refs(conn: sqlite3.Connection, task_id: str | None,
             raise ConflictError(
                 "brief_refs cannot be resolved: the task has no confirmed brief")
         return tree
-    items = _brief_acceptance_items(brief)
+    items = brief_acceptance_items(brief)
     if not items:
         if _tree_has_brief_refs(tree):
             raise ConflictError(
@@ -705,7 +701,7 @@ def enforce_brief_verification(conn: sqlite3.Connection, task_id: str | None,
     if not brief:
         _require_standard_verifier()
         return
-    items = _brief_acceptance_items(brief)
+    items = brief_acceptance_items(brief)
     if not items:
         _require_standard_verifier()
         return

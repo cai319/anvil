@@ -381,6 +381,16 @@ def test_template_v2_loop_body_contract_is_validated_and_compiled(conn):
             },
         ],
     }
+    verifier = tree["steps"][1]["loop"]["body"][1]
+    contract = verifier.pop("verification_contract")
+    with pytest.raises(ConflictError) as exc:
+        board.validate_draft(conn, kind="workflow", source_task="T1",
+                             created_by="agent:lead", tree=tree)
+    assert '"step_id": "L1_impl"' in str(exc.value)
+    verifier["verification_contract"] = contract
+    checked = board.validate_draft(conn, kind="workflow", source_task="T1",
+                                   created_by="agent:lead", tree=tree)
+    assert checked["evidence_coverage_matrix"]["ok"]
     draft = _draft(conn, tree)
     assert draft["status"] == "pending"
     matrix = draft["evidence_coverage_matrix"]
@@ -905,3 +915,15 @@ def test_board_gate_uses_single_analysis_and_rechecks_on_creation(conn, monkeypa
     monkeypatch.setattr(wf_service, "create_workflow", create_after_approval)
     assert draft["id"] in board.approve(conn, [draft["id"]], by="human")["landed"]
     assert analyses
+
+
+def test_missing_verification_reports_real_dependencies_and_requirement_ids(conn):
+    tree = _flat_tree(producer_contract=_producer_contract(requirement={"id": "proof7"}))
+    with pytest.raises(ConflictError) as exc:
+        _draft(conn, tree)
+    message = str(exc.value)
+    assert '"step_id": "S1"' in message and '"requirement_id": "proof7"' in message
+    assert not conn.execute("SELECT 1 FROM board_drafts").fetchone()
+    tree["steps"][1]["verification_contract"] = _verify_contract(
+        required_evidence_refs=[{"step_id": "S1", "requirement_id": "proof7"}])
+    assert _draft(conn, tree)["status"] == "pending"
