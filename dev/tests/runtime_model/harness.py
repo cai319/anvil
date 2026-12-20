@@ -12,8 +12,8 @@ The harness never spawns real processes or touches the developer data dir.
 """
 from __future__ import annotations
 
-import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from anvil import config
 from anvil.db import connect
@@ -119,19 +119,14 @@ def _import_runtime_modules() -> None:
 def _install_deterministic_ids(monkeypatch) -> None:
     import anvil.util as util
 
-    original = util.new_id
     counter = {"n": 0}
 
     def deterministic_new_id() -> str:
         counter["n"] += 1
         return f"id-{counter['n']:04d}"
 
-    monkeypatch.setattr(util, "new_id", deterministic_new_id)
-    for name, module in list(sys.modules.items()):
-        if module is None or not name.startswith(("anvil.", "anvil_cli.")):
-            continue
-        if getattr(module, "new_id", None) is original:
-            monkeypatch.setattr(module, "new_id", deterministic_new_id)
+    # Keep the imported new_id function stable across lazy imports and teardown.
+    monkeypatch.setattr(util, "uuid", SimpleNamespace(uuid4=deterministic_new_id))
 
 
 class ScenarioHarness:
