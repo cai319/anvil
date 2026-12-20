@@ -864,3 +864,30 @@ def test_split_contracts_merge_once_per_step_and_preserve_projection_shape(conn)
             assert "slice_id" not in projected
             assert "step_deliverables" not in projected
             assert ec.contract_hash(projected) == node["slice_evidence_contract_hash"]
+
+
+def test_contract_projection_reads_once_and_rejects_late_digest_conflict(conn):
+    from tests.conftest import advance_workflow
+
+    wid = _workflow_with_body_contracts(conn)
+    assert advance_workflow(conn, wf_service.get_workflow(conn, wid)) == ["P1"]
+    cycles = _runtime_cycles()
+    cycles.append({**cycles[0], "key": "pay"})
+    wf_service.apply_slice_plan(conn, wid, "P1", "lead", {"cycles": cycles})
+    lid, raw = conn.execute(
+        "SELECT loop_item_id, plan_json FROM cycle_split_plans WHERE workflow_id=?",
+        (wid,)).fetchone()
+    plan = json.loads(raw)
+    queries = []
+    conn.set_trace_callback(queries.append)
+    try:
+        updates = plan_service._runtime_contract_projection_updates(conn, wid, lid, plan)
+    finally:
+        conn.set_trace_callback(None)
+    assert not updates
+    assert len([q for q in queries if "FROM workflow_slices" in q]) == 1
+    plan["cycles"][-1]["logical_steps"][-1]["slice_evidence_contract"]["cycle_key"] = "other"
+    before = conn.total_changes
+    with pytest.raises(ConflictError, match="immutable.*pay.*verify"):
+        plan_service._runtime_contract_projection_updates(conn, wid, lid, plan)
+    assert conn.total_changes == before

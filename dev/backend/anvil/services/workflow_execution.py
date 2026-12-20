@@ -1295,7 +1295,8 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if requires_evidence and not normalized:
         candidates = evidence_service.autofill(
             conn, task_id=wf["task_id"], step_id=step_id,
-            run_id=effective_run_id)
+            run_id=effective_run_id,
+            run_only=bool(contract_reqs) and step.get("slice_kind") in ("loop_body", "loop_slice"))
         normalized = evidence_service.resolve_best_effort(
             conn, candidates, task_id=wf["task_id"],
             run_id=effective_run_id).as_entries()

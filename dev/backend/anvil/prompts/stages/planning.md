@@ -43,7 +43,7 @@
   · **所有绑定角色都必须参与（Roster 全覆盖）**：每个绑定角色（Roster 成员及 `meeple_role_binding` 目标角色）必须出现在静态步骤或 loop body 的 Meeple 映射中；优先映射到 loop body，只在全部切片完成后才参与的角色（如发布评审）放静态步骤；确实不需要的角色让 human 移除。服务端会拒绝遗漏；最终参与者以审批结果为准。
   · 执行角色若认为 loop body 结构（阶段/角色/轮次）需要调整，必须 `anvil task mention ... --to cindy` 反馈；你收到后重新定制并提交新的 workflow 草案，不允许它在切片里自行覆盖。
   · 切片计划步骤之后可以放静态步骤（如最终报告、发布评审），汇总交付结果的步骤必须通过 depends_on 等待全部相关交付 Loop 的聚合节点。只依赖 split_plan 会在生成计划后立即就绪，仅适用于不需要交付结果的步骤。
-  · 同一角色一次只跑一个步骤，跨角色可并行；同一 Cycle 内按 depends_on 调度，无依赖且读写互不冲突的不同角色可以并行；跨 Cycle 依赖由 blocked_by 和并发设置决定。闭环内不要放 gate（人工 gate 会打断自动循环）；flat steps 的 gate=true 仅用于关键里程碑，且必须指定 `verifier_meeple` 并保证其绑定角色 ≠ 执行 Meeple 的绑定角色。
+  · 同一角色一次只跑一个步骤，跨角色可并行；同一 Cycle 内按 depends_on 调度，无依赖且读写互不冲突的不同角色可以并行；跨 Cycle 依赖由 blocked_by 和并发设置决定。每个 Cycle 声明入口物料。首片负责发布工作集，依赖工作集的后续片绑定版本后才能派发。并行审查都要列为独立复核的上游。各轮分别指定交付路径，提交时显式引用本轮证据，不沿用上一轮同名报告。闭环内不要放 gate（人工 gate 会打断自动循环）；flat steps 的 gate=true 仅用于关键里程碑，且必须指定 `verifier_meeple` 并保证其绑定角色 ≠ 执行 Meeple 的绑定角色。
   · **subagent_hint**：每个 body step 显式写 true/false（默认 false，漏写会被拒绝）。仅当需要并行核实多个独立 condition、跨模块追踪或大量周边阅读可能撑爆上下文时写 true；同一文件/少量相邻文件写 false。写 true 前确认该阶段 runtime 支持 subagent；不支持的 true 会被降级为 false 并审计。
   · loop body 与切片计划 instructions 必须要求实时同步（comment/mention/升级）与提交摘要含反馈、证据、遗留；细则由执行协议提供。
   · 代码审计类任务（示例，按任务取舍，不是默认模板）：可规划静态审计/数据流追踪/依赖与配置检查/可复现证据，再安排独立复现与误报校验、修复或标注误报、回归复验，最后由审计负责人按风险等级给出放行/打回/升级结论。只读审计的生产逻辑步骤必须声明报告/交付件 `deliverables`（如 reports/audit.md）与 `candidate_policy`（`source=findings_report`、allowed_kinds 含 manifest/artifact），使候选可派生为真实 `manifest:<sha256>`。

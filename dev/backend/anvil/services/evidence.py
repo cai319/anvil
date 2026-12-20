@@ -633,8 +633,10 @@ def _relevant_worktree_files(root: Path) -> list[tuple[str, str | None]]:
 
 def autofill(conn: sqlite3.Connection, *, task_id: str,
              step_id: str | None = None,
-             run_id: str | None = None) -> list[dict]:
-    """Derive evidence refs from the current run and task's own sources."""
+             run_id: str | None = None, run_only: bool = False) -> list[dict]:
+    """A contract Loop must opt in explicitly to reusing shared task evidence."""
+    if run_only and not run_id:
+        return []
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
 
@@ -660,10 +662,12 @@ def autofill(conn: sqlite3.Connection, *, task_id: str,
     worktree: Path | None = None
     if run_id:
         row = conn.execute(
-            "SELECT worktree_path FROM runs WHERE id=?", (run_id,)).fetchone()
+            "SELECT worktree_path, task_id, step_id FROM runs WHERE id=?", (run_id,)).fetchone()
+        if run_only and (not row or row["task_id"] != task_id or row["step_id"] != step_id):
+            return []
         if row is not None and row["worktree_path"]:
             worktree = Path(row["worktree_path"])
-    if worktree is None:
+    if worktree is None and not run_only:
         try:
             from . import task_workspace
             workspace = task_workspace.path_for(task_id)
@@ -682,7 +686,7 @@ def autofill(conn: sqlite3.Connection, *, task_id: str,
         "WHERE j.task_id=? AND (a.removed_at IS NULL OR a.removed_at='')")
     params: list = [task_id]
     if run_id:
-        sql += " AND (j.run_id=? OR j.run_id IS NULL)"
+        sql += " AND j.run_id=?" if run_only else " AND (j.run_id=? OR j.run_id IS NULL)"
         params.append(run_id)
     sql += " ORDER BY j.created_at DESC, j.id DESC, a.rel_path LIMIT ?"
     params.append(MAX_ITEMS)
@@ -690,6 +694,9 @@ def autofill(conn: sqlite3.Connection, *, task_id: str,
         rel = str(row["rel_path"])
         add("job", f"{row['job_id']}/{rel}", row["sha256"],
             summary=f"sandbox job {row['job_id']}")
+
+    if run_only:
+        return out[:MAX_ITEMS]
 
     # 3. Explicit task deliverables and artifact specs.
     for row in conn.execute(

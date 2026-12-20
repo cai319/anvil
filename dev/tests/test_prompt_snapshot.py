@@ -26,7 +26,7 @@ PROTOCOL_HASHES = {
     "FINDING_PROTOCOL": "97dd99532f0d5467b1c20baecf88053bf803bfc974fbf42895a38fcd8e2ce04b",
     "STEP_FINDING_PROTOCOL": "068aba37f396c6c234dd39c3fb65e7384f055e6aa37470c3bcd5e35c49b901ae",
     "CLARIFY_PROTOCOL": "d8f9f2c0e6a747f61c0ed3099d101d3f8c7d16f4366136017c3591c2f48444cd",
-    "PLANNING_PROTOCOL": "d2efd403244e6da60c6d9fc637a044893eabda09f8dd9320013011392e97f4d0",
+    "PLANNING_PROTOCOL": "602c367cd6e0043529cd9208eb96c94a9c4ee10dcecaa727c7587bcb78112e24",
     "REVISION_PROTOCOL": "3bd46369781affefa318f3198b968c96343e70bd5ebb8cbc79f5219885995885",
 }
 
@@ -216,6 +216,8 @@ def test_planning_protocol_scales_role_effort_to_task_size():
     section_a = text.split("A. 角色足够", 1)[1].split("B. 角色评估", 1)[0]
     assert "简单任务" in section_a and "需要独立验收时另绑定验证角色" in section_a
     assert "全部相关交付 Loop 的聚合节点" in section_a
+    assert "首片负责发布工作集" in section_a
+    assert "显式引用本轮证据" in section_a
     assert "自动把该依赖改挂" not in section_a
     assert "中等任务" in section_a and "2–4 个角色" in section_a
     assert "复杂任务" in section_a and "里程碑" in section_a
