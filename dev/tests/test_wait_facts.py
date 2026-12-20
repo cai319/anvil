@@ -609,3 +609,31 @@ def test_pending_human_mention_stays_until_that_role_is_answered(conn):
     conn.commit()
     facts = human_wait.step_wait_facts(conn, "W1")
     assert facts["S1"].waiting_for_human is False
+
+
+@pytest.mark.parametrize("view", ["get_workflow", "get_summary"])
+def test_workflow_and_step_waits_share_one_collection_and_clear_together(conn, view):
+    from anvil.services import workflow
+
+    _task(conn)
+    _workflow(conn)
+    _step(conn)
+    _step(conn, step_id="S2", role="qa")
+    _slice_decision(conn, did="D1")
+    read = getattr(workflow, view)
+    sql = []
+    conn.set_trace_callback(sql.append)
+    try:
+        result = read(conn, "W1")
+    finally:
+        conn.set_trace_callback(None)
+    first, sibling = result["steps"]
+    assert result["waiting_reason"] == first["waiting_reason"] == "slice_decision"
+    assert result["waiting_since"] == first["waiting_since"] == OLD
+    assert not sibling["waiting_for_human"]
+    assert sum("FROM task_reviewers" in query for query in sql) <= 1
+
+    slice_decisions.answer(conn, "D1", answered_by="human", answer_data={})
+    fresh = read(conn, "W1")
+    assert not fresh["waiting_for_human"]
+    assert all(not step["waiting_for_human"] for step in fresh["steps"])

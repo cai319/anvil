@@ -992,48 +992,45 @@ def step_wait_facts(conn: sqlite3.Connection,
     known = _known_step_ids(conn, str(workflow_id))
     if not _task_active_by_id(conn, task_id):
         return {sid: NOT_WAITING_FACT for sid in known}
-    evidence, evidence_steps = _collect_wait_evidence(
-        conn, str(workflow_id), task_id)
-    known = known | evidence_steps
+    evidence, _ = _collect_wait_evidence(conn, str(workflow_id), task_id)
+    return {sid: NOT_WAITING_FACT for sid in known} | _waiting_steps(evidence)
+
+
+def _waiting_steps(evidence: list[_WaitEvidence]) -> dict[str, WaitFact]:
     grouped: dict[str, list[_WaitEvidence]] = {}
     for item in evidence:
         if item.step_id:
             grouped.setdefault(item.step_id, []).append(item)
-    out = {sid: NOT_WAITING_FACT for sid in known}
-    for sid, items in grouped.items():
-        out[sid] = _fact_from_evidence(items)
-    return out
+    return {sid: _fact_from_evidence(items) for sid, items in grouped.items()}
+
+
+def workflow_wait_facts(conn: sqlite3.Connection, workflow_id: str, *,
+                        task_id: str | None = None) -> tuple[WaitFact, dict[str, WaitFact]]:
+    """Workflow fact and only waiting steps, sharing one evidence collection."""
+    wf = _workflow_row(conn, workflow_id)
+    if wf is None:
+        return NOT_WAITING_FACT, {}
+    tid = str(task_id or wf.get("task_id") or "")
+    if not _task_active_by_id(conn, tid):
+        return NOT_WAITING_FACT, {}
+
+    wid = str(workflow_id)
+    matched = evaluate_workflow_signals(conn, [wid]).get(wid)
+    evidence, _ = _collect_wait_evidence(conn, wid, tid)
+    steps = _waiting_steps(evidence)
+    if matched is not None:
+        signal = matched.id
+    elif any(item.signal == SIGNAL_FINDINGS for item in evidence):
+        signal = SIGNAL_FINDINGS
+    else:
+        return NOT_WAITING_FACT, steps
+    return WaitFact(True, signal, _signal_since(evidence, signal)), steps
 
 
 def workflow_wait_fact(conn: sqlite3.Connection, workflow_id: str, *,
                        task_id: str | None = None) -> WaitFact:
-    """Workflow-level WaitFact (workflow signals first, then BoardFacts S7)."""
-    wf = _workflow_row(conn, workflow_id)
-    if wf is None:
-        return NOT_WAITING_FACT
-    tid = str(task_id or wf.get("task_id") or "")
-    if not _task_active_by_id(conn, tid):
-        return NOT_WAITING_FACT
-
-    matched = evaluate_workflow_signals(
-        conn, [str(workflow_id)]).get(str(workflow_id))
-    evidence, _ = _collect_wait_evidence(conn, str(workflow_id), tid)
-    if matched is not None:
-        return WaitFact(
-            waiting_for_human=True,
-            waiting_reason=matched.id,
-            waiting_since=_signal_since(evidence, matched.id),
-        )
-
-    findings = [
-        item for item in evidence if item.signal == SIGNAL_FINDINGS]
-    if findings:
-        return WaitFact(
-            waiting_for_human=True,
-            waiting_reason=SIGNAL_FINDINGS,
-            waiting_since=_signal_since(findings, SIGNAL_FINDINGS),
-        )
-    return NOT_WAITING_FACT
+    """Workflow signals take precedence over task-level findings."""
+    return workflow_wait_facts(conn, workflow_id, task_id=task_id)[0]
 
 
 def run_wait_fact(conn: sqlite3.Connection,
@@ -2208,4 +2205,5 @@ __all__ = [
     "submitted_gate_steps", "suspended_waiting_human_ids", "task_awaiting_human",
     "task_awaiting_human_batch", "task_wait_entries", "task_wait_fact",
     "workflow_awaiting_human", "workflow_wait_entries", "workflow_wait_fact",
+    "workflow_wait_facts",
 ]
