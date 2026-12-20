@@ -660,3 +660,84 @@ def test_planning_upgrade_preserves_extra_constraint_without_stale_protocol():
         prompt, "planning", protocol) == "## 规划约束\n只读"
     assert context_packet.strip_stage_input(
         "[anvil:plan]\n保留自定义输入", "planning", protocol) == "保留自定义输入"
+
+
+def test_slice_rotation_reconciles_only_matching_cold_manifest(conn):
+    from anvil.services import ledger
+
+    wid = _flat(conn)["id"]
+    rid = _run(conn, wid, "S1")
+
+    def packet(candidate="candidate-A", **kwargs):
+        return context_packet.build_context_packet(
+            conn, run_id=rid, candidate_version_id=candidate, **kwargs)
+
+    first = packet()
+    assert "rotation_progress" not in _names(first)
+    assert context_packet.record(conn, first)
+    conn.execute("UPDATE runs SET context_rotation_count=1 WHERE id=?", (rid,))
+    ledger.emit(conn, "message.comment", task_id="T1", workflow_id=wid,
+                slice_id="S1", run_id=rid, attempt_id=rid, actor_type="role",
+                actor="developer", payload={"body": "private-progress-body"})
+    resumed = packet(budget_chars=1)
+    assert "本轮输入与上次交付一致" in resumed.render()
+    assert "本轮已记录评论 1 条" in resumed.render()
+    assert "private-progress-body" not in resumed.render()
+    assert not resumed.recovery_point_verified
+    assert "rotation_progress" not in _names(packet(warm=True))
+    for stale in [packet("candidate-B"), packet("candidate-C")]:
+        assert "输入已变化" in stale.render()
+        assert "本轮已记录评论" not in stale.render()
+    conn.execute("UPDATE runs SET role_snapshot_digest='changed' WHERE id=?", (rid,))
+    assert "输入已变化" in packet().render()
+    other = _run(conn, wid, "S1", run_id="R2")
+    conn.execute("UPDATE runs SET context_rotation_count=1 WHERE id=?", (other,))
+    fresh = context_packet.build_context_packet(conn, run_id=other)
+    assert "无可核对的交付记录" in fresh.render()
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_rotation_does_not_skip_a_broken_cold_delivery(conn, blocked):
+    rid = _run(conn, _flat(conn)["id"], "S1")
+    original = context_packet.build_context_packet(conn, run_id=rid)
+    assert context_packet.record(conn, original)
+    latest = context_packet.record(conn, original)
+    if blocked:
+        conn.execute("UPDATE context_manifests SET delivery_status='blocked' WHERE id=?", (latest,))
+    else:
+        conn.execute("UPDATE context_manifests SET context_packet_json='{' WHERE id=?", (latest,))
+    conn.execute("UPDATE runs SET context_rotation_count=1 WHERE id=?", (rid,))
+    resumed = context_packet.build_context_packet(conn, run_id=rid)
+    assert "无可核对的交付记录" in resumed.render()
+
+
+def test_rotation_rechecks_new_upstream_run_even_if_working_set_is_unchanged(conn):
+    wid, slices, _ = _loop(conn)
+
+    def publish(run_id):
+        _run(conn, wid, slices["impl"], run_id=run_id, status="completed",
+             working_set_hash="ws-v1")
+
+    publish("initial")
+    rid = _run(conn, wid, slices["build"])
+    packet = context_packet.build_context_packet(conn, run_id=rid)
+    context_packet.record(conn, packet)
+    conn.execute("UPDATE runs SET context_rotation_count=1 WHERE id=?", (rid,))
+    assert "输入与上次交付一致" in context_packet.build_context_packet(
+        conn, run_id=rid).render()
+    publish("replacement")
+    assert "输入已变化" in context_packet.build_context_packet(conn, run_id=rid).render()
+
+
+def test_warm_loop_packet_skips_cold_dependency_reads(conn):
+    wid, slices, _ = _loop(conn)
+    rid = _run(conn, wid, slices["build"])
+    queries = []
+    conn.set_trace_callback(queries.append)
+    try:
+        packet = context_packet.build_context_packet(conn, run_id=rid, warm=True)
+    finally:
+        conn.set_trace_callback(None)
+    assert packet.warm
+    assert not any("step_id IN (SELECT value FROM json_each" in q for q in queries)
+    assert sum(q.startswith("SELECT * FROM runs WHERE id=") for q in queries) == 1
