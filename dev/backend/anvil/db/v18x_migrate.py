@@ -2098,6 +2098,9 @@ def _source_comparison(src: sqlite3.Connection, tgt: sqlite3.Connection, *,
     target_tables = set(_table_names(tgt))
     excluded: dict[str, set[str]] = {
         "workflows": {"approved_revision_id"},
+        # Cloning Steps/Slices invalidates dispatch. Compare ownership, not
+        # the source process's obsolete invalidation token.
+        "workflow_schedule": {"version"},
         "mcp_servers": set(SECRET_COLUMNS["mcp_servers"]),
     }
     if import_native_sessions:

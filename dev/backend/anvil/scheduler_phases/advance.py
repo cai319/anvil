@@ -34,7 +34,7 @@ _UNSET = object()
 
 class AdvancePhases:
     def _advance_workflows(self, conn) -> None:
-        """推进所有 running workflow：依赖满足且角色空闲的步骤创建 run。"""
+        """推进变更、到期和轮转选中的工作流，保留全量租约和恢复检查。"""
         now_dt = datetime.now(timezone.utc)
         stall_gap = self._record_advance_clock(conn, now_dt)
         if (stall_gap is not None
@@ -107,12 +107,7 @@ class AdvancePhases:
                 conn.rollback()
             except sqlite3.Error:
                 pass
-        for wf in conn.execute(
-                "SELECT w.id, w.request_id FROM workflows w "
-                "JOIN tasks t ON t.id=w.task_id "
-                "WHERE w.status='running' "
-                "AND t.status NOT IN ('done','closed','in_review') "
-                "AND t.archived_at IS NULL").fetchall():
+        for wf in self._workflow_candidates.select(conn, datetime.now(timezone.utc)):
             wid = wf["id"]
             wf_request_id = wf["request_id"]
 
@@ -128,6 +123,7 @@ class AdvancePhases:
             try:
                 with request_context.request_scope(wf_request_id):
                     result = workflow_service.advance(conn, wid, starter=starter)
+                    self._workflow_candidates.observe(conn, wf, result or {})
                     started = (result or {}).get("started") or []
                     if started:
                         logger.info(
