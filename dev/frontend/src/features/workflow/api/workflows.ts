@@ -46,12 +46,14 @@ export type WorkflowSummary = Omit<Schemas["WorkflowSummaryOut"], "steps" | "sta
 /** #506/#508: automatic evidence/context remediation read-model fields. */
 export interface RemediationReadFields {
   evidence_remediation_count?: number | null;
+  evidence_remediation_paused?: boolean | null;
   evidence_remediation_in_progress?: boolean | null;
   evidence_remediation_round?: number | null;
   evidence_remediation_strategy?: string | null;
   evidence_remediation_next_at?: string | null;
   evidence_remediation_target_slice_ids?: string[] | null;
   context_remediation_count?: number | null;
+  context_remediation_paused?: boolean | null;
   context_remediation_in_progress?: boolean | null;
   context_remediation_round?: number | null;
   context_remediation_strategy?: string | null;

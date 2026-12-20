@@ -42,7 +42,7 @@ export interface WorkflowGraphDetailProps {
   onOpenReview: (step: WorkflowStep) => void;
   onRetry: (step: WorkflowStep) => void;
   onOpenRoleContext?: (
-    role: string, sliceKey: string | null, runId?: string | null,
+    role: string, sliceKey: string | null, runId?: string | null, sliceId?: string | null,
   ) => void;
 }
 
@@ -202,8 +202,8 @@ export function WorkflowGraphDetail({
               onClick={() => onOpenRoleContext(
                 activeSlice?.role_slug || activeStep?.role_slug || activeCycle.role_slug,
                 activeCycle.cycle_key,
-                activeSlice?.run_id ?? activeStep?.run_id
-                  ?? activeCycle.current_slice?.run_id ?? null,
+                activeSlice ? activeSlice.run_id : activeStep ? activeStep.run_id : activeCycle.current_slice?.run_id,
+                activeSlice?.slice_id ?? activeStep?.step_id ?? activeCycle.current_slice?.slice_id,
               )}>查看角色上下文</button>
           )}
           {!readOnly && activeStep
@@ -318,7 +318,8 @@ export function WorkflowGraphDetail({
                       onClick={() => onOpenRoleContext(
                         cycle.current_slice?.role_slug || cycle.role_slug,
                         cycle.cycle_key,
-                        cycle.current_slice?.run_id ?? cycle.active_slice?.run_id ?? null,
+                        (cycle.current_slice ?? cycle.active_slice)?.run_id,
+                        (cycle.current_slice ?? cycle.active_slice)?.slice_id,
                       )}
                     >上下文</button>
                   )}
@@ -513,7 +514,8 @@ export function WorkflowGraphDetail({
                 onClick={() => onOpenRoleContext(
                   selectedStep.role_slug,
                   selectedStep.cycle_key ?? null,
-                  selectedStep.run_id ?? null)}>查看角色上下文</button>
+                  selectedStep.run_id ?? null,
+                  selectedSlice?.slice_id ?? selectedStep.step_id)}>查看角色上下文</button>
             )}
             {selectedStep.run_id && <a href={`/runs/${selectedStep.run_id}`}>查看会话</a>}
             {!readOnly && (selectedStep.gate && selectedStep.status === "submitted"

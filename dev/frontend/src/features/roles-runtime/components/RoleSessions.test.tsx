@@ -61,7 +61,7 @@ function serverState(overrides: Record<string, unknown>): TaskRoleState {
   } as unknown as TaskRoleState;
 }
 
-function renderSessions(focus: { role: string; sliceKey: string | null } | null,
+function renderSessions(focus: { role: string; sliceKey: string | null; runId?: string | null; sliceId?: string | null } | null,
   roleStates: Record<string, TaskRoleState> = {}) {
   return render(
     <RoleSessions
@@ -83,6 +83,32 @@ describe("RoleSessions per-cycle role state", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it.each([null, "same"])("opens the exact historical Run with cycle %s", async (sliceKey) => {
+    const r = { role_slug: "dev", cycle_key: sliceKey, status: "done", step_id: "A" };
+    vi.mocked(queries.taskRuns).mockResolvedValue([
+      { ...r, id: "R-A", started_at: "2026-01-02" },
+      { ...r, id: "old", started_at: "2026-01-01" },
+    ] as never);
+    const states = vi.spyOn(api, "getTaskRoleStates").mockResolvedValue({ task_id: "T1", roles: [] });
+    vi.spyOn(api, "listRunSubagents").mockResolvedValue([]);
+    vi.spyOn(api, "getRunTimeline").mockResolvedValue([]);
+    vi.spyOn(api, "getRunContextManifest").mockResolvedValue([]);
+    const logs = vi.spyOn(api, "getRunLog").mockResolvedValue({ exists: true, content: "old log" } as never);
+    renderSessions({ role: "dev", sliceKey, sliceId: "A", runId: "old" });
+    expect(await screen.findByText("old log")).toBeTruthy();
+    expect(states).toHaveBeenCalledWith("T1", expect.objectContaining({ sliceId: "A" }));
+    expect(logs.mock.calls.map(([id]) => id)).toEqual(["old"]);
+  });
+
+  it("does not substitute another Run when the requested one is missing", async () => {
+    vi.mocked(queries.taskRuns).mockResolvedValue([{ role_slug: "dev", id: "R-A", cycle_key: "A" }] as never);
+    vi.spyOn(api, "getTaskRoleStates").mockResolvedValue({ task_id: "T1", roles: [] });
+    const logs = vi.spyOn(api, "getRunLog");
+    renderSessions({ role: "dev", sliceKey: "A", sliceId: "A", runId: "missing" });
+    expect(await screen.findByText("所选会话不可用")).toBeTruthy();
+    expect(logs).not.toHaveBeenCalled();
   });
 
   it("fetches a focused role state for cycle B and shows busy_other_cycle with cycle A/step", async () => {

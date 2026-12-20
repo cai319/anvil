@@ -571,8 +571,8 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               onRetry={(step) => act(async () => {
                 setWorkflow(await api.retryWorkflowStep(displayWorkflow!.id, step.step_id));
               })}
-              onOpenRoleContext={(role, sliceKey) => {
-                setRuntimeFocus({ role, sliceKey });
+              onOpenRoleContext={(role, sliceKey, runId, sliceId) => {
+                setRuntimeFocus({ role, sliceKey, runId, sliceId });
                 selectTab("runtime");
               }}
             />

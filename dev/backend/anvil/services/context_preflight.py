@@ -27,7 +27,7 @@ import sqlite3
 from typing import Any
 
 from ..util import jloads
-from . import context_packet, evidence_contract
+from . import context_packet, evidence_contract, evidence_contract_runtime as runtime
 from .remediation_strategy import (
     STRATEGY_CONTEXT, STRATEGY_EVIDENCE, STRATEGY_MIXED,
 )
@@ -130,35 +130,11 @@ def classify_block(name: str, *, legacy: bool = False) -> dict:
 # ---- pure read helpers ----------------------------------------------------
 
 
-def _safe_runtime_contract(conn: sqlite3.Connection | None,
-                           workflow_id: str | None,
-                           slice_id: str | None) -> dict | None:
-    if conn is None or not workflow_id or not slice_id:
-        return None
-    try:
-        return evidence_contract.runtime_slice_contract(
-            conn, workflow_id, slice_id)
-    except Exception:  # noqa: BLE001 — keep preflight read-only/conservative
-        return None
-
-
-def _workflow_definition(conn: sqlite3.Connection,
-                         workflow_id: str | None) -> dict:
-    if not workflow_id:
-        return {}
-    try:
-        row = conn.execute(
-            "SELECT definition_json FROM workflows WHERE id=?",
-            (workflow_id,)).fetchone()
-    except sqlite3.Error:
-        return {}
-    if row is None or not row["definition_json"]:
-        return {}
-    try:
-        parsed = jloads(row["definition_json"], {})
-    except Exception:  # noqa: BLE001
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+class _PreflightSnapshot(runtime.ContractSnapshot):
+    def dependencies(self, conn):
+        if not hasattr(self, "_dependencies"):
+            self._dependencies = context_packet._workflow_dependencies(conn, self.workflow_id)
+        return self._dependencies
 
 
 def _slice_row(conn: sqlite3.Connection, workflow_id: str | None,
@@ -174,9 +150,11 @@ def _slice_row(conn: sqlite3.Connection, workflow_id: str | None,
 
 def _slice_source(conn: sqlite3.Connection, *, workflow_id: str | None,
                   slice_id: str | None, task_id: str | None,
-                  address: context_packet.ContextAddress | None = None
+                  address: context_packet.ContextAddress | None = None,
+                  snapshot: _PreflightSnapshot | None = None
                   ) -> dict:
-    row = _slice_row(conn, workflow_id, slice_id)
+    row = (snapshot.by_id.get(slice_id) if snapshot else
+           _slice_row(conn, workflow_id, slice_id))
     same = bool(address and address.slice_id == slice_id)
     if same and address is not None:
         cycle_id = address.cycle_id
@@ -186,7 +164,7 @@ def _slice_source(conn: sqlite3.Connection, *, workflow_id: str | None,
     else:
         cycle_id = (row or {}).get("cycle_id")
         loop_item_id = (row or {}).get("loop_item_id")
-        logical_step_id = (row or {}).get("logical_step_id")
+        logical_step_id = (row or {}).get("physical_logical_step_id", (row or {}).get("logical_step_id"))
         cycle_key = (row or {}).get("cycle_key")
         if cycle_id and not cycle_key:
             try:
@@ -292,18 +270,20 @@ def _hard_result(address: context_packet.ContextAddress | None, *,
     return result
 
 
-def _evidence_entries(conn: sqlite3.Connection, *,
+def _evidence_entries(conn: sqlite3.Connection, extra: dict, *,
                       workflow_id: str | None,
                       slice_id: str | None) -> tuple[list[dict], bool]:
     """Return flattened Agent Evidence entries and whether any payload exists."""
     if not workflow_id or not slice_id:
         return [], False
-    try:
-        rows = context_packet._agent_evidence_batch(
-            conn, workflow_id=workflow_id,
-            slice_ids=[slice_id]).get(slice_id, [])
-    except sqlite3.Error:
-        return [], False
+    batch = extra.setdefault("evidence_by_slice", {})
+    if slice_id not in batch:
+        try:
+            batch.update(context_packet._agent_evidence_batch(
+                conn, workflow_id=workflow_id, slice_ids=[slice_id]))
+        except sqlite3.Error:
+            return [], False
+    rows = batch.get(slice_id, [])
     entries: list[dict] = []
     nonempty = False
     for row in rows:
@@ -322,23 +302,6 @@ def _evidence_entries(conn: sqlite3.Connection, *,
             elif isinstance(item, str) and item.strip():
                 entries.append({"kind": "note", "ref": item.strip()})
     return entries, nonempty
-
-
-def _ancestor_slice_ids(conn: sqlite3.Connection, workflow_id: str | None,
-                        slice_id: str | None) -> list[str]:
-    if not workflow_id or not slice_id:
-        return []
-    try:
-        rows = evidence_contract._slice_rows_for_topology(conn, workflow_id)
-    except Exception:  # noqa: BLE001
-        return []
-    by_id = {str(row["slice_id"]): row for row in rows}
-    row = by_id.get(str(slice_id))
-    if row is None:
-        return []
-    ancestors = evidence_contract._row_ancestors(row, by_id)
-    return [str(item["slice_id"]) for item in rows
-            if str(item["slice_id"]) in ancestors]
 
 
 def _required_blocks_for(address_type: str) -> tuple[str, ...]:
@@ -365,6 +328,7 @@ def preflight_context(
         candidate_version_id: str | None = None,
         working_set_version: str | None = None,
         warm: bool = False,
+        _snapshot: _PreflightSnapshot | None = None,
 ) -> dict:
     """Pure read-only Context Preflight for one Context Address."""
     try:
@@ -403,7 +367,7 @@ def preflight_context(
 
     try:
         return _evaluate_address(
-            conn, address, role_slug=resolved_role, reply=reply,
+            conn, address, role_slug=resolved_role, reply=reply, snapshot=_snapshot,
             candidate_version_id=candidate_version_id,
             working_set_version=working_set_version)
     except Exception as exc:  # noqa: BLE001 — never break scheduler reads
@@ -416,13 +380,20 @@ def _evaluate_address(conn: sqlite3.Connection,
                       address: context_packet.ContextAddress, *,
                       role_slug: str | None,
                       reply: dict | None,
+                      snapshot: _PreflightSnapshot | None,
                       candidate_version_id: str | None,
                       working_set_version: str | None) -> dict:
     required = _required_blocks_for(address.address_type)
     present: dict[str, bool] = {name: False for name in required}
     extra: dict[str, Any] = {}
-    definition = _workflow_definition(conn, address.workflow_id)
-    contract_tree = evidence_contract.tree_has_contract_fields(definition)
+    if address.address_type in SLICE_ADDRESS_TYPES:
+        if snapshot is None or snapshot.workflow_id != address.workflow_id:
+            snapshot = _PreflightSnapshot(conn, address.workflow_id)
+        extra["snapshot"] = snapshot
+        contract_tree = snapshot.structured
+    else:
+        contract_tree = bool(address.workflow_id and evidence_contract.tree_has_contract_fields(
+            runtime.workflow_definition(conn, address.workflow_id)))
 
     def mark(name: str, value: Any) -> None:
         present[name] = bool(present.get(name)) or bool(value)
@@ -433,8 +404,7 @@ def _evaluate_address(conn: sqlite3.Connection,
         task = context_packet._task(conn, address.task_id)
         cycle = context_packet._cycle(conn, address.cycle_id)
         deps = context_packet._dependency_rows(conn, slice_row)
-        contract = _safe_runtime_contract(
-            conn, address.workflow_id, address.slice_id)
+        contract = snapshot.resolve(address.slice_id)
         legacy_static_loop = False
         if (not contract_tree and slice_row is not None
                 and str(slice_row.get("slice_kind") or "") == "loop_slice"):
@@ -541,15 +511,15 @@ def _evaluate_address(conn: sqlite3.Connection,
                 if not dep.get("missing") and str(dep.get("slice_id") or "")
             ]
             if legacy_static_loop:
-                ancestors = _ancestor_slice_ids(
-                    conn, address.workflow_id, address.slice_id)
+                ancestors = snapshot.ordered_ancestors(address.slice_id)
                 if ancestors:
                     dep_slice_ids = ancestors
             # Direct + transitive upstream producers (V1 ancestry): verify
             # context must carry evidence/candidates from every referenced
             # upstream producer, not only direct dependencies.
             dep_slice_ids = context_packet._transitive_upstream_slice_ids(
-                conn, address.workflow_id, address.slice_id, dep_slice_ids)
+                conn, address.workflow_id, address.slice_id, dep_slice_ids,
+                dependencies=snapshot.dependencies(conn))
             try:
                 candidates = context_packet._verify_candidates(
                     conn, workflow_id=address.workflow_id,
@@ -695,7 +665,7 @@ def _evaluate_address(conn: sqlite3.Connection,
         if sid] or ([address.slice_id] if address.slice_id else [])
     upstream_has_evidence = any(
         _evidence_entries(
-            conn, workflow_id=address.workflow_id,
+            conn, extra, workflow_id=address.workflow_id,
             slice_id=sid)[1]
         for sid in verify_evidence_targets)
 
@@ -775,6 +745,7 @@ def _evaluate_address(conn: sqlite3.Connection,
         FALLBACK_INTEGRITY)
 
     actions_map: dict[str, dict] = {}
+    seen_targets = set()
     targets_map: dict[str, dict] = {}
     for entry in entries:
         action_name = entry["action"]
@@ -794,7 +765,7 @@ def _evaluate_address(conn: sqlite3.Connection,
         for sid in entry["target_slice_ids"]:
             coords = _slice_source(
                 conn, workflow_id=address.workflow_id, slice_id=sid,
-                task_id=address.task_id, address=address)
+                task_id=address.task_id, address=address, snapshot=snapshot)
             target = targets_map.setdefault(sid, {
                 **coords,
                 "actions": [],
@@ -811,7 +782,8 @@ def _evaluate_address(conn: sqlite3.Connection,
                 target["fallback_origins"].append(entry["fallback_origin"])
             if entry["reason"] not in target["reasons"]:
                 target["reasons"].append(entry["reason"])
-            if sid not in action["target_slice_ids"]:
+            if (action_name, sid) not in seen_targets:
+                seen_targets.add((action_name, sid))
                 action["target_slice_ids"].append(sid)
             for rid in entry["requirement_ids"]:
                 if rid not in target["requirement_ids"]:
@@ -886,10 +858,9 @@ def _missing_requirements(
             continue
         seen.add(key)
         if source_sid not in source_cache:
-            source_contract = _safe_runtime_contract(
-                conn, address.workflow_id, source_sid)
+            source_contract = extra["snapshot"].resolve(source_sid)
             entries, nonempty = _evidence_entries(
-                conn, workflow_id=address.workflow_id, slice_id=source_sid)
+                conn, extra, workflow_id=address.workflow_id, slice_id=source_sid)
             source_cache[source_sid] = {
                 "contract": source_contract,
                 "entries": entries,
@@ -941,12 +912,34 @@ def _missing_requirements(
             "acceptance_refs": acceptance_refs,
             "source": _slice_source(
                 conn, workflow_id=address.workflow_id,
-                slice_id=source_sid, task_id=address.task_id),
+                slice_id=source_sid, task_id=address.task_id, snapshot=extra["snapshot"]),
         })
     return missing
 
 
 # ---- public convenience aliases / caller helpers --------------------------
+
+
+def preflight_slices(conn: sqlite3.Connection, *, workflow_id: str,
+                     task_id: str, slices: list[dict]) -> dict[str, dict]:
+    """Read a candidate batch together. Never use these hints to authorize writes."""
+    if not slices:
+        return {}
+    owned = not conn.in_transaction
+    if owned:
+        conn.execute("BEGIN")
+    try:
+        snapshot = _PreflightSnapshot(conn, workflow_id)
+        return {
+            row["slice_id"]: preflight_slice(
+                conn, workflow_id=workflow_id, task_id=task_id,
+                slice_id=row["slice_id"], role_slug=row.get("role_slug") or None,
+                _snapshot=snapshot)
+            for row in slices
+        }
+    finally:
+        if owned:
+            conn.rollback()
 
 
 def preflight_slice(conn: sqlite3.Connection, *, workflow_id: str,

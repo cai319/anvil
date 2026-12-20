@@ -530,7 +530,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             group_order.append(group_key)
         grouped[group_key].append(item)
 
-    remediation_read_model.attach_slice_fields(conn, wid, slices)
+    history = remediation_read_model.RemediationSnapshot(conn, wid)
+    history.attach(slices)
     cycle_attention.annotate_slice_attention(slices)
     cycles: list[dict] = []
     for group_key in group_order:
@@ -578,7 +579,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "blocked_by": list(entry.get("blocked_by") or []),
             "phase": entry.get("phase"),
             **attention,
-            **remediation_read_model.aggregate_fields(items),
+            **history.aggregate_fields(items),
         })
 
     own_slices: dict[str, list[dict]] = {}
@@ -696,13 +697,11 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "pending_decision_count": sum(
                 1 for item in members if item["pending_decision_id"]),
             **attention,
-            **remediation_read_model.aggregate_fields(members),
+            **history.aggregate_fields(members),
         })
 
     workflow_attention = cycle_attention.workflow_metrics(cycles, loops)
-    remediation_fields = remediation_read_model.aggregate_fields(
-        [item for item in slices
-         if str(item.get("slice_kind") or "") != "loop_header"])
+    remediation_fields = history.summary()
     return {
         "workflow_id": str(wf["id"]),
         "task_id": task_id,

@@ -478,3 +478,12 @@ describe("automatic remediation display model (#508)", () => {
     expect(view.rework_in_progress_count).toBe(0);
   });
 });
+
+it("keeps disabled in-flight evidence repair paused without a retry date", () => {
+  const [view] = normalizeRemediations(evidenceRemediation({
+    evidence_remediation_paused: true,
+    evidence_remediation_in_progress: false,
+  }));
+  expect(view.status).toBe("paused");
+  expect(aggregateRemediations([{ evidence_remediation: view }])[0].status).toBe("paused");
+});

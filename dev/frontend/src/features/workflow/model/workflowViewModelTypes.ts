@@ -42,12 +42,14 @@ export type SliceAttentionKind = "failed" | "retrying" | "lane_queued";
 /** #506/#508: raw remediation fields exposed by Slice/Cycle/Loop/Task APIs. */
 export interface RemediationRawFields {
   evidence_remediation_count?: number | null;
+  evidence_remediation_paused?: boolean | null;
   evidence_remediation_in_progress?: boolean | null;
   evidence_remediation_round?: number | null;
   evidence_remediation_strategy?: string | null;
   evidence_remediation_next_at?: string | null;
   evidence_remediation_target_slice_ids?: string[] | null;
   context_remediation_count?: number | null;
+  context_remediation_paused?: boolean | null;
   context_remediation_in_progress?: boolean | null;
   context_remediation_round?: number | null;
   context_remediation_strategy?: string | null;

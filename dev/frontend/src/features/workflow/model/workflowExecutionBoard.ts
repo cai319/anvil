@@ -52,6 +52,7 @@ function pickRemediationRaw(raw: Record<string, unknown>): RemediationRawFields 
   const list = (value: unknown): string[] => textList(value);
   return {
     evidence_remediation_count: count(raw.evidence_remediation_count),
+    evidence_remediation_paused: raw.evidence_remediation_paused === true,
     evidence_remediation_in_progress:
       raw.evidence_remediation_in_progress === true,
     evidence_remediation_round: count(raw.evidence_remediation_round),
@@ -60,6 +61,7 @@ function pickRemediationRaw(raw: Record<string, unknown>): RemediationRawFields 
     evidence_remediation_target_slice_ids: list(
       raw.evidence_remediation_target_slice_ids),
     context_remediation_count: count(raw.context_remediation_count),
+    context_remediation_paused: raw.context_remediation_paused === true,
     context_remediation_in_progress:
       raw.context_remediation_in_progress === true,
     context_remediation_round: count(raw.context_remediation_round),

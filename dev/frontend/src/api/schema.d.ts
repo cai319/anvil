@@ -17265,6 +17265,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -17285,6 +17290,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -17418,6 +17428,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -17438,6 +17453,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -18245,6 +18265,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -18265,6 +18290,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -18555,6 +18585,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -18575,6 +18610,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -19072,6 +19112,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -19092,6 +19137,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -19227,6 +19277,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -19247,6 +19302,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -19374,6 +19434,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -19394,6 +19459,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -19528,6 +19598,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -19548,6 +19623,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -19666,6 +19746,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -19686,6 +19771,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -19904,6 +19994,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -19924,6 +20019,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0
@@ -20045,6 +20145,11 @@ export interface components {
              */
             evidence_remediation_in_progress: boolean;
             /**
+             * Evidence Remediation Paused
+             * @default false
+             */
+            evidence_remediation_paused: boolean;
+            /**
              * Evidence Remediation Round
              * @default 0
              */
@@ -20065,6 +20170,11 @@ export interface components {
              * @default false
              */
             context_remediation_in_progress: boolean;
+            /**
+             * Context Remediation Paused
+             * @default false
+             */
+            context_remediation_paused: boolean;
             /**
              * Context Remediation Round
              * @default 0

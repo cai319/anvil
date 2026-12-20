@@ -118,12 +118,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -172,12 +170,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut[]`
   {
     "evidence_remediation_count": 1,
     "evidence_remediation_in_progress": true,
+    "evidence_remediation_paused": true,
     "evidence_remediation_round": 1,
     "evidence_remediation_strategy": "string",
     "evidence_remediation_next_at": "string",
-    "evidence_remediation_target_slice_ids": [
-      "string"
-    ],
     "id": "item-1",
     "title": "Example",
     "status": "todo",
@@ -232,12 +228,10 @@ Success status: `201`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -329,12 +323,10 @@ Success status: `200`, content type `application/json`, schema `TaskListPageOut`
     {
       "evidence_remediation_count": 1,
       "evidence_remediation_in_progress": true,
+      "evidence_remediation_paused": true,
       "evidence_remediation_round": 1,
       "evidence_remediation_strategy": "string",
       "evidence_remediation_next_at": "string",
-      "evidence_remediation_target_slice_ids": [
-        "string"
-      ],
       "id": "item-1",
       "title": "Example",
       "status": "todo",
@@ -465,12 +457,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -527,12 +517,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -645,12 +633,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -701,12 +687,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -833,12 +817,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -938,12 +920,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -1616,12 +1596,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -1845,12 +1823,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -1897,12 +1873,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -1951,12 +1925,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -2003,12 +1975,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -2458,12 +2428,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -2745,12 +2713,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -3298,12 +3264,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -3355,12 +3319,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -3404,12 +3366,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -3460,12 +3420,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -3545,12 +3503,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -3608,12 +3564,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -3792,12 +3746,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -3894,12 +3846,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",
@@ -3940,12 +3890,10 @@ Success status: `200`, content type `application/json`, schema `TaskOut`
 {
   "evidence_remediation_count": 1,
   "evidence_remediation_in_progress": true,
+  "evidence_remediation_paused": true,
   "evidence_remediation_round": 1,
   "evidence_remediation_strategy": "string",
   "evidence_remediation_next_at": "string",
-  "evidence_remediation_target_slice_ids": [
-    "string"
-  ],
   "id": "item-1",
   "title": "Example",
   "status": "todo",

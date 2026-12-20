@@ -846,3 +846,21 @@ def test_split_plan_contract_failure_rate_is_recorded(conn):
     assert planning["split_plan_contract"]["contract_failed"] >= 1
     assert planning["split_plan_contract"]["contract_failure_rate"] == 1.0
     assert metrics["split_plan_contract_failure_rate"] == 1.0
+
+
+def test_split_contracts_merge_once_per_step_and_preserve_projection_shape(conn):
+    from unittest.mock import patch
+    from anvil.services import evidence_contract as ec
+
+    wid = _loop_workflow(conn)
+    with patch.object(ec, "merge_cycle_contract_node",
+                      wraps=ec.merge_cycle_contract_node) as merge:
+        submitted = plan_service.submit_split_plan(
+            conn, wid, "deliver", "P1", _plan(_cycle("C1"), _cycle("C2")))
+        assert merge.call_count == 4
+    for cycle in json.loads(submitted["plan_json"])["cycles"]:
+        for node in cycle["logical_steps"]:
+            projected = node["slice_evidence_contract"]
+            assert "slice_id" not in projected
+            assert "step_deliverables" not in projected
+            assert ec.contract_hash(projected) == node["slice_evidence_contract_hash"]

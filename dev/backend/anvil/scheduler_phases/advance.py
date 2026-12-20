@@ -73,6 +73,9 @@ class AdvancePhases:
         try:
             from ..services import evidence_remediation
             remediated = evidence_remediation.scan_workflows(conn)
+            for failure in remediated.get("errors", []):
+                logger.warning("evidence remediation scan failed workflow=%s",
+                               failure["workflow_id"])
             if (remediated.get("started")
                     or remediated.get("completed")
                     or remediated.get("budget_exhausted")):

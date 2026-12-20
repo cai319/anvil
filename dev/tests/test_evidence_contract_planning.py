@@ -878,3 +878,30 @@ def test_workflow_create_contract_failure_metric_is_persisted(conn):
     assert any(
         entry["failed"] >= 1
         for entry in planning["contract_validation"]["by_source"].values())
+
+
+def test_board_gate_uses_single_analysis_and_rechecks_on_creation(conn, monkeypatch):
+    tree = _flat_tree(producer_contract=_producer_contract(),
+                      verify_contract=_verify_contract())
+    tree["weight"] = "light"
+    draft = _draft(conn, tree)
+    analyses = []
+    analyze = ec.analyze_tree
+    create = wf_service.create_workflow
+
+    def spy(*args, **kwargs):
+        result = analyze(*args, **kwargs)
+        analyses.append(result)
+        return result
+
+    def create_after_approval(*args, **kwargs):
+        assert len(analyses) == 1
+        assert kwargs["evidence_coverage_matrix"] == analyses[0]["matrix"]
+        result = create(*args, **kwargs)
+        assert len(analyses) > 1
+        return result
+
+    monkeypatch.setattr(ec, "analyze_tree", spy)
+    monkeypatch.setattr(wf_service, "create_workflow", create_after_approval)
+    assert draft["id"] in board.approve(conn, [draft["id"]], by="human")["landed"]
+    assert analyses

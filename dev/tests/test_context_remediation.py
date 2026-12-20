@@ -445,6 +445,22 @@ def test_missing_entry_materials_rebuilt_from_canonical_loop_data(conn):
     assert _definition_snapshot(conn, wf["id"]) == definition_before
     assert human_todos.list_todos(conn) == []
 
+    # Same gap, same physical Slice, new occurrence. History is immutable.
+    conn.execute("DELETE FROM cycle_materials WHERE cycle_id=?", (cycle_id,))
+    conn.commit()
+    again = remed.scan_workflows(conn, starter=starter)
+    assert len(again["completed"]) == 1
+    assert preflight.preflight_slice(
+        conn, workflow_id=wf["id"], slice_id=slice_id, task_id="T1",
+        role_slug="dev")["status"] == "ok"
+    assert not remed.scan_workflows(conn, starter=starter)["completed"]
+    history = remed.active_for_workflow(conn, wf["id"])
+    assert len(history) == 2
+    assert history[0]["remediation_id"] == state["remediation_id"]
+    assert history[1]["remediation_id"] != state["remediation_id"]
+    assert all(row["status"] == remed.STATUS_COMPLETED for row in history)
+    assert not starter.calls
+
 
 def test_missing_working_set_rebuilt_canonically_and_auto_continues(conn):
     from anvil.services import working_set as ws_service

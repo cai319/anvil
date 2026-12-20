@@ -405,3 +405,54 @@ def test_revision_generated_step_keeps_declarations(tmp_path):
             "category": "source", "ref": "src/app.py", "required": True}]
     finally:
         conn.close()
+
+
+def test_snapshots_are_scoped_to_execution_and_keep_versions(tmp_path, monkeypatch):
+    import hashlib
+    from unittest.mock import patch
+
+    monkeypatch.setattr(task_workspace, "path_for", lambda tid: tmp_path)
+    conn = _conn(tmp_path)
+    try:
+        tid = "T-scoped"
+        seed_task_row(conn, tid)
+        ref = "report.md"
+        file = tmp_path / ref
+        file.write_text("first")
+        step = {"step_id": "S3", "deliverables": [
+            {"category": "design", "ref": ref}]}
+        _step(conn, tid, deliverables_json=jdumps(step["deliverables"]))
+        conn.execute("UPDATE workflows SET status='done' WHERE id='W-D'")
+        conn.execute(
+            "INSERT INTO workflows (id, task_id, status, definition_json, "
+            "created_at, updated_at, execution_no) "
+            "VALUES ('W2', ?, 'running', '{}', ?, ?, 2)", (tid, now_iso(), now_iso()))
+        conn.commit()
+
+        def submit(wid):
+            states = {ref: deliverables.resolve_contract_deliverable(conn, tid, ref)}
+            return deliverables.materialize_declared(
+                conn, tid, step, workflow_id=wid, contract_states=states)
+
+        with patch.object(deliverables, "_snapshot_digest",
+                          wraps=deliverables._snapshot_digest) as digest:
+            assert len(submit("W-D")) == 1
+            assert digest.call_count == 1
+        assert len(submit("W2")) == 1
+        assert submit("W2") == []
+        conn.commit()
+
+        file.write_text("second")
+        assert len(submit("W2")) == 1
+        conn.rollback()
+        assert len(submit("W2")) == 1
+        assert submit("W2") == []
+        for wid, texts in (("W-D", ["first"]), ("W2", ["first", "second"])):
+            rows = deliverables.explicit_entries(conn, tid, workflow_id=wid)
+            assert [r["digest"] for r in rows] == [
+                hashlib.sha256(t.encode()).hexdigest() for t in texts]
+            assert all(r["deliverable_category"] == "design" for r in rows)
+            current = deliverables.collect_merged(conn, tid, workflow_id=wid)
+            assert [r["digest"] for r in current] == [rows[-1]["digest"]]
+    finally:
+        conn.close()

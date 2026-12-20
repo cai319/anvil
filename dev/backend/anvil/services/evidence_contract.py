@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from dataclasses import dataclass
 from typing import Any
 
 from ..util import ConflictError
@@ -2289,11 +2290,42 @@ def _verification_semantic(info: dict | None) -> dict | None:
     }
 
 
+@dataclass(frozen=True)
+class CycleContract:
+    """One resolved logical step, scoped to validation and normalization."""
+    template: dict
+    source: dict
+    node: dict
+    parsed: dict
+    template_parsed: dict
+
+    def projection(self, *, workflow_id: str, loop_item_id: str,
+                   loop_step_id: str, cycle_key: str, logical_step_id: str
+                   ) -> dict | None:
+        if self.parsed["issues"] or not (
+                self.parsed["has_evidence"] or self.parsed["has_verification"]):
+            return None
+        return _projection_block(
+            self.parsed, self.template_parsed, workflow_id=workflow_id,
+            slice_id=None, loop_item_id=loop_item_id, loop_step_id=loop_step_id,
+            cycle_key=cycle_key, logical_step_id=logical_step_id)
+
+
+def resolve_cycle_contract(template: dict, source: dict, *,
+                           label: str, lid: str) -> CycleContract:
+    node = merge_cycle_contract_node(template, source)
+    return CycleContract(
+        template, source, node, parse_node_contract(node, label=label),
+        parse_node_contract(template, label=f"template {lid}"))
+
+
 def validate_cycle_contract_plan(*, loop_step_id: str = "",
                                  body_order: list[str] | None,
                                  body_by_id: dict[str, dict] | None,
                                  body_deps: dict[str, list[str]] | None,
-                                 cycles: list | None) -> list[str]:
+                                 cycles: list | None,
+                                 resolved: dict[tuple[str, str], CycleContract] | None = None
+                                 ) -> list[str]:
     """Validate resolved Split Plan cycle contracts against the approved body.
 
     Returns human-readable errors localized to cycle / logical step /
@@ -2384,14 +2416,15 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
                     errors.append(_cycle_issue_text(
                         where, lid, f"invalid_{ckey}",
                         f"{ckey} must be an object"))
-            node = merge_cycle_contract_node(template, source)
-            resolved_nodes[lid] = node
-            for text in _acceptance_texts(node):
+            contract = resolve_cycle_contract(
+                template, source, label=f"{where} logical step {lid}", lid=lid)
+            if resolved is not None:
+                resolved[key, lid] = contract
+            resolved_nodes[lid] = contract.node
+            for text in _acceptance_texts(contract.node):
                 known_display.setdefault(_norm_text(text), text)
-            label = f"{where} logical step {lid}"
-            parsed[lid] = parse_node_contract(node, label=label)
-            template_parsed[lid] = parse_node_contract(
-                template, label=f"template {lid}")
+            parsed[lid] = contract.parsed
+            template_parsed[lid] = contract.template_parsed
 
         known_norms = set(known_display)
 
@@ -2836,97 +2869,17 @@ def materialize_slice_evidence_contract(
     """
     template_spec = template_spec if isinstance(template_spec, dict) else {}
     cycle_spec = cycle_spec if isinstance(cycle_spec, dict) else {}
-    node = merge_cycle_contract_node(template_spec, cycle_spec)
-    parsed = parse_node_contract(
-        node, label=f"cycle {cycle_key} logical step {logical_step_id}")
-    if parsed["issues"]:
-        return None
-    if not parsed["has_evidence"] and not parsed["has_verification"]:
-        return None
-
-    requirements: list[dict] = []
-    for req in parsed["requirements"]:
-        kinds = list(req.get("kinds") or [])
-        requirements.append({
-            "id": req.get("id") or "",
-            "kind": kinds[0] if kinds else "",
-            "kinds": kinds,
-            "description": req.get("description") or "",
-            "acceptance_refs": copy.deepcopy(req.get("acceptance_refs") or []),
-            "deliverables": list(req.get("deliverables") or []),
-        })
-    policy = None
-    if isinstance(parsed.get("candidate_policy"), dict):
-        policy = _policy_semantic(parsed["candidate_policy"])
-    verification = None
-    if isinstance(parsed.get("verification"), dict):
-        info = parsed["verification"]
-        verification = {
-            "contract_version": CONTRACT_VERSION,
-            "required_evidence_refs": [
-                {"step_id": ref["step_id"],
-                 "requirement_id": ref["requirement_id"]}
-                for ref in (info.get("required_evidence_refs") or [])
-            ],
-            "acceptance_refs": copy.deepcopy(
-                info.get("acceptance_refs") or []),
-            "acceptance_refs_present": bool(
-                info.get("acceptance_refs_present")),
-            "method": info.get("method") or "",
-            "verifier_role": info.get("verifier_role"),
-        }
-
-    t_parsed = parse_node_contract(
-        template_spec, label=f"template logical step {logical_step_id}")
-    template_reqs = {
-        req["id"]: req for req in t_parsed["requirements"]
-        if req.get("id")
-    }
-    template_ids = list(template_reqs.keys())
-    resolved_by_id = {req["id"]: req for req in parsed["requirements"]}
-    inherited = [rid for rid in template_ids if rid in resolved_by_id]
-    added = [req["id"] for req in parsed["requirements"]
-             if req["id"] not in template_reqs]
-    refined = [
-        rid for rid in inherited
-        if _requirement_semantic(template_reqs[rid])
-        != _requirement_semantic(resolved_by_id[rid])
-    ]
-    template_policy = _policy_semantic(t_parsed.get("candidate_policy"))
-    template_vc = _verification_semantic(t_parsed.get("verification"))
-    current_vc = _verification_semantic(parsed.get("verification"))
-    policy_changed = policy != template_policy
-    verification_changed = current_vc != template_vc
-    lineage = {
-        "template_step_id": loop_step_id or None,
-        "template_logical_step_id": logical_step_id,
-        "inherited_requirement_ids": inherited,
-        "added_requirement_ids": added,
-        "refined_requirement_ids": refined,
-        "cycle_refined": bool(
-            added or refined or policy_changed or verification_changed),
-    }
-    return {
-        "contract_version": CONTRACT_VERSION,
-        "workflow_id": workflow_id,
-        "loop_item_id": loop_item_id or None,
-        "loop_step_id": loop_step_id or None,
-        "cycle_key": cycle_key,
-        "logical_step_id": logical_step_id,
-        "evidence_required": bool(requirements),
-        "requirements": requirements,
-        "candidate_policy": policy,
-        "verification_contract": verification,
-        "lineage": lineage,
-    }
-
-
-# ---- #503: runtime Slice contract resolution, compat topology and checks ---
-
+    contract = resolve_cycle_contract(
+        template_spec, cycle_spec, lid=logical_step_id,
+        label=f"cycle {cycle_key} logical step {logical_step_id}")
+    return contract.projection(
+        workflow_id=workflow_id, loop_item_id=loop_item_id,
+        loop_step_id=loop_step_id, cycle_key=cycle_key,
+        logical_step_id=logical_step_id)
 
 
 def _projection_block(parsed: dict, template_parsed: dict, *, workflow_id: str,
-                      slice_id: str, loop_item_id: str | None,
+                      slice_id: str | None, loop_item_id: str | None,
                       loop_step_id: str | None, cycle_key: str | None,
                       logical_step_id: str) -> dict:
     requirements: list[dict] = []
@@ -2978,22 +2931,20 @@ def _projection_block(parsed: dict, template_parsed: dict, *, workflow_id: str,
     current_vc = _verification_semantic(parsed.get("verification"))
     policy_changed = policy != template_policy
     verification_changed = current_vc != template_vc
-    return {
+    projection = {
         "contract_version": CONTRACT_VERSION,
         "workflow_id": workflow_id,
-        "slice_id": slice_id or None,
         "loop_item_id": loop_item_id or None,
         "loop_step_id": loop_step_id or None,
         "cycle_key": cycle_key or "",
-        "logical_step_id": logical_step_id or slice_id,
+        "logical_step_id": logical_step_id,
         "evidence_required": bool(requirements),
         "requirements": requirements,
         "candidate_policy": policy,
         "verification_contract": verification,
-        "step_deliverables": list(parsed.get("step_deliverables") or []),
         "lineage": {
             "template_step_id": loop_step_id or None,
-            "template_logical_step_id": logical_step_id or slice_id,
+            "template_logical_step_id": logical_step_id,
             "inherited_requirement_ids": inherited,
             "added_requirement_ids": added,
             "refined_requirement_ids": refined,
@@ -3001,6 +2952,11 @@ def _projection_block(parsed: dict, template_parsed: dict, *, workflow_id: str,
                 added or refined or policy_changed or verification_changed),
         },
     }
+    # Flat projections historically include these fields, Loop hashes do not.
+    if slice_id is not None:
+        projection["slice_id"] = slice_id or None
+        projection["step_deliverables"] = list(parsed.get("step_deliverables") or [])
+    return projection
 
 
 def materialize_flat_slice_contract(node: dict | None, *, workflow_id: str = "",
@@ -3013,9 +2969,8 @@ def materialize_flat_slice_contract(node: dict | None, *, workflow_id: str = "",
         return None
     if not parsed["has_evidence"] and not parsed["has_verification"]:
         return None
-    template_parsed = parse_node_contract(node, label=f"slice {slice_id}")
     return _projection_block(
-        parsed, template_parsed, workflow_id=workflow_id, slice_id=slice_id,
+        parsed, parsed, workflow_id=workflow_id, slice_id=slice_id,
         loop_item_id=None, loop_step_id=None, cycle_key=None,
         logical_step_id=slice_id)
 
@@ -3029,17 +2984,6 @@ def materialize_flat_slice_contract(node: dict | None, *, workflow_id: str = "",
 def row_looks_like_verifier(row: dict | None) -> bool:
     from .evidence_contract_runtime import row_looks_like_verifier as _impl
     return _impl(row)
-
-
-def _slice_rows_for_topology(conn: sqlite3.Connection,
-                             workflow_id: str) -> list[dict]:
-    from .evidence_contract_runtime import _slice_rows_for_topology as _impl
-    return _impl(conn, workflow_id)
-
-
-def _row_ancestors(row: dict, by_id: dict[str, dict]) -> set[str]:
-    from .evidence_contract_runtime import _row_ancestors as _impl
-    return _impl(row, by_id)
 
 
 def acceptance_contract_binding(conn: sqlite3.Connection, workflow_id: str,

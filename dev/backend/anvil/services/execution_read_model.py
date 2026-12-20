@@ -57,7 +57,8 @@ def _cycle_slice_rows(conn: sqlite3.Connection, workflow_id: str
         order_sql="ORDER BY rowid", params=(workflow_id,))
 
 
-def _cycle_slice_snapshot(conn: sqlite3.Connection, workflow_id: str
+def _cycle_slice_snapshot(conn: sqlite3.Connection, workflow_id: str,
+                          history: remediation_read_model.RemediationSnapshot
                           ) -> tuple[dict[str, dict], list[dict], list[dict]]:
     """Per-Cycle aggregates plus readiness/attention-annotated Slice items."""
     raw_rows, has_obs = _cycle_slice_rows(conn, workflow_id)
@@ -119,7 +120,7 @@ def _cycle_slice_snapshot(conn: sqlite3.Connection, workflow_id: str
         entry["items"].append(item)
         items.append(item)
 
-    remediation_read_model.attach_slice_fields(conn, workflow_id, items)
+    history.attach(items)
     from . import readiness
     verdicts = readiness.workflow_slice_readiness(conn, workflow_id, items)
     readiness.annotate_steps(items, verdicts)
@@ -280,7 +281,8 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
         + " ORDER BY cycle_key, cycle_id" + limit_sql,
         params + limit_params).fetchall()
 
-    aggregates, items, _raw_rows = _cycle_slice_snapshot(conn, workflow_id)
+    history = remediation_read_model.RemediationSnapshot(conn, workflow_id)
+    aggregates, items, _raw_rows = _cycle_slice_snapshot(conn, workflow_id, history)
     metrics_by_cid = _cycle_output_metrics(aggregates)
     parallel_by_loop = _loop_parallel_map(aggregates, items)
 
@@ -328,7 +330,7 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
             "blocked_by": jloads(row["blocked_by_json"], []),
             "split_plan_id": row["split_plan_id"],
             **metrics,
-            **remediation_read_model.aggregate_fields(
+            **history.aggregate_fields(
                 agg.get("items") or []),
         })
     loop_summaries = _loop_summaries(
@@ -342,7 +344,7 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
             item for item in items
             if str(item.get("loop_item_id") or "") == lid
         ]
-        summary.update(remediation_read_model.aggregate_fields(members))
+        summary.update(history.aggregate_fields(members))
     return {
         "workflow_id": workflow_id,
         "cycles": cycles,
@@ -351,25 +353,7 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
         "total": int(total),
         "limit": limit,
         "offset": offset,
-        **remediation_read_model.workflow_fields(conn, workflow_id),
-    }
-
-
-def _full_slice_attention_context(
-        conn: sqlite3.Connection, workflow_id: str) -> dict[str, dict]:
-    """Annotated full-workflow Slice context for filtered Slice pages."""
-    from . import readiness
-
-    rows = readiness.load_slice_units(conn, workflow_id)
-    if not rows:
-        return {}
-    verdicts = readiness.slice_readiness(conn, workflow_id, rows)
-    readiness.annotate_steps(rows, verdicts)
-    cycle_attention.annotate_slice_attention(rows)
-    return {
-        str(row.get("slice_id") or row.get("step_id") or ""): row
-        for row in rows
-        if str(row.get("slice_id") or row.get("step_id") or "")
+        **history.summary(),
     }
 
 
@@ -470,14 +454,17 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
                 (bool(row["ever_done"]) if has_obs else False)
                 or str(status or "") in STEP_DONE),
         })
-    remediation_read_model.attach_slice_fields(conn, workflow_id, slices)
+    history = remediation_read_model.RemediationSnapshot(conn, workflow_id)
+    history.attach(slices)
     from . import readiness
-    verdicts = readiness.workflow_slice_readiness(conn, workflow_id, slices)
+    full = readiness.load_slice_units(conn, workflow_id)
+    verdicts = (readiness.slice_readiness(conn, workflow_id, full) if full
+                else readiness.workflow_readiness(conn, workflow_id))
+    readiness.annotate_steps(full, verdicts)
     readiness.annotate_steps(slices, verdicts)
-    cycle_attention.annotate_slice_attention(
-        slices,
-        context_by_id=_full_slice_attention_context(conn, workflow_id),
-    )
+    cycle_attention.annotate_slice_attention(full)
+    context = {str(row.get("slice_id") or row.get("step_id")): row for row in full}
+    cycle_attention.annotate_slice_attention(slices, context_by_id=context)
     return {
         "workflow_id": workflow_id,
         "slices": slices,
@@ -485,5 +472,5 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
         "total": int(total),
         "limit": limit,
         "offset": offset,
-        **remediation_read_model.workflow_fields(conn, workflow_id),
+        **history.summary(),
     }
