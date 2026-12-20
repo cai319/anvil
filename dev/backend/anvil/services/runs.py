@@ -13,6 +13,7 @@ import hashlib
 import sqlite3
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -389,8 +390,31 @@ def completes_on_turn_end(run_row, *, is_reminder: bool = False) -> bool:
     return policy == "turn"
 
 
-def is_dispatchable_status(status: str | None) -> bool:
+def is_dispatchable_status(status: str | None, suspend_kind: str | None = None) -> bool:
+    if status == "suspended" and suspend_kind in (SUSPEND_WAITING_HUMAN, SUSPEND_WORKFLOW_PAUSED):
+        return False
     return str(status or "") in run_status.DISPATCHABLE_RUN_STATUSES
+
+
+def session_target(conn: sqlite3.Connection, run_id: str | None) -> dict | None:
+    """Read eligibility and step ownership from one snapshot, excluding prompt/logs."""
+    if not run_id:
+        return None
+    row = conn.execute(
+        "SELECT r.id, r.status, r.suspend_kind, r.role_slug, r.task_id, r.workflow_id, "
+        "r.step_id, r.cycle_key, r.stage, r.brief_version, r.recovery_count, "
+        "r.context_reset_count, r.context_rotation_count, "
+        "EXISTS(SELECT 1 FROM decision_requests d WHERE d.workflow_id=r.workflow_id "
+        "AND d.slice_id=r.step_id AND d.state='pending') AS decision_pending, "
+        "s.status AS step_status, s.run_id AS owner FROM runs r "
+        "LEFT JOIN workflow_steps s ON s.workflow_id=r.workflow_id AND s.step_id=r.step_id "
+        "WHERE r.id=?", (run_id,)).fetchone()
+    if row is None:
+        return None
+    run = dict(row)
+    run["stale_step"] = bool(run["workflow_id"] and run["step_id"] and (
+        run["step_status"] != "running" or run["owner"] != run_id))
+    return run
 
 
 # Compact run-list projection (#447): status/display fields only.  Heavy or
@@ -1039,212 +1063,123 @@ def mark_spawned(conn: sqlite3.Connection, run_id: str, native_session_id: str,
     conn.commit()
 
 
+@contextmanager
+def session_transaction(conn: sqlite3.Connection):
+    """Serialize eligibility checks with writes without committing caller state."""
+    if not conn.in_transaction:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield
+        return
+    conn.execute("SAVEPOINT session_update")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO session_update")
+        raise
+    finally:
+        conn.execute("RELEASE session_update")
+
+
+def _recover_session(conn: sqlite3.Connection, run_id: str, *, signal: str,
+                     limit: int | None, reason: str | None = None,
+                     failure_message: str | None = None) -> str:
+    """A late session signal must never take ownership from a reviewer."""
+    from . import clarification, context_fit, wait_catalog
+
+    counter, failure = {
+        "turn_end": ("context_rotation_count", "context_rotation_loop"),
+        "rotate": ("context_rotation_count", "context_rotation_loop"),
+        "overflow": ("context_reset_count", "context_overflow"),
+        "resume": ("recovery_count", "resume_unavailable"),
+    }[signal]
+    with session_transaction(conn):
+        run = session_target(conn, run_id)
+        if not run or run["stale_step"] or run["decision_pending"]:
+            return "skip"
+        if not is_dispatchable_status(run["status"], run["suspend_kind"]):
+            return "skip"
+        if wait_catalog.run_wait_fact(conn, run).waiting_for_human:
+            return "skip"
+        stale = clarification.planner_brief_current(conn, run)
+        if stale is not None:
+            clarification.fail_run_for_brief_change(conn, run, stale, commit=False)
+            return "failed"
+
+        attempt = int(run[counter] or 0) + 1
+        failed = limit is not None and attempt > max(0, int(limit))
+        rotating = signal in ("turn_end", "rotate")
+        now = now_iso()
+        if signal == "turn_end" or (rotating and failed):
+            conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?",
+                         (attempt, run_id))
+            if not failed:
+                return "ok"
+        else:
+            # Refresh the start anchor to invalidate exits from the old process.
+            conn.execute(
+                f"UPDATE runs SET {counter}=?, native_session_id=NULL, "
+                "started_at=?, ended_at=NULL WHERE id=?", (attempt, now, run_id))
+        if not set_status(
+                conn, run_id, "failed" if failed else "created", commit=False,
+                from_statuses=(run["status"],), ended_at=now if failed else None,
+                failure_class=failure if failed else None,
+                failure_message=failure_message if failed else None):
+            raise ConflictError("run changed during session recovery")
+
+        outcome = "failed" if failed else "retry"
+        payload = {"run_id": run_id}
+        if reason is not None:
+            payload["reason"] = reason
+        if rotating:
+            action = "session.context_rotation_failed" if failed else "session.context_rotation"
+            payload["count"] = attempt
+        else:
+            action = f"session.{failure}"
+            payload.update(attempt=attempt, outcome=outcome)
+            if signal == "resume":
+                payload["max_attempts"] = limit
+                if failed:
+                    mark_recovery_exhausted(conn, run_id, from_statuses=("failed",))
+        ledger.emit_audit(
+            conn, role_slug=run["role_slug"], task_id=run["task_id"],
+            action=action, payload=jdumps(payload), now=now)
+        if signal == "overflow" or (rotating and failed):
+            context_fit.observe_shadow(
+                conn, run_id=run_id, trigger=context_fit.TRIGGER_OVERFLOW
+                if signal == "overflow" else context_fit.TRIGGER_ROTATION_LOOP)
+        return outcome
+
+
 def note_context_rotation(conn: sqlite3.Connection, run_id: str, *,
                           max_rotations: int | None = None) -> str:
-    """记录一次上下文轮换；超过连续上限则把 run 判为失败。
-
-    只用于 turn-end 高水位释放等“已经决定换会话”的路径；真正重投状态由调用方
-    通过 `reset_run_for_redelivery` 设置。返回 `ok` / `failed` / `skip`。
-    """
-    row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
-    if row is None or is_terminal_status(row["status"]):
-        return "skip"
-    count = int(row["context_rotation_count"] or 0) + 1
-    if max_rotations is not None and count > max(0, int(max_rotations)):
-        conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
-        if set_status(conn, run_id, "failed", ended_at=now_iso(),
-                      failure_class="context_rotation_loop",
-                      from_statuses=run_status.ACTIVE_RUN_STATUSES):
-            ledger.emit_audit(
-                conn, role_slug=row["role_slug"],
-                task_id=row["task_id"],
-                action="session.context_rotation_failed",
-                payload=jdumps({"run_id": run_id, "count": count}),
-                now=now_iso())
-            try:
-                from . import context_fit
-                context_fit.observe_shadow(
-                    conn, run_id=run_id,
-                    trigger=context_fit.TRIGGER_ROTATION_LOOP)
-            except Exception:  # noqa: BLE001 — shadow must not affect failure
-                pass
-            conn.commit()
-        return "failed"
-    conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
-    conn.commit()
-    return "ok"
+    """Turn-end release counts toward the breaker but does not request a wake."""
+    return _recover_session(conn, run_id, signal="turn_end", limit=max_rotations)
 
 
 def reset_run_for_redelivery(conn: sqlite3.Connection, run_id: str, *,
                              reason: str = "context rotation",
                              max_rotations: int | None = None) -> str:
-    """主动换会话（非错误）：清 run 的会话标记并重新投递，不消耗失败预算。
-
-    与 `register_context_overflow` 的区别：这是正常上下文管理（达到水位主动换新），
-    不应计入“溢出重试次数”，也不会因此通知人类；但连续轮换必须有上限，
-    防止 CIC 本身超过硬阈值时无限 kill→CIC→spawn。
-    """
-    row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
-    if row is None or is_terminal_status(row["status"]):
-        return "skip"
-    count = int(row["context_rotation_count"] or 0) + 1
-    if max_rotations is not None and count > max(0, int(max_rotations)):
-        conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
-        if set_status(conn, run_id, "failed", ended_at=now_iso(),
-                      failure_class="context_rotation_loop",
-                      from_statuses=run_status.ACTIVE_RUN_STATUSES):
-            ledger.emit_audit(
-                conn, role_slug=row["role_slug"],
-                task_id=row["task_id"],
-                action="session.context_rotation_failed",
-                payload=jdumps({"run_id": run_id, "reason": reason, "count": count}),
-                now=now_iso())
-            try:
-                from . import context_fit
-                context_fit.observe_shadow(
-                    conn, run_id=run_id,
-                    trigger=context_fit.TRIGGER_ROTATION_LOOP)
-            except Exception:  # noqa: BLE001 — shadow must not affect failure
-                pass
-            conn.commit()
-        return "failed"
-    # 更新 started_at，使 reset 前被 monitor 捕获的 process_exit 因 observed_started_at
-    # 陈旧而让路；不能只把状态改回 created。
-    cur = conn.execute(
-        "UPDATE runs SET context_rotation_count=?, native_session_id=NULL, "
-        "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
-        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
-        (count, now_iso(), run_id))
-    conn.commit()
-    if cur.rowcount != 1:
-        return "skip"
-    if not set_status(conn, run_id, "created", from_statuses=run_status.ACTIVE_RUN_STATUSES):
-        return "skip"
-    ledger.emit_audit(
-        conn, role_slug=row["role_slug"],
-        task_id=row["task_id"],
-        action="session.context_rotation",
-        payload=jdumps({"run_id": run_id, "reason": reason, "count": count}),
-        now=now_iso())
-    conn.commit()
-    return "retry"
+    """Rotate an active session without charging the overflow or retry budget."""
+    return _recover_session(conn, run_id, signal="rotate", reason=reason,
+                            limit=max_rotations)
 
 
 def recover_run_after_session_loss(conn: sqlite3.Connection, run_id: str, *,
                                    max_attempts: int | None = None,
                                    reason: str = "",
                                    failure_message: str | None = None) -> str:
-    """`--resume` 的目标会话已不存在：同一 run 清会话后自动重投，或超限失败。
-
-    Claude Code 在磁盘上找不到会话时会立即以非零码退出；这里不创建新 run，
-    而是清掉 run 的认证会话标记并把状态退回 ``created``，让下一次 ``wake``
-    用新会话 + CIC 重投同一份工作。``recovery_count`` 是唯一预算，超过
-    ``RESUME_FALLBACK_MAX_ATTEMPTS`` 后判 ``failed/resume_unavailable``。
-
-    返回 ``retry`` / ``failed`` / ``skip``。终态、等人工或并发终态的 run 一律
-    ``skip``，不消耗预算。
-    """
-    row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
-    if row is None or is_terminal_status(row["status"]):
-        return "skip"
-    run = dict(row)
-    # v1.81 #282: pinned planner run with a changed/stale brief must not be
-    # re-delivered against the old version. Mark it exhausted and notify once.
-    from . import clarification as clarification_service
-    brief_reason = clarification_service.planner_brief_current(conn, run)
-    if brief_reason is not None:
-        clarification_service.fail_run_for_brief_change(
-            conn, run, brief_reason)
-        return "failed"
-    # 等待人工的挂起 run 绝不能自动重投（HITL 必须由 human 推动）。
-    if str(run.get("status")) == run_status.SUSPENDED_RUN_STATUSES[0] \
-            and not suspended_auto_recoverable(conn, run):
-        return "skip"
-    from . import wait_catalog
-    if run.get("task_id") and run.get("role_slug") and (
-            wait_catalog.run_wait_fact(conn, run).waiting_for_human):
-        return "skip"
-    limit = (int(config.RESUME_FALLBACK_MAX_ATTEMPTS)
-             if max_attempts is None else int(max_attempts))
-    attempt = int(run.get("recovery_count") or 0) + 1
-    cur = conn.execute(
-        "UPDATE runs SET recovery_count=?, native_session_id=NULL, "
-        "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
-        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
-        (attempt, now_iso(), run_id),
-    )
-    conn.commit()
-    if cur.rowcount != 1:
-        return "skip"
-    if attempt <= max(0, limit):
-        if not set_status(conn, run_id, "created",
-                          from_statuses=run_status.ACTIVE_RUN_STATUSES):
-            return "skip"
-        outcome = "retry"
-    else:
-        if not set_status(conn, run_id, "failed", ended_at=now_iso(),
-                          failure_class="resume_unavailable",
-                          failure_message=failure_message,
-                          from_statuses=run_status.ACTIVE_RUN_STATUSES):
-            return "skip"
-        # 预算耗尽后不再交给通用 failed-run 恢复，避免同一故障无限换新 run。
-        mark_recovery_exhausted(conn, run_id, from_statuses=("failed",))
-        outcome = "failed"
-    ledger.emit_audit(
-        conn, role_slug=run.get("role_slug"), task_id=run.get("task_id"),
-        action="session.resume_unavailable",
-        payload=jdumps({"run_id": run_id, "reason": reason,
-                        "attempt": attempt, "max_attempts": limit,
-                        "outcome": outcome}),
-        now=now_iso())
-    conn.commit()
-    return outcome
+    """Retry a missing native session on the same Run up to the resume limit."""
+    limit = config.RESUME_FALLBACK_MAX_ATTEMPTS if max_attempts is None else max_attempts
+    return _recover_session(conn, run_id, signal="resume", limit=int(limit),
+                            reason=reason, failure_message=failure_message)
 
 
 def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
                               max_retries: int, reason: str = "") -> str:
-    """上下文溢出后的 run 处置：清会话回 created 重投，或超限判失败。
-
-    返回 `retry` / `failed` / `skip`（run 不存在或已终态）。调用方在 `retry` 时
-    泵 `wake`，`spawn` 会因 `cic_pending`/高水位走新会话 + CIC。
-    """
-    row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
-    if row is None or is_terminal_status(row["status"]):
-        return "skip"
-    attempt = int(row["context_reset_count"] or 0) + 1
-    cur = conn.execute(
-        "UPDATE runs SET context_reset_count=?, native_session_id=NULL, "
-        "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
-        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
-        (attempt, now_iso(), run_id),
-    )
-    conn.commit()
-    if cur.rowcount != 1:
-        return "skip"
-    outcome = "retry" if attempt <= max(0, int(max_retries)) else "failed"
-    if outcome == "retry":
-        if not set_status(conn, run_id, "created", from_statuses=run_status.ACTIVE_RUN_STATUSES):
-            outcome = "skip"
-    else:
-        if not set_status(conn, run_id, "failed", ended_at=now_iso(),
-                          failure_class="context_overflow",
-                          from_statuses=run_status.ACTIVE_RUN_STATUSES):
-            outcome = "skip"
-    ledger.emit_audit(
-        conn, role_slug=row["role_slug"],
-        task_id=row["task_id"],
-        action="session.context_overflow",
-        payload=jdumps({"run_id": run_id, "reason": reason, "attempt": attempt,
-                 "outcome": outcome}),
-        now=now_iso())
-    try:
-        from . import context_fit
-        context_fit.observe_shadow(
-            conn, run_id=run_id, trigger=context_fit.TRIGGER_OVERFLOW)
-    except Exception:  # noqa: BLE001 — shadow must not affect retry/failure
-        pass
-    conn.commit()
-    return outcome
+    """Only a committed retry permits the caller to pump a new wake."""
+    return _recover_session(conn, run_id, signal="overflow", limit=max_retries,
+                            reason=reason)
 
 
 SUSPEND_WAITING_HUMAN = "waiting_human"

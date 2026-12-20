@@ -802,31 +802,33 @@ class DeliveryQueueMixin:
     # Ordinary queue delivery must not resurrect HITL wait states; explicit
     # human reply/resume goes through the graph resume path (which clears
     # suspend_kind by moving to projecting) and is therefore not blocked here.
-    _NON_DISPATCHABLE_SUSPEND_KINDS = ("waiting_human", "workflow_paused")
     _DROP_STALE_STEP_WAKE = "stale_step_wake"
     _DROP_NON_DISPATCHABLE = "run_became_non_dispatchable"
 
-    def _run_drop_reason(self, conn, run_id: str | None) -> str | None:
-        """Return a structured drop reason when the target run is not deliverable."""
+    def _delivery_status(self, conn, run_id: str | None) -> tuple[str | None, str | None]:
+        """Recheck at dequeue, before projection and when committing delivery."""
         if not run_id:
-            return None
+            return None, None
         from . import runs as runs_service
-        row = conn.execute(
-            "SELECT status, suspend_kind FROM runs WHERE id=?", (run_id,)
-        ).fetchone()
-        if row is None or not runs_service.is_dispatchable_status(row["status"]):
-            return self._DROP_NON_DISPATCHABLE
-        if (str(row["status"]) == "suspended"
-                and str(row["suspend_kind"] or "")
-                in self._NON_DISPATCHABLE_SUSPEND_KINDS):
-            return self._DROP_NON_DISPATCHABLE
-        return None
+        target = runs_service.session_target(conn, run_id)
+        if not target or not runs_service.is_dispatchable_status(
+                target["status"], target["suspend_kind"]):
+            return None, self._DROP_NON_DISPATCHABLE
+        if target["stale_step"]:
+            return None, self._DROP_STALE_STEP_WAKE
+        if target["decision_pending"]:
+            return None, self._DROP_NON_DISPATCHABLE
+        return target["status"], None
 
     def _run_dispatchable(self, conn, run_id: str | None) -> bool:
         """队列项对应的 run 是否仍可投递。无 run_id 的角色级消息始终可投递。"""
-        return self._run_drop_reason(conn, run_id) is None
+        return self._delivery_status(conn, run_id)[1] is None
 
     def _queue_drop(self, conn, r: _Role, item: _Queued, reason: str) -> None:
+        if reason == self._DROP_STALE_STEP_WAKE:
+            self._audit_session(
+                conn, r.role, item.task_id, "delivery.stale_step_wake",
+                {"run_id": item.run_id})
         self._log(
             r.role,
             f"[anvil] dropping queued message run={item.run_id} task={item.task_id}: {reason}",
@@ -979,7 +981,7 @@ class DeliveryQueueMixin:
             item = r.queue.pop(due_index)
             # 一次唤醒的上下文去重缓存：投影与上下文包共享，末尾统一提交命中。
             item.wake_memo = WakeMemo()
-            drop_reason = self._run_drop_reason(conn, item.run_id)
+            drop_reason = self._delivery_status(conn, item.run_id)[1]
             if drop_reason:
                 self._queue_drop(conn, r, item, drop_reason)
                 if item.persistent and item.run_id:
@@ -1004,7 +1006,7 @@ class DeliveryQueueMixin:
                         drop_reason = str(stored["dropped_reason"])
                     else:
                         drop_reason = (
-                            self._run_drop_reason(conn, item.run_id)
+                            self._delivery_status(conn, item.run_id)[1]
                             or self._DROP_NON_DISPATCHABLE)
                         if item.persistent and item.run_id:
                             run_delivery.mark_dropped(
@@ -1294,22 +1296,6 @@ class DeliveryQueueMixin:
             self._spawn(conn, r, item.spec)
             return self._send_locked(conn, r, item)
 
-    def _step_wake_is_stale(self, conn, item: _Queued) -> bool:
-        """步骤已 approved/pending/rebound 时，排队中的旧唤醒不应再投递。"""
-        if not item.run_id:
-            return False
-        run = conn.execute(
-            "SELECT workflow_id, step_id FROM runs WHERE id=?",
-            (item.run_id,)).fetchone()
-        if run is None or not run["workflow_id"] or not run["step_id"]:
-            return False
-        step = conn.execute(
-            "SELECT status, run_id FROM workflow_steps "
-            "WHERE workflow_id=? AND step_id=?",
-            (run["workflow_id"], run["step_id"])).fetchone()
-        return (step is None or step["status"] != "running"
-                or str(step["run_id"] or "") != str(item.run_id))
-
     @staticmethod
     def _run_wake_note(conn, run_id: str | None) -> str | None:
         if not run_id:
@@ -1392,22 +1378,8 @@ class DeliveryQueueMixin:
     def _send_locked(self, conn, r: _Role, item: _Queued) -> bool:
         # 状态门禁：队列项可能在排队期间被 scheduler/治理置为终态或 HITL 态。
         from . import runs as runs_service
-        item.drop_reason = None
-        status_before = None
-        if item.run_id:
-            status_row = conn.execute(
-                "SELECT status FROM runs WHERE id=?", (item.run_id,)).fetchone()
-            status_before = status_row["status"] if status_row else None
-        drop_reason = self._run_drop_reason(conn, item.run_id)
-        if drop_reason:
-            item.drop_reason = drop_reason
-            return False
-        # 步骤已推进/重绑：丢弃旧 step 唤醒，避免角色收到“提交 S1”后才去查状态。
-        if self._step_wake_is_stale(conn, item):
-            self._audit_session(
-                conn, r.role, item.task_id, "delivery.stale_step_wake",
-                {"run_id": item.run_id})
-            item.drop_reason = self._DROP_STALE_STEP_WAKE
+        status_before, item.drop_reason = self._delivery_status(conn, item.run_id)
+        if item.drop_reason:
             return False
         if r.cic_pending:
             from . import context_preflight
@@ -1542,19 +1514,16 @@ class DeliveryQueueMixin:
         # 已 running 的排队 run 不重复写；状态迁移必须走 set_status 以写 ledger。
         # 必须在设置 r.busy/current_* 之前完成 CAS，失败时不要留下幽灵 busy。
         if item.run_id:
-            current = conn.execute(
-                "SELECT status FROM runs WHERE id=?", (item.run_id,)).fetchone()
-            if current is not None and current["status"] != "running":
-                if not runs_service.set_status(
-                        conn, item.run_id, "running",
-                        from_statuses=("created", "projecting", "suspended")):
-                    again = conn.execute(
-                        "SELECT status FROM runs WHERE id=?", (item.run_id,)).fetchone()
-                    if again is None or again["status"] != "running":
-                        item.drop_reason = self._DROP_NON_DISPATCHABLE
-                        return False
-            runs_service.mark_delivery_started(
-                conn, item.run_id, started_at=now_iso())
+            # Rendering can outlive the current step or a human decision request.
+            with runs_service.session_transaction(conn):
+                current, item.drop_reason = self._delivery_status(conn, item.run_id)
+                if item.drop_reason:
+                    return False
+                if current != "running" and not runs_service.set_status(
+                        conn, item.run_id, "running", from_statuses=(current,), commit=False):
+                    item.drop_reason = self._DROP_NON_DISPATCHABLE
+                    return False
+                runs_service.mark_delivery_started(conn, item.run_id, started_at=now_iso())
             conn.commit()
 
         r.busy = True

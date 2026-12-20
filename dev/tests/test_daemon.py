@@ -1564,18 +1564,17 @@ def test_step_wake_is_stale_when_step_not_running_or_rebound(tmp_path):
         "UPDATE workflow_steps SET status='running', run_id='R1' "
         "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
     conn.commit()
-    item = _Queued(text="x", run_id="R1", task_id="T1", spec=None)
-    assert DaemonManager._step_wake_is_stale(None, conn, item) is False
+    assert runs_service.session_target(conn, "R1")["stale_step"] is False
 
     conn.execute("UPDATE workflow_steps SET status='approved' WHERE workflow_id=?",
                  (wf["id"],))
     conn.commit()
-    assert DaemonManager._step_wake_is_stale(None, conn, item) is True
+    assert runs_service.session_target(conn, "R1")["stale_step"] is True
 
     conn.execute("UPDATE workflow_steps SET status='running', run_id='R2' "
                  "WHERE workflow_id=?", (wf["id"],))
     conn.commit()
-    assert DaemonManager._step_wake_is_stale(None, conn, item) is True
+    assert runs_service.session_target(conn, "R1")["stale_step"] is True
     conn.close()
 
 

@@ -352,7 +352,7 @@ def test_stale_step_wake_drop_reason_is_distinct(tmp_path, monkeypatch):
         role.queue.append(_queue_item("R-STEP"))
         monkeypatch.setattr(
             mgr, "_switch_context_locked",
-            lambda conn_, r, item: mgr._send_locked(conn_, r, item))
+            lambda *a: pytest.fail('stale wake switched context'))
         mgr._flush_next_locked(conn, role)
         row = conn.execute(
             "SELECT payload_json FROM audit WHERE action='queue.dropped' "
@@ -362,6 +362,45 @@ def test_stale_step_wake_drop_reason_is_distinct(tmp_path, monkeypatch):
         assert conn.execute(
             "SELECT 1 FROM audit WHERE action='delivery.stale_step_wake' "
             "AND role_slug='qa'").fetchone() is not None
+    finally:
+        conn.close()
+        mgr.shutdown()
+
+
+@pytest.mark.parametrize("when", ["queued", "switching"])
+def test_pending_slice_decision_blocks_delivery_before_send(tmp_path, monkeypatch, when):
+    from anvil.services import workflow
+    conn, mgr = _queue_conn(tmp_path, monkeypatch)
+    try:
+        wf = workflow.create_workflow(conn, "T-Q", {"steps": [
+            {"id": "S1", "title": "s", "role": "qa"}]})
+        _seed_queue_run(conn, "R1", status="running", workflow_id=wf["id"], step_id="S1")
+        conn.execute("UPDATE workflow_steps SET status='running', run_id='R1' "
+                     "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+        conn.commit()
+
+        def request_decision():
+            conn.execute("INSERT INTO decision_requests "
+                         "(id,task_id,workflow_id,slice_id,run_id,created_at) "
+                         "VALUES ('D1','T-Q',?,'S1','R1','2026-01-01T00:00:00Z')", (wf["id"],))
+            conn.commit()
+
+        def switch(db, role, item):
+            if when == "queued":
+                pytest.fail("switched context while waiting for a decision")
+            request_decision()
+            return mgr._send_locked(db, role, item)
+
+        if when == "queued":
+            request_decision()
+        role = mgr._role("qa")
+        role.queue.append(_queue_item("R1"))
+        monkeypatch.setattr(mgr, "_switch_context_locked", switch)
+        monkeypatch.setattr(mgr, "_project_before_delivery",
+                            lambda *a: pytest.fail("projected a blocked wake"))
+        mgr._flush_next_locked(conn, role)
+        assert conn.execute("SELECT status FROM runs WHERE id='R1'").fetchone()[0] == "running"
+        assert conn.execute("SELECT 1 FROM audit WHERE action='queue.dropped'").fetchone()
     finally:
         conn.close()
         mgr.shutdown()
@@ -810,4 +849,32 @@ def test_rework_attempt_delivery_forces_fresh_with_handoff_and_packet(
         assert "QUEUEDBODY" not in sent
     finally:
         conn.close()
+        mgr.shutdown()
+
+
+def test_decision_during_render_blocks_stdin_until_answer(tmp_path, monkeypatch):
+    from anvil.services import context_delivery, slice_decisions
+
+    db, mgr, rid, role, spec, tid, sid = _context_send_env(
+        tmp_path, monkeypatch, native_session_id="warm")
+    build = context_delivery.ContextDelivery.build
+
+    def interrupt(self, conn, request):
+        delivery = build(self, conn, request)
+        conn.execute(
+            "INSERT INTO decision_requests (id,task_id,workflow_id,slice_id,run_id,created_at) "
+            "SELECT 'D1',task_id,workflow_id,step_id,id,started_at FROM runs WHERE id=?", (rid,))
+        conn.commit()
+        return delivery
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(context_delivery.ContextDelivery, "build", interrupt)
+            assert not mgr._send_locked(db, role, _send_item(rid, tid, spec, slice_id=sid))
+        assert not role.busy and not role.proc.stdin.getvalue()
+        slice_decisions.answer(db, "D1", answer_data={"text": "继续"})
+        assert mgr._send_locked(db, role, _send_item(rid, tid, spec, slice_id=sid))
+        assert role.busy and role.proc.stdin.getvalue()
+    finally:
+        db.close()
         mgr.shutdown()

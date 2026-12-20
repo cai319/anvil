@@ -417,3 +417,117 @@ def test_terminal_run_revival_requires_allow_terminal_source(conn):
         conn, "R1", "created", allow_terminal_source=True) is True
     assert conn.execute(
         "SELECT status FROM runs WHERE id='R1'").fetchone()["status"] == "created"
+
+
+def _recover(conn, mode, limit=2):
+    if mode == "rotate":
+        return runs_service.reset_run_for_redelivery(conn, "R1", max_rotations=limit)
+    if mode == "turn_end":
+        return runs_service.note_context_rotation(conn, "R1", max_rotations=limit)
+    if mode == "overflow":
+        return runs_service.register_context_overflow(conn, "R1", max_retries=limit)
+    return runs_service.recover_run_after_session_loss(conn, "R1", max_attempts=limit)
+
+
+@pytest.mark.parametrize("mode", ["rotate", "turn_end", "overflow", "resume"])
+@pytest.mark.parametrize("status,kind", [
+    ("submitted", None), ("reviewing", None), ("completed", None),
+    ("suspended", "workflow_paused"), ("suspended", "waiting_human"),
+])
+def test_late_session_signal_preserves_review_and_pause(conn, mode, status, kind):
+    _mk_run(conn, status=status)
+    conn.execute("UPDATE runs SET suspend_kind=? WHERE id='R1'", (kind,))
+    conn.commit()
+    before = runs_service.get_run(conn, "R1")
+    assert _recover(conn, mode) == "skip"
+    assert _recover(conn, mode, limit=0) == "skip"
+    assert runs_service.get_run(conn, "R1") == before
+    assert not conn.execute("SELECT 1 FROM audit WHERE action LIKE 'session.%'").fetchone()
+
+
+@pytest.mark.parametrize("mode", ["rotate", "turn_end", "overflow", "resume"])
+def test_session_recovery_rolls_back_audit_failure_on_reopen(conn, mode, monkeypatch):
+    path = conn.execute("PRAGMA database_list").fetchone()["file"]
+    _mk_run(conn)
+    before = runs_service.get_run(conn, "R1")
+
+    def fail(*args, **kwargs):
+        raise sqlite3.IntegrityError("audit unavailable")
+
+    monkeypatch.setattr(runs_service.ledger, "emit_audit", fail)
+    with pytest.raises(sqlite3.IntegrityError, match="audit unavailable"):
+        _recover(conn, mode, limit=0)
+    assert not conn.in_transaction
+    reopened = connect(path)
+    try:
+        assert runs_service.get_run(reopened, "R1") == before
+        assert not reopened.execute("SELECT 1 FROM events WHERE run_id='R1'").fetchone()
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("mode", ["rotate", "turn_end", "overflow", "resume"])
+def test_session_recovery_respects_outer_transaction(conn, mode):
+    _mk_run(conn)
+    before = runs_service.get_run(conn, "R1")
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute("UPDATE runs SET prompt='outer change' WHERE id='R1'")
+    assert _recover(conn, mode) == ("ok" if mode == "turn_end" else "retry")
+    conn.rollback()
+    assert runs_service.get_run(conn, "R1") == before
+
+
+@pytest.mark.parametrize("reason", ["threshold", "overflow"])
+def test_pending_decision_survives_reopened_session_callback(tmp_path, reason):
+    from anvil.main import _handle_context_overflow
+    from unittest.mock import Mock
+
+    path = str(tmp_path / "rotate.db")
+    db = connect(path)
+    wid = _running_slice(db)
+    db.execute("INSERT INTO decision_requests "
+               "(id,task_id,workflow_id,slice_id,run_id,created_at) "
+               "VALUES ('D1','T1',?,'S1','R1','2026-01-01T00:00:00Z')", (wid,))
+    db.commit()
+    before = runs_service.get_run(db, "R1")
+    db.close()
+    orch = Mock()
+    assert _handle_context_overflow(path, orch, "R1", reason, 1) == "skip"
+    orch.pump.assert_not_called()
+    db = connect(path)
+    try:
+        assert runs_service.get_run(db, "R1") == before
+        assert db.execute("SELECT state FROM decision_requests WHERE id='D1'").fetchone()[0] == "pending"
+    finally:
+        db.close()
+
+
+def _running_slice(conn):
+    from anvil.services import workflow
+    from tests.conftest import seed_task_row
+    from tests.test_slice_evidence_runtime import _flat_definition
+
+    from anvil.services import roles
+
+    seed_task_row(conn)
+    for slug in ("dev", "qa"):
+        roles.create(conn, slug=slug, display_name=slug, definition={})
+    wf = workflow.create_workflow(conn, "T1", _flat_definition())
+    workflow.advance(conn, wf["id"], starter=lambda *args: {"id": "R1"})
+    _mk_run(conn, role="dev")
+    conn.execute("UPDATE runs SET workflow_id=?, step_id='S1' WHERE id='R1'", (wf["id"],))
+    conn.commit()
+    assert workflow.get_workflow(conn, wf["id"])["steps"][0]["run_id"] == "R1"
+    return wf["id"]
+
+
+@pytest.mark.parametrize("mode", ["rotate", "turn_end", "overflow", "resume"])
+def test_session_signal_cannot_restart_a_rebound_step(conn, mode):
+    wid = _running_slice(conn)
+    from anvil.services import workflow_state
+
+    workflow_state.update_step_fields(conn, wid, "S1", {"run_id": "R2"})
+    conn.commit()
+    before = runs_service.get_run(conn, "R1")
+    assert _recover(conn, mode) == "skip"
+    assert runs_service.get_run(conn, "R1") == before
