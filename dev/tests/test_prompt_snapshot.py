@@ -26,7 +26,7 @@ PROTOCOL_HASHES = {
     "FINDING_PROTOCOL": "97dd99532f0d5467b1c20baecf88053bf803bfc974fbf42895a38fcd8e2ce04b",
     "STEP_FINDING_PROTOCOL": "068aba37f396c6c234dd39c3fb65e7384f055e6aa37470c3bcd5e35c49b901ae",
     "CLARIFY_PROTOCOL": "d8f9f2c0e6a747f61c0ed3099d101d3f8c7d16f4366136017c3591c2f48444cd",
-    "PLANNING_PROTOCOL": "e4135240fc42bee39dffa6df7d4c1731e1414b3c15ca2b2aea6c84da3bf95f26",
+    "PLANNING_PROTOCOL": "d2efd403244e6da60c6d9fc637a044893eabda09f8dd9320013011392e97f4d0",
     "REVISION_PROTOCOL": "3bd46369781affefa318f3198b968c96343e70bd5ebb8cbc79f5219885995885",
 }
 
@@ -185,6 +185,9 @@ def test_planning_protocol_states_brief_refs_are_server_expanded():
     text = render.PLANNING_PROTOCOL
     assert "服务端会在归一化时把序号展开成" in text
     assert "不要假设运行期能看到索引" in text
+    assert "requirements[].acceptance_refs" in text
+    assert "verification_contract.acceptance_refs" in text
+    assert "high、critical 或不可逆" in text
 
 
 def test_planning_protocol_scopes_landing_and_instructions_rules():

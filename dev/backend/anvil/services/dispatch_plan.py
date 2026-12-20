@@ -36,6 +36,7 @@ from typing import Any, Callable, Mapping
 from .. import config, run_status
 from ..status_vocab import STEP_DONE_STATUSES
 from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
+from .definition_contract import effective_authority
 from . import leases, ledger, readiness, wait_catalog, work_item_graph, workflow_state
 
 MODE_PLAN = "plan"
@@ -246,10 +247,7 @@ def _slice_to_step_payload(row: Mapping, legacy: Mapping | None) -> dict:
 def _step_to_unit(step: Mapping, index: int) -> dict:
     """Build a readiness/DispatchPlan unit from a parsed step payload."""
     sid = str(step.get("slice_id") or step.get("step_id") or "")
-    authority = str(step.get("decision_authority") or "").strip()
-    if authority not in ("ai", "human", "joint"):
-        authority = "human" if step.get("gate") else (
-            "ai" if str(step.get("kind") or "task") == "decision" else "human")
+    authority = effective_authority(step)
     loop_key = str(step.get("loop_item_id") or step.get("loop_id")
                    or step.get("loop_header_id") or "").strip() or None
     cycle_key = step.get("cycle_key")

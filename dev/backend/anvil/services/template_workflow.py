@@ -190,9 +190,10 @@ def _validate_and_compile(
     mapping = _strict_binding(conn, working, declared)
     working["meeple_role_binding"] = dict(mapping)
 
+    brief = clarification.confirmed_brief(conn, source_task) if source_task else None
     if source_task:
         working = workflow_service.expand_brief_refs(
-            conn, source_task, working, strict_text=strict_text)
+            conn, source_task, working, brief=brief, strict_text=strict_text)
 
     logical = {
         "schema_version": 2,
@@ -212,18 +213,12 @@ def _validate_and_compile(
     # #501: a contract-bearing draft reports structured Evidence Contract
     # failures before generic brief gates; contract-less drafts are still
     # enforced below (after brief/structural checks) by validate_definition.
-    if evidence_contract.tree_has_contract_fields(compiled):
-        try:
-            evidence_contract.validate_definition_contracts(
-                conn, source_task, compiled, role_mapping=mapping,
-                record_metrics=False)
-        except ConflictError:
-            if record_metrics:
-                from . import planning_metrics
-                planning_metrics.record_contract_validation(
-                    conn, task_id=source_task, source="template_draft",
-                    failed=True)
-            raise
+    has_contracts = evidence_contract.tree_has_contract_fields(compiled)
+    if has_contracts:
+        evidence_contract.validate_definition_contracts(
+            conn, source_task, compiled, role_mapping=mapping,
+            brief=brief, check_brief_links=bool(brief),
+            record_metrics=record_metrics, metrics_source="template_draft")
 
     if source_task:
         workflow_service.reject_legacy_top_level_loop(
@@ -232,9 +227,10 @@ def _validate_and_compile(
         workflow_service.enforce_brief_coverage(conn, source_task, compiled)
         workflow_service.enforce_brief_verification(
             conn, source_task, compiled)
-    evidence_contract.validate_definition_contracts(
-        conn, source_task, compiled, role_mapping=mapping,
-        record_metrics=record_metrics, metrics_source="template_draft")
+    if not has_contracts:
+        evidence_contract.validate_definition_contracts(
+            conn, source_task, compiled, role_mapping=mapping,
+            record_metrics=record_metrics, metrics_source="template_draft")
     workflow_service.validate_definition(
         conn, compiled, task_id=source_task,
         require_subagent_decisions=require_subagent_decisions)

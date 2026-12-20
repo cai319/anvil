@@ -153,6 +153,29 @@ def _attach_template_seed(conn: sqlite3.Connection, source_task: str | None,
     return tree
 
 
+def _prepare_legacy_workflow(conn, source_task, tree, *, record_metrics, metrics_source):
+    """Shared gates for creation and edits of concrete (pre-Template) drafts."""
+    from . import clarification, evidence_contract, workflow
+
+    workflow.reject_legacy_top_level_loop(conn, source_task, tree)
+    clarification.enforce_plan_shape(conn, source_task, tree)
+    tree = workflow.expand_brief_refs(conn, source_task, tree)
+    # Report malformed contracts first. For missing contracts preserve the
+    # more actionable brief diagnostics before rejecting the draft.
+    has_contracts = evidence_contract.tree_has_contract_fields(tree)
+    if has_contracts:
+        evidence_contract.validate_definition_contracts(
+            conn, source_task, tree, record_metrics=record_metrics,
+            metrics_source=metrics_source)
+    workflow.enforce_brief_coverage(conn, source_task, tree)
+    workflow.enforce_brief_verification(conn, source_task, tree)
+    if not has_contracts:
+        evidence_contract.validate_definition_contracts(
+            conn, source_task, tree, record_metrics=record_metrics,
+            metrics_source=metrics_source)
+    return tree
+
+
 def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
                    created_by: str, source_task: str | None,
                    enforce_role_coverage: bool = True,
@@ -224,26 +247,7 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
             tree = clarification.apply_confirmed_weight(conn, source_task, tree)
         tree = workflow_service.normalize_definition(conn, tree)
         if source_task:
-            # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
-            workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
-            clarification.enforce_plan_shape(conn, source_task, tree)
-            # 展开 brief_refs 序号 → 验收原文并写回草案（D11），再跑覆盖与落点检查。
-            tree = workflow_service.expand_brief_refs(conn, source_task, tree)
-            from . import evidence_contract as evidence_contract_service
-            if evidence_contract_service.tree_has_contract_fields(tree):
-                try:
-                    evidence_contract_service.validate_definition_contracts(
-                        conn, source_task, tree, record_metrics=False)
-                except ConflictError:
-                    if record_metrics:
-                        from . import planning_metrics
-                        planning_metrics.record_contract_validation(
-                            conn, task_id=source_task,
-                            source=f"{kind}_draft", failed=True)
-                    raise
-            workflow_service.enforce_brief_coverage(conn, source_task, tree)
-            workflow_service.enforce_brief_verification(conn, source_task, tree)
-            evidence_contract_service.validate_definition_contracts(
+            tree = _prepare_legacy_workflow(
                 conn, source_task, tree, record_metrics=record_metrics,
                 metrics_source=f"{kind}_draft")
         workflow_service.validate_definition(
@@ -287,15 +291,11 @@ def validate_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
         matrix = _matrix_for_tree(conn, prepared, source_task=source_task)
         if matrix is not None:
             result["evidence_coverage_matrix"] = matrix
-        from . import clarification, template_v2, template_workflow
-        from .workflow_definition.validate import brief_evidence_warnings
+        from . import template_v2, template_workflow
         if template_workflow.is_template_draft(prepared):
             warnings = template_v2.loop_dependency_warnings(prepared["steps"])
             if matrix is None:
                 warnings.append("证据覆盖矩阵不可用，请核查后再提交。")
-            elif source_task:
-                warnings.extend(brief_evidence_warnings(
-                    clarification.confirmed_brief(conn, source_task), prepared, matrix))
             if warnings:
                 result["planning_warnings"] = warnings
     return result
@@ -774,26 +774,7 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
             enforce_role_coverage=True, record_metrics=True)
     else:
         tree = workflow_service.normalize_definition(conn, tree)
-        # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
-        workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
-        # 人工编辑同样受已确认 plan_shape 约束（创建/更新/审批三处一致）。
-        from . import clarification as clarification_service
-        clarification_service.enforce_plan_shape(conn, source_task, tree)
-        tree = workflow_service.expand_brief_refs(conn, source_task, tree)
-        from . import evidence_contract as evidence_contract_service
-        if evidence_contract_service.tree_has_contract_fields(tree):
-            try:
-                evidence_contract_service.validate_definition_contracts(
-                    conn, source_task, tree, record_metrics=False)
-            except ConflictError:
-                from . import planning_metrics
-                planning_metrics.record_contract_validation(
-                    conn, task_id=source_task,
-                    source="workflow_draft_update", failed=True)
-                raise
-        workflow_service.enforce_brief_coverage(conn, source_task, tree)
-        workflow_service.enforce_brief_verification(conn, source_task, tree)
-        evidence_contract_service.validate_definition_contracts(
+        tree = _prepare_legacy_workflow(
             conn, source_task, tree, record_metrics=True,
             metrics_source="workflow_draft_update")
         workflow_service.validate_definition(conn, tree, task_id=source_task)

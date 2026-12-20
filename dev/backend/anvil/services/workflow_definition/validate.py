@@ -226,15 +226,15 @@ def brief_acceptance_items(brief: dict | None) -> list[tuple[int, str]]:
     return items
 
 
-def brief_evidence_warnings(brief: dict | None, tree: dict, matrix: dict) -> list[str]:
-    """Preview unlinked criteria. Text equivalence alone cannot prove coverage."""
+def brief_evidence_gaps(brief: dict | None, tree: dict, matrix: dict) -> list[str]:
+    """Match each non-deferred obligation to a checked requirement."""
     linked = {_norm_text(row.get("acceptance")) for row in matrix.get("rows", [])
               if row.get("covered_by_verify")}
     deferred = {_norm_text(item["ref"]) for item in _definition_deferred(tree)
-                if item["reason"]}
+                if item["reason"] and _deferred_is_specific(item["reason"])}
     covered = linked | deferred
     return [
-        f"简报验收 #{index}「{text}」没有同名的独立验证证据行，请核对生产者和验证者的 acceptance_refs。"
+        f"简报验收 #{index}「{text}」缺少独立验证证据，请在生产要求和验证契约的 acceptance_refs 同时引用验收原文。"
         for index, text in brief_acceptance_items(brief)
         if _norm_text(text) not in covered and str(index) not in deferred
     ]

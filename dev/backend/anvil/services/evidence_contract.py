@@ -59,7 +59,7 @@ _DEFERRED_BOILERPLATE = (
 )
 
 _READ_ONLY_MARKERS = (
-    "read-only", "readonly", "read only", "只读", "audit", "审计",
+    "read-only", "readonly", "read only", "只读",
 )
 
 _VERIFY_HINTS = ("verify", "verification", "验证", "复验", "核查", "核对")
@@ -1029,32 +1029,13 @@ def _ancestors(node: dict, by_qualified: dict[str, dict]) -> set[str]:
 
 
 def _resolve_ref_tokens(refs: list, *, own_acceptance: list[str],
-                        known_norms: set[str],
-                        brief_acceptance: list[str]) -> tuple[set[str], list[str]]:
-    tokens: set[str] = set()
-    raw_refs: list[str] = []
-    for ref in refs:
-        raw = str(ref).strip()
-        if not raw:
-            continue
-        raw_refs.append(raw)
-        if raw.isdigit():
-            index = int(raw)
-            resolved = False
-            if 1 <= index <= len(own_acceptance):
-                tokens.add(_norm_text(own_acceptance[index - 1]))
-                resolved = True
-            elif 1 <= index <= len(brief_acceptance):
-                tokens.add(_norm_text(brief_acceptance[index - 1]))
-                resolved = True
-            if not resolved:
-                tokens.add(_norm_text(raw))
-        else:
-            tokens.add(_norm_text(raw))
-            if _norm_text(raw) in known_norms:
-                tokens.add(_norm_text(raw))
+                        brief_acceptance: list[str]) -> set[str]:
+    """Use the matrix's step-first numbering for both planning and split plans."""
+    tokens = {_norm_text(_display_acceptance(
+        ref, own_acceptance=own_acceptance, known_display={},
+        brief_acceptance=brief_acceptance)) for ref in refs}
     tokens.discard("")
-    return tokens, raw_refs
+    return tokens
 
 
 def _valid_acceptance_ref(ref: Any, *, own_acceptance: list[str],
@@ -1146,7 +1127,22 @@ def _is_read_only_audit(*, task: dict | None, tree: dict, brief: dict | None) ->
         for key in ("goal", "true_intent", "title"):
             parts.append(str(brief.get(key) or ""))
     text = " ".join(parts).lower()
-    return any(marker in text for marker in _READ_ONLY_MARKERS)
+    if any(marker in text for marker in _READ_ONLY_MARKERS):
+        return True
+    # An audit log is a product feature. Keep explicit read-only constraints
+    # and independent audit tags authoritative even for that feature.
+    if isinstance(brief, dict) and any(
+            marker in str(brief.get("constraints") or "").lower()
+            for marker in _READ_ONLY_MARKERS):
+        return True
+    feature = re.search(r"实现|开发|新增|添加|修复|改造|\b(?:implement|add|build|fix)\b", text)
+    for raw in parts:
+        subject = raw.lower()
+        if feature:
+            subject = re.sub(r"审计日志|audit[ _-]+logs?\b", "", subject)
+        if "审计" in subject or "audit" in subject:
+            return True
+    return False
 
 
 def _brief_acceptance_texts(brief: dict | None) -> list[str]:
@@ -1280,11 +1276,9 @@ def analyze_tree(tree: dict, *, template: bool = False,
                         node=node["qualified_id"],
                         fix="reference an acceptance index from this step, an "
                             "acceptance text, or a confirmed brief item"))
-            tokens, raw_refs = _resolve_ref_tokens(
+            req["_tokens"] = _resolve_ref_tokens(
                 req["acceptance_refs"], own_acceptance=node["acceptance"],
-                known_norms=known_norms, brief_acceptance=brief_acceptance)
-            req["_tokens"] = tokens
-            req["_raw_refs"] = raw_refs
+                brief_acceptance=brief_acceptance)
             req["_acceptance_valid"] = valid
 
     # Identify explicit and implicit verification nodes.
@@ -1332,6 +1326,7 @@ def analyze_tree(tree: dict, *, template: bool = False,
                         '{"required": true, "allowed_kinds": ["artifact", '
                         '"manifest"], "source": "deliverables"}}'))
     verify_infos: list[dict] = []
+    checked_by_slice: dict[str, set[str]] = {}
     referenced_by_verify: dict[str, dict[str, set[str]]] = {}
     uncovered_acceptance: list[dict] = []
 
@@ -1562,18 +1557,19 @@ def analyze_tree(tree: dict, *, template: bool = False,
                 "acceptance and verification_contract.acceptance_refs",
                 f"{label}.verification_contract.acceptance_refs",
                 node=label))
+        checked_by_slice[label] = set()
         for raw_ref, display, original in checked:
             if isinstance(original, dict) and str(
                     original.get("kind") or "").strip().lower() == "manual":
                 continue
-            tokens, _raw = _resolve_ref_tokens(
+            tokens = _resolve_ref_tokens(
                 [raw_ref], own_acceptance=node["acceptance"],
-                known_norms=known_norms,
                 brief_acceptance=brief_acceptance)
             tokens.add(_norm_text(display))
             if _deferred_matches(deferred, raw=raw_ref, tokens=tokens):
                 continue
             if tokens & covered_tokens:
+                checked_by_slice[label].update(tokens & covered_tokens)
                 continue
             uncovered_acceptance.append({
                 "verify_slice": label,
@@ -1604,7 +1600,7 @@ def analyze_tree(tree: dict, *, template: bool = False,
                     # Allow raw refs matching a producer requirement ref.
                     raw_norm = _norm_text(ref)
                     allowed_raw = any(
-                        raw_norm in {_norm_text(x) for x in r.get("_raw_refs", [])}
+                        raw_norm in {_norm_text(x) for x in r.get("acceptance_refs", [])}
                         for _p, r in referenced_reqs)
                     if not allowed_raw:
                         add_issue(_issue(
@@ -1790,7 +1786,7 @@ def analyze_tree(tree: dict, *, template: bool = False,
 
     matrix = _build_matrix(
         nodes, verify_infos, uncovered_acceptance,
-        issues=issues, known_display=known_display,
+        checked_by_slice=checked_by_slice, issues=issues, known_display=known_display,
         brief_acceptance=brief_acceptance)
     return {"nodes": nodes, "issues": issues, "matrix": matrix,
             "read_only_audit": read_only, "contract_mode": contract_mode}
@@ -1842,7 +1838,8 @@ def _lookup_source(node: dict, token: str) -> list[dict]:
 
 
 def _build_matrix(nodes: list[dict], verify_infos: list[dict],
-                  uncovered: list[dict], *, issues: list[dict],
+                  uncovered: list[dict], *, checked_by_slice: dict[str, set[str]],
+                  issues: list[dict],
                   known_display: dict[str, str],
                   brief_acceptance: list[str]) -> dict:
     verify_refs: dict[tuple[str, str], list[dict]] = {}
@@ -1868,11 +1865,7 @@ def _build_matrix(nodes: list[dict], verify_infos: list[dict],
                 "required": policy.get("required"),
             }
         for req in contract.get("requirements") or []:
-            verifies = verify_refs.get((label, req["id"]), [])
-            verify_slices = [v["verify_slice"] for v in verifies]
-            methods = list(dict.fromkeys(
-                str(v.get("method") or "") for v in verifies
-                if str(v.get("method") or "").strip()))
+            consumers = verify_refs.get((label, req["id"]), [])
             refs = req.get("acceptance_refs") or []
             if not refs:
                 refs = [""]
@@ -1881,6 +1874,12 @@ def _build_matrix(nodes: list[dict], verify_infos: list[dict],
                     ref, own_acceptance=node["acceptance"],
                     known_display=known_display,
                     brief_acceptance=brief_acceptance)
+                token = _norm_text(display)
+                verifies = [v for v in consumers
+                            if token in checked_by_slice[v["verify_slice"]]]
+                verify_slices = [v["verify_slice"] for v in verifies]
+                methods = list(dict.fromkeys(
+                    str(v["method"]).strip() for v in verifies if v.get("method")))
                 rows.append({
                     "acceptance": display,
                     "acceptance_ref": str(ref),
@@ -1968,7 +1967,8 @@ def validate_definition_contracts(conn: sqlite3.Connection | None,
                                   task: dict | None = None,
                                   enforce_contracts: bool = True,
                                   record_metrics: bool = False,
-                                  metrics_source: str | None = None
+                                  metrics_source: str | None = None,
+                                  check_brief_links: bool = False,
                                   ) -> dict | None:
     """Hard-fail new draft/definition validation; legacy callers opt out.
 
@@ -1978,11 +1978,18 @@ def validate_definition_contracts(conn: sqlite3.Connection | None,
     """
     if not enforce_contracts and not tree_has_contract_fields(definition):
         return None
+    if brief is None:
+        brief = _confirmed_brief(conn, task_id)
     analysis = analyze_tree(
-        definition, template=template, role_mapping=role_mapping,
-        brief=brief if brief is not None else _confirmed_brief(conn, task_id),
+        definition, template=template, role_mapping=role_mapping, brief=brief,
         task=task if task is not None else _task_context(conn, task_id),
         enforce_contracts=enforce_contracts)
+    if (check_brief_links and not analysis["issues"]
+            and definition.get("brief_coverage_acknowledged") is not True):
+        from .workflow_definition.validate import brief_evidence_gaps
+        for gap in brief_evidence_gaps(brief, definition, analysis["matrix"]):
+            analysis["issues"].append(_issue(
+                "brief_evidence_unlinked", gap, "brief_refs"))
     codes = [
         str(issue.get("code") or "") for issue in analysis["issues"]
         if issue.get("code")]
@@ -2258,13 +2265,10 @@ def _cycle_lookup_logical(token: Any, order: list[str], *,
     return None
 
 
-def _req_acceptance_tokens(req: dict, node: dict, known_norms: set[str]
-                           ) -> set[str]:
-    tokens, _raw = _resolve_ref_tokens(
+def _req_acceptance_tokens(req: dict, node: dict) -> set[str]:
+    return _resolve_ref_tokens(
         req.get("acceptance_refs") or [],
-        own_acceptance=_acceptance_texts(node),
-        known_norms=known_norms, brief_acceptance=[])
-    return tokens
+        own_acceptance=_acceptance_texts(node), brief_acceptance=[])
 
 
 def _looks_like_verifier_raw(node: dict) -> bool:
@@ -2454,8 +2458,6 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
             parsed[lid] = contract.parsed
             template_parsed[lid] = contract.template_parsed
 
-        known_norms = set(known_display)
-
         for lid in order:
             node = resolved_nodes[lid]
             p = parsed[lid]
@@ -2545,8 +2547,8 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
                         f"requirement {rid} description does not preserve "
                         f"the inherited description (弱化模板契约)",
                         requirement_id=rid))
-                t_tokens = _req_acceptance_tokens(t_req, template, known_norms)
-                r_tokens = _req_acceptance_tokens(r_req, node, known_norms)
+                t_tokens = _req_acceptance_tokens(t_req, template)
+                r_tokens = _req_acceptance_tokens(r_req, node)
                 if t_tokens - r_tokens:
                     errors.append(_cycle_issue_text(
                         where, lid, "weakened_template_contract",
@@ -2642,14 +2644,14 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
                         r_info.get("acceptance_refs")
                         if r_info.get("acceptance_refs_present")
                         else _acceptance_texts(node))
-                    t_acc_tokens, _ = _resolve_ref_tokens(
+                    t_acc_tokens = _resolve_ref_tokens(
                         t_acc_raw or [],
                         own_acceptance=_acceptance_texts(template),
-                        known_norms=known_norms, brief_acceptance=[])
-                    r_acc_tokens, _ = _resolve_ref_tokens(
+                        brief_acceptance=[])
+                    r_acc_tokens = _resolve_ref_tokens(
                         r_acc_raw or [],
                         own_acceptance=_acceptance_texts(node),
-                        known_norms=known_norms, brief_acceptance=[])
+                        brief_acceptance=[])
                     if t_acc_tokens - r_acc_tokens:
                         errors.append(_cycle_issue_text(
                             where, lid, "weakened_template_contract",
@@ -2797,16 +2799,16 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
                         continue
                     referenced_req_labels.append(f"{producer}:{rid}")
                     covered_tokens |= _req_acceptance_tokens(
-                        req, resolved_nodes[producer], known_norms)
+                        req, resolved_nodes[producer])
             deferred = _deferred_entries(cycle)
             for raw_ref, display, original in checked:
                 if (isinstance(original, dict)
                         and str(original.get("kind") or "").strip().lower()
                         == "manual"):
                     continue
-                tokens, _raw = _resolve_ref_tokens(
+                tokens = _resolve_ref_tokens(
                     [raw_ref], own_acceptance=verify_acceptance,
-                    known_norms=known_norms, brief_acceptance=[])
+                    brief_acceptance=[])
                 tokens.add(_norm_text(display))
                 tokens.discard("")
                 if _deferred_matches(deferred, raw=str(raw_ref), tokens=tokens):

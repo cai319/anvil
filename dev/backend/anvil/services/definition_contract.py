@@ -16,7 +16,7 @@ expansion write paths.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from ..definition_contract_rules import (
     DECISION_AUTHORITY_VALUES,
@@ -106,6 +106,24 @@ def parse_hint_flag(value: Any, *, where: str) -> int:
         raise ConflictError(
             f"{where}.subagent_hint must be a JSON boolean (true|false)")
     return 1 if normalized else 0
+
+
+HUMAN_REVIEW_RISKS = frozenset(("high", "critical"))
+
+
+def effective_authority(step: Mapping[str, Any]) -> str:
+    """Apply the same minimum authority to persisted decisions and new plans."""
+    value = str(step.get("decision_authority") or "").strip()
+    if value in ("human", "joint"):
+        return value
+    if step.get("gate"):
+        return "human"
+    if step.get("kind") == "decision":
+        risk = str(step.get("risk_level") or "normal").strip().lower()
+        if risk in HUMAN_REVIEW_RISKS or not step.get("reversible", True):
+            return "human"
+        return "ai"
+    return "ai" if value == "ai" else "human"
 
 
 def _parse_authority(raw: Any) -> tuple[str, bool, str | None]:
@@ -355,14 +373,14 @@ def check_metadata(node: Any, *, kind: str = "task",
                     f"{text_label} 的 decision 不可逆，不能使用 ai authority"),
                 path=location, node_id=node_id, field="reversible",
                 value=raw_reversible, reason="ai_irreversible"))
-        if risk == "critical" and authority_restricted_ai:
+        if risk in HUMAN_REVIEW_RISKS and authority_restricted_ai:
             issues.append(_issue(
-                code="ai_critical_decision",
+                code=f"ai_{risk}_decision",
                 message=(
-                    f"{text_label} 的 decision 风险为 critical，"
+                    f"{text_label} 的 decision 风险为 {risk}，"
                     "不能使用 ai authority"),
                 path=location, node_id=node_id, field="risk_level",
-                value=raw_risk, reason="ai_critical"))
+                value=raw_risk, reason=f"ai_{risk}"))
 
     values = {
         "decision_authority": authority,

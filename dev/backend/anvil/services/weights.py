@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 
 from ..util import ConflictError, now_iso
@@ -15,7 +16,7 @@ from ..util import ConflictError, now_iso
 WEIGHTS = ("light", "standard", "strict")
 
 STRICT_KEYWORDS = (
-    "security", "auth", "payment", "billing", "migration", "release", "deploy",
+    "security", "payment", "billing", "migration", "release", "deploy",
     "production", "permission", "crypto", "compliance", "pii", "audit",
     "安全", "支付", "权限", "发布", "上线", "迁移", "合规", "生产", "审计",
 )
@@ -64,7 +65,9 @@ def infer(task: dict | None, definition: dict) -> tuple[str, str]:
     text = " ".join(str((task or {}).get(k) or "") for k in
                     ("title", "description", "type")).lower()
     tags = " ".join(str(x) for x in (task or {}).get("tags") or []).lower()
-    if any(k in text or k in tags for k in STRICT_KEYWORDS):
+    # Keep authentication/authorization and OAuth, exclude author/authorship.
+    if (any(k in text or k in tags for k in STRICT_KEYWORDS)
+            or "auth" in re.sub(r"author(?:s|ship)?(?![a-z])", "", text + " " + tags)):
         return "strict", "任务涉及安全/发布/迁移/权限/支付等高风险面"
     steps = definition.get("steps") or definition.get("children") or []
     # A step-level consumer loop can hide arbitrary roles, gates and cycles.

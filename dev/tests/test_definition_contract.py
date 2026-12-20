@@ -408,7 +408,11 @@ def test_draft_plan_normalizes_all_metadata_and_defaults(tmp_path):
 def test_draft_plan_defaults_missing_decision_authority_to_ai(tmp_path):
     conn = _draft_conn(tmp_path)
     try:
-        decision = _draft_decision(reversible=True)
+        high = _draft_decision(reversible=True, risk_level="high")
+        high.pop("decision_authority")
+        with pytest.raises(ConflictError, match="high"):
+            wf_service.create_workflow(conn, "T1", _draft_definition(high))
+        decision = _draft_decision(reversible=True, risk_level="normal")
         decision.pop("decision_authority")
         wf = wf_service.create_workflow(
             conn, "T1", _draft_definition(decision))
