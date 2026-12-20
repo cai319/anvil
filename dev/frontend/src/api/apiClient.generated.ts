@@ -6165,4 +6165,4 @@ export function createGeneratedClient(options: GeneratedClientOptions = {}) {
 
 export type GeneratedClient = ReturnType<typeof createGeneratedClient>;
 
-// OpenAPI info: {"title": "Anvil", "version": "1.88.0"}
+// OpenAPI info: {"title": "Anvil", "version": "1.88.2"}

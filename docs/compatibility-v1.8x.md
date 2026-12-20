@@ -1,4 +1,4 @@
-# v1.8x 兼容性矩阵（Anvil 1.88.0）
+# v1.8x 兼容性矩阵（Anvil 1.88.2）
 
 本文列出 v1.8x 相对 v1.7x 的数据库、API、CLI、事件、Manifest 与迁移差异。
 规范依据：v1.8x spec 第 4.13 节与附录 E/F；实现以本仓库代码为准。
@@ -62,7 +62,7 @@
 | `definition_schema_version` | `2` |
 | `api_version` | `v1.8x` |
 | `event_schema_version` | `2` |
-| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；v1.88.0 线为 `1.88.0`） |
+| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；当前为 `1.88.2`） |
 | `conversion_required` | v4/更早为 `true`；v5 为 `false` |
 | `conversion_status` | `requires-1.8x-conversion` / `up-to-date` |
 | `migration_state` | schema/migration registry 状态：`up_to_date` / `pending` / `failed` / `requires_conversion` / `newer` |
@@ -286,6 +286,13 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
   数据；回滚到旧构建时旧环境变量会被旧构建重新接受，但新构建下这些变量会被拒绝，
   必须删除。`workflow_steps`/`slice_key` 的最终 contract 删除需另行备份并按
   `docs/migration-v1.8x.md` 的回退边界执行，不能与新构建双向回滚混用。
+
+### 2.12 v1.88.2 证据契约与补齐状态
+
+- 新工作流在审批时校验证据契约和独立验证要求。历史无契约工作流仍可按依赖关系读取兼容投影。已包含结构化契约的工作流不能通过缺失字段降级为历史模式。
+- 支持补齐信息的任务与工作流响应增加布尔字段 `evidence_remediation_paused` 和 `context_remediation_paused`，默认为 `false`。旧响应缺字段时应保留兼容展示。`in_progress=false` 或 `next_at=null` 单独都不能证明已完成。
+- 同一轮修复覆盖多个 Slice 时，父级范围内只计一次。两个独立修复各执行一轮，父级总计两轮。分页时整单摘要与当前页的统计范围不同。
+- 升级保持 API `v1.8x`、事件 schema `2`、数据库 schema `5`。新增行为与操作步骤见[发布说明](v1.88.2-release.md)。
 
 ## 3. CLI
 

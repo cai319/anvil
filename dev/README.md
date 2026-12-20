@@ -62,10 +62,14 @@ npm run clean          # 清理 dist 与 node_modules/.vite
 npm run rebuild        # clean + build，发布前推荐
 ```
 
-版本号来自 `dev/VERSION`，由 Vite 构建时注入；升级版本后先清理再构建。
-版本号变化也会改变 OpenAPI `info.version`，需重跑 `scripts/sync_openapi.py` 更新
-`OPENAPI_SHA256` 与前端类型（`--check` 会校验）；发版前建议执行
-`dev/scripts/check-contracts.sh` 与 `dev/scripts/verify-acceptance.sh`。
+### 同步发布版本
+
+从仓库根目录操作，以下路径均相对于仓库根目录。
+
+1. 更新 Vite 读取的 `dev/VERSION`、后端的 `dev/backend/anvil/version.py`、CLI 的 `dev/agentcli/anvil_cli/__init__.py` 和两者各自的 `pyproject.toml`。同步 `dev/frontend/package.json` 与 `package-lock.json` 的项目版本。
+2. 版本会改变 OpenAPI 的 `info.version`。在开发虚拟环境中依次运行 `python dev/scripts/sync_openapi.py` 和 `python dev/scripts/gen_api_docs.py`，核对生成的摘要、客户端与 API 参考。
+3. 更新根 README、CLI 参考和兼容性说明，新增本版发布说明。运行 `python dev/scripts/check_docs_drift.py --freeze`，确认清单仅新增本版记录，保留旧版快照。
+4. 运行 `npm --prefix dev/frontend run rebuild`、`dev/scripts/check-contracts.sh` 和 `dev/scripts/verify-acceptance.sh`。核对新安装的 `anvil --version`、`GET /api/v1/system/meta` 的 `build_version` 与 `dev/frontend/dist/version.json` 三处版本一致。
 
 ### 测试
 
