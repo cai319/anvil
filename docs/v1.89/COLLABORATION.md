@@ -9,6 +9,8 @@
 | [派发](../../dev/tests/test_workflow.py)及[嵌套 Loop](../../dev/tests/api/test_workflow_multi_nested_loops.py) | 同角色串行、不同角色独立分支可并行。拒绝后按定义返工。嵌套依赖与并行上限按现有规则执行。 |
 | [人工决策与投递](../../dev/tests/test_delivery_queue.py) | 已失效唤醒在切换进程前丢弃。人工请求分别在排队、切换和渲染期间到达时，未答复不写进程输入，答复后新投递可继续。 |
 | [会话恢复](../../dev/tests/test_runs_lifecycle.py) | 审核、暂停、等待或已改派的步骤不被旧回调重启。审计失败需回滚，调用方已有事务仍可回滚。 |
+| [调度与收口](../../dev/tests/test_dispatch_plan.py) | 重开数据库后，plan、shadow、legacy 均不重复启动当前步骤，不抢跑依赖。已投影步骤都完成时，还要核对仅存于 workflow_slices 的步骤。 |
+| [等待判定](../../dev/tests/test_wait_facts.py) | 同一次读取中复用工作流和步骤的等待证据。单步决策不阻塞兄弟步骤。人类答复后重新读取，摘要、详情均清除该等待。 |
 | [隔离](../../dev/tests/test_v18x_isolation_gate.py)和[随机执行](../../dev/tests/runtime_model/test_random_interleavings.py) | 检查 200 个 Slice 的收件箱和热上下文。随机 DAG 覆盖成功、失败、重开数据库、调度交错与重复回放。 |
 
 ## 复跑方式
@@ -102,4 +104,16 @@ dev/scripts/test.sh -q --tb=short tests/test_evidence.py tests/test_runtime_spli
     tests/test_planning_guards_189.py tests/test_planning_replay_189.py tests/test_brief_session_edit_handoff.py \
     tests/test_context_fit_r1.py tests/test_context_fit_r2.py tests/test_context_fit_r4.py \
     tests/test_prompt_snapshot.py tests/test_status_write_dedup.py
+```
+
+### 等待、收口和生命周期锁
+
+此处特意先运行调度测试，再运行审批锁测试。这个顺序能复现旧测试工具泄漏模拟时钟引起的证据过期错误。
+
+```sh
+dev/scripts/test.sh -q -rs --tb=short tests/test_wait_catalog.py tests/test_wait_facts.py tests/test_waiting_states.py \
+    tests/test_human_wait.py tests/test_invariant_audit.py tests/test_v18x_r_invariants.py \
+    tests/test_board_facts.py tests/test_v18x_inbox_expand.py tests/test_task_closeout.py \
+    tests/test_workflow_revision.py tests/test_dispatch_plan.py tests/test_workflow_lock_critical.py \
+    tests/api/test_awaiting_human_api.py tests/api/test_wait_facts_api.py
 ```
