@@ -296,6 +296,8 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 
 ### 2.13 v1.89.0 工作流调度与审批
 
+候选构建仍有 40 项旧名登记到期。#467 已关闭，截止版本不顺延。按[生产复核手册](migration-v1.8x.md#v189)在隔离副本验证，未通过前保留原服务。
+
 - API 保持 v1.8x，事件版本保持 2，数据库保持 schema 5。首次连接补建 workflow_schedule 及相关触发器，重启时重新检查活动工作流。调度版本只表示输入可能变化，不能当作审批或派发许可。
 - 新建工作流的高风险和不可逆决定需要人工参与。历史工作流保留原有绑定。拆分计划只在对应工作流和 Cycle 内消费依赖。
 - 旧 Step 与标准 Slice 并存时，已提交的审核门优先按标准 Slice 读取。仅有旧 Step 的历史库保留回退读取。详见[版本说明](v1.89.0-release.md)。

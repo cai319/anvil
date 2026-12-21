@@ -21,7 +21,7 @@ def group(path):
  if '/db/' in path:return 'DB'
  if '/anvil/api' in path or p.name=='schemas.py':return 'HTTP'
  return 'backend/core'
-rows=[];totals=Counter()
+rows=[];totals=Counter();nonempty=0
 with subprocess.Popen(['git','archive',rev],stdout=subprocess.PIPE) as proc:
  with tarfile.open(fileobj=proc.stdout,mode='r|') as tar:
   for file in tar:
@@ -31,10 +31,13 @@ with subprocess.Popen(['git','archive',rev],stdout=subprocess.PIPE) as proc:
    try: n=len(data.decode().splitlines()) if b'\x00' not in data else None
    except UnicodeDecodeError:n=None
    rows.append((name,g,n,len(data)))
-   if g!='-':totals[g]+=n
+   if g!='-':
+    totals[g]+=n
+    nonempty+=sum(bool(line.strip()) for line in data.decode().splitlines())
  assert proc.wait()==0
 with (out/'inventory.csv').open('w',encoding='utf-8-sig') as stream:
  writer=csv.writer(stream,lineterminator='\n');writer.writerow(['path','scope','physical_lines','bytes']);writer.writerows(rows)
 print(rev,len(rows),sum(g!='-' for _,g,_,_ in rows),sum(totals.values()))
+print("nonempty production lines",nonempty)
 print(totals.most_common())
 print(sorted([(n,name) for name,g,n,_ in rows if g!='-'],reverse=True)[:12])
