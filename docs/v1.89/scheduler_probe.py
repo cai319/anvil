@@ -22,7 +22,9 @@ def test_scheduler_probe(tmp_path, monkeypatch):
     db = connect(str(path))
     orch = FakeOrchestrator()
     sched = scheduler.Scheduler(str(path), orch, daemon=None)
-    sched._monotonic = lambda: 1.0  # stable maintenance cadence after warm-up
+    stride = float(os.environ.get("PROBE_TICK_SECONDS", "0"))
+    clock = 1.0
+    sched._monotonic = lambda: clock
     count = int(os.environ.get("PROBE_WORKFLOWS", "4"))
     approvals = int(os.environ.get("PROBE_APPROVALS", "1"))
     wids = []
@@ -43,6 +45,8 @@ def test_scheduler_probe(tmp_path, monkeypatch):
             workflow.submit_step(db, wid, "S1", role, "ready", run_id=rid)
 
         def tick():
+            nonlocal clock
+            clock += stride
             sched.tick_once()
             assert sched.last_tick_metrics["phase_failures"] == 0
             assert "advance.advance_workflows" in sched.last_phase_timings_ms
@@ -77,6 +81,7 @@ def test_scheduler_probe(tmp_path, monkeypatch):
             return record(domain, name, started)
 
         attribution = {}
+        traces = []
 
         def counted(name, fn):
             def call(*args, **kwargs):
@@ -92,9 +97,14 @@ def test_scheduler_probe(tmp_path, monkeypatch):
                 for owner, key in ((evidence_remediation, "scan_workflows"),
                                    (workflow, "advance"), (sched, "_nudge_stalled")):
                     stack.enter_context(patch.object(owner, key, counted(key, getattr(owner, key))))
-            tick()
+            for _ in range(int(os.environ.get("PROBE_TRACE_TICKS", "1"))):
+                phase_sql.clear()
+                attribution.clear()
+                statements.clear()
+                tick()
+                traces.append(dict(sql=len(statements), **attribution))
         if attribution:
-            print("SCHED_ATTRIBUTION", json.dumps(dict(sql=len(statements), **attribution)))
+            print("SCHED_ATTRIBUTION", json.dumps(traces[-1]))
         samples = []
         for _ in range(int(os.environ.get("PROBE_SAMPLES", "200"))):
             start = perf_counter_ns()
@@ -130,7 +140,8 @@ def test_scheduler_probe(tmp_path, monkeypatch):
         finally:
             saved.close()
         print("SCHED_PROBE", json.dumps(dict(
-            sql=len(statements), phase_sql=phase_sql, audited=before,
+            sql=len(statements), phase_sql=phase_sql, audited=before, traces=traces,
+            tick_seconds=stride, maintenance_seconds=sched.slow_phase_interval,
             samples_ns=samples, approval_ns=approval_ns)))
     finally:
         db.close()

@@ -11,6 +11,8 @@
 | [会话恢复](../../dev/tests/test_runs_lifecycle.py) | 审核、暂停、等待或已改派的步骤不被旧回调重启。审计失败需回滚，调用方已有事务仍可回滚。 |
 | [变更和重试](../../dev/tests/test_schedule_changes_189.py) | 变更与业务一起回滚。验证跨连接批准、并发更新、重启、重试时区、角色争用、忙锁后移和漏通知补扫。旧调度和影子对照仍逐项检查。 |
 | [调度与收口](../../dev/tests/test_dispatch_plan.py) | 重开数据库后，plan、shadow、legacy 均不重复启动当前步骤，不抢跑依赖。已投影步骤都完成时，还要核对仅存于 workflow_slices 的步骤。 |
+| [补证与预检](../../dev/tests/test_context_preflight.py) | 逐条与批量结果对照。证据撤销、候选删除、拆分计划缺失、跨任务引用、Cycle 归属错误和仅旧版投影都进入对应检查。 |
+| [停滞恢复](../../dev/tests/test_step_watchdog.py) | 仅有旧 Step、仅有 Slice 和双投影的行为一致。运行中的 Run 不唤醒，孤立步骤仍能恢复，人工等待、角色忙和唤醒上限仍生效。 |
 | [等待判定](../../dev/tests/test_wait_facts.py) | 同一次读取中复用工作流和步骤的等待证据。单步决策不阻塞兄弟步骤。人类答复后重新读取，摘要、详情均清除该等待。 |
 | [隔离](../../dev/tests/test_v18x_isolation_gate.py)和[随机执行](../../dev/tests/runtime_model/test_random_interleavings.py) | 检查 200 个 Slice 的收件箱和热上下文。随机 DAG 覆盖成功、失败、重开数据库、调度交错与重复回放。 |
 
@@ -40,7 +42,7 @@ dev/scripts/test.sh -q --tb=short tests/graph
 ```sh
 dev/scripts/test.sh -q --tb=short tests/test_schedule_changes_189.py tests/test_scheduler_module_split.py \
     tests/test_scheduler_phase_timing.py tests/test_scheduler_maintenance.py tests/test_step_lease_renewal.py \
-    tests/test_lease_outage_resilience.py tests/test_legacy_compat.py tests/test_canonical_split_plan_paths.py
+    tests/test_lease_outage_resilience.py tests/test_legacy_compat.py tests/test_canonical_split_plan_paths.py tests/test_step_watchdog.py
 dev/scripts/test.sh -q --tb=short tests/test_v18x_migrate.py tests/test_legacy_schema_snapshots.py \
     tests/test_schema_version.py tests/test_db_connection_pool.py tests/test_v18x_execution_backfill.py tests/test_schema_registry.py
 ```
@@ -54,6 +56,16 @@ PROBE_STAGE=seed old/dev/scripts/test.sh -q tests/test_schedule_upgrade_probe.py
 PROBE_STAGE=upgrade new/dev/scripts/test.sh -q tests/test_schedule_upgrade_probe.py
 PROBE_STAGE=rollback old/dev/scripts/test.sh -q tests/test_schedule_upgrade_probe.py
 PROBE_STAGE=resume new/dev/scripts/test.sh -q tests/test_schedule_upgrade_probe.py
+```
+
+### 补证和看门狗定向复跑
+
+```sh
+dev/scripts/test.sh -q --tb=short tests/test_context_preflight.py tests/test_schedule_changes_189.py \
+    tests/test_evidence_remediation.py tests/test_evidence_remediation_escalation.py \
+    tests/test_context_remediation.py tests/test_v18x_context_packet.py tests/test_context_delivery.py \
+    tests/test_legacy_compat.py tests/test_remediation_snapshot.py tests/test_step_watchdog.py \
+    tests/test_canonical_split_plan_paths.py tests/test_lease_outage_resilience.py tests/test_step_wake_budget.py
 ```
 
 ### 进程与队列
