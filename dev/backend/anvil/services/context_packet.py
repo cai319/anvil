@@ -347,6 +347,25 @@ class ForbiddenBlockIncluded(ContextPacketError):
         super().__init__(address, reason)
 
 
+class _AddressBatch:
+    """Unmodified binding facts from one workflow in one read transaction."""
+
+    def __init__(self, conn, workflow_id, task_id):
+        self.conn = conn
+        self.workflow_id = workflow_id
+        self.task_id = task_id
+        self.task = conn.execute("SELECT id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        self.workflow = conn.execute(
+            "SELECT task_id FROM workflows WHERE id=?", (workflow_id,)).fetchone()
+        self.slices = {r["slice_id"]: dict(r) for r in conn.execute(
+            "SELECT * FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
+            (workflow_id,))}
+
+    def matches(self, conn, workflow_id, task_id):
+        return (self.conn is conn and conn.in_transaction
+                and self.workflow_id == workflow_id and self.task_id == task_id)
+
+
 @dataclass(frozen=True)
 class ContextAddress:
     """稳定 Context Address（不含 attempt；attempt 只进 Run/Manifest）。"""
@@ -386,7 +405,8 @@ class ContextAddress:
             "is_entry_slice": self.is_entry_slice,
         }
 
-    def validate(self, conn: sqlite3.Connection | None = None) -> list[str]:
+    def validate(self, conn: sqlite3.Connection | None = None, *,
+                 _batch: _AddressBatch | None = None) -> list[str]:
         """完整地址 = 必填齐全 + 禁用坐标不存在 + 持久化归属一致。
 
         Pure address-shape checks always run. When ``conn`` is supplied the
@@ -444,20 +464,22 @@ class ContextAddress:
                 if getattr(self, key):
                     errors.append(f"global must not carry {key}")
         if conn is not None:
-            errors.extend(self._binding_errors(conn))
+            if _batch and not _batch.matches(conn, self.workflow_id, self.task_id):
+                _batch = None
+            errors.extend(self._binding_errors(conn, _batch))
         return errors
 
-    def _binding_errors(self, conn: sqlite3.Connection) -> list[str]:
+    def _binding_errors(self, conn: sqlite3.Connection, batch=None) -> list[str]:
         """Cross-task / cross-workflow / coordinate drift checks against DB."""
         errors: list[str] = []
         if self.task_id:
-            row = conn.execute(
+            row = batch.task if batch else conn.execute(
                 "SELECT id FROM tasks WHERE id=?", (self.task_id,)).fetchone()
             if row is None:
                 errors.append(f"task {self.task_id} not found")
         workflow_task = None
         if self.workflow_id:
-            row = conn.execute(
+            row = batch.workflow if batch else conn.execute(
                 "SELECT task_id FROM workflows WHERE id=?",
                 (self.workflow_id,)).fetchone()
             if row is None:
@@ -469,8 +491,8 @@ class ContextAddress:
                         f"workflow {self.workflow_id} belongs to task "
                         f"{workflow_task}, not {self.task_id}")
         if self.slice_id:
-            row = _slice_row(conn, workflow_id=self.workflow_id,
-                             slice_id=self.slice_id)
+            row = batch.slices.get(self.slice_id) if batch else _slice_row(
+                conn, workflow_id=self.workflow_id, slice_id=self.slice_id)
             if row is None:
                 other = conn.execute(
                     "SELECT workflow_id FROM workflow_slices WHERE slice_id=? "
@@ -955,7 +977,7 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
 
 
 def _resolve_inputs(conn, *, run_id, task_id, workflow_id, slice_id, stage,
-                    role_slug, reply_run_id, address_type
+                    role_slug, reply_run_id, address_type, batch=None
                     ) -> tuple[ContextAddress, dict | None, dict | None]:
     run = _fetch_run(conn, run_id) if run_id else None
     if run:
@@ -972,7 +994,8 @@ def _resolve_inputs(conn, *, run_id, task_id, workflow_id, slice_id, stage,
                 stage = marker_stage
     stage = str(stage or ("work" if slice_id else "")).strip()
 
-    row = _slice_row(conn, workflow_id=workflow_id, slice_id=slice_id)
+    row = (batch.slices.get(slice_id) if batch and batch.matches(conn, workflow_id, task_id)
+           else _slice_row(conn, workflow_id=workflow_id, slice_id=slice_id))
     if row is not None:
         workflow_id = workflow_id or row.get("workflow_id")
         slice_id = slice_id or row.get("slice_id")

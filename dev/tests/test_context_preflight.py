@@ -815,3 +815,91 @@ def test_large_verify_uses_bounded_sql_parameters_and_ordered_sources(conn):
         conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
     assert result["status"] == "missing_required"
     assert [r["source_slice_id"] for r in result["missing_requirements"]] == ids
+
+
+def _compare_batch(conn, wid, rows, task="T1"):
+    expected = {r["slice_id"]: preflight.preflight_slice(
+        conn, workflow_id=wid, task_id=task, **r) for r in rows}
+    trace = []
+    conn.set_trace_callback(trace.append)
+    try:
+        result = preflight.preflight_slices(conn, workflow_id=wid, task_id=task, slices=rows)
+    finally:
+        conn.set_trace_callback(None)
+    assert result == expected
+    return result, trace
+
+
+def test_batch_flat_cost_independent_of_producer_count(conn):
+    steps = [dict(id=f"P{i}", role="dev", title="输入", acceptance=["提交"],
+                  depends_on=[f"P{i-1}"] if i else []) for i in range(32)]
+    wid = wf_service.create_workflow(
+        conn, "T1", {"steps": steps}, enforce_evidence_contracts=False)["id"]
+    rows = [dict(slice_id=s["id"], role_slug="dev") for s in steps]
+    _, small = _compare_batch(conn, wid, rows[:2])
+    result, large = _compare_batch(conn, wid, rows)
+    assert all(pf["ok"] for pf in result.values())
+    assert len(large) == len(small) <= 10
+    assert not any("task_findings" in sql for sql in large)
+
+
+def test_batch_rechecks_ownership_missing_rows_and_evidence_revocation(conn):
+    wid = wf_service.create_workflow(conn, "T1", _flat_definition())["id"]
+    rows = [dict(slice_id="S1", role_slug="dev"), dict(slice_id="S2", role_slug="qa")]
+    _approve(conn, wid, "S1")
+    _shadow_evidence(conn, wid, "S1", [{"kind": "file", "ref": "reports/s1.md",
+                                       "requirement_id": "E1"}])
+    _shadow_candidate(conn, wid, "S1")
+    assert _compare_batch(conn, wid, rows)[0]["S2"]["ok"]
+    _task(conn, "T2")
+    other = wf_service.create_workflow(conn, "T2", _flat_definition())["id"]
+    for w, task in ((wid, "T2"), (other, "T1"), (wid, "absent")):
+        results, _ = _compare_batch(conn, w, rows, task)
+        assert all(r["status"] == "invalid_address" for r in results.values())
+    conn.execute("DELETE FROM agent_evidence WHERE workflow_id=?", (wid,))
+    assert _compare_batch(conn, wid, rows)[0]["S2"]["missing_requirements"]
+    conn.execute("DELETE FROM workflow_slices WHERE workflow_id=? AND slice_id='S1'", (wid,))
+    result, _ = _compare_batch(conn, wid, rows)
+    assert result["S1"]["status"] == "invalid_address"
+    assert conn.in_transaction
+    conn.rollback()
+
+
+def test_batch_preserves_cycle_identity_and_invalid_coordinate_errors(conn):
+    wf, cycles, slices = _publish_two_cycle_loop(conn)
+    rows = [dict(slice_id=sid) for cycle in slices.values() for sid in cycle.values()]
+    _compare_batch(conn, wf["id"], rows)
+    conn.execute("UPDATE cycles SET workflow_id='another' WHERE cycle_id=?",
+                 (cycles["C2"]["cycle_id"],))
+    result, _ = _compare_batch(conn, wf["id"], rows)
+    assert result[slices["C2"]["impl"]]["status"] == "invalid_address"
+
+
+def test_verifier_and_loop_never_reuse_clean_producer_scan(conn):
+    wid = wf_service.create_workflow(conn, "T1", _flat_definition())["id"]
+    _approve(conn, wid, "S1")
+    _shadow_evidence(conn, wid, "S1", [{"kind": "file", "ref": "reports/s1.md",
+                                       "requirement_id": "E1"}])
+    _shadow_candidate(conn, wid, "S1")
+    rows = [{"slice_id": "S2", "role_slug": "qa"}]
+    result, reusable = preflight.scan_slices(
+        conn, workflow_id=wid, task_id="T1", slices=rows)
+    assert result["S2"]["ok"] and not reusable
+    conn.execute("DELETE FROM candidate_versions WHERE workflow_id=?", (wid,))
+    result, reusable = preflight.scan_slices(
+        conn, workflow_id=wid, task_id="T1", slices=rows)
+    assert not reusable and "candidate_version" in result["S2"]["missing_blocks"]
+
+
+def test_entry_materials_and_split_plan_are_always_rechecked(conn):
+    wf, cycles, slices = _publish_two_cycle_loop(conn)
+    sid = slices["C1"]["impl"]
+    rows = [dict(slice_id=sid, role_slug="dev")]
+    result, reusable = preflight.scan_slices(
+        conn, workflow_id=wf["id"], task_id="T1", slices=rows)
+    assert result[sid]["ok"] and not reusable
+    conn.execute("DELETE FROM cycle_materials WHERE cycle_id=?", (cycles["C1"]["cycle_id"],))
+    conn.execute("DELETE FROM cycle_split_plans WHERE workflow_id=?", (wf["id"],))
+    result, reusable = preflight.scan_slices(
+        conn, workflow_id=wf["id"], task_id="T1", slices=rows)
+    assert not reusable and "split_plan" in result[sid]["missing_blocks"]

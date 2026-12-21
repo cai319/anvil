@@ -216,3 +216,55 @@ def test_quiet_result_cannot_hide_dynamic_waits_or_side_effects(fleet):
         summary["blocked_by_reason"] = {reason: 1}
         selector.observe(conn, row, {"plan_summary": summary})
         assert len(selector.select(conn, now)) == len(ids)
+
+
+def test_only_unchanged_flat_producers_wait_for_maintenance(fleet, monkeypatch):
+    from anvil.services import evidence_remediation as remed
+
+    conn, sched, ids = fleet
+    clock = [1.0]
+    sched._monotonic = lambda: clock[0]
+    sched.slow_phase_interval = 15
+    calls = []
+    original = remed._scan_candidates
+
+    def record(c, wid, task_id):
+        calls.append(wid)
+        return original(c, wid, task_id)
+
+    monkeypatch.setattr(remed, "_scan_candidates", record)
+    _tick(sched)
+    assert sorted(calls) == ids
+    calls.clear()
+    _tick(sched)
+    assert calls == []
+    # A graph edit invalidates only that workflow, even when the clock is frozen.
+    conn.execute("UPDATE workflow_slices SET title='updated' WHERE workflow_id=? "
+                 "AND slice_id='S2'", (ids[0],))
+    conn.commit()
+    _tick(sched)
+    assert calls == [ids[0]]
+    calls.clear()
+    clock[0] += 15
+    _tick(sched)
+    assert sorted(calls) == ids
+    calls.clear()
+    # Explicit repair requests must never depend on an in-process scheduler.
+    remed.scan_workflows(conn, workflow_ids=[ids[1]])
+    assert calls == [ids[1]]
+
+
+def test_step_failure_card_forces_reconciliation_with_no_graph_edit(fleet):
+    from anvil.services import evidence_remediation as remed
+    conn, sched, ids = fleet
+    sched._monotonic = lambda: 0
+    _tick(sched)
+    conn.execute("INSERT INTO human_todos(id,object_type,object_id,action,kind,"
+                 "created_at,updated_at,source,context) VALUES "
+                 "('card','workflow_step','test','retry','l3_ops','t','t',"
+                 "'step_failure',json_object('workflow_id',?))", (ids[0],))
+    conn.commit()
+    with patch.object(remed, "_reconcile_context_failure_cards",
+                      wraps=remed._reconcile_context_failure_cards) as check:
+        _tick(sched)
+    assert [c.args[1] for c in check.call_args_list] == [ids[0]]

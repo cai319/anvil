@@ -2687,8 +2687,9 @@ def _scan_page(conn, workflow_ids, limit, stamp):
         clauses.append("w.id IN (" + ",".join("?" for _ in ids) + ")")
         params.extend(ids)
     query = (
-        "SELECT w.id, w.task_id, w.created_at, w.rowid AS seq "
-        "FROM workflows w JOIN tasks t ON t.id=w.task_id WHERE "
+        "SELECT w.id, w.task_id, w.created_at, w.rowid AS seq, s.version "
+        "FROM workflows w JOIN tasks t ON t.id=w.task_id "
+        "LEFT JOIN workflow_schedule s ON s.workflow_id=w.id WHERE "
         + " AND ".join(clauses))
     if workflow_ids is not None:
         return conn.execute(query + " ORDER BY w.created_at,w.rowid LIMIT ?",
@@ -2736,17 +2737,17 @@ def _candidate(row):
 def _scan_candidates(conn, wid, task_id):
     units = (readiness.load_slice_units(conn, wid)
              or readiness.load_step_units(conn, wid))
-    hints = context_preflight.preflight_slices(
+    hints, clean = context_preflight.scan_slices(
         conn, workflow_id=wid, task_id=task_id,
         slices=[row for row in units if _candidate(row)])
     return [sid for sid, pf in hints.items()
-            if context_preflight.should_intercept(pf) and _all_entries(pf)]
+            if context_preflight.should_intercept(pf) and _all_entries(pf)], clean
 
 
 def scan_workflows(conn: sqlite3.Connection, *, starter=None,
                    now: str | None = None, workflow_ids=None,
                    start_attempts: bool = True,
-                   limit: int = 100) -> dict:
+                   limit: int = 100, quiet: dict | None = None) -> dict:
     """Restart-safe idempotent scan for running workflows needing remediation."""
     report: dict[str, Any] = {
         "enabled": enabled(), "started": [], "in_progress": [],
@@ -2772,12 +2773,26 @@ def scan_workflows(conn: sqlite3.Connection, *, starter=None,
         context = jloads(card[0], {})
         if isinstance(context, dict):
             reconcile.add(context.get("workflow_id"))
+    # Only retain the previous page. Active repairs and failure cards always
+    # reconcile, even when the graph is unchanged. Direct calls scan eagerly.
+    if workflow_ids is not None or not start_attempts:
+        quiet = None
+    previous = quiet.copy() if quiet is not None else {}
+    if quiet is not None:
+        quiet.clear()
     from .workflow_common import workflow_lifecycle_lock
     for raw in rows:
         wid = str(raw["id"])
         task_id = str(raw["task_id"])
+        version = raw["version"]
+        reusable = quiet is not None and version is not None and wid not in reconcile
+        if reusable and previous.get(wid) == version:
+            quiet[wid] = version
+            continue
         try:
-            candidates = _scan_candidates(conn, wid, task_id)
+            candidates, clean = _scan_candidates(conn, wid, task_id)
+            if reusable and clean:
+                quiet[wid] = version
         except Exception as exc:
             report["errors"].append({"workflow_id": wid, "error": str(exc)[:300]})
             continue
