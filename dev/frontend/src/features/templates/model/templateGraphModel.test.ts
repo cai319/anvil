@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { addLoop, blankDefinition } from "./editorModel";
 import {
   compilePersistedTemplate,
   definitionFromPersistedTemplate,
@@ -76,10 +77,10 @@ describe("Template/Meeple graph adapter", () => {
 
   it("maps Template/Meeple roots into one graph editor definition", () => {
     const { definition, mapping } = definitionFromPersistedTemplate(sampleTree());
-    expect(definition.role_slots.map((slot) => slot.key)).toEqual([
+    expect(definition.slots.map((slot) => slot.key)).toEqual([
       "meeple_lead", "meeple_auditor", "meeple_verifier",
     ]);
-    expect(definition.role_slots[0].label).toBe("审查负责人");
+    expect(definition.slots[0].label).toBe("审查负责人");
     expect(mapping).toEqual({
       meeple_lead: "scope-splitter",
       meeple_auditor: "web-game-developer",
@@ -89,14 +90,14 @@ describe("Template/Meeple graph adapter", () => {
       ["S1", "plan_slices"], ["S2", "task"], ["S3", "task"],
     ]);
     const loopStep = definition.steps[1];
-    expect(loopStep.role_slot).toBe("meeple_auditor");
+    expect(loopStep.meeple_slot).toBe("meeple_auditor");
     expect(loopStep.loop?.entry).toEqual(["拿到计划"]);
     expect(loopStep.loop?.body.map((logical) => logical.id)).toEqual([
       "audit-code", "decide",
     ]);
-    expect(loopStep.loop?.body[0].role_slot).toBe("meeple_auditor");
-    expect(loopStep.loop?.body[1].role_slot).toBe("meeple_verifier");
-    expect(definition.steps[2].reviewer_slot).toBeUndefined();
+    expect(loopStep.loop?.body[0].meeple_slot).toBe("meeple_auditor");
+    expect(loopStep.loop?.body[1].meeple_slot).toBe("meeple_verifier");
+    expect(definition.steps[2].reviewer_meeple).toBeUndefined();
     expect(definition.verification?.[0].verifier_slot).toBe("meeple_verifier");
   });
 
@@ -107,9 +108,9 @@ describe("Template/Meeple graph adapter", () => {
     definition.steps[0].acceptance = ["基线已冻结"];
     definition.steps[2].entry = ["汇总轮次开始"];
     definition.steps[2].gate = true;
-    definition.steps[2].reviewer_slot = "meeple_lead";
-    definition.role_slots[1].label = "代码审查员";
-    definition.steps[2].role_slot = "meeple_verifier";
+    definition.steps[2].reviewer_meeple = "meeple_lead";
+    definition.slots[1].label = "代码审查员";
+    definition.steps[2].meeple_slot = "meeple_verifier";
     definition.steps[1].loop!.body = definition.steps[1].loop!.body
       .filter((logical) => logical.id === "decide")
       .map((logical) => ({ ...logical, title: "最终分片决策" }));
@@ -160,12 +161,12 @@ describe("Template/Meeple graph adapter", () => {
   it("normalizes newly added Meeple slots and keeps templates free of draft bindings", () => {
     const original = sampleTree();
     const { definition, mapping } = definitionFromPersistedTemplate(original);
-    definition.role_slots.push({
+    definition.slots.push({
       key: "role_sec-tester", label: "安全测试", role: "sec-tester",
-      bound_role: "sec-tester",
+      defaultRole: "sec-tester",
     });
     mapping["role_sec-tester"] = "sec-tester";
-    definition.steps[0].role_slot = "role_sec-tester";
+    definition.steps[0].meeple_slot = "role_sec-tester";
 
     const draft = compilePersistedTemplate(definition, mapping, original, { forDraft: true });
     expect((draft.meeple_slots as Array<{ meeple_key: string }>).map((s) => s.meeple_key))
@@ -183,4 +184,24 @@ describe("Template/Meeple graph adapter", () => {
       .find((slot) => slot.meeple_key === "meeple_sec_tester")?.default_role)
       .toBe("sec-tester");
   });
+});
+
+it("reuses canonical slots after a v2 save and reload when adding a second loop", () => {
+  const saved = compilePersistedTemplate(addLoop(blankDefinition()), {}, {});
+  const { definition, mapping } = definitionFromPersistedTemplate(saved);
+  const updated = compilePersistedTemplate(addLoop(definition), mapping, saved);
+  const keys = (updated.meeple_slots as { meeple_key: string }[]).map(s => s.meeple_key);
+  expect(keys).toEqual(["meeple_executor", "meeple_verifier", "meeple_decider"]);
+  const [producer, ...loops] = updated.steps as Record<string, unknown>[];
+  expect(loops).toHaveLength(2);
+  for (const loop of loops) {
+    expect(loop.split_plan_producer_step_id).toBe(producer.step_id);
+    expect(loop.depends_on).toEqual([producer.step_id]);
+  }
+});
+
+it("does not misread concrete loop bodies as v2 slot references", () => {
+  expect(isPersistedTemplateRoot({
+    steps: [{ id: "review", loop: { body: [{ id: "check", role: "tester" }] } }],
+  })).toBe(false);
 });

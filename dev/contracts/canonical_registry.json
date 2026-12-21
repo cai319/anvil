@@ -590,51 +590,9 @@
         {
           "surface": "frontend",
           "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/components/workflowTemplates/WorkflowInspector.tsx"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/hooks/useWorkflowTemplatesWorkspace.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/workflowView.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/editorModel.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slots",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/templateDiff.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slots",
           "path": "frontend/src/features/templates/model/templateWording.ts",
           "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
           "remove_in": "n/a (legacy vocabulary display)"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slots",
-          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
         }
       ]
     },
@@ -651,44 +609,9 @@
         {
           "surface": "frontend",
           "name": "role_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/components/workflowTemplates/WorkflowInspector.tsx"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/workflowView.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/editorModel.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/templateDiff.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slot",
           "path": "frontend/src/features/templates/model/templateWording.ts",
           "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
           "remove_in": "n/a (legacy vocabulary display)"
-        },
-        {
-          "surface": "frontend",
-          "name": "role_slot",
-          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
         }
       ]
     },
@@ -728,23 +651,9 @@
         {
           "surface": "frontend",
           "name": "bound_role",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/components/workflowTemplates/WorkflowInspector.tsx"
-        },
-        {
-          "surface": "frontend",
-          "name": "bound_role",
           "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
           "remove_in": "#467",
           "path": "frontend/src/features/templates/model/templateGraphModel.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "bound_role",
-          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/hooks/useWorkflowTemplatesWorkspace.ts"
         }
       ]
     },
@@ -757,34 +666,6 @@
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
           "remove_in": "#467",
           "path": "frontend/src/features/templates/api/workflowTemplates.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "reviewer_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/components/workflowTemplates/WorkflowInspector.tsx"
-        },
-        {
-          "surface": "frontend",
-          "name": "reviewer_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/editorModel.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "reviewer_slot",
-          "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop; residual after #494, due 1.89.0",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/templateDiff.ts"
-        },
-        {
-          "surface": "frontend",
-          "name": "reviewer_slot",
-          "reason": "legacy name in the persisted template compatibility bridge; the graphical editor reads and converts legacy template fields without emitting them on canonical surfaces; removal tracked for post-1.8 drop",
-          "remove_in": "#467",
-          "path": "frontend/src/features/templates/model/templateGraphModel.ts"
         }
       ]
     },
@@ -903,6 +784,13 @@
           "path": "backend/anvil/public_contract.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
           "remove_in": "n/a (non-emitting boundary guard)"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "path": "frontend/src/testUtils.ts",
+          "reason": "test-only helper maps legacy test fixture aliases to canonical fields; names are never emitted",
+          "remove_in": "n/a (test helper)"
         },
         {
           "surface": "frontend",

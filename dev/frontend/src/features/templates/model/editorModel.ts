@@ -25,7 +25,7 @@ const DEFAULT_SLOTS: TemplateRoleSlot[] = [
 ];
 
 export function blankDefinition(): WorkflowTemplateDefinition {
-  return { schema_version: 1, role_slots: [], steps: [] };
+  return { slots: [], steps: [] };
 }
 
 export function cloneDefinition(definition: WorkflowTemplateDefinition): WorkflowTemplateDefinition {
@@ -87,17 +87,17 @@ function byId(definition: WorkflowTemplateDefinition, id: string) {
 export function usedSlots(definition: WorkflowTemplateDefinition): string[] {
   const out = new Set<string>();
   for (const step of definition.steps || []) {
-    if (step.role_slot) out.add(step.role_slot);
-    if (step.reviewer_slot) out.add(step.reviewer_slot);
+    if (step.meeple_slot) out.add(step.meeple_slot);
+    if (step.reviewer_meeple) out.add(step.reviewer_meeple);
     for (const logical of step.loop?.body || []) {
-      if (logical.role_slot) out.add(logical.role_slot);
+      if (logical.meeple_slot) out.add(logical.meeple_slot);
     }
   }
   const loop = definition.loop;
   if (loop) {
     for (const key of LOOP_PHASE_ORDER) {
       const spec = loop[key];
-      if (spec?.role_slot) out.add(spec.role_slot);
+      if (spec?.meeple_slot) out.add(spec.meeple_slot);
     }
   }
   for (const item of definition.verification || []) {
@@ -111,8 +111,8 @@ const LOOP_PHASE_ORDER = ["scope", "execute", "verify", "fix", "verify2", "decid
 export function addStep(definition: WorkflowTemplateDefinition,
                         kind: TemplateStep["kind"] = "task"): WorkflowTemplateDefinition {
   const next = cloneDefinition(definition);
-  if (!next.role_slots.length) {
-    next.role_slots = [{ key: "role_executor", label: "执行者", role: "executor",
+  if (!next.slots.length) {
+    next.slots = [{ key: "role_executor", label: "执行者", role: "executor",
       suggested_roles: ["developer"] }];
   }
   const prefix = kind === "decision" ? "D" : kind === "plan_slices" ? "P" : "S";
@@ -122,7 +122,7 @@ export function addStep(definition: WorkflowTemplateDefinition,
   next.steps.push({
     id,
     title: kind === "decision" ? "新增决策" : kind === "plan_slices" ? "新增切片计划" : "新增步骤",
-    role_slot: next.role_slots[0]?.key || "role_executor",
+    meeple_slot: next.slots[0]?.key || "role_executor",
     kind,
     depends_on: [],
     acceptance: [],
@@ -133,39 +133,37 @@ export function addStep(definition: WorkflowTemplateDefinition,
 export function addLoop(definition: WorkflowTemplateDefinition): WorkflowTemplateDefinition {
   let next = cloneDefinition(definition);
   // Loop 需要可区分的执行/验证/决策 Meeple；缺什么补什么，避免默认生成非法模板。
-  next.role_slots = [...next.role_slots];
-  for (const slot of DEFAULT_SLOTS) {
-    if (!next.role_slots.some((item) => item.key === slot.key)) {
-      next.role_slots.push({ ...slot });
-    }
-  }
-  const slots = next.role_slots;
-  const executor = slots.find((slot) => roleNameOf(slot) === "executor")!.key;
-  const verifier = slots.find((slot) => roleNameOf(slot) === "verifier")!.key;
-  const decider = slots.find((slot) => roleNameOf(slot) === "decider")!.key;
+  const [executor, verifier, decider] = DEFAULT_SLOTS.map((slot) => {
+    const existing = next.slots.find((item) =>
+      item.key === slot.key || item.key === `meeple_${slot.role}`);
+    if (existing) return existing.key;
+    next.slots.push({ ...slot });
+    return slot.key;
+  });
   // Split Plan producer 是前置规划环节，不是 Loop Step；没有时先补一个。
   let producer = next.steps.find((step) => step.kind === "plan_slices");
   if (!producer) {
     next = addStep(next, "plan_slices");
     producer = next.steps[next.steps.length - 1];
     producer.title = "切片计划";
-    producer.role_slot = decider;
+    producer.meeple_slot = decider;
   }
   // Loop Step 定义循环工作本身：kind 仍是 task，循环语义由 step.loop 表达。
   next = addStep(next, "task");
   const loopStep = next.steps[next.steps.length - 1];
   loopStep.title = "循环步骤";
-  loopStep.role_slot = decider;
+  loopStep.meeple_slot = decider;
+  loopStep.depends_on = [producer.id];
   loopStep.loop = {
     kind: "delivery",
     cycles: { from_step: producer.id },
     body: [
-      { id: `${loopStep.id}-scope`, title: "切片范围确认", role_slot: decider, kind: "task" },
-      { id: `${loopStep.id}-execute`, title: "切片执行", role_slot: executor, kind: "task" },
-      { id: `${loopStep.id}-verify`, title: "独立验证", role_slot: verifier, kind: "task" },
-      { id: `${loopStep.id}-fix`, title: "修复与补证", role_slot: executor, kind: "task" },
-      { id: `${loopStep.id}-verify2`, title: "复验", role_slot: verifier, kind: "task" },
-      { id: `${loopStep.id}-decide`, title: "切片决策", role_slot: decider, kind: "task" },
+      { id: `${loopStep.id}-scope`, title: "切片范围确认", meeple_slot: decider, kind: "task" },
+      { id: `${loopStep.id}-execute`, title: "切片执行", meeple_slot: executor, kind: "task" },
+      { id: `${loopStep.id}-verify`, title: "独立验证", meeple_slot: verifier, kind: "task" },
+      { id: `${loopStep.id}-fix`, title: "修复与补证", meeple_slot: executor, kind: "task" },
+      { id: `${loopStep.id}-verify2`, title: "复验", meeple_slot: verifier, kind: "task" },
+      { id: `${loopStep.id}-decide`, title: "切片决策", meeple_slot: decider, kind: "task" },
     ],
   };
   return next;
@@ -290,7 +288,7 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
     const step: TemplateStep = {
       id: String(raw.id || ""),
       title: String(raw.title || ""),
-      role_slot: role ? addSlot(role, `role_${role.replace(/[^A-Za-z0-9_-]/g, "_")}`) : "",
+      meeple_slot: role ? addSlot(role, `role_${role.replace(/[^A-Za-z0-9_-]/g, "_")}`) : "",
       kind: (raw.kind as TemplateStep["kind"]) || "task",
       depends_on: (raw.depends_on as string[]) || [],
       instructions: raw.instructions ? String(raw.instructions) : undefined,
@@ -304,7 +302,7 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
         ? (raw.brief_refs as (string | number)[]) : undefined,
       subagent_hint: raw.subagent_hint === true,
     };
-    if (reviewer) step.reviewer_slot = addSlot(reviewer, `reviewer_${reviewer}`);
+    if (reviewer) step.reviewer_meeple = addSlot(reviewer, `reviewer_${reviewer}`);
     const stepLoop = raw.loop as Record<string, unknown> | undefined;
     if (stepLoop && Array.isArray(stepLoop.body)) {
       const body = (stepLoop.body as Record<string, unknown>[]).map((rawLogical) => {
@@ -316,7 +314,7 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
           ...rest,
           id: String(rawLogical.id || rawLogical.logical_step_id || ""),
           title: rawLogical.title ? String(rawLogical.title) : undefined,
-          role_slot: logicalRole
+          meeple_slot: logicalRole
             ? addSlot(logicalRole, `logical_${logicalRole}`) : "",
           brief_refs: Array.isArray(rawLogical.brief_refs)
             ? (rawLogical.brief_refs as (string | number)[]) : undefined,
@@ -334,7 +332,7 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
           const spec = rawLoop[name] as Record<string, unknown> | undefined;
           if (!spec) return [];
           return [[name, {
-            role_slot: loopSlots.get(name) || "",
+            meeple_slot: loopSlots.get(name) || "",
             title: spec.title ? String(spec.title) : undefined,
             instructions: spec.instructions ? String(spec.instructions) : undefined,
             entry: (spec.entry as string[]) || [],
@@ -356,8 +354,7 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
     };
   }) || [];
   const definition: WorkflowTemplateDefinition = {
-    schema_version: 1,
-    role_slots: slots,
+    slots,
     steps,
     feedback_rules: (concrete.feedback_rules as string[]) || [],
     verification,
@@ -376,24 +373,24 @@ export function compileTemplate(definition: WorkflowTemplateDefinition,
   const missing = usedSlots(definition).filter((key) => !roleMapping[key]);
   if (missing.length) throw new Error(`Meeple未映射：${missing.join("、")}`);
   const compiled = JSON.parse(JSON.stringify(definition)) as Record<string, unknown>;
-  delete compiled.role_slots;
+  delete compiled.slots;
   delete compiled.schema_version;
   const steps = (compiled.steps as Record<string, unknown>[]) || [];
   for (const step of steps) {
-    const roleSlot = String(step.role_slot || "");
-    delete step.role_slot;
+    const roleSlot = String(step.meeple_slot || "");
+    delete step.meeple_slot;
     if (roleSlot) step.role = roleMapping[roleSlot];
-    const reviewerSlot = String(step.reviewer_slot || "");
-    delete step.reviewer_slot;
+    const reviewerSlot = String(step.reviewer_meeple || "");
+    delete step.reviewer_meeple;
     if (reviewerSlot) step.reviewer = roleMapping[reviewerSlot];
     const stepLoop = step.loop as Record<string, unknown> | undefined;
     if (stepLoop && Array.isArray(stepLoop.body)) {
       step.loop = {
         ...stepLoop,
         body: (stepLoop.body as Record<string, unknown>[]).map((logical) => {
-          const logicalSlot = String(logical.role_slot || "");
+          const logicalSlot = String(logical.meeple_slot || "");
           const nextLogical = { ...logical };
-          delete nextLogical.role_slot;
+          delete nextLogical.meeple_slot;
           if (logicalSlot) nextLogical.role = roleMapping[logicalSlot];
           return nextLogical;
         }),
@@ -405,8 +402,8 @@ export function compileTemplate(definition: WorkflowTemplateDefinition,
     for (const name of ["scope", "execute", "verify", "fix", "verify2", "decide"]) {
       const spec = loop[name];
       if (!spec) continue;
-      const slot = String(spec.role_slot || "");
-      delete spec.role_slot;
+      const slot = String(spec.meeple_slot || "");
+      delete spec.meeple_slot;
       if (slot) spec.role = roleMapping[slot];
     }
   }
@@ -433,19 +430,19 @@ export function compileTemplate(definition: WorkflowTemplateDefinition,
 export function renameMeepleKey(definition: WorkflowTemplateDefinition,
                                 oldKey: string, newKey: string): WorkflowTemplateDefinition {
   const next = cloneDefinition(definition);
-  const slot = next.role_slots.find((item) => item.key === oldKey);
+  const slot = next.slots.find((item) => item.key === oldKey);
   if (slot) slot.key = newKey;
   for (const step of next.steps || []) {
-    if (step.role_slot === oldKey) step.role_slot = newKey;
-    if (step.reviewer_slot === oldKey) step.reviewer_slot = newKey;
+    if (step.meeple_slot === oldKey) step.meeple_slot = newKey;
+    if (step.reviewer_meeple === oldKey) step.reviewer_meeple = newKey;
     for (const logical of step.loop?.body || []) {
-      if (logical.role_slot === oldKey) logical.role_slot = newKey;
+      if (logical.meeple_slot === oldKey) logical.meeple_slot = newKey;
     }
   }
   if (next.loop) {
     for (const phase of ["scope", "execute", "verify", "fix", "verify2", "decide"] as const) {
       const spec = next.loop[phase];
-      if (spec?.role_slot === oldKey) spec.role_slot = newKey;
+      if (spec?.meeple_slot === oldKey) spec.meeple_slot = newKey;
     }
   }
   for (const item of next.verification || []) {

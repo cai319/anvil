@@ -50,7 +50,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
   const [meepleLabelInput, setMeepleLabelInput] = useState("");
   const [meepleRoleInput, setMeepleRoleInput] = useState("");
   const [meepleError, setMeepleError] = useState<string | null>(null);
-  const slots = definition.role_slots || [];
+  const slots = definition.slots || [];
   const used = usedSlots(definition);
   const edgeData = selectedEdge?.data as { kind?: string; source?: string; target?: string } | undefined;
   const isRejectEdge = edgeData?.kind === "reject";
@@ -117,7 +117,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
     const logical: TemplateStepLogical = {
       id: `${step.id}-l${n}`,
       title: "新增 Logical Step",
-      role_slot: step.role_slot || slots[0]?.key || "",
+      meeple_slot: step.meeple_slot || slots[0]?.key || "",
       kind: "task",
     };
     step.loop = { ...(step.loop || {}), body: [...body, logical] };
@@ -201,7 +201,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                     placeholder="Meeple 名称"
                     onChange={(e) => {
                       const next = cloneDefinition(definition);
-                      const target = next.role_slots.find((item) => item.key === slot.key);
+                      const target = next.slots.find((item) => item.key === slot.key);
                       if (target) target.label = e.target.value;
                       ws.changeDefinition(next);
                     }} />
@@ -209,19 +209,19 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                 {!draftSource && (
                   <label className="wft-slot-field">
                     <span>默认角色（套用模板时建议）</span>
-                    <select value={slot.bound_role || ""}
+                    <select value={slot.defaultRole || ""}
                       title="套用模板时作为 Cindy 的绑定建议；最终绑定由工作流层 meeple_role_binding 决定"
                       onChange={(e) => {
                         const next = cloneDefinition(definition);
-                        const target = next.role_slots.find((item) => item.key === slot.key);
-                        if (target) target.bound_role = e.target.value || null;
+                        const target = next.slots.find((item) => item.key === slot.key);
+                        if (target) target.defaultRole = e.target.value || null;
                         ws.changeDefinition(next);
                       }}>
                       <option value="">不绑定（由 Cindy 匹配）</option>
-                      {slot.bound_role && !roles.some(
-                        (role) => role.enabled && role.slug === slot.bound_role,
+                      {slot.defaultRole && !roles.some(
+                        (role) => role.enabled && role.slug === slot.defaultRole,
                       ) && (
-                        <option value={slot.bound_role}>{slot.bound_role}（不可用）</option>
+                        <option value={slot.defaultRole}>{slot.defaultRole}（不可用）</option>
                       )}
                       {roles.filter((role) => role.enabled).map((role) => (
                         <option key={role.slug} value={role.slug}>
@@ -338,7 +338,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
               )}
             </div>
             <div className="field"><span>{STEP_MEEPLE_LABEL}</span>
-              <select value={selectedStep.role_slot} onChange={(e) => updateStep({ role_slot: e.target.value })}>
+              <select value={selectedStep.meeple_slot} onChange={(e) => updateStep({ meeple_slot: e.target.value })}>
                 {slots.map((slot) => <option key={slot.key} value={slot.key}>{meepleDisplayLabel(slot)} · {meepleDisplayKey(slot.key)}</option>)}
               </select>
             </div>
@@ -356,7 +356,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
             {" "}允许运行时只读子代理（hint；运行时不支持时服务端自动降级）</label>
           {selectedStep.gate && (
             <div className="field"><span>审核人 Meeple</span>
-              <select value={selectedStep.reviewer_slot || ""} onChange={(e) => updateStep({ reviewer_slot: e.target.value || null })}>
+              <select value={selectedStep.reviewer_meeple || ""} onChange={(e) => updateStep({ reviewer_meeple: e.target.value || null })}>
                 <option value="">未指定</option>
                 {slots.map((slot) => <option key={slot.key} value={slot.key}>{meepleDisplayLabel(slot)} · {meepleDisplayKey(slot.key)}</option>)}
               </select>
@@ -505,8 +505,8 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                   onChange={(e) => updateStepLogical(logical.id, { title: e.target.value })} />
               </div>
               <div className="field"><span>Meeple</span>
-                <select value={logical.role_slot}
-                  onChange={(e) => updateStepLogical(logical.id, { role_slot: e.target.value })}>
+                <select value={logical.meeple_slot}
+                  onChange={(e) => updateStepLogical(logical.id, { meeple_slot: e.target.value })}>
                   {slots.map((slot) => (
                     <option key={slot.key} value={slot.key}>{meepleDisplayLabel(slot)} · {meepleDisplayKey(slot.key)}</option>
                   ))}
@@ -547,7 +547,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                   <input value={spec.title || ""} onChange={(e) => updateLoopPhase(phase, { title: e.target.value })} />
                 </div>
                 <div className="field"><span>{LOOP_MEEPLE_LABEL}</span>
-                  <select value={spec.role_slot} onChange={(e) => updateLoopPhase(phase, { role_slot: e.target.value })}>
+                  <select value={spec.meeple_slot} onChange={(e) => updateLoopPhase(phase, { meeple_slot: e.target.value })}>
                     {slots.map((slot) => <option key={slot.key} value={slot.key}>{meepleDisplayLabel(slot)} · {meepleDisplayKey(slot.key)}</option>)}
                   </select>
                 </div>

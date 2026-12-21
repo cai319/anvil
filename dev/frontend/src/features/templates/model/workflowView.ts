@@ -78,7 +78,7 @@ export function makeNodes(definition: WorkflowTemplateDefinition,
       selected: step.id === selectedId,
       data: {
         step,
-        slotLabel: slotLabel(definition.role_slots || [], step.role_slot),
+        slotLabel: slotLabel(definition.slots || [], step.meeple_slot),
         loop: Boolean(step.loop?.body?.length)
           || (step.kind === "plan_slices" && definition.loop?.from === step.id),
         errors: nodeIssues.filter((issue) => issue.severity === "error").map((issue) => issue.message),

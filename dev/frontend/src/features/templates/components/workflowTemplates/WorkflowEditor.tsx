@@ -93,9 +93,12 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
               ? "草案模式"
               : ws.archived
                 ? "已归档 · 只读"
-                : ws.dirty ? "未保存" : ws.template?.published_version ? `已发布 v${ws.template.published_version}` : "草稿"}
+                : ws.legacy ? "v1 · 只读" : ws.dirty ? "未保存" : ws.template?.published_version ? `已发布 v${ws.template.published_version}` : "草稿"}
           </span>
           <span className="wft-toolbar-spacer" />
+          {ws.legacy && !ws.archived && (
+            <button className="primary small" onClick={ws.migrateLegacy} disabled={ws.busy}>迁移到 v2</button>
+          )}
           <button className="small" onClick={ws.onSave} disabled={!ws.editable || ws.busy}>
             {ws.draftSource ? "保存草案" : "保存草稿"}
           </button>
@@ -135,6 +138,7 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
         <p className="muted wft-canvas-hint">
           {ws.archived
             ? "该模板已归档，当前为只读视图；可在右上角删除模板。"
+            : ws.legacy ? "旧版模板可预览，迁移到 v2 草稿后可编辑。已发布版本不变。"
             : "拖节点右侧锚点到目标左侧锚点新建依赖；单击连线选中，按 Delete/Backspace 或使用右侧检查器删除；拖动选中连线的端点可改接。橙色虚线是决策节点的打回边。"}
         </p>
       )}
