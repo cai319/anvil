@@ -45,6 +45,25 @@ export function slotLabel(slots: TemplateRoleSlot[], key?: string | null): strin
   return key ? meepleDisplayKey(key) : "未设置";
 }
 
+/** Fit a complete plan where readable. Otherwise start at the first step,
+ * with room for following columns instead of centering a single node. */
+export function templateViewport(nodes: Pick<FlowNode, "position">[], width: number, height: number) {
+  if (!nodes.length || !width || !height) return { x: 20, y: 20, zoom: 1 };
+  const xs = nodes.map(n => n.position.x);
+  const ys = nodes.map(n => n.position.y);
+  const left = Math.min(...xs), top = Math.min(...ys);
+  const w = Math.max(...xs) - left + 240;
+  const h = Math.max(...ys) - top + 152;
+  const pad = Math.min(32, width * 0.06);
+  const zoom = Math.max(1, Math.min(1.5, (width - pad * 2) / w, (height - pad * 2) / h));
+  const first = nodes[0].position;
+  return {
+    zoom,
+    x: w * zoom <= width ? (width - w * zoom) / 2 - left * zoom : pad - first.x * zoom,
+    y: height / 2 - (h * zoom <= height ? top + h / 2 : first.y + 76) * zoom,
+  };
+}
+
 export function makeNodes(definition: WorkflowTemplateDefinition,
                           layout: TemplateLayout,
                           selectedId: string | null,
@@ -59,7 +78,7 @@ export function makeNodes(definition: WorkflowTemplateDefinition,
       selected: step.id === selectedId,
       data: {
         step,
-        slotLabel: slotLabel(definition.role_slots || [], step.role_slot),
+        slotLabel: slotLabel(definition.slots || [], step.meeple_slot),
         loop: Boolean(step.loop?.body?.length)
           || (step.kind === "plan_slices" && definition.loop?.from === step.id),
         errors: nodeIssues.filter((issue) => issue.severity === "error").map((issue) => issue.message),

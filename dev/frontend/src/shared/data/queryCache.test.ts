@@ -439,3 +439,25 @@ describe("queryFetch abort handling (#490)", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });
+
+it("isolates query values that contain key delimiters while deduplicating exact requests", async () => {
+  const single = queryKeys.taskPage({ tag: "review:limit=50" });
+  const paged = queryKeys.taskPage({ tag: "review", limit: 50 });
+  const requests = [single, paged, paged].map(key => queryFetch(key, async () => key));
+  expect(new Set(await Promise.all(requests)).size).toBe(2);
+  expect(getQueryCacheStats().network).toBe(2);
+  expect(queryKeys.executionSlices("T", "W", { cycle_id: "C&slice_id=S" }))
+    .not.toBe(queryKeys.executionSlices("T", "W", { cycle_id: "C", slice_id: "S" }));
+  expect(queryKeys.taskTimeline("T", { cursor: "old:after=new" }))
+    .not.toBe(queryKeys.taskTimeline("T", { cursor: "old", after_id: "new" }));
+});
+
+it("invalidates only the owning task even when another id shares its colon prefix", async () => {
+  const first = queryKeys.taskRuns("op");
+  const second = queryKeys.taskRuns("op:two");
+  await Promise.all([first, second].map(key => queryFetch(key, async () => key)));
+  invalidateForEvent("task", { task_id: "op" });
+  expect(peekQuery(second)).toBe(second);
+  invalidateForEvent("task", { task_id: "op:two" });
+  expect(peekQuery(second)).toBeUndefined();
+});

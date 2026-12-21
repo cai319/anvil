@@ -539,6 +539,24 @@ def test_reconcile_report_contains_counts_relationships_and_digest(tmp_path):
         conn.close()
 
 
+def test_reconcile_checks_schedule_owners_across_token_regeneration(tmp_path):
+    source = _seed_v4(tmp_path / "v4.db")
+    target = tmp_path / "v5.db"
+    summary = db.migrate_offline(str(source), str(target), reconcile=True)
+    digest = summary["reconciliation"]["row_digests"]["workflow_schedule"]
+    assert digest["ok"] and digest["columns"] == ["workflow_id"]
+    conn = sqlite3.connect(str(target))
+    try:
+        conn.execute("UPDATE workflow_schedule SET workflow_id='wrong'")
+        conn.commit()
+    finally:
+        conn.close()
+    result = db.migrate_offline(str(source), str(target), reconcile=True)
+    assert not result["ok"]
+    assert any(m["table"] == "workflow_schedule" and m["kind"] == "row_digest"
+               for m in result["reconciliation"]["mismatches"])
+
+
 def test_reconcile_fails_closed_on_tampered_target(tmp_path):
     source = _seed_v4(tmp_path / "v4.db")
     target = tmp_path / "v5.db"

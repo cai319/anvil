@@ -85,7 +85,7 @@
   --fs-control-sm: clamp(12px, 0.15vw + 8.4px, 13px);
   /* 任务卡：列表密度高于正文，标题与辅助信息分开取档。 */
   --fs-card-title: clamp(13.5px, 0.3vw + 9.2px, 17px);
-  --fs-card-meta: clamp(11px, 0.12vw + 8.8px, 13.5px);
+  --fs-card-meta: clamp(12px, 0.12vw + 8.8px, 13.5px);
   /* 记录列表里的长正文：比普通正文略小，避免长内容喧宾夺主。 */
   --fs-record: clamp(14px, 0.32vw + 9.4px, 22px);
   --fs-h2: clamp(18px, 0.42vw + 12px, 28px);

@@ -669,3 +669,26 @@ def test_wake_enqueue_updates_pending_note(env):
     assert first == second
     rows = conn.execute("SELECT note FROM wake_requests WHERE id=?", (first,)).fetchall()
     assert len(rows) == 1 and "第二次" in rows[0]["note"]
+
+
+def test_watchdog_one_read_for_ineligible_runs(env):
+    conn, sched, orch, wid = env
+    conn.execute("UPDATE runs SET status='running' WHERE id='R1'")
+    conn.commit()
+    trace = []
+    conn.set_trace_callback(trace.append)
+    try:
+        sched._nudge_stalled(conn)
+    finally:
+        conn.set_trace_callback(None)
+    assert not orch.pumped
+    assert len(trace) == 1
+
+
+@pytest.mark.parametrize("absent", ["workflow_steps", "workflow_slices"])
+def test_watchdog_accepts_a_single_projection(env, absent):
+    conn, sched, orch, wid = env
+    conn.execute(f"DELETE FROM {absent} WHERE workflow_id=?", (wid,))
+    conn.commit()
+    sched._nudge_stalled(conn)
+    assert orch.pumped == [("R1", "resume")]

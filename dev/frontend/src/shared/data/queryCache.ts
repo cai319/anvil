@@ -93,17 +93,25 @@ export interface ExecutionQueryParams {
   offset?: number;
 }
 
-function executionParamsSuffix(params?: ExecutionQueryParams): string {
-  if (!params) return "";
+// Values are opaque. Colons delimit invalidation scopes and ampersands
+// delimit execution filters, so neither can appear unescaped inside a value.
+function part(value: string | number): string {
+  return encodeURIComponent(value);
+}
+
+function filters<T extends object>(params: T, keys: readonly (keyof T)[], separator = ":") {
   const parts: string[] = [];
-  for (const key of [
-    "cycle_id", "slice_id", "loop_item_id", "status", "limit", "offset",
-  ] as const) {
+  for (const key of keys) {
     const value = params[key];
-    if (value === undefined || value === null || value === "") continue;
-    parts.push(`${key}=${String(value)}`);
+    if (value == null || value === "" || value === false) continue;
+    const name = String(key).replace(/^(workspace|parent|after)_id$/, "$1");
+    parts.push(value === true ? name : `${name}=${part(String(value))}`);
   }
-  return parts.length ? `:${parts.join("&")}` : "";
+  return parts.length ? ":" + parts.join(separator) : "";
+}
+
+function executionParamsSuffix(params: ExecutionQueryParams = {}) {
+  return filters(params, ["cycle_id", "slice_id", "loop_item_id", "status", "limit", "offset"], "&");
 }
 
 /** Explicit key builders. Keep every shared list's key here. */
@@ -111,66 +119,44 @@ export const queryKeys = {
   roles: (opts?: { includeDeleted?: boolean }): QueryKey =>
     opts?.includeDeleted ? "roles:include_deleted" : "roles",
   roleRuntimes: (): QueryKey => "roles:runtime",
-  tasks: (params: TaskQueryParams = {}): QueryKey => {
-    const parts = ["tasks"];
-    if (params.workspace_id) parts.push(`workspace=${params.workspace_id}`);
-    if (params.parent_id) parts.push(`parent=${params.parent_id}`);
-    if (params.status) parts.push(`status=${params.status}`);
-    if (params.include_archived) parts.push("include_archived");
-    if (params.archived_only) parts.push("archived_only");
-    return parts.join(":");
-  },
-  taskPage: (params: TaskPageQueryParams = {}): QueryKey => {
-    const parts = ["tasks", "page"];
-    if (params.scope) parts.push(`scope=${params.scope}`);
-    if (params.status) parts.push(`status=${params.status}`);
-    if (params.workspace_id) parts.push(`workspace=${params.workspace_id}`);
-    if (params.parent_id) parts.push(`parent=${params.parent_id}`);
-    if (params.assignee) parts.push(`assignee=${params.assignee}`);
-    if (params.type) parts.push(`type=${params.type}`);
-    if (params.tag) parts.push(`tag=${params.tag}`);
-    if (params.include_archived) parts.push("include_archived");
-    if (params.archived_only) parts.push("archived_only");
-    if (params.limit != null) parts.push(`limit=${params.limit}`);
-    if (params.cursor) parts.push(`cursor=${params.cursor}`);
-    return parts.join(":");
-  },
-  taskTimeline: (taskId: string, params: TaskTimelineQueryParams = {}): QueryKey => {
-    const parts = ["task", taskId, "timeline"];
-    if (params.limit != null) parts.push(`limit=${params.limit}`);
-    if (params.cursor) parts.push(`cursor=${params.cursor}`);
-    if (params.after_id) parts.push(`after=${params.after_id}`);
-    return parts.join(":");
-  },
-  taskRuns: (taskId: string): QueryKey => `task:${taskId}:runs`,
-  taskWorkflowSummary: (taskId: string): QueryKey => `task:${taskId}:workflow-summary`,
-  taskWorkflowDetail: (taskId: string): QueryKey => `task:${taskId}:workflow-detail`,
-  taskWorkflowHistory: (taskId: string): QueryKey => `task:${taskId}:workflow-history`,
-  taskLeases: (taskId: string): QueryKey => `task:${taskId}:leases`,
-  taskRoleStates: (taskId: string): QueryKey => `task:${taskId}:role-states`,
+  tasks: (params: TaskQueryParams = {}): QueryKey =>
+    "tasks" + filters(params, ["workspace_id", "parent_id", "status", "include_archived", "archived_only"]),
+  taskPage: (params: TaskPageQueryParams = {}): QueryKey =>
+    "tasks:page" + filters(params, [
+      "scope", "status", "workspace_id", "parent_id", "assignee", "type", "tag",
+      "include_archived", "archived_only", "limit", "cursor",
+    ]),
+  taskTimeline: (taskId: string, params: TaskTimelineQueryParams = {}): QueryKey =>
+    `task:${part(taskId)}:timeline` + filters(params, ["limit", "cursor", "after_id"]),
+  taskRuns: (taskId: string): QueryKey => `task:${part(taskId)}:runs`,
+  taskWorkflowSummary: (taskId: string): QueryKey => `task:${part(taskId)}:workflow-summary`,
+  taskWorkflowDetail: (taskId: string): QueryKey => `task:${part(taskId)}:workflow-detail`,
+  taskWorkflowHistory: (taskId: string): QueryKey => `task:${part(taskId)}:workflow-history`,
+  taskLeases: (taskId: string): QueryKey => `task:${part(taskId)}:leases`,
+  taskRoleStates: (taskId: string): QueryKey => `task:${part(taskId)}:role-states`,
   workflowDetail: (taskId: string, workflowId: string): QueryKey =>
-    `task:${taskId}:workflow:${workflowId}:detail`,
+    `task:${part(taskId)}:workflow:${part(workflowId)}:detail`,
   workflowContract: (taskId: string, workflowId: string): QueryKey =>
-    `task:${taskId}:workflow:${workflowId}:contract`,
+    `task:${part(taskId)}:workflow:${part(workflowId)}:contract`,
   workflowSlices: (taskId: string, workflowId: string): QueryKey =>
-    `task:${taskId}:workflow:${workflowId}:slices`,
+    `task:${part(taskId)}:workflow:${part(workflowId)}:slices`,
   workflowMetrics: (taskId: string, workflowId: string): QueryKey =>
-    `task:${taskId}:workflow:${workflowId}:metrics`,
+    `task:${part(taskId)}:workflow:${part(workflowId)}:metrics`,
   workflowGraph: (
     taskId: string, workflowId: string, mode: string,
-  ): QueryKey => `task:${taskId}:workflow:${workflowId}:graph:${mode}`,
+  ): QueryKey => `task:${part(taskId)}:workflow:${part(workflowId)}:graph:${part(mode)}`,
   executionCycles: (
     taskId: string, workflowId: string, params?: ExecutionQueryParams,
   ): QueryKey =>
-    `task:${taskId}:workflow:${workflowId}:cycles${executionParamsSuffix(params)}`,
+    `task:${part(taskId)}:workflow:${part(workflowId)}:cycles${executionParamsSuffix(params)}`,
   executionSlices: (
     taskId: string, workflowId: string, params?: ExecutionQueryParams,
   ): QueryKey =>
-    `task:${taskId}:workflow:${workflowId}:execution-slices${executionParamsSuffix(params)}`,
-  checkJobs: (taskId: string): QueryKey => `job:task:${taskId}:check`,
+    `task:${part(taskId)}:workflow:${part(workflowId)}:execution-slices${executionParamsSuffix(params)}`,
+  checkJobs: (taskId: string): QueryKey => `job:task:${part(taskId)}:check`,
   pocJobs: (taskId: string, findingId: string): QueryKey =>
-    `job:task:${taskId}:poc:${findingId}`,
-  backgroundJob: (jobId: string): QueryKey => `job:${jobId}`,
+    `job:task:${part(taskId)}:poc:${part(findingId)}`,
+  backgroundJob: (jobId: string): QueryKey => `job:${part(jobId)}`,
   activeRuns: (): QueryKey => "runs:active",
   channels: (): QueryKey => "channels",
   inbox: (): QueryKey => "inbox",
@@ -282,13 +268,13 @@ export function eventInvalidations(
     const keys: QueryKey[] = [
       "tasks",
       "inbox",
-      `task:${taskId}`,
+      `task:${part(taskId)}`,
       "runs",
       "roles:runtime",
-      `job:task:${taskId}`,
+      `job:task:${part(taskId)}`,
     ];
     const workflowId = nonEmptyString(payload?.workflow_id);
-    if (workflowId) keys.push(`workflow:${workflowId}`);
+    if (workflowId) keys.push(`workflow:${part(workflowId)}`);
     return keys;
   }
   if (topic === "proposal") return ["inbox"];

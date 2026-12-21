@@ -491,6 +491,11 @@ def test_shadow_expand_preserves_canonical_only_loop_slices(conn):
     assert len(after) == 1
     # The split-plan producer flat Slice is still present and projected.
     _assert_parity(conn, wid, "P1")
+    # The compatibility projection alone must never authorize finalization.
+    conn.execute("UPDATE workflow_steps SET status='approved' WHERE workflow_id=?", (wid,))
+    conn.commit()
+    wf_service._finalize_if_done(conn, wid)
+    assert wf_service.get_workflow(conn, wid)["status"] == "running"
 
 
 def test_slice_api_models_expose_canonical_readiness_fields(conn):

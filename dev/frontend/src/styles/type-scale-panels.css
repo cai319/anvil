@@ -17,7 +17,7 @@
 .templates-studio {
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: 280px minmax(0, 1fr) 360px;
+  grid-template-columns: clamp(280px, 13vw, 420px) minmax(0, 1fr) clamp(360px, 17vw, 540px);
   gap: 12px;
   min-height: 0;
 }
@@ -207,15 +207,17 @@
   flex: 0 0 auto;
   white-space: nowrap;
 }
-.wft-toolbar-main .wft-name { min-width: 0; }
 .wft-toolbar-tools { gap: 4px; }
 .wft-toolbar-tools button.small {
   padding-inline: clamp(7px, 0.5vw, 11px);
 }
 .wft-name {
-  flex: 1 1 180px;
-  min-width: 120px;
-  max-width: 320px;
+  flex: 1 1 100%;
+  min-width: 0;
+  field-sizing: content;
+  max-height: 7em;
+  resize: vertical;
+  overflow-wrap: anywhere;
 }
 
 /* 模板工作台的输入文字与按钮/面板标题同级，避免输入框字号反超标题。 */
@@ -231,6 +233,11 @@
   white-space: nowrap;
 }
 .wft-toolbar-spacer { flex: 1 1 auto; }
+@media (min-width: 1600px) {
+  .wft-name { flex-basis: 360px; }
+  .wft-toolbar-spacer { flex: 0; }
+  .wft-template-name { font-size: var(--fs-sm); }
+}
 .wft-canvas {
   position: relative;
   flex: 1 1 auto;
@@ -283,17 +290,18 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 10.5px;
+  font-size: var(--fs-hint);
   line-height: 1.2;
 }
-.wft-node-id { color: var(--muted); }
+.wft-node-id { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
 .wft-node-kind,
 .wft-node-gate {
+  white-space: nowrap;
   padding: 0 4px;
   border-radius: 3px;
   background: var(--paper-2);
   color: var(--text-on-paper);
-  font-size: 9.5px;
+  font-size: var(--fs-hint);
   font-weight: 800;
 }
 .wft-node-gate { background: var(--yellow); }
@@ -310,7 +318,7 @@
 .wft-node-role {
   overflow: hidden;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-hint);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -319,7 +327,7 @@
   align-items: center;
   gap: 4px;
   color: var(--accent-strong);
-  font-size: 10px;
+  font-size: var(--fs-hint);
   font-weight: 700;
 }
 .wft-node .react-flow__handle {
@@ -337,16 +345,16 @@
 }
 .wft-inspector {
   --inspect-control-h: clamp(26px, 0.35vw + 20px, 34px);
-  --inspect-control-font: clamp(11.5px, 0.22vw + 8.5px, 13.5px);
-  --inspect-label-font: clamp(10px, 0.2vw + 7px, 12px);
+  --inspect-control-font: var(--fs-control);
+  --inspect-label-font: var(--fs-hint);
   --inspect-pad: clamp(7px, 0.45vw, 10px);
   --inspect-gap: clamp(4px, 0.3vw, 7px);
 }
 .wft-inspector-body { display: flex; flex-direction: column; gap: var(--inspect-gap); }
 .wft-template-panel {
   --inspect-control-h: clamp(28px, 0.35vw + 22px, 36px);
-  --inspect-control-font: clamp(12px, 0.24vw + 9px, 14px);
-  --inspect-label-font: clamp(10.5px, 0.2vw + 7.5px, 12.5px);
+  --inspect-control-font: var(--fs-control);
+  --inspect-label-font: var(--fs-hint);
 }
 .wft-template-panel h3 { font-size: clamp(15px, 0.3vw + 10.5px, 18px); }
 .templates-page .wft-template-panel .field textarea {
@@ -407,7 +415,7 @@
 }
 .wft-meeple-panel {
   --meeple-control-h: clamp(26px, 0.35vw + 20px, 34px);
-  --meeple-control-font: clamp(11.5px, 0.22vw + 8.5px, 13.5px);
+  --meeple-control-font: var(--fs-control);
   --meeple-meta-font: clamp(9px, 0.15vw + 7px, 11px);
 }
 .wft-slots { display: flex; flex-direction: column; gap: clamp(5px, 0.35vw, 8px); }
@@ -477,7 +485,7 @@
 }
 .wft-slot-field > span {
   color: var(--muted);
-  font-size: clamp(10px, 0.2vw + 7px, 12px);
+  font-size: var(--fs-hint);
   line-height: 1.25;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -566,7 +574,8 @@
   .templates-page { display: block; }
   .templates-studio { display: flex; flex-direction: column; min-height: auto; }
   .wft-library, .wft-inspector { max-height: 360px; }
-  .wft-canvas { min-height: 520px; }
+  .wft-canvas { min-height: 440px; }
+  .wft-canvas .react-flow__minimap { transform: scale(.6); transform-origin: bottom right; }
 }
 
 /* ── 工作流模板操作与套用弹窗 ───────────────────── */
@@ -709,7 +718,7 @@
   border-radius: 4px;
   background: var(--surface);
   color: #fb923c;
-  font-size: 10px;
+  font-size: var(--fs-hint);
   font-weight: 700;
   pointer-events: none;
   white-space: nowrap;
@@ -1034,7 +1043,7 @@
 .dossier-page { max-width: none; width: 100%; }
 .dossier-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
   gap: 8px;
   margin: 10px 0 16px;
 }
@@ -1053,8 +1062,7 @@
 .dossier-metrics strong {
   font-size: clamp(15px, 0.7vw + 7px, 18px);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow-wrap: normal;
+  overflow-wrap: anywhere;
 }
 .dossier-section { margin: 16px 0; }
 .dossier-section h2 {
@@ -1094,13 +1102,14 @@
   gap: 4px 10px;
 }
 .dossier-step-id {
-  flex: none;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 0 5px;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--paper-2);
   color: var(--ink-900);
-  font-size: 11px;
+  font-size: var(--fs-hint);
   font-weight: 700;
 }
 .dossier-step-title { color: var(--text-on-ink); font-size: 14px; }
@@ -1110,7 +1119,7 @@
   border-radius: 999px;
   background: var(--paper-2);
   color: var(--ink-900);
-  font-size: 11px;
+  font-size: var(--fs-hint);
   font-weight: 700;
 }
 .dossier-step-detail { margin: 1px 0 0; }
@@ -1136,6 +1145,8 @@
   border-radius: 4px;
 }
 .dossier-step-preview {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   overflow: hidden;
   color: var(--text-on-ink);
@@ -1985,12 +1996,12 @@ select:not([multiple]) {
    h3 等无 layer 规则会按 cascade layer 优先级覆盖它（与选择器权重无关）。
    侧栏的字号统一在这里用更高特异性的无 layer 规则锁定。 */
 .task-side .side-section-title { font-size: 12px; font-weight: 700; }
-.task-side .side-props dt { font-size: 11.5px; }
+.task-side .side-props dt { font-size: 12px; }
 .task-side .side-props dd { font-size: 13px; }
 .task-side .side-props-meta dt,
-.task-side .side-props-meta dd { font-size: 11px; }
-.task-side .side-subhead { font-size: 11.5px; }
-.task-side .side-count { font-size: 10.5px; }
+.task-side .side-props-meta dd { font-size: 12px; }
+.task-side .side-subhead { font-size: 12px; }
+.task-side .side-count { font-size: 12px; }
 .task-side .side-desc,
 .task-side .side-p,
 .task-side .side-list,
@@ -1999,11 +2010,11 @@ select:not([multiple]) {
 .task-side .side-section .side-h {
   /* base.css 的 h3 无 layer，会盖掉组件层里的字号、字重与段落间距。 */
   margin: 14px 0 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
 }
 .task-side .side-section-body > .side-h:first-child { margin-top: 0; }
-.task-side .side-block-title { font-size: 11.5px; }
+.task-side .side-block-title { font-size: 12px; }
 .task-side .side-status-line { font-size: 12.5px; }
 .task-side .side-hint { font-size: 12px; }
 .task-side .side-link {
@@ -2018,18 +2029,17 @@ select:not([multiple]) {
   font-size: var(--fs-hint);
 }
 .task-side .side-role-name { font-size: 12px; }
-.task-side .side-role-state { padding: 1px 6px; font-size: 9.5px; }
+.task-side .side-role-state { padding: 1px 6px; font-size: 12px; }
 .task-side .side-role-detail,
-.task-side .side-role-summary { font-size: 11.5px; }
-.task-side .side-tag { font-size: 10.5px; }
+.task-side .side-role-summary { font-size: 12px; }
+.task-side .side-tag { font-size: 12px; }
 /* .chip 的高度/内边距在无 layer 的全局类型表里；侧栏里改用紧凑 chip。 */
 .task-side .side-chips .chip,
 .task-side .side-role .chip {
   height: auto;
   padding: 1px 6px;
-  font-size: 10.5px;
+  font-size: 12px;
 }
-.task-side .side-role .chip { font-size: 9.5px; }
 
 /* ── 任务详情：交付件面板（必须无 layer）─────────────────────
    base.css 的 h2/h3 无 layer，会盖掉 components.css 里的面板字号与间距。 */

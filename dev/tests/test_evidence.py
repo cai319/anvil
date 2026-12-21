@@ -638,3 +638,22 @@ def test_decision_answer_autofills_when_supplied_refs_are_stale(tmp_path):
 
     refs = [entry.get("ref") for entry in answered["answer"]["evidence"]]
     assert "reports/new.txt" in refs
+
+
+def test_loop_autofill_isolates_current_run_from_task_and_sibling_evidence(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        _task(conn)
+        _run_with_worktree(conn, tmp_path)
+        conn.execute("UPDATE runs SET step_id='auth.review' WHERE id='R1'")
+        job, _ = _seed_job(conn, run_id="R1")
+        _seed_job(conn, job_id="unbound")
+        _seed_job(conn, job_id="sibling", run_id="R2")
+        refs = evidence.autofill(conn, task_id="T1", run_id="R1",
+                                 step_id="auth.review", run_only=True)
+        assert {item["ref"] for item in refs} == {"reports/new.txt", job}
+        assert not evidence.autofill(conn, task_id="T1", run_id="R1",
+                                     step_id="pay.review", run_only=True)
+        assert not evidence.autofill(conn, task_id="T1", run_only=True)
+    finally:
+        conn.close()

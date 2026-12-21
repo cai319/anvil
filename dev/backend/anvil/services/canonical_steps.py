@@ -143,6 +143,37 @@ def get_step_row(conn: sqlite3.Connection, workflow_id: str,
     return _normalize_legacy(row) if row is not None else None
 
 
+def watchdog_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Snapshot running units and their Run before any watchdog callbacks.
+
+    A matching Slice shadows the old Step even when the Slice stopped running.
+    Keep orphaned units for requeue and retain canonical-first dispatch order.
+    """
+    fields = ("workflow_id, role_slug, failure_reason, run_id, last_nudge_at, "
+              "nudge_count, recovery_count, started_at")
+    return conn.execute(f"""
+        WITH running AS (
+            SELECT slice_id AS step_id, {fields}, 0 AS source, rowid AS seq
+              FROM workflow_slices
+             WHERE status='running' AND slice_kind IS NOT 'loop_header'
+            UNION ALL
+            SELECT step_id, {fields}, 1, rowid FROM workflow_steps s
+             WHERE status='running' AND slice_kind IS NOT 'loop_header'
+               AND NOT EXISTS (
+                   SELECT 1 FROM workflow_slices c
+                    WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id
+                      AND c.slice_kind IS NOT 'loop_header'))
+        SELECT u.*, w.task_id, r.status AS run_status, r.cycle_key AS run_cycle_key,
+               r.suspend_kind AS run_suspend_kind, r.log_path AS run_log_path,
+               r.recovery_exhausted AS run_recovery_exhausted,
+               (SELECT MAX(created_at) FROM activities WHERE run_id=r.id) AS last_act
+          FROM running u JOIN workflows w ON w.id=u.workflow_id
+          JOIN tasks t ON t.id=w.task_id LEFT JOIN runs r ON r.id=u.run_id
+         WHERE t.status NOT IN ('done','closed') AND t.archived_at IS NULL
+           AND (r.status IS NULL OR r.status IN ('completed','suspended'))
+         ORDER BY w.rowid, u.source, u.seq""").fetchall()
+
+
 def workflow_ids_for_steps(conn: sqlite3.Connection, sql: str,
                            params: tuple = ()) -> list[str]:
     """Distinct workflow ids from a query selecting a ``workflow_id`` column."""

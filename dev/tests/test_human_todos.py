@@ -1157,3 +1157,49 @@ def test_rsi_reject_resolves_todo_immediately(conn, monkeypatch):
 
     assert ht.get(conn, ("rsi_candidate", "RS1", "approve")).state is \
         HumanTodoState.RESOLVED
+
+
+def test_gate_sync_reads_are_bounded_and_not_reused_across_passes(conn):
+    def measure(start, count):
+        for i in range(start, count):
+            _shadow_task(conn, f"T{i}")
+            _shadow_workflow(conn, f"W{i}", f"T{i}")
+            _shadow_step(conn, f"W{i}", "S", gate=1)
+        ht.sync(conn)
+        conn.commit()
+        queries = []
+        conn.set_trace_callback(queries.append)
+        try:
+            report = ht.sync(conn)
+        finally:
+            conn.set_trace_callback(None)
+        assert report["unchanged"] == count
+        assert not conn.in_transaction
+        return len(queries)
+
+    small = measure(0, 2)
+    large = measure(2, 32)
+    assert large == small
+    # No cached grants. An approval and archive clear different cards.
+    conn.execute("UPDATE workflow_steps SET status='approved' WHERE workflow_id='W0'")
+    conn.execute("UPDATE tasks SET archived_at=? WHERE id='T1'", (NOW,))
+    report = ht.sync(conn)
+    assert (report["resolved"], report["expired"], report["unchanged"]) == (1, 1, 30)
+    conn.rollback()
+    assert ht.sync(conn)["unchanged"] == 32
+
+
+def test_submitted_gate_order_and_latest_packet_are_scoped_to_step(conn):
+    from anvil.services import wait_catalog
+
+    _shadow_task(conn, "T")
+    _shadow_workflow(conn, "W", "T")
+    for sid in ("Z", "A"):
+        _shadow_step(conn, "W", sid, gate=1)
+        _shadow_packet(conn, sid, "W", "T", sid, kind="task")
+    conn.execute("UPDATE gate_packets SET revision=2, question='latest' WHERE id='Z'")
+    _shadow_packet(conn, "stale", "W", "T", "Z", kind="task")
+    assert [g["step_id"] for g in wait_catalog.submitted_gate_steps(conn)] == ["Z", "A"]
+    ht.sync(conn)
+    assert ht.get(conn, ("workflow_step", "W:Z", "review")).context["question"] == "latest"
+    assert ht.get(conn, ("workflow_step", "W:A", "review")).context["packet_id"] == "A"

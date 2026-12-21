@@ -131,21 +131,14 @@ def classify_block(name: str, *, legacy: bool = False) -> dict:
 
 
 class _PreflightSnapshot(runtime.ContractSnapshot):
+    batch = None
+    dependency_rows = None
+    static_inputs = True
+
     def dependencies(self, conn):
         if not hasattr(self, "_dependencies"):
             self._dependencies = context_packet._workflow_dependencies(conn, self.workflow_id)
         return self._dependencies
-
-
-def _slice_row(conn: sqlite3.Connection, workflow_id: str | None,
-               slice_id: str | None) -> dict | None:
-    if not slice_id:
-        return None
-    try:
-        return context_packet._slice_row(
-            conn, workflow_id=workflow_id, slice_id=slice_id)
-    except sqlite3.Error:
-        return None
 
 
 def _slice_source(conn: sqlite3.Connection, *, workflow_id: str | None,
@@ -153,19 +146,17 @@ def _slice_source(conn: sqlite3.Connection, *, workflow_id: str | None,
                   address: context_packet.ContextAddress | None = None,
                   snapshot: _PreflightSnapshot | None = None
                   ) -> dict:
-    row = (snapshot.by_id.get(slice_id) if snapshot else
-           _slice_row(conn, workflow_id, slice_id))
-    same = bool(address and address.slice_id == slice_id)
-    if same and address is not None:
+    if address is not None and address.slice_id == slice_id:
         cycle_id = address.cycle_id
         loop_item_id = address.loop_item_id
         logical_step_id = address.logical_step_id
         cycle_key = address.cycle_key
     else:
-        cycle_id = (row or {}).get("cycle_id")
-        loop_item_id = (row or {}).get("loop_item_id")
-        logical_step_id = (row or {}).get("physical_logical_step_id", (row or {}).get("logical_step_id"))
-        cycle_key = (row or {}).get("cycle_key")
+        row = snapshot.by_id.get(slice_id, {}) if snapshot else {}
+        cycle_id = row.get("cycle_id")
+        loop_item_id = row.get("loop_item_id")
+        logical_step_id = row.get("physical_logical_step_id", row.get("logical_step_id"))
+        cycle_key = row.get("cycle_key")
         if cycle_id and not cycle_key:
             try:
                 cycle_row = conn.execute(
@@ -332,10 +323,11 @@ def preflight_context(
 ) -> dict:
     """Pure read-only Context Preflight for one Context Address."""
     try:
-        address = context_packet.resolve_address(
+        batch = _snapshot.batch if _snapshot is not None else None
+        address, _, slice_row = context_packet._resolve_inputs(
             conn, run_id=run_id, task_id=task_id, workflow_id=workflow_id,
             slice_id=slice_id, stage=stage, role_slug=role_slug,
-            reply_run_id=reply_run_id, address_type=address_type)
+            reply_run_id=reply_run_id, address_type=address_type, batch=batch)
     except Exception as exc:  # noqa: BLE001 — fail closed, no side effects
         return _hard_result(
             None, status=STATUS_INVALID_ADDRESS, role_slug=role_slug,
@@ -343,7 +335,7 @@ def preflight_context(
 
     resolved_role = role_slug or address.role_slug
     try:
-        address_errors = address.validate(conn)
+        address_errors = address.validate(conn, _batch=batch)
     except Exception as exc:  # noqa: BLE001
         address_errors = [f"address validation failed: {exc}"]
     if address_errors:
@@ -357,8 +349,7 @@ def preflight_context(
             address, status=STATUS_OK, ok=True, role_slug=resolved_role)
 
     if (address.address_type in SLICE_ADDRESS_TYPES and address.slice_id
-            and _slice_row(conn, address.workflow_id, address.slice_id)
-            is None):
+            and slice_row is None):
         return _hard_result(
             address, status=STATUS_INVALID_ADDRESS,
             role_slug=resolved_role,
@@ -367,7 +358,8 @@ def preflight_context(
 
     try:
         return _evaluate_address(
-            conn, address, role_slug=resolved_role, reply=reply, snapshot=_snapshot,
+            conn, address, slice_row=slice_row, role_slug=resolved_role,
+            reply=reply, snapshot=_snapshot,
             candidate_version_id=candidate_version_id,
             working_set_version=working_set_version)
     except Exception as exc:  # noqa: BLE001 — never break scheduler reads
@@ -378,7 +370,7 @@ def preflight_context(
 
 def _evaluate_address(conn: sqlite3.Connection,
                       address: context_packet.ContextAddress, *,
-                      role_slug: str | None,
+                      slice_row: dict | None, role_slug: str | None,
                       reply: dict | None,
                       snapshot: _PreflightSnapshot | None,
                       candidate_version_id: str | None,
@@ -386,6 +378,7 @@ def _evaluate_address(conn: sqlite3.Connection,
     required = _required_blocks_for(address.address_type)
     present: dict[str, bool] = {name: False for name in required}
     extra: dict[str, Any] = {}
+    contract = None
     if address.address_type in SLICE_ADDRESS_TYPES:
         if snapshot is None or snapshot.workflow_id != address.workflow_id:
             snapshot = _PreflightSnapshot(conn, address.workflow_id)
@@ -395,16 +388,18 @@ def _evaluate_address(conn: sqlite3.Connection,
         contract_tree = bool(address.workflow_id and evidence_contract.tree_has_contract_fields(
             runtime.workflow_definition(conn, address.workflow_id)))
 
-    def mark(name: str, value: Any) -> None:
-        present[name] = bool(present.get(name)) or bool(value)
-
     if address.address_type in SLICE_ADDRESS_TYPES:
-        slice_row = _slice_row(
-            conn, address.workflow_id, address.slice_id)
-        task = context_packet._task(conn, address.task_id)
         cycle = context_packet._cycle(conn, address.cycle_id)
-        deps = context_packet._dependency_rows(conn, slice_row)
+        deps = (snapshot.dependency_rows.get(address.slice_id, [])
+                if snapshot.dependency_rows is not None
+                else context_packet._dependency_rows(conn, slice_row))
         contract = snapshot.resolve(address.slice_id)
+        # Only ordinary flat producers depend solely on the graph for block
+        # presence. A verifier may gain or lose evidence without a graph edit.
+        if (address.address_type != context_packet.ADDRESS_FLAT_SLICE
+                or not contract or contract.get("is_verify")
+                or contract.get("verification_contract") or contract.get("expected_evidence")):
+            snapshot.static_inputs = False
         legacy_static_loop = False
         if (not contract_tree and slice_row is not None
                 and str(slice_row.get("slice_kind") or "") == "loop_slice"):
@@ -413,45 +408,13 @@ def _evaluate_address(conn: sqlite3.Connection,
             except Exception:  # noqa: BLE001
                 embedded = {}
             legacy_static_loop = isinstance(embedded, dict) and bool(embedded)
-        extra.update({
-            "slice_row": slice_row,
-            "task": task,
-            "cycle": cycle,
-            "deps": deps,
-            "contract": contract,
-            "legacy_static_loop": legacy_static_loop,
-        })
-        # Common derived/rebuildable block presence (pure renderers only).
-        if slice_row is not None:
-            mark("slice_contract",
-                 context_packet._render_slice_contract(slice_row))
-            mark("logical_step_contract",
-                 context_packet._render_slice_contract(slice_row))
-            mark("step_entry_acceptance",
-                 context_packet._render_entry_acceptance(slice_row))
-        mark("dependency_evidence", context_packet._render_dependencies(deps))
-        mark("dependency_outputs", context_packet._render_dependencies(deps))
-        try:
-            findings = context_packet._prior_findings(
-                conn, task_id=address.task_id,
-                workflow_id=address.workflow_id,
-                slice_id=address.slice_id)
-            mark("prior_findings", context_packet._render_findings(findings))
-        except sqlite3.Error:
-            mark("prior_findings", False)
-        mark("acceptance_rules",
-             context_packet._render_acceptance_rules(slice_row, cycle))
-        mark("task_shared", task is not None)
-
-        contract_valid = bool(
-            isinstance(contract, dict)
-            and not contract.get("missing_structured"))
-        present["evidence_contract"] = bool(
-            contract_valid
-            and context_packet._render_evidence_contract(contract))
-        present["verification_contract"] = bool(
-            contract_valid
-            and context_packet._render_verification_contract(contract))
+        # Binding validation already established task existence. Render only
+        # the blocks required by this address, once each.
+        present["task_shared"] = bool(address.task_id)
+        contract_valid = bool(contract and not contract.get("missing_structured"))
+        if "evidence_contract" in required:
+            present["evidence_contract"] = bool(
+                contract_valid and context_packet._render_evidence_contract(contract))
 
         if address.address_type == context_packet.ADDRESS_FLAT_SLICE:
             present["slice_contract"] = bool(
@@ -465,7 +428,6 @@ def _evaluate_address(conn: sqlite3.Connection,
 
         elif address.address_type == (
                 context_packet.ADDRESS_LOOP_FIRST_SLICE):
-            present["task_shared"] = task is not None
             present["cycle_spec"] = bool(
                 context_packet._render_cycle_spec(cycle))
             try:
@@ -559,7 +521,6 @@ def _evaluate_address(conn: sqlite3.Connection,
                         workflow_id=address.workflow_id,
                         slice_id=address.slice_id)))
             extra.update({
-                "candidates": candidates,
                 "dep_slice_ids": dep_slice_ids,
                 "evidence_by_slice": evidence_by_slice,
             })
@@ -581,13 +542,11 @@ def _evaluate_address(conn: sqlite3.Connection,
             context_packet._render_understanding(task, brief))
         present["roster"] = True
         present["plan_shape"] = True
-        extra.update({"task": task, "brief": brief})
 
     elif address.address_type == context_packet.ADDRESS_TASK_WAKE:
         task = context_packet._task(conn, address.task_id)
         present["task_shared"] = task is not None
         present["understanding_contract"] = task is not None
-        extra.update({"task": task})
 
     elif address.address_type == context_packet.ADDRESS_REPLY_RUN:
         reply_data = dict(reply or {})
@@ -619,7 +578,6 @@ def _evaluate_address(conn: sqlite3.Connection,
             or reply_data.get("authorized_candidate"))
         present["authorized_candidate"] = bool(candidate_ref)
         present["reply_scope"] = bool(reply_data.get("reply_scope"))
-        extra.update({"reply": reply_data})
 
     # Hard forbidden-block check mirrors packet assembly: only blocks that
     # would actually be delivered can violate the address boundary.
@@ -642,7 +600,6 @@ def _evaluate_address(conn: sqlite3.Connection,
     ]
 
     legacy = not contract_tree
-    contract = extra.get("contract")
     if isinstance(contract, dict) and contract.get("compat"):
         legacy = True
 
@@ -659,11 +616,11 @@ def _evaluate_address(conn: sqlite3.Connection,
         source["role_slug"] = role_slug
     entries: list[dict] = []
 
-    expected_source_ids = _expected_source_ids(contract, extra)
+    expected_source_ids = _expected_source_ids(contract)
     verify_evidence_targets = expected_source_ids or [
         sid for sid in (extra.get("dep_slice_ids") or [])
         if sid] or ([address.slice_id] if address.slice_id else [])
-    upstream_has_evidence = any(
+    upstream_has_evidence = "candidate_version" in missing_blocks and any(
         _evidence_entries(
             conn, extra, workflow_id=address.workflow_id,
             slice_id=sid)[1]
@@ -814,8 +771,7 @@ def _evaluate_address(conn: sqlite3.Connection,
     return result
 
 
-def _expected_source_ids(contract: dict | None,
-                         extra: dict) -> list[str]:
+def _expected_source_ids(contract: dict | None) -> list[str]:
     if not isinstance(contract, dict):
         return []
     out: list[str] = []
@@ -923,20 +879,37 @@ def _missing_requirements(
 def preflight_slices(conn: sqlite3.Connection, *, workflow_id: str,
                      task_id: str, slices: list[dict]) -> dict[str, dict]:
     """Read a candidate batch together. Never use these hints to authorize writes."""
+    return scan_slices(conn, workflow_id=workflow_id, task_id=task_id, slices=slices)[0]
+
+
+def scan_slices(conn, *, workflow_id, task_id, slices) -> tuple[dict, bool]:
+    """Return preflight hints and whether a clean scan may wait for maintenance."""
     if not slices:
-        return {}
+        return {}, False
     owned = not conn.in_transaction
     if owned:
         conn.execute("BEGIN")
     try:
-        snapshot = _PreflightSnapshot(conn, workflow_id)
-        return {
+        batch = context_packet._AddressBatch(conn, workflow_id, task_id)
+        snapshot = _PreflightSnapshot(conn, workflow_id, canonical=batch.slices.values())
+        snapshot.batch = batch
+        try:
+            snapshot.dependency_rows = context_packet._dependency_rows_batch(
+                conn, [batch.slices.get(row["slice_id"]) for row in slices])
+        except (sqlite3.Error, TypeError, ValueError):
+            # One malformed dependency must not suppress unrelated results.
+            snapshot.static_inputs = False
+        results = {
             row["slice_id"]: preflight_slice(
                 conn, workflow_id=workflow_id, task_id=task_id,
                 slice_id=row["slice_id"], role_slug=row.get("role_slug") or None,
                 _snapshot=snapshot)
             for row in slices
         }
+        clean = snapshot.static_inputs and all(
+            pf["ok"] and pf["source"]["address_type"] == context_packet.ADDRESS_FLAT_SLICE
+            for pf in results.values())
+        return results, clean
     finally:
         if owned:
             conn.rollback()

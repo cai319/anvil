@@ -137,7 +137,7 @@ export function Reminders() {
       </div>
 
       <div className="table-scroll reminders-table-scroll">
-      <table className="board reminders-table">
+      <table className="records board reminders-table">
         <colgroup>
           <col style={{ width: "9%" }} />
           <col style={{ width: "6%" }} />
@@ -164,13 +164,13 @@ export function Reminders() {
           )}
           {items.map((r) => (
             <tr key={r.id}>
-              <td>{roles.find((role) => role.slug === r.role_slug)?.display_name ?? r.role_slug ?? "—"}</td>
-              <td>{KIND_LABEL[r.kind] ?? r.kind}</td>
-              <td className="mono reminder-long">{r.kind === "cron" ? r.cron_expr : r.kind === "at" ? r.fire_at : r.when_condition}</td>
-              <td className="reminder-long">{r.prompt ?? "—"}</td>
-              <td className="mono muted">{formatDateTime(r.next_fire_at) || "—"}</td>
-              <td>{STATUS_LABEL[r.status] ?? r.status}</td>
-              <td>
+              <td data-label="角色">{roles.find((role) => role.slug === r.role_slug)?.display_name ?? r.role_slug ?? "—"}</td>
+              <td data-label="类型">{KIND_LABEL[r.kind] ?? r.kind}</td>
+              <td data-label="表达式 / 条件" className="mono reminder-long">{r.kind === "cron" ? r.cron_expr : r.kind === "at" ? r.fire_at : r.when_condition}</td>
+              <td data-label="提示" className="reminder-long">{r.prompt ?? "—"}</td>
+              <td data-label="下次触发" className="mono muted">{formatDateTime(r.next_fire_at) || "—"}</td>
+              <td data-label="状态">{STATUS_LABEL[r.status] ?? r.status}</td>
+              <td data-label="操作">
                 <button className="small" onClick={() => fire(r.id)}>立即触发</button>
                 <button className="small danger" onClick={() => remove(r.id)}>删除</button>
               </td>

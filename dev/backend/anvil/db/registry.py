@@ -155,6 +155,7 @@ from .v18x_evidence import ensure_evidence_expand
 from .v18x_rework import ensure_rework_expand, ensure_rework_observability
 from .v18x_evidence_remediation import ensure_evidence_remediation_expand
 from .v18x_split_plan import ensure_split_plan_expand
+from .workflow_schedule import ensure_workflow_schedule
 from .v18x_working_set import ensure_working_set_expand
 from .v18x_sandbox import ensure_sandbox_expand
 from .v18x_reply import ensure_reply_expand
@@ -727,6 +728,9 @@ MIGRATION_REGISTRY = MigrationRegistry([
     Migration('ensure_rework_expand', ensure_rework_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_rework_expand'),
     Migration('ensure_evidence_remediation_expand', ensure_evidence_remediation_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_evidence_remediation_expand'),
     Migration('ensure_split_plan_expand', ensure_split_plan_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_split_plan_expand'),
+    Migration("ensure_workflow_schedule", ensure_workflow_schedule,
+              phase="expand", marker=None, skip_if_applied=False,
+              description="Workflow dispatch invalidation tokens"),
     Migration('ensure_working_set_expand', ensure_working_set_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_working_set_expand'),
     Migration('ensure_deliverable_coords', ensure_deliverable_coords, phase='expand', marker=None, skip_if_applied=False, description='ensure_deliverable_coords'),
     Migration('ensure_sandbox_expand', ensure_sandbox_expand, phase='expand', marker=None, skip_if_applied=False, description='ensure_sandbox_expand'),

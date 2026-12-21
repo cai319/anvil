@@ -104,6 +104,33 @@ def _ancestors(deps: dict[str, list[str]], sid: str) -> set[str]:
     return found
 
 
+def loop_dependency_warnings(steps: list[dict]) -> list[str]:
+    """Flag ambiguous plan-only edges without serializing legitimate branches."""
+    consumers: dict[str, list[str]] = {}
+    deps = {}
+    for step in steps:
+        sid = str(step.get("step_id") or step.get("id") or "")
+        deps[sid] = [str(dep).strip() for dep in step.get("depends_on") or []]
+        if step.get("kind") == "loop":
+            producer = str(step.get("split_plan_producer_step_id") or "")
+            consumers.setdefault(producer, []).append(sid)
+    warnings = []
+    for step in steps:
+        if step.get("kind") == "loop":
+            continue
+        sid = str(step.get("step_id") or step.get("id") or "")
+        loops = [lid for dep in deps[sid] for lid in consumers.get(dep, [])]
+        if not loops:
+            continue
+        ancestors = _ancestors(deps, sid)
+        missing = [lid for lid in loops if lid not in ancestors]
+        if missing:
+            warnings.append(
+                f"步骤 {sid} 依赖切片计划，但没有等待交付 Loop {', '.join(missing)}。"
+                "若需汇总交付结果，请在 depends_on 中加入对应 Loop ID。仅需计划时可保留。")
+    return warnings
+
+
 def _validate_review_refs(node: dict, issues: list, *, node_id: str,
                           slots: dict[str, dict], executor: str,
                           node_kind: str = "步骤") -> str:

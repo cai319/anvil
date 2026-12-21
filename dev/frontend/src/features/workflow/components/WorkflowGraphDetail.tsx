@@ -270,7 +270,7 @@ export function WorkflowGraphDetail({
                 const blocked = cycleBlockedSummary(cycle);
                 return (
                 <div
-                  key={`${selectedLoop.loop_id}::${cycle.cycle_key}`}
+                  key={`${selectedLoop.loop_item_id}::${cycle.cycle_key}`}
                   className={`wf-slice-row ${cycle.cycle_key === activeCycle.cycle_key ? "active" : ""}`}
                 >
                   <button

@@ -183,6 +183,12 @@ def reconcile_loop_headers(conn: sqlite3.Connection, wid: str,
     return approved
 
 
+def workflow_lifecycle_row(conn: sqlite3.Connection, wid: str) -> sqlite3.Row | None:
+    """Only the lock key and lifecycle state. Re-read after acquiring the lock."""
+    return conn.execute(
+        "SELECT task_id, status FROM workflows WHERE id=?", (wid,)).fetchone()
+
+
 def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     r = conn.execute("SELECT * FROM workflows WHERE id=?", (wid,)).fetchone()
     if not r:
@@ -201,18 +207,25 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     from . import readiness
     verdicts = readiness.workflow_readiness(conn, wid, steps=d["steps"])
     readiness.annotate_steps(d["steps"], verdicts)
-    # WaitFacts (#433): human_wait owns the step and workflow wait read model.
-    from . import wait_catalog
-    wait_catalog.attach_wait_facts(conn, wid, d["steps"])
-    d.update(wait_catalog.workflow_wait_fact(
-        conn, wid, task_id=str(d.get("task_id") or "")).as_fields())
-    from . import slice_state
-    d.update(slice_state.progress_for(conn, wid, [
-        step.get("status") for step in d["steps"]
-        if str(step.get("slice_kind") or "") != "loop_header"
-    ]))
-    d.update(remediation_read_model.workflow_fields(conn, wid))
+    _attach_workflow_fields(conn, d)
     return normalize_workflow_payload(d)
+
+
+def _attach_workflow_fields(conn: sqlite3.Connection, wf: dict) -> None:
+    """Detail and summary already know their steps. Avoid rediscovering them."""
+    from . import slice_state, wait_catalog
+
+    wid = wf["id"]
+    fact, waits = wait_catalog.workflow_wait_facts(conn, wid, task_id=wf.get("task_id"))
+    wf.update(fact.as_fields())
+    statuses = []
+    for step in wf["steps"]:
+        sid = step.get("step_id") or step.get("slice_id")
+        step.update(waits.get(sid, wait_catalog.NOT_WAITING_FACT).as_fields())
+        if step.get("slice_kind") != "loop_header":
+            statuses.append(step.get("status"))
+    wf.update(slice_state.progress_for(conn, wid, statuses))
+    wf.update(remediation_read_model.workflow_fields(conn, wid))
 
 
 def get_for_task(conn: sqlite3.Connection, task_id: str) -> dict | None:
@@ -365,8 +378,6 @@ def _summary_steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
         out, role_busy=role_busy,
         awaiting_human=readiness.awaiting_human_ids(conn, wid, out))
     readiness.annotate_steps(out, verdicts)
-    from . import wait_catalog
-    wait_catalog.attach_wait_facts(conn, wid, out)
     return out
 
 
@@ -397,16 +408,8 @@ def get_summary(conn: sqlite3.Connection, wid: str) -> dict | None:
             d[key] = ""
         elif not isinstance(d[key], str):
             d[key] = str(d[key])
-    steps = _summary_steps(conn, wid)
-    d["steps"] = steps
-    from . import wait_catalog, slice_state
-    d.update(wait_catalog.workflow_wait_fact(
-        conn, wid, task_id=str(d.get("task_id") or "")).as_fields())
-    d.update(slice_state.progress_for(conn, wid, [
-        step.get("status") for step in steps
-        if str(step.get("slice_kind") or "") != "loop_header"
-    ]))
-    d.update(remediation_read_model.workflow_fields(conn, wid))
+    d["steps"] = _summary_steps(conn, wid)
+    _attach_workflow_fields(conn, d)
     return d
 
 

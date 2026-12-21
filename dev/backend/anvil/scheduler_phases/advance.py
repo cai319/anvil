@@ -8,13 +8,14 @@ from __future__ import annotations
 import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 
 from .. import config, db, request_context, run_status
 from ..services import canonical_steps
 from ..services import daemon as daemon_service
 from ..services import daemon_common
 from ..services import dispatch as dispatch_service
-from ..services import durable_recovery
+from ..services import dispatch_plan, durable_recovery
 from ..services import failure_taxonomy
 from ..services import leases
 from ..services import ledger
@@ -27,14 +28,19 @@ from ..services import workflow as workflow_service
 from ..services import workflow_state
 from ..util import ConflictError, parse_utc, seconds_since
 from . import elapsed_seconds
+from .workflow_candidates import WorkflowCandidates
 
 logger = logging.getLogger("anvil.scheduler")
 _UNSET = object()
 
 
 class AdvancePhases:
+    @cached_property
+    def _workflow_candidates(self) -> WorkflowCandidates:
+        return WorkflowCandidates()
+
     def _advance_workflows(self, conn) -> None:
-        """推进所有 running workflow：依赖满足且角色空闲的步骤创建 run。"""
+        """推进变更、到期和轮转选中的工作流，保留全量租约和恢复检查。"""
         now_dt = datetime.now(timezone.utc)
         stall_gap = self._record_advance_clock(conn, now_dt)
         if (stall_gap is not None
@@ -72,7 +78,17 @@ class AdvancePhases:
         # so deterministic missing-context Slices never become HumanTodos.
         try:
             from ..services import evidence_remediation
-            remediated = evidence_remediation.scan_workflows(conn)
+            quiet = None
+            interval = getattr(self, "slow_phase_interval", 0)
+            if interval > 0 and dispatch_plan.dispatch_mode() == dispatch_plan.MODE_PLAN:
+                now = self._monotonic()
+                if now >= getattr(self, "_next_evidence_scan", float("-inf")):
+                    self._quiet_producers = {}
+                    self._next_evidence_scan = now + interval
+                quiet = self._quiet_producers
+            else:
+                self._next_evidence_scan = float("-inf")
+            remediated = evidence_remediation.scan_workflows(conn, quiet=quiet)
             for failure in remediated.get("errors", []):
                 logger.warning("evidence remediation scan failed workflow=%s",
                                failure["workflow_id"])
@@ -107,12 +123,7 @@ class AdvancePhases:
                 conn.rollback()
             except sqlite3.Error:
                 pass
-        for wf in conn.execute(
-                "SELECT w.id, w.request_id FROM workflows w "
-                "JOIN tasks t ON t.id=w.task_id "
-                "WHERE w.status='running' "
-                "AND t.status NOT IN ('done','closed','in_review') "
-                "AND t.archived_at IS NULL").fetchall():
+        for wf in self._workflow_candidates.select(conn, datetime.now(timezone.utc)):
             wid = wf["id"]
             wf_request_id = wf["request_id"]
 
@@ -128,6 +139,7 @@ class AdvancePhases:
             try:
                 with request_context.request_scope(wf_request_id):
                     result = workflow_service.advance(conn, wid, starter=starter)
+                    self._workflow_candidates.observe(conn, wf, result or {})
                     started = (result or {}).get("started") or []
                     if started:
                         logger.info(
@@ -276,56 +288,8 @@ class AdvancePhases:
     def _nudge_stalled(self, conn) -> None:
         """步骤 run 挂起且长时间无活动 → 唤醒角色续跑；超过上限交给自动恢复（退避重排队）。"""
         now = datetime.now(timezone.utc)
-        active_workflows = conn.execute(
-            """SELECT w.id AS workflow_id, w.task_id
-                 FROM workflows w JOIN tasks t ON t.id = w.task_id
-                WHERE t.status NOT IN ('done','closed')
-                  AND t.archived_at IS NULL"""
-        ).fetchall()
-        rows: list[dict] = []
-        for wf in active_workflows:
-            wid = str(wf["workflow_id"])
-            for step in canonical_steps.load_step_rows(conn, wid):
-                if str(step.get("status") or "") != "running":
-                    continue
-                run_id = str(step.get("run_id") or "") or None
-                run = None
-                last_act = None
-                if run_id:
-                    run = conn.execute(
-                        "SELECT status, cycle_key, suspend_kind, "
-                        "recovery_exhausted, log_path FROM runs WHERE id=?",
-                        (run_id,)).fetchone()
-                    last_act = conn.execute(
-                        "SELECT MAX(created_at) AS last_act FROM activities "
-                        "WHERE run_id=?", (run_id,)).fetchone()["last_act"]
-                rows.append({
-                    "workflow_id": wid,
-                    "step_id": str(step.get("step_id") or ""),
-                    "role_slug": step.get("role_slug"),
-                    "failure_reason": step.get("failure_reason"),
-                    "run_id": run_id,
-                    "last_nudge_at": step.get("last_nudge_at"),
-                    "nudge_count": step.get("nudge_count"),
-                    "recovery_count": step.get("recovery_count"),
-                    "run_status": run["status"] if run is not None else None,
-                    "run_cycle_key": run["cycle_key"] if run is not None else None,
-                    "run_suspend_kind": (
-                        run["suspend_kind"] if run is not None else None),
-                    "run_recovery_exhausted": (
-                        run["recovery_exhausted"] if run is not None else 0),
-                    "run_log_path": (
-                        run["log_path"] if run is not None else None),
-                    "task_id": wf["task_id"],
-                    "last_act": last_act,
-                    "started_at": step.get("started_at"),
-                })
-        for r in rows:
+        for r in canonical_steps.watchdog_rows(conn):
             rs = r["run_status"]
-            # 仍在执行/投影/评审的 run 下面只会 continue；先跳过昂贵的外部等待
-            # 探测（会重新加载 workflow 定义），避免每 tick 的无谓读写。
-            if rs not in (None, "completed", "suspended"):
-                continue
             if self._awaiting_external_work(
                     conn, r["run_id"], r["role_slug"],
                     workflow_id=r["workflow_id"], step_id=r["step_id"]):
@@ -342,8 +306,6 @@ class AdvancePhases:
                     cause=step_recovery.ORPHANED_RUN, now=now.isoformat())
                 conn.commit()
                 continue
-            if rs != "suspended":
-                continue  # 仍在运行/投影中
             # 重启恢复已达上限（environment + recovery_exhausted）：等人工处理，
             # 看门狗不得再自动 resume，否则会绕过上限形成无限重启循环。
             if int(r["run_recovery_exhausted"] or 0):
@@ -391,7 +353,7 @@ class AdvancePhases:
             # non-retryable class and one human escalation, and the watchdog
             # never touches it again (it is no longer running).
             wake_exempt = durable_recovery.recovery_policy(
-                r.get("failure_reason")).wake_budget_exempt
+                r["failure_reason"]).wake_budget_exempt
             if (config.STEP_WAKE_BUDGET_ENFORCE
                     and not wake_exempt
                     and step_wake_budget.nudge_exhausted(

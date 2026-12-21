@@ -6,6 +6,8 @@ import {
 } from "../../../../app/api";
 import { Icon } from "../../../../shared/ui/Icon";
 import { confirmDialog } from "../../../../shared/ui/dialogs";
+import { previewLegacyTemplate } from "../../api/workflowTemplates";
+import { definitionFromPersistedTemplate, isPersistedTemplateRoot } from "../../model/templateGraphModel";
 import { diffTemplate, type TemplateDiffLine } from "../../model/templateDiff";
 
 /** 草案原稿与当前定义的差异对话框。 */
@@ -41,6 +43,13 @@ export function DraftDiffDialog({ origin, definition, onClose }: {
   );
 }
 
+function preview(raw: Record<string, unknown> | null) {
+  if (!raw) return null;
+  return isPersistedTemplateRoot(raw)
+    ? definitionFromPersistedTemplate(raw).definition
+    : previewLegacyTemplate(raw);
+}
+
 export function VersionDialog({ template, onClose, onRollback }: {
   template: WorkflowTemplate;
   onClose: () => void;
@@ -57,7 +66,7 @@ export function VersionDialog({ template, onClose, onRollback }: {
     if (!current) return;
     setDiff({
       title: "AI/导入原稿 → 当前定义",
-      lines: diffTemplate(origin, current.definition),
+      lines: diffTemplate(preview(origin), preview(current.definition)),
     });
   };
   const showVersion = async (version: number) => {
@@ -67,7 +76,7 @@ export function VersionDialog({ template, onClose, onRollback }: {
       const data = await api.getWorkflowTemplateVersion(template.id, version);
       setDiff({
         title: `v${version} → 当前${template.draft ? "草稿" : "发布版"}`,
-        lines: diffTemplate(data.definition, current.definition),
+        lines: diffTemplate(preview(data.definition), preview(current.definition)),
       });
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };

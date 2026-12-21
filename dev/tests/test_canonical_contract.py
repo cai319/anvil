@@ -314,3 +314,27 @@ def test_unregistered_env_key_guard_is_not_vacuous(tmp_path):
     assert [(f.name, f.path) for f in findings] == [
         ("ANVIL_NEW_UNREGISTERED_FLAG", "backend/anvil/probe.py"),
     ]
+
+
+def test_release_requires_signoff_even_after_last_legacy_entry_is_removed():
+    registry = _removal_registry()
+    registry["legacy"]["slice_key"]["allowlist"] = []
+    registry["removal_policy"]["tickets"]["#467"]["blocks_release"] = True
+    assert not contract_audit.audit_removal_policy(registry)
+    findings = contract_audit.audit_removal_policy(registry, for_release=True)
+    assert [f.name for f in findings] == ["#467"]
+    registry["removal_policy"]["tickets"].clear()
+    assert not contract_audit.audit_removal_policy(registry, for_release=True)
+
+
+def test_v189_compatibility_is_bounded_and_blocks_promotion():
+    registry = contract_audit.load_registry()
+    entries = [entry for group in ("legacy", "legacy_cli_options")
+               for spec in registry[group].values() for entry in spec["allowlist"]
+               if entry["remove_in"] == "#513"]
+    assert len(entries) <= 40
+    assert "#467" in registry["removal_policy"]["retired_tickets"]
+    assert any(f.name == "#513" for f in contract_audit.audit_removal_policy(
+        registry, for_release=True))
+    expired = contract_audit.audit_removal_policy(registry, current_version="1.89.1")
+    assert sum("#513 expired" in f.detail for f in expired) == len(entries)

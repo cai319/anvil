@@ -153,6 +153,29 @@ def _attach_template_seed(conn: sqlite3.Connection, source_task: str | None,
     return tree
 
 
+def _prepare_legacy_workflow(conn, source_task, tree, *, record_metrics, metrics_source):
+    """Shared gates for creation and edits of concrete (pre-Template) drafts."""
+    from . import clarification, evidence_contract, workflow
+
+    workflow.reject_legacy_top_level_loop(conn, source_task, tree)
+    clarification.enforce_plan_shape(conn, source_task, tree)
+    tree = workflow.expand_brief_refs(conn, source_task, tree)
+    # Report malformed contracts first. For missing contracts preserve the
+    # more actionable brief diagnostics before rejecting the draft.
+    has_contracts = evidence_contract.tree_has_contract_fields(tree)
+    if has_contracts:
+        evidence_contract.validate_definition_contracts(
+            conn, source_task, tree, record_metrics=record_metrics,
+            metrics_source=metrics_source)
+    workflow.enforce_brief_coverage(conn, source_task, tree)
+    workflow.enforce_brief_verification(conn, source_task, tree)
+    if not has_contracts:
+        evidence_contract.validate_definition_contracts(
+            conn, source_task, tree, record_metrics=record_metrics,
+            metrics_source=metrics_source)
+    return tree
+
+
 def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
                    created_by: str, source_task: str | None,
                    enforce_role_coverage: bool = True,
@@ -224,26 +247,7 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
             tree = clarification.apply_confirmed_weight(conn, source_task, tree)
         tree = workflow_service.normalize_definition(conn, tree)
         if source_task:
-            # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
-            workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
-            clarification.enforce_plan_shape(conn, source_task, tree)
-            # 展开 brief_refs 序号 → 验收原文并写回草案（D11），再跑覆盖与落点检查。
-            tree = workflow_service.expand_brief_refs(conn, source_task, tree)
-            from . import evidence_contract as evidence_contract_service
-            if evidence_contract_service.tree_has_contract_fields(tree):
-                try:
-                    evidence_contract_service.validate_definition_contracts(
-                        conn, source_task, tree, record_metrics=False)
-                except ConflictError:
-                    if record_metrics:
-                        from . import planning_metrics
-                        planning_metrics.record_contract_validation(
-                            conn, task_id=source_task,
-                            source=f"{kind}_draft", failed=True)
-                    raise
-            workflow_service.enforce_brief_coverage(conn, source_task, tree)
-            workflow_service.enforce_brief_verification(conn, source_task, tree)
-            evidence_contract_service.validate_definition_contracts(
+            tree = _prepare_legacy_workflow(
                 conn, source_task, tree, record_metrics=record_metrics,
                 metrics_source=f"{kind}_draft")
         workflow_service.validate_definition(
@@ -287,6 +291,13 @@ def validate_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
         matrix = _matrix_for_tree(conn, prepared, source_task=source_task)
         if matrix is not None:
             result["evidence_coverage_matrix"] = matrix
+        from . import template_v2, template_workflow
+        if template_workflow.is_template_draft(prepared):
+            warnings = template_v2.loop_dependency_warnings(prepared["steps"])
+            if matrix is None:
+                warnings.append("证据覆盖矩阵不可用，请核查后再提交。")
+            if warnings:
+                result["planning_warnings"] = warnings
     return result
 
 
@@ -763,26 +774,7 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
             enforce_role_coverage=True, record_metrics=True)
     else:
         tree = workflow_service.normalize_definition(conn, tree)
-        # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
-        workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
-        # 人工编辑同样受已确认 plan_shape 约束（创建/更新/审批三处一致）。
-        from . import clarification as clarification_service
-        clarification_service.enforce_plan_shape(conn, source_task, tree)
-        tree = workflow_service.expand_brief_refs(conn, source_task, tree)
-        from . import evidence_contract as evidence_contract_service
-        if evidence_contract_service.tree_has_contract_fields(tree):
-            try:
-                evidence_contract_service.validate_definition_contracts(
-                    conn, source_task, tree, record_metrics=False)
-            except ConflictError:
-                from . import planning_metrics
-                planning_metrics.record_contract_validation(
-                    conn, task_id=source_task,
-                    source="workflow_draft_update", failed=True)
-                raise
-        workflow_service.enforce_brief_coverage(conn, source_task, tree)
-        workflow_service.enforce_brief_verification(conn, source_task, tree)
-        evidence_contract_service.validate_definition_contracts(
+        tree = _prepare_legacy_workflow(
             conn, source_task, tree, record_metrics=True,
             metrics_source="workflow_draft_update")
         workflow_service.validate_definition(conn, tree, task_id=source_task)
@@ -1273,8 +1265,8 @@ def _approve_role_suggestion(conn: sqlite3.Connection, draft: dict,
     if cur.rowcount != 1:
         raise ConflictError(
             f"draft {draft['id']} state changed; refresh before approving")
-    # 批准本身只落角色，不替自然人 @ 任何角色、不启动重规划 run。
-    # 自然人后续在任务会话里自己 @ 规划者/执行角色；mention 端点负责唤醒对应角色。
+    # Binding is complete. Only a matching planning run can require continuation.
+    # Check after the entire approval batch has landed.
     warning = None if to_create else f"all suggested roles already exist; bound only: {summary}"
     outcome = {
         "draft_id": draft["id"],
@@ -1292,6 +1284,65 @@ def _approve_role_suggestion(conn: sqlite3.Connection, draft: dict,
         "warning": warning,
     }
     return None, warning, outcome
+
+
+ROLE_APPROVAL_WAKE = "planner.role_approval:"
+
+
+def role_approval_target(conn, task_id: str, planner: str, draft_id: str) -> dict | None:
+    """An approval may continue its author's initial plan, never start a new one."""
+    if not planner or planner == "human":
+        return None
+    rows = conn.execute("""
+        SELECT r.*, d.tree_json AS suggestion FROM board_drafts d
+        JOIN tasks t ON t.id=d.source_task
+        JOIN runs r ON r.task_id=t.id AND r.role_slug=t.planner
+        JOIN roles p ON p.slug=t.planner
+        WHERE d.id=? AND d.kind='role_suggestion' AND d.status='approved'
+          AND t.id=? AND t.planner=? AND d.created_by='agent:' || t.planner
+          AND t.archived_at IS NULL AND t.status IN ('todo','in_progress')
+          AND p.enabled=1 AND t.clarification_status NOT IN ('in_progress','stale')
+          AND r.stage='planning' AND r.started_at<=d.created_at
+          AND r.workflow_id IS NULL AND r.step_id IS NULL AND r.cycle_key IS NULL
+          AND (r.brief_version IS NULL OR
+               (t.clarification_status='confirmed' AND r.brief_version=t.intent_brief_version))
+          AND (r.status IN ('running','projecting')
+               OR (r.status='suspended' AND r.suspend_kind='idle'))
+          AND NOT EXISTS (SELECT 1 FROM runs newer WHERE newer.task_id=t.id
+                          AND newer.role_slug=t.planner AND newer.stage='planning'
+                          AND newer.started_at>r.started_at)
+          AND NOT EXISTS (SELECT 1 FROM workflows WHERE task_id=t.id)
+          AND NOT EXISTS (SELECT 1 FROM board_drafts b WHERE b.source_task=t.id
+                          AND b.kind IN ('workflow','workflow_revision') AND b.status='pending')
+        LIMIT 2""", (draft_id, task_id, planner)).fetchall()
+    if len(rows) != 1 or role_suggestion_blockers(conn, task_id):
+        return None
+    run = dict(rows[0])
+    requested = _authorized_slugs(jloads(run.pop("suggestion"), {}))
+    assigned = {row[0] for row in conn.execute(
+        "SELECT a.role_slug FROM task_assignees a JOIN roles p ON p.slug=a.role_slug "
+        "WHERE a.task_id=? AND p.enabled=1", (task_id,))}
+    if not requested or not assigned.issuperset(requested):
+        return None
+    return run
+
+
+def _queue_role_continuations(conn, outcomes: dict) -> None:
+    from . import wake
+
+    for did, outcome in outcomes.items():
+        if not outcome["already_satisfied"]:
+            continue  # authorize still needs the planner to create or bind roles.
+        task_id, planner = outcome["task_id"], outcome.get("planner")
+        run = role_approval_target(conn, task_id, planner, did)
+        if not run:
+            continue
+        wake.enqueue(
+            conn, task_id=task_id, role_slug=planner,
+            reason=ROLE_APPROVAL_WAKE + run["id"], idempotency_key=ROLE_APPROVAL_WAKE + did,
+            note="人工已批准角色建议，角色已绑定。重新读取当前简报、任务参与者和待审草案。"
+                 "请继续规划并提交工作流草案供人工审批，不重复创建角色或草案，不直接执行。")
+        outcome.update(wake="pending", run_id=run["id"])
 
 
 def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
@@ -1550,6 +1601,7 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             raise ConflictError(
                 f"draft {did} state changed; refresh before approving")
         landed.append(did)
+    _queue_role_continuations(conn, role_suggestions)
     decision_stamp = now_iso()
     for did in dict.fromkeys(landed):
         _resolve_draft_todo(conn, did, by=by, now=decision_stamp)

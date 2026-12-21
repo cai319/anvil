@@ -97,7 +97,7 @@ def notify_brief_changed(conn: sqlite3.Connection, run: dict, reason: str) -> No
 
 
 def fail_run_for_brief_change(conn: sqlite3.Connection, run: dict,
-                              reason: str | None = None) -> bool:
+                              reason: str | None = None, *, commit: bool = True) -> bool:
     from . import runs as runs_service
 
     run_id = run.get("id")
@@ -112,7 +112,7 @@ def fail_run_for_brief_change(conn: sqlite3.Connection, run: dict,
         conn, run_id, "failed", ended_at=now_iso(),
         failure_class=BRIEF_CHANGED,
         failure_message=f"brief changed: {reason}",
-        from_statuses=run_status.RESTARTABLE_RUN_STATUSES)
+        from_statuses=run_status.RESTARTABLE_RUN_STATUSES, commit=False)
     if not marked:
         return False
     runs_service.mark_recovery_exhausted(
@@ -122,7 +122,8 @@ def fail_run_for_brief_change(conn: sqlite3.Connection, run: dict,
         actor_type="system", actor="scheduler",
         payload={"reason": reason, "failure_class": BRIEF_CHANGED})
     notify_brief_changed(conn, run, reason)
-    conn.commit()
+    if commit:
+        conn.commit()
     return True
 
 

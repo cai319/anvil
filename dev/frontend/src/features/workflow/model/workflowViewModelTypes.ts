@@ -149,8 +149,8 @@ export interface WorkflowViewModelSlice extends WorkflowViewModelWait, Remediati
   title: string | null;
   role_slug: string | null;
   cycle_key: string;
-  loop_id: string | null;
-  body_step_id: string | null;
+  loop_item_id: string | null;
+  logical_step_id: string | null;
   slice_kind: WorkflowSliceKind;
   slice_index: number;
   status: string;
@@ -202,7 +202,7 @@ export interface WorkflowViewModelPhase {
 export interface WorkflowViewModelCycle extends WorkflowViewModelWait, RemediationCarrier {
   cycle_key: string;
   title: string | null;
-  loop_id: string | null;
+  loop_item_id: string | null;
   status: string;
   status_meta: WorkflowStatusMeta;
   slice_count: number;
@@ -249,11 +249,11 @@ export interface WorkflowViewModelCycle extends WorkflowViewModelWait, Remediati
 }
 
 export interface WorkflowViewModelLoop extends WorkflowViewModelWait, RemediationCarrier {
-  loop_id: string;
+  loop_item_id: string;
   title: string | null;
   kind: LoopKind | null;
   kind_label: string;
-  parent_loop_id: string | null;
+  parent_loop_item_id: string | null;
   depth: number;
   status: string;
   status_meta: WorkflowStatusMeta;

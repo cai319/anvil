@@ -98,57 +98,41 @@ def _definition_nodes_by_id(definition: dict | None) -> dict[str, dict]:
     return index
 
 
-def _slice_rows_for_topology(conn: sqlite3.Connection,
-                             workflow_id: str) -> list[dict]:
-    rows: list[dict] = []
-    try:
-        slice_rows = conn.execute(
-            "SELECT * FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
-            (workflow_id,)).fetchall()
-    except sqlite3.OperationalError:
-        slice_rows = []
-    for raw in slice_rows:
-        d = dict(raw)
-        sid = str(d.get("slice_id") or d.get("step_id") or "")
-        if not sid:
-            continue
-        d = dict(d)
-        d["slice_id"] = sid
-        d["step_id"] = sid
-        d["physical_logical_step_id"] = d.get("logical_step_id")
-        d["logical_step_id"] = d.get("logical_step_id") or d.get("body_step_id")
-        d["verifier_role"] = d.get("verifier_role") or d.get("reviewer")
-        d["reviewer"] = d.get("reviewer") or d.get("verifier_role")
-        d["depends_on"] = _list_json(d.get("depends_on_json"))
-        d["acceptance"] = _list_json(d.get("acceptance_json"))
-        d["deliverables_declared"] = _list_json(d.get("deliverables_json"))
-        d["slice_evidence_contract"] = _raw_slice_projection(d)
-        rows.append(d)
-    if rows:
-        return rows
-    try:
-        legacy = conn.execute(
-            "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
-            (workflow_id,)).fetchall()
-    except sqlite3.OperationalError:
-        legacy = []
-    for raw in legacy:
-        d = dict(raw)
-        if str(d.get("slice_kind") or "") == "loop_header":
-            continue
-        sid = str(d.get("step_id") or "")
-        if not sid:
-            continue
-        d["slice_id"] = sid
-        d["logical_step_id"] = d.get("logical_step_id") or d.get("body_step_id")
-        d["verifier_role"] = d.get("verifier_role") or d.get("reviewer")
-        d["reviewer"] = d.get("reviewer") or d.get("verifier_role")
-        d["depends_on"] = _list_json(d.get("depends_on_json"))
-        d["acceptance"] = _list_json(d.get("acceptance_json"))
-        d["deliverables_declared"] = _list_json(d.get("deliverables_json"))
-        d["slice_evidence_contract"] = _raw_slice_projection(d)
-        rows.append(d)
-    return rows
+def _slice_rows_for_topology(conn, workflow_id, canonical):
+    """Use canonical rows exclusively when present. Legacy rows have no binding."""
+    for table, source in (("workflow_slices", canonical), ("workflow_steps", None)):
+        if source is None:
+            try:
+                source = conn.execute(
+                    f"SELECT * FROM {table} WHERE workflow_id=? ORDER BY rowid",
+                    (workflow_id,)).fetchall()
+            except sqlite3.OperationalError:
+                continue
+        rows = []
+        for raw in source:
+            d = dict(raw)
+            if table == "workflow_slices":
+                sid = str(d.get("slice_id") or d.get("step_id") or "")
+                d["step_id"] = sid
+                d["physical_logical_step_id"] = d.get("logical_step_id")
+            else:
+                if d.get("slice_kind") == "loop_header":
+                    continue
+                sid = str(d.get("step_id") or "")
+            if not sid:
+                continue
+            d["slice_id"] = sid
+            d["logical_step_id"] = d.get("logical_step_id") or d.get("body_step_id")
+            d["verifier_role"] = d.get("verifier_role") or d.get("reviewer")
+            d["reviewer"] = d.get("reviewer") or d.get("verifier_role")
+            d["depends_on"] = _list_json(d.get("depends_on_json"))
+            d["acceptance"] = _list_json(d.get("acceptance_json"))
+            d["deliverables_declared"] = _list_json(d.get("deliverables_json"))
+            d["slice_evidence_contract"] = _raw_slice_projection(d)
+            rows.append(d)
+        if rows:
+            return rows
+    return []
 
 
 def _list_json(value: Any) -> list:
@@ -341,12 +325,12 @@ def workflow_definition(conn: sqlite3.Connection, workflow_id: str) -> dict:
 class ContractSnapshot:
     """One Workflow's graph and approved definition for a single read pass."""
 
-    def __init__(self, conn: sqlite3.Connection, workflow_id: str):
+    def __init__(self, conn: sqlite3.Connection, workflow_id: str, *, canonical=None):
         self.workflow_id = workflow_id
         self.definition = workflow_definition(conn, workflow_id)
         self.structured = _ec.tree_has_contract_fields(self.definition)
         self.nodes = _definition_nodes_by_id(self.definition)
-        self.rows = _slice_rows_for_topology(conn, workflow_id)
+        self.rows = _slice_rows_for_topology(conn, workflow_id, canonical)
         self.by_id = {r["slice_id"]: r for r in self.rows}
         self.roles = _topology_roles(self.rows)
 

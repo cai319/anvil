@@ -26,7 +26,7 @@ PROTOCOL_HASHES = {
     "FINDING_PROTOCOL": "97dd99532f0d5467b1c20baecf88053bf803bfc974fbf42895a38fcd8e2ce04b",
     "STEP_FINDING_PROTOCOL": "068aba37f396c6c234dd39c3fb65e7384f055e6aa37470c3bcd5e35c49b901ae",
     "CLARIFY_PROTOCOL": "d8f9f2c0e6a747f61c0ed3099d101d3f8c7d16f4366136017c3591c2f48444cd",
-    "PLANNING_PROTOCOL": "66f3789d5546b86d8d41e20b5d5e48c74bdec0e09a6937924e679d241c0c3c98",
+    "PLANNING_PROTOCOL": "e6f71bea24fbf571aef362a78c7036d8c031322f18525bf2ab161b57a9667324",
     "REVISION_PROTOCOL": "3bd46369781affefa318f3198b968c96343e70bd5ebb8cbc79f5219885995885",
 }
 
@@ -185,6 +185,9 @@ def test_planning_protocol_states_brief_refs_are_server_expanded():
     text = render.PLANNING_PROTOCOL
     assert "服务端会在归一化时把序号展开成" in text
     assert "不要假设运行期能看到索引" in text
+    assert "requirements[].acceptance_refs" in text
+    assert "verification_contract.acceptance_refs" in text
+    assert "high、critical 或不可逆" in text
 
 
 def test_planning_protocol_scopes_landing_and_instructions_rules():
@@ -208,10 +211,14 @@ def test_planning_protocol_orders_acceptance_verification_before_shape():
 
 
 def test_planning_protocol_scales_role_effort_to_task_size():
-    """简单=1 角色、中等=2–4、复杂=按里程碑并行；小任务不得全员并跑。"""
+    """简单=最少执行角色并保留独立验证、中等=2–4、复杂=按里程碑并行；小任务不得全员并跑。"""
     text = render.PLANNING_PROTOCOL
     section_a = text.split("A. 角色足够", 1)[1].split("B. 角色评估", 1)[0]
-    assert "简单任务" in section_a and "只安排 1 个角色" in section_a
+    assert "简单任务" in section_a and "需要独立验收时另绑定验证角色" in section_a
+    assert "全部相关交付 Loop 的聚合节点" in section_a
+    assert "首片负责发布工作集" in section_a
+    assert "显式引用本轮证据" in section_a
+    assert "自动把该依赖改挂" not in section_a
     assert "中等任务" in section_a and "2–4 个角色" in section_a
     assert "复杂任务" in section_a and "里程碑" in section_a
     assert "不得拉起全员并跑" in section_a

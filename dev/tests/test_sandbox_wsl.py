@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import subprocess
 import tarfile
@@ -106,6 +107,9 @@ def test_safe_extract_tar_accepts_real_dot_archive(tmp_path):
     archive = tmp_path / "artifacts.tar.gz"
     subprocess.run(
         [tar_exe, "-C", str(src), "-czf", str(archive), "."],
+        # WSL tar has no macOS AppleDouble sidecars. Keep the real dot entry
+        # and the small extraction limit independent of host extended attributes.
+        env={**os.environ, "COPYFILE_DISABLE": "1"},
         check=True, capture_output=True)
     wsl_direct.safe_extract_tar(
         archive.read_bytes(), tmp_path / "out", max_bytes=100)

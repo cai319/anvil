@@ -347,6 +347,25 @@ class ForbiddenBlockIncluded(ContextPacketError):
         super().__init__(address, reason)
 
 
+class _AddressBatch:
+    """Unmodified binding facts from one workflow in one read transaction."""
+
+    def __init__(self, conn, workflow_id, task_id):
+        self.conn = conn
+        self.workflow_id = workflow_id
+        self.task_id = task_id
+        self.task = conn.execute("SELECT id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        self.workflow = conn.execute(
+            "SELECT task_id FROM workflows WHERE id=?", (workflow_id,)).fetchone()
+        self.slices = {r["slice_id"]: dict(r) for r in conn.execute(
+            "SELECT * FROM workflow_slices WHERE workflow_id=? ORDER BY rowid",
+            (workflow_id,))}
+
+    def matches(self, conn, workflow_id, task_id):
+        return (self.conn is conn and conn.in_transaction
+                and self.workflow_id == workflow_id and self.task_id == task_id)
+
+
 @dataclass(frozen=True)
 class ContextAddress:
     """稳定 Context Address（不含 attempt；attempt 只进 Run/Manifest）。"""
@@ -386,7 +405,8 @@ class ContextAddress:
             "is_entry_slice": self.is_entry_slice,
         }
 
-    def validate(self, conn: sqlite3.Connection | None = None) -> list[str]:
+    def validate(self, conn: sqlite3.Connection | None = None, *,
+                 _batch: _AddressBatch | None = None) -> list[str]:
         """完整地址 = 必填齐全 + 禁用坐标不存在 + 持久化归属一致。
 
         Pure address-shape checks always run. When ``conn`` is supplied the
@@ -444,20 +464,22 @@ class ContextAddress:
                 if getattr(self, key):
                     errors.append(f"global must not carry {key}")
         if conn is not None:
-            errors.extend(self._binding_errors(conn))
+            if _batch and not _batch.matches(conn, self.workflow_id, self.task_id):
+                _batch = None
+            errors.extend(self._binding_errors(conn, _batch))
         return errors
 
-    def _binding_errors(self, conn: sqlite3.Connection) -> list[str]:
+    def _binding_errors(self, conn: sqlite3.Connection, batch=None) -> list[str]:
         """Cross-task / cross-workflow / coordinate drift checks against DB."""
         errors: list[str] = []
         if self.task_id:
-            row = conn.execute(
+            row = batch.task if batch else conn.execute(
                 "SELECT id FROM tasks WHERE id=?", (self.task_id,)).fetchone()
             if row is None:
                 errors.append(f"task {self.task_id} not found")
         workflow_task = None
         if self.workflow_id:
-            row = conn.execute(
+            row = batch.workflow if batch else conn.execute(
                 "SELECT task_id FROM workflows WHERE id=?",
                 (self.workflow_id,)).fetchone()
             if row is None:
@@ -469,8 +491,8 @@ class ContextAddress:
                         f"workflow {self.workflow_id} belongs to task "
                         f"{workflow_task}, not {self.task_id}")
         if self.slice_id:
-            row = _slice_row(conn, workflow_id=self.workflow_id,
-                             slice_id=self.slice_id)
+            row = batch.slices.get(self.slice_id) if batch else _slice_row(
+                conn, workflow_id=self.workflow_id, slice_id=self.slice_id)
             if row is None:
                 other = conn.execute(
                     "SELECT workflow_id FROM workflow_slices WHERE slice_id=? "
@@ -556,6 +578,7 @@ class ContextPacket:
     overrun_chars: int = 0
     omitted: tuple[dict, ...] = ()
     degrade_reason: str | None = None
+    slice_input_digest: str | None = None
 
     def __post_init__(self) -> None:
         forbidden = _forbidden_present(self.address.address_type, self.blocks)
@@ -601,6 +624,7 @@ class ContextPacket:
     def manifest(self) -> dict:
         return {
             "schema_version": MANIFEST_SCHEMA_VERSION,
+            **({"slice_input_digest": self.slice_input_digest} if self.slice_input_digest else {}),
             "address": self.address.as_dict(),
             "coordinates": self.coordinates(),
             "run_id": self.address.run_id,
@@ -731,17 +755,70 @@ def _fetch_run(conn: sqlite3.Connection, run_id: str) -> dict | None:
     return dict(row) if row is not None else None
 
 
+def _rotation_progress(conn, address, run, row, deps, blocks, candidate):
+    """Compare only engine-owned inputs. A matching packet is not proof of completion."""
+    if (not row or not run or not address.attempt_id or address.reply_run_id
+            or address.address_type == ADDRESS_REPLY_RUN
+            or run.get("run_kind") == "reply"
+            or run.get("task_id") != address.task_id
+            or run.get("workflow_id") != address.workflow_id
+            or run.get("step_id") != address.slice_id
+            or run.get("role_slug") != address.role_slug):
+        return None
+    inputs = (
+        address.as_dict(), candidate, row.get("candidate_version_id"),
+        row.get("rework_round"), row.get("scope_paths_json"), row.get("decision_authority"),
+        row.get("risk_level"), row.get("reversible"), row.get("slice_evidence_contract_hash"),
+        run.get("role_snapshot_digest"), run.get("working_set_hash"),
+        run.get("rework_packet_id"), run.get("candidate_version_id"),
+        [(dep.get("slice_id"), dep.get("candidate_version_id"), dep.get("run_id"),
+          dep.get("status"), (dep.get("run") or {}).get("id"),
+          (dep.get("working_set_run") or {}).get("working_set_hash")) for dep in deps],
+        [(b.name, b.text) for b in blocks if b.required],
+    )
+    digest = hashlib.sha256(json.dumps(
+        inputs, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    rotation = int(run.get("context_rotation_count") or 0)
+    if not rotation:
+        return digest
+    previous = conn.execute(
+        "SELECT CASE WHEN delivery_status='delivered' AND json_valid(context_packet_json) "
+        "THEN json_extract(context_packet_json,'$.slice_input_digest') END "
+        "FROM context_manifests WHERE run_id=? AND attempt_id=? AND role_slug=? AND task_id=? "
+        "AND workflow_id=? AND slice_id=? AND kind='context_packet' "
+        "AND CASE WHEN json_valid(context_packet_json) "
+        "THEN COALESCE(json_extract(context_packet_json,'$.warm'),0) ELSE 0 END=0 "
+        "ORDER BY id DESC LIMIT 1",
+        (address.run_id, address.attempt_id, address.role_slug, address.task_id,
+         address.workflow_id, address.slice_id)).fetchone()
+    prior = previous[0] if previous else None
+    if not prior:
+        detail = "无可核对的交付记录，按本次契约重新核对。"
+    elif prior != digest:
+        detail = "输入已变化，重新检查候选与证据，不沿用旧结论。"
+    else:
+        comments = conn.execute(
+            "SELECT count(*) FROM events WHERE run_id=? AND attempt_id=? "
+            "AND workflow_id=? AND slice_id=? AND task_id=? AND actor_type='role' "
+            "AND actor=? AND event_type='message.comment'",
+            (address.run_id, address.attempt_id, address.workflow_id,
+             address.slice_id, address.task_id, address.role_slug)).fetchone()[0]
+        detail = f"本轮输入与上次交付一致。本轮已记录评论 {comments} 条。先核对已落库的进度。"
+    blocks.append(_Block(
+        "rotation_progress",
+        f"## 第 {rotation} 次上下文轮换\n{detail}"
+        "核实当前授权、未决项和已有交付。结果未知时先对账，不重复提交、审批或发起外部操作。",
+        required=True, kind="handoff", scope="slice", source=address.run_id,
+        read_only=True, version=str(rotation)))
+    return digest
+
+
 def _rework_packet_block(conn: sqlite3.Connection,
-                         run_id: str | None) -> "_Block | None":
+                         run: dict | None) -> "_Block | None":
     """#481: render the structured ReworkPacket handoff for a rework Attempt."""
-    if not run_id:
-        return None
-    try:
-        run = _fetch_run(conn, run_id)
-    except sqlite3.OperationalError:
-        return None
     if not run:
         return None
+    run_id = run["id"]
     packet_id = str(run.get("rework_packet_id") or "").strip()
     if not packet_id:
         try:
@@ -893,6 +970,15 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
                     reply_run_id: str | None = None,
                     address_type: str | None = None) -> ContextAddress:
     """从 run/地址坐标解析出稳定 Context Address。"""
+    return _resolve_inputs(
+        conn, run_id=run_id, task_id=task_id, workflow_id=workflow_id,
+        slice_id=slice_id, stage=stage, role_slug=role_slug,
+        reply_run_id=reply_run_id, address_type=address_type)[0]
+
+
+def _resolve_inputs(conn, *, run_id, task_id, workflow_id, slice_id, stage,
+                    role_slug, reply_run_id, address_type, batch=None
+                    ) -> tuple[ContextAddress, dict | None, dict | None]:
     run = _fetch_run(conn, run_id) if run_id else None
     if run:
         task_id = task_id or run.get("task_id")
@@ -908,7 +994,8 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
                 stage = marker_stage
     stage = str(stage or ("work" if slice_id else "")).strip()
 
-    row = _slice_row(conn, workflow_id=workflow_id, slice_id=slice_id)
+    row = (batch.slices.get(slice_id) if batch and batch.matches(conn, workflow_id, task_id)
+           else _slice_row(conn, workflow_id=workflow_id, slice_id=slice_id))
     if row is not None:
         workflow_id = workflow_id or row.get("workflow_id")
         slice_id = slice_id or row.get("slice_id")
@@ -941,7 +1028,7 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
             (cycle_id,)).fetchone()
         if cycle_row is not None:
             cycle_key = cycle_row["cycle_key"]
-    return ContextAddress(
+    address = ContextAddress(
         address_type=kind,
         task_id=task_id,
         workflow_id=workflow_id,
@@ -962,6 +1049,7 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
         is_entry_slice=bool(int((row or {}).get("is_entry_slice") or 0)),
         cycle_key=cycle_key,
     )
+    return address, run, row
 
 
 # ---- 数据读取 -------------------------------------------------------------
@@ -1888,7 +1976,7 @@ def build_context_packet(
     ``FORBIDDEN_BLOCKS`` 抛 ``ForbiddenBlockIncluded``（不可用 allow_blocked
     绕过）。
     """
-    address = resolve_address(
+    address, run_row, slice_row = _resolve_inputs(
         conn, run_id=run_id, task_id=task_id, workflow_id=workflow_id,
         slice_id=slice_id, stage=stage, role_slug=role_slug,
         reply_run_id=reply_run_id, address_type=address_type)
@@ -1912,14 +2000,8 @@ def build_context_packet(
     missing: list[str] = []
     optional_skip: set[str] = set()
     candidate_ref = candidate_version_id
-    slice_row = _slice_row(conn, workflow_id=address.workflow_id,
-                           slice_id=address.slice_id)
     task = _task(conn, address.task_id)
-    cycle = _cycle(conn, address.cycle_id)
-    deps = _dependency_rows(conn, slice_row)
     optional_slice_key = address.cycle_key or address.cycle_id
-    legacy_cycle_spec = _legacy_static_cycle_spec(
-        conn, address.workflow_id, slice_row)
 
     if warm:
         handoff_text = str(handoff or "").strip()
@@ -1959,7 +2041,7 @@ def build_context_packet(
                 version=str((task or {}).get("updated_at") or "") or None,
                 priority=OPTIONAL_SOURCE_PRIORITY["task_state"],
                 order=OPTIONAL_SOURCE_ORDER["task_state"], min_chars=40))
-        rework_block = _rework_packet_block(conn, address.run_id)
+        rework_block = _rework_packet_block(conn, run_row)
         if rework_block is not None:
             blocks.append(rework_block)
         remediation_block = _remediation_handoff_block(slice_row)
@@ -1979,6 +2061,11 @@ def build_context_packet(
             omitted=tuple(omitted),
             degrade_reason=degrade_reason,
         )
+
+    cycle = _cycle(conn, address.cycle_id)
+    deps = _dependency_rows(conn, slice_row)
+    legacy_cycle_spec = _legacy_static_cycle_spec(
+        conn, address.workflow_id, slice_row)
 
     # Cold wake: pending handoff / wake note are delivered as recorded blocks
     # (never silently prefixed outside the manifest).
@@ -2011,7 +2098,6 @@ def build_context_packet(
                 source=address.task_id))
         else:
             missing.extend(("task_shared", "understanding_contract"))
-        run_row = _fetch_run(conn, address.run_id) if address.run_id else None
         prompt_text = str(
             delivery_input or (run_row or {}).get("prompt") or "").strip()
         if prompt_text:
@@ -2023,7 +2109,6 @@ def build_context_packet(
                 order=OPTIONAL_SOURCE_ORDER["stage_input"], min_chars=20))
 
     elif address.address_type == ADDRESS_GLOBAL:
-        run_row = _fetch_run(conn, address.run_id) if address.run_id else None
         prompt_text = str(
             delivery_input or (run_row or {}).get("prompt") or "").strip()
         if prompt_text:
@@ -2239,7 +2324,6 @@ def build_context_packet(
         # v1.81 #282: keep this shared planning/clarify branch consistent with
         # the wake packet. A pinned planning run must never render a stale
         # brief here either.
-        run_row = _fetch_run(conn, address.run_id) if address.run_id else None
         if address.stage == "planning" and run_row is not None:
             clarification.require_current_brief(conn, run_row)
         brief = None
@@ -2419,8 +2503,11 @@ def build_context_packet(
             kind="subagent_hint", scope="slice", source=address.slice_id,
             read_only=True))
 
+    input_digest = _rotation_progress(
+        conn, address, run_row, slice_row, deps, blocks, candidate_ref)
+
     # Optional status/knowledge/timeline blocks (trimmed with a reason).
-    rework_block = _rework_packet_block(conn, address.run_id)
+    rework_block = _rework_packet_block(conn, run_row)
     if rework_block is not None:
         blocks.append(rework_block)
     remediation_block = _remediation_handoff_block(slice_row)
@@ -2488,7 +2575,7 @@ def build_context_packet(
         actual_session_mode=actual_mode,
         recovery_point_verified=bool(recovery_point_verified),
         recovery_location=recovery_location,
-        candidate_version=candidate_ref,
+        candidate_version=candidate_ref, slice_input_digest=input_digest,
         overrun_chars=max(0, len(text) - budget),
         omitted=tuple(omitted),
         degrade_reason=degrade_reason,

@@ -154,7 +154,7 @@ describe("groupSlicesByLoop", () => {
 
     expect(view.loops).toHaveLength(1);
     expect(view.loops[0]).toMatchObject({
-      loop_id: "L1",
+      loop_item_id: "L1",
       body: ["implement", "test"],
       concurrency: "serial",
       slice_count: 3,
@@ -162,7 +162,7 @@ describe("groupSlicesByLoop", () => {
       status: "running",
     });
     expect(view.loops[0].cycles.map((c) => c.cycle_key)).toEqual(["a", "b"]);
-    expect(view.loops[0].slices.map((s) => s.body_step_id))
+    expect(view.loops[0].slices.map((s) => s.logical_step_id))
       .toEqual(["implement", "test", "implement"]);
   });
 

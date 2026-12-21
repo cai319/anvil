@@ -758,6 +758,15 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
     shadow_execution_expand(conn, wid)
 
 
+def _runtime_consumers(definition: dict, producer_step_id: str) -> list[dict]:
+    steps = definition.get("steps") or definition.get("children") or []
+    return [
+        step for step in steps
+        if isinstance(step, dict)
+        and _consumer_from_step(step.get("loop") or {}) == producer_step_id
+    ]
+
+
 def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
                                    producer_step_id: str, cycles: list[dict],
                                    now: str, *,
@@ -770,12 +779,7 @@ def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
     - 幂等：已有 loop_body 行则跳过。
     """
     definition = wf.get("definition") or {}
-    steps = definition.get("steps") or definition.get("children") or []
-    consumers = [
-        step for step in steps
-        if isinstance(step, dict)
-        and _consumer_from_step(step.get("loop") or {}) == producer_step_id
-    ]
+    consumers = _runtime_consumers(definition, producer_step_id)
     if not consumers:
         return
     if not cycles:
@@ -856,6 +860,12 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
 
     cycles, reason = _validate_runtime_cycles(
         conn, plan, task_id=wf.get("task_id"))
+    from .. import cycle_split_plan, evidence_contract
+    definition = wf.get("definition") or {}
+    for consumer in _runtime_consumers(definition, step_id):
+        if evidence_contract.tree_has_contract_fields(consumer):
+            cycle_split_plan.validate_runtime_materials(
+                definition, consumer["id"], cycles)
     stored: dict = {
         "schema_version": 2,
         "rationale": str(plan.get("rationale") or "").strip() or None,

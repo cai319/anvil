@@ -911,8 +911,6 @@ def test_finalize_and_external_apply_do_not_interleave_badly(
     intent = _external_intent(
         target_slice_id=None, target_step_id="F1", restart_scope="target")
 
-    original_get = wf_service.get_workflow
-    main_calls = 0
     thread_result: dict = {}
 
     def worker():
@@ -926,21 +924,16 @@ def test_finalize_and_external_apply_do_not_interleave_badly(
 
     thread = threading.Thread(target=worker, name="ext-apply")
 
-    def hooked(c, w):
-        nonlocal main_calls
-        result = original_get(c, w)
-        if threading.current_thread() is threading.main_thread():
-            main_calls += 1
-            if main_calls == 2:
-                # A 已持锁和 BEGIN IMMEDIATE；此时启动 B。
-                thread.start()
-        return result
-
     from anvil.services import workflow_review
+    reconcile = workflow_review.reconcile_loop_headers
 
-    monkeypatch.setattr(wf_service, "get_workflow", hooked)
-    # 拆分后 _finalize_if_done 位于 workflow_review，需在同一模块上挂钩。
-    monkeypatch.setattr(workflow_review, "get_workflow", hooked)
+    def hooked(c, w):
+        if c is conn and w == wid:
+            assert c.in_transaction
+            thread.start()
+        return reconcile(c, w)
+
+    monkeypatch.setattr(workflow_review, "reconcile_loop_headers", hooked)
     wf_service._finalize_if_done(conn, wid)
     thread.join(timeout=10)
     assert not thread.is_alive()

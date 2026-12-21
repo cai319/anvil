@@ -50,20 +50,20 @@ describe("concrete workflow to v1 template", () => {
     expect(s2?.loop?.body[0].acceptance).toEqual(["发现模板完整"]);
     expect(s2?.loop?.body.map((logical) => logical.id))
       .toEqual(["audit", "verify", "decide"]);
-    expect(s2?.loop?.body.map((logical) => logical.role_slot)).toEqual([
+    expect(s2?.loop?.body.map((logical) => logical.meeple_slot)).toEqual([
       "role_web-game-developer",
       "role_web-game-designer",
       "role_picky-pm",
     ]);
-    expect(definition.role_slots.find((slot) => slot.key === "role_picky-pm")?.label)
+    expect(definition.slots.find((slot) => slot.key === "role_picky-pm")?.label)
       .toBe("Meeple · picky-pm");
   });
 
   it("counts a verification-only verifier as a used Meeple", () => {
     const definition = {
       schema_version: 1,
-      role_slots: [{ key: "role_tester", label: "Meeple · tester", role: "tester" }],
-      steps: [{ id: "S1", title: "执行", role_slot: "role_tester" }],
+      slots: [{ key: "role_tester", label: "Meeple · tester", role: "tester" }],
+      steps: [{ id: "S1", title: "执行", meeple_slot: "role_tester" }],
       verification: [{ cell: "功能", method: "跑测试", verifier_slot: "role_tester" }],
     };
     expect(usedSlots(definition)).toContain("role_tester");
@@ -94,6 +94,7 @@ describe("concrete workflow to v1 template", () => {
       "picky-pm",
     ]);
     expect(JSON.stringify(tree)).not.toContain("role_slot");
+    expect(JSON.stringify(tree)).not.toContain("meeple_slot");
   });
 
   it("preserves brief_refs and root deferred when editing a workflow draft", () => {

@@ -61,7 +61,7 @@ def _fake_planner(monkeypatch):
 
 
 async def test_approve_role_suggestion_binds_without_replan(client, seeded, monkeypatch):
-    """自然人单纯批准 = 只落角色；是否继续规划由自然人的具体应答决定。"""
+    """没有对应的规划 run 时，单独审批不发起规划。"""
     calls = _fake_planner(monkeypatch)
     draft = await _draft(client)
 
@@ -401,3 +401,122 @@ async def test_assign_existing_existing_role_is_noop(client, tmp_path, monkeypat
     drafts = (await client.get(f"{API}/board/drafts", params={"source_task": "T-ADD"},
                                headers=auth_headers())).json()
     assert drafts == []
+
+
+def _planning_run(app, status="suspended", kind="idle"):
+    from contextlib import closing
+    from anvil.db import open_conn
+    from anvil.services import roles
+
+    with closing(open_conn(app.state.db_path)) as conn:
+        roles.ensure_onboarding(conn)
+        conn.execute("UPDATE tasks SET planner='cindy', clarification_status='confirmed', "
+                     "intent_brief_version=5 WHERE id='T-ROLE'")
+        conn.execute(
+            "INSERT INTO runs (id,task_id,role_slug,stage,status,suspend_kind,brief_version,started_at) "
+            "VALUES ('parked','T-ROLE','cindy','planning',?,?,5,'2026-01-01T00:00:00+00:00')",
+            (status, kind))
+        conn.commit()
+        return "parked"
+
+
+@pytest.mark.parametrize("existing", [False, True])
+async def test_role_approval_continues_parked_planner_after_reopen(
+        client, seeded, app, existing):
+    from contextlib import closing
+    from anvil.db import open_conn
+    from anvil.scheduler_phases.wake import WakePhases
+
+    run_id = _planning_run(app)
+    draft = await _draft(client, suggested=[dict(SUGGEST, slug="dev")] if existing else None)
+    notice = await client.post(
+        f"{API}/tasks/T-ROLE/mention", headers=auth_headers("cindy"),
+        json={"target": "human", "message": "角色建议已提交，请审批", "park": True})
+    assert notice.status_code == 200, notice.text
+    approval = {"draft_ids": [draft["id"]]}
+    response = await client.post(f"{API}/board/drafts/approve", json=approval,
+                                 headers=human_headers())
+    assert response.status_code == 200, response.text
+    outcome = response.json()["role_suggestions"][draft["id"]]
+    assert outcome["already_satisfied"]
+    assert outcome["wake"] == "pending"
+    assert outcome["run_id"] == run_id
+    await client.post(f"{API}/board/drafts/approve", json=approval, headers=human_headers())
+    calls = []
+    scheduler = WakePhases()
+    scheduler._pump = lambda rid, event: calls.append((rid, event))
+    with closing(open_conn(app.state.db_path)) as conn:
+        scheduler._flush_wake_requests(conn)
+        scheduler._flush_wake_requests(conn)
+        assert calls == [(run_id, "resume")]
+        assert conn.execute("SELECT count(*) FROM runs WHERE task_id='T-ROLE' "
+                            "AND stage='planning'").fetchone()[0] == 1
+        note = conn.execute("SELECT wake_note FROM runs WHERE id=?", (run_id,)).fetchone()[0]
+        assert "工作流草案" in note
+        assert "role expand" not in note
+        assert not conn.execute("SELECT 1 FROM workflows WHERE task_id='T-ROLE'").fetchone()
+    if not existing:
+        proposal = await client.post(f"{API}/board/drafts", headers=auth_headers("cindy"), json={
+            "goal": "继续规划", "source_task": "T-ROLE", "kind": "workflow",
+            "tree": {"steps": [
+                {"id": "S1", "title": "执行", "role": "dev"},
+                {"id": "S2", "title": "复核", "role": "security-auditor", "depends_on": ["S1"]},
+            ]},
+        })
+        assert proposal.status_code == 201, proposal.text
+        assert proposal.json()["status"] == "pending"
+
+
+@pytest.mark.parametrize("change", [
+    "DELETE FROM task_assignees WHERE role_slug='security-auditor'",
+    "UPDATE roles SET enabled=0 WHERE slug='security-auditor'",
+    "UPDATE tasks SET planner='dev'",
+    "UPDATE tasks SET intent_brief_version=6",
+    "UPDATE runs SET suspend_kind='environment'",
+    "UPDATE runs SET status='abandoned'",
+    "UPDATE tasks SET archived_at='2026-01-01'",
+    "INSERT INTO board_drafts(id,goal,tree_json,created_by,created_at,source_task,kind,status) "
+    "VALUES ('wf','plan','{}','agent:cindy','now','T-ROLE','workflow','pending')",
+    "INSERT INTO runs (id,task_id,role_slug,stage,status,started_at) "
+    "VALUES ('new','T-ROLE','cindy','planning','running','2099-01-01')",
+])
+async def test_continuation_rechecks_owner_before_delivery(client, seeded, app, change):
+    from contextlib import closing
+    from anvil.db import open_conn
+    from anvil.scheduler_phases.wake import WakePhases
+
+    _planning_run(app)
+    draft = await _draft(client)
+    response = await client.post(f"{API}/board/drafts/approve",
+                                 json={"draft_ids": [draft["id"]]}, headers=human_headers())
+    assert response.json()["role_suggestions"][draft["id"]]["wake"] == "pending"
+    scheduler = WakePhases()
+    scheduler._pump = lambda *_: pytest.fail("stale planner resumed")
+    with closing(open_conn(app.state.db_path)) as conn:
+        conn.execute(change)
+        conn.commit()
+        scheduler._flush_wake_requests(conn)
+        assert conn.execute("SELECT status FROM wake_requests WHERE task_id='T-ROLE'").fetchone()[0] == "skipped"
+
+async def test_continuation_two_roles_approved_before_planner_parks(client, seeded, app):
+    from contextlib import closing
+    from anvil.db import open_conn
+    from anvil.scheduler_phases.wake import WakePhases
+
+    _planning_run(app, status="running", kind=None)
+    draft = await _draft(client, suggested=[SUGGEST, dict(SUGGEST, slug="artist")])
+    result = await client.post(f"{API}/board/drafts/approve", headers=human_headers(),
+                               json={"draft_ids": [draft["id"]]})
+    assert result.status_code == 200, result.text
+    calls = []
+    scheduler = WakePhases()
+    scheduler._pump = lambda rid, event: calls.append((rid, event))
+    with closing(open_conn(app.state.db_path)) as conn:
+        scheduler._flush_wake_requests(conn)
+        assert calls == []
+        assert conn.execute("SELECT count(*) FROM wake_requests WHERE status='pending'").fetchone()[0] == 1
+        conn.execute("UPDATE runs SET status='suspended',suspend_kind='idle' WHERE id='parked'")
+        conn.execute("UPDATE wake_requests SET next_available_at=NULL")
+        conn.commit()
+        scheduler._flush_wake_requests(conn)
+        assert calls == [("parked", "resume")]

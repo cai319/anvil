@@ -15,6 +15,7 @@ import {
   type WorkflowTemplate,
   type WorkflowTemplateDefinition,
 } from "../../../app/api";
+import { previewLegacyTemplate } from "../api/workflowTemplates";
 import { queries } from "../../../app/queries";
 import { confirmDialog } from "../../../shared/ui/dialogs";
 import {
@@ -125,14 +126,13 @@ export function useWorkflowTemplatesWorkspace() {
   const loadTemplate = async (id: string) => {
     const data = await api.getWorkflowTemplate(id);
     const version = data.draft || data.published;
-    const rawDefinition = version?.definition as Record<string, unknown> | undefined;
+    const rawDefinition = version?.definition;
     const graphDefinition = rawDefinition && isPersistedTemplateRoot(rawDefinition)
       ? definitionFromPersistedTemplate(rawDefinition)
       : null;
     setTemplate(data);
     setDefinition(graphDefinition?.definition
-      || (version?.definition as WorkflowTemplateDefinition | undefined)
-      || blankDefinition());
+      ?? (rawDefinition ? previewLegacyTemplate(rawDefinition) : blankDefinition()));
     setTemplateOriginal(graphDefinition ? rawDefinition! : null);
     setLayout(version?.layout || {});
     setIssues(version?.validation || []);
@@ -220,15 +220,39 @@ export function useWorkflowTemplatesWorkspace() {
   };
 
   const saveAsTemplate = async () => {
+    if (!draftSource) return;
     setBusy(true); setError(null);
     try {
-      const created = await api.createWorkflowTemplate({
-        name: `${meta.name || "工作流草案"} · 模板`,
-        description: meta.description || "",
-        definition: exportDefinition(Boolean(draftSource)), layout, use_mode: meta.use_mode,
-      });
+      const name = `${meta.name || "工作流草案"} · 模板`;
+      if (!templateOriginal && dirty) throw new Error("请先保存工作流草案，再另存为 v2 模板。");
+      const templateDefinition = templateOriginal ? exportDefinition(false) : null;
+      if (templateDefinition) delete templateDefinition.meeple_role_binding;
+      const created = templateDefinition
+        ? await api.createWorkflowTemplate({
+          name, description: meta.description || "",
+          definition: templateDefinition, layout, use_mode: meta.use_mode,
+        })
+        : await api.importWorkflowTemplate("draft", draftSource.id, name);
       await refresh(created.id);
-      setNotice("已另存为模板草稿。");
+      setNotice(["已另存为模板草稿。", ...(created.warnings || [])].join(" "));
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+
+  const archived = template?.status === "archived";
+  const legacy = Boolean(template && !templateOriginal);
+  const editable = Boolean(draftSource || (template && !archived && !legacy));
+  const migrateLegacy = async () => {
+    if (!template || !legacy || archived || busy) return;
+    if (!await confirmDialog({
+      title: "迁移到 v2 草稿？",
+      message: "会新增 v2 草稿，原稿保留在版本历史中。请复核角色、验收及反馈规则后再发布。",
+      confirmLabel: "生成 v2 草稿",
+    })) return;
+    setBusy(true); setError(null);
+    try {
+      const migrated = await api.migrateWorkflowTemplate(template.id, template.draft?.revision);
+      await loadTemplate(template.id);
+      setNotice(["已生成 v2 草稿，请核对角色与步骤后再发布。", ...(migrated.migration_warnings || [])].join(" "));
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
 
@@ -239,6 +263,7 @@ export function useWorkflowTemplatesWorkspace() {
   };
   const commit = (nextDefinition: WorkflowTemplateDefinition,
                   nextLayout: TemplateLayout = layout) => {
+    if (!editable) return;
     pushHistory();
     setDefinition(nextDefinition);
     setLayout(nextLayout);
@@ -246,6 +271,7 @@ export function useWorkflowTemplatesWorkspace() {
     setDirty(true);
   };
   const changeDefinition = (next: WorkflowTemplateDefinition) => {
+    if (!editable) return;
     setDefinition(next);
     setDirty(true);
   };
@@ -399,6 +425,7 @@ export function useWorkflowTemplatesWorkspace() {
   // 这里只接管画布上的 Delete/Backspace，并避开输入控件。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!editable) return;
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
@@ -415,9 +442,9 @@ export function useWorkflowTemplatesWorkspace() {
   });
 
   const saveDraft = async (): Promise<WorkflowTemplate | null> => {
-    if (!template) return null;
+    if (!template || !editable) return null;
     const saved = await api.saveWorkflowTemplateDraft(template.id, {
-      definition: templateOriginal ? exportDefinition(false) : definition,
+      definition: exportDefinition(false),
       layout, name: meta.name, description: meta.description,
       use_mode: meta.use_mode, base_revision: template.draft?.revision,
     });
@@ -439,13 +466,13 @@ export function useWorkflowTemplatesWorkspace() {
     setBusy(true); setError(null);
     try {
       const result = await api.validateWorkflowTemplate(template.id, {
-        definition: templateOriginal ? exportDefinition(false) : definition, layout,
+        definition: legacy ? (template.draft || template.published)?.definition : exportDefinition(false), layout,
       });
       setIssues(result.issues || []);
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
   const onPublish = async () => {
-    if (!template) return;
+    if (!template || !editable) return;
     setBusy(true); setError(null);
     try {
       if (dirty) await saveDraft();
@@ -460,15 +487,13 @@ export function useWorkflowTemplatesWorkspace() {
     try {
       const created = await api.createWorkflowTemplate({
         name: "新工作流模板",
-        definition: blankDefinition(),
+        definition: { schema_version: 2, meeple_slots: [], steps: [] },
       });
       await refresh(created.id);
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
 
   const hasSelection = Boolean(template || draftSource);
-  const archived = template?.status === "archived";
-  const editable = Boolean(draftSource || (template && !archived));
   const inUse = Boolean(
     (template?.active_workflow_count ?? 0) + (template?.active_seed_count ?? 0));
   const onDeleteTemplate = async () => {
@@ -531,7 +556,7 @@ export function useWorkflowTemplatesWorkspace() {
     }
     changeDefinition({
       ...definition,
-      role_slots: definition.role_slots.filter((slot) => slot.key !== key),
+      slots: definition.slots.filter((slot) => slot.key !== key),
     });
   };
   const addSlot = (label: string, role: string) => {
@@ -541,9 +566,9 @@ export function useWorkflowTemplatesWorkspace() {
     }
     changeDefinition({
       ...definition,
-      role_slots: [...definition.role_slots, {
+      slots: [...definition.slots, {
         key, label, role,
-        ...(templateOriginal ? { bound_role: role } : {}),
+        ...(templateOriginal ? { defaultRole: role } : {}),
       }],
     });
   };
@@ -626,6 +651,8 @@ export function useWorkflowTemplatesWorkspace() {
     createBlank,
     hasSelection,
     archived,
+    legacy,
+    migrateLegacy,
     editable,
     inUse,
     onDeleteTemplate,

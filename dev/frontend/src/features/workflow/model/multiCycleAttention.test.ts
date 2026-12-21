@@ -213,7 +213,7 @@ describe("multi-active / failed / Lane-queued Cycle attention (#497)", () => {
     expect(loop.parallel).toBe(true);
     expect(loop.parallel_capable).toBe(true);
     expect(loopConcurrencyEntries(view)[0]).toMatchObject({
-      loop_id: "L1", concurrency: "parallel", label: "并行", parallel: true,
+      loop_item_id: "L1", concurrency: "parallel", label: "并行", parallel: true,
     });
     expect(loopConcurrencyTitle(loop)).not.toContain("后端声明");
 

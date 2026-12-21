@@ -379,3 +379,23 @@ def test_harness_refuses_invalid_definition_and_closes_cleanly(
         harness.create_workflow(task_id, {"steps": []})
     harness.close()
     assert harness.closed is True
+
+
+def test_late_imports_follow_clock_and_id_restoration(tmp_path, monkeypatch):
+    from anvil import util
+
+    with monkeypatch.context() as patch:
+        harness = ScenarioHarness(tmp_path, patch)
+        try:
+            from anvil.util import new_id, now_iso, now_utc
+
+            assert now_iso() == harness.clock.now_iso()
+            assert now_utc() == harness.clock.now()
+            assert new_id().startswith("id-")
+        finally:
+            harness.close()
+
+    assert now_iso is util.now_iso
+    assert now_utc is util.now_utc
+    assert new_id is util.new_id
+    assert not new_id().startswith("id-")

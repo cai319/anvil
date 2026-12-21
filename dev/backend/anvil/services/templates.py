@@ -843,6 +843,40 @@ def rollback_template(conn: sqlite3.Connection, tid: str, version: int,
     return get_template(conn, tid)  # type: ignore[return-value]
 
 
+def append_migrated_draft(conn: sqlite3.Connection, tid: str, source,
+                          definition: dict, issues: list, *, created_by: str) -> int:
+    """Append to history. The caller owns the surrounding transaction."""
+    now = now_iso()
+    # The first write fences races with edits, publication and archival.
+    changed = conn.execute(
+        """UPDATE workflow_templates SET updated_at=?
+           WHERE id=? AND status='active'
+             AND coalesce(draft_version,published_version)=?
+             AND EXISTS (SELECT 1 FROM workflow_template_versions v
+                         WHERE v.template_id=? AND v.version=? AND v.revision=?
+                           AND v.definition_hash=? AND v.state=?)""",
+        (now, tid, source["version"], tid, source["version"], source["revision"],
+         source["definition_hash"], source["state"])).rowcount
+    if changed != 1:
+        raise ConflictError("template revision conflict; reload before migrating")
+    version = conn.execute(
+        "SELECT MAX(version)+1 FROM workflow_template_versions WHERE template_id=?",
+        (tid,)).fetchone()[0]
+    conn.execute(
+        """INSERT INTO workflow_template_versions
+           (template_id,version,state,name,description,tags_json,definition_json,
+            origin_definition_json,layout_json,validation_json,definition_hash,
+            revision,based_on_version,provenance_json,created_by,created_at)
+           SELECT template_id,?,'draft',name,description,tags_json,?,
+                  origin_definition_json,layout_json,?,?,revision+1,version,?,?,?
+             FROM workflow_template_versions WHERE template_id=? AND version=?""",
+        (version, jdumps(definition), jdumps(issues), _definition_hash(definition),
+         jdumps({"upgrade": "1.89", "source_hash": source["definition_hash"]}),
+         created_by, now, tid, source["version"]))
+    conn.execute("UPDATE workflow_templates SET draft_version=? WHERE id=?", (version, tid))
+    return version
+
+
 def migrate_template_to_v2(conn: sqlite3.Connection, tid: str, *,
                            base_revision: int | None = None,
                            created_by: str = "human") -> dict:
@@ -862,19 +896,21 @@ def migrate_template_to_v2(conn: sqlite3.Connection, tid: str, *,
     definition = source.get("definition") or {}
     if definition.get("schema_version") == 2:
         raise ConflictError("template is already v2（已经是 v2 模板）")
+    if base_revision is not None and source["revision"] != base_revision:
+        raise ConflictError("template revision conflict; reload before migrating")
+    if any(isinstance(step, dict) and step.get("loop") is not None
+           for step in definition.get("steps") or []):
+        raise ConflictError("步骤内 loop 无法无损迁移，请保留 v1 并人工核对循环体")
     warnings: list[str] = []
     migrated = migrate_legacy_template(definition, warnings=warnings)
-    issues = validate_template(conn, migrated, {})
+    issues = validate_template(conn, migrated, source.get("layout") or {})
     errors = [issue for issue in issues if issue["severity"] == "error"]
     if errors:
         raise ConflictError(
             "migration produced an invalid v2 template: " + errors[0]["message"])
-    saved = save_draft(
-        conn, tid, definition=migrated, layout={},
-        name=template.get("name"), description=template.get("description"),
-        tags=template.get("tags"),
-        use_mode=template.get("use_mode") or "both",
-        base_revision=base_revision, created_by=created_by)
+    with conn:
+        append_migrated_draft(conn, tid, source, migrated, issues, created_by=created_by)
+    saved = get_template(conn, tid)
     saved["migration_warnings"] = warnings
     saved["migration_issues"] = issues
     return saved

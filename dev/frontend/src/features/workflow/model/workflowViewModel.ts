@@ -112,13 +112,13 @@ function mergeWait(
 }
 
 function sliceKindOf(
-  slice: { slice_kind?: string | null; loop_id?: string | null },
+  slice: { slice_kind?: string | null; loop_item_id?: string | null },
 ): WorkflowSliceKind {
   const kind = text(slice.slice_kind);
   if (kind === "loop_header") return "loop_header";
   // A loop coordinate is authoritative even on legacy rows that persisted a
   // stale/plain slice_kind; never flatten loop members into standalone steps.
-  if (kind === "loop_body" || kind === "loop_slice" || text(slice.loop_id)) {
+  if (kind === "loop_body" || kind === "loop_slice" || text(slice.loop_item_id)) {
     return "loop_body";
   }
   if (kind === "plain") return "plain";
@@ -334,7 +334,7 @@ function toSliceFromSlicesInput(
     loopId = legacyLoopPrefix(text(raw.slice_id) || stepId);
   }
   const status = text(raw.status) || "pending";
-  const sliceKind = sliceKindOf({ slice_kind: raw.slice_kind, loop_id: loopId });
+  const sliceKind = sliceKindOf({ slice_kind: raw.slice_kind, loop_item_id: loopId });
   const everDone = typeof raw.ever_done === "boolean"
     ? raw.ever_done || isDoneStatus(status)
     : isDoneStatus(status);
@@ -349,8 +349,8 @@ function toSliceFromSlicesInput(
     title: textOrNull(raw.title),
     role_slug: textOrNull(raw.role_slug),
     cycle_key: text(raw.cycle_key) || stepId,
-    loop_id: loopId,
-    body_step_id: textOrNull(raw.logical_step_id ?? raw.body_step_id),
+    loop_item_id: loopId,
+    logical_step_id: textOrNull(raw.logical_step_id ?? raw.body_step_id),
     slice_kind: sliceKind,
     slice_index: numberOr(raw.slice_index, 0),
     ...withStatus(status),
@@ -417,7 +417,7 @@ function isOpaqueId(value: string): boolean {
 }
 
 function logicalStepOf(slice: WorkflowViewModelSlice): string {
-  const body = text(slice.body_step_id);
+  const body = text(slice.logical_step_id);
   if (!body || isOpaqueId(body)) return "";
   // The read model falls back to the full step/slice id when old rows lost
   // their logical_step_id; in that case the legacy suffix remains readable.
@@ -692,8 +692,8 @@ function rawLoopHeaderTitle(
   return header ? textOrNull(header.title) : null;
 }
 
-export function loopReference(loop: { loop_id?: string | null }): string {
-  return text(loop.loop_id);
+export function loopReference(loop: { loop_item_id?: string | null }): string {
+  return text(loop.loop_item_id);
 }
 
 function isDynamicRawStep(step: WorkflowStep): boolean {
@@ -712,17 +712,17 @@ function computeLoopGraphDeps(
     if (step.loop_item_id) return `loop:${step.loop_item_id}`;
     return isDynamicRawStep(step) ? `loop:${step.source_step_id}` : `step:${step.step_id}`;
   };
-  const selfId = `loop:${loop.loop_id}`;
+  const selfId = `loop:${loop.loop_item_id}`;
   const deps = new Set<string>();
-  const sourceVisual = visualId(loop.loop_id);
+  const sourceVisual = visualId(loop.loop_item_id);
   if (sourceVisual && sourceVisual !== selfId) deps.add(sourceVisual);
-  for (const dep of byId.get(loop.loop_id)?.depends_on ?? []) {
+  for (const dep of byId.get(loop.loop_item_id)?.depends_on ?? []) {
     const target = visualId(dep);
     if (target !== selfId) deps.add(target);
   }
-  if (loop.parent_loop_id) deps.add(`loop:${loop.parent_loop_id}`);
+  if (loop.parent_loop_item_id) deps.add(`loop:${loop.parent_loop_item_id}`);
   for (const step of rawSteps) {
-    if (step.source_step_id !== loop.loop_id) continue;
+    if (step.source_step_id !== loop.loop_item_id) continue;
     for (const depId of step.depends_on ?? []) {
       if (byId.get(depId)?.kind === "external") deps.add(`step:${depId}`);
     }
@@ -737,7 +737,7 @@ function buildListEntries(
   rawSteps: WorkflowStep[],
 ): WorkflowViewModelListEntry[] {
   const sliceById = new Map(slices.map((slice) => [slice.step_id, slice]));
-  const loopById = new Map(loops.map((loop) => [loop.loop_id, loop]));
+  const loopById = new Map(loops.map((loop) => [loop.loop_item_id, loop]));
   const entries: WorkflowViewModelListEntry[] = [];
   const renderedLoops = new Set<string>();
   const renderedSlices = new Set<string>();
@@ -757,7 +757,7 @@ function buildListEntries(
   };
   if (rawSteps.length === 0) {
     emitStandalone();
-    for (const loop of loops) emitLoop(loop.loop_id);
+    for (const loop of loops) emitLoop(loop.loop_item_id);
     return entries;
   }
   for (const raw of rawSteps) {
@@ -773,7 +773,7 @@ function buildListEntries(
     }
     emitLoop(raw.step_id);
   }
-  for (const loop of loops) emitLoop(loop.loop_id);
+  for (const loop of loops) emitLoop(loop.loop_item_id);
   emitStandalone();
   return entries;
 }
@@ -847,7 +847,7 @@ function assembleViewModel(
 }
 
 function cycleIdentity(loopId: string | null | undefined, cycleKey: string): string {
-  return `${text(loopId)}::${cycleKey}`;
+  return JSON.stringify([text(loopId), cycleKey]);
 }
 
 function toCycleFromSlicesInput(
@@ -923,7 +923,7 @@ function toCycleFromSlicesInput(
   return finalizeCycle({
     cycle_key: text(raw.cycle_key),
     title: textOrNull(raw.title),
-    loop_id: loopId,
+    loop_item_id: loopId,
     ...withStatus(status),
     slice_count: numberOr(raw.slice_count, cycleSlices.length),
     done_count: numberOr(raw.done_count, countDone(cycleSlices)),
@@ -992,14 +992,14 @@ function toLoopFromSlicesInput(
   const readyCycleIdentities = new Set(
     loopSlices
       .filter((slice) => slice.status === "pending" && slice.ready)
-      .map((slice) => cycleIdentity(slice.loop_id, slice.cycle_key)),
+      .map((slice) => cycleIdentity(slice.loop_item_id, slice.cycle_key)),
   );
   const runningCycleIdentities = new Set(
     loopSlices
       .filter((slice) => (
         slice.status === "running" || slice.status === "submitted"
       ))
-      .map((slice) => cycleIdentity(slice.loop_id, slice.cycle_key)),
+      .map((slice) => cycleIdentity(slice.loop_item_id, slice.cycle_key)),
   );
   const liveCycleCount = new Set([
     ...readyCycleIdentities, ...runningCycleIdentities,
@@ -1014,11 +1014,11 @@ function toLoopFromSlicesInput(
     ? normalizeRemediations(raw)
     : aggregateRemediations(loopSlices);
   return finalizeLoop({
-    loop_id: loopId,
+    loop_item_id: loopId,
     title: textOrNull(raw.title) ?? textOrNull(fallbackTitle),
     kind,
     kind_label: loopKindLabel(kind),
-    parent_loop_id: textOrNull(
+    parent_loop_item_id: textOrNull(
       raw.parent_loop_item_id ?? raw.parent_loop_id,
     ),
     depth: numberOr(raw.depth, 0),
@@ -1045,6 +1045,12 @@ function toLoopFromSlicesInput(
   });
 }
 
+function appendGroup<T>(groups: Map<string, T[]>, key: string, value: T) {
+  const list = groups.get(key);
+  if (list) list.push(value);
+  else groups.set(key, [value]);
+}
+
 function viewModelFromSlices(
   input: WorkflowSlicesModelInput,
   workflow: WorkflowFallbackInput | null | undefined,
@@ -1064,77 +1070,52 @@ function viewModelFromSlices(
   // Defensive: never render loop_body slices as standalone serial steps when
   // both backend loop coordinates and legacy prefixes are unavailable.
   for (const slice of slices) {
-    if (!slice.loop_id && slice.slice_kind === "loop_body") {
-      slice.loop_id = legacyLoopPrefix(slice.step_id) || "__orphan_loop__";
+    if (!slice.loop_item_id && slice.slice_kind === "loop_body") {
+      slice.loop_item_id = legacyLoopPrefix(slice.step_id) || "__orphan_loop__";
     }
   }
-
-  const slicesByCycle = new Map<string, WorkflowViewModelSlice[]>();
-  for (const slice of slices) {
-    const key = cycleIdentity(slice.loop_id, slice.cycle_key);
-    const list = slicesByCycle.get(key);
-    if (list) list.push(slice);
-    else slicesByCycle.set(key, [slice]);
-  }
-
-  const cycles = (Array.isArray(input.cycles) ? input.cycles : [])
-    .filter((cycle) => Boolean(cycle) && typeof cycle === "object")
-    .map((cycle) => {
-      const cycleKey = text(cycle.cycle_key);
-      let loopId = textOrNull(cycle.loop_item_id ?? cycle.loop_id);
-      if (!loopId) {
-        // Legacy runtime plan_slices cycles carry no loop coordinate; recover
-        // it from the slices grouped under this cycle_key when unambiguous.
-        const owners = Array.from(new Set(
-          slices.filter((slice) => slice.cycle_key === cycleKey && slice.loop_id)
-            .map((slice) => slice.loop_id as string),
-        ));
-        if (owners.length === 1) loopId = owners[0];
-      }
-      const cycleSlices = slicesByCycle.get(cycleIdentity(loopId, cycleKey)) ?? [];
-      return toCycleFromSlicesInput(cycle, cycleSlices);
-    });
 
   const declaredLoops = (Array.isArray(input.loops) ? input.loops : [])
     .filter((loop) => Boolean(loop) && typeof loop === "object");
-  const loops = declaredLoops.map((loop) => {
-    const loopId = text(loop.loop_item_id ?? loop.loop_id);
-    const loopCycleKeys = textList(loop.cycles);
-    const loopCycles = cycles.filter((cycle) => (
-      cycle.loop_id
-        ? cycle.loop_id === loopId
-        : loopCycleKeys.includes(cycle.cycle_key)
-    ));
-    const loopSlices = slices.filter((slice) => slice.loop_id === loopId);
-    return toLoopFromSlicesInput(
-      loop, loopSlices, loopCycles,
-      rawLoopHeaderTitle(rawSteps, loopId),
-    );
-  });
-  // Legacy/migrated payloads can carry loop coordinates on slices without a
-  // matching loops[] entry. Synthesize the loop so its slices stay nested in
-  // both the graph and list views instead of disappearing/flattening.
-  const declaredLoopIds = new Set(loops.map((loop) => loop.loop_id));
-  const derivedLoopIds: string[] = [];
+  const ownerByKey = new Map<string, string | null>();
+  const recordOwner = (key: string, id: string | null) => {
+    if (id) ownerByKey.set(key, ownerByKey.has(key) && ownerByKey.get(key) !== id ? null : id);
+  };
+  const loopsById = new Map<string, WorkflowSlicesLoopInput>();
+  for (const loop of declaredLoops) {
+    const id = text(loop.loop_item_id ?? loop.loop_id);
+    loopsById.set(id, loop);
+    for (const key of textList(loop.cycles)) recordOwner(key, id);
+  }
+  const slicesByCycle = new Map<string, WorkflowViewModelSlice[]>();
+  const slicesByLoop = new Map<string, WorkflowViewModelSlice[]>();
   for (const slice of slices) {
-    if (slice.loop_id && !declaredLoopIds.has(slice.loop_id)
-        && !derivedLoopIds.includes(slice.loop_id)) {
-      derivedLoopIds.push(slice.loop_id);
-    }
+    const id = slice.loop_item_id;
+    const key = cycleIdentity(id, slice.cycle_key);
+    appendGroup(slicesByCycle, key, slice);
+    if (!id) continue;
+    recordOwner(slice.cycle_key, id);
+    appendGroup(slicesByLoop, id, slice);
+    // Migrated payloads may omit loops[] entirely.
+    if (!loopsById.has(id)) loopsById.set(id, { loop_item_id: id });
   }
-  for (const loopId of derivedLoopIds) {
-    const loopSlices = slices.filter((slice) => slice.loop_id === loopId);
-    const loopCycleKeys = Array.from(new Set(loopSlices.map((s) => s.cycle_key)));
-    const loopCycles = cycles.filter((cycle) => (
-      cycle.loop_id === loopId || loopCycleKeys.includes(cycle.cycle_key)
-    ));
-    loops.push(toLoopFromSlicesInput(
-      { loop_item_id: loopId } as WorkflowSlicesLoopInput,
-      loopSlices,
-      loopCycles,
-      rawLoopHeaderTitle(rawSteps, loopId),
-    ));
-  }
+
+  const cyclesByLoop = new Map<string, WorkflowViewModelCycle[]>();
+  const cycles = (Array.isArray(input.cycles) ? input.cycles : [])
+    .filter((cycle) => Boolean(cycle) && typeof cycle === "object")
+    .map((cycle) => {
+      const key = text(cycle.cycle_key);
+      // Never infer a legacy owner from a key shared by sibling loops.
+      const id = textOrNull(cycle.loop_item_id ?? cycle.loop_id) ?? ownerByKey.get(key) ?? null;
+      const result = toCycleFromSlicesInput(
+        { ...cycle, loop_item_id: id }, slicesByCycle.get(cycleIdentity(id, key)) ?? [],
+      );
+      if (id) appendGroup(cyclesByLoop, id, result);
+      return result;
+    });
+  const loops = Array.from(loopsById, ([id, loop]) => toLoopFromSlicesInput(
+    loop, slicesByLoop.get(id) ?? [], cyclesByLoop.get(id) ?? [], rawLoopHeaderTitle(rawSteps, id),
+  ));
 
   const executableSlices = slices.filter(
     (slice) => slice.slice_kind !== "loop_header",
@@ -1160,7 +1141,7 @@ function viewModelFromSlices(
     loops,
     cycles,
     standalone: slices.filter(
-      (slice) => !slice.loop_id && slice.slice_kind !== "loop_header",
+      (slice) => !slice.loop_item_id && slice.slice_kind !== "loop_header",
     ),
     ...remediationCarrierOf(hasRemediationFields(input)
       ? normalizeRemediations(input)
@@ -1195,7 +1176,7 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
   const stepId = text(step.step_id);
   const loopId = textOrNull(loopKeyOf(step));
   const status = text(step.status) || "pending";
-  const sliceKind = sliceKindOf({ slice_kind: step.slice_kind, loop_id: loopId });
+  const sliceKind = sliceKindOf({ slice_kind: step.slice_kind, loop_item_id: loopId });
   const failureState = sliceFailureStateOf(step, status);
   const blockedPredecessor = normalizeBlockedPredecessor(
     step.blocked_predecessor);
@@ -1207,8 +1188,8 @@ function toStepSlice(step: WorkflowStepInput): WorkflowViewModelSlice {
     title: textOrNull(step.title),
     role_slug: textOrNull(step.role_slug),
     cycle_key: text(step.cycle_key) || stepId,
-    loop_id: loopId,
-    body_step_id: textOrNull(step.logical_step_id ?? step.body_step_id),
+    loop_item_id: loopId,
+    logical_step_id: textOrNull(step.logical_step_id ?? step.body_step_id),
     slice_kind: sliceKind,
     slice_index: numberOr(step.slice_index, 0),
     ...withStatus(status),
@@ -1299,7 +1280,7 @@ function toFallbackCycle(
   return finalizeCycle({
     cycle_key: cycleKey || groupKey,
     title: legacyCycleTitle(steps[0], cycleKey),
-    loop_id: null,
+    loop_item_id: null,
     ...withStatus(status),
     slice_count: cycleSlices.length,
     done_count: countDone(cycleSlices),
@@ -1401,12 +1382,12 @@ function viewModelFromSteps(
           cycleKey,
           byCycle.get(cycleKey) ?? [],
         );
-        return { ...cycle, loop_id: loopId };
+        return { ...cycle, loop_item_id: loopId };
       });
       const loopSlices = cycles.flatMap((cycle) => cycle.slices);
       const body: string[] = [];
       for (const slice of loopSlices) {
-        const bodyStep = slice.body_step_id || lastSegment(slice.step_id);
+        const bodyStep = slice.logical_step_id || lastSegment(slice.step_id);
         if (bodyStep && !body.includes(bodyStep)) body.push(bodyStep);
       }
       const status = aggregateWorkflowStatus(
@@ -1414,11 +1395,11 @@ function viewModelFromSteps(
       );
       const parent = parentOf.get(loopId) ?? null;
       return finalizeLoop({
-        loop_id: loopId,
+        loop_item_id: loopId,
         title: textOrNull(headerById.get(loopId)?.title),
         kind: null,
         kind_label: "",
-        parent_loop_id: parent,
+        parent_loop_item_id: parent,
         depth: depthOf(loopId),
         ...withStatus(status),
         body,
@@ -1470,7 +1451,7 @@ function viewModelFromSteps(
 }
 
 export interface LoopConcurrencyEntry {
-  loop_id: string;
+  loop_item_id: string;
   concurrency: LoopConcurrency;
   label: string;
   parallel: boolean;
@@ -1481,7 +1462,7 @@ export function loopConcurrencyEntries(
   view: Pick<WorkflowViewModel, "loops">,
 ): LoopConcurrencyEntry[] {
   return view.loops.map((loop) => ({
-    loop_id: loop.loop_id,
+    loop_item_id: loop.loop_item_id,
     concurrency: loop.concurrency,
     label: loop.concurrency_label,
     parallel: loop.parallel,

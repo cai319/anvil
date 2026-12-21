@@ -1,10 +1,8 @@
 """Deterministic fake clock for runtime-model scenarios (#468).
 
-``FakeClock.install(monkeypatch)`` patches ``anvil.util.now_utc`` /
-``now_iso`` and every already-imported ``anvil.*`` module that bound them, plus
-the ``datetime`` class imported as ``from datetime import datetime``. Services
-using ``datetime.now(timezone.utc)`` and ``now_iso()`` then observe one
-controllable UTC clock.
+Patch the datetime source, so helpers imported during a scenario see the real
+clock again after monkeypatch teardown. Services binding datetime directly are
+patched separately.
 """
 from __future__ import annotations
 
@@ -77,10 +75,8 @@ class FakeClock:
         """Install this clock into loaded anvil modules via ``monkeypatch``."""
         import anvil.util as util
 
-        original_now_utc = util.now_utc
-        original_now_iso = util.now_iso
-        monkeypatch.setattr(util, "now_utc", self.now)
-        monkeypatch.setattr(util, "now_iso", self.now_iso)
+        fake_datetime = self._fake_datetime_class()
+        monkeypatch.setattr(util, "datetime", fake_datetime)
         if modules is None:
             modules = [
                 module for name, module in list(sys.modules.items())
@@ -88,13 +84,6 @@ class FakeClock:
                 and (name == "anvil.util"
                      or name.startswith(("anvil.", "anvil_cli.")))
             ]
-        fake_datetime = self._fake_datetime_class()
         for module in modules:
-            if module is None or module is util:
-                continue
-            if getattr(module, "now_utc", None) is original_now_utc:
-                monkeypatch.setattr(module, "now_utc", self.now)
-            if getattr(module, "now_iso", None) is original_now_iso:
-                monkeypatch.setattr(module, "now_iso", self.now_iso)
             if getattr(module, "datetime", None) is _RealDateTime:
                 monkeypatch.setattr(module, "datetime", fake_datetime)

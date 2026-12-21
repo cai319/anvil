@@ -395,9 +395,10 @@ def test_template_v2_loop_body_contract_is_validated_and_compiled(conn):
     assert draft["status"] == "pending"
     matrix = draft["evidence_coverage_matrix"]
     assert matrix["ok"] is True
-    row = matrix["rows"][0]
-    assert row["producer_slice"] == "S2.L1_impl"
-    assert row["verify_slices"] == ["S2.L1_verify"]
+    rows = {row["acceptance"]: row for row in matrix["rows"]}
+    assert rows["实现完成"]["producer_slice"] == "S2.L1_impl"
+    assert not rows["实现完成"]["covered_by_verify"]
+    assert rows["验证通过"]["verify_slices"] == ["S2.L1_verify"]
 
     compiled = template_workflow.compile_workflow_draft(
         conn, tree, source_task="T1", created_by="human")

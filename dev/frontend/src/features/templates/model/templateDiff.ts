@@ -31,8 +31,8 @@ export function diffTemplate(before: WorkflowTemplateDefinition | null | undefin
     return before ? [{ kind: "removed", text: "整个模板被移除" }]
       : after ? [{ kind: "added", text: "整个模板被新增" }] : [];
   }
-  const beforeSlots = new Map((before.role_slots || []).map((slot) => [slot.key, slot]));
-  const afterSlots = new Map((after.role_slots || []).map((slot) => [slot.key, slot]));
+  const beforeSlots = new Map((before.slots || []).map((slot) => [slot.key, slot]));
+  const afterSlots = new Map((after.slots || []).map((slot) => [slot.key, slot]));
   for (const [key, slot] of afterSlots) {
     const old = beforeSlots.get(key);
     if (!old) lines.push({ kind: "added", text: `Meeple + ${slot.label} (${key})` });
@@ -49,7 +49,7 @@ export function diffTemplate(before: WorkflowTemplateDefinition | null | undefin
       lines.push({ kind: "added", nodeId: id, text: `节点 + ${id} ${step.title}` });
       continue;
     }
-    for (const field of ["title", "role_slot", "kind", "gate", "reviewer_slot",
+    for (const field of ["title", "meeple_slot", "kind", "gate", "reviewer_meeple",
       "instructions", "acceptance", "contract", "depends_on", "on_reject", "max_rework"] as const) {
       compareField(lines, id, field, old[field], step[field]);
     }
@@ -71,10 +71,10 @@ export function diffTemplate(before: WorkflowTemplateDefinition | null | undefin
     for (const phase of ["scope", "execute", "verify", "fix", "verify2", "decide"] as const) {
       const old = beforeLoop[phase];
       const current = afterLoop[phase];
-      if (!old && current) lines.push({ kind: "added", text: `loop.${phase} + ${current.title || current.role_slot}` });
-      else if (old && !current) lines.push({ kind: "removed", text: `loop.${phase} − ${old.title || old.role_slot}` });
+      if (!old && current) lines.push({ kind: "added", text: `loop.${phase} + ${current.title || current.meeple_slot}` });
+      else if (old && !current) lines.push({ kind: "removed", text: `loop.${phase} − ${old.title || old.meeple_slot}` });
       else if (old && current) {
-        compareField(lines, afterLoop.from, phase, old.role_slot, current.role_slot, `loop.${phase}.role_slot`);
+        compareField(lines, afterLoop.from, phase, old.meeple_slot, current.meeple_slot, `loop.${phase}.meeple_slot`);
         compareField(lines, afterLoop.from, phase, old.title, current.title, `loop.${phase}.title`);
         compareField(lines, afterLoop.from, phase, old.instructions, current.instructions, `loop.${phase}.instructions`);
         compareField(lines, afterLoop.from, phase, old.max_rework, current.max_rework, `loop.${phase}.max_rework`);

@@ -1,7 +1,7 @@
 import { BASE, authFetch, json, req } from "../../../shared/api/http";
 
 /**
- * 模板 Meeple slot（字段 `role_slots`）。
+ * 模板 Meeple slot（字段 `slots`）。
  *
  * 模板层属于 Meeple；Role 是工作流层的具体 `role_slug`，
  * 由 `meeple_role_binding` 最终绑定。
@@ -13,7 +13,7 @@ export interface TemplateRoleSlot {
   /** 模板内 Meeple 标识（`role_` 前缀的来源）。 */
   role?: string;
   /** 默认建议角色；最终绑定由工作流层 `meeple_role_binding` 决定。 */
-  bound_role?: string | null;
+  defaultRole?: string | null;
   description?: string;
   /** 兼容旧模板：不再作为新模板的主要配置方式。 */
   suggested_roles?: string[];
@@ -24,7 +24,7 @@ export interface TemplateStepLogical {
   id: string;
   title?: string;
   /** 模板内 Meeple 引用；保存时编译回具体 role。 */
-  role_slot: string;
+  meeple_slot: string;
   kind?: string;
   instructions?: string;
   entry?: string[];
@@ -51,7 +51,7 @@ export interface TemplateStep {
   id: string;
   title: string;
   /** 模板内 Meeple 引用。 */
-  role_slot: string;
+  meeple_slot: string;
   kind?: "task" | "decision" | "plan_slices";
   /** 步骤级 loop；旧模板没有该字段时继续使用顶层 `loop`。 */
   loop?: TemplateStepLoop;
@@ -60,7 +60,7 @@ export interface TemplateStep {
   entry?: string[];
   acceptance?: string[];
   gate?: boolean;
-  reviewer_slot?: string | null;
+  reviewer_meeple?: string | null;
   contract?: string | null;
   on_reject?: string[];
   max_rework?: number;
@@ -71,7 +71,7 @@ export interface TemplateStep {
 
 export interface TemplateLoopPhase {
   /** 模板内 Meeple 引用。 */
-  role_slot: string;
+  meeple_slot: string;
   title?: string;
   instructions?: string;
   entry?: string[];
@@ -94,7 +94,7 @@ interface TemplateLoop {
 export interface WorkflowTemplateDefinition {
   schema_version?: number;
   /** 模板 Meeple 列表。 */
-  role_slots: TemplateRoleSlot[];
+  slots: TemplateRoleSlot[];
   steps: TemplateStep[];
   loop?: TemplateLoop | null;
   feedback_rules?: string[];
@@ -103,6 +103,43 @@ export interface WorkflowTemplateDefinition {
   deferred?: { acceptance?: string; ref?: string; reason?: string }[];
   /** 人类明确知会覆盖缺口；编辑草案时原样保留。 */
   brief_coverage_acknowledged?: boolean;
+}
+
+/** Read-only graph projection of historical v1 definitions. Never sent to the server. */
+export function previewLegacyTemplate(raw: Record<string, unknown>): WorkflowTemplateDefinition {
+  type OldPhase = Omit<TemplateLoopPhase, "meeple_slot"> & { role_slot: string };
+  type OldStep = OldPhase & {
+    id: string; title: string; reviewer_slot?: string | null;
+    loop?: { body: (OldPhase & { id: string })[] };
+  };
+  const legacy = raw as {
+    role_slots?: (TemplateRoleSlot & { bound_role?: string | null })[];
+    steps?: OldStep[];
+    loop?: { from: string } & Record<string, OldPhase>;
+  };
+  const phase = <T extends OldPhase>({ role_slot, ...rest }: T) => ({
+    ...rest, meeple_slot: role_slot,
+  });
+  let loop: TemplateLoop | undefined;
+  if (legacy.loop) {
+    loop = { from: legacy.loop.from };
+    for (const key of ["scope", "execute", "verify", "fix", "verify2", "decide"] as const) {
+      if (legacy.loop[key]) loop[key] = phase(legacy.loop[key]);
+    }
+  }
+  return {
+    slots: (legacy.role_slots || []).map(({ bound_role, ...slot }) => ({
+      ...slot, defaultRole: bound_role,
+    })),
+    steps: (legacy.steps || []).map(({ reviewer_slot, loop: stepLoop, ...step }) => ({
+      ...phase(step),
+      reviewer_meeple: reviewer_slot,
+      ...(stepLoop ? { loop: { ...stepLoop, body: (stepLoop.body || []).map(phase) } } : {}),
+    })),
+    loop,
+    verification: raw.verification as WorkflowTemplateDefinition["verification"],
+    feedback_rules: raw.feedback_rules as string[],
+  };
 }
 
 export interface TemplateValidationIssue {
@@ -120,8 +157,8 @@ interface WorkflowTemplateVersion {
   name: string;
   description: string;
   tags: string[];
-  definition: WorkflowTemplateDefinition;
-  origin_definition?: WorkflowTemplateDefinition | null;
+  definition: Record<string, unknown>;
+  origin_definition?: Record<string, unknown> | null;
   layout: Record<string, { x: number; y: number }>;
   validation: TemplateValidationIssue[];
   revision: number;
@@ -180,6 +217,9 @@ export const workflowTemplatesApi = {
     req("PUT", `/workflow-templates/${id}/draft`, body).then((r) => json<WorkflowTemplate>(r)),
   validateWorkflowTemplate: (id: string, body: Record<string, unknown> = {}): Promise<{ issues: TemplateValidationIssue[] }> =>
     req("POST", `/workflow-templates/${id}/validate`, body).then((r) => json(r)),
+  migrateWorkflowTemplate: (id: string, revision?: number): Promise<WorkflowTemplate> =>
+    req("POST", `/workflow-templates/${id}/migrate-v2`, { base_revision: revision })
+      .then((r) => json<WorkflowTemplate>(r)),
   publishWorkflowTemplate: (id: string, changeNote?: string): Promise<WorkflowTemplate> =>
     req("POST", `/workflow-templates/${id}/publish`, { change_note: changeNote }).then((r) => json<WorkflowTemplate>(r)),
   archiveWorkflowTemplate: (id: string): Promise<WorkflowTemplate> =>
@@ -205,7 +245,7 @@ export const workflowTemplatesApi = {
   ): Promise<WorkflowTemplate> =>
     req("POST", "/workflow-templates/import", {
       source_kind: sourceKind, source_id: sourceId, name,
-      schema_version: 1,
+      schema_version: 2,
     }).then((r) => json<WorkflowTemplate>(r)),
   setPlanSeed: (taskId: string, templateId: string, version: number): Promise<Record<string, unknown>> =>
     req("POST", `/tasks/${taskId}/plan-seed`, { template_id: templateId, version }).then((r) => json(r)),

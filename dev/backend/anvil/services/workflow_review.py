@@ -5,6 +5,7 @@ import sqlite3
 
 from .. import config, run_status
 from ..sandbox import job_status
+from ..sql_utils import sql_placeholders
 from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
 from ..workflow_limits import UNLIMITED_REWORK
 from . import (
@@ -19,7 +20,8 @@ from .task_closeout import (
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
     _step_activity, _transitive_downstream, get_workflow, logger,
-    reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
+    reconcile_loop_headers, record_slice_completion,
+    workflow_lifecycle_lock, workflow_lifecycle_row,
 )
 
 
@@ -1150,20 +1152,28 @@ def _finalize_if_done(conn: sqlite3.Connection, wid: str,
     读/写必须在同一把 task 生命周期锁和 BEGIN IMMEDIATE 内完成，并且 UPDATE
     带 status='running' 条件，避免与 external_nodes/restart 的收口竞态。
     """
-    wf = get_workflow(conn, wid)
+    wf = workflow_lifecycle_row(conn, wid)
     task_id = wf["task_id"] if wf else None
     with workflow_lifecycle_lock(conn, task_id, required=False) as acquired:
         if not acquired:
             return
         conn.execute("BEGIN IMMEDIATE")
         try:
-            wf = get_workflow(conn, wid)
+            wf = workflow_lifecycle_row(conn, wid)
             if wf is None or wf["status"] != "running":
                 conn.commit()
                 return
             # loop header 由 slice 状态聚合收口，之后才能判定 workflow 全部完成。
-            if reconcile_loop_headers(conn, wid):
-                wf = get_workflow(conn, wid)
+            reconcile_loop_headers(conn, wid)
+            # An open projected step rules out completion. Only the full view can
+            # confirm it, since a published Split Plan can have Slice-only work.
+            if conn.execute(
+                    "SELECT 1 FROM workflow_steps WHERE workflow_id=? "
+                    f"AND status NOT IN ({sql_placeholders(STEP_DONE)}) LIMIT 1",
+                    (wid, *STEP_DONE)).fetchone():
+                conn.commit()
+                return
+            wf = get_workflow(conn, wid)
             if not all(s["status"] in STEP_DONE for s in wf["steps"]):
                 conn.commit()
                 return

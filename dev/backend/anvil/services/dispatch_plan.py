@@ -36,6 +36,7 @@ from typing import Any, Callable, Mapping
 from .. import config, run_status
 from ..status_vocab import STEP_DONE_STATUSES
 from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
+from .definition_contract import effective_authority
 from . import leases, ledger, readiness, wait_catalog, work_item_graph, workflow_state
 
 MODE_PLAN = "plan"
@@ -246,10 +247,7 @@ def _slice_to_step_payload(row: Mapping, legacy: Mapping | None) -> dict:
 def _step_to_unit(step: Mapping, index: int) -> dict:
     """Build a readiness/DispatchPlan unit from a parsed step payload."""
     sid = str(step.get("slice_id") or step.get("step_id") or "")
-    authority = str(step.get("decision_authority") or "").strip()
-    if authority not in ("ai", "human", "joint"):
-        authority = "human" if step.get("gate") else (
-            "ai" if str(step.get("kind") or "task") == "decision" else "human")
+    authority = effective_authority(step)
     loop_key = str(step.get("loop_item_id") or step.get("loop_id")
                    or step.get("loop_header_id") or "").strip() or None
     cycle_key = step.get("cycle_key")
@@ -547,66 +545,33 @@ def load_snapshot(conn: sqlite3.Connection, wid: str, *,
         "FROM cycles WHERE workflow_id=? ORDER BY rowid", (wid,))
 
     steps_by_id = {str(row.get("step_id") or ""): row for row in step_rows}
-    units: list[dict] = []
-    seen: set[str] = set()
-    if slice_rows:
-        for row in slice_rows:
-            if str(row.get("slice_kind") or "") == "loop_header":
-                continue
-            sid = str(row.get("slice_id") or "")
-            if not sid or sid in seen:
-                continue
-            legacy = steps_by_id.get(sid)
-            step_payload = _slice_to_step_payload(row, legacy)
-            step_payload["workflow_id"] = wid
-            units.append(_step_to_unit(step_payload, len(units)))
-            seen.add(sid)
-        # Preserve any legacy step absent from the canonical table (defensive).
-        for row in step_rows:
-            if str(row.get("slice_kind") or "") == "loop_header":
-                continue
-            sid = str(row.get("step_id") or "")
-            if not sid or sid in seen:
-                continue
-            step_payload = _parse_step_row(row)
-            step_payload["workflow_id"] = wid
-            units.append(_step_to_unit(step_payload, len(units)))
-            seen.add(sid)
-    else:
-        for row in step_rows:
-            if str(row.get("slice_kind") or "") == "loop_header":
-                continue
-            step_payload = _parse_step_row(row)
-            step_payload["workflow_id"] = wid
-            if step_payload.get("cycle_blocked_by"):
-                # Resolve legacy cycle keys to synthetic cycle ids matching
-                # the readiness unit coordinates.
-                blocked = []
-                for key in step_payload["cycle_blocked_by"]:
-                    from ..db.v18x_expand import _hid
-                    blocked.append(_hid(
-                        "cyc_", wid, step_payload.get("loop_id") or "",
-                        str(key)))
-                step_payload["cycle_blocked_by"] = blocked
-            units.append(_step_to_unit(step_payload, len(units)))
-            seen.add(str(step_payload.get("step_id") or ""))
+    # Dispatch follows canonical insertion order, then unmatched old Steps.
+    # Prompts retain Step order (including headers), then Slice-only work.
+    payloads: dict[str, dict] = {}
+    for row in slice_rows:
+        sid = str(row.get("slice_id") or "")
+        if not sid or sid in payloads or row.get("slice_kind") == "loop_header":
+            continue
+        payloads[sid] = _slice_to_step_payload(row, steps_by_id.get(sid))
+        payloads[sid]["workflow_id"] = wid
 
-    # Workflow payload for step_prompt / reviews.ensure_packet.
-    parsed_steps: list[dict] = []
-    unit_payloads = {u["slice_id"]: u["step_payload"] for u in units}
+    parsed_steps = []
     for row in step_rows:
         sid = str(row.get("step_id") or "")
-        parsed = _parse_step_row(row)
-        parsed["workflow_id"] = wid
-        if sid in unit_payloads:
-            parsed = unit_payloads[sid]
+        parsed = payloads.get(sid)
+        if parsed is None:
+            parsed = _parse_step_row(row)
+            parsed["workflow_id"] = wid
+            if row.get("slice_kind") != "loop_header" and (sid or not slice_rows):
+                if not slice_rows and parsed.get("cycle_blocked_by"):
+                    from ..db.v18x_expand import _hid
+                    parsed["cycle_blocked_by"] = [
+                        _hid("cyc_", wid, parsed.get("loop_id") or "", str(key))
+                        for key in parsed["cycle_blocked_by"]]
+                payloads[sid] = parsed
         parsed_steps.append(parsed)
-        if sid not in unit_payloads and str(row.get("slice_kind") or "") != "loop_header":
-            parsed_steps[-1] = parsed
-    existing_step_ids = {str(s.get("step_id") or "") for s in parsed_steps}
-    for unit in units:
-        if unit["slice_id"] not in existing_step_ids:
-            parsed_steps.append(unit["step_payload"])
+    parsed_steps.extend(p for sid, p in payloads.items() if sid not in steps_by_id)
+    units = [_step_to_unit(payload, i) for i, payload in enumerate(payloads.values())]
     wf_payload = dict(wf)
     wf_payload["id"] = wid
     wf_payload["task_id"] = task_id

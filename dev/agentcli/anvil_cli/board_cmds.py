@@ -36,7 +36,12 @@ def board_validate(
     if json_out:
         _emit(out, True)
     else:
-        typer.echo("草案校验通过（未写入）。现在可以执行 anvil board draft。")
+        if out.get("planning_warnings"):
+            typer.echo("草案结构校验通过（未写入）。提交前请核对以下提示。")
+            for warning in out["planning_warnings"]:
+                typer.echo(f"- {warning}")
+        else:
+            typer.echo("草案校验通过（未写入）。现在可以执行 anvil board draft。")
         summary = _template_binding_summary(tree)
         if summary:
             typer.echo(summary)

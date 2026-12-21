@@ -35,10 +35,12 @@ function clone<T>(value: T): T {
 /** True for roots persisted in the Template/Meeple template schema. */
 export function isPersistedTemplateRoot(value: unknown): value is Rec {
   if (!isRec(value)) return false;
+  if (value.schema_version === 1) return false;
   if (value.schema_version === 2 || Array.isArray(value.meeple_slots)) return true;
   const steps = Array.isArray(value.steps) ? value.steps : [];
   return steps.some((step) => isRec(step)
-    && (typeof step.meeple_slot === "string" || isRec(step.loop)));
+    && (typeof step.meeple_slot === "string" || (isRec(step.loop) && Array.isArray(step.loop.body)
+      && step.loop.body.some((item) => isRec(item) && typeof item.meeple_slot === "string"))));
 }
 
 export function normalizeMeepleKey(key: string): string {
@@ -70,7 +72,7 @@ function logicalFromV2(rawLogical: unknown, index: number,
   return {
     id,
     title: text(raw.title) || id,
-    role_slot: text(raw.meeple_slot) || fallbackSlot,
+    meeple_slot: text(raw.meeple_slot) || fallbackSlot,
     kind: text(raw.kind) || "task",
     instructions: typeof raw.instructions === "string" ? raw.instructions : undefined,
     entry: strings(raw.entry),
@@ -90,27 +92,27 @@ export function definitionFromPersistedTemplate(raw: Rec): {
   const rawSlots = Array.isArray(raw.meeple_slots) ? raw.meeple_slots : [];
   const rawMapping = isRec(raw.meeple_role_binding) ? raw.meeple_role_binding : {};
   const mapping: Record<string, string> = {};
-  const role_slots: TemplateRoleSlot[] = [];
+  const slots: TemplateRoleSlot[] = [];
   for (const item of rawSlots) {
     if (!isRec(item)) continue;
     const key = text(item.meeple_key);
     if (!key) continue;
     const bound = text(rawMapping[key] ?? item.default_role ?? item.bound_role);
     if (bound) mapping[key] = bound;
-    role_slots.push({
+    slots.push({
       key,
       label: text(item.label) || key,
       role: bound || key.replace(/^meeple_/, ""),
-      bound_role: text(item.default_role ?? item.bound_role) || null,
+      defaultRole: text(item.default_role ?? item.bound_role) || null,
       ...(text(item.description) ? { description: text(item.description) } : {}),
     });
   }
   for (const [key, value] of Object.entries(rawMapping)) {
     const role = text(value);
-    if (role && !role_slots.some((slot) => slot.key === key)) mapping[key] = role;
+    if (role && !slots.some((slot) => slot.key === key)) mapping[key] = role;
   }
 
-  const fallbackSlot = role_slots[0]?.key || "";
+  const fallbackSlot = slots[0]?.key || "";
   const rawSteps = Array.isArray(raw.steps)
     ? raw.steps
     : Array.isArray(raw.children) ? raw.children : [];
@@ -126,7 +128,7 @@ export function definitionFromPersistedTemplate(raw: Rec): {
       const step: TemplateStep = {
         id,
         title: text(item.title) || id,
-        role_slot: body[0]?.role_slot || fallbackSlot,
+        meeple_slot: body[0]?.meeple_slot || fallbackSlot,
         kind: "task",
         depends_on: strings(item.depends_on),
         instructions: typeof item.instructions === "string"
@@ -149,7 +151,7 @@ export function definitionFromPersistedTemplate(raw: Rec): {
     const step: TemplateStep = {
       id,
       title: text(item.title) || id,
-      role_slot: text(item.meeple_slot) || fallbackSlot,
+      meeple_slot: text(item.meeple_slot) || fallbackSlot,
       kind: editorKindFromV2(item.kind),
       depends_on: strings(item.depends_on),
       instructions: typeof item.instructions === "string"
@@ -164,7 +166,7 @@ export function definitionFromPersistedTemplate(raw: Rec): {
         ? (item.brief_refs as (string | number)[]) : undefined,
       subagent_hint: item.subagent_hint === true,
     };
-    if (reviewer) step.reviewer_slot = reviewer;
+    if (reviewer) step.reviewer_meeple = reviewer;
     return step;
   });
 
@@ -180,8 +182,7 @@ export function definitionFromPersistedTemplate(raw: Rec): {
     });
 
   const definition: WorkflowTemplateDefinition = {
-    schema_version: 1,
-    role_slots,
+    slots,
     steps,
     ...(Array.isArray(raw.feedback_rules)
       ? { feedback_rules: strings(raw.feedback_rules) } : {}),
@@ -202,7 +203,7 @@ function compileLogical(logical: TemplateStepLogical,
   base.logical_step_id = logical.id;
   base.title = logical.title || logical.id;
   base.kind = text(logical.kind) || "task";
-  const slot = text(logical.role_slot);
+  const slot = text(logical.meeple_slot);
   base.meeple_slot = keyMap.get(slot) || normalizeMeepleKey(slot);
   base.depends_on = Array.isArray(logical.depends_on)
     ? strings(logical.depends_on) : strings(base.depends_on);
@@ -226,7 +227,7 @@ export function compilePersistedTemplate(
   opts: { forDraft?: boolean } = {},
 ): Rec {
   const keyMap = new Map<string, string>();
-  for (const slot of definition.role_slots || []) {
+  for (const slot of definition.slots || []) {
     keyMap.set(slot.key, normalizeMeepleKey(slot.key));
   }
   const originalSlots = new Map<string, Rec>();
@@ -239,20 +240,21 @@ export function compilePersistedTemplate(
   const rawMapping = isRec(original.meeple_role_binding)
     ? original.meeple_role_binding : {};
   const resolvedMapping: Record<string, string> = {};
-  const meepleSlots = (definition.role_slots || []).map((slot) => {
+  const meepleSlots = (definition.slots || []).map((slot) => {
     const key = keyMap.get(slot.key) || normalizeMeepleKey(slot.key);
     const role = text(
       mapping[slot.key]
       ?? mapping[key]
       ?? rawMapping[key]
-      ?? slot.bound_role
+      ?? slot.defaultRole
       ?? slot.role,
     );
     if (role) resolvedMapping[key] = role;
     const base = clone(originalSlots.get(key) || {});
+    delete base.bound_role;
     base.meeple_key = key;
     base.label = text(slot.label) || text(base.label) || key;
-    const bound = text(slot.bound_role);
+    const bound = text(slot.defaultRole);
     if (bound) base.default_role = bound;
     else delete base.default_role;
     if (slot.description) base.description = slot.description;
@@ -314,7 +316,7 @@ export function compilePersistedTemplate(
     }
 
     base.kind = v2KindFromEditor(step);
-    const slot = text(step.role_slot);
+    const slot = text(step.meeple_slot);
     base.meeple_slot = keyMap.get(slot) || normalizeMeepleKey(slot);
     base.entry = strings(step.entry);
     base.acceptance = strings(step.acceptance);
@@ -323,7 +325,7 @@ export function compilePersistedTemplate(
     else delete base.gate;
     if (step.subagent_hint) base.subagent_hint = true;
     else delete base.subagent_hint;
-    const reviewer = text(step.reviewer_slot);
+    const reviewer = text(step.reviewer_meeple);
     if (reviewer) base.reviewer_meeple = keyMap.get(reviewer) || normalizeMeepleKey(reviewer);
     else delete base.reviewer_meeple;
     if (step.kind === "decision") {

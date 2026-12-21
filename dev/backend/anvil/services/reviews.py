@@ -9,6 +9,7 @@ from pathlib import Path
 from .. import config
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import decision_packet, ledger, workflow_state
+from .definition_contract import effective_authority as authority_of
 
 EVIDENCE_KINDS = {"file", "test", "command", "artifact", "url", "note"}
 MAX_EVIDENCE_ITEMS = 50
@@ -174,13 +175,6 @@ def _dependency_evidence(report: dict, *, origin: str | None = None,
         origin=origin,
         source_step_id=source_step_id,
     )
-
-
-def authority_of(step: dict) -> str:
-    value = str(step.get("decision_authority") or "").strip()
-    if value in ("ai", "human", "joint"):
-        return value
-    return "human" if step.get("gate") else ("ai" if step.get("kind") == "decision" else "human")
 
 
 def _question(step: dict) -> str:

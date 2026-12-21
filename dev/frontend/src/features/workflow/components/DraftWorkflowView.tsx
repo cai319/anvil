@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useGraphZoom } from "../hooks/useGraphZoom";
+import { Fragment, useMemo, useState } from "react";
 import { EvidenceCoverageMatrixSection } from "./EvidenceCoverageMatrixSection";
 import type { EvidenceCoverageMatrix } from "../../../shared/domain/evidenceCoverage";
 import { Icon } from "../../../shared/ui/Icon";
@@ -121,25 +122,7 @@ export function DraftWorkflowView({
   const meepleRows = useMemo(() => meepleBindingRows(tree), [tree]);
   const layout = useMemo(() => layoutDraftGraph(steps), [steps]);
   const [selected, setSelected] = useState<string | null>(null);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const [fitScale, setFitScale] = useState(1);
-  const [zoom, setZoom] = useState<number | null>(null);
-  const scale = zoom ?? fitScale;
-
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const update = () => {
-      const availableH = Math.max(1, el.clientHeight - 8);
-      const availableW = Math.max(1, el.clientWidth - 8);
-      const next = Math.min(availableH / layout.height, availableW / layout.width);
-      setFitScale(Math.max(0.55, Math.min(1.25, next)));
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [layout.height, layout.width]);
+  const { wrapRef, scale, setZoom } = useGraphZoom(layout.width, layout.height, 1.25);
 
   const selectedStep = steps.find((step) => step.id === selected) ?? null;
   if (steps.length === 0) {
@@ -202,7 +185,7 @@ export function DraftWorkflowView({
               <Icon name="plus" />
             </button>
             <button type="button" className="small" title="按容器适配"
-              onClick={() => setZoom(null)}>适应</button>
+              onClick={() => setZoom("fit")}>适应</button>
           </span>
         </div>
         <div className="wf-graph-scroll draft-graph-scroll" ref={wrapRef}>

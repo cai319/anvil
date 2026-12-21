@@ -243,11 +243,11 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
       attentionCycleInline(cycle, currentCycle)
     )).join(" ｜ ");
     const focusedCycle = focusedCycleKey
-      && focusedCycleKey.startsWith(`${loop.loop_id}::`)
-      ? focusedCycleKey.slice(loop.loop_id.length + 2)
+      && focusedCycleKey.startsWith(`${loop.loop_item_id}::`)
+      ? focusedCycleKey.slice(loop.loop_item_id.length + 2)
       : null;
     return (
-      <details key={`loop-${loop.loop_id}`} className="wf-loop-list"
+      <details key={`loop-${loop.loop_item_id}`} className="wf-loop-list"
         style={loop.depth ? { marginLeft: loop.depth * 16 } : undefined}>
         <summary className="wf-loop-summary">
           <span className="wf-loop-head">
@@ -313,7 +313,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               limit={3}
               selectedKey={focusedCycle}
               onSelect={(cycle) => setFocusedCycleKey(
-                `${loop.loop_id}::${cycle.cycle_key}`,
+                `${loop.loop_item_id}::${cycle.cycle_key}`,
               )}
             />
           </div>
@@ -323,11 +323,11 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
             const cycleBlocked = cycleBlockedSummary(g);
             return (
             <details
-              key={`${loop.loop_id}::${g.cycle_key}`}
+              key={`${loop.loop_item_id}::${g.cycle_key}`}
               className="wf-slice-item"
               open={focusedCycle === g.cycle_key}
               onToggle={(event) => {
-                const key = `${loop.loop_id}::${g.cycle_key}`;
+                const key = `${loop.loop_item_id}::${g.cycle_key}`;
                 if (event.currentTarget.open) setFocusedCycleKey(key);
                 else if (focusedCycleKey === key) setFocusedCycleKey(null);
               }}

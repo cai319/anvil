@@ -242,7 +242,7 @@ export function Runtimes() {
         <button onClick={openNew}>新增自定义运行时</button>
       </div>
       <div className="table-scroll">
-      <table className="board">
+      <table className="records board">
         <thead>
           <tr><th>名称</th><th>ID</th><th>状态</th><th>默认</th><th>版本</th><th>路径</th><th>操作</th></tr>
         </thead>
@@ -260,9 +260,9 @@ export function Runtimes() {
           )}
           {runtimes.map((r) => (
             <tr key={r.id}>
-              <td>{r.display_name}</td>
-              <td>{r.id}</td>
-              <td>
+              <td data-label="名称">{r.display_name}</td>
+              <td data-label="ID">{r.id}</td>
+              <td data-label="状态">
                 <span className={`status status-${r.status}`}>{STATUS_LABEL[r.status] ?? r.status}</span>
                 {r.last_probe_log && (
                   <div className="muted hint" style={{ marginTop: 4, maxWidth: 420, whiteSpace: "normal" }}>
@@ -270,7 +270,7 @@ export function Runtimes() {
                   </div>
                 )}
               </td>
-              <td>
+              <td data-label="默认">
                 {!defaultAvailable ? (
                   <span className="muted">需重启后端</span>
                 ) : defaultId === r.id ? (
@@ -279,9 +279,9 @@ export function Runtimes() {
                   <button className="small" onClick={() => setDefault(r.id)}>设为默认</button>
                 )}
               </td>
-              <td>{r.detected_version ?? "—"}</td>
-              <td className="mono">{r.executable_path}</td>
-              <td>
+              <td data-label="版本">{r.detected_version ?? "—"}</td>
+              <td data-label="路径" className="mono">{r.executable_path}</td>
+              <td data-label="操作">
                 <button className="small" onClick={() => openEdit(r.id)}>编辑</button>
                 <button
                   className="small"
@@ -318,7 +318,7 @@ export function Runtimes() {
             </span>
           </div>
           <div className="table-scroll">
-            <table className="board">
+            <table className="records board">
               <thead>
                 <tr>
                   <th>运行时</th><th>检测版本</th>
@@ -333,9 +333,9 @@ export function Runtimes() {
                   const latest = r.canaries?.[0];
                   return (
                     <tr key={r.runtime_id}>
-                      <td>{r.display_name}</td>
-                      <td>{r.detected_version ?? "—"}</td>
-                      <td>
+                      <td data-label="运行时">{r.display_name}</td>
+                      <td data-label="检测版本">{r.detected_version ?? "—"}</td>
+                      <td data-label="兼容性">
                         <span
                           className={`status status-${r.compatibility === "ok" ? "ready" : "unhealthy"}`}
                           title={COMPAT_HELP[r.compatibility] ?? r.compatibility}
@@ -343,7 +343,7 @@ export function Runtimes() {
                           {r.compatibility}
                         </span>
                       </td>
-                      <td className="muted">
+                      <td data-label="最近 canary" className="muted">
                         {latest
                           ? `${latest.cli_version} · ${latest.os} / ${latest.sandbox_backend} · `
                             + (latest.ok ? "ok" : "failed")

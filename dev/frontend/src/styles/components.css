@@ -838,7 +838,7 @@ select { height: 34px; }
 .role-live-name { font-family: var(--font-mono); font-size: 9px; color: var(--text-on-paper-soft); }
 .role-live-queue { color: var(--red-on-paper); background: rgba(185, 28, 28, 0.08); }
 .role-live-chip .status::before { display: none; }
-.role-live-legend { color: var(--text-on-paper-muted); }
+.role-live-legend { color: var(--text-on-ink-muted); }
 @keyframes role-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
 /* ===== 子任务 / run 详情纸面化 ===== */
@@ -849,7 +849,27 @@ select { height: 34px; }
   box-shadow: var(--shadow-1);
   color: var(--text-on-paper);
 }
-.rs-row { background: transparent; color: var(--text-on-paper); }
+.rs-row {
+  background: transparent;
+  color: var(--text-on-paper);
+  flex-wrap: wrap;
+  white-space: normal;
+}
+.rs-row .rs-name { min-width: 0; flex: 1 1 140px; }
+.rs-row .rs-run { min-width: 0; max-width: 100%; }
+.rs-row-wrap .chip {
+  height: auto;
+  max-width: 100%;
+  color: var(--text-on-paper-soft);
+  background: var(--paper-2);
+  border-color: var(--border);
+  white-space: normal;
+}
+@media (max-width: 700px) {
+  .rs-row .rs-run { flex: 1 1 80%; margin-left: 0; }
+  .rs-row .rs-name small { display: block; }
+  .rs-row-wrap .rs-tabs { flex-wrap: wrap; }
+}
 .rs-detail {
   background: var(--paper);
   border-top: 1.5px solid var(--paper-2);
@@ -983,7 +1003,7 @@ select { height: 34px; }
   border: 1px solid var(--line-default, var(--border));
   border-radius: 999px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--fs-hint);
   font-weight: 600;
 }
 /* 无效问题块：可见诊断，同时保留文字回复入口（HumanReplyBox）。 */

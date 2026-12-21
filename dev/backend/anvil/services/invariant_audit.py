@@ -753,8 +753,7 @@ def _audit_wait_todo_mismatch(conn: sqlite3.Connection,
         if task_status[tid] not in ("in_progress", "in_review"):
             continue
         wid = str(wf["id"])
-        wf_fact = wait_catalog.workflow_wait_fact(conn, wid, task_id=tid)
-        step_facts = wait_catalog.step_wait_facts(conn, wid)
+        wf_fact, step_facts = wait_catalog.workflow_wait_facts(conn, wid, task_id=tid)
         if wf_fact.waiting_for_human:
             audited["wait_facts"] = audited.get("wait_facts", 0) + 1
             sources = _SIGNAL_SOURCES.get(

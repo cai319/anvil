@@ -164,22 +164,22 @@ export function ActivityHistory() {
       )}
 
       <div className="table-scroll">
-      <table className="history-table">
+      <table className="records history-table">
         <thead>
           <tr><th>时间</th><th>角色</th><th>动作</th><th>任务</th><th>详情</th></tr>
         </thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.id}>
-              <td className="mono">{formatDateTime(r.created_at)}</td>
-              <td>{r.role_slug ?? "—"}</td>
-              <td>
+              <td data-label="时间" className="mono">{formatDateTime(r.created_at)}</td>
+              <td data-label="角色">{r.role_slug ?? "—"}</td>
+              <td data-label="动作">
                 <span className={`badge tone-${ACTION_TONE[r.action] ?? "gray"}`}>
                   {ACTION_LABEL[r.action] ?? r.action}
                 </span>
               </td>
-              <td>{r.task_id ? <a href={`/tasks/${r.task_id}`}>{r.task_id.slice(0, 8)}</a> : "—"}</td>
-              <td className="muted">{describe(r.payload)}</td>
+              <td data-label="任务">{r.task_id ? <a href={`/tasks/${r.task_id}`}>{r.task_id.slice(0, 8)}</a> : "—"}</td>
+              <td data-label="详情" className="muted">{describe(r.payload)}</td>
             </tr>
           ))}
         </tbody>

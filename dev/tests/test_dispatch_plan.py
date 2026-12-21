@@ -661,3 +661,68 @@ def test_failed_transaction_setup_preserves_caller_state(deny, outer):
         assert conn.execute("SELECT COUNT(*) FROM workflows").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("mode", ["plan", "shadow", "legacy"])
+def test_idle_advance_keeps_owner_without_building_repeated_detail_views(
+        tmp_path, monkeypatch, mode):
+    from anvil import config
+
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "SCHEDULER_DISPATCH_MODE", mode)
+    try:
+        wid = harness.create_workflow(harness.create_task(), {"steps": [
+            {"id": "S1", "title": "Build", "role": "developer"},
+            {"id": "S2", "title": "Check", "role": "tester", "depends_on": ["S1"]},
+        ]})["id"]
+        assert harness.advance(wid)["started"] == ["S1"]
+        owner = harness.executor.run_id_for(wid, "S1")
+        harness.restart()
+        queries = []
+        harness.conn.set_trace_callback(queries.append)
+        try:
+            result = harness.advance(wid)
+        finally:
+            harness.conn.set_trace_callback(None)
+        assert result["started"] == [] and not result["done"]
+        assert _statuses(harness.conn, wid) == {"S1": "running", "S2": "pending"}
+        assert harness.conn.execute(
+            "SELECT run_id FROM workflow_steps WHERE workflow_id=? AND step_id='S1'",
+            (wid,)).fetchone()[0] == owner
+        assert harness.conn.execute("SELECT count(*) FROM runs").fetchone()[0] == 1
+        # No task-board fetch on the plan path. Rollback modes need one detailed view.
+        detail_reads = [sql for sql in queries if "FROM task_reviewers" in sql]
+        assert len(detail_reads) <= (0 if mode == "plan" else 2)
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize("layout", ["canonical", "legacy", "mixed"])
+def test_snapshot_keeps_prompt_order_and_canonical_dispatch_order(tmp_path, monkeypatch, layout):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        conn = harness.conn
+        wid = harness.create_workflow(harness.create_task("T-MIXED"), {"steps": [
+            {"id": "A", "title": "first", "role": "developer"},
+            {"id": "B", "title": "second", "role": "tester", "depends_on": ["A"]},
+            {"id": "C", "title": "third", "role": "developer", "depends_on": ["B"]},
+        ]})["id"]
+        if layout == "legacy":
+            conn.execute("DELETE FROM workflow_slices WHERE workflow_id=?", (wid,))
+        elif layout == "mixed":
+            # A has no canonical row. B is canonical-only. C has both.
+            conn.execute("DELETE FROM workflow_slices WHERE workflow_id=? AND slice_id='A'", (wid,))
+            conn.execute("DELETE FROM workflow_steps WHERE workflow_id=? AND step_id='B'", (wid,))
+        plan = dispatch_plan.build_plan(_ReadOnlyConnection(conn), wid)
+        snapshot = plan["_snapshot"]
+        steps = snapshot["workflow"]["steps"]
+        units = snapshot["units"]
+        assert [s["step_id"] for s in steps] == (list("ACB") if layout == "mixed" else list("ABC"))
+        assert [u["slice_id"] for u in units] == (list("BCA") if layout == "mixed" else list("ABC"))
+        assert [u["row_order"] for u in units] == [0, 1, 2]
+        assert [d["slice_id"] for d in plan["dispatches"]] == ["A"]
+        assert {u["slice_id"]: u["step_payload"] for u in units} == {
+            s["step_id"]: s for s in steps}
+        assert plan["summary"]["blocked_by_reason"] == {"dependency": 2}
+    finally:
+        harness.close()
