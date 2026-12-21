@@ -1,4 +1,4 @@
-# v1.8x 兼容性矩阵（Anvil 1.88.2）
+# v1.8x 兼容性矩阵（Anvil 1.89.0）
 
 本文列出 v1.8x 相对 v1.7x 的数据库、API、CLI、事件、Manifest 与迁移差异。
 规范依据：v1.8x spec 第 4.13 节与附录 E/F；实现以本仓库代码为准。
@@ -62,7 +62,7 @@
 | `definition_schema_version` | `2` |
 | `api_version` | `v1.8x` |
 | `event_schema_version` | `2` |
-| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；当前为 `1.88.2`） |
+| `build_version` | 当前构建版本（`anvil.version.VERSION`，随发布更新；当前为 `1.89.0`） |
 | `conversion_required` | v4/更早为 `true`；v5 为 `false` |
 | `conversion_status` | `requires-1.8x-conversion` / `up-to-date` |
 | `migration_state` | schema/migration registry 状态：`up_to_date` / `pending` / `failed` / `requires_conversion` / `newer` |
@@ -293,6 +293,13 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 - 支持补齐信息的任务与工作流响应增加布尔字段 `evidence_remediation_paused` 和 `context_remediation_paused`，默认为 `false`。旧响应缺字段时应保留兼容展示。`in_progress=false` 或 `next_at=null` 单独都不能证明已完成。
 - 同一轮修复覆盖多个 Slice 时，父级范围内只计一次。两个独立修复各执行一轮，父级总计两轮。分页时整单摘要与当前页的统计范围不同。
 - 升级保持 API `v1.8x`、事件 schema `2`、数据库 schema `5`。新增行为与操作步骤见[发布说明](v1.88.2-release.md)。
+
+### 2.13 v1.89.0 工作流调度与审批
+
+- API 保持 v1.8x，事件版本保持 2，数据库保持 schema 5。首次连接补建 workflow_schedule 及相关触发器，重启时重新检查活动工作流。调度版本只表示输入可能变化，不能当作审批或派发许可。
+- 新建工作流的高风险和不可逆决定需要人工参与。历史工作流保留原有绑定。拆分计划只在对应工作流和 Cycle 内消费依赖。
+- 旧 Step 与标准 Slice 并存时，已提交的审核门优先按标准 Slice 读取。仅有旧 Step 的历史库保留回退读取。详见[版本说明](v1.89.0-release.md)。
+
 
 ## 3. CLI
 

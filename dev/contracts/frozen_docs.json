@@ -295,6 +295,10 @@
     "docs/v1.88.2-release.md": {
       "sha256": "9d6ab1b8a6e65031902d8a9f953d3aea5f8a17c840081b9e817872c95f04255c",
       "bytes": 3338
+    },
+    "docs/v1.89.0-release.md": {
+      "sha256": "75381194178e3b7b8dbb41da0532145cbf937cf3f9223ae48fc6a7fdba5c5638",
+      "bytes": 2395
     }
   }
 }

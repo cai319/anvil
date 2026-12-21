@@ -8,8 +8,8 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：[v1.88.2](docs/v1.88.2-release.md)（证据契约、自动补齐、多 Cycle 执行视图与预检性能优化）
-- **升级提示**：已有 v1.88.0 的 schema 5 数据库可沿用。从 v1.7x 升级必须先[离线转换](#25-从-v17x-升级到-v18x)。
+- **当前版本**：[v1.89.0](docs/v1.89.0-release.md)（简报与审批校验、工作流调度、批量待办和桌面布局）
+- **升级提示**：已有 v1.88.x 的 schema 5 数据库可沿用，首次启动前请备份并停止旧服务。从 v1.7x 升级必须先[离线转换](#25-从-v17x-升级到-v18x)。
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -1019,6 +1019,7 @@ anvil init
 - [docs/CONFIG.md](docs/CONFIG.md)：全部 `ANVIL_*` 环境变量、profiles、功能开关与已移除开关（自动生成）
 - [docs/api-reference.md](docs/api-reference.md)：按 tag 生成的 API 参考、错误 schema 与状态转换（自动生成）
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [v1.89.0 发布说明](docs/v1.89.0-release.md) · [全库重构验收进度](docs/v1.89/STATUS.md) · [实施计划](docs/v1.89/SPEC.md)
 - [docs/v1.88.2-release.md](docs/v1.88.2-release.md)：证据契约、自动补齐、交付快照、执行视图及升级验证
 - [docs/v1.88.0-release.md](docs/v1.88.0-release.md)：v1.88.0 架构优化（v1.8x Slice 单一事实源、Lane 失败屏障与统一恢复、Template→Meeple→Workflow、Split Plan-only、Wait Catalog、独立 verifier/ReworkPacket、canonical Context Packet、typed config、API/模块文档与前端模块化）
 - [docs/v1.87.7-release.md](docs/v1.87.7-release.md)：v1.87.7 任务执行门控、问题板收口与收件箱收敛（claim/submit/planner 门禁、创建时启用问题板、空板自动放行/人工安全结单、H6/5B、独立 board 桶与最终汇总卡、终审反馈路由）
