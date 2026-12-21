@@ -115,6 +115,16 @@ def _audit_actions(db_path, action):
         c.close()
 
 
+def _wait_for_first_recycle(mgr):
+    # The process exits before the slot and counters are updated. The audit
+    # is committed after both, so it also distinguishes a recycle from a crash.
+    assert _wait(lambda: _audit_actions(mgr.db_path, "role.process_recycled"))
+    st = mgr.status("qa-role")
+    assert st["alive"] is False
+    assert st["recycle_count"] == 1
+    return st
+
+
 def _run_row(db_path, run_id):
     c = open_conn(db_path)
     try:
@@ -232,11 +242,9 @@ def test_turn_limit_recycle_persists_slot_and_resumes_without_failure(env):
 
     _deliver(mgr, conn, fake, log, run["id"], task_id=task["id"], text="T2")
     assert _wait(lambda: _run_status(mgr.db_path, run["id"]) == "suspended")
-    assert _wait(lambda: mgr.status("qa-role")["alive"] is False)
-    st = mgr.status("qa-role")
+    st = _wait_for_first_recycle(mgr)
     assert st["consecutive_turns"] == 0
     assert st["total_turns"] == 2
-    assert st["recycle_count"] == 1
     assert st["last_recycle_reason"] == "max_turns"
     assert exits == []
     row = _run_row(mgr.db_path, run["id"])
@@ -264,9 +272,7 @@ def test_rss_budget_recycle_persists_slot_and_resumes_without_failure(
 
     _deliver(mgr, conn, fake, log, run["id"], task_id=task["id"], text="M1")
     assert _wait(lambda: _run_status(mgr.db_path, run["id"]) == "suspended")
-    assert _wait(lambda: mgr.status("qa-role")["alive"] is False)
-    st = mgr.status("qa-role")
-    assert st["recycle_count"] == 1
+    st = _wait_for_first_recycle(mgr)
     assert st["last_recycle_reason"] == "rss_budget"
     assert st["last_recycle_rss_bytes"] == 150 * 1024 * 1024
     assert exits == []
