@@ -273,7 +273,7 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
     closed 状态或已到期版本都会失败；
   - `forbidden_paths` 中的已删除旧路径不得重新出现；
   - 源码中的 `ANVIL_*` 环境变量读取必须全部登记在 typed config registry。
-- **仍保留的兼容面（延期到 #467，due 1.89.0）**：
+- **仍保留的兼容面（由 #513 跟踪，限集成构建）**：
   - `workflow_steps` 投影表与双向兼容触发器、各表 `slice_key`/`source_slice_key`/
     `current_slice_key` 镜像列：调度、任务、API 与既有迁移/legacy 读兼容测试仍
     直接读写它们；删除需要同步迁移所有读模型与契约测试，超出 #494 安全范围。
@@ -296,7 +296,7 @@ gating/auto_pass/human_complete/review_ready/final_summary 字段与 `ReviewIn` 
 
 ### 2.13 v1.89.0 工作流调度与审批
 
-候选构建仍有 40 项旧名登记到期。#467 已关闭，截止版本不顺延。按[生产复核手册](migration-v1.8x.md#v189)在隔离副本验证，未通过前保留原服务。
+历史票 #467 已关闭。[#513](https://github.com/cai319/anvil/issues/513) 接管剩余 40 项旧名登记，最晚到 1.89.1 失效。正式发布 1.89.0 前须先清理并验收。按[生产复核手册](migration-v1.8x.md#v189)在隔离副本验证，未通过前保留原服务。
 
 - API 保持 v1.8x，事件版本保持 2，数据库保持 schema 5。首次连接补建 workflow_schedule 及相关触发器，重启时重新检查活动工作流。调度版本只表示输入可能变化，不能当作审批或派发许可。
 - 新建工作流的高风险和不可逆决定需要人工参与。历史工作流保留原有绑定。拆分计划只在对应工作流和 Cycle 内消费依赖。

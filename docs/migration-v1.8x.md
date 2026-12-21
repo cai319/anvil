@@ -173,7 +173,7 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
 - `workflow_steps` 兼容投影、`slice_key` 等镜像列、legacy v1 模板字段/别名与
   offline 迁移读取层仍保留为只读/兼容面，待迁移对账完成后再按
   `bootstrap → expand → migrate → contract` 的 `contract` 阶段删除；当前由
-  `#467` 跟踪，截止版本 `1.89.0`。
+  [#513](https://github.com/cai319/anvil/issues/513) 跟踪，正式发布 1.89.0 前须完成。
 - 删除前必须先做离线备份并确认 `reconcile_execution_expand`（或迁移报告中的
   `logical_digest`/relationships）无漂移；contract 步骤是单向不可逆的，不能与
   回退到 1.7x/v4 混用。回滚到 #494 之前的构建时，已被拒绝的旧环境变量会被旧
@@ -182,7 +182,13 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
 <a id="v189"></a>
 ## 8. v1.89 候选版本的生产数据复核
 
-**当前暂停切换。** #467 与 #494 在 GitHub 均已关闭。旧名清理未通过 1.89.0 的到期检查。保留现有服务和旧库，不把演练副本接到生产进程。下述工具适用于已有 schema 5 的库。schema 4 仍按前文离线转换。
+**当前暂停切换。** 兼容构建可以合入 release/v1.89。#513 的集成登记最晚在 1.89.1 失效。保留现有服务和旧库，不把演练副本接到生产进程。下述工具适用于已有 schema 5 的库。schema 4 仍按前文离线转换。
+
+### 正式发布检查
+
+打标签前在仓库根执行 `python dev/scripts/check_release_readiness.py`。提交到 main、目标为 main 的 PR 和版本标签也会触发该检查。非零退出时停止发布。标签触发的检查无法阻止标签本身创建。
+
+即使删除了最后一个旧名称，#513 仍会阻止发布。完成下述生产复核、迁移、回退演练和多角色工作流验证后，在 #513 附脱敏证据。经审核将该票从注册表的 tickets 移入 retired_tickets，同步移除对应临时范围测试并保留通用到期和发布检查。重新执行检查和全套 CI，通过后才可发布。
 
 ### 盘点和隔离演练
 

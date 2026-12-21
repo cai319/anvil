@@ -341,7 +341,7 @@ def _ticket_key(raw: str) -> str | None:
 
 def audit_removal_policy(
         registry: dict | None = None, *, current_version: str | None = None,
-        dev_root: Path | str | None = None) -> list[Finding]:
+        dev_root: Path | str | None = None, for_release: bool = False) -> list[Finding]:
     """Validate legacy allowlist removal tickets and their deadlines.
 
     Entries must either name a registered, open removal ticket whose
@@ -363,6 +363,14 @@ def audit_removal_policy(
     current_raw = str(current_version or load_release_version(dev_root))
     current = _version_tuple(current_raw)
     findings: list[Finding] = []
+
+    # Removing the last alias does not certify production data or rollback.
+    if for_release:
+        for ticket, meta in tickets.items():
+            if isinstance(meta, dict) and meta.get("blocks_release"):
+                findings.append(Finding(
+                    surface="removal", name=ticket, path="canonical_registry",
+                    detail=f"blocks release: {meta.get('description', '')}"))
 
     def check(name: str, entry: dict, *, surface: str) -> None:
         where = entry.get("path") or f"{name}@{surface}"
