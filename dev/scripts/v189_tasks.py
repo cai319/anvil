@@ -20,6 +20,7 @@ def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
     tables = defaultdict(Counter)
     tasks = defaultdict(Counter)
     review = set()
+    unowned = []
     repaired = repairable = 0
 
     def record(table, tid, reason, count, *, check=False):
@@ -90,6 +91,8 @@ def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
         for name in ("missing_in_shadow", "extra_in_shadow", "projection_drift"):
             record("workflow_steps", tid, name, len(parity[name]), check=True)
         if tid is None:
+            unowned.append({"workflow_id": wid, "steps": parity["old_count"],
+                            "slices": parity["new_count"]})
             record("workflow_steps", tid, "workflow_unowned", 1, check=True)
     for tid, n in conn.execute("""
             SELECT w.task_id, COUNT(*) FROM workflow_steps s
@@ -132,6 +135,7 @@ def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
         "tasks": [{"task_id": tid, "status": status(tid, tasks[tid]),
                    "reasons": dict(tasks[tid])}
                   for tid in sorted(tasks, key=lambda value: (value is None, value))],
+        "unowned_workflows": unowned,
         "review_count": len(review),
         "repairable_count": repairable,
         "repaired_count": repaired,

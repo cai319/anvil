@@ -53,7 +53,9 @@ def _prepare(conn: sqlite3.Connection, *, apply: bool) -> dict:
             raise PreparationError("Unexpected transaction or history change")
         _check(conn)
         conn.commit()
+    reviews = tasks["review_count"] + sum(item["status"] == "review" for item in templates)
     return {"mode": "staged" if apply else "read-only", "schema": 5,
+            "review_groups": reviews,
             "counts": counts, "tasks": tasks, "templates": templates}
 
 
@@ -97,7 +99,7 @@ def main() -> int:
               "Do not use incomplete output.", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2))
-    return 0
+    return 2 if result["review_groups"] else 0
 
 
 if __name__ == "__main__":

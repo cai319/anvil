@@ -89,6 +89,7 @@ def test_reconcile_both_directions_including_unknown_workflows(db):
     before = db.total_changes
     result = inspect_tasks(db, apply=True)
     assert db.total_changes == before
+    assert result["unowned_workflows"] == [{"workflow_id": "orphan", "steps": 0, "slices": 1}]
     assert result["review_count"] == 2
     assert result["tables"]["workflow_steps"] == {
         "step_checked": 1, "extra_in_shadow": 1,

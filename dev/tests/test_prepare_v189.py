@@ -55,3 +55,17 @@ def test_rehearsal_fails_closed_on_partial_write(tmp_path, monkeypatch):
     for db in (source, stage / "incomplete.db"):
         with closing(sqlite3.connect(db)) as conn:
             assert conn.execute("SELECT value FROM settings WHERE key='schema.version'").fetchone()[0] == "5"
+
+
+def test_cli_review_is_a_distinct_nonzero_exit(tmp_path, monkeypatch, capsys):
+    import sys
+
+    source = tmp_path / "review.db"
+    with closing(connect(str(source))) as live:
+        live.execute("INSERT INTO events(ts,event_type,slice_key) VALUES('now','custom','private')")
+        live.commit()
+    monkeypatch.setattr(sys, "argv", ["prepare", "--source", str(source)])
+    assert upgrade.main() == 2
+    output = capsys.readouterr().out
+    assert "private" not in output
+    assert json.loads(output)["review_groups"] == 1
