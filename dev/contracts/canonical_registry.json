@@ -910,10 +910,10 @@
     "**/*.generated.ts"
   ],
   "removal_policy": {
-    "description": "Every legacy allowlist entry must name an open removal ticket with due_version, or a permanent n/a exemption (migration-only reader, test helper, non-emitting boundary guard, legacy display vocabulary). #242/#275 are retired; residual cleanup after #494 is tracked under #467 and due before 1.89.0.",
+    "description": "Every legacy allowlist entry must name an open removal ticket with due_version, or a permanent n/a exemption (migration-only reader, test helper, non-emitting boundary guard, legacy display vocabulary). #242/#275 are retired; residual cleanup after #494 was due under #467 before 1.89.0. Both issues are closed. Remaining entries block release.",
     "tickets": {
       "#467": {
-        "state": "open",
+        "state": "closed",
         "due_version": "1.89.0",
         "description": "v1.8x architecture spec parent: residual legacy compatibility surfaces after ticket #494"
       }

@@ -194,13 +194,13 @@ python dev/scripts/prepare_v189.py --source /path/to/anvil-v5.db --stage /privat
 ```
 
 - 退出 0 表示本次扫描未发现复核组。只读模式的 ready 行仍未落库。该状态不能替代全量版本验收。
-- 退出 2 表示有需复核的记录，运维流水线应停止。按 report.json 中 tasks.tasks、tasks.unowned_workflows 和 templates 分组处理。
+- 退出 2 表示有需复核的记录，运维流水线应停止。按 report.json 中 tasks.tasks、tasks.unowned_workflows 和 templates 分组处理。tasks.missing_task_ids 单列缺失的任务 ID，tasks.unowned_sources 汇总缺少工作流主记录的表，包括有意保留的审计历史。重叠行不能相加。
 - 退出 1 表示准备失败。不得使用 incomplete.db。修复原因后用新目录重跑。
 - candidate.db 仅是演练副本。工具不切换服务，不备份图数据库、工作区、原生会话目录或其他外部文件。完成复核后按生产留存策略处置副本。切换前必须停止写入、做完整备份并重新盘点，严禁将旧快照覆盖期间新增的写入。
 
 ### 可自动处理的范围
 
-只补同义旧键有值且新键为空的镜像。游标碰撞、按 Slice 分槽、会触发投影回写的步骤不自动覆盖。逐工作流双向核对物理 Slice 与非 header 步骤，保留 Loop header。检查问题板审查者与任务、角色的关联。历史事件、检查账本和投递旧键不能直接解释成物理 Slice 标识。
+只补同义旧键有值且新键为空的镜像。游标碰撞、按 Slice 分槽、会触发投影回写的步骤不自动覆盖。逐工作流双向核对物理 Slice 与非 header 步骤，保留 Loop header。检查问题板审查者与任务、角色的关联。历史事件、检查账本和投递旧键不能直接解释成物理 Slice 标识。对事件按同一任务的 Run、Workflow、执行轮次和已有 Slice 坐标交叉核对。events_confirmed_by_run 和 events_confirmed_by_slice 只表明找到了佐证，不改动原始账本。events_legacy_coordinate 是剩余未核实的事件。
 
 模板按当前草稿优先、否则按已发布版读取。归档和已是 v2 的模板保留。通过源哈希、字段、形状、转换告警及 v2 验证后才追加新草稿，保留原版本、布局和发布指针。模板的使用者仍需确认 Meeple 与角色绑定。带旧验证矩阵、反馈规则、合同或步骤内 Loop 的模板需要逐项重建语义。线上显式迁移会生成待审草稿，原定义可从历史读取。遇到不能表示的步骤内 Loop 返回冲突，禁止跳过。
 

@@ -4,8 +4,29 @@ from __future__ import annotations
 import sqlite3
 from collections import Counter, defaultdict
 
+from anvil.db.constants import _has_column
 from anvil.db.queries import _SLICE_CYCLE_COMPAT_TABLES, _cycle_column
 from anvil.db.v18x_expand import reconcile_execution_expand
+
+
+def _unowned_sources(conn: sqlite3.Connection) -> dict:
+    """Inventory detached history, including intentionally retained audit rows."""
+    result = {}
+    for (table,) in conn.execute("""
+            SELECT m.name FROM sqlite_schema m
+            JOIN pragma_table_info(m.name) p ON p.name='workflow_id'
+            WHERE m.type='table' AND m.name NOT IN
+              ('migration_quarantine', 'workflow_shadow_quarantine')
+            ORDER BY m.name"""):
+        # Only catalog identifiers are interpolated, always as quoted names.
+        quoted = table.replace('"', '""')
+        workflows, rows = conn.execute(f"""
+            SELECT count(distinct r.workflow_id), count(*)
+            FROM "{quoted}" r LEFT JOIN workflows w ON w.id=r.workflow_id
+            WHERE r.workflow_id<>'' AND w.id IS NULL""").fetchone()
+        if rows:
+            result[table] = {"workflows": workflows, "rows": rows}
+    return result
 
 
 def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
@@ -107,9 +128,40 @@ def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
         record("task_reviewers", tid, "reviewer_preserved" if valid else
                "reviewer_unresolved", n, check=not valid)
 
+    # A matched old key is corroborated, never used to guess a new ID.
+    # An explicit Slice must agree with its workflow and all available
+    # execution coordinates. A run alone can explain an unscoped event.
+    # Some converted v5 databases include an extra run coordinate.
+    run_slice = "r.slice_id" if _has_column(conn, "runs", "slice_id") else "NULL"
+    for tid, reason, n in conn.execute(f"""
+            SELECT e.task_id, CASE
+              WHEN e.execution_no IS NOT NULL
+                AND (w.execution_no IS NULL OR e.execution_no<>w.execution_no)
+                THEN 'events_legacy_coordinate'
+              WHEN e.attempt_id IS NOT NULL AND e.attempt_id IS NOT e.run_id
+                THEN 'events_legacy_coordinate'
+              WHEN w.task_id=e.task_id AND e.slice_key IN (s.slice_id, s.cycle_key)
+                AND (e.cycle_id IS NULL OR e.cycle_id=s.cycle_id)
+                AND (e.loop_item_id IS NULL OR e.loop_item_id=s.loop_item_id)
+                AND (e.run_id IS NULL OR (r.task_id=e.task_id
+                     AND r.workflow_id=e.workflow_id
+                     AND ({run_slice} IS NULL OR {run_slice}=s.slice_id)))
+                THEN 'events_confirmed_by_slice'
+              WHEN e.slice_id IS NULL AND e.cycle_id IS NULL AND e.loop_item_id IS NULL
+                AND r.task_id=e.task_id AND r.cycle_key=e.slice_key
+                AND (e.workflow_id IS NULL OR
+                     (e.workflow_id=r.workflow_id AND w.task_id=e.task_id))
+                THEN 'events_confirmed_by_run'
+              ELSE 'events_legacy_coordinate' END, COUNT(*)
+            FROM events e LEFT JOIN runs r ON r.id=e.run_id
+            LEFT JOIN workflows w ON w.id=coalesce(e.workflow_id, r.workflow_id)
+            LEFT JOIN workflow_slices s
+              ON s.workflow_id=e.workflow_id AND s.slice_id=e.slice_id
+            WHERE e.slice_key<>'' GROUP BY 1,2"""):
+        record("events", tid, reason, n, check=reason == "events_legacy_coordinate")
+
     # These fields have no guaranteed one-to-one cycle mirror on v5.
     for table, owner, field in (
-        ("events", "task_id", "slice_key"),
         ("check_ledger", "task_id", "slice_key"),
         ("run_deliveries", "task_id", "slice_key"),
         ("wake_requests", "task_id", "slice_key"),
@@ -120,6 +172,14 @@ def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
         for tid, n in conn.execute(
                 f"SELECT {owner}, COUNT(*) FROM {table} WHERE {field}<>'' GROUP BY 1"):
             record(table, tid, f"{table}_legacy_coordinate", n, check=True)
+
+    unowned_sources = _unowned_sources(conn)
+    if unowned_sources:
+        review.add(None)
+        tasks[None]["detached_sources"] = len(unowned_sources)
+    present = {row[0] for row in conn.execute("SELECT id FROM tasks")}
+    missing = sorted(tid for tid in tasks if tid is not None and tid not in present)
+    review.update(missing)
 
     def status(tid, counts):
         if tid in review:
@@ -136,6 +196,8 @@ def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
                    "reasons": dict(tasks[tid])}
                   for tid in sorted(tasks, key=lambda value: (value is None, value))],
         "unowned_workflows": unowned,
+        "unowned_sources": unowned_sources,
+        "missing_task_ids": missing,
         "review_count": len(review),
         "repairable_count": repairable,
         "repaired_count": repaired,

@@ -113,3 +113,19 @@ def test_failed_slice_cleanup_does_not_delete_workflow(db):
     assert db.execute("SELECT count(*) FROM workflows").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM workflow_steps").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM workflow_slices").fetchone()[0] == 1
+
+
+def test_event_proof_cannot_cross_tasks_or_workflows(db):
+    db.execute("INSERT INTO runs (id,role_slug,task_id,status,started_at,cycle_key) "
+               "VALUES ('R','dev','T','completed','now','verify')")
+    db.executemany("INSERT INTO events(ts,event_type,task_id,run_id,slice_key,workflow_id) "
+                   "VALUES ('now','custom',?,'R','verify',?)",
+                   [('T', None), ('missing', None), ('T', 'deleted')])
+    db.execute("INSERT INTO events(ts,event_type,task_id,run_id,slice_key,execution_no) "
+               "VALUES ('now','custom','T','R','verify',10)")
+    report = inspect_tasks(db, apply=False)
+    assert report["tables"]["events"] == {
+        "events_confirmed_by_run": 1, "events_legacy_coordinate": 3}
+    assert report["unowned_sources"]["events"] == {"workflows": 1, "rows": 1}
+    assert report["missing_task_ids"] == ["missing"]
+    assert report["review_count"] >= 2
