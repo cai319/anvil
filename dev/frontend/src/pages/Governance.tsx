@@ -209,7 +209,7 @@ export function Governance() {
               </p>
             )}
             <div className="table-scroll governance-table-scroll">
-              <table className="board">
+              <table className="records board">
                 <thead>
                   <tr><th>L3 运维待办</th><th>对象</th><th>任务</th><th>创建</th></tr>
                 </thead>
@@ -218,10 +218,10 @@ export function Governance() {
                     <tr><td colSpan={4} className="muted">无开放的 L3 运维待办。</td></tr>
                   ) : hitl.l3_ops.map((op) => (
                     <tr key={op.id}>
-                      <td>{op.title || op.action}</td>
-                      <td className="mono">{op.object_type}:{op.object_id}</td>
-                      <td>{op.task_id ?? "—"}</td>
-                      <td className="mono">
+                      <td data-label="L3 运维待办">{op.title || op.action}</td>
+                      <td data-label="对象" className="mono">{op.object_type}:{op.object_id}</td>
+                      <td data-label="任务">{op.task_id ?? "—"}</td>
+                      <td data-label="创建" className="mono">
                         {op.created_at ? formatDateTime(op.created_at) : "—"}
                       </td>
                     </tr>
@@ -418,7 +418,7 @@ export function Governance() {
             <span className="muted">总 {fmt(tokens?.total_tokens ?? 0)} tokens</span>
           </div>
           <div className="table-scroll governance-table-scroll">
-            <table className="board">
+            <table className="records board">
               <thead>
                 <tr><th>角色</th><th>输入</th><th>输出</th><th>总量</th></tr>
               </thead>
@@ -432,10 +432,10 @@ export function Governance() {
                 )}
                 {(tokens?.by_role ?? []).map((r) => (
                   <tr key={r.role}>
-                    <td>{r.role}</td>
-                    <td className="mono">{fmt(r.input_tokens)}</td>
-                    <td className="mono">{fmt(r.output_tokens)}</td>
-                    <td className="mono">{fmt(r.total_tokens)}</td>
+                    <td data-label="角色">{r.role}</td>
+                    <td data-label="输入" className="mono">{fmt(r.input_tokens)}</td>
+                    <td data-label="输出" className="mono">{fmt(r.output_tokens)}</td>
+                    <td data-label="总量" className="mono">{fmt(r.total_tokens)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -449,7 +449,7 @@ export function Governance() {
             <span className="muted">{audit.length} 条</span>
           </div>
           <div className="table-scroll governance-table-scroll">
-            <table className="board">
+            <table className="records board">
               <thead>
                 <tr><th>时间</th><th>角色</th><th>任务</th><th>动作</th></tr>
               </thead>
@@ -463,10 +463,10 @@ export function Governance() {
                 )}
                 {audit.map((a, i) => (
                   <tr key={i}>
-                    <td className="mono">{formatDateTime(a.created_at)}</td>
-                    <td>{a.role_slug ?? "—"}</td>
-                    <td>{a.task_id ?? "—"}</td>
-                    <td title={JSON.stringify(a.payload || {})}>{auditAction(a)}</td>
+                    <td data-label="时间" className="mono">{formatDateTime(a.created_at)}</td>
+                    <td data-label="角色">{a.role_slug ?? "—"}</td>
+                    <td data-label="任务">{a.task_id ?? "—"}</td>
+                    <td data-label="动作" title={JSON.stringify(a.payload || {})}>{auditAction(a)}</td>
                   </tr>
                 ))}
               </tbody>

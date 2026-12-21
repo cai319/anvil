@@ -114,16 +114,11 @@
   /* 任务卡标签内的 SVG 图标与文字基线对齐。 */
   .card-tag { display: inline-flex; align-items: center; gap: 2px; }
 
-  /* ── 页签：单一视觉；窄屏单行横向滚动，不再换行堆叠 ─────────── */
-  .tabs,
-  .detail-tabs {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: thin;
+  /* 整个页签一起换行，计数与标签保持在一起。 */
+  .tabs > button, .detail-tabs > button {
+    flex: none;
+    white-space: nowrap;
   }
-  .tabs::-webkit-scrollbar,
-  .detail-tabs::-webkit-scrollbar { height: 6px; }
 
   /* 关闭按钮：统一 32px 命中面积，保留红色贴纸视觉。 */
   .modal-close {

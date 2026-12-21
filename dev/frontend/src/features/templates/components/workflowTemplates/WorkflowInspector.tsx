@@ -182,9 +182,6 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
 
       <section className="wft-panel wft-meeple-panel">
         <h3>Meeple · {slots.length}</h3>
-        <p className="muted wft-panel-note">
-          Meeple 是模板槽位，不是具体 Role；内部 key 自动生成，不需要配置。
-        </p>
         <div className="wft-slots">
           {slots.map((slot) => (
             <div className="wft-slot" key={slot.key}>

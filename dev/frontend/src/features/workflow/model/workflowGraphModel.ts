@@ -10,8 +10,10 @@ import type {
 } from "./workflowViewModel";
 
 export const NODE_W = 240;
-export const NODE_H = 112;
-export const LOOP_NODE_H = 140;
+// Keep layout and edge anchors aligned with three title lines, role and
+// remediation text. Loops additionally show attention, blockers and progress.
+export const NODE_H = 140;
+export const LOOP_NODE_H = 168;
 export const GAP_X = 64;
 export const GAP_Y = 24;
 export const PAD_X = 32;

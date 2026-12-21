@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import {
   Background,
   Controls,
@@ -11,7 +12,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Icon } from "../../../../shared/ui/Icon";
-import type { FlowNode } from "../../model/workflowView";
+import { templateViewport, type FlowNode } from "../../model/workflowView";
 import type { WorkflowTemplatesWorkspace } from "../../hooks/useWorkflowTemplatesWorkspace";
 
 function TemplateNode({ data, selected }: NodeProps<FlowNode>) {
@@ -75,13 +76,17 @@ const edgeTypes = { reject: RejectEdge };
 
 /** 编辑器/画布：模板工具栏、画布与 React Flow 交互。 */
 export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
+  const canvas = useRef<HTMLDivElement>(null);
   return (
     <section className="wft-canvas-wrap">
       <div className="wft-toolbar">
         <div className="wft-toolbar-row wft-toolbar-main">
-          <input className="wft-name" value={ws.meta.name} disabled={!ws.editable}
+          <textarea rows={2} aria-label="模板名称" className="wft-name" value={ws.meta.name} disabled={!ws.editable}
             title={ws.meta.name || "模板名称"}
-            onChange={(e) => ws.changeMeta({ name: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) e.preventDefault();
+            }}
+            onChange={(e) => ws.changeMeta({ name: e.target.value.replace(/[\r\n]+/g, " ") })}
             placeholder="模板名称" />
           <span className="wft-dirty">
             {ws.draftSource
@@ -133,7 +138,7 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
             : "拖节点右侧锚点到目标左侧锚点新建依赖；单击连线选中，按 Delete/Backspace 或使用右侧检查器删除；拖动选中连线的端点可改接。橙色虚线是决策节点的打回边。"}
         </p>
       )}
-      <div className="wft-canvas">
+      <div className="wft-canvas" ref={canvas}>
         {!ws.hasSelection ? (
           <p className="muted wft-canvas-empty">选择或新建一个模板。</p>
         ) : (
@@ -143,7 +148,11 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
             edges={ws.edges}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
-            onInit={ws.initFlow}
+            onInit={(flow) => {
+              ws.initFlow(flow);
+              const el = canvas.current;
+              if (el) void flow.setViewport(templateViewport(ws.nodes, el.clientWidth, el.clientHeight));
+            }}
             onNodesChange={ws.onNodesChange}
             onEdgesChange={ws.onEdgesChange}
             onConnect={ws.editable ? ws.onConnect : undefined}
@@ -165,8 +174,6 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
             nodesDraggable={ws.editable}
             nodesConnectable={ws.editable}
             edgesReconnectable={ws.editable}
-            fitView
-            fitViewOptions={{ padding: 0.08, maxZoom: 1, minZoom: 0.2 }}
             defaultViewport={{ x: 20, y: 20, zoom: 1 }}
             minZoom={0.2}
             maxZoom={1.6}

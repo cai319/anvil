@@ -153,6 +153,7 @@
   box-shadow: var(--shadow-card);
 }
 
+.inbox-row a:not(.button-like) { color: var(--link-on-paper); }
 .inbox-row:hover {
   background: var(--paper-hover);
 }
@@ -166,8 +167,8 @@
 
 .inbox-row-kind {
   flex: none;
-  font-size: 9px;
-  line-height: 16px;
+  font-size: var(--fs-hint);
+  line-height: 1.45;
 }
 
 .inbox-row-title {
@@ -280,7 +281,7 @@
 
 .inbox-task-chip-label {
   color: var(--text-paper-muted);
-  font-size: 9px;
+  font-size: var(--fs-hint);
   font-weight: 900;
   letter-spacing: 0.04em;
 }
@@ -295,7 +296,7 @@
   flex: none;
   margin-left: 1px;
   color: var(--red-on-paper);
-  font-size: 9px;
+  font-size: var(--fs-hint);
   font-weight: 900;
 }
 
@@ -343,7 +344,7 @@
   padding: 0 5px;
   border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: var(--fs-hint);
   font-weight: 800;
   line-height: 15px;
   white-space: nowrap;

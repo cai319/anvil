@@ -301,24 +301,31 @@ button.small,
 }
 .wf-graph .wf-node-top {
   gap: 5px;
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.2;
 }
-.wf-graph .wf-node-id,
-.wf-graph .wf-node-role,
-.wf-graph .wf-loop-current {
-  font-size: 10.5px;
+.wf-graph .wf-node-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.wf-graph .wf-node-gate {
-  font-size: 10px;
-}
+.wf-graph .wf-node-status,
+.wf-graph .wf-node-kind,
+.wf-graph .wf-node-concurrency { flex: none; white-space: nowrap; }
+.wf-graph .wf-node-tags, .wf-graph .wf-node-role,
+.wf-graph .wf-node-kind, .wf-graph .wf-loop-current,
+.wf-graph .wf-node-gate { font-size: 12px; line-height: 1.35; }
+.draft-graph .wf-node.draft-node { color: var(--text-on-paper); }
+.draft-graph .draft-node .wf-node-id,
+.draft-graph .draft-node .wf-node-role { color: var(--text-on-paper-soft); }
 .wf-graph .wf-node-title {
   font-size: 13px;
   line-height: 1.35;
   -webkit-line-clamp: 3;
 }
 .wf-graph .wf-node-title.is-medium { font-size: 12.5px; }
-.wf-graph .wf-node-title.is-compact { font-size: 11.5px; }
+.wf-graph .wf-node-title.is-compact { font-size: 12px; }
 .wf-graph .wf-node-role,
 .wf-graph .wf-loop-current {
   overflow: hidden;
@@ -332,21 +339,20 @@ button.small,
 .wf-graph .wf-loop-node .wf-node-top {
   gap: 5px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.25;
 }
 .wf-graph .wf-loop-node .wf-node-id {
-  font-size: 11px;
   color: var(--text-on-ink);
 }
 .wf-graph .wf-loop-node .wf-node-kind,
 .wf-graph .wf-loop-node .wf-node-concurrency {
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.25;
   padding: 1px 5px;
 }
 .wf-graph .wf-loop-node .wf-node-status {
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 .wf-graph .wf-loop-node .wf-loop-title {
@@ -601,7 +607,7 @@ select { height: var(--control-h); }
   font-weight: 800;
   line-height: 1.2;
   letter-spacing: -0.02em;
-  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 /* 标题前的黄色标记：强化任务标题层级，同时保持卡片紧凑。 */
 .task-page .session-title h1::before {
@@ -842,8 +848,8 @@ select { height: var(--control-h); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 1.5em;
+  height: 1.5em;
   min-height: 0;
   padding: 0;
   border: 1px solid var(--ink-900);
@@ -851,7 +857,7 @@ select { height: var(--control-h); }
   background: var(--paper-3);
   color: var(--ink-900);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-hint);
   font-weight: 900;
   line-height: 1;
   box-shadow: none;
@@ -1662,7 +1668,7 @@ select { height: var(--control-h); }
 }
 .kanban-head-label {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-hint);
   font-weight: 900;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1673,7 +1679,7 @@ select { height: var(--control-h); }
   overflow: hidden;
   color: var(--text-on-paper-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: var(--fs-hint);
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1912,7 +1918,9 @@ select { height: var(--control-h); }
   background: transparent;
   color: var(--text-on-paper);
   font: inherit;
-  font-size: 10.5px;
+  font-size: var(--fs-hint);
+  white-space: normal;
+  overflow-wrap: anywhere;
   text-align: left;
   text-decoration: none;
   cursor: pointer;
@@ -1941,7 +1949,16 @@ select { height: var(--control-h); }
 }
 
 @media (max-width: 640px) {
-  .lobby-page .kanban-col:not(.is-collapsed) { min-width: 76vw; }
+  .lobby-page .kanban { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .lobby-page .kanban-col.is-collapsed .kanban-head {
+    flex-direction: row;
+    padding: 8px;
+  }
+  .lobby-page .kanban-col.is-collapsed .kanban-head-label {
+    writing-mode: horizontal-tb;
+    letter-spacing: normal;
+  }
+  .lobby-page .kanban-col.is-collapsed .kanban-chev { margin-left: auto; }
 }
 
 /* ── 工作流：桌面端填满页签高度，图谱按剩余高度自适应 ── */
@@ -1971,16 +1988,15 @@ select { height: var(--control-h); }
   .workflow-view.is-graph > .role-picker { flex: none; }
   .workflow-view.is-graph > .wf-graph-wrap {
     display: flex;
-    flex: 1 1 auto;
+    flex: 1 0 auto;
     flex-direction: column;
-    min-height: 0;
   }
   .workflow-view.is-graph .wf-legend,
   .workflow-view.is-graph .wf-parallel-note { flex: none; }
   .workflow-view.is-graph .wf-graph-scroll {
     flex: 1 1 auto;
-    height: auto;
-    min-height: 180px;
+    height: clamp(300px, 42vh, 520px);
+    min-height: 0;
   }
   .workflow-view.is-graph .wf-detail-anchor {
     flex: none;
@@ -2145,17 +2161,8 @@ select { height: var(--control-h); }
 }
 .reminders-table th,
 .reminders-table td { vertical-align: top; }
-.reminders-table td:nth-child(1),
-.reminders-table td:nth-child(2),
-.reminders-table td:nth-child(5),
-.reminders-table td:nth-child(6),
-.reminders-table td:nth-child(7) { white-space: nowrap; }
-.reminders-table td:nth-child(3),
-.reminders-table td:nth-child(5),
-.reminders-table td:nth-child(6) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.reminders-table td { white-space: normal; overflow-wrap: anywhere; }
+.reminders-table td button { margin: 0 4px 4px 0; }
 .reminders-table td:nth-child(5) { font-size: var(--fs-meta); }
 
 /* ── 知识库：共享经验与提案各自滚动 ─────────────── */
@@ -2447,4 +2454,71 @@ select { height: var(--control-h); }
     flex-basis: 180px;
   }
   .governance-table-scroll { max-height: 55vh; }
+}
+
+/* 可读区域由侧栏和分栏决定。窄表保留原表头和单元格顺序，每条记录独立分组。 */
+.table-scroll:has(> .records) { container-type: inline-size; }
+.records td, .records .badge { overflow-wrap: anywhere; }
+.records .badge { white-space: normal; }
+.records button { white-space: nowrap; }
+@container (max-width: 959px) {
+  .table-scroll table.records:is(.board, .history-table) {
+    display: block;
+    min-width: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    overflow: visible;
+  }
+  .records colgroup { display: none; }
+  .records thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .records tbody { display: grid; gap: 10px; }
+  .records tbody tr {
+    display: block;
+    min-width: 0;
+    padding: 8px 12px;
+    background: var(--surface-card);
+    color: var(--text-on-paper);
+    border: var(--stroke) solid var(--ink-900);
+    border-radius: var(--radius);
+  }
+  .records tbody td {
+    display: flow-root;
+    min-height: 1.6em;
+    padding: 4px 0;
+    white-space: normal;
+    text-align: left;
+    border: 0;
+  }
+  .records td[data-label] { padding-left: 6.5rem; }
+  .records td[data-label]:empty::after { content: "—"; }
+  .records td[data-label]::before {
+    content: attr(data-label);
+    float: left;
+    margin-left: -6.5rem;
+    width: 6rem;
+    font: 700 var(--fs-meta)/1.6 var(--font-body);
+    color: var(--text-on-paper-muted);
+    overflow-wrap: anywhere;
+  }
+  .records td:first-child:not([colspan]) {
+    font-weight: 700;
+    border-bottom: 1px dashed var(--border);
+    margin-bottom: 4px;
+  }
+  .records td button { min-height: 32px; margin: 2px 6px 2px 0; }
+}
+
+.session-head, .page-header h1, .session-meta > * { overflow-wrap: anywhere; }
+.session-head .session-meta > *, .session-head .session-title h1 { min-width: 0; }
+@media (max-width: 700px) {
+  .app-header { gap: 6px; }
+  .app-header .token-chip { padding-inline: 6px; font-size: var(--fs-hint); }
+  .tabs button, .detail-tabs .tab { min-height: 32px; padding-inline: 7px; }
 }

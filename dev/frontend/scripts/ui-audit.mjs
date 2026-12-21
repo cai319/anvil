@@ -12,7 +12,7 @@
  * Options:
  *   --base <url>       Frontend origin (default http://127.0.0.1:5173)
  *   --token <token>    Human session token (default $ANVIL_TOKEN or ../../data/auth-token)
- *   --widths <list>    Comma separated widths (default 390,768,1024,1440,1920)
+ *   --widths <list>    Comma separated widths (default 1920,2560,3840 at 16:9)
  *   --routes <list>    Comma separated paths (default: full route set)
  *   --screenshots      Also save PNGs under .audit/screenshots
  *   --checks           Run static CSS checks only (no browser needed)
@@ -36,7 +36,7 @@ const DEFAULT_ROUTES = [
   "/", "/inbox", "/activity", "/templates", "/channels", "/roles",
   "/runtimes", "/knowledge", "/reminders", "/tooling", "/governance",
 ];
-const DEFAULT_WIDTHS = [390, 768, 1024, 1440, 1920];
+const DEFAULT_WIDTHS = [1920, 2560, 3840];
 
 function parseArgs(argv) {
   const args = {
@@ -104,7 +104,9 @@ async function resolveRoutes(args, token) {
   const tasks = await apiJson(args.base, token, "/tasks").catch(() => null);
   const task = Array.isArray(tasks) ? tasks[0] : null;
   if (task?.id) {
-    routes.push(`/tasks/${task.id}`, `/tasks/${task.id}/replay`, `/tasks/${task.id}/dossier`);
+    const path = `/tasks/${task.id}`;
+    routes.push(path, ...["workflow", "deliverables", "findings", "subtasks", "runtime"]
+      .map((tab) => `${path}?tab=${tab}`), path + "/replay", path + "/dossier");
   }
   const runs = await apiJson(args.base, token, "/runs").catch(() => null);
   const run = Array.isArray(runs) ? runs[0] : null;
@@ -262,7 +264,47 @@ const METRICS_EXPR = `(() => {
       if (tiny.length >= 40) break;
     }
   }
+  // A fixed-height shell can hide overflow even when document.scrollWidth
+  // matches the viewport. Report selectors only, never page content.
+  const layout = [];
+  const seen = new Set();
+  for (const el of document.querySelectorAll('.app-shell *')) {
+    if (!el.clientWidth || !el.clientHeight || el.closest('svg')) continue;
+    if (el.checkVisibility && !el.checkVisibility()) continue;
+    const s = getComputedStyle(el);
+    // The compact records layout exposes the labels beside each cell and
+    // retains a visually hidden header for assistive technology. A pan/zoom
+    // viewport intentionally clips its canvas, but still check node contents.
+    if (el.matches('.records > thead') && s.clipPath !== 'none') continue;
+    if (el.matches('.react-flow, .react-flow__renderer, .react-flow__pane')) continue;
+    const dx = el.scrollWidth - el.clientWidth;
+    const dy = el.scrollHeight - el.clientHeight;
+    const clipped = (v) => v === 'hidden' || v === 'clip';
+    const label = el.matches('button, a, label, h1, h2, h3, h4, td, th, [role="tab"]');
+    const x = dx > 2 && (el === main || el.matches('.sidebar, .table-scroll:has(.records), .finding-stat') ||
+      (clipped(s.overflowX) && s.textOverflow !== 'ellipsis') ||
+      (label && s.overflowX === 'visible'));
+    const y = dy > 2 && clipped(s.overflowY) && s.webkitLineClamp === 'none';
+    if (!x && !y) continue;
+    const selector = [el.parentElement, el].map(e => e.className || e.localName).join(' > ');
+    if (!seen.has(selector)) layout.push({ selector, dx, dy });
+    seen.add(selector);
+  }
+  for (const table of document.querySelectorAll('table.records')) {
+    const labels = Array.from(table.tHead.rows[0].cells, th => th.textContent.trim());
+    for (const row of table.tBodies[0].rows) {
+      if (row.cells[0]?.colSpan > 1) continue;
+      if (row.cells.length !== labels.length ||
+          labels.some((label, i) => row.cells[i].dataset.label !== label)) {
+        layout.push({ selector: table.className, reason: 'record labels differ from headers' });
+        break;
+      }
+    }
+  }
   return {
+    layout,
+    shellReady: !!main,
+    loading: !!main?.querySelector('.loading-state') || !!main?.innerText.includes('加载中…'),
     title: document.title,
     viewport: { width: vw, height: window.innerHeight },
     overflowX: root.scrollWidth > vw + 1,
@@ -331,7 +373,8 @@ async function runAudit(args) {
 
     for (const width of args.widths) {
       await cdp.send("Emulation.setDeviceMetricsOverride", {
-        width, height: 900, deviceScaleFactor: 1, mobile: width < 600,
+        width, height: width >= 1280 ? Math.round(width * 9 / 16) : 900,
+        deviceScaleFactor: 1, mobile: width < 600,
       });
       for (const route of routes) {
         console.log(`  [${width}] ${route}`);
@@ -339,7 +382,7 @@ async function runAudit(args) {
         // occasional full-navigation stall in headless Chrome.
         const expr = `(() => {
           const target = ${JSON.stringify(route)};
-          if (location.pathname !== target) history.pushState({}, '', target);
+          if (location.pathname + location.search !== target) history.pushState({}, '', target);
           window.dispatchEvent(new PopStateEvent('popstate'));
           document.querySelector('main')?.scrollTo(0, 0);
           window.scrollTo(0, 0);
@@ -351,6 +394,11 @@ async function runAudit(args) {
           await cdp.send("Page.navigate", { url: args.base + route }, 60000);
         }
         await settle(cdp, 900);
+        for (let attempt = 0; attempt < 48; attempt++) {
+          const loading = await evaluate(cdp, "!!document.querySelector('main .loading-state') || document.querySelector('main')?.innerText.includes('加载中…')");
+          if (!loading) break;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
         const metrics = await evaluate(cdp, METRICS_EXPR);
         results.push({ width, route, metrics });
         if (args.screenshots) {
@@ -359,6 +407,17 @@ async function runAudit(args) {
           await mkdir(dir, { recursive: true });
           const name = `${width}-${route.replace(/[^a-z0-9]+/gi, "_") || "root"}.png`;
           await writeFile(join(dir, name), Buffer.from(shot.data, "base64"));
+          // Capture content below tall task headers and template toolbars.
+          const focused = await evaluate(cdp, `(() => {
+            const panel = document.querySelector('.wf-graph-scroll, .wft-canvas') || document.querySelector('.task-tab-body');
+            if (!panel) return false;
+            panel.scrollIntoView({block: 'start', behavior: 'instant'});
+            return true;
+          })()`);
+          if (focused) {
+            const detail = await cdp.send("Page.captureScreenshot", { format: "png" });
+            await writeFile(join(dir, "panel-" + name), Buffer.from(detail.data, "base64"));
+          }
         }
       }
     }

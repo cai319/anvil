@@ -1,3 +1,4 @@
+import { useGraphZoom } from "../hooks/useGraphZoom";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Role, TaskChild, WorkflowStep } from "../../../app/api";
 import {
@@ -62,34 +63,17 @@ export function WorkflowGraph({ viewModel, roles, busy, readOnly = false, suspen
   const selectedSliceMeta = selectedSlice
     ? displayStepMeta(selectedSlice, suspendedStepIds)
     : null;
-  const wrapRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
-  const [fitScale, setFitScale] = useState(1);
-  const [zoom, setZoom] = useState<number | null>(null);
-  const scale = zoom ?? fitScale;
-
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    // 横向布局：优先按容器高度适配，但也不超过容器宽度，避免默认视图裁掉
-    // 最右侧节点；两侧都装不下时才通过滚轮平移/缩放查看。
-    const update = () => {
-      const availableH = Math.max(1, el.clientHeight - 8);
-      const availableW = Math.max(1, el.clientWidth - 8);
-      const next = Math.min(availableH / height, availableW / width);
-      setFitScale(Math.max(0.55, Math.min(1.5, next)));
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [height, width]);
+  const { wrapRef, scale, setZoom } = useGraphZoom(width, height, 1.5);
 
   // 鼠标纵向滚轮转为图谱横向滚动；触控板横向手势保持原生行为。
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
+      // Native vertical scrolling must reach lower parallel lanes and the
+      // graph itself before a vertical wheel can be used for horizontal pan.
+      if (event.ctrlKey || el.scrollHeight > el.clientHeight + 1) return;
       if (el.scrollWidth <= el.clientWidth + 1) return;
       if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
       const delta = event.deltaMode === 1 ? event.deltaY * 24 : event.deltaY;
@@ -148,8 +132,8 @@ export function WorkflowGraph({ viewModel, roles, busy, readOnly = false, suspen
           <button className="small" title="缩小" onClick={() => setZoom(Math.max(0.3, scale - 0.15))}><Icon name="minus" /></button>
           <span className="muted">{Math.round(scale * 100)}%</span>
           <button className="small" title="放大" onClick={() => setZoom(Math.min(1.6, scale + 0.15))}><Icon name="plus" /></button>
-          <button className="small" title="按容器高度适配（左右滚动查看全图）"
-            onClick={() => setZoom(null)}>适应高度</button>
+          <button className="small" title="按容器适配"
+            onClick={() => setZoom("fit")}>适应全图</button>
         </span>
       </div>
 
