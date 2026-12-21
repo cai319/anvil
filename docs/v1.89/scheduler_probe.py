@@ -1,13 +1,15 @@
 """Copy into dev/tests/test_scheduler_probe.py in both archives and run pytest -s."""
+from contextlib import ExitStack
 from copy import deepcopy
 import json
 import os
+import sqlite3
 from time import perf_counter_ns
 from unittest.mock import patch
 
 from anvil import scheduler
 from anvil.db import connect
-from anvil.services import invariant_audit, roles, runs, workflow
+from anvil.services import evidence_remediation, invariant_audit, roles, runs, workflow
 from tests.runtime_model.fakes import FakeOrchestrator
 from tests.runtime_model.harness import _stub_config
 from tests.test_workflow import WF
@@ -21,11 +23,13 @@ def test_scheduler_probe(tmp_path, monkeypatch):
     orch = FakeOrchestrator()
     sched = scheduler.Scheduler(str(path), orch, daemon=None)
     sched._monotonic = lambda: 1.0  # stable maintenance cadence after warm-up
+    count = int(os.environ.get("PROBE_WORKFLOWS", "4"))
+    approvals = int(os.environ.get("PROBE_APPROVALS", "1"))
     wids = []
     try:
         for role in ("developer", "tester"):
             roles.create(db, slug=role, display_name=role, definition={})
-        for index in range(4):
+        for index in range(count):
             task, role = f"T{index}", f"pm{index}"
             _task(db, task)
             roles.create(db, slug=role, display_name=role, definition={})
@@ -45,7 +49,7 @@ def test_scheduler_probe(tmp_path, monkeypatch):
 
         def verify():
             assert not orch.pumps
-            assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 4
+            assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == count
             for wid in wids:
                 wf = workflow.get_workflow(db, wid)
                 assert wf["status"] == "running" and wf["waiting_for_human"]
@@ -65,21 +69,68 @@ def test_scheduler_probe(tmp_path, monkeypatch):
             conn.set_trace_callback(statements.append)
             return conn
 
-        with patch.object(scheduler, "open_conn", traced):
+        phase_sql = {}
+        record = sched._record_phase_timing
+
+        def tracked(domain, name, started):
+            phase_sql[f"{domain}.{name}"] = len(statements) - sum(phase_sql.values())
+            return record(domain, name, started)
+
+        attribution = {}
+
+        def counted(name, fn):
+            def call(*args, **kwargs):
+                begin = len(statements)
+                result = fn(*args, **kwargs)
+                attribution[name] = attribution.get(name, 0) + len(statements) - begin
+                return result
+            return call
+
+        with (patch.object(scheduler, "open_conn", traced),
+              patch.object(sched, "_record_phase_timing", tracked), ExitStack() as stack):
+            if os.environ.get("PROBE_ATTRIBUTION") == "1":
+                for owner, key in ((evidence_remediation, "scan_workflows"),
+                                   (workflow, "advance"), (sched, "_nudge_stalled")):
+                    stack.enter_context(patch.object(owner, key, counted(key, getattr(owner, key))))
             tick()
+        if attribution:
+            print("SCHED_ATTRIBUTION", json.dumps(dict(sql=len(statements), **attribution)))
         samples = []
         for _ in range(int(os.environ.get("PROBE_SAMPLES", "200"))):
             start = perf_counter_ns()
             tick()
             samples.append(perf_counter_ns() - start)
         assert verify() == before
-        # Confirm the measured idle state still admits useful work after approval.
-        workflow.review_step(db, wids[0], "S1", approve=True)
-        tick()
-        assert [s["status"] for s in workflow.get_workflow(db, wids[0])["steps"]] == [
-            "approved", "running", "running", "pending"]
-        assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 6
+        # Save an isolated waiting fleet. Each trial releases exactly one
+        # gate. Restore and rewarm outside the measured interval so previous
+        # trials cannot consume a shared developer/tester slot.
+        saved = sqlite3.connect(":memory:")
+        try:
+            if approvals > 1:
+                assert not db.in_transaction
+                db.backup(saved)
+            approval_ns = []
+            for index in range(approvals):
+                if index:
+                    saved.backup(db)
+                    tick()
+                target = wids[index % count]
+                start = perf_counter_ns()
+                workflow.review_step(db, target, "S1", approve=True)
+                tick()
+                approval_ns.append(perf_counter_ns() - start)
+                wf = workflow.get_workflow(db, target)
+                assert [s["status"] for s in wf["steps"]] == [
+                    "approved", "running", "running", "pending"]
+                assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == count + 2
+                started = [s["run_id"] for s in wf["steps"] if s["status"] == "running"]
+                assert sorted((rid, event) for rid, event, _ in orch.pumps) == sorted(
+                    (rid, "wake") for rid in started)
+                orch.pumps.clear()
+        finally:
+            saved.close()
         print("SCHED_PROBE", json.dumps(dict(
-            sql=len(statements), audited=before, samples_ns=samples)))
+            sql=len(statements), phase_sql=phase_sql, audited=before,
+            samples_ns=samples, approval_ns=approval_ns)))
     finally:
         db.close()

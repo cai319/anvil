@@ -9,6 +9,7 @@
 | [派发](../../dev/tests/test_workflow.py)及[嵌套 Loop](../../dev/tests/api/test_workflow_multi_nested_loops.py) | 同角色串行、不同角色独立分支可并行。拒绝后按定义返工。嵌套依赖与并行上限按现有规则执行。 |
 | [人工决策与投递](../../dev/tests/test_delivery_queue.py) | 已失效唤醒在切换进程前丢弃。人工请求分别在排队、切换和渲染期间到达时，未答复不写进程输入，答复后新投递可继续。 |
 | [会话恢复](../../dev/tests/test_runs_lifecycle.py) | 审核、暂停、等待或已改派的步骤不被旧回调重启。审计失败需回滚，调用方已有事务仍可回滚。 |
+| [变更和重试](../../dev/tests/test_schedule_changes_189.py) | 变更与业务一起回滚。验证跨连接批准、并发更新、重启、重试时区、角色争用、忙锁后移和漏通知补扫。旧调度和影子对照仍逐项检查。 |
 | [调度与收口](../../dev/tests/test_dispatch_plan.py) | 重开数据库后，plan、shadow、legacy 均不重复启动当前步骤，不抢跑依赖。已投影步骤都完成时，还要核对仅存于 workflow_slices 的步骤。 |
 | [等待判定](../../dev/tests/test_wait_facts.py) | 同一次读取中复用工作流和步骤的等待证据。单步决策不阻塞兄弟步骤。人类答复后重新读取，摘要、详情均清除该等待。 |
 | [隔离](../../dev/tests/test_v18x_isolation_gate.py)和[随机执行](../../dev/tests/runtime_model/test_random_interleavings.py) | 检查 200 个 Slice 的收件箱和热上下文。随机 DAG 覆盖成功、失败、重开数据库、调度交错与重复回放。 |
@@ -32,6 +33,27 @@ dev/scripts/test.sh -q --tb=short tests/test_workflow_handoff_189.py tests/test_
 
 ```sh
 dev/scripts/test.sh -q --tb=short tests/graph
+```
+
+### 变更、迁移和租约
+
+```sh
+dev/scripts/test.sh -q --tb=short tests/test_schedule_changes_189.py tests/test_scheduler_module_split.py \
+    tests/test_scheduler_phase_timing.py tests/test_scheduler_maintenance.py tests/test_step_lease_renewal.py \
+    tests/test_lease_outage_resilience.py tests/test_legacy_compat.py tests/test_canonical_split_plan_paths.py
+dev/scripts/test.sh -q --tb=short tests/test_v18x_migrate.py tests/test_legacy_schema_snapshots.py \
+    tests/test_schema_version.py tests/test_db_connection_pool.py tests/test_v18x_execution_backfill.py tests/test_schema_registry.py
+```
+
+跨版本[切换探针](schedule_upgrade_probe.py)使用同一个新建临时目录。先将两个提交的 dev 分别导出到临时目录下的 old 和 new，将探针分别复制到各自的 dev/tests/test_schedule_upgrade_probe.py。在两个归档的共同父目录执行以下命令，PYTHON 指向同一虚拟环境的绝对解释器路径。每个阶段都启动新进程。
+
+```sh
+set -e
+export PROBE_DIR="$(mktemp -d)"
+PROBE_STAGE=seed old/dev/scripts/test.sh -q tests/test_schedule_upgrade_probe.py
+PROBE_STAGE=upgrade new/dev/scripts/test.sh -q tests/test_schedule_upgrade_probe.py
+PROBE_STAGE=rollback old/dev/scripts/test.sh -q tests/test_schedule_upgrade_probe.py
+PROBE_STAGE=resume new/dev/scripts/test.sh -q tests/test_schedule_upgrade_probe.py
 ```
 
 ### 进程与队列

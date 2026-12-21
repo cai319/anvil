@@ -13,12 +13,12 @@ Related generated docs: [Modules](MODULES.md) · [Configuration](CONFIG.md) · [
 | Module | Title | Owner | Files | Dependencies |
 |---|---|---|---:|---|
 | [`core_contracts`](MODULES.md#core_contracts) | Core contracts & configuration | Platform / API contracts | 27 | `api_models`, `cli`, `services`, `storage` |
-| [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 27 | `core_contracts` |
+| [`storage`](MODULES.md#storage) | SQLite storage | Platform storage | 28 | `core_contracts` |
 | [`api_models`](MODULES.md#api_models) | API request/response models | API contracts | 27 | `core_contracts` |
 | [`api`](MODULES.md#api) | HTTP API routers | API surface | 56 | `api_models`, `core_contracts`, `runtime_platform`, `services`, `storage` |
 | [`services`](MODULES.md#services) | Domain services / use cases | Domain services | 243 | `compose`, `core_contracts`, `graph`, `runtime_platform`, `scheduler`, `storage` |
 | [`graph`](MODULES.md#graph) | Execution graph & orchestrator | Execution kernel | 6 | `compose`, `core_contracts`, `prompts`, `runtime_platform`, `services`, `storage` |
-| [`scheduler`](MODULES.md#scheduler) | Scheduler & maintenance phases | Scheduling | 16 | `api`, `compose`, `core_contracts`, `runtime_platform`, `services`, `storage` |
+| [`scheduler`](MODULES.md#scheduler) | Scheduler & maintenance phases | Scheduling | 17 | `api`, `compose`, `core_contracts`, `runtime_platform`, `services`, `storage` |
 | [`runtime_platform`](MODULES.md#runtime_platform) | Runtime, daemon & sandbox | Runtime & sandbox | 27 | `core_contracts`, `services` |
 | [`prompts`](MODULES.md#prompts) | Prompt templates | Prompt / context design | 1 | none |
 | [`compose`](MODULES.md#compose) | Composition root & server | Platform composition | 5 | `api`, `core_contracts`, `graph`, `scheduler`, `services`, `storage` |
