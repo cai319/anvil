@@ -49,7 +49,7 @@ describe("loop-mode rows", () => {
 
     const view = viewFromSteps(steps);
     expect(view.loops).toHaveLength(1);
-    expect(view.loops[0].loop_id).toBe("deliver");
+    expect(view.loops[0].loop_item_id).toBe("deliver");
     expect(view.loops[0].cycles.map((c) => c.title)).toEqual(["c1", "c2"]);
     expect(view.loops[0].cycles[0].slice_count).toBe(2);
     expect(view.loops[0].cycles[0].done_count).toBe(1);
@@ -81,13 +81,13 @@ describe("loop-mode rows", () => {
       }),
     ];
     const view = viewFromSteps(steps);
-    const byId = new Map(view.loops.map((loop) => [loop.loop_id, loop]));
+    const byId = new Map(view.loops.map((loop) => [loop.loop_item_id, loop]));
     expect(byId.get("deliver")?.depth).toBe(0);
-    expect(byId.get("deliver")?.parent_loop_id).toBeNull();
+    expect(byId.get("deliver")?.parent_loop_item_id).toBeNull();
     expect(byId.get("deliver.c1.verify")?.depth).toBe(1);
-    expect(byId.get("deliver.c1.verify")?.parent_loop_id).toBe("deliver");
+    expect(byId.get("deliver.c1.verify")?.parent_loop_item_id).toBe("deliver");
     // 父 loop 先渲染，嵌套 loop 紧随其后。
-    expect(view.loops.map((loop) => loop.loop_id)).toEqual([
+    expect(view.loops.map((loop) => loop.loop_item_id)).toEqual([
       "deliver", "deliver.c1.verify",
     ]);
   });
@@ -101,7 +101,7 @@ describe("loop-mode rows", () => {
     ];
     const view = viewFromSteps(steps);
     expect(view.loops).toHaveLength(1);
-    expect(view.loops[0].loop_id).toBe("P1");
+    expect(view.loops[0].loop_item_id).toBe("P1");
     expect(view.loops[0].cycles).toHaveLength(1);
     expect(view.loops[0].cycles[0].done_count).toBe(2);
     expect(view.loops[0].cycles[0].title).toBe("切片 a");

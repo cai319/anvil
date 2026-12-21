@@ -71,13 +71,13 @@ export function nodeTitleClass(title: string): string {
 export function visualIdMap(viewModel: WorkflowViewModel): Map<string, string> {
   const map = new Map<string, string>();
   for (const loop of viewModel.loops) {
-    map.set(loop.loop_id, `loop:${loop.loop_id}`);
+    map.set(loop.loop_item_id, `loop:${loop.loop_item_id}`);
   }
   for (const slice of viewModel.slices) {
     if (slice.slice_kind === "loop_header") {
-      map.set(slice.step_id, `loop:${slice.loop_id ?? slice.step_id}`);
-    } else if (slice.loop_id) {
-      map.set(slice.step_id, `loop:${slice.loop_id}`);
+      map.set(slice.step_id, `loop:${slice.loop_item_id ?? slice.step_id}`);
+    } else if (slice.loop_item_id) {
+      map.set(slice.step_id, `loop:${slice.loop_item_id}`);
     } else {
       map.set(slice.step_id, `step:${slice.step_id}`);
     }
@@ -103,7 +103,7 @@ export function buildVisualModel(viewModel: WorkflowViewModel): VisualNode[] {
   }
   for (const loop of viewModel.loops) {
     nodes.push({
-      id: `loop:${loop.loop_id}`,
+      id: `loop:${loop.loop_item_id}`,
       kind: "loop",
       loop,
       deps: [...new Set(loop.graph_deps)],

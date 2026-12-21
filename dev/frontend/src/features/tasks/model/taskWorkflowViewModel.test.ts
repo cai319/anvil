@@ -184,7 +184,7 @@ describe("buildTaskDetailWorkflowViewModel", () => {
     expect(view?.source).toBe("slices");
     expect(view?.workflow_id).toBe("W1");
     expect(view?.loops[0]).toMatchObject({
-      loop_id: "L1",
+      loop_item_id: "L1",
       kind: "delivery",
       concurrency: "parallel",
       status: "running",

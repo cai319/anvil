@@ -108,10 +108,10 @@ describe("buildWorkflowViewModel with a slices read model", () => {
     expect(view.loops).toHaveLength(1);
     const loop = view.loops[0];
     expect(loop).toMatchObject({
-      loop_id: "rewrite",
+      loop_item_id: "rewrite",
       kind: "refactor",
       kind_label: "重构",
-      parent_loop_id: null,
+      parent_loop_item_id: null,
       depth: 0,
       status: "running",
       concurrency: "parallel",
@@ -127,7 +127,7 @@ describe("buildWorkflowViewModel with a slices read model", () => {
     const [expand, migrate] = loop.cycles;
     expect(expand).toMatchObject({
       title: "盘点",
-      loop_id: "rewrite",
+      loop_item_id: "rewrite",
       status: "running",
       slice_count: 2,
       done_count: 1,
@@ -144,8 +144,8 @@ describe("buildWorkflowViewModel with a slices read model", () => {
     expect(expand.slices[0]).toMatchObject({
       title: "盘点实现",
       role_slug: "developer",
-      loop_id: "rewrite",
-      body_step_id: "implement",
+      loop_item_id: "rewrite",
+      logical_step_id: "implement",
       slice_kind: "loop_body",
       status: "approved",
     });
@@ -271,8 +271,8 @@ describe("buildWorkflowViewModel with a slices read model", () => {
 
     const [outer, inner] = view.loops;
     expect(outer).toMatchObject({
-      loop_id: "deliver",
-      parent_loop_id: null,
+      loop_item_id: "deliver",
+      parent_loop_item_id: null,
       depth: 0,
       concurrency: "parallel",
       parallel: true,
@@ -280,10 +280,10 @@ describe("buildWorkflowViewModel with a slices read model", () => {
     });
     expect(outer.cycles.map((cycle) => cycle.cycle_key)).toEqual(["c1"]);
     expect(inner).toMatchObject({
-      loop_id: "nested",
+      loop_item_id: "nested",
       kind: "verification",
       kind_label: "验证",
-      parent_loop_id: "deliver",
+      parent_loop_item_id: "deliver",
       depth: 1,
       concurrency: "serial",
       parallel: false,
@@ -386,11 +386,11 @@ describe("buildWorkflowViewModel fallback to legacy workflow.steps", () => {
     expect(view.workflow_id).toBe("W9");
     expect(view.task_id).toBe("T9");
     expect(view.status).toBe("running");
-    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["deliver"]);
+    expect(view.loops.map((loop) => loop.loop_item_id)).toEqual(["deliver"]);
     expect(view.loops[0]).toMatchObject({
       kind: null,
       kind_label: "",
-      parent_loop_id: null,
+      parent_loop_item_id: null,
       depth: 0,
       concurrency: "serial",
       concurrency_label: "串行",
@@ -481,10 +481,10 @@ describe("buildWorkflowViewModel missing fields and determinism", () => {
     }, { id: "W1" });
     expect(partial.source).toBe("slices");
     expect(partial.loops[0]).toMatchObject({
-      loop_id: "",
+      loop_item_id: "",
       kind: null,
       kind_label: "",
-      parent_loop_id: null,
+      parent_loop_item_id: null,
       depth: 0,
       status: "pending",
       status_meta: { label: "待办", tone: "gray" },
@@ -502,8 +502,8 @@ describe("buildWorkflowViewModel missing fields and determinism", () => {
       title: null,
       role_slug: null,
       cycle_key: "S1",
-      loop_id: null,
-      body_step_id: null,
+      loop_item_id: null,
+      logical_step_id: null,
       slice_kind: "plain",
       slice_index: 0,
       status: "pending",
@@ -641,10 +641,10 @@ describe("render-facing derivation from the single WorkflowViewModel", () => {
     ]);
     expect(view.status_counts).toMatchObject({ approved: 1, running: 1, pending: 2 });
     expect(view.list_entries.map((e) => (
-      e.kind === "step" ? `step:${e.slice.step_id}` : `loop:${e.loop.loop_id}`
+      e.kind === "step" ? `step:${e.slice.step_id}` : `loop:${e.loop.loop_item_id}`
     ))).toEqual(["step:scope", "loop:L1"]);
     expect(view.list_entries[1].kind === "loop"
-      && view.list_entries[1].loop.loop_id).toBe("L1");
+      && view.list_entries[1].loop.loop_item_id).toBe("L1");
   });
 
   it("formats display metadata and waiting facts from view model slices", () => {
@@ -698,7 +698,7 @@ describe("render-facing derivation from the single WorkflowViewModel", () => {
     expect(cyclePhaseOf("contract")).toBe("contract");
     expect(concurrencyLabel("parallel")).toBe("并行");
     expect(loopConcurrencyEntries(view)).toEqual([{
-      loop_id: "L1", concurrency: "parallel", label: "并行", parallel: true,
+      loop_item_id: "L1", concurrency: "parallel", label: "并行", parallel: true,
     }]);
     expect(sliceCriteriaRows(view).map((row) => row.slice_step_id))
       .toEqual(["L1.expand.execute", "L1.expand.verify"]);
@@ -740,7 +740,7 @@ describe("render-facing derivation from the single WorkflowViewModel", () => {
     );
     expect(loopDisplayMeta(view.loops[0])).toBe(WAITING_HUMAN_META);
     expect(view.list_entries.map((e) => (
-      e.kind === "step" ? `step:${e.slice.step_id}` : `loop:${e.loop.loop_id}`
+      e.kind === "step" ? `step:${e.slice.step_id}` : `loop:${e.loop.loop_item_id}`
     ))).toEqual(["loop:deliver", "step:plain"]);
   });
 });
@@ -764,7 +764,7 @@ describe("legacy/migrated loop metadata hardening", () => {
       ],
     };
     const view = buildWorkflowViewModel(null, workflow);
-    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["L1"]);
+    expect(view.loops.map((loop) => loop.loop_item_id)).toEqual(["L1"]);
     expect(view.loops[0].slices.map((slice) => slice.step_id)).toEqual(["L1.c1.impl"]);
     expect(view.standalone.map((slice) => slice.step_id)).toEqual(["S2"]);
     expect(view.loops[0].slices[0].slice_kind).toBe("loop_body");
@@ -796,7 +796,7 @@ describe("legacy/migrated loop metadata hardening", () => {
         slice_index: 0,
       })],
     });
-    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["loop_hash"]);
+    expect(view.loops.map((loop) => loop.loop_item_id)).toEqual(["loop_hash"]);
     expect(view.loops[0].slices.map((slice) => slice.step_id)).toEqual(["sl_abc"]);
     expect(view.standalone).toHaveLength(0);
   });
@@ -853,7 +853,7 @@ describe("legacy/migrated loop metadata hardening", () => {
       ],
     }, { id: "W-DYN", task_id: "T-DYN", steps: rawSteps });
     expect(view.source).toBe("slices");
-    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["P1"]);
+    expect(view.loops.map((loop) => loop.loop_item_id)).toEqual(["P1"]);
     expect(view.loops[0].cycles.map((cycle) => cycle.cycle_key))
       .toEqual(["auth", "pay"]);
     expect(view.loops[0].cycles[0].slices.map((slice) => slice.step_id))
@@ -862,7 +862,7 @@ describe("legacy/migrated loop metadata hardening", () => {
       .toBe(true);
     expect(view.standalone.map((slice) => slice.step_id)).toEqual(["P1", "F1"]);
     expect(view.list_entries.map((entry) => (
-      entry.kind === "step" ? `step:${entry.slice.step_id}` : `loop:${entry.loop.loop_id}`
+      entry.kind === "step" ? `step:${entry.slice.step_id}` : `loop:${entry.loop.loop_item_id}`
     ))).toEqual(["step:P1", "loop:P1", "step:F1"]);
   });
 
@@ -923,8 +923,41 @@ describe("legacy/migrated loop metadata hardening", () => {
       ],
     }, { id: "W-MISSING-LOOP", task_id: "T-2", steps: [] });
     expect(view.source).toBe("slices");
-    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["L2"]);
+    expect(view.loops.map((loop) => loop.loop_item_id)).toEqual(["L2"]);
     expect(view.loops[0].slices.map((slice) => slice.step_id)).toEqual(["L2.c1.impl"]);
     expect(view.standalone).toHaveLength(0);
+  });
+});
+
+describe("cycle ownership across partial read models", () => {
+  const cycles = ["A", "B"].map(loop_item_id => ({
+    loop_item_id, cycle_key: "review", waiting_for_human: loop_item_id === "A",
+  }));
+  const slices = cycles.map(cycle => ({
+    ...cycle, step_id: cycle.loop_item_id + ".review.verify", status: "running",
+  }));
+
+  it("keeps same-key cycles separate even when loops must be inferred", () => {
+    const view = buildWorkflowViewModel({ cycles, slices }, null);
+    expect(view.loops.map(loop => loop.cycles.map(c => c.waiting_for_human)))
+      .toEqual([[true], [false]]);
+  });
+
+  it("does not borrow a different loop's decision when the board is ahead", () => {
+    const view = buildWorkflowViewModel({ cycles, slices }, null, {
+      cycles: { cycles: ["A", "B", "C", null].map((loop_item_id, index) => ({
+        cycle_id: String(index), cycle_key: "review", loop_item_id,
+      })) },
+    });
+    expect(view.execution.cycles.map(c => c.waitingForHuman))
+      .toEqual([true, false, false, false]);
+  });
+
+  it("recovers the sole owner of a legacy cycle without requiring loops[]", () => {
+    const view = buildWorkflowViewModel({
+      cycles: [{ cycle_key: "review" }], slices: [slices[0]],
+    }, null);
+    expect(view.loops[0].cycles).toHaveLength(1);
+    expect(view.loops[0].cycles[0].waiting_for_human).toBe(true);
   });
 });

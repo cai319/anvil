@@ -57,13 +57,10 @@ export interface TaskDecisionQuestion {
 
 /**
  * Slice 级人工决策（GET /tasks/{id}/decisions）。结构由生成的
- * `DecisionRequestOut` 派生；仅把 `questions` 收窄为前端卡片格式，并保留
- * 旧读取字段 `loop_id` 别名。
+ * `DecisionRequestOut` 派生；仅把 `questions` 收窄为前端卡片格式。
  */
 export type TaskDecision = Omit<Schemas["DecisionRequestOut"], "questions"> & {
   questions: TaskDecisionQuestion[];
-  /** 旧别名；canonical 字段为 `loop_item_id`。 */
-  loop_id?: string | null;
 };
 
 export type Delegation = Required<Schemas["DelegationOut"]>;

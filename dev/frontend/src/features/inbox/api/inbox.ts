@@ -90,7 +90,7 @@ export interface InboxDraftMeta {
   decision_id?: string;
   slice_id?: string;
   cycle_key?: string | null;
-  loop_id?: string | null;
+  loop_item_id?: string | null;
   group?: string;
   question_count?: number;
   task_title?: string;

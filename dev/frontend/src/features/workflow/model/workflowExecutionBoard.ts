@@ -445,18 +445,21 @@ function cycleLookup(
   primary: Pick<WorkflowViewModel, "cycles" | "slices">,
 ) {
   const byLoopKey = new Map<string, WorkflowViewModelCycle>();
-  const byKey = new Map<string, WorkflowViewModelCycle>();
+  const byKey = new Map<string, WorkflowViewModelCycle | null>();
   for (const cycle of primary.cycles) {
-    byLoopKey.set(`${text(cycle.loop_id)}::${cycle.cycle_key}`, cycle);
-    if (!byKey.has(cycle.cycle_key)) byKey.set(cycle.cycle_key, cycle);
+    byLoopKey.set(JSON.stringify([text(cycle.loop_item_id), cycle.cycle_key]), cycle);
+    byKey.set(cycle.cycle_key, byKey.has(cycle.cycle_key) ? null : cycle);
   }
   const find = (
     loopItemId: string | null | undefined,
     cycleKey: string | null | undefined,
   ): WorkflowViewModelCycle | null => {
     const key = text(cycleKey);
-    return byLoopKey.get(`${text(loopItemId)}::${key}`)
-      ?? (key ? byKey.get(key) ?? null : null);
+    const owner = text(loopItemId);
+    const exact = byLoopKey.get(JSON.stringify([owner, key]));
+    if (exact) return exact;
+    const unique = key ? byKey.get(key) : null;
+    return owner && unique?.loop_item_id ? null : unique ?? null;
   };
   const sliceById = new Map<string, WorkflowViewModelSlice>();
   for (const slice of primary.slices) {
@@ -479,7 +482,7 @@ function enrichExecutionBoard(
       ?? (slice.stepId ? sliceById.get(slice.stepId) : undefined);
     const primaryCycle = find(slice.loopItemId, slice.cycleKey)
       ?? fallbackCycle
-      ?? (primarySlice ? find(primarySlice.loop_id, primarySlice.cycle_key) : null);
+      ?? (primarySlice ? find(primarySlice.loop_item_id, primarySlice.cycle_key) : null);
     const waitSource = primarySlice ?? primaryCycle;
     return {
       ...slice,

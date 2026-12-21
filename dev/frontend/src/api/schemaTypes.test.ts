@@ -173,7 +173,6 @@ describe("API types derived from generated OpenAPI schema", () => {
     expectTypeOf<TaskDecision>().toEqualTypeOf<
       Omit<Schemas["DecisionRequestOut"], "questions"> & {
         questions: TaskDecisionQuestion[];
-        loop_id?: string | null;
       }
     >();
     expectTypeOf<TaskDecision["state"]>().toEqualTypeOf<

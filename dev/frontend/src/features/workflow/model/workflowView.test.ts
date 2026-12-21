@@ -65,7 +65,7 @@ describe("toWorkflowView with a slices read model", () => {
     expect(view.source).toBe("slices");
     expect(view.loops).toHaveLength(1);
     expect(view.loops[0]).toMatchObject({
-      loop_id: "L1",
+      loop_item_id: "L1",
       concurrency: "parallel",
       status: "running",
       slice_count: 4,
@@ -159,8 +159,8 @@ describe("loop concurrency for the workflow page", () => {
     }, { id: "W2", task_id: "T2", steps: [] });
 
     expect(loopConcurrencyEntries(view)).toEqual([
-      { loop_id: "L1", concurrency: "parallel", label: "并行", parallel: true },
-      { loop_id: "L2", concurrency: "serial", label: "串行", parallel: false },
+      { loop_item_id: "L1", concurrency: "parallel", label: "并行", parallel: true },
+      { loop_item_id: "L2", concurrency: "serial", label: "串行", parallel: false },
     ]);
     expect(concurrencyLabel("parallel")).toBe("并行");
     expect(concurrencyLabel("serial")).toBe("串行");
@@ -188,7 +188,7 @@ describe("loop concurrency for the workflow page", () => {
 
     expect(view.source).toBe("steps");
     expect(loopConcurrencyEntries(view)).toEqual([
-      { loop_id: "deliver", concurrency: "serial", label: "串行", parallel: false },
+      { loop_item_id: "deliver", concurrency: "serial", label: "串行", parallel: false },
     ]);
   });
 });
@@ -225,7 +225,7 @@ describe("toWorkflowView fallback for old responses", () => {
     );
 
     expect(view.source).toBe("steps");
-    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["deliver"]);
+    expect(view.loops.map((loop) => loop.loop_item_id)).toEqual(["deliver"]);
     expect(view.loops[0].concurrency).toBe("serial");
     expect(view.loops[0].cycles.map((c) => c.cycle_key)).toEqual(["c1", "c2"]);
     expect(view.loops[0].cycles[0].slices.map((s) => s.step_id)).toEqual([

@@ -13,8 +13,8 @@ function slice(stepId: string, dependsOn: string[] = [], extra: Record<string, u
     title: stepId,
     role_slug: "dev",
     cycle_key: stepId,
-    loop_id: null,
-    body_step_id: null,
+    loop_item_id: null,
+    logical_step_id: null,
     slice_kind: "plain",
     slice_index: 0,
     status: "pending",
@@ -119,7 +119,7 @@ describe("workflowGraphModel", () => {
 
   it("collapses loop slices into loop nodes", () => {
     const loop = {
-      loop_id: "L1", kind: null, kind_label: "", parent_loop_id: null, depth: 0,
+      loop_item_id: "L1", kind: null, kind_label: "", parent_loop_item_id: null, depth: 0,
       status: "pending", status_meta: {}, body: [], concurrency: "serial",
       concurrency_label: "串行", parallel: false, slice_count: 1, done_count: 0,
       pending_decision_count: 0, cycles: [], slices: [], waiting_for_human: false,
@@ -128,7 +128,7 @@ describe("workflowGraphModel", () => {
       total_cycles: 0, done_cycles: 0, total_steps: 0, done_steps: 0,
       subagent_count: 0, graph_deps: [],
     };
-    const loopSlice = { ...slice("L1.c1.exec"), loop_id: "L1", slice_kind: "loop_body" };
+    const loopSlice = { ...slice("L1.c1.exec"), loop_item_id: "L1", slice_kind: "loop_body" };
     const vm = viewModel({
       loops: [loop],
       slices: [loopSlice],

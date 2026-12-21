@@ -157,7 +157,7 @@ export function WorkflowGraph({ viewModel, roles, busy, readOnly = false, suspen
 
       {parallelLoops.length > 0 && (
         <p className="muted wf-concurrency-note">
-          并行{LOOP_TERM}：{parallelLoops.map((entry) => entry.loop_id).join("、")}
+          并行{LOOP_TERM}：{parallelLoops.map((entry) => entry.loop_item_id).join("、")}
           （按就绪/活跃迭代与 Lane/依赖事实可同时推进）
         </p>
       )}
