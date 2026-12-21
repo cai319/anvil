@@ -23,6 +23,8 @@ export function roleOutcomeNotice(
 ): string {
   if (!outcomes || Object.keys(outcomes).length === 0) return "";
   return Object.values(outcomes).map((o) => {
+    const continuation = o.wake === "pending" && o.run_id
+      ? `已排队唤醒 ${o.planner || "规划者"} 继续规划，工作流草案仍需审批` : "";
     if (o.action === "authorized") {
       const parts = [`已授权 ${o.planner || "planner"}`];
       if (o.needs_creation.length) parts.push(`待创建 ${o.needs_creation.join("、")}`);
@@ -31,14 +33,15 @@ export function roleOutcomeNotice(
       else if (o.wake === "skipped" || o.wake === "failed") {
         parts.push(`未唤醒${o.wake_reason ? `：${o.wake_reason}` : ""}`);
       }
-      if (o.already_satisfied) parts.push("角色均已创建并绑定，可直接审批工作流");
+      if (continuation) parts.push(continuation);
+      else if (o.already_satisfied) parts.push("角色均已创建并绑定，可直接审批工作流");
       return parts.join("；");
     }
-    if (o.action === "created_and_bound") {
-      return `已创建并绑定：${o.created.join("、") || "无新角色"}`
-        + (o.already_bound.length ? `；已存在：${o.already_bound.join("、")}` : "");
-    }
-    return `已绑定已有角色：${o.bound.join("、") || o.already_bound.join("、") || "无"}`;
+    const binding = o.action === "created_and_bound"
+      ? `已创建并绑定：${o.created.join("、") || "无新角色"}`
+        + (o.already_bound.length ? `；已存在：${o.already_bound.join("、")}` : "")
+      : `已绑定已有角色：${o.bound.join("、") || o.already_bound.join("、") || "无"}`;
+    return [binding, continuation].filter(Boolean).join("；");
   }).join(" | ");
 }
 

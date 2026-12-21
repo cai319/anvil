@@ -266,6 +266,7 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
 - **角色建议门禁**：pending `role_suggestion` 会阻止 workflow / workflow_revision
   审批；`create_bind` 在批准时创建并绑定角色，`authorize` 只授权 planner 创建/绑定，
   完成前审批保持锁定。已有 running workflow 时，绑定未被 workflow 覆盖的角色会被拒绝。
+- **角色批准后继续规划**。首次规划时，规划者本人提交的角色建议获批并完成绑定后，系统会为仍在等待的原规划 Run 登记续跑请求。审批响应内的 `wake=pending` 和 `run_id` 表示已排队。若已有工作流或待审工作流草案，不重复规划。未绑定的授权仍由规划者完成角色创建与绑定。继续规划后提交的工作流草案仍需人工审批。
 - **工作流步骤不要调用 `task claim` / `task submit`**；用 `anvil step`。`task claim` /
   `task submit` 只用于无 workflow 的直接执行任务。
 - 工作流任务仍有 running workflow 时，`task submit` 默认 409；人类强制收口会在 Web 二次确认后

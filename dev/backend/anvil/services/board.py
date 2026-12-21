@@ -1265,8 +1265,8 @@ def _approve_role_suggestion(conn: sqlite3.Connection, draft: dict,
     if cur.rowcount != 1:
         raise ConflictError(
             f"draft {draft['id']} state changed; refresh before approving")
-    # 批准本身只落角色，不替自然人 @ 任何角色、不启动重规划 run。
-    # 自然人后续在任务会话里自己 @ 规划者/执行角色；mention 端点负责唤醒对应角色。
+    # Binding is complete. Only a matching planning run can require continuation.
+    # Check after the entire approval batch has landed.
     warning = None if to_create else f"all suggested roles already exist; bound only: {summary}"
     outcome = {
         "draft_id": draft["id"],
@@ -1284,6 +1284,65 @@ def _approve_role_suggestion(conn: sqlite3.Connection, draft: dict,
         "warning": warning,
     }
     return None, warning, outcome
+
+
+ROLE_APPROVAL_WAKE = "planner.role_approval:"
+
+
+def role_approval_target(conn, task_id: str, planner: str, draft_id: str) -> dict | None:
+    """An approval may continue its author's initial plan, never start a new one."""
+    if not planner or planner == "human":
+        return None
+    rows = conn.execute("""
+        SELECT r.*, d.tree_json AS suggestion FROM board_drafts d
+        JOIN tasks t ON t.id=d.source_task
+        JOIN runs r ON r.task_id=t.id AND r.role_slug=t.planner
+        JOIN roles p ON p.slug=t.planner
+        WHERE d.id=? AND d.kind='role_suggestion' AND d.status='approved'
+          AND t.id=? AND t.planner=? AND d.created_by='agent:' || t.planner
+          AND t.archived_at IS NULL AND t.status IN ('todo','in_progress')
+          AND p.enabled=1 AND t.clarification_status NOT IN ('in_progress','stale')
+          AND r.stage='planning' AND r.started_at<=d.created_at
+          AND r.workflow_id IS NULL AND r.step_id IS NULL AND r.cycle_key IS NULL
+          AND (r.brief_version IS NULL OR
+               (t.clarification_status='confirmed' AND r.brief_version=t.intent_brief_version))
+          AND (r.status IN ('running','projecting')
+               OR (r.status='suspended' AND r.suspend_kind='idle'))
+          AND NOT EXISTS (SELECT 1 FROM runs newer WHERE newer.task_id=t.id
+                          AND newer.role_slug=t.planner AND newer.stage='planning'
+                          AND newer.started_at>r.started_at)
+          AND NOT EXISTS (SELECT 1 FROM workflows WHERE task_id=t.id)
+          AND NOT EXISTS (SELECT 1 FROM board_drafts b WHERE b.source_task=t.id
+                          AND b.kind IN ('workflow','workflow_revision') AND b.status='pending')
+        LIMIT 2""", (draft_id, task_id, planner)).fetchall()
+    if len(rows) != 1 or role_suggestion_blockers(conn, task_id):
+        return None
+    run = dict(rows[0])
+    requested = _authorized_slugs(jloads(run.pop("suggestion"), {}))
+    assigned = {row[0] for row in conn.execute(
+        "SELECT a.role_slug FROM task_assignees a JOIN roles p ON p.slug=a.role_slug "
+        "WHERE a.task_id=? AND p.enabled=1", (task_id,))}
+    if not requested or not assigned.issuperset(requested):
+        return None
+    return run
+
+
+def _queue_role_continuations(conn, outcomes: dict) -> None:
+    from . import wake
+
+    for did, outcome in outcomes.items():
+        if not outcome["already_satisfied"]:
+            continue  # authorize still needs the planner to create or bind roles.
+        task_id, planner = outcome["task_id"], outcome.get("planner")
+        run = role_approval_target(conn, task_id, planner, did)
+        if not run:
+            continue
+        wake.enqueue(
+            conn, task_id=task_id, role_slug=planner,
+            reason=ROLE_APPROVAL_WAKE + run["id"], idempotency_key=ROLE_APPROVAL_WAKE + did,
+            note="人工已批准角色建议，角色已绑定。重新读取当前简报、任务参与者和待审草案。"
+                 "请继续规划并提交工作流草案供人工审批，不重复创建角色或草案，不直接执行。")
+        outcome.update(wake="pending", run_id=run["id"])
 
 
 def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
@@ -1542,6 +1601,7 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             raise ConflictError(
                 f"draft {did} state changed; refresh before approving")
         landed.append(did)
+    _queue_role_continuations(conn, role_suggestions)
     decision_stamp = now_iso()
     for did in dict.fromkeys(landed):
         _resolve_draft_todo(conn, did, by=by, now=decision_stamp)

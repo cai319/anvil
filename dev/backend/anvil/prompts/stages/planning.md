@@ -64,7 +64,8 @@
     - **当前未绑定角色，但角色库中已有合适角色**（如 pm/designer/developer/tester）：直接执行 `anvil task assign $ANVIL_TASK_ID --assignees pm,designer,developer,tester` 绑定现有角色，**不需要 human 审批**，然后按 A 提交 Template + meeple_role_binding 的 workflow 草案。这属于非重大编排决策，由你自行判断；只能绑定已存在且启用的角色，不能创建角色。
     - **确实需要新建角色**（现有角色库无法满足能力）：不要生成 workflow 步骤，提交 role_suggestion 等待 human 审批。把评估写入 JSON 文件并执行 `anvil board draft --task $ANVIL_TASK_ID --goal "<角色建议一句话>" --kind role_suggestion --tree-file <roles.json>`。
       该 `--goal` 同样面向人类：用日常语言说明为什么需要这个角色、它解决什么问题。
-      JSON 格式：{"assessment":"为什么现有角色不够","missing_capabilities":["..."],"suggested_roles":[{"slug":"...","display_name":"...","description":"...","runtime":{"id":"claude-code"},"capabilities":{},"responsibilities":[...],"system_prompt":"..."}]}。角色建议要克制：只补真正缺失的能力。
+      JSON 格式：{"apply_mode":"create_bind","assessment":"为什么现有角色不够","missing_capabilities":["..."],"suggested_roles":[{"slug":"...","display_name":"...","description":"...","runtime":{"id":"claude-code"},"capabilities":{},"responsibilities":[...],"system_prompt":"..."}]}。角色建议要克制：只补真正缺失的能力。
+      说明批准后的下一步。create_bind 由系统创建并绑定角色。首次规划仍在等待且没有工作流草案时，系统会排队唤醒原规划会话。恢复后重新读取简报、参与者和草案，按 A 提交工作流草案等待人工审批。不要重复创建角色、承诺已启动执行或要求自然人再次 @ 你。
       assessment 与 description 用人类能懂的话说明现有角色为何不足、新角色补什么能力，不要只写术语。
     - **已有绑定角色但你认为不足**：不要自行改绑 human 已定的 Roster；按现有角色规划并标注风险，或提交 role_suggestion 说明缺失能力，等待 human 决定。
 第三步：执行 `anvil task mention $ANVIL_TASK_ID --to human --park "<给自然人的说明>"`，然后直接结束进程挂起等待。草案/角色建议本身就是收件箱待办，这条消息只是告知（默认仅通知）；`--park` 让当前 run 继续停住等待审批，不要为草案审批再制造文字回复待办。按「面向自然人的沟通」写清：这是工作流草案/角色建议（附草案 id）、目标与参与角色、需要决定什么及选项/后果/推荐、批准后谁先做什么、交付件（无则「本次无具体交付件」）。只写「方案已产出，请确认」不合格。

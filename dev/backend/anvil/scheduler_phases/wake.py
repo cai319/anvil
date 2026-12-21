@@ -258,9 +258,25 @@ class WakePhases:
                 conn, req, "skipped", f"task is {task['status']}")
             conn.commit()
             return
+        from ..services import board
         role = req["role_slug"]
-        assignees = task.get("assignees") or []
-        if role not in assignees and task.get("assignee") != role:
+        reason = req.get("reason") or ""
+        continuation = reason.startswith(board.ROLE_APPROVAL_WAKE)
+        if continuation:
+            # A task planner need not be an assignee. Never fall back to
+            # another run, or create a generic reply after the plan changed.
+            did = (req.get("idempotency_key") or "").removeprefix(board.ROLE_APPROVAL_WAKE)
+            run = board.role_approval_target(conn, req["task_id"], role, did)
+            if not run or reason != board.ROLE_APPROVAL_WAKE + run["id"]:
+                self._wake_mark(conn, req, "skipped", "role approval plan superseded")
+                conn.commit()
+                return
+            if run["status"] != "suspended":
+                self._wake_requeue(conn, req, "waiting for planner to park")
+                conn.commit()
+                return
+            req["note"] = f"{marker}: {req['note']}"
+        elif role not in (task.get("assignees") or []) and task.get("assignee") != role:
             self._wake_mark(conn, req, "skipped", f"role {role} not assigned")
             conn.commit()
             return
@@ -284,7 +300,8 @@ class WakePhases:
                 f"{outcome.reason or outcome.blocked_by or 'blocked'}")
             conn.commit()
 
-        run = runs_service.find_active_run(conn, task_id, role)
+        if not continuation:
+            run = runs_service.find_active_run(conn, task_id, role)
         if run is not None:
             if run["status"] in ("submitted", "reviewing"):
                 self._wake_mark(conn, req, "skipped", "run is in HITL review")
