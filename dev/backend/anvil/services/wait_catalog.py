@@ -205,44 +205,59 @@ def pending_decision_packets(conn: sqlite3.Connection, *,
 
 
 
+def _submitted_gates(conn: sqlite3.Connection, workflow_ids=None, *,
+                     packets: bool = False, evidence_only: bool = False):
+    """One S2 predicate for the inbox and wait detectors, including Slice-only gates."""
+    if workflow_ids is not None and not workflow_ids:
+        return []
+    scope = ""
+    params = []
+    if workflow_ids is not None:
+        scope = f" AND s.workflow_id IN ({_placeholders(workflow_ids)})"
+        params = list(workflow_ids) * 2
+    columns = "s.workflow_id, s.submitted_at, s.updated_at AS updated_at"
+    joins = " JOIN workflows w ON w.id=s.workflow_id "
+    order = "updated_at"
+    if not evidence_only:
+        columns += (", s.title, s.role_slug, s.summary, COALESCE(NULLIF(s.kind,''),'task') AS kind,"
+                    " w.task_id, t.title AS task_title")
+        joins += " LEFT JOIN tasks t ON t.id=w.task_id "
+        order += ", wf_order, projection, step_order"
+    # Preserve stable ordering for equal timestamps. Probe the indexed latest
+    # revision only for inbox entries, never for the lightweight wait check.
+    parts = []
+    for rank, (table, sid) in enumerate((("workflow_slices", "slice_id"),
+                                         ("workflow_steps", "step_id"))):
+        fields = f"{columns}, s.{sid} AS step_id"
+        join = joins
+        if not evidence_only:
+            fields += f", w.rowid AS wf_order, {rank} AS projection, s.rowid AS step_order"
+        if packets:
+            fields += (", p.id AS packet_id, p.question, p.authority, p.evidence_json,"
+                       " p.created_at AS packet_created")
+            join += (" LEFT JOIN gate_packets p ON p.id=(SELECT id FROM gate_packets "
+                     f"WHERE workflow_id=s.workflow_id AND step_id=s.{sid} "
+                     "ORDER BY revision DESC LIMIT 1) ")
+        query = (f"SELECT {fields} FROM {table} s {join}"
+                 "WHERE w.status='running' AND s.gate=1 AND s.status='submitted' "
+                 f"AND s.{sid}<>'' AND s.slice_kind IS NOT 'loop_header'" + scope)
+        if rank:
+            query += (" AND NOT EXISTS (SELECT 1 FROM workflow_slices ws "
+                      "WHERE ws.workflow_id=s.workflow_id AND ws.slice_id=s.step_id "
+                      "AND ws.slice_kind IS NOT 'loop_header')")
+        parts.append(query)
+    return conn.execute(" UNION ALL ".join(parts) + " ORDER BY " + order, params)
+
+
 def submitted_gate_steps(conn: sqlite3.Connection, *,
                          workflow_id: str | None = None,
                          kinds: tuple[str, ...] | None = None) -> list[dict]:
-    """S2: ``gate=1`` step submitted and waiting for human review."""
-    workflow_clauses = ["w.status='running'"]
-    params: list = []
-    if workflow_id is not None:
-        workflow_clauses.append("w.id=?")
-        params.append(workflow_id)
-    workflows = conn.execute(
-        "SELECT w.id, w.task_id, t.title AS task_title FROM workflows w "
-        "LEFT JOIN tasks t ON t.id=w.task_id "
-        "WHERE " + " AND ".join(workflow_clauses), params).fetchall()
-    out: list[dict] = []
-    for wf in workflows:
-        wid = str(wf["id"])
-        for row in canonical_steps.load_step_rows(conn, wid):
-            if not bool(row.get("gate")):
-                continue
-            if str(row.get("status") or "") != "submitted":
-                continue
-            kind = str(row.get("kind") or "task")
-            if kinds and kind not in kinds:
-                continue
-            out.append({
-                "workflow_id": wid,
-                "step_id": str(row.get("step_id") or ""),
-                "title": row.get("title"),
-                "role_slug": row.get("role_slug"),
-                "summary": row.get("summary"),
-                "kind": kind,
-                "submitted_at": row.get("submitted_at"),
-                "updated_at": row.get("updated_at"),
-                "task_id": wf["task_id"],
-                "task_title": wf["task_title"],
-            })
-    out.sort(key=lambda item: str(item.get("updated_at") or ""))
-    return out
+    """S2: submitted steps waiting for human review."""
+    ids = [workflow_id] if workflow_id is not None else None
+    return [{key: row[key] for key in row.keys()
+             if key not in ("wf_order", "projection", "step_order")}
+            for row in _submitted_gates(conn, ids)
+            if not kinds or row["kind"] in kinds]
 
 
 def suspended_waiting_human_ids(conn: sqlite3.Connection,
@@ -388,24 +403,7 @@ def _decision_packet_evidence(conn: sqlite3.Connection,
 
 def _gate_evidence(conn: sqlite3.Connection,
                    workflow_ids: list[str]) -> list[SignalEvidence]:
-    ids = [str(w) for w in workflow_ids]
-    if not ids:
-        return []
-    marks = _placeholders(ids)
-    rows = conn.execute(
-        "SELECT s.workflow_id, s.slice_id AS step_id, s.submitted_at, "
-        "       s.updated_at "
-        "FROM workflow_slices s JOIN workflows w ON w.id=s.workflow_id "
-        "WHERE s.gate=1 AND s.status='submitted' AND w.status='running' "
-        f"AND s.workflow_id IN ({marks}) "
-        "UNION ALL "
-        "SELECT s.workflow_id, s.step_id, s.submitted_at, s.updated_at "
-        "FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
-        "WHERE s.gate=1 AND s.status='submitted' AND w.status='running' "
-        f"AND s.workflow_id IN ({marks}) "
-        "AND NOT EXISTS (SELECT 1 FROM workflow_slices ws "
-        "  WHERE ws.workflow_id=s.workflow_id AND ws.slice_id=s.step_id) "
-        "ORDER BY 4", (*ids, *ids)).fetchall()
+    rows = _submitted_gates(conn, workflow_ids, evidence_only=True)
     return [
         SignalEvidence(
             str(row["workflow_id"]),
@@ -1341,24 +1339,19 @@ def _decision_packet_entries(conn: sqlite3.Connection,
 
 def _gate_entries(conn: sqlite3.Connection, *, task_ids=None,
                   workflow_ids=None) -> list[WaitEntry]:
-    from . import reviews as review_service
-
     tasks = ({str(t) for t in task_ids if str(t)}
              if task_ids is not None else None)
     flows = ({str(w) for w in workflow_ids if str(w)}
              if workflow_ids is not None else None)
     out: list[WaitEntry] = []
-    for step in submitted_gate_steps(conn):
+    for row in _submitted_gates(conn, flows, packets=True):
+        step = dict(row)
         if tasks is not None and str(step.get("task_id") or "") not in tasks:
-            continue
-        if flows is not None and str(step.get("workflow_id") or "") not in flows:
             continue
         kind = str(step.get("kind") or "task")
         sweep = kind in ("task", "plan_slices")
-        packet = (review_service.latest_packet(
-            conn, step["workflow_id"], step["step_id"]) if sweep else None)
         if sweep:
-            question = (packet or {}).get("question") or ""
+            question = step["question"] or ""
             summary = step.get("summary") or ""
             detail = question or (
                 f"{step.get('role_slug')} 已提交 · {step.get('task_title') or ''}"
@@ -1368,12 +1361,12 @@ def _gate_entries(conn: sqlite3.Connection, *, task_ids=None,
                        "step_id": step.get("step_id"),
                        "role_slug": step.get("role_slug"),
                        "summary": summary,
-                       "packet_id": (packet or {}).get("id"),
-                       "authority": (packet or {}).get("authority") or "human",
+                       "packet_id": step["packet_id"],
+                       "authority": step["authority"] or "human",
                        "question": question,
-                       "evidence_count": len((packet or {}).get("evidence") or []),
+                       "evidence_count": len(jloads(step["evidence_json"], []) or []),
                        "waiting_seconds": _waiting_seconds(
-                           (packet or {}).get("created_at")),
+                           step["packet_created"]),
                        "detail": detail}
             expected = "审核该步骤"
         else:

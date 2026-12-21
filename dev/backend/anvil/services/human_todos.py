@@ -284,19 +284,8 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
     object_id = str(object_id)
     action = str(action)
     stamp = now or now_iso()
-    refs = [dict(item) for item in (evidence_refs or [])]
-    fields = {
-        "kind": validated.value,
-        "source": source,
-        "blocking": _default_blocking(validated, blocking),
-        "title": str(title or ""),
-        "context_json": jdumps(context),
-        "expected_action": str(expected_action or ""),
-        "evidence_refs_json": jdumps(refs),
-        "provenance": str(provenance or ""),
-        "task_id": task_id,
-        "due_at": due_at,
-    }
+    fields = _fields(validated, source, blocking, title, context, expected_action,
+                     evidence_refs, provenance, task_id, due_at)
 
     existing = _by_key(conn, object_type, object_id, action)
     if existing is None:
@@ -350,8 +339,24 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
     return _row_to_todo(existing)
 
 
-def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
-                  fields: dict, stamp: str) -> HumanTodo:
+def _fields(validated, source, blocking, title, context, expected_action,
+            evidence_refs, provenance, task_id, due_at):
+    refs = [dict(item) for item in (evidence_refs or [])]
+    return {
+        "kind": validated.value,
+        "source": source,
+        "blocking": _default_blocking(validated, blocking),
+        "title": str(title or ""),
+        "context_json": jdumps(context),
+        "expected_action": str(expected_action or ""),
+        "evidence_refs_json": jdumps(refs),
+        "provenance": str(provenance or ""),
+        "task_id": task_id,
+        "due_at": due_at,
+    }
+
+
+def _open_changes(existing: sqlite3.Row, fields: dict) -> dict:
     current = {
         "kind": str(existing["kind"]),
         "source": str(existing["source"] or ""),
@@ -379,6 +384,12 @@ def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
         column = "context" if key == "context_json" else key
         if current.get(column) != value:
             changes[column] = value
+    return changes
+
+
+def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
+                  fields: dict, stamp: str) -> HumanTodo:
+    changes = _open_changes(existing, fields)
     if not changes:
         return _row_to_todo(existing)
     assignments = ", ".join(f"{column}=?" for column in changes)
@@ -724,8 +735,39 @@ def _workflow_is_terminal(conn: sqlite3.Connection, workflow_id: str) -> bool:
     return str(row["status"]) in _TERMINAL_WORKFLOW_STATUSES
 
 
+def _live_graph(conn: sqlite3.Connection,
+                references: Iterable[tuple[str, str, str | None]]
+                ) -> tuple[set[str], dict[str, str | None]]:
+    """Snapshot only referenced parents for one sync pass, including indirect tasks."""
+    tasks, workflows = set(), set()
+    for object_type, object_id, task_id in references:
+        if task_id:
+            tasks.add(str(task_id))
+        if object_type in ("task", "clarification"):
+            tasks.add(str(object_id))
+        elif object_type == "workflow_step":
+            workflows.add(str(object_id).split(":", 1)[0])
+    parents = {}
+    if workflows:
+        for row in conn.execute(
+                "SELECT id, status, task_id FROM workflows WHERE id IN "
+                "(SELECT value FROM json_each(?))", (jdumps(sorted(workflows)),)):
+            if row["status"] not in _TERMINAL_WORKFLOW_STATUSES:
+                parents[row["id"]] = row["task_id"]
+                if row["task_id"]:
+                    tasks.add(row["task_id"])
+    live = set()
+    if tasks:
+        live = {row["id"] for row in conn.execute(
+            "SELECT id, status, archived_at FROM tasks WHERE id IN "
+            "(SELECT value FROM json_each(?))", (jdumps(sorted(tasks)),))
+            if row["status"] not in _TERMINAL_TASK_STATUSES and not row["archived_at"]}
+    return live, parents
+
+
 def _terminal_reason(conn: sqlite3.Connection, object_type: str, object_id: str,
-                     task_id: str | None, *, source: str | None = None
+                     task_id: str | None, *, source: str | None = None,
+                     graph: tuple[set[str], dict[str, str | None]] | None = None
                      ) -> str | None:
     """Why the object graph behind a todo is terminal, if it is.
 
@@ -738,19 +780,16 @@ def _terminal_reason(conn: sqlite3.Connection, object_type: str, object_id: str,
     resolves them. Missing rows are treated as terminal so deleted objects do
     not leave orphan cards.
     """
-    if task_id and _task_is_terminal(conn, task_id):
+    live, parents = graph or _live_graph(conn, [(object_type, object_id, task_id)])
+    if task_id and str(task_id) not in live:
         return "task_terminal"
-    if object_type in ("clarification", "task") and _task_is_terminal(
-            conn, str(object_id)):
+    if object_type in ("clarification", "task") and str(object_id) not in live:
         return "task_terminal"
     if object_type == "workflow_step":
         workflow_id = str(object_id).split(":", 1)[0]
-        if _workflow_is_terminal(conn, workflow_id):
+        if workflow_id not in parents:
             return "workflow_terminal"
-        row = conn.execute(
-            "SELECT task_id FROM workflows WHERE id=?", (workflow_id,)).fetchone()
-        if row is not None and row["task_id"] and _task_is_terminal(
-                conn, row["task_id"]):
+        if parents[workflow_id] and parents[workflow_id] not in live:
             return "task_terminal"
     if source:
         from . import human_todo_sources
@@ -759,24 +798,6 @@ def _terminal_reason(conn: sqlite3.Connection, object_type: str, object_id: str,
         if definition is not None and definition.terminal is not None:
             return definition.terminal(conn, object_type, object_id, task_id)
     return None
-
-
-def _upsert_args(item: dict) -> dict:
-    return {
-        "object_type": item["object_type"],
-        "object_id": item["object_id"],
-        "action": item["action"],
-        "kind": item["kind"],
-        "source": item["source"],
-        "blocking": item.get("blocking"),
-        "title": item.get("title", ""),
-        "context": item.get("context"),
-        "expected_action": item.get("expected_action", ""),
-        "evidence_refs": item.get("evidence_refs") or [],
-        "provenance": item.get("provenance", ""),
-        "task_id": item.get("task_id"),
-        "due_at": item.get("due_at"),
-    }
 
 
 def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
@@ -826,13 +847,18 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
             "due_at": draft.due_at,
         }
 
+    open_rows = {(row["object_type"], row["object_id"], row["action"]): row
+                 for row in conn.execute(_SELECT + "WHERE state=?", (HumanTodoState.OPEN.value,))}
+    graph = _live_graph(conn, (
+        (kind, oid, item["task_id"]) for group in (pending, open_rows)
+        for (kind, oid, _), item in group.items()))
     derived_by_key: dict[tuple[str, str, str], dict] = {}
     for key, item in pending.items():
         # Belt-and-braces: even if a predicate query misses an archived filter,
         # a terminal object graph must never (re)open a todo.
         if _terminal_reason(
                 conn, item["object_type"], item["object_id"],
-                item.get("task_id"), source=item["source"]) is not None:
+                item.get("task_id"), source=item["source"], graph=graph) is not None:
             continue
         derived_by_key[key] = item
 
@@ -850,19 +876,17 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
     }
 
     # Close open todos whose predicate cleared.
-    open_rows = conn.execute(
-        _SELECT + "WHERE state=?", (HumanTodoState.OPEN.value,)).fetchall()
-    for row in open_rows:
-        todo = _row_to_todo(row)
-        if todo.key in derived_by_key:
+    for key, row in open_rows.items():
+        if key in derived_by_key:
             continue
+        todo = _row_to_todo(row)
         # Ownership and source-specific terminal semantics come from the
         # persisted column only. A legacy NULL row gets the generic graph check
         # and otherwise waits for its producer.
         source_id = todo.source
         reason = _terminal_reason(
             conn, todo.object_type, todo.object_id, todo.task_id,
-            source=source_id or None)
+            source=source_id or None, graph=graph)
         if reason is not None:
             expire(conn, todo.id, by="system", note=f"terminal:{reason}",
                    now=stamp)
@@ -888,12 +912,23 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
 
     # Materialize the predicates that currently hold.
     for key, item in derived_by_key.items():
+        # Reuse the open snapshot only for a no-op. Mutations re-read by
+        # key so a concurrent acknowledgement cannot be overwritten.
+        previous = open_rows.get(key)
+        if previous is not None:
+            fields = _fields(HumanTodoKind(item["kind"]), item["source"], item["blocking"],
+                             item["title"], item["context"], item["expected_action"],
+                             item["evidence_refs"], item["provenance"], item["task_id"],
+                             item["due_at"])
+            if not _open_changes(previous, fields):
+                report["unchanged"] += 1
+                continue
         existing = _by_key(conn, *key)
         if existing is not None:
             state = HumanTodoState(str(existing["state"]))
             if state is HumanTodoState.OPEN:
                 before = _row_to_todo(existing)
-                after = upsert(conn, **_upsert_args(item), now=stamp)
+                after = upsert(conn, **item, now=stamp)
                 if after.updated_at != before.updated_at:
                     report["updated"] += 1
                 else:
@@ -905,12 +940,12 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
                     # activity; a new notice arrives under a new key.
                     report["unchanged"] += 1
                     continue
-                todo = upsert(conn, **_upsert_args(item), reopen=True, now=stamp)
+                upsert(conn, **item, reopen=True, now=stamp)
                 report["reopened"] += 1
                 continue
             # Expired/superseded rows are terminal: never silently recreate.
             report["unchanged"] += 1
             continue
-        upsert(conn, **_upsert_args(item), now=stamp)
+        upsert(conn, **item, now=stamp)
         report["created"] += 1
     return report
