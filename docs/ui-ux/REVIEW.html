@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Anvil · 桌面工作台设计预览</title>
+<style>
+:root{--ink:#192334;--muted:#526175;--bg:#f4f6f8;--line:#dce2e9;--brand:#f5c443;--nav:#171b25;--blue:#1857a1;--pale:#eaf3ff;--pad:24px;--space:16px;--control:34px;--row:18px;--log:13px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.56 system-ui,"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+body.dense{--space:12px;--control:30px;--row:11px;--pad:16px}
+h1,h2,h3,p{margin:0}h1{font-size:22px;line-height:30px}h2{font-size:18px;line-height:1.45}h3{font-size:15px}
+p{max-width:52em;color:var(--muted)}small,.sub{font-size:13px;color:var(--muted)}
+code,.num,pre{font-family:"Cascadia Mono",Consolas,SFMono-Regular,Menlo,monospace}code{overflow-wrap:anywhere;font-size:13px}
+button,input,select{font:inherit;color:inherit;background:white;border-radius:6px;min-height:var(--control);border:1px solid #a7b2c1;padding:4px 12px}
+button,select{cursor:pointer}button{font-weight:550;transition:background-color .12s}
+button:hover{background:#eff3f9;border-color:#64748b}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #155ab6;outline-offset:2px;z-index:2}
+button.brand{background:var(--brand);border-color:#886112}button.brand:hover{background:#e9af25}
+button.link{color:var(--blue);border:0;background:none;padding-inline:5px}button.link:hover{text-decoration:underline}
+button.danger{color:#a52b36;border-color:#cf9096}
+svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+aside{position:fixed;inset:0 auto 0 0;width:var(--rail,216px);background:var(--nav);color:#f7f9fc;display:flex;flex-direction:column;padding:24px 14px;overflow:auto}
+.logo{display:flex;align-items:center;gap:10px;letter-spacing:.06em;font-size:19px;font-weight:800;padding:0 10px}
+.logo svg{width:33px;height:33px;fill:var(--brand);stroke:none}
+aside .cap{padding:0 12px;margin:42px 0 10px;color:#b5bed0;font-size:12px;letter-spacing:.1em}
+nav{display:grid;gap:5px}
+nav button{display:flex;align-items:center;gap:12px;border:0;background:none;color:#cbd3e2;min-height:44px;text-align:left}
+nav button:hover{background:#252d3c}nav button[aria-current]{background:#30394b;color:white;box-shadow:inset 3px 0 var(--brand)}
+nav button[aria-current] svg{color:var(--brand)}
+nav button:focus-visible{outline-color:#92c5ff}
+nav small{margin-left:auto;color:#cbd3e2}
+aside footer{margin-top:auto;padding:22px 12px 0;color:#b5bed0;font-size:12px}aside footer strong{color:white;display:block;font-size:13px;margin-bottom:4px}
+#work{margin-left:var(--rail,216px)}
+header,.between,.flex,.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.between,header{justify-content:space-between}
+header{padding:8px var(--pad);min-height:54px;background:white;border-bottom:1px solid var(--line)}
+.sep{color:#8190a6}.pill{display:inline-flex;align-items:center;gap:6px;border-radius:5px;padding:3px 8px;font-size:12px;line-height:18px;font-weight:600;white-space:nowrap;background:#edf0f4;color:var(--muted)}
+.pill:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.red{background:#fdecef;color:#a52b36}.amber{background:#fff3d9;color:#854708}.green{background:#e7f6f0;color:#12654c}.blue{background:var(--pale);color:var(--blue)}
+.switch{display:inline-flex;background:#edf0f4;border-radius:7px;padding:3px;gap:2px;flex-wrap:wrap}
+.switch button{font-size:13px;min-height:28px;padding:3px 11px;background:none;border:0;color:var(--muted)}
+.switch button[aria-pressed=true]{background:white;color:var(--ink);box-shadow:0 1px 3px #15253b26}
+main{padding:var(--pad);max-width:1930px;margin:auto;container-type:inline-size}
+.intro{margin-bottom:var(--space)}.intro p{margin-top:4px;font-size:13px}
+.panes{display:grid;grid-template-columns:minmax(0,46fr) minmax(0,54fr);gap:var(--space);align-items:start}
+.card{background:white;border:1px solid var(--line);border-radius:10px;min-width:0}
+.detail{padding:var(--pad);position:sticky;top:16px}
+.listhead{padding:14px 16px;border-bottom:1px solid var(--line)}
+.row{padding:var(--row) 18px;background:none;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;display:block;font-weight:400;overflow-wrap:anywhere}
+.row:last-child{border-bottom:0;border-radius:0 0 10px 10px}
+.row:hover{background:#f6f9fd}
+.row[aria-pressed=true]{background:var(--pale);box-shadow:inset 3px 0 var(--blue)}
+.row b{font-size:15px;font-weight:600}.row p{margin-top:6px;font-size:13px}
+.row time{font-size:12px;color:var(--muted);margin-left:auto;white-space:nowrap}
+.detail h2{margin:14px 0 6px;font-size:20px}.detail .lead{color:var(--ink);font-size:15px;line-height:1.7}
+.section{border-top:1px solid var(--line);padding-top:var(--space);margin-top:var(--space)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:16px;background:#f5f7fa;border-radius:7px;margin-top:var(--space)}
+.grid span{display:block;color:var(--muted);font-size:12px;margin-bottom:3px}
+.trace{padding:0;list-style:none;margin:12px 0 0}
+.trace li{position:relative;padding:0 0 16px 22px;display:flex;gap:12px;align-items:baseline}
+.trace li:last-child{padding-bottom:0}.trace li:not(:last-child):before{content:"";position:absolute;border-left:1px solid #c5cfdb;left:5px;top:11px;height:100%}
+.trace li:after{content:"";position:absolute;width:7px;height:7px;border:2px solid white;background:#73849b;border-radius:50%;top:6px;left:0}
+.trace li:last-child:after{background:var(--blue)}
+.trace code{color:var(--muted);flex:none}
+.actions{margin-top:14px;gap:8px}
+.graph{grid-template-columns:minmax(0,1fr) minmax(340px,28%)}
+.canvas{overflow:auto;background:radial-gradient(#d5dde6 1px,transparent 1px) 0 0/18px 18px,#fff;padding:32px 20px;min-height:480px;display:grid;align-items:center}
+.flow{display:grid;grid-template-columns:minmax(190px,1fr) 48px minmax(190px,1fr) 48px minmax(190px,1fr);align-items:center;min-width:666px;max-width:970px;margin:auto;width:100%}
+.flow .nodes{display:grid;gap:38px}.node{display:grid;align-content:start;gap:9px;min-height:140px;text-align:left;padding:14px;border:1px solid #a9b6c6;border-radius:9px;background:#fff}
+.node[aria-pressed=true]{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue);background:#f6faff}
+.node b{font-size:15px}.node code{color:#526175;font-weight:400}
+.connect{width:100%;height:180px;stroke:#748397}
+.progress{background:#e4e9ef;height:5px;border-radius:4px;overflow:hidden}.progress div{height:100%;background:#1857a1}
+.logbar{padding:14px 16px}.logbar input{width:min(280px,100%);border-color:#788496}
+pre{margin:0;overflow:auto;background:var(--nav);color:#e5eaf4;padding:24px 16px;line-height:1.65;font-size:var(--log);min-height:425px;border-radius:0 0 9px 9px;tab-size:4}
+pre.wrap{white-space:pre-wrap;overflow-wrap:anywhere}pre .err{color:#ffabad}pre .ok{color:#8de6bf}pre .n{color:#a4afc3;user-select:none}
+dialog{width:min(450px,92vw);border:0;padding:24px;border-radius:12px;color:var(--ink)}dialog::backdrop{background:#15203566}dialog p{margin:14px 0}dialog form{text-align:right}
+#navback{display:none}.note{color:var(--muted);font-size:12px;margin-top:16px}
+@media(min-width:2200px){:root{--rail:240px;--pad:32px}}
+@media(max-width:1500px){:root{--rail:180px;--pad:18px}}
+@container(max-width:1239px){.panes{grid-template-columns:1fr}.detail{position:static}.panes:not(.graph)>.card{max-width:920px;width:100%;margin:auto}#navback{display:block}.panes:not(.graph)[data-open=false] .detail,.panes:not(.graph)[data-open=true] .queue{display:none}}
+@media(max-width:899px){aside{position:static;width:auto;flex-direction:row;align-items:center;flex-wrap:wrap;padding:8px}nav{display:flex;flex-wrap:wrap}aside .cap,aside footer,nav small{display:none}#work{margin:0}:root{--pad:14px}.grid{grid-template-columns:1fr}.trace li{flex-wrap:wrap;gap:6px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<aside>
+<div class="logo"><svg aria-hidden="true" viewBox="0 0 36 36"><path d="M1 7h34v6h-5l-4 6h-5v5l7 3v3H8v-3l7-3v-5H9L1 11z"/><path fill="#171b25" d="M12 12h13l-2 3h-8z"/></svg>ANVIL</div>
+<div class="cap">设计预览</div>
+<nav aria-label="预览页面">
+<button data-page="0"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 14l3-9h12l3 9v5H3zM3 14h6l1 2h4l1-2h6"/></svg>收件箱<small>6</small></button>
+<button data-page="1"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="15" width="7" height="6" rx="1"/><path d="M6 9v9h8"/></svg>工作流</button>
+<button data-page="2"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 9l3 3-3 3m6 0h5"/></svg>运行日志</button>
+</nav>
+<footer><strong>离线交互样稿</strong>仅展示三处关键界面<br>全部操作使用示例数据</footer>
+</aside>
+<div id="work">
+<header><div class="flex"><span class="sub">Anvil</span><span class="sep">/</span><strong id="path"></strong></div>
+<div class="flex"><span class="pill green">模拟数据</span><span class="sub">密度</span>
+<div class="switch" id="density"><button aria-pressed="true">标准</button><button aria-pressed="false">紧凑</button></div></div></header>
+<main tabindex="-1"></main></div>
+<dialog aria-labelledby="modalTitle"><h2 id="modalTitle"></h2><p id="explain"></p><form method="dialog"><button>返回预览</button></form></dialog>
+<script>
+const $=s=>document.querySelector(s), main=$('main')
+const team='客户端发布验收'
+const items=[
+ ['步骤失败','构建进程退出',team,'打包产物未生成，自动恢复已达上限。','3 分钟前','red','待跟进','Windows · 打包','S3.windows.package','构建工程师','Windows 迭代的打包进程退出，已尝试自动恢复 11 次。另一个迭代已通过，正在等待汇合。'],
+ ['步骤失败','返工达到上限','交付标准核对','第 3 轮返工后，验收口径仍不一致。','12 分钟前','red','待跟进','文档 · 验收判定','S4.docs.decide','调度器','材料已通过前三步审查，最终判定仍有分歧。这个决策节点没有独立运行记录，请先核对口径。'],
+ ['待决策','确认角色建议','移动端交互改版','Cindy 建议补充交互设计和可用性评审两个角色。','28 分钟前','amber','待决策','规划 · 角色建议','DRAFT-08','Cindy','批准后将创建并绑定两个角色。是否开始规划以任务会话中的后续运行记录为准。'],
+ ['待回复','确认导出文件格式','报表导出优化','需要确定日期、时区和空值的展示方式。','41 分钟前','blue','待回复','澄清 · 问题 2/3','BRIEF-27','Cindy','请在任务会话中确认是否沿用用户本地时区。原问题与上下文会一并保留。'],
+ ['待决策','审阅交付材料','多语言文案整理','6 项验收条件均已关联证据，等待人工评审。','1 小时前','amber','待决策','交付 · 最终评审','REVIEW-19','项目负责人','已关联六份材料。请逐项核对覆盖范围和来源后决定是否通过。'],
+ ['待跟进','检查运行时状态','桌面端回归测试','执行环境暂不可用，后续步骤正在等待。','2 小时前','blue','待跟进','环境 · 运行时','ENV-02','运行平台','当前任务暂时无法分配执行环境。先核对运行时检查记录，再决定是否恢复。']]
+const actions=[
+ ['重试该块','仅将当前块重新排队。请先确认运行环境已恢复。'],
+ ['重试本次迭代','仅重新排队本次迭代中失败或被驳回的块。已通过的结果会保留。'],
+ ['请 Cindy 修订','提交修订请求后，当前待办将关闭。工作流仍需等待修订。'],
+ ['跳过该块','该块将被标记为跳过，下游可能继续执行。请先确认可以缺少这份产出。'],
+ ['查看角色建议','核对角色职责和绑定范围，再决定是否批准。'],
+ ['前往会话','保留原始提问和回答上下文。'],
+ ['查看材料','进入评审抽屉，按验收项核对关联材料。'],
+ ['查看运行时','核对当前环境、诊断和受影响的任务。']]
+const groups=['全部待办','待决策','待回复','待跟进','问题板确认']
+const stages=[
+ ['S1','已通过','green','确认发布范围','4 项条件已确认','Cindy'],
+ ['S3.1','失败','red','Windows 打包','自动恢复已达上限','构建工程师'],
+ ['S3.2','已通过','green','Linux 打包','交付包已生成','发布工程师'],
+ ['S4','等待依赖','amber','汇总交付材料','等待 Windows 打包','项目负责人']]
+let page=0,selected=0,group=0,node=1,run=1,open=false,lastLog='1'
+function pill(t,c){return '<span class="pill '+c+'">'+t+'</span>'}
+const intro=(name,sub,right='')=>'<div class="intro between"><div><h1>'+name+'</h1><p>'+sub+'</p></div>'+right+'</div>'
+const field=(label,v)=>'<div><span>'+label+'</span>'+v+'</div>'
+function list(i){return items.map((_,n)=>n).filter(n=>!i||items[n][6]===groups[i])}
+function inbox(){
+ const data=items[selected],ids=list(group)
+ const tabs=groups.map((t,i)=>'<button data-group="'+i+'" aria-pressed="'+(i===group)+'">'+t+' '+list(i).length+'</button>').join('')
+ const rows=ids.map(i=>{
+  const a=items[i]
+  return '<button class="row" data-row="'+i+'" aria-pressed="'+(i===selected)+'"><span class="flex">'+pill(a[0],a[5])+'<b>'+a[1]+'</b><time>'+a[4]+'</time></span><p>'+a[2]+'　·　'+a[3]+'</p></button>'
+ }).join('')
+ const head=intro('收件箱','问题板确认单独计数，不计入全部待办。','<div class="switch">'+tabs+'</div>')
+ if(!ids.length)return head+'<section class="card detail"><h2>暂无待确认的问题</h2><p>当前没有需要你确认的问题板事项。</p><button class="link" data-group="0">返回全部待办</button></section>'
+ const trail=selected===0?[['10:02','开始执行本次打包'],['10:14','进程退出，未生成目标产物'],['10:16','自动恢复已达上限，等待人工处理']]:[['09:20','提交核对材料'],['09:43','完成第 3 轮返工'],['10:07','判定未通过，等待人工确认']]
+ const available=selected===0?[0,1,2,3]:selected===1?[1,2,3]:[selected+2]
+ return head+'<div class="panes" data-open="'+open+'"><section class="card queue"><div class="listhead between"><h3>'+groups[group]+' · '+ids.length+'</h3><small>最近更新优先</small></div>'+rows+'</section>'+
+ '<section class="card detail"><button class="link" id="navback" data-back>← 返回待办</button><div class="between">'+pill(data[0],data[5])+'<small>'+data[2]+'</small></div><h2>'+data[1]+'</h2><p class="lead">'+data[10]+'</p>'+
+ '<div class="grid">'+field('处理位置',data[7])+field('责任方',data[9])+field('对象标识','<code>'+data[8]+'</code>')+field('更新时间',data[4])+'</div>'+
+ (selected<2?'<div class="section"><div class="between"><h3>处理记录</h3>'+(selected===0?'<div class="flex"><button class="link" data-page="1">定位工作流 ↗</button><button class="link" data-run="1">查看日志 ↗</button></div>':'')+'</div><ol class="trace">'+trail.map(a=>'<li><code>'+a[0]+'</code>'+a[1]+'</li>').join('')+'</ol></div>':'')+
+ '<div class="section"><h3>可用操作</h3><div class="actions">'+available.map(i=>'<button data-act="'+i+'" class="'+(i===3?'danger':(i>3?'brand':''))+'">'+actions[i][0]+'</button>').join('')+'</div><div class="note">点击查看操作影响。本次预览不会提交任何变更。</div></div></section></div>'
+}
+function graph(){
+ const a=stages[node]
+ function block(i){const b=stages[i];return '<button class="node" aria-pressed="'+(i===node)+'" data-node="'+i+'"><span class="between"><code>'+b[0]+'</code>'+pill(b[1],b[2])+'</span><b>'+b[3]+'</b><small>'+b[4]+'</small></button>'}
+ const line=flip=>'<svg class="connect" viewBox="0 0 48 180" aria-hidden="true" style="transform:scaleX('+flip+')"><path d="M0 90H24V2H48M24 90V178H48"/></svg>'
+ return intro('工作流',team+'　/　第 2 次执行','<button data-page="0">← 返回收件箱</button>')+
+ '<div class="panes graph"><section class="card"><div class="listhead"><div class="between"><h3>发布检查</h3><span class="sub">2 / 4 块已完成　·　1 处失败</span></div><div class="progress" style="margin-top:12px"><div style="width:50%"></div></div></div><div class="canvas"><div class="flow">'+block(0)+line(1)+'<div class="nodes">'+block(1)+block(2)+'</div>'+line(-1)+block(3)+'</div></div><div class="listhead sub">Windows 与 Linux 两次迭代可并行执行。选中节点可查看详情。</div></section>'+
+ '<section class="card detail">'+pill(a[1],a[2])+'<h2>'+a[3]+'</h2><p>'+a[4]+'</p><div class="grid">'+field('责任方',a[5])+field('块编号',a[0])+'</div><div class="section"><h3>执行情况</h3><p style="margin-top:8px">'+
+ ['简报已确认，两个平台可同时开始打包。','进程退出，自动恢复 11 次。请检查最后一次运行的日志。','已生成 Linux 交付包，重试其他迭代不会重跑此块。','依赖的两个迭代中，Windows 打包尚未完成。'][node]+'</p><div class="actions">'+
+ (node===3?'<button data-node="1">定位阻塞来源</button>':node===0?'<button data-node="1">查看后继块</button>':'<button class="brand" data-run="'+node+'">查看运行日志</button>')+
+ (node===1?'<button data-todo>查看失败待办</button>':'')+'</div></div></section></div>'
+}
+const logs={
+ 1:['10:14:19  INFO   Windows · build #12','10:14:20  INFO   载入已批准的工作流及本次执行配置','10:14:21  INFO   准备客户端发布文件','10:14:23  INFO   读取产物清单　release/desktop/windows/artifacts/production/2026-12/client/packages/desktop-client-win-x64/manifest.json','10:14:24  ERROR  未找到发布清单，无法完成打包','10:14:24  ERROR  process exited with code 1','10:16:03  INFO   自动恢复达到上限，等待人工处理'],
+ 2:['10:03:05  INFO   Linux · build #1','10:03:07  INFO   载入工作流及执行配置','10:03:15  INFO   读取产物清单','10:04:08  OK     已生成交付包','10:04:09  OK     process exited with code 0']}
+function logview(){
+ const a=stages[run]
+ return intro('运行日志',team+'　/　'+a[3]+'　/　'+a[5],'<button data-page="'+lastLog+'">← 返回'+(lastLog==='1'?'工作流':'收件箱')+'</button>')+
+ '<div class="card"><div class="between logbar"><div class="flex">'+pill(a[1],a[2])+'<code>RUN-'+(run===1?'012':'013')+'</code><span class="sub">合并输出</span></div><div class="flex"><input type="search" aria-label="搜索已加载行" id="filter" placeholder="筛选已加载行，如 ERROR"><small role="status" id="matches"></small><label class="flex">字号<select id="size">'+[12,13,14,16].map(n=>'<option '+(n===13?'selected':'')+'>'+n+'</option>').join('')+'</select></label><button id="wrap" aria-pressed="true">换行已开</button></div></div><pre class="wrap" tabindex="0"></pre></div><p class="note">日志为固定片段。此样稿仅演示搜索、字号、换行和运行定位。</p>'
+}
+function filter(){
+ const text=$('#filter').value.toLowerCase()
+ const lines=logs[run].map((s,i)=>s.toLowerCase().includes(text)?'<span class="n"> '+(i+1)+'　</span><span class="'+(s.includes('ERROR')?'err':s.includes(' OK ')?'ok':'')+'">'+s+'</span>':'').filter(Boolean)
+ $('#matches').textContent=lines.length+' / '+logs[run].length+' 行'
+ $('pre').innerHTML=lines.join('\n')||'没有匹配的日志'
+}
+function render(){
+ $('#path').textContent=['工作台','客户端发布验收','客户端发布验收 · '+stages[run][3]][page]
+ document.querySelectorAll('nav button').forEach((b,i)=>{if(i===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')})
+ main.innerHTML=[inbox,graph,logview][page]()
+ if(page===2){filter();$('#filter').oninput=filter;$('#size').onchange=e=>$('pre').style.fontSize=e.target.value+'px'}
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b||b.closest('dialog'))return
+ const d=b.dataset
+ if(b.closest('#density')){
+  document.body.classList.toggle('dense',b.textContent==='紧凑')
+  for(const el of $('#density').children)el.setAttribute('aria-pressed',el===b)
+  return
+ }
+ if(b.id==='wrap'){const active=$('pre').classList.toggle('wrap');b.textContent=active?'换行已开':'换行已关';b.setAttribute('aria-pressed',active);return}
+ if(d.act!==undefined){
+  const a=actions[+d.act];$('#modalTitle').textContent=a[0]+' · 操作预览'
+  $('#explain').textContent=items[selected][8]+'　'+a[1]+' 此处不会执行实际操作。'
+  $('dialog').showModal();return
+ }
+ const prev=page
+ if(d.page!==undefined){page=+d.page;if(page===1&&prev===0&&!b.closest("nav"))node=1;if(page===2){lastLog='1';run=node===2?2:1;node=run}}
+ if(d.group!==undefined){group=+d.group;selected=list(group)[0]??0;open=false}
+ if(d.row!==undefined){selected=+d.row;open=true;node=1}
+ if(d.back!==undefined)open=false
+ if(d.node!==undefined)node=+d.node
+ if(d.run!==undefined){lastLog=String(page);run=node=+d.run;page=2}
+ if(d.todo!==undefined){page=selected=group=0;open=true}
+ render()
+ let next=prev!==page?main:d.group!==undefined?$('[data-group="'+group+'"]'):page===1?$('[data-node="'+node+'"]'):$('[data-row="'+selected+'"]')
+ if(!next?.offsetWidth)next=$('#navback')||main
+ next.focus({preventScroll:true});if(prev!==page||next.id==='navback')scrollTo(0,0)
+})
+render()
+</script>
+</html>
