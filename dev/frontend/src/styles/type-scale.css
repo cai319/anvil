@@ -333,8 +333,8 @@ button.small,
   white-space: nowrap;
 }
 .wf-graph .wf-loop-progress { margin-top: auto; }
-/* 循环卡片信息密度更高：独立加高，禁止 flex 压缩文字，保证 12px+ 可读字号。 */
-.wf-graph .wf-loop-node { gap: 4px; padding: 10px 11px; }
+/* 普通循环与步骤等高。布局模型为多轮关注和阻塞信息保留额外空间。 */
+.wf-graph .wf-loop-node { gap: 3px; padding: 7px 10px; }
 .wf-graph .wf-loop-node > * { flex: 0 0 auto; }
 .wf-graph .wf-loop-node .wf-node-top {
   gap: 5px;
@@ -356,15 +356,16 @@ button.small,
   white-space: nowrap;
 }
 .wf-graph .wf-loop-node .wf-loop-title {
-  display: block;
-  font-size: 14px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-size: 13px;
   font-weight: 700;
-  line-height: 1.3;
+  line-height: 17px;
   color: var(--text-on-ink);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   overflow: hidden;
-  text-overflow: ellipsis;
-  -webkit-line-clamp: unset;
 }
 .wf-graph .wf-loop-node .wf-loop-meta,
 .wf-graph .wf-loop-node .wf-loop-attention,
@@ -372,13 +373,30 @@ button.small,
 .wf-graph .wf-loop-node .wf-loop-current {
   display: block;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 16px;
   color: var(--text-on-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.wf-graph .wf-loop-node .wf-loop-meta { color: var(--text-on-ink-muted); }
+.wf-graph .wf-loop-node .wf-loop-meta {
+  color: var(--text-on-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wf-graph .wf-loop-focus {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  line-height: 16px;
+}
+.wf-graph .wf-loop-focus strong { margin-left: auto; font-size: 12px; }
+.wf-graph .wf-loop-node .wf-loop-attention { min-width: 0; margin: 0; }
+.wf-graph .wf-loop-node .wf-loop-blocked {
+  font-weight: 700;
+  border-left: 3px solid var(--yellow);
+  padding-left: 5px;
+}
 .wf-graph .wf-loop-node .wf-loop-progress {
   height: 4px;
   margin-top: auto;
@@ -978,6 +996,15 @@ select { height: var(--control-h); }
   border-radius: 8px;
   background-color: var(--paper-3);
   background-image: none;
+}
+/* Console text stays dense on high-resolution desktops, including Windows. */
+.session .run-log,
+.role-sessions .run-log {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+  font-size: clamp(12px, 0.5vw, 13px);
+  line-height: 1.5;
+  tab-size: 4;
+  overflow-wrap: anywhere;
 }
 .role-detail-body .run-log {
   border: 1.5px solid var(--ink-900);
