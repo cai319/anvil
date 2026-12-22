@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 
 from ..api_models import ContractRouter
 from ..deps import Auth, get_db, require_human
-from ..schemas import HumanTodoDismissIn, HumanTodoResolveIn
+from ..schemas import HumanTodoDismissIn, HumanTodoRecoverIn, HumanTodoResolveIn
 from ..services.use_cases import hitl
 from .use_case_adapter import principal_of
 
@@ -36,6 +36,14 @@ def resolve_human_todo(todo_id: str, body: HumanTodoResolveIn | None = None,
     """Resolve an L3 platform-ops todo; L1/L2/L4 use their own action."""
     return hitl.resolve_human_todo(
         conn, principal_of(auth), todo_id, body)
+
+
+@router.post("/human-todos/{todo_id}/recover")
+def recover_human_todo(todo_id: str, body: HumanTodoRecoverIn,
+                       conn=Depends(get_db),
+                       auth: Auth = Depends(require_human)):
+    """对仍然有效的步骤失败待办执行一次人工恢复，返回最新待办。"""
+    return hitl.recover_human_todo(conn, principal_of(auth), todo_id, body)
 
 
 @router.post("/human-todos/{todo_id}/dismiss")

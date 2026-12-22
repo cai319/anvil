@@ -2928,6 +2928,12 @@ class HumanTodoResolveIn(ApiRequest):
     note: str | None = None
 
 
+class HumanTodoRecoverIn(ApiRequest):
+    option: Literal["retry_slice", "retry_cycle", "skip_slice", "revise_with_cindy"]
+    step_id: str = Field(min_length=1)
+    updated_at: str = Field(min_length=1)
+
+
 class HumanTodoDismissIn(ApiRequest):
     note: str | None = None
 

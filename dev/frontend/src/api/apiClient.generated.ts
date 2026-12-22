@@ -320,6 +320,7 @@ export type ApiOperationId =
   | "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post"
   | "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post"
   | "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post"
+  | "recover_human_todo_api_v1_human_todos__todo_id__recover_post"
   | "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post"
   | "register_candidate_api_v1_workflows__wid__candidates_post"
   | "register_runtime_api_v1_runtimes_post"
@@ -837,6 +838,7 @@ export interface OperationRequestBodies {
   "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post": Record<string, unknown>;
   "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": components["schemas"]["EntryMaterialDeliveryIn"];
   "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": components["schemas"]["EntryMaterialReadIn"];
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": components["schemas"]["HumanTodoRecoverIn"];
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": never;
   "register_candidate_api_v1_workflows__wid__candidates_post": Record<string, unknown>;
   "register_runtime_api_v1_runtimes_post": components["schemas"]["RuntimeIn"];
@@ -1342,6 +1344,7 @@ export interface OperationResponses {
   "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post": Record<string, unknown>;
   "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": Record<string, unknown>;
   "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": Record<string, unknown>;
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": components["schemas"]["HumanTodoOut"];
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": components["schemas"]["PacketRefreshOut"];
   "register_candidate_api_v1_workflows__wid__candidates_post": Record<string, unknown>;
   "register_runtime_api_v1_runtimes_post": components["schemas"]["RuntimeOut"];
@@ -1847,6 +1850,7 @@ export interface OperationPathParams {
   "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post": { "wid": string; };
   "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": { "sid": string; };
   "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": { "sid": string; };
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": { "todo_id": string; };
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": { "wid": string; "sid": string; };
   "register_candidate_api_v1_workflows__wid__candidates_post": { "wid": string; };
   "register_runtime_api_v1_runtimes_post": Record<string, never>;
@@ -2352,6 +2356,7 @@ export interface OperationQueryParams {
   "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post": Record<string, never>;
   "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": Record<string, never>;
   "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": Record<string, never>;
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": Record<string, never>;
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": Record<string, never>;
   "register_candidate_api_v1_workflows__wid__candidates_post": Record<string, never>;
   "register_runtime_api_v1_runtimes_post": Record<string, never>;
@@ -4745,6 +4750,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/slices/{sid}/entry-material-reads",
     tags: ["workflow"],
     summary: "Record Entry Material Read",
+    idempotency: "non_idempotent",
+  },
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": {
+    method: "post",
+    path: "/api/v1/human-todos/{todo_id}/recover",
+    tags: ["human-todos"],
+    summary: "Recover Human Todo",
     idempotency: "non_idempotent",
   },
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": {

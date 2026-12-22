@@ -110,7 +110,8 @@ class AdvancePhases:
         # or aggregated escalation + failure-closure cleanup).
         try:
             recovered = durable_recovery.scan_failed_slices(
-                conn, daemon=self._get_daemon())
+                conn, daemon=self._get_daemon(), after=getattr(self, "_recovery_cursor", None))
+            self._recovery_cursor = recovered["next_cursor"]
             if recovered.get("retried") or recovered.get("escalated"):
                 logger.info(
                     "durable recovery retried=%s escalated=%s skipped=%s",

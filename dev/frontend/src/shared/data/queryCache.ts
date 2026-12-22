@@ -208,6 +208,10 @@ export function mutationInvalidations(method: string, path: string): QueryKey[] 
     // Approving role suggestions can create/bind roles/tasks.
     add("tasks", "inbox", "roles", ...taskDetailKeys);
   }
+  if (pathname.startsWith("/human-todos/")) {
+    add("inbox");
+    if (pathname.endsWith("/recover")) add("tasks", ...taskDetailKeys);
+  }
   if (pathname.startsWith("/workflows/")) {
     add(...taskDetailKeys);
   }

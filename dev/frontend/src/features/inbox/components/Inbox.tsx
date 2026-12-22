@@ -61,7 +61,7 @@ export function Inbox() {
         className={`inbox-row ${grouped ? "is-grouped" : "is-solo"} inbox-kind-${it.kind}${expanded ? " is-expanded" : ""}`}>
         <div className="inbox-row-line1">
           <span className="badge inbox-kind-badge inbox-row-kind">
-            {INBOX_KIND_META[it.kind].label}
+            {it.id.startsWith("step_failure:") ? "步骤失败" : INBOX_KIND_META[it.kind].label}
           </span>
           <strong className="inbox-row-title" title={it.title}>
             {primaryTextOf(it)}

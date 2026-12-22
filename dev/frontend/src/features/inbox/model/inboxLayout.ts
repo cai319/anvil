@@ -198,6 +198,9 @@ export function secondaryOf(item: InboxItem): string | null {
     case "governance_block":
       return meta?.reason || null;
     case "blocker":
+      if (item.id.startsWith("step_failure:") && meta?.step_id) {
+        return [meta.step_id, meta.failure_class].filter(Boolean).join(" · ");
+      }
       return meta?.reason || meta?.failure_class || null;
     case "slice_decision":
       return meta?.group ? `分组 ${meta.group}` : null;
@@ -335,7 +338,7 @@ export function blockerCardView(item: InboxItem): BlockerCardView | null {
     resumeRuntimeId: resumeBase ? runtimeId : "",
     retryWorkflowId: canResumeAndRetry ? retryWid : "",
     retryStepId: canResumeAndRetry ? retrySid : "",
-    canDismiss: Boolean(!readOnly && meta.todo_id),
+    canDismiss: Boolean(!readOnly && meta.todo_id && meta.can_dismiss),
   };
 }
 

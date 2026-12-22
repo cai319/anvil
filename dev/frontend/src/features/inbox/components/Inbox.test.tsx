@@ -268,7 +268,36 @@ describe("Inbox controller", () => {
     expect(await screen.findByText(/步骤 V 失败/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "恢复运行时并重试" })).toBeNull();
     expect(screen.queryByRole("button", { name: "恢复运行时" })).toBeNull();
-    expect(screen.getByRole("button", { name: "关闭卡片" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "关闭卡片" })).toBeNull();
+  });
+
+  it("offers only advertised recovery operations and confirms a skip", async () => {
+    mockInbox([inboxItem({
+      id: "step_failure:W1:cycle:loop:C1", kind: "blocker",
+      meta: {
+        todo_id: "todo-v", step_id: "S3.C1.decide", todo_updated_at: "stamp",
+        recovery_options: ["retry_cycle", "skip_slice", "revise_with_cindy"],
+      },
+    })]);
+    const recover = vi.spyOn(api, "recoverHumanTodo").mockRejectedValue(
+      new ApiError("409", 409, { code: "recovery_unavailable", message: "当前步骤已结束" }),
+    );
+    dialogMocks.confirmDialog.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(<Inbox />);
+    const skip = await screen.findByRole("button", { name: "跳过该 Slice" });
+    expect(screen.getByText("步骤失败")).toBeTruthy();
+    expect(screen.getByText("S3.C1.decide")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重试整 Cycle" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "@Cindy 修订" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "关闭卡片" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试该 Slice" })).toBeNull();
+    await act(async () => { fireEvent.click(skip); });
+    expect(recover).not.toHaveBeenCalled();
+    fireEvent.click(skip);
+    expect(await screen.findByText("当前步骤已结束")).toBeTruthy();
+    expect(recover).toHaveBeenCalledWith("todo-v", {
+      option: "skip_slice", step_id: "S3.C1.decide", updated_at: "stamp",
+    });
   });
 
   it("sends rework feedback when rejecting an editable workflow draft", async () => {

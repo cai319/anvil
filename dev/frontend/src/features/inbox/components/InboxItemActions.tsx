@@ -21,6 +21,13 @@ import {
   roleBlockerText,
 } from "../model/inboxRules";
 
+const recoveryActions = {
+  retry_slice: ["重试该 Slice", "将此步骤重新排队，按依赖恢复后续步骤。"],
+  retry_cycle: ["重试整 Cycle", "只重新排队本轮失败或被驳回的步骤，已通过的步骤保留。"],
+  revise_with_cindy: ["@Cindy 修订", "向 Cindy 发送修订请求并关闭此待办。工作流仍需等待修订。"],
+  skip_slice: ["跳过该 Slice", "此步骤将标记为跳过，后续步骤可能继续执行。请确认无需此步骤的产出。"],
+} as const;
+
 export function InboxItemActions({
   item: it,
   disabled,
@@ -319,7 +326,8 @@ export function InboxItemActions({
           </>
         );
       }
-      const todoId = it.meta?.todo_id || "";
+      const { todo_id: todoId, step_id, todo_updated_at: updated_at,
+        recovery_options: options } = it.meta ?? {};
       return (
         <>
           {view?.canResumeAndRetry && (
@@ -340,6 +348,24 @@ export function InboxItemActions({
                   reason: "inbox_resume",
                 }))}>恢复运行时</button>
           )}
+          {todoId && step_id && updated_at && options?.map((option) => {
+            if (!Object.prototype.hasOwnProperty.call(recoveryActions, option)) return null;
+            const [label, description] = recoveryActions[option];
+            return (
+              <button key={option} disabled={disabled} title={description}
+                className={option === "skip_slice" ? "small danger" : "small"}
+                onClick={async () => {
+                  if (await confirmDialog({
+                    title: label, confirmLabel: label,
+                    message: [it.title, step_id, description].join("\n"),
+                  })) {
+                    await act(it.id, () => api.recoverHumanTodo(todoId, {
+                      option, step_id, updated_at,
+                    }));
+                  }
+                }}>{label}</button>
+            );
+          })}
           {todoId && view?.canDismiss && (
             <button className="small" disabled={disabled}
               onClick={() => act(it.id, () => api.dismissHumanTodo(todoId))}>关闭卡片</button>

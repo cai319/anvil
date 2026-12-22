@@ -377,3 +377,23 @@ def test_duplicate_human_retry_is_idempotent(env):
         "SELECT COUNT(*) FROM events WHERE event_type='step.retried'"
     ).fetchone()[0] == events_after_first
     assert leases.active(conn, "step", f"{wid}:{STEP}") is None
+
+
+def test_pending_human_decisions_do_not_starve_later_failures(env):
+    wf = wf_service.create_workflow(env, "T1", {"steps": [
+        {"id": step, "title": step, "role": "dev"} for step in ("A", "B", "C")]})
+    wid = wf["id"]
+    env.execute(
+        "UPDATE workflow_steps SET status='failed', failure_reason='agent_exit_1', "
+        "recovery_count=11, ended_at=? WHERE workflow_id=?", (now_iso(), wid))
+    env.commit()
+
+    first = durable_recovery.scan_failed_slices(env, limit=2)
+    assert first["escalated"] == [f"{wid}:A", f"{wid}:B"]
+    last = durable_recovery.scan_failed_slices(
+        env, limit=2, after=first["next_cursor"])
+    assert last["escalated"] == [f"{wid}:C"]
+    assert last["next_cursor"] is None
+    again = durable_recovery.scan_failed_slices(env, limit=2, after=last["next_cursor"])
+    assert again["deduped"] == first["escalated"]
+    assert len(_todos(env)) == 3

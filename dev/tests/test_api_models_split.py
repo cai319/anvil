@@ -194,7 +194,7 @@ from anvil import api_models
 # state + ledger summary (measurable coverage read model).
 # Re-captured for #468: additive GET /system/invariants with
 # InvariantAuditOut/InvariantViolationOut (read-only invariant audit).
-OPENAPI_SHA256 = "d8d9d3e92805a292b6b91a5751e65332034f8b4436bdd5e6e6c04a74829c6567"
+OPENAPI_SHA256 = "9605f8a0789a465aaeb035045ad7790e489951564155a1b70b223b404d1d8085"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -318,7 +318,8 @@ def test_response_registry_is_unchanged():
     # Recaptured for #461: POST /tasks/{tid}/clarification/questions/resolve
     # returns ClarificationStateOut (+1).
     # Recaptured for v1.87.7: removed POST /tasks/{tid}/issue-board/enable (-1).
-    assert len(api_models.RESPONSE_MODELS) == 334
+    # POST /human-todos/{todo_id}/recover uses the existing HumanTodoOut.
+    assert len(api_models.RESPONSE_MODELS) == 335
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

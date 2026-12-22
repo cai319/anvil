@@ -6,7 +6,7 @@
 
 > Generated from the live FastAPI OpenAPI document. Do not edit by hand.
 >
-> OpenAPI `3.1.0` · `Anvil` `1.89.0` · 502 operations / 430 paths / 34 tags.
+> OpenAPI `3.1.0` · `Anvil` `1.89.0` · 503 operations / 431 paths / 34 tags.
 
 Related generated docs: [Architecture](ARCHITECTURE.md) · [Modules](MODULES.md) · [Configuration](CONFIG.md)
 
@@ -30,7 +30,7 @@ All `/api/v1` endpoints accept the human session header `X-Anvil-Session` and op
 | `features` | Features（功能开关） | 3 | [api/features.md](api/features.md) |
 | `findings` | Findings（问题板） | 24 | [api/findings.md](api/findings.md) |
 | `governance` | Governance（治理与指标） | 15 | [api/governance.md](api/governance.md) |
-| `human-todos` | Human Todos（人工待办） | 5 | [api/human-todos.md](api/human-todos.md) |
+| `human-todos` | Human Todos（人工待办） | 6 | [api/human-todos.md](api/human-todos.md) |
 | `inbox` | Inbox（人类收件箱） | 2 | [api/inbox.md](api/inbox.md) |
 | `jobs` | Jobs（后台作业） | 4 | [api/jobs.md](api/jobs.md) |
 | `knowledge-repos` | Knowledge Repos（主题知识库） | 28 | [api/knowledge-repos.md](api/knowledge-repos.md) |

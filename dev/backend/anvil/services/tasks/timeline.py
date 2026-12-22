@@ -586,6 +586,7 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             clarify: bool = False,
             need_reply: bool = False,
             notify: bool = False,
+            enqueue_delivery: bool = False,
             park: bool = False,
             decision: bool = False,
             context: mention_intent.MentionContext | str | None = None,
@@ -671,7 +672,8 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
     )
     # Every mention gets a delivery row. Direct callers keep legacy behaviour
     # (visible in the agent inbox, not an outbox job -> woken); mentions.send
-    # upgrades the row to pending so the scheduler owns the wake.
+    # upgrades the row to pending. An explicit enqueue_delivery schedules
+    # the wake in the original transaction (e.g. a Cindy revision request).
     from .. import mentions as mentions_service
     activity = conn.execute(
         "SELECT id FROM activities WHERE event_id=? AND kind='mention' "
@@ -679,6 +681,7 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
     if activity is not None:
         mentions_service.record_delivery_for_activity(
             conn, int(activity["id"]), tid, target,
+            state=mentions_service.PENDING if enqueue_delivery else None,
             request_required=bool(payload.get("reply_required")
                                   or payload.get("decision_id")
                                   or need_reply),

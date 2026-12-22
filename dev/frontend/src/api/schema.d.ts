@@ -2518,6 +2518,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/human-todos/{todo_id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recover Human Todo
+         * @description 对仍然有效的步骤失败待办执行一次人工恢复，返回最新待办。
+         */
+        post: operations["recover_human_todo_api_v1_human_todos__todo_id__recover_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/human-todos/{todo_id}/dismiss": {
         parameters: {
             query?: never;
@@ -11558,6 +11578,20 @@ export interface components {
             resolved_by?: string | null;
             /** Superseded By */
             superseded_by?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** HumanTodoRecoverIn */
+        HumanTodoRecoverIn: {
+            /**
+             * Option
+             * @enum {string}
+             */
+            option: "retry_slice" | "retry_cycle" | "skip_slice" | "revise_with_cindy";
+            /** Step Id */
+            step_id: string;
+            /** Updated At */
+            updated_at: string;
         } & {
             [key: string]: unknown;
         };
@@ -26337,6 +26371,44 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["HumanTodoResolveIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HumanTodoOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recover_human_todo_api_v1_human_todos__todo_id__recover_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                todo_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HumanTodoRecoverIn"];
             };
         };
         responses: {

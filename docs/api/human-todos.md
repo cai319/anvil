@@ -8,7 +8,7 @@
 
 统一人类待办的读取、确认与解决；收件箱是人类待办的展示投影。
 
-- Operations: 5
+- Operations: 6
 
 ## Operations
 
@@ -160,6 +160,57 @@ Request body: **optional**, content type `application/json`, schema `HumanTodoDi
 
 ```json
 "string"
+```
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `HumanTodoOut`
+
+**Response example**
+
+```json
+{
+  "id": "item-1",
+  "object_type": "string",
+  "object_id": "object-1",
+  "action": "string",
+  "kind": "string",
+  "state": "string"
+}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `POST /api/v1/human-todos/{todo_id}/recover` — Recover Human Todo
+
+- Operation ID: `recover_human_todo_api_v1_human_todos__todo_id__recover_post`
+- Tags: `human-todos`
+- **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
+
+对仍然有效的步骤失败待办执行一次人工恢复，返回最新待办。
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `todo_id` | path | yes | `string` | - |
+
+#### Request
+
+Request body: **required**, content type `application/json`, schema `HumanTodoRecoverIn`
+
+**Request example**
+
+```json
+{
+  "option": "retry_slice",
+  "step_id": "step-1",
+  "updated_at": "string"
+}
 ```
 
 #### Response

@@ -21,10 +21,7 @@ from .board import (
     BoardRejectOut,
     BoardTemplateOut,
 )
-from .events import (
-    EventLedgerRowOut,
-    EventsStatsOut,
-)
+from .events import EventLedgerRowOut, EventsStatsOut
 from .findings import (
     FindingArtifactsOut,
     FindingExternalResultOut,
@@ -517,6 +514,7 @@ _register("human_todos", {
     "list_human_todos": HumanTodosOut,
     "get_human_todo": HumanTodoOut,
     "resolve_human_todo": HumanTodoOut,
+    "recover_human_todo": HumanTodoOut,
     "dismiss_human_todo": HumanTodoOut,
     "ack_human_todo": HumanTodoAckOut,
 })

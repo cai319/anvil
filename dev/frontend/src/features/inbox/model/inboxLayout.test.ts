@@ -140,7 +140,11 @@ describe("#509 blocker recovery triage", () => {
     expect(view.resumeRuntimeId).toBe("rt-1");
     expect(view.retryWorkflowId).toBe("W1");
     expect(view.retryStepId).toBe("V");
-    expect(view.canDismiss).toBe(true);
+    expect(view.canDismiss).toBe(false);
+    expect(blockerCardView(item({
+      id: "blocker:one", kind: "blocker",
+      meta: { todo_id: "one", can_dismiss: true },
+    }))!.canDismiss).toBe(true);
 
     const runtimeAvailable = item({
       id: "step_failure:W1:V",
@@ -171,7 +175,7 @@ describe("#509 blocker recovery triage", () => {
     const noCircuitView = blockerCardView(noCircuit)!;
     expect(noCircuitView.canResumeAndRetry).toBe(false);
     expect(noCircuitView.canResume).toBe(false);
-    expect(noCircuitView.canDismiss).toBe(true);
+    expect(noCircuitView.canDismiss).toBe(false);
 
     const semantic = item({
       id: "step_failure:W1:V",
