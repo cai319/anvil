@@ -92,8 +92,10 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 ### 2.1 环境要求
 
 - Python 3.11+
-- Node.js 18+（构建前端）
+- Node.js（推荐与 CI 一致的 22.x，至少 22.22.2。当前锁文件中的 jsdom 也支持 24.15.0 以上的 24.x 或 26.0.0 及以上版本）
 - 至少一个 CLI Agent：`claude` / `codex` / `gemini`
+
+已有源码环境更新到 v1.89 时，请先看[升级前端](#frontend-upgrade)。拉取代码后要同步开发依赖。
 
 ### 2.2 macOS / Linux
 
@@ -106,7 +108,7 @@ pip install -e agentcli          # Agent 子进程必须能找到 anvil
 anvil --help
 
 cd frontend
-npm install
+npm ci --include=dev
 npm run build
 cd ..
 
@@ -135,16 +137,13 @@ pip install pywin32             # Windows 进程管理必需
 pip install -e agentcli
 
 cd frontend
-npm install
+npm ci --include=dev
 npm run build
 cd ..
 
 cd backend
 python run_server.py
 ```
-
-> 升级或重新构建前端时使用 `npm run rebuild`：先清理 `dist` 与 Vite 缓存，再构建。
-> `npm run clean` 只清理项目产物，不触碰 npm 全局包缓存。
 
 初始化：
 
@@ -162,6 +161,24 @@ anvil init
 > 直跑：`/mnt` 被隐藏、`/src`/`/job` 只读、PoC 以 nobody 运行，但**不做网络隔离**，
 > 工具需在 WSL 内预装。Windows 真机 live 作业验收仍未自动化；打包版还需确认 sandbox
 > launcher 在冻结 exe 下可用。未完成 QA 前不要把 Windows 实例用于不可信代码。
+
+<a id="frontend-upgrade"></a>
+### 升级前端（macOS / Linux / Windows）
+
+**拉取新代码或切换版本后，先安装依赖，再重建。** 停止正在运行的 Vite 开发服务，从仓库根目录逐行执行。任一步失败都先排查，避免清掉上次可用的构建。
+
+```sh
+cd dev/frontend
+npm install --include=dev
+npx tsc --noEmit
+npm run rebuild
+```
+
+`npm run rebuild` 会清理 `dist` 和 `node_modules/.vite`，再执行 `tsc && vite build`。它不会补装依赖。v1.89 的类型检查覆盖测试文件，构建时也要安装开发依赖。遇到 `Cannot find module '@testing-library/react'` 或 esbuild 警告时，按[前端依赖排查](docs/troubleshooting.md#frontend-deps)处理。
+
+- **本地开发**用 `npm run dev` 重新启动 Vite，访问 5173。后端提供静态页面时，访问 7317 即可。
+- **后端代码也更新时**，按原启动方式重启后端以加载修复。先确认没有需要继续运行的 Agent。生产切换须遵守[升级与迁移要求](docs/operations.md#v189-upgrade)。
+- **浏览器仍显示旧页面时**，按 Ctrl+Shift+R（macOS 用 Cmd+Shift+R）强制刷新。
 
 ### 2.4 停止
 
@@ -831,8 +848,7 @@ cd dev
 packaging\build.bat
 ```
 
-产物在 `dev/dist/anvil-dist/`。打包前建议先执行 `cd dev/frontend && npm run rebuild`，
-确保 `dist` 与 Vite 缓存无旧版本残留；完整打包说明见
+产物在 `dev/dist/anvil-dist/`。打包前先按[升级前端](#frontend-upgrade)同步依赖并重建。完整打包说明见
 [docs/operations.md](docs/operations.md)。
 
 ## 6. 卸载与清理
@@ -911,7 +927,8 @@ Remove-Item -Recurse -Force dev\dist, dev\build -ErrorAction SilentlyContinue
 
 | 现象 | 处理 |
 |---|---|
-| 打开 7317 是 404/空白 | `cd dev/frontend && npm install && npm run rebuild`，重启后端 |
+| 打开 7317 是 404/空白 | [同步依赖并重建前端](#frontend-upgrade)，重启后端 |
+| 测试文件报找不到 `@testing-library/react` 或大量类型错误 | [检查开发依赖和旧版 node_modules](docs/troubleshooting.md#frontend-deps) |
 | rebuild 后旧页面点击无响应 | 旧标签页仍引用已删除的 hash chunk；刷新页面即可。新版会在懒加载失败时自动重载，连续失败会显示「重新加载」提示 |
 | `anvil init` 提示后端未启动 | 先启动 `python run_server.py` |
 | 运行时 `missing` | 检查 CLI 是否在 PATH；Windows 优先原生 `.exe`；重新扫描运行时 |

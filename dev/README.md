@@ -53,14 +53,19 @@ uvicorn anvil.main:app --reload --port 7317
 
 ### 前端
 
+从仓库根目录执行。若使用 worktree，先检查 `node_modules` 是否指向主工作区。共享目录时先核对两个版本的锁文件，依赖不一致时用独立目录安装，避免改动其他工作区。
+
 ```bash
 cd dev/frontend
-npm install
-npm run dev            # 开发模式
-npm run build          # 生产构建（Vite 会自动清空 dist）
-npm run clean          # 清理 dist 与 node_modules/.vite
-npm run rebuild        # clean + build，发布前推荐
+npm ci --include=dev
+npm run dev
 ```
+
+首次安装和 CI 用 `npm ci --include=dev` 按锁文件重装。已有环境更新代码时可用 `npm install --include=dev` 补齐依赖，随后按[升级前端](../README.md#frontend-upgrade)验证。开发服务器与静态构建可分别使用。
+
+- `npm run build` 执行 `tsc && vite build`。类型检查覆盖 `src` 下的测试文件。
+- `npm run clean` 清理 `dist` 和 `node_modules/.vite`。
+- `npm run rebuild` 依次执行 clean、build，依赖须提前装好。
 
 ### 同步发布版本
 
@@ -69,7 +74,7 @@ npm run rebuild        # clean + build，发布前推荐
 1. 更新 Vite 读取的 `dev/VERSION`、后端的 `dev/backend/anvil/version.py`、CLI 的 `dev/agentcli/anvil_cli/__init__.py` 和两者各自的 `pyproject.toml`。同步 `dev/frontend/package.json` 与 `package-lock.json` 的项目版本。
 2. 版本会改变 OpenAPI 的 `info.version`。在开发虚拟环境中依次运行 `python dev/scripts/sync_openapi.py` 和 `python dev/scripts/gen_api_docs.py`，核对生成的摘要、客户端与 API 参考。
 3. 更新根 README、CLI 参考和兼容性说明，新增本版发布说明。运行 `python dev/scripts/check_docs_drift.py --freeze`，确认清单仅新增本版记录，保留旧版快照。
-4. 运行 `npm --prefix dev/frontend run rebuild`、`dev/scripts/check-contracts.sh` 和 `dev/scripts/verify-acceptance.sh`。核对新安装的 `anvil --version`、`GET /api/v1/system/meta` 的 `build_version` 与 `dev/frontend/dist/version.json` 三处版本一致。
+4. 先在独立构建目录运行 `npm --prefix dev/frontend ci --include=dev`，再运行 `npm --prefix dev/frontend run rebuild`、`dev/scripts/check-contracts.sh` 和 `dev/scripts/verify-acceptance.sh`。核对新安装的 `anvil --version`、`GET /api/v1/system/meta` 的 `build_version` 与 `dev/frontend/dist/version.json` 三处版本一致。
 
 ### 测试
 
