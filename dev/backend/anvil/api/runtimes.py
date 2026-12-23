@@ -8,6 +8,7 @@ from .. import config, services
 from ..deps import Auth, get_db, require_human
 from ..schemas import RuntimeCompatibilityMatrixOut, RuntimeIn, RuntimeOut
 from ..services import compat as compat_service
+from ..services.runtime_models import model_choices
 
 from ..api_models import ContractRouter
 
@@ -87,6 +88,14 @@ def get_runtime(rid: str, conn=Depends(get_db)):
     if rt is None:
         raise HTTPException(status_code=404, detail="runtime not found")
     return rt
+
+
+@router.get("/{rid}/models", response_model=list[str])
+def list_runtime_models(rid: str, conn=Depends(get_db),
+                        auth: Auth = Depends(require_human)):
+    """仅返回所选运行时的本地模型标识，不读取远端账户。"""
+    runtime = get_runtime(rid, conn)
+    return model_choices(rid, runtime.get("capabilities") or {})
 
 
 @router.get("/{rid}/definition")

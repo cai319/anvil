@@ -54,39 +54,6 @@ function TaskDetailHeaderImpl({
           title="打开执行档案（只读快照与导出）">
           <Icon name="file-text" size={14} /> 执行档案
         </a>
-        {task.status === "in_progress" && (
-          <>
-            <button className="small" title="放弃当前认领，任务退回待启动"
-              disabled={busy}
-              onClick={() => act(() => api.unclaimTask(id))}>放弃</button>
-            <button
-              className={workflow?.status === "running" ? "small danger" : "small primary"}
-              disabled={busy}
-              title={workflow?.status === "running"
-                ? "终止当前运行中的 workflow 并提交评审"
-                : "提交任务评审"}
-              onClick={() => act(async () => {
-                if (workflow?.status === "running") {
-                  const ok = await confirmDialog({
-                    title: "终止当前 workflow 并提交评审？",
-                    message: "当前工作流仍在执行。提交评审会先终止它，"
-                      + "正在跑的步骤和 run 会被放弃。",
-                    confirmLabel: "终止并提交",
-                    danger: true,
-                  });
-                  if (!ok) return;
-                  await api.submitTask(id, { force_terminate_workflow: true });
-                  return;
-                }
-                await api.submitTask(id);
-              })}
-            >
-              {workflow?.status === "running"
-                ? "终止 workflow 并提交评审"
-                : task.assignees?.length > 0 ? "人工收口并提交评审" : "提交评审"}
-            </button>
-          </>
-        )}
         {task.status === "done" && <span className="muted small">已完成</span>}
         {task.status === "closed" && (
           <button className="small" disabled={busy}
@@ -101,48 +68,94 @@ function TaskDetailHeaderImpl({
               onClick={() => act(() => api.archiveTask(id))}>归档任务</button>
           )
         )}
-        {["todo", "in_progress", "in_review"].includes(task.status) && (
-          <button
-            className="small danger"
-            disabled={busy}
-            onClick={() => {
-              void confirmDialog({
-                title: "人工终止任务？",
-                message: "任务会进入「已终止」状态，可重新打开；运行中的进程与会话会保留。",
-                confirmLabel: "终止任务",
-                danger: true,
-              }).then((ok) => {
-                if (ok) void act(() => api.cancelTask(id));
-              });
-            }}
-          >人工终止任务</button>
+        {task.status === "in_progress" && workflow?.status !== "running" && (
+          <button className="small primary" disabled={busy}
+            onClick={() => act(() => api.submitTask(id))}>
+            {task.assignees?.length > 0 ? "人工收口并提交评审" : "提交评审"}
+          </button>
         )}
-        <button
-          className="small danger"
-          disabled={busy}
-          onClick={async () => {
-            const ok = await confirmDialog({
-              title: "删除任务？",
-              message: "会同时删除它的 runs、评论和依赖，且不可恢复。",
-              confirmLabel: "删除任务",
-              danger: true,
-            });
-            if (!ok) return;
-            setBusy(true);
-            try {
-              const job = await api.deleteTask(id, true);
-              if (job?.id && onCleanupJob) {
-                onCleanupJob(job);
-                setBusy(false);
-              } else {
-                window.location.href = "/";
-              }
-            } catch (e) {
-              setError(String(e));
-              setBusy(false);
-            }
+        <details className="task-more" key={id}
+          onPointerDown={e => {
+            if (e.target instanceof HTMLButtonElement) e.target.focus();
           }}
-        >删除任务</button>
+          onBlur={e => {
+            if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+          }}
+          onKeyDown={e => {
+            if (e.key === "Escape") {
+              e.currentTarget.open = false;
+              e.currentTarget.querySelector("summary")?.focus();
+            }
+          }}>
+          <summary>更多操作</summary>
+          <div onClick={e => {
+            if (e.target instanceof HTMLButtonElement) e.currentTarget.closest("details")!.open = false;
+          }}>
+            {task.status === "in_progress" && (
+              <>
+                <button className="small" title="放弃当前认领，任务退回待启动"
+                  disabled={busy}
+                  onClick={() => act(() => api.unclaimTask(id))}>放弃认领</button>
+                {workflow?.status === "running" && (
+                  <button className="small danger" disabled={busy}
+                    onClick={() => act(async () => {
+                      const ok = await confirmDialog({
+                        title: "终止当前工作流并提交评审？",
+                        message: "当前工作流仍在执行。提交评审会先终止它，正在执行的步骤和运行会被放弃。",
+                        confirmLabel: "终止并提交",
+                        danger: true,
+                      });
+                      if (ok) await api.submitTask(id, { force_terminate_workflow: true });
+                    })}>
+                    终止工作流并提交评审
+                  </button>
+                )}
+              </>
+            )}
+            {["todo", "in_progress", "in_review"].includes(task.status) && (
+              <button
+                className="small danger"
+                disabled={busy}
+                onClick={() => {
+                  void confirmDialog({
+                    title: "人工终止任务？",
+                    message: "任务会进入「已终止」状态，可重新打开；运行中的进程与会话会保留。",
+                    confirmLabel: "终止任务",
+                    danger: true,
+                  }).then((ok) => {
+                    if (ok) void act(() => api.cancelTask(id));
+                  });
+                }}
+              >人工终止任务</button>
+            )}
+            <button
+              className="small danger"
+              disabled={busy}
+              onClick={async () => {
+                const ok = await confirmDialog({
+                  title: "删除任务？",
+                  message: "会同时删除它的 runs、评论和依赖，且不可恢复。",
+                  confirmLabel: "删除任务",
+                  danger: true,
+                });
+                if (!ok) return;
+                setBusy(true);
+                try {
+                  const job = await api.deleteTask(id, true);
+                  if (job?.id && onCleanupJob) {
+                    onCleanupJob(job);
+                    setBusy(false);
+                  } else {
+                    window.location.href = "/";
+                  }
+                } catch (e) {
+                  setError(String(e));
+                  setBusy(false);
+                }
+              }}
+            >删除任务</button>
+          </div>
+        </details>
       </div>
     </div>
 

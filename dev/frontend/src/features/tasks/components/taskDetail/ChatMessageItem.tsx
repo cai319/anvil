@@ -15,6 +15,26 @@ import {
 import { HumanReplyBox } from "./HumanReplyBox";
 import type { TaskDetailModel } from "../../hooks/useTaskDetailData";
 
+// Only fold an explicitly delimited appendix. Never guess from message length or keywords.
+function roleMessage(text: string, tokens: Map<string, string>) {
+  const start = "\n【技术细节】\n";
+  const end = "\n【/技术细节】";
+  const content = text.replace(/\r\n/g, "\n").trimEnd();
+  const index = content.indexOf(start);
+  if (index > 0 && content.endsWith(end) && content.indexOf(end) === content.length - end.length
+      && content.lastIndexOf(start) === index) {
+    const body = content.slice(0, index).trimEnd();
+    const extra = content.slice(index + start.length, -end.length).trim();
+    if (body && extra) return <>{renderMentionText(body, tokens)}
+      <details className="thread-appendix">
+        <summary>技术细节</summary>
+        {renderMentionText(extra, tokens)}
+      </details>
+    </>;
+  }
+  return renderMentionText(text, tokens);
+}
+
 export function ChatMessageItem({
   model,
   ev,
@@ -115,8 +135,8 @@ export function ChatMessageItem({
           {d.mention === "human" && !replyRequired
             && !systemLabel && role !== "human" && (
             <span className="thread-notify-badge"
-              title="默认仅通知，不需要回复；如需回复请在下方输入框 @ 该角色">
-              仅通知
+              title="这条消息无需文字回复。涉及审批时，请在对应的待办卡片上处理。">
+              无需文字回复
             </span>
           )}
         </div>
@@ -185,12 +205,9 @@ export function ChatMessageItem({
                     {" "}
                   </>
                 )}
-                {renderMentionText(
-                  decisionCard
-                    ? decisionCard.text
-                    : clarifyParsed ? clarifyParsed.text
-                      : stripSliceCriteria(d.text),
-                  roleTokens)}
+                {d.mention === "human" && !isHuman && !replyRequired && !decisionCard && !clarifyParsed && !d.invalidQuestion
+                  ? roleMessage(stripSliceCriteria(d.text), roleTokens)
+                  : renderMentionText(decisionCard?.text ?? clarifyParsed?.text ?? stripSliceCriteria(d.text), roleTokens)}
               </>
             )
           ) : systemNotice?.kind === "tagged" ? (
@@ -198,6 +215,8 @@ export function ChatMessageItem({
               <span className="thread-notice-tag">[{systemNotice.tag}]</span>{" "}
               {renderMentionText(systemNotice.body, roleTokens)}
             </>
+          ) : !isHuman && ev.kind === "comment" ? (
+            roleMessage(noteText, roleTokens)
           ) : (
             renderMentionText(noteText, roleTokens)
           )}

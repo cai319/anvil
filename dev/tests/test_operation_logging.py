@@ -36,6 +36,7 @@ def test_setup_logging_writes_utf8_file(tmp_path):
         assert path.exists()
         assert "hello-日志" in path.read_text(encoding="utf-8")
     finally:
+        logging_setup.diagnostics.close_archive()
         for handler in list(root.handlers):
             if handler not in old_handlers:
                 root.removeHandler(handler)

@@ -297,6 +297,24 @@ const SCOPES: { key: Scope; label: string }[] = [
   { key: "stats", label: "效果评估" },
 ];
 
+function ProposalSummary({ value }: { value: unknown }) {
+  const obj = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const edits: unknown[] = Array.isArray(obj.edits) ? obj.edits : [value];
+  return <>
+    {edits.map((edit, index) => {
+      const item = edit && typeof edit === "object" ? edit as Record<string, unknown> : {};
+      const text = [item.content_md, item.content, item.text, item.value, edit].find(v => typeof v === "string");
+      const action = item.operator === "append_principle" ? "新增原则" : String(item.operator || "调整");
+      return <div className="proposal-change" key={index}>
+        <strong>{action} {String(item.target ?? "")}</strong>
+        {typeof text === "string" && <p>{text}</p>}
+        {item.tier === "human_approval" && <span className="muted">需要人工批准</span>}
+      </div>;
+    })}
+    <details><summary>完整变更数据</summary><pre className="run-log">{JSON.stringify(value, null, 2)}</pre></details>
+  </>;
+}
+
 export function Knowledge() {
   const [scope, setScope] = useState<Scope>("channel");
   // 页签徽标只依赖一次摘要请求；隐藏页签不再挂载，因此不会发请求或轮询。
@@ -565,7 +583,9 @@ export function Knowledge() {
   const filteredApproved = approved.filter(matchesQuery);
   const sharedHealth = lessonHealth?.repos.find((item) => item.repo === "shared");
   const pendingProposals = countPendingProposals(proposals);
-  const proposalPage = headWindow(proposals, proposalLimit);
+  const [proposalFilter, setProposalFilter] = useState("pending");
+  const filteredProposals = proposals.filter(p => (p.status === "pending") === (proposalFilter === "pending"));
+  const proposalPage = headWindow(filteredProposals, proposalLimit);
 
   const tabCount = (key: Scope): number | undefined => {
     if (key === "channel") return counts.channel;
@@ -719,18 +739,24 @@ export function Knowledge() {
           <div>
             <div className="knowledge-scope-toolbar">
               <span className="muted">
-                共 {proposals.length} 条 · {pendingProposals} 条待审
+                在这里跨角色审核经验转化出的行为调整。批准后应用到对应角色，已回滚的变更仅供查阅。
               </span>
             </div>
-            <ul className="drafts">
-              {proposals.length === 0 && <li className="muted">暂无提案 —— Agent 可用 `anvil self propose` 提交。</li>}
+            <div className="tabs">
+              <button className={proposalFilter === "pending" ? "active" : ""} aria-pressed={proposalFilter === "pending"}
+                onClick={() => setProposalFilter("pending")}>待审核 {pendingProposals}</button>
+              <button className={proposalFilter === "history" ? "active" : ""} aria-pressed={proposalFilter === "history"}
+                onClick={() => setProposalFilter("history")}>处理历史 {proposals.length - pendingProposals}</button>
+            </div>
+            <ul className="drafts proposal-list">
+              {!filteredProposals.length && <li className="muted">{proposalFilter === "pending" ? "暂无待审核的角色变更" : "暂无处理记录"}</li>}
               {proposalPage.visible.map((p) => (
                 <li key={p.id}>
                   <strong>{p.role_slug}</strong> · <span className="mono">{p.field}</span>{" "}
                   <span className={`status status-${p.status === "pending" ? "in_review" : p.status === "approved" ? "done" : "closed"}`}>
-                    {p.status}
+                    {({ pending: "待审核", approved: "已批准", rolled_back: "已回滚", rejected: "已拒绝", applied: "已应用" } as Record<string, string>)[p.status] ?? p.status}
                   </span>
-                  <pre className="run-log">{JSON.stringify(p.proposed, null, 2)}</pre>
+                  <ProposalSummary value={p.proposed} />
                   {p.rationale && <div className="muted">依据：{p.rationale}</div>}
                   {p.risk && <div className="muted">风险：{p.risk}</div>}
                   {p.status === "pending" && (
@@ -745,7 +771,7 @@ export function Knowledge() {
                 <li>
                   <button type="button" className="small"
                     onClick={() => setProposalLimit(growWindowLimit(
-                      proposalLimit, proposals.length, DEFAULT_LIST_STEP))}>
+                      proposalLimit, filteredProposals.length, DEFAULT_LIST_STEP))}>
                     显示更多 {proposalPage.hidden} 条
                   </button>
                 </li>

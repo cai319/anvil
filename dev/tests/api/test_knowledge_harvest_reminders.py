@@ -107,6 +107,11 @@ async def test_feature_flag_disables_harvest_reminder(client, monkeypatch):
 async def test_done_task_fires_cindy_harvest_once(client, app):
     await _create_task(client, "T-HARVEST-DONE")
     await _land_workflow(client, "T-HARVEST-DONE")
+    pending = await _harvest_reminders(client, "T-HARVEST-DONE")
+    rid = pending[0]["id"]
+    early = await client.post(f"{API}/reminders/{rid}/fire-now", headers=human_headers())
+    assert early.status_code == 409
+    assert len(await _harvest_reminders(client, "T-HARVEST-DONE")) == 1
     await _mark_done(app, "T-HARVEST-DONE")
 
     assert (await client.post(f"{API}/control/tick",
@@ -117,6 +122,7 @@ async def test_done_task_fires_cindy_harvest_once(client, app):
     assert len(harvest) == 1
     assert "T-HARVEST-DONE" in harvest[0]["prompt"]
 
+    assert await _harvest_reminders(client, "T-HARVEST-DONE") == []
     # 已触发后不重复建 run
     assert (await client.post(f"{API}/control/tick",
                               headers=human_headers())).status_code == 200

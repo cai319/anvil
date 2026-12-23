@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { Hint } from "../shared/ui/Hint";
+import { useEffect, useRef, useState } from "react";
 import { api, type SandboxSelfCheck, type SandboxStatus } from "../app/api";
 import { parseHitlMetrics, type HitlMetrics } from "../shared/api/governance";
 import { formatDateTime } from "../shared/ui/time";
@@ -6,6 +7,15 @@ import { InlineNotice, LoadingState, PageHeader } from "../shared/ui/ui";
 import { confirmDialog } from "../shared/ui/dialogs";
 import { useLiveRefresh } from "../shared/live/useLiveRefresh";
 import { queries } from "../app/queries";
+
+const repairs = [
+  ["expired_role_tokens", "expired_tokens", "过期角色令牌", "清理过期令牌", "删除已过期的角色登录凭据。不会退出人工账号，也不影响有效会话。"],
+  ["stale_runs", "stale_runs", "陈旧运行", "放弃陈旧运行", "将仍未结束的陈旧运行标记为已放弃，不会自动重试。默认跳过等待人工处理的运行。"],
+  ["stale_workflows", "stale_workflows", "陈旧工作流", "终止陈旧工作流", "终止仍在运行的陈旧工作流，关联任务可能一并关闭。默认跳过等待人工处理的工作流，请先核实进度。"],
+  ["legacy_context_slots", "legacy_context_slots", "旧上下文槽", "清理旧上下文槽", "删除只保留旧步骤标识、没有有效步骤 ID 的角色会话关联。之后无法通过这些关联续接上下文。"],
+  ["state_drift", "state_drift", "状态漂移", "修复状态漂移", "重新核对运行结果和调度状态，推进尚未同步的工作流，可能触发后续步骤。"],
+  ["missing_or_disabled_runtimes", "", "缺失或停用的运行时", "查看运行时", "此项只报告异常。前往运行时页面检查安装路径和可用状态，修复后再回来核对。"],
+] as const;
 
 interface AuditRow {
   created_at: string;
@@ -17,6 +27,12 @@ interface AuditRow {
 
 function auditAction(row: AuditRow): string {
   const payload = row.payload || {};
+  if (row.action === "reminder.retired") return "归档已触发的一次性提醒";
+  if (row.action === "reminder.daily_review_skipped") return "跳过每日复盘";
+  if (row.action === "reminder") {
+    const source = payload.source === "manual" ? "手动" : payload.source === "scheduled" ? "自动" : "";
+    return source + "触发提醒" + (payload.removed ? " · 已删除一次性计划" : "");
+  }
   if (row.action === "feature.toggle") {
     return `功能开关 ${String(payload.key ?? "")} → ${payload.value ? "开启" : "关闭"}`;
   }
@@ -76,20 +92,42 @@ export function Governance() {
   const [notice, setNotice] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
+  const areas = [
+    ["health", "人工待办"], ["budget", "并发与用量"], ["sandbox", "执行沙箱"],
+    ["repair", "运行态对账"], ["audit", "审计日志"],
+  ];
+  const [area, setArea] = useState(() => {
+    const initial = new URLSearchParams(window.location.search).get("tab");
+    return areas.find(([key]) => key === initial)?.[0] ?? "health";
+  });
+  const editing = useRef(false);
+  const [auditFilter, setAuditFilter] = useState(() =>
+    new URLSearchParams(window.location.search).get("action") === "reminder" ? "reminder" : "");
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditRevision, setAuditRevision] = useState(0);
+  useEffect(() => {
+    if (area !== "audit") return;
+    let active = true;
+    setAuditBusy(true);
+    api.listAudit(auditFilter ? { action: auditFilter } : undefined).then(rows => { if (active) setAudit(rows as AuditRow[]); })
+      .catch(e => { if (active) setError(String(e)); })
+      .finally(() => { if (active) setAuditBusy(false); });
+    return () => { active = false; };
+  }, [area, auditRevision, auditFilter]);
+
   const refresh = async () => {
     try {
-      const [f, b, a, t, s, r, h] = await Promise.all([
-        queries.freeze(), api.getBudget(), api.listAudit(), queries.tokens(),
+      const [f, b, t, s, r, h] = await Promise.all([
+        queries.freeze(), api.getBudget(), queries.tokens(),
         api.getSandboxStatus(), api.getReconcile(), api.getHitlMetrics(),
       ]);
       setFrozen(f.frozen);
-      setAudit(a as AuditRow[]);
       setTokens(t as TokenSummary);
       setSandbox(s);
       setReconcile(r);
       setHitl(parseHitlMetrics(h));
       const bb = b as BudgetInfo;
-      setLimits({
+      if (!editing.current) setLimits({
         max_parallel_system: bb.max_parallel_system ?? 6,
         max_parallel_runtime: bb.max_parallel_runtime ?? 4,
         daily_token_budget: bb.daily_token_budget == null ? "" : String(bb.daily_token_budget),
@@ -107,6 +145,7 @@ export function Governance() {
         max_parallel_runtime: Number(limits.max_parallel_runtime),
         daily_token_budget: limits.daily_token_budget,
       });
+      editing.current = false;
       setNotice("并行与预算设置已保存。");
       await refresh();
     } catch (e) {
@@ -134,10 +173,10 @@ export function Governance() {
     }
   };
 
-  const repair = async (action: string, label: string) => {
+  const repair = async (action: string, label: string, help: string) => {
     const ok = await confirmDialog({
       title: `执行对账修复：${label}？`,
-      message: "这是人工授权操作，会修改运行态并写入审计。只应清理已确认陈旧/过期的条目。",
+      message: help + " 本次操作将写入审计日志。",
       confirmLabel: "执行修复",
     });
     if (!ok) return;
@@ -176,9 +215,19 @@ export function Governance() {
         )}
       </div>
 
-      <section className="governance-limits hitl-health">
+      <nav className="tabs" aria-label="治理分区">
+        {areas.map(([key, title]) => <button key={key} className={key === area ? "active" : ""}
+          aria-pressed={key === area} onClick={() => {
+            setArea(key);
+            const url = new URL(window.location.href);
+            url.searchParams.set("tab", key);
+            window.history.replaceState(window.history.state, "", url);
+          }}>{title}</button>)}
+      </nav>
+
+      {area === "health" && (<section className="governance-limits hitl-health">
         <div className="governance-panel-head">
-          <h2>HITL 健康</h2>
+          <h2>人工待办与响应情况</h2>
           {hitl && (
             <span className="muted">
               L1 {hitl.metrics.open.by_kind.l1_gate ?? 0} ·
@@ -190,16 +239,17 @@ export function Governance() {
         </div>
         {hitl ? (
           <>
-            <p className="muted">
-              待办 {hitl.metrics.open.total}（阻塞 {hitl.metrics.open.blocking}）·
-              SLA 超时 {hitl.metrics.sla.overdue}/{hitl.metrics.sla.due}
-              （{pct(hitl.metrics.sla.rate)}）·
-              重复 {pct(hitl.metrics.duplicate.rate)} ·
-              孤儿 {pct(hitl.metrics.orphan.rate)} ·
-              自治 {pct(hitl.metrics.autonomy.rate)} ·
-              噪音 {pct(hitl.metrics.noise.rate)} ·
-              L3 转嫁 {pct(hitl.metrics.transfer.rate)}
-            </p>
+            <dl className="health-strip">
+              <div><dt>待处理</dt><dd>{hitl.metrics.open.total}</dd></div>
+              <div><dt>阻塞</dt><dd>{hitl.metrics.open.blocking}</dd></div>
+              <div><dt>SLA 超时</dt><dd>{hitl.metrics.sla.overdue} / {hitl.metrics.sla.due}</dd></div>
+              <div><dt>自治率</dt><dd>{pct(hitl.metrics.autonomy.rate)}</dd></div>
+              <div><dt>噪音占比</dt><dd>{pct(hitl.metrics.noise.rate)}</dd></div>
+            </dl>
+            <details className="health-detail">
+              <summary>查看分布与噪音来源</summary>
+              <p>超时率 {pct(hitl.metrics.sla.rate)} · 重复 {pct(hitl.metrics.duplicate.rate)} ·
+                孤儿 {pct(hitl.metrics.orphan.rate)} · L3 转嫁 {pct(hitl.metrics.transfer.rate)}</p>
             {hitl.noise.by_producer.length > 0 && (
               <p className="muted">
                 噪音来源：
@@ -208,6 +258,7 @@ export function Governance() {
                   .join(" · ")}
               </p>
             )}
+            </details>
             <div className="table-scroll governance-table-scroll">
               <table className="records board">
                 <thead>
@@ -233,10 +284,10 @@ export function Governance() {
         ) : (
           <p className="muted">加载中…</p>
         )}
-      </section>
+      </section>)}
 
-      <section className="governance-limits">
-        <h2>闸门上限</h2>
+      {area === "budget" && (<section onChange={() => { editing.current = true; }} className="governance-limits">
+        <h2>并发上限与每日预算</h2>
         <div className="toolbar">
           <label>系统并发
             <input
@@ -262,9 +313,9 @@ export function Governance() {
           </label>
           <button onClick={saveLimits}>保存</button>
         </div>
-      </section>
+      </section>)}
 
-      <section className="governance-limits sandbox-status-panel">
+      {area === "sandbox" && (<section className="governance-limits sandbox-status-panel">
         <h2>执行沙箱</h2>
         {sandbox ? (
           <>
@@ -346,9 +397,9 @@ export function Governance() {
         ) : (
           <p className="muted">加载中…</p>
         )}
-      </section>
+      </section>)}
 
-      <section className="governance-limits">
+      {area === "repair" && (<section className="governance-limits">
         <div className="governance-panel-head">
           <h2>运行态对账</h2>
           <span className={reconcile?.ok ? "muted" : "error"}>
@@ -356,63 +407,31 @@ export function Governance() {
           </span>
         </div>
         {reconcile && (
-          <>
-            <p className="muted">
-              过期角色 token {reconcile.counts.expired_role_tokens ?? 0} ·
-              陈旧 run {reconcile.counts.stale_runs ?? 0} ·
-              陈旧 workflow {reconcile.counts.stale_workflows ?? 0} ·
-              旧上下文槽 {reconcile.counts.legacy_context_slots ?? 0} ·
-              状态漂移 {reconcile.counts.state_drift ?? 0} ·
-              缺失/禁用 runtime {reconcile.counts.missing_or_disabled_runtimes ?? 0}
-            </p>
-            <div className="toolbar">
-              <button
-                disabled={repairing !== null
-                  || (reconcile.counts.expired_role_tokens ?? 0) === 0}
-                onClick={() => repair("expired_tokens", "过期角色 token")}
-              >
-                {repairing === "expired_tokens" ? "处理中…" : "清理过期 token"}
-              </button>
-              <button
-                disabled={repairing !== null
-                  || (reconcile.counts.stale_runs ?? 0) === 0}
-                onClick={() => repair("stale_runs", "陈旧 run")}
-              >
-                {repairing === "stale_runs" ? "处理中…" : "放弃陈旧 run"}
-              </button>
-              <button
-                disabled={repairing !== null
-                  || (reconcile.counts.stale_workflows ?? 0) === 0}
-                onClick={() => repair("stale_workflows", "陈旧 workflow")}
-              >
-                {repairing === "stale_workflows" ? "处理中…" : "终止陈旧 workflow"}
-              </button>
-              <button
-                disabled={repairing !== null
-                  || (reconcile.counts.legacy_context_slots ?? 0) === 0}
-                onClick={() => repair("legacy_context_slots", "旧上下文槽")}
-              >
-                {repairing === "legacy_context_slots" ? "处理中…" : "清理旧上下文槽"}
-              </button>
-              <button
-                disabled={repairing !== null
-                  || (reconcile.counts.state_drift ?? 0) === 0}
-                onClick={() => repair("state_drift", "状态漂移")}
-              >
-                {repairing === "state_drift" ? "处理中…" : "修复状态漂移"}
-              </button>
-            </div>
-            {(reconcile.counts.missing_or_disabled_runtimes ?? 0) > 0 && (
-              <p className="error">
-                缺失/禁用 runtime 只报告：请先补装/启用运行时，再重新对账。
-              </p>
-            )}
-          </>
+          <ul className="repair-items">
+            {repairs.map(([key, action, label, button, help]) => {
+              const count = reconcile.counts[key] ?? 0;
+              return (
+                <li key={key}>
+                  <span>{label} <Hint text={help} /></span>
+                  <strong className={count ? "error" : "muted"}>{count}</strong>
+                  <span className="repair-action">
+                    <span className="repair-help" id={key + "-help"}>{help}</span>
+                    {action ? (
+                      <button aria-describedby={key + "-help"} disabled={repairing !== null || !count}
+                        onClick={() => repair(action, label, help)}>
+                        {repairing === action ? "处理中…" : button}
+                      </button>
+                    ) : <a aria-describedby={key + "-help"} href="/runtimes">{button} ↗</a>}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
         )}
-      </section>
+      </section>)}
 
-      <div className="governance-panels">
-        <section className="governance-panel">
+      <>
+        {area === "budget" && (<section className="governance-panel">
           <div className="governance-panel-head">
             <h2>Token 消耗分解</h2>
             <span className="muted">总 {fmt(tokens?.total_tokens ?? 0)} tokens</span>
@@ -441,12 +460,19 @@ export function Governance() {
               </tbody>
             </table>
           </div>
-        </section>
+        </section>)}
 
-        <section className="governance-panel">
+        {area === "audit" && (<section className="governance-panel">
           <div className="governance-panel-head">
             <h2>审计日志</h2>
-            <span className="muted">{audit.length} 条</span>
+            <select aria-label="审计动作" value={auditFilter} style={{ width: "auto" }}
+              onChange={e => { setAudit([]); setAuditFilter(e.target.value); }}>
+              <option value="">全部动作</option>
+              <option value="reminder">提醒触发</option>
+              <option value="reminder.daily_review_skipped">复盘跳过</option>
+              <option value="reminder.retired">历史提醒归档</option>
+            </select>
+            <span className="muted">{audit.length} 条　<button className="small" disabled={auditBusy} onClick={() => setAuditRevision(v => v + 1)}>刷新</button></span>
           </div>
           <div className="table-scroll governance-table-scroll">
             <table className="records board">
@@ -455,7 +481,7 @@ export function Governance() {
               </thead>
               <tbody>
                 {audit.length === 0 && (
-                  !loaded ? (
+                  auditBusy ? (
                     <tr><td colSpan={4}><LoadingState label="正在加载审计记录…" /></td></tr>
                   ) : (
                     <tr><td colSpan={4} className="muted">暂无审计记录 —— 有认领/提交/评审等操作后这里会显示。</td></tr>
@@ -466,14 +492,23 @@ export function Governance() {
                     <td data-label="时间" className="mono">{formatDateTime(a.created_at)}</td>
                     <td data-label="角色">{a.role_slug ?? "—"}</td>
                     <td data-label="任务">{a.task_id ?? "—"}</td>
-                    <td data-label="动作" title={JSON.stringify(a.payload || {})}>{auditAction(a)}</td>
+                    <td data-label="动作">
+                      {a.action.startsWith("reminder") && a.payload?.reminder_id ? (
+                        <details>
+                          <summary>{auditAction(a)}</summary>
+                          提醒 · {String(a.payload.reminder_id)}
+                          {a.payload.run_id ? <div>运行 · <a href={"/runs/" + encodeURIComponent(String(a.payload.run_id))}>{String(a.payload.run_id)}</a></div> : null}
+                          {a.payload.reason ? <div>原因 · {String(a.payload.reason)}</div> : null}
+                        </details>
+                      ) : <span title={JSON.stringify(a.payload || {})}>{auditAction(a)}</span>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </section>
-      </div>
+        </section>)}
+      </>
     </div>
   );
 }

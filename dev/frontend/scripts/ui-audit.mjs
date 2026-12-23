@@ -12,6 +12,7 @@
  * Options:
  *   --base <url>       Frontend origin (default http://127.0.0.1:5173)
  *   --token <token>    Human session token (default $ANVIL_TOKEN or ../../data/auth-token)
+ *   --appearance <c|d>  Choose compact style in Settings and check persistence
  *   --widths <list>    Comma separated widths (default 1920,2560,3840 at 16:9)
  *   --routes <list>    Comma separated paths (default: full route set)
  *   --screenshots      Also save PNGs under .audit/screenshots
@@ -20,7 +21,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,7 +35,7 @@ const OUT_DIR = join(FRONTEND, ".audit");
 
 const DEFAULT_ROUTES = [
   "/", "/inbox", "/activity", "/templates", "/channels", "/roles",
-  "/runtimes", "/knowledge", "/reminders", "/tooling", "/governance",
+  "/runtimes", "/knowledge", "/reminders", "/tooling", "/tooling?tab=flags", "/governance",
 ];
 const DEFAULT_WIDTHS = [1920, 2560, 3840];
 
@@ -42,6 +43,7 @@ function parseArgs(argv) {
   const args = {
     base: "http://127.0.0.1:5173",
     widths: DEFAULT_WIDTHS,
+    appearance: null,
     routes: null,
     snapshot: null,
     compare: null,
@@ -52,6 +54,10 @@ function parseArgs(argv) {
     const a = argv[i];
     const next = () => argv[++i];
     if (a === "--base") args.base = next();
+    else if (a === "--appearance") {
+      args.appearance = next();
+      if (!["c", "d"].includes(args.appearance)) throw new Error("Expected --appearance c or d");
+    }
     else if (a === "--token") args.token = next();
     else if (a === "--widths") args.widths = next().split(",").map(Number).filter(Boolean);
     else if (a === "--routes") args.routes = next().split(",").map((s) => s.trim()).filter(Boolean);
@@ -60,7 +66,7 @@ function parseArgs(argv) {
     else if (a === "--screenshots") args.screenshots = true;
     else if (a === "--checks") args.checks = true;
     else if (a === "--help" || a === "-h") {
-      console.log("Usage: node scripts/ui-audit.mjs [--snapshot FILE | --compare FILE | --checks] [--base URL] [--widths 390,768,...] [--screenshots]");
+      console.log("Usage: node scripts/ui-audit.mjs [--snapshot FILE | --compare FILE | --checks] [--base URL] [--widths 390,768,...] [--appearance c|d] [--screenshots]");
       process.exit(0);
     } else {
       console.error(`Unknown argument: ${a}`);
@@ -85,7 +91,7 @@ function findChrome() {
 async function readToken(args) {
   if (args.token) return args.token;
   if (process.env.ANVIL_TOKEN) return process.env.ANVIL_TOKEN;
-  const p = join(PROJECT, "data/auth-token");
+  const p = join(process.env.ANVIL_DATA_DIR || join(PROJECT, "data"), "auth-token");
   if (existsSync(p)) return (await readFile(p, "utf8")).trim();
   return null;
 }
@@ -371,9 +377,24 @@ async function runAudit(args) {
     await cdp.send("Page.reload", { ignoreCache: true });
     await settle(cdp, 800);
 
+    if (args.appearance) {
+      await evaluate(cdp, "document.querySelector('.settings-trigger').click()");
+      await evaluate(cdp, `document.querySelector('.appearance-settings input[value="${args.appearance}"]').click()`);
+      await settle(cdp, 150);
+      if (args.screenshots) {
+        const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+        await mkdir(join(OUT_DIR, "screenshots"), { recursive: true });
+        await writeFile(join(OUT_DIR, "screenshots", "settings-" + args.appearance + ".png"), Buffer.from(shot.data, "base64"));
+      }
+      await evaluate(cdp, "document.querySelector('.appearance-settings .primary').click()");
+      await cdp.send("Page.reload", { ignoreCache: true });
+      await settle(cdp, 800);
+      const persisted = await evaluate(cdp, "document.querySelector('.app-shell')?.dataset.appearance");
+      if (persisted !== args.appearance) throw new Error("Appearance did not persist");
+    }
     for (const width of args.widths) {
       await cdp.send("Emulation.setDeviceMetricsOverride", {
-        width, height: width >= 1280 ? Math.round(width * 9 / 16) : 900,
+        width, height: width === 1295 || width === 1796 ? 1195 : width >= 1280 ? Math.round(width * 9 / 16) : 900,
         deviceScaleFactor: 1, mobile: width < 600,
       });
       for (const route of routes) {
@@ -400,12 +421,42 @@ async function runAudit(args) {
           await new Promise((resolve) => setTimeout(resolve, 250));
         }
         const metrics = await evaluate(cdp, METRICS_EXPR);
+        if (args.appearance && metrics.shellReady) {
+          // Verify the actual painted surfaces. A later page rule may mask the theme.
+          const mismatches = await evaluate(cdp, `(() => {
+            const dark = document.querySelector(".app-shell").dataset.appearance === "d";
+            const paper = "rgb(255, 245, 223)";
+            const surfaces = {
+              "main": dark ? "rgb(20, 19, 26)" : "rgb(247, 239, 227)",
+              ".task-page .task-main, .roles-page .roles-detail": paper,
+              ".ops-summary, .ops-help, .ops-search": paper,
+            };
+            return Object.entries(surfaces).flatMap(([selector, expected]) =>
+              Array.from(document.querySelectorAll(selector)).filter(el => el.offsetWidth)
+                .map(el => getComputedStyle(el).backgroundColor)
+                .filter(value => value !== expected).map(value => ({ selector, expected, value })));
+          })()`);
+          if (mismatches.length) throw new Error(route + " palette mismatch " + JSON.stringify(mismatches));
+        }
+        if (args.appearance && route === "/") {
+          const state = await evaluate(cdp, `(() => {
+            const avatars = Array.from(document.querySelectorAll(".role-avatar[data-role-tone]"));
+            return {
+              layout: document.querySelector(".lobby-page")?.dataset.layout,
+              shadow: avatars.some(el => getComputedStyle(el).boxShadow !== "none"),
+              clear: avatars.some(el => getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)"),
+              names: !!document.querySelector(".ledger-roles .ledger-person")
+            };
+          })()`);
+          if (state.layout !== (args.appearance === "d" ? "board" : "ledger") ||
+              state.shadow || state.clear || state.names) throw new Error("Unexpected lobby " + JSON.stringify(state));
+        }
         results.push({ width, route, metrics });
         if (args.screenshots) {
           const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
           const dir = join(OUT_DIR, "screenshots");
           await mkdir(dir, { recursive: true });
-          const name = `${width}-${route.replace(/[^a-z0-9]+/gi, "_") || "root"}.png`;
+          const name = `${args.appearance ? args.appearance + "-" : ""}${width}-${route.replace(/[^a-z0-9]+/gi, "_") || "root"}.png`;
           await writeFile(join(dir, name), Buffer.from(shot.data, "base64"));
           // Capture content below tall task headers and template toolbars.
           const focused = await evaluate(cdp, `(() => {
@@ -479,9 +530,7 @@ function selectorsOf(css) {
 }
 
 async function staticChecks() {
-  const files = ["tokens.css", "base.css", "pages.css", "components.css",
-    "components-detail.css", "layout.css", "type-scale.css", "type-scale-panels.css",
-    "knowledge-detail.css", "finding-detail.css", "inbox.css", "refresh.css"];
+  const files = (await readdir(STYLES)).filter((name) => name.endsWith(".css")).sort();
   const report = { files: {}, totals: { hex: 0, rgba: 0, important: 0, unlayered: [] }, breakpoints: new Set(), duplicates: {} };
   const selectorMap = new Map();
 
@@ -548,14 +597,14 @@ async function main() {
   if (args.snapshot) {
     console.log(`Snapshotting ${args.base} ...`);
     const report = await runAudit(args);
-    await writeFile(join(FRONTEND, args.snapshot), JSON.stringify(report, null, 2));
+    await writeFile(resolve(FRONTEND, args.snapshot), JSON.stringify(report, null, 2));
     console.log(`Wrote ${args.snapshot} (${report.results.length} page/width samples)`);
     await staticChecks();
     return;
   }
 
   if (args.compare) {
-    const before = JSON.parse(await readFile(join(FRONTEND, args.compare), "utf8"));
+    const before = JSON.parse(await readFile(resolve(FRONTEND, args.compare), "utf8"));
     const after = await runAudit(args);
     const diffs = diffReports(before, after);
     if (diffs.length === 0) console.log("No computed-style/metric differences.");

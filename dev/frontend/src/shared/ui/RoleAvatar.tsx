@@ -10,7 +10,7 @@ type Props = {
   color?: string | null;
   size?: number;
   className?: string;
-  /** 五色状态 tone；由 CSS 映射为头像阴影颜色。 */
+  /** 五色状态 tone；由 CSS 映射为头像背景色。 */
   tone?: StatusTone;
   /** 兼容旧调用的状态字符串；新代码应使用 tone。 */
   status?: string;
@@ -67,8 +67,8 @@ export function RoleAvatar({
       className={`role-avatar ${className}`}
       style={{
         ...sizing,
-        background: color || avatarColor(slug),
-        fontSize: `var(--avatar-font, ${Math.max(10, Math.round(size * 0.4))}px)`,
+        background: resolvedTone ? undefined : color || avatarColor(slug),
+        fontSize: `var(--avatar-font, ${Math.max(12, Math.round(size * 0.4))}px)`,
       }}
       data-role-tone={resolvedTone}
       {...a11y}

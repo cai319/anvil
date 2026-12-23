@@ -99,3 +99,41 @@ async def test_update_role_runtime_requires_human(client):
     r = await client.put(f"{API}/roles/dev/runtime", headers=auth_headers("pm"),
                          json={"id": "claude-code"})
     assert r.status_code == 403
+
+
+async def test_model_binding_and_default(client):
+    from anvil.services.roles import model_args
+    await client.post(f"{API}/runtimes", json=runtime_payload("codex-cli"), headers=auth_headers())
+    await client.post(f"{API}/roles", json=role_payload("dev"), headers=auth_headers())
+    url = f"{API}/roles/dev/runtime"
+    for model in ("--bad", "foo bar", 12):
+        res = await client.put(url, headers=human_headers(), json={"id": "codex-cli", "model": model})
+        assert res.status_code == 422
+    for model in ("model-v2", ""):
+        res = await client.put(url, headers=human_headers(), json={"id": "codex-cli", "model": model})
+        rt = res.json()["definition"]["runtime"]
+        args = model_args("codex-cli", rt, ["exec", "prompt"])
+        assert args == ["exec", *(["--model", model] if model else []), "prompt"]
+    assert model_args("claude-code", {"model": "opus"}, ["--resume"]) == ["--model", "opus", "--resume"]
+
+
+async def test_local_runtime_models(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    cache = tmp_path / "models_cache.json"
+    cache.write_text('{"models":[{"slug":"v3","visibility":"list"},{"slug":"v3"},'
+                     '{"slug":"private","visibility":"hide"},{"slug":"--bad"},null]}')
+    await client.post(f"{API}/runtimes", json=runtime_payload("codex-cli"), headers=auth_headers())
+    url = f"{API}/runtimes/codex-cli/models"
+    assert (await client.get(url, headers=human_headers())).json() == ["v3"]
+    cache.write_text("{")
+    assert (await client.get(url, headers=human_headers())).json() == []
+    assert (await client.get(f"{API}/runtimes/unknown/models", headers=human_headers())).status_code == 404
+
+
+def test_runtime_model_allowlist(tmp_path, monkeypatch):
+    from anvil.services.runtime_models import model_choices
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "settings.json").write_text('{"availableModels":["opus"],"model":"other"}')
+    assert model_choices("claude-code", {"models": ["another"]}) == ["opus"]
+    assert model_choices("other", {}) == []

@@ -121,7 +121,7 @@ button:hover:not(:disabled) { background: var(--ink-line); border-color: var(--i
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--ink-900); font-weight: 600; }
 button.primary:hover:not(:disabled) { background: var(--accent-strong); }
-button.danger { color: var(--red); border-color: rgba(248, 113, 113, 0.4); }
+button.danger { color: var(--red-on-paper); border-color: rgba(248, 113, 113, 0.4); }
 button.danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.12); }
 button.small { min-height: 28px; padding: 0.2rem 0.55rem; font-size: 12px; }
 
@@ -166,8 +166,8 @@ input::placeholder { color: var(--faint); }
 .catalog-list { display: flex; flex-direction: column; gap: 0.35rem; margin: 0.3rem 0 0.8rem; }
 .catalog-list .role-check { display: flex; align-items: flex-start; }
 .muted { color: var(--muted); }
-.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.85em; }
-.error { color: var(--red); }
+.mono { font-family: var(--font-mono); font-size: 0.85em; }
+.error { color: var(--red-on-paper); }
 
 /* ── 表格 ─────────────────────────────────────────── */
 .board { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
@@ -485,7 +485,7 @@ dt { color: var(--muted); }
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.8rem;
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.55;
   color: var(--text-on-ink);
@@ -576,7 +576,7 @@ dt { color: var(--muted); }
   border-radius: 6px; text-decoration: none; background: var(--surface, #fff);
 }
 .review-flag {
-  background: var(--paper-2); color: var(--red); text-decoration: none;
+  background: var(--paper-2); color: var(--red-on-paper); text-decoration: none;
   padding: 1px 8px; border-radius: 8px; font-size: var(--fs-hint);
 }
 .legend { font-size: 11px; display: flex; align-items: center; }
@@ -680,11 +680,11 @@ dt { color: var(--muted); }
   padding: 2px 8px 2px 6px; max-width: 100%; }
 .role-live-chip .role-live-dot { width: 8px; height: 8px; }
 .role-live-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px;
+  font-family: var(--font-mono); font-size: 11px;
   color: var(--muted, #667085); letter-spacing: .01em; }
 .role-live-chip .status.role-live-state { font-size: 10px; padding: 1px 6px;
   border-radius: 999px; font-weight: 600; }
-.role-live-queue { font-size: 10px; line-height: 1; color: var(--red);
+.role-live-queue { font-size: 10px; line-height: 1; color: var(--red-on-paper);
   background: rgba(248, 113, 113, .13); border-radius: 999px; padding: 2px 5px; }
 .rs-name { font-weight: 600; }
 .rs-run { margin-left: auto; font-size: 12px; }
@@ -736,9 +736,9 @@ dt { color: var(--muted); }
 .delegation-blocked { font-size: 12px; margin-top: 4px; color: var(--danger, #c0392b); }
 .delegation-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px;
   font-size: 12px; }
-.delegation-actions a { color: var(--cyan); }
+.delegation-actions a { color: var(--link-on-paper); }
 .wf-delegations { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; font-size: 12px; }
-.wf-delegations a { color: var(--cyan); text-decoration: none; }
+.wf-delegations a { color: var(--link-on-paper); text-decoration: none; }
 .modal input:not([type="checkbox"]), .modal textarea {
   background: var(--bg-soft);
   border: 1px solid var(--border-strong);
@@ -757,7 +757,7 @@ dt { color: var(--muted); }
 .wf-main { flex: 1; min-width: 0; }
 .wf-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
 .wf-role { font-size: 11px; color: var(--muted); font-weight: 400; }
-.wf-gate { background: var(--paper-2); color: var(--yellow); font-size: 11px; }
+.wf-gate { background: var(--paper-2); color: var(--amber-on-paper); font-size: 11px; }
 /* #508: automatic evidence/context remediation — blue, distinct from yellow 返工. */
 .wf-remediation-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .wf-remediation-entry { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; font-weight: 400; }
@@ -806,7 +806,7 @@ dt { color: var(--muted); }
 .wf-node.selected { box-shadow: 0 0 0 2px var(--accent-strong); }
 .wf-node-top { display: flex; align-items: center; gap: 6px; font-size: 11px; }
 .wf-node-id { color: var(--muted); }
-.wf-node-gate { color: var(--yellow); font-size: 10px; }
+.wf-node-gate { color: var(--amber-on-paper); font-size: 10px; }
 .wf-node-status { margin-left: auto; font-weight: 600; }
 .wf-node-kind { font-size: 10px; padding: 0 5px; border-radius: 6px;
   border: 1px solid var(--accent-strong); color: var(--accent-strong); white-space: nowrap; }
@@ -1056,7 +1056,7 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   color: var(--muted);
 }
 .finding-board-state.is-completed {
-  color: var(--green);
+  color: var(--green-on-paper);
   border-color: rgba(74, 222, 128, 0.5);
   background: rgba(74, 222, 128, 0.08);
 }
@@ -1122,9 +1122,9 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 }
 .finding-stat span { font-size: var(--fs-meta); color: var(--muted); white-space: nowrap; }
 .finding-stat.is-pending strong { color: var(--amber); }
-.finding-stat.is-confirmed strong { color: var(--red); }
-.finding-stat.is-fp strong { color: var(--green); }
-.finding-stat.is-rework strong { color: var(--red); }
+.finding-stat.is-confirmed strong { color: var(--red-on-paper); }
+.finding-stat.is-fp strong { color: var(--green-on-paper); }
+.finding-stat.is-rework strong { color: var(--red-on-paper); }
 
 .finding-board-banner {
   display: flex;
@@ -1290,9 +1290,9 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 }
 .finding-status.is-draft { color: var(--muted); }
 .finding-status.is-submitted { color: var(--amber); }
-.finding-status.is-confirmed { color: var(--red); }
-.finding-status.is-false_positive { color: var(--green); }
-.finding-status.is-changes_requested { color: var(--red); }
+.finding-status.is-confirmed { color: var(--red-on-paper); }
+.finding-status.is-false_positive { color: var(--green-on-paper); }
+.finding-status.is-changes_requested { color: var(--red-on-paper); }
 
 /* 风险类型/置信度：与状态徽标同尺寸，避免在列表里比“待确认”更抢眼。 */
 .finding-tag {
@@ -1764,7 +1764,7 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   background: var(--surface-2);
 }
 .topic-repos .topic-repo-list > li.active .topic-repo-name {
-  color: var(--yellow);
+  color: var(--amber-on-paper);
 }
 .topic-repos .topic-repo-btn {
   display: grid;
@@ -1817,7 +1817,7 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 .topic-repos .topic-repo-list .review-reason {
   background: rgba(250, 204, 21, 0.12);
   border-color: rgba(250, 204, 21, 0.55);
-  color: var(--yellow);
+  color: var(--amber-on-paper);
 }
 
 .topic-layout .knowledge-record-list {
@@ -1998,13 +1998,13 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   background: rgba(74, 222, 128, 0.09);
 }
 .finding-submit-result.is-success > svg,
-.finding-submit-result.is-success strong { color: var(--green); }
+.finding-submit-result.is-success strong { color: var(--green-on-paper); }
 .finding-submit-result.is-error {
   border-color: rgba(248, 113, 113, 0.5);
   background: rgba(248, 113, 113, 0.09);
 }
 .finding-submit-result.is-error > svg,
-.finding-submit-result.is-error strong { color: var(--red); }
+.finding-submit-result.is-error strong { color: var(--red-on-paper); }
 .finding-submit-result > svg { flex: none; margin-top: 1px; }
 .finding-submit-result-body {
   display: flex;
@@ -2018,7 +2018,7 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 .finding-submit-failures {
   margin: 4px 0 0;
   padding-left: 18px;
-  color: var(--red);
+  color: var(--red-on-paper);
 }
 .finding-submit-dismiss {
   flex: none;
@@ -2273,7 +2273,7 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 .ibc-q-status.is-blocking,
 .cq-status.is-blocking {
   border-color: var(--red);
-  color: var(--red);
+  color: var(--red-on-paper);
 }
 .ibc-q-status.is-open,
 .cq-status.is-open {

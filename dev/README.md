@@ -15,7 +15,7 @@ Anvil 是本地运行的多 Agent 编排服务；产品功能、安装（含 Win
 - `frontend/` — React + TypeScript + Vite
 - `tests/` — 后端单元/服务、L2 API 集成、LangGraph、CLI 契约与评测套件
 - 数据目录与源码分离：`ANVIL_DATA_DIR` 默认 `../data`，含 `agents/<slug>/`、
-  `repos/`、`runtimes/*.yaml`、`anvil.db`
+  `repos/`、`runtimes/*.yaml`、业务与图数据库
 
 ## 数据库 schema（v1.8x）
 
@@ -26,7 +26,7 @@ Anvil 是本地运行的多 Agent 编排服务；产品功能、安装（含 Win
   `anvil migrate-1.8x --from <v4.db> --to <v5.db>` → 切换 `ANVIL_DATA_DIR` /
   `ANVIL_SQLITE_PATH` → `anvil upgrade --check`（期望 `conversion: up-to-date`）
   与 `GET /api/v1/system/meta` 验证。完整步骤、Windows 路径与回退边界见根
-  [README 的升级章节](../README.md#25-从-v17x-升级到-v18x) 与
+  [旧库离线转换指南](../docs/migration-v1.8x.md) 与
   [`docs/migration-v1.8x.md`](../docs/migration-v1.8x.md)。
 - v5 数据库不能被 1.7x 打开；不要让两个版本指向同一个在线库。
 - 转换器/兼容性细节见 [`docs/compatibility-v1.8x.md`](../docs/compatibility-v1.8x.md)。
@@ -73,7 +73,7 @@ npm run dev
 
 1. 更新 Vite 读取的 `dev/VERSION`、后端的 `dev/backend/anvil/version.py`、CLI 的 `dev/agentcli/anvil_cli/__init__.py` 和两者各自的 `pyproject.toml`。同步 `dev/frontend/package.json` 与 `package-lock.json` 的项目版本。
 2. 版本会改变 OpenAPI 的 `info.version`。在开发虚拟环境中依次运行 `python dev/scripts/sync_openapi.py` 和 `python dev/scripts/gen_api_docs.py`，核对生成的摘要、客户端与 API 参考。
-3. 更新根 README、CLI 参考和兼容性说明，新增本版发布说明。运行 `python dev/scripts/check_docs_drift.py --freeze`，确认清单仅新增本版记录，保留旧版快照。
+3. 更新 CLI 参考和兼容性说明。将本版变化、升级步骤、验证范围、风险和回退写入 `docs/v<版本号>-release.md`，同步[发布说明索引](../docs/releases.md)和对应 GitHub Release。候选构建标明限制，在发布门槛通过后再对外发布。根 README 只维护通用操作与设计目标。运行 `python dev/scripts/check_docs_drift.py --freeze`，确认清单仅新增本版记录，保留旧版快照。
 4. 先在独立构建目录运行 `npm --prefix dev/frontend ci --include=dev`，再运行 `npm --prefix dev/frontend run rebuild`、`dev/scripts/check-contracts.sh` 和 `dev/scripts/verify-acceptance.sh`。核对新安装的 `anvil --version`、`GET /api/v1/system/meta` 的 `build_version` 与 `dev/frontend/dist/version.json` 三处版本一致。
 
 ### 测试
@@ -146,7 +146,7 @@ dev/scripts/quality-gate.sh
 # 单独运行
 python dev/scripts/check_drift.py --list          # 9 类漂移检查清单
 python dev/scripts/check_drift.py                 # contract/schema/vocab/SSE/CLI/canonical-name/dependency/state-writer/docs
-python dev/scripts/check_docs_drift.py            # README 默认值/开关、CLI 参考、冻结发布说明、废弃文档、本地文档 digest
+python dev/scripts/check_docs_drift.py            # 使用手册默认值/开关、CLI 参考、冻结发布说明、废弃文档、本地文档 digest
 python dev/scripts/check_regression_coverage.py --check
 python dev/scripts/flaky_governance.py --check
 python dev/scripts/test_shard.py --shards 4 --shard 1 -- -q
@@ -155,7 +155,7 @@ python dev/scripts/check_perf_gate.py             # 固定性能/soak 门禁（v
 
 - 漂移清单在 `dev/contracts/drift_checks.json`；CLI 漂移检查需要 `ANVIL_BIN`（脚本会自动回退到
   当前/主 checkout 的 `dev/.venv/bin/anvil` 或 PATH 中的 `anvil`）。
-- 文档漂移（#493）：`check_docs_drift.py` 校验 README 默认值与 typed config registry、
+- 文档漂移（#493）：`check_docs_drift.py` 校验 使用手册默认值与 typed config registry、
   功能开关数量/默认值、文档中的环境变量与已移除开关说明、CLI 参考对 CLI 命令树的完整覆盖、
   发布/验收说明冻结摘要（`dev/contracts/frozen_docs.json`）、废弃文档历史标记，以及本地
   文档 digest（`dev/contracts/local_docs_digest.json`；无本地文档时跳过摘要比对）。

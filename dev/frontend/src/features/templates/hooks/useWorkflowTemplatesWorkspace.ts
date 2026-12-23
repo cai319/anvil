@@ -142,6 +142,7 @@ export function useWorkflowTemplatesWorkspace() {
       use_mode: data.use_mode || "both",
     });
     setSelectedNodeId(null);
+    setSelectedEdge(null);
     setDraftSource(null);
     setDraftMapping(graphDefinition?.mapping || {});
     setPast([]);
@@ -173,6 +174,7 @@ export function useWorkflowTemplatesWorkspace() {
     setIssues([]);
     setMeta({ name: draft.goal || "工作流草案", description: "", use_mode: "both" });
     setSelectedNodeId(null);
+    setSelectedEdge(null);
     setPast([]);
     setFuture([]);
     setDirty(false);
@@ -425,8 +427,14 @@ export function useWorkflowTemplatesWorkspace() {
   // 这里只接管画布上的 Delete/Backspace，并避开输入控件。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!editable) return;
-      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing &&
+          !document.querySelector("dialog[open]") &&
+          !(event.target as HTMLElement)?.closest?.("input, textarea, select, [contenteditable='true']")) {
+        setSelectedNodeId(null);
+        setSelectedEdge(null);
+        return;
+      }
+      if (!editable || (event.key !== "Delete" && event.key !== "Backspace")) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
       if (selectedEdge) {
@@ -619,6 +627,7 @@ export function useWorkflowTemplatesWorkspace() {
     showDraftDiff,
     setShowDraftDiff,
     nodes,
+    viewportNodes: generated.nodes,
     edges,
     onNodesChange,
     onEdgesChange,

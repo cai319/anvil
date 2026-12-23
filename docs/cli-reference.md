@@ -899,6 +899,7 @@ anvil lesson dry-run [--repo <name>] [--limit N] --json
 anvil lesson consolidate [--repo <name>] [--limit N] --json          # 只读预览
 anvil lesson consolidate --apply [--repo <name>] [--limit N] --json  # human-only enforce
 
+# 一次性计划成功创建运行后移除，可在治理页查看触发审计。循环计划保留。
 anvil reminder add --in 30m --prompt "检查构建结果"   # 或 --cron / --when
 anvil reminder add --when <task-id> --prompt "任务完成后复盘"
 anvil reminder list

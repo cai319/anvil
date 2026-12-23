@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, perf_metrics, request_context, slo_metrics
+from . import config, diagnostics, perf_metrics, request_context, slo_metrics
 from . import scheduler_dirty
 from . import shutdown as shutdown_service
 from .api.events import publish
@@ -219,6 +219,7 @@ class Scheduler(
             try:
                 self.tick_once()
             except Exception:  # noqa: BLE001 —— 单轮异常不终止循环
+                diagnostics.record("ERROR", "scheduler", "tick_failed")
                 logger.exception("scheduler tick failed")
                 try:
                     slo_metrics.note_scheduler_tick(
@@ -378,6 +379,7 @@ class Scheduler(
         threshold = float(
             getattr(config, "SCHEDULER_PHASE_WARN_MS", 0.0) or 0.0)
         if threshold > 0 and elapsed_ms >= threshold:
+            diagnostics.record("WARNING", "scheduler", "phase_slow", phase=key, duration_ms=elapsed_ms)
             logger.warning(
                 "scheduler phase %s took %.1fms (threshold %.1fms) "
                 "request_id=%s",
@@ -447,6 +449,9 @@ class Scheduler(
                         except Exception:  # noqa: BLE001 —— telemetry must not break tick
                             pass
                         if phase_failed:
+                            diagnostics.record("ERROR", "scheduler", "phase_failed",
+                                               phase=f"{domain}.{name}", duration_ms=elapsed_ms,
+                                               reason=(phase_error or "unknown").partition(":")[0])
                             phase_failures += 1
                             # #470: rollback happened above; keep the phase
                             # dirty and never advance run/seen markers so the
@@ -500,7 +505,11 @@ class Scheduler(
             pass
         tick_threshold = float(
             getattr(config, "SCHEDULER_TICK_WARN_MS", 0.0) or 0.0)
-        if tick_threshold > 0 and self.last_tick_ms >= tick_threshold:
+        slow = tick_threshold > 0 and self.last_tick_ms >= tick_threshold
+        diagnostics.record("WARNING" if slow else "DEBUG", "scheduler", "tick",
+                           duration_ms=self.last_tick_ms,
+                           state="changed" if changed else "idle")
+        if slow:
             logger.warning(
                 "scheduler tick took %.1fms (phases=%d skipped=%d "
                 "threshold %.1fms)",

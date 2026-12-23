@@ -30,6 +30,16 @@ const KNOWN_GROUPS: { key: string; title: string; hint: string }[] = [
   },
 ];
 
+const bundles = [
+  ["知识复用", "任务与频道知识进入角色上下文，并自动关联主题库。", ["knowledge_repos", "task_knowledge", "channel_knowledge"]],
+  ["经验沉淀", "任务结束或返工时提取经验、提醒整理，保留人工审查。", ["experience_capture", "knowledge_harvest_reminder"]],
+  ["每日复盘", "为活跃角色安排每日复盘，跳过近期无活动的角色。", ["daily_review", "daily_review_activity_gate"]],
+  ["规划与澄清", "Cindy 先确认简报，再使用新版规划流程组织工作流。", ["cindy_clarification", "planning_v2"]],
+  ["任务工作区", "为新任务分隔工作目录，已有文件保持原状。", ["task_workspace"]],
+  ["角色反思", "调用模型复盘并提出改进建议，会消耗额度。发布策略单独设置。", ["role_rsi", "role_rsi_reflection"]],
+  ["运行时改进", "检测异常并收集待审提案，供人工决定是否采用。", ["runtime_proposals", "runtime_proposal_detector"]],
+] as const;
+
 export function FlagsTab() {
   const [flags, setFlags] = useState<FeatureFlag[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -71,7 +81,21 @@ export function FlagsTab() {
     }
   };
 
-  const enabled = flags.filter((flag) => flag.value).length;
+  const updateBundle = async (items: FeatureFlag[], title: string, value: boolean) => {
+    setBusy(title);
+    setError(null);
+    setNotice(null);
+    try {
+      const data = await api.setFeatureGroup(items.map(f => f.key), value);
+      setFlags(data.flags ?? []);
+      setNotice("已" + (value ? "开启" : "关闭") + title + "，对后续运行生效。");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const overridden = flags.filter((flag) => flag.overridden).length;
 
   return (
@@ -81,11 +105,11 @@ export function FlagsTab() {
           <div>
             <h2>功能开关</h2>
             <p>
-              修改后立即生效并持久化，重启后保留；只作用于后续任务/运行，不会回改已有数据。悬停标题旁的「?」查看完整说明和关闭影响。
+              设置自动保存，影响后续运行。高级设置保留单项配置和已有覆盖。
             </p>
           </div>
           <span className="feature-summary">
-            {enabled}/{flags.length} 已开启
+            {flags.length} 项配置
             {overridden > 0 ? ` · ${overridden} 项已覆盖` : ""}
           </span>
         </div>
@@ -94,6 +118,28 @@ export function FlagsTab() {
         {flags.length === 0 && !error ? (
           <p className="muted">加载中…</p>
         ) : (
+          <>
+          <div className="feature-bundles">
+            {bundles.map(([title, hint, keys]) => {
+              const items = flags.filter(f => keys.some(key => key === f.key));
+              if (!items.length) return null;
+              const all = items.every(f => f.value);
+              const mixed = !all && items.some(f => f.value);
+              return <div key={title} className="feature-bundle">
+                <div><strong>{title}</strong><p className="muted">{hint}</p></div>
+                <span>{busy === title ? "保存中…" : mixed ? "部分开启" : all ? "已开启" : "已关闭"}</span>
+                <label className="feature-switch">
+                  <input type="checkbox" aria-label={title} checked={all}
+                    ref={el => { if (el) el.indeterminate = mixed; }}
+                    disabled={!!busy || items.length !== keys.length}
+                    onChange={e => void updateBundle(items, title, e.currentTarget.checked)} />
+                  <span className="feature-switch-track" aria-hidden="true"><span className="feature-switch-thumb" /></span>
+                </label>
+              </div>;
+            })}
+          </div>
+          <details className="advanced-flags">
+          <summary>高级设置 · 单项调整、安全隔离与维护</summary>
           <div className="feature-groups">
             {groups.map((group) => {
               const items = flags.filter((flag) => flag.category === group.key);
@@ -142,7 +188,7 @@ export function FlagsTab() {
                         </div>
                         <label className="feature-switch">
                           <input type="checkbox" checked={flag.value}
-                            disabled={busy === flag.key}
+                            disabled={busy !== null}
                             aria-label={`${flag.title}：${flag.description}`}
                             onChange={(e) => { void updateFlag(flag, e.currentTarget.checked); }} />
                           <span className="feature-switch-track" aria-hidden="true">
@@ -156,6 +202,8 @@ export function FlagsTab() {
               );
             })}
           </div>
+          </details>
+          </>
         )}
       </section>
     </div>

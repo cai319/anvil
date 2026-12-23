@@ -12,7 +12,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from ... import config, run_status, scheduler_dirty
+from ... import config, diagnostics, run_status, scheduler_dirty
 from ...util import ConflictError, jdumps, jloads, now_iso
 from .. import governance, ledger, slice_decisions, task_workspace
 from ..mention_intent import MentionContext
@@ -140,10 +140,14 @@ def transition_task(
     v1.70 回滚开关 ``config.STRICT_STATE_CAS=False`` 会忽略 ``from_statuses``
     （仅用于排障；默认开启）。
     """
-    return _write_task(
+    changed = _write_task(
         conn, tid, new_status=new_status, fields=fields, raw_sets=raw_sets,
         extra_where=extra_where, extra_params=extra_params, now=now,
         touch_updated_at=True, from_statuses=from_statuses) == 1
+    diagnostics.record("INFO" if changed else "DEBUG", "task",
+                       "transition" if changed else "transition_skipped",
+                       task_id=tid, state=new_status)
+    return changed
 
 
 def update_task_fields(

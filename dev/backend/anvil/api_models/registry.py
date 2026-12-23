@@ -521,6 +521,7 @@ _register("human_todos", {
 
 _register("feature_flags", {
     "list_feature_flags": FeatureFlagsOut,
+    "update_feature_group": FeatureFlagsOut,
     "update_feature_flag": FeatureFlagOut,
     "reset_feature_flag": FeatureFlagOut,
 })

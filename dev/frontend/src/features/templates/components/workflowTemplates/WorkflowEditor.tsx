@@ -155,7 +155,7 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
             onInit={(flow) => {
               ws.initFlow(flow);
               const el = canvas.current;
-              if (el) void flow.setViewport(templateViewport(ws.nodes, el.clientWidth, el.clientHeight));
+              if (el) void flow.setViewport(templateViewport(ws.viewportNodes, el.clientWidth, el.clientHeight));
             }}
             onNodesChange={ws.onNodesChange}
             onEdgesChange={ws.onEdgesChange}
@@ -186,7 +186,7 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
           >
             <Background gap={22} size={1} color="#3a435c" />
             <Controls showInteractive={false} />
-            <MiniMap pannable zoomable nodeColor="#60a5fa" maskColor="rgba(10,10,16,.6)" />
+            <MiniMap pannable zoomable nodeColor="var(--graph-edge, var(--link-on-paper))" maskColor="rgba(69,55,37,.14)" />
           </ReactFlow>
         )}
       </div>

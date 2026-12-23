@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>Anvil · 扁平化风格对比 · A / B / C</title>
+<title>Anvil · 扁平化风格对比 · A / B / C / D</title>
 <style>
 :root{--ink:#192334;--muted:#526175;--bg:#f4f6f8;--line:#dce2e9;--brand:#f5c443;--nav:#171b25;--blue:#1857a1;--pale:#eaf3ff;--pad:24px;--space:16px;--control:34px;--row:18px;--log:13px}
 *{box-sizing:border-box}
@@ -272,6 +272,110 @@ body[data-theme=c]{--paper:#fffaf0;--bg:#f7efe3;--line:#cfc6b9;--muted:#5e5760;b
 @media(max-width:620px){[data-theme=c] .job{grid-template-columns:56px 1fr auto}[data-theme=c] .job .pics{grid-column:2}[data-theme=c] .job .pill{grid-column:3}.intro .switch{gap:0;flex-wrap:wrap}#choose button{font-size:12px;padding-inline:6px}#choose b{margin-right:4px}.intro{align-items:start}.jfoot .meter{flex-wrap:wrap}.board-actions{flex-wrap:wrap}#work{--pad:14px}}
 
 
+#guide{background:#24232d;color:#f7efe3;border-left:3px solid #22d3ee;padding:10px var(--pad);font-size:14px}
+#guide strong{font-family:var(--tt);color:#67e7f4;margin-right:12px}
+#jobPopup .hybrid-panel{margin-bottom:16px;border-radius:4px}
+#jobPopup .hybrid-panel p{margin:6px 0}
+@media (min-width:900px) and (max-height:840px){
+ [data-theme=d] aside{padding-top:14px}
+ [data-theme=d] aside .cap{margin-top:16px}
+ [data-theme=d] #crew button{padding-block:5px}
+ [data-theme=d] #tour{margin-top:8px}
+}
+@container(max-width:1109px){
+ [data-theme=d] .job[aria-pressed=true]{outline:2px solid #facc15;outline-offset:1px}
+}
+/* D · A single ink shell with paper reading surfaces and a dark execution surface. */
+#tour,.hybrid-panel,.miniature,.console-summary{display:none}
+[data-theme=d] #tour{display:flex;gap:6px;align-items:center;padding:8px 4px;margin:18px 0 0;border-block:1px solid #f7efe329;color:#f7efe3}
+#tour button{font-weight:650;border:0;background:none;color:#facc15;display:flex;gap:7px;align-items:center;padding:5px 8px}
+#tour button:hover{background:#f7efe317}
+#tour code{color:#c9c3d4;font-size:12px;margin-left:auto}
+#tour svg{width:16px;height:16px}
+[data-theme=d] #roleshead{margin-top:20px}
+[data-theme=d] :is(.l1,.l2) .meter em:not(.complete){background:#0c8194}
+[data-theme=d] .job[aria-pressed=true]{background:#fff1bd;border-color:#a37a05;box-shadow:inset 3px 0 #f3ba0a}
+[data-theme=d] .job:hover{border-color:#18161e}
+[data-theme=d] .job:focus-visible{outline-color:#00869b}
+[data-theme=d] :is(.lane,.card){border-radius:7px}
+[data-theme=d] .job{padding:14px;gap:7px}
+[data-theme=d] .lane .stack{padding:10px;gap:10px}
+[data-theme=d] .jfoot time{margin-left:auto}
+[data-theme=d] .job .blurb{min-height:3.15em}
+[data-theme=d] .desk{--g:clamp(12px,1vw,20px)}
+[data-theme=d] .lanes{gap:var(--g)}
+[data-theme=d] .job .jfoot{gap:6px}
+[data-theme=d] .jfoot .meter{gap:5px}
+[data-theme=d] .jfoot .meter i{width:clamp(36px,2.8vw,72px)}
+[data-theme=d] .jfoot .pics img{width:26px;height:26px}
+[data-theme=d].dense .job{padding:10px 12px;gap:5px}
+[data-theme=d].dense .job .blurb{min-height:0}
+[data-theme=d].dense .lane .stack{padding:7px;gap:7px}
+[data-theme=d] .folio{border-color:#4a4753;border-radius:7px;overflow:hidden}
+[data-theme=d] .folio .selected{padding:18px}
+[data-theme=d] .folio .people{margin:16px 0;padding-block:12px;font-size:13px}
+[data-theme=d] .folio h2{margin-top:12px;font-size:18px}
+[data-theme=d] .folio .actions{margin:16px 0 0}
+[data-theme=d] .folio h3{padding:14px 18px}
+[data-theme=d] .hybrid-panel{display:block;background:#1b1a23;color:#fffaf1;padding:18px}
+.hybrid-panel .jtop code,.hybrid-panel .jtop small{color:#22d3ee}
+.hybrid-panel .jtop{margin-bottom:12px}
+.hybrid-panel p{font:13px/1.7 var(--tt);color:#d6d0df;overflow-wrap:anywhere}
+.hybrid-panel .error-line{color:#ff9d99}
+.hybrid-panel button{margin-top:12px;color:#6ae9f9;background:none;border:none;padding:0;font-size:13px}
+.hybrid-panel button:hover{text-decoration:underline}
+.hybrid-panel .runrow{display:flex;justify-content:space-between;gap:6px;align-items:center;padding:7px 0;border-bottom:1px solid #f7efe329}
+.hybrid-panel .runrow+.error-line{margin-top:12px}
+.hybrid-panel .runrow code{color:#bdb7c6;font-size:12px}
+[data-theme=d] .hybrid-panel .failed{color:#ff9d99}
+[data-theme=d] .hybrid-panel .good{color:#8ceabb}
+[data-theme=d] .intro{margin-bottom:20px}
+@container(min-width:1110px){
+ [data-theme=d] .desk{display:grid;grid-template-columns:minmax(0,1fr) minmax(284px,25%);align-items:start;gap:var(--g)}
+ [data-theme=d] .folio{display:block}
+}
+@container(min-width:1110px) and (max-width:1290px){
+ [data-theme=d] .job{padding:12px}
+ [data-theme=d] .job b{font-size:16px}
+ [data-theme=d] .lane .stack{padding:8px;gap:8px}
+ [data-theme=d] .job .meter{min-width:0}
+ [data-theme=d] .job .jfoot .pics img{width:23px;height:23px}
+ [data-theme=d] .job .jfoot .meter i{width:32px}
+}
+[data-theme=d] .queue{background:#f7efe3}
+[data-theme=d] .queue .listhead{background:#25232d;color:#fffaf1;border-radius:6px 6px 0 0;border-bottom:none}
+[data-theme=d] .queue .listhead small{color:#55dfed}
+[data-theme=d] .row[aria-pressed=true]{background:#ffe99d;box-shadow:inset 4px 0 #aa7911}
+[data-theme=d] .detail{border-top:4px solid #facc15}
+[data-theme=d] .detail .grid{border-block:1px solid #d8d1c6;border-radius:0;background:none;padding:14px 0}
+[data-theme=d] .detail .section:has(.trace){border:0;padding-top:0}
+[data-theme=d] .detail .trace li:last-child:after{background:#c34842}
+[data-theme=d] .graph>.card:first-child{background:#1b1a23;border:1px solid #4f4b5d;color:#fffaf1;overflow:hidden}
+[data-theme=d] .graph .listhead{border:0}
+[data-theme=d] .graph .sub{color:#d0c9db}
+[data-theme=d] .graph .progress{background:#403d4a;height:6px;mask:repeating-linear-gradient(90deg,black 0 9px,transparent 9px 12px)}
+[data-theme=d] .graph .progress div{background:#22d3ee}
+[data-theme=d] .canvas{background-color:#14131a;background-image:linear-gradient(90deg,#f7efe30e 1px,transparent 1px),linear-gradient(#f7efe30e 1px,transparent 1px);background-size:24px 24px;border-block:1px solid #4f4b5d}
+[data-theme=d] .node{background:#24222e;border:1px solid #756e82;border-radius:4px;color:#fffaf1;align-content:space-between;gap:12px}
+[data-theme=d] .node code{color:#64e2ef}
+[data-theme=d] .node small{color:#d0c9db}
+[data-theme=d] .node:hover{border-color:#22d3ee}
+[data-theme=d] .node[aria-pressed=true]{background:#32303b;border-color:#facc15;box-shadow:0 0 0 1px #facc15}
+[data-theme=d] .connect{stroke:#7dc6d1}
+[data-theme=d] .node .red{color:#ffadac;background:#482831}
+[data-theme=d] .node .green{color:#8ee5bf;background:#133b32}
+[data-theme=d] .node .amber{color:#ffe067;background:#493c27}
+[data-theme=d] :is(.canvas,.hybrid-panel) :focus-visible{outline-color:#22d3ee}
+[data-theme=d] .card:has(pre){border:1px solid #56525e;overflow:hidden}
+[data-theme=d] .console-summary{display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:#24222d;color:#fffaf1;border-bottom:1px solid #f7efe32e;padding:14px 20px}
+.console-summary code{color:#55dfed}
+.console-summary button{margin-left:auto;color:#facc15;border:1px solid #777480;background:none}
+.console-summary button:hover{border-color:#facc15}
+[data-theme=d] pre{padding:23px 20px;line-height:2;background:#17161f;min-height:340px}
+[data-theme=d] pre:focus-visible{outline:2px solid #22d3ee;outline-offset:-3px}
+@media(max-width:899px){[data-theme=d] #tour{border:0;margin:0;padding:0;gap:4px}}
+@media(max-width:550px){#choose{display:grid;grid-template-columns:1fr 1fr;width:100%}}
+
 </style>
 <aside>
 <div class="logo"><b>ANVIL</b><code>v1.89</code></div>
@@ -282,15 +386,17 @@ body[data-theme=c]{--paper:#fffaf0;--bg:#f7efe3;--line:#cfc6b9;--muted:#5e5760;b
 <button data-page="1"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="15" width="7" height="6" rx="1"/><path d="M6 9v9h8"/></svg>工作流</button>
 <button data-page="2"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 9l3 3-3 3m6 0h5"/></svg>运行日志</button>
 </nav>
+<div id="tour"><button id="play">播放演示</button><code id="counter" role="status"></code></div>
 <div id="roleshead" class="cap">参与角色 · 6</div><div id="crew"></div>
-<footer><strong>DESIGN PREVIEW</strong>离线样稿 · 使用示例数据<br>按 1 / 2 / 3 切换风格</footer>
+<footer><strong>DESIGN PREVIEW</strong>离线样稿 · 使用示例数据<br>按 1 / 2 / 3 / 4 切换风格</footer>
 </aside>
 <div id="work">
 <header><div class="flex" id="pathbar"><span class="sub">Anvil</span><span class="sep">/</span><strong id="path"></strong></div>
 <div id="choose" role="group" aria-label="选择预览风格">
-<button data-style="a"><b>A</b>黄签纸卡</button><button data-style="b"><b>B</b>墨色终端</button><button data-style="c"><b>C</b>暖纸清单</button></div>
+<button data-style="a"><b>A</b>黄签纸卡</button><button data-style="b"><b>B</b>墨色终端</button><button data-style="c"><b>C</b>暖纸清单</button><button data-style="d"><b>D</b>混合工作台</button></div>
 <div class="flex"><span class="sub">密度</span>
 <div class="switch" id="density"><button aria-pressed="true">标准</button><button aria-pressed="false">紧凑</button></div></div></header>
+<div id="guide" hidden role="status"></div>
 <main tabindex="-1"></main></div>
 <dialog aria-labelledby="modalTitle"><h2 id="modalTitle"></h2><p id="explain"></p><form method="dialog"><button>返回预览</button></form></dialog>
 <dialog id="jobPopup" aria-label="任务详情"><div id="jobDetail"></div><form method="dialog"><button>返回大厅</button></form></dialog>
@@ -353,8 +459,71 @@ const laneNames=['待办','进行中','待评审']
 const symbols=['<circle cx="12" cy="12" r="8.5" stroke-dasharray="3 4"/>','<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z" fill="currentColor"/>','<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/>']
 const icon=path=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+path+'</svg>'
 const pics=ids=>'<span class="pics" aria-label="'+ids.map(i=>roster[i][0]).join('、')+'">'+ids.map(i=>'<img alt="'+roster[i][0]+'" src="'+avatars[i]+'">').join('')+'</span>'
-let theme='a',person=-1,onlyMine=false,chosen=3
+let theme='d',person=-1,onlyMine=false,chosen=3
+function executionPanel(i){
+ const j=jobs[i]
+ const sample=i===3
+ return '<section class="hybrid-panel"><div class="jtop"><code>'+(sample?'EXECUTION / 02':'TASK / '+j[0])+'</code><small>'+(sample?'执行现场':'任务状态')+'</small></div>'+
+ (sample?'<div class="runrow"><span>Windows 打包</span><code class="failed">退出码 1</code></div>'+
+ '<div class="runrow"><span>Linux 打包</span><code class="good">已通过</code></div>'+
+ '<p class="error-line">10:14:24　ERROR</p><p>未找到发布清单 manifest.json</p><button data-run="1">查看运行日志 ↗</button>':
+ '<p>'+(j[4]===null?'当前没有需要你处理的事项。':items[j[4]][10])+'</p>')+'</section>'
+}
+function logSummary(){
+ return '<div class="console-summary"><code>'+(run===1?'S3.1 / WINDOWS':'S3.2 / LINUX')+'</code><span>'+
+ (run===1?'退出码 1　·　2 行错误　·　自动恢复已达上限':'退出码 0　·　交付包已生成')+'</span>'+
+ (run===1?'<button data-todo>返回失败待办 →</button>':'<button data-page="1">定位执行块 →</button>')+'</div>'
+}
+const walk=[
+ [3,'选中 T-121「客户端发布验收」。先看哪项任务需要人工处理。'],
+ [0,'查看构建失败原因。自动恢复已达上限，先查清原因再决定是否重试。'],
+ [1,'核对两个并行分支。Linux 已通过，Windows 打包失败，汇总仍在等待。'],
+ [2,'查看 Windows 对应的 RUN-012，核对进程退出前的最后几行。'],
+ [2,'筛选 ERROR，定位到发布清单缺失。点击「返回失败待办」可继续查看恢复选项。']
+]
+let timer=null,frame=-1
+function tourUI(){
+ const playing=timer!==null
+ $('#play').innerHTML=icon(playing?'<path d="M8 5v14M16 5v14" stroke-width="4"/>':'<path d="M6 4l14 8-14 8z" fill="currentColor"/>')+
+  (playing?'暂停演示':frame<0?'播放演示':frame===walk.length-1?'重新播放':'继续演示')
+ $('#counter').textContent=frame<0?'20 秒':(frame+1)+' / '+walk.length
+ $('#guide').hidden=frame<0
+ $('#guide').innerHTML=frame<0?'':'<strong>0'+(frame+1)+' / 05</strong>'+walk[frame][1]
+ $('#counter').title=frame<0?'T-121 客户端发布验收':walk[frame][1]
+}
+function pauseTour(reset=false){
+ clearTimeout(timer);timer=null
+ if(reset)frame=-1
+ tourUI()
+}
+function advanceTour(){
+ if(document.hidden){pauseTour();return}
+ if(frame===walk.length-1){pauseTour();return}
+ frame++
+ page=walk[frame][0];chosen=3;selected=group=0;node=run=1;lastLog='1';open=true
+ person=-1;onlyMine=false
+ render()
+ if(frame===4){$('#filter').value='ERROR';filter()}
+ window.scrollTo(0,0)
+ timer=setTimeout(advanceTour,4000)
+ tourUI()
+}
+function playTour(){
+ if(timer!==null){pauseTour();return}
+ if(frame===walk.length-1)frame=-1
+ advanceTour()
+}
+document.addEventListener('focusin',e=>{if(timer!==null&&e.target!==$('#play'))pauseTour(true)})
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&timer!==null)pauseTour()})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&timer!==null)pauseTour()
+ if(timer!==null&&e.target.matches?.('input,select'))pauseTour(true)
+})
+tourUI()
+
+
 function setStyle(value){
+ if(theme!==value)pauseTour(true)
  theme=value;document.body.dataset.theme=value
  document.querySelectorAll('[data-style]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.style===value))
  if(location.hash!=='#'+value)location.replace('#'+value)
@@ -391,18 +560,20 @@ function board(){
  return '<section class="lane l'+k+'"><h2>'+icon(symbols[k])+name+'<code>'+ids.length+'</code><span class="ribbon"></span></h2><div class="stack">'+(ids.map(cardAt).join('')||'<p class="nothing">没有符合条件的任务</p>')+'</div></section>'
  }).join('')
  const reset=person<0?'':'<button data-person="-1" class="reset">'+roster[person][0]+' 参与的任务 · '+visible.length+'　×</button>'
- return head+reset+'<div class="desk"><div class="lanes">'+lanes+'</div><section class="folio"><h3><span>任务摘录</span><code>BRIEF / '+jobs[chosen][0]+'</code></h3>'+focusJob(chosen)+'</section></div>'
+ return head+reset+'<div class="desk"><div class="lanes">'+lanes+'</div><section class="folio"><h3><span>任务摘录</span><code>BRIEF / '+jobs[chosen][0]+'</code></h3>'+focusJob(chosen)+executionPanel(chosen)+'</section></div>'
 }
 function boardEvents(b){
  const d=b.dataset
+ if(b.id==='play'){playTour();return true}
+ if(frame!==-1)pauseTour(true)
  if(d.style!==undefined){setStyle(d.style);return true}
  if(d.job!==undefined){
   chosen=+d.job
-  if(theme!=='c'||innerWidth<1150){
-   $('#jobDetail').innerHTML=focusJob(chosen);$('#jobPopup').showModal()
+  if(!$('.folio').offsetWidth){
+   $('#jobDetail').innerHTML=focusJob(chosen)+executionPanel(chosen);$('#jobPopup').showModal()
   }
   document.querySelectorAll('[data-job]').forEach(el=>el.setAttribute('aria-pressed',el===b))
-  $('.folio').innerHTML='<h3><span>任务摘录</span><code>BRIEF / '+jobs[chosen][0]+'</code></h3>'+focusJob(chosen)
+  $('.folio').innerHTML='<h3><span>任务摘录</span><code>BRIEF / '+jobs[chosen][0]+'</code></h3>'+focusJob(chosen)+executionPanel(chosen)
   return true
  }
  if(d.person!==undefined||d.scope!==undefined){
@@ -414,18 +585,18 @@ function boardEvents(b){
  }
  if(d.inbox!==undefined||d.graph!==undefined){
   $('#jobPopup').close()
-  if(d.inbox!==undefined){page=group=0;selected=+d.inbox;open=true}
+  if(d.inbox!==undefined){page=group=0;selected=+d.inbox;open=true;node=1}
   else{page=1;node=1}
   render();main.focus({preventScroll:true});scrollTo(0,0);return true
  }
  return false
 }
 document.addEventListener('keydown',e=>{
- if(e.ctrlKey||e.metaKey||e.altKey||e.target.closest('input,textarea,select')||$('dialog[open]'))return
- if(/^[123]$/.test(e.key))setStyle('abc'[Number(e.key)-1])
+ if(e.ctrlKey||e.metaKey||e.altKey||e.target.closest?.('input,textarea,select')||$('dialog[open]'))return
+ if(/^[1234]$/.test(e.key))setStyle('abcd'[Number(e.key)-1])
 })
-window.addEventListener('hashchange',()=>{if(/^#[abc]$/.test(location.hash))setStyle(location.hash[1])})
-setStyle(/^#[abc]$/.test(location.hash)?location.hash[1]:'a')
+window.addEventListener('hashchange',()=>{if(/^#[abcd]$/.test(location.hash))setStyle(location.hash[1])})
+setStyle(/^#[abcd]$/.test(location.hash)?location.hash[1]:'d')
 crew()
 
 
@@ -466,8 +637,8 @@ const logs={
  2:['10:03:05  INFO   Linux · build #1','10:03:07  INFO   载入工作流及执行配置','10:03:15  INFO   读取产物清单','10:04:08  OK     已生成交付包','10:04:09  OK     process exited with code 0']}
 function logview(){
  const a=stages[run]
- return intro('运行日志',team+'　/　'+a[3]+'　/　'+a[5],'<button data-page="'+lastLog+'">← 返回'+(lastLog==='1'?'工作流':'收件箱')+'</button>')+
- '<div class="card"><div class="between logbar"><div class="flex">'+pill(a[1],a[2])+'<code>RUN-'+(run===1?'012':'013')+'</code><span class="sub">合并输出</span></div><div class="flex"><input type="search" aria-label="搜索已加载行" id="filter" placeholder="筛选已加载行，如 ERROR"><small role="status" id="matches"></small><label class="flex">字号<select id="size">'+[12,13,14,16].map(n=>'<option '+(n===13?'selected':'')+'>'+n+'</option>').join('')+'</select></label><button id="wrap" aria-pressed="true">换行已开</button></div></div><pre class="wrap" tabindex="0"></pre></div><p class="note">日志为固定片段。此样稿仅演示搜索、字号、换行和运行定位。</p>'
+ return intro('运行日志',team+'　/　'+a[3]+'　/　'+a[5],'<button data-page="'+lastLog+'">← 返回'+(lastLog==='1'?'工作流':lastLog==='3'?'任务大厅':'收件箱')+'</button>')+
+ '<div class="card"><div class="between logbar"><div class="flex">'+pill(a[1],a[2])+'<code>RUN-'+(run===1?'012':'013')+'</code><span class="sub">合并输出</span></div><div class="flex"><input type="search" aria-label="搜索已加载行" id="filter" placeholder="筛选已加载行，如 ERROR"><small role="status" id="matches"></small><label class="flex">字号<select id="size">'+[12,13,14,16].map(n=>'<option '+(n===13?'selected':'')+'>'+n+'</option>').join('')+'</select></label><button id="wrap" aria-pressed="true">换行已开</button></div></div>'+logSummary()+'<pre class="wrap" tabindex="0"></pre></div><p class="note">日志为固定片段。此样稿仅演示搜索、字号、换行和运行定位。</p>'
 }
 function filter(){
  const text=$('#filter').value.toLowerCase()
@@ -497,7 +668,7 @@ document.addEventListener('click',e=>{
   $('#explain').textContent=items[selected][8]+'　'+a[1]+' 此处不会执行实际操作。'
   $('dialog').showModal();return
  }
- if(b.closest('nav')&&d.page==='3'){person=-1;onlyMine=false}
+ if(b.closest('nav')&&d.page==='3'){person=-1;onlyMine=false;crew()}
  const prev=page
  if(d.page!==undefined){page=+d.page;if(page===1&&prev===0&&!b.closest("nav"))node=1;if(page===2){lastLog='1';run=node===2?2:1;node=run}}
  if(d.group!==undefined){group=+d.group;selected=list(group)[0]??0;open=false}

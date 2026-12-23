@@ -4,7 +4,7 @@
 Validates the documentation contract that grew out of the v1.8x architecture
 work:
 
-* README defaults and feature-flag count/tables match the typed config registry;
+* Linked guide defaults and feature-flag count/tables match the typed config registry;
 * environment references in tracked docs resolve to registered/removed keys and
   removed switches are only mentioned with an explicit removal notice;
 * known stale claims (old defaults / pre-readiness blocked reasons) are gone;
@@ -193,7 +193,12 @@ def check_readme_config(root: Path, policy: dict[str, Any],
     readme_path = root / "README.md"
     if not readme_path.is_file():
         return ["README.md missing"]
-    text = readme_path.read_text(encoding="utf-8")
+    reference = (policy.get("readme") or {}).get("reference", "README.md")
+    if not (root / reference).is_file():
+        return [f"{reference} missing"]
+    if reference != "README.md" and f"]({reference})" not in readme_path.read_text(encoding="utf-8"):
+        problems.append(f"README.md must link to {reference}")
+    text = (root / reference).read_text(encoding="utf-8")
     aliases = policy.get("default_aliases") or {}
     env_entries = registry.get("env") or {}
     for row in parse_readme_config(text, policy):
@@ -204,13 +209,13 @@ def check_readme_config(root: Path, policy: dict[str, Any],
                        for prefix in policy.get("env_prefix_allowlist") or ()):
                     continue
                 problems.append(
-                    f"README.md:{row['line']} documents unregistered env {env}")
+                    f"{reference}:{row['line']} documents unregistered env {env}")
                 continue
             if not defaults_match(
                     str(entry.get("kind") or "str"), row["default"],
                     entry.get("default"), aliases.get(env)):
                 problems.append(
-                    f"README.md:{row['line']} {env} default "
+                    f"{reference}:{row['line']} {env} default "
                     f"{row['default']!r} != registry {entry.get('default')!r}")
 
     # Feature flag count + table.
@@ -220,10 +225,10 @@ def check_readme_config(root: Path, policy: dict[str, Any],
     match = re.search(count_pattern, text)
     flags = registry.get("flags") or {}
     if not match:
-        problems.append("README.md missing feature-flag count statement")
+        problems.append(f"{reference} missing feature-flag count statement")
     elif int(match.group(1)) != len(flags):
         problems.append(
-            f"README.md feature flag count {match.group(1)} != registry {len(flags)}")
+            f"{reference} feature flag count {match.group(1)} != registry {len(flags)}")
     heading = cfg.get("feature_heading", "### 4.1")
     section_start = text.find(heading)
     section_end = text.find("API：`GET /api/v1/features`", section_start)
@@ -239,14 +244,14 @@ def check_readme_config(root: Path, policy: dict[str, Any],
         seen_titles.add(title)
         known = by_title.get(title)
         if known is None:
-            problems.append(f"README.md feature table title not in registry: {title!r}")
+            problems.append(f"{reference} feature table title not in registry: {title!r}")
             continue
         key, meta = known
         expected = meta.get("default")
         actual = labels.get(label, _normalize_bool(label))
         if _normalize_bool(actual) is not _normalize_bool(expected):
             problems.append(
-                f"README.md feature table {key} ({title}) default {label} "
+                f"{reference} feature table {key} ({title}) default {label} "
                 f"!= registry {expected}")
     return problems
 

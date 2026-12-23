@@ -8,7 +8,7 @@
 
 运行时功能开关的读取、切换与恢复默认；默认值来自环境配置。
 
-- Operations: 3
+- Operations: 4
 
 ## Operations
 
@@ -25,6 +25,61 @@ No endpoint-specific parameters (global auth headers apply).
 #### Request
 
 No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `FeatureFlagsOut`
+
+**Response example**
+
+```json
+{
+  "flags": [
+    {
+      "key": "string",
+      "title": "Example",
+      "summary": "string",
+      "description": "string",
+      "category": "string",
+      "config_attr": "string",
+      "value": true,
+      "default": true,
+      "overridden": true
+    }
+  ]
+}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `PUT /api/v1/features` — Update Feature Group
+
+- Operation ID: `update_feature_group_api_v1_features_put`
+- Tags: `features`
+- **Idempotency**: **Idempotent (HTTP method)** — HTTP PUT 按 HTTP 语义幂等；重复调用最终状态一致（状态门禁可能返回 404/409）。
+
+#### Parameters
+
+No endpoint-specific parameters (global auth headers apply).
+
+#### Request
+
+Request body: **required**, content type `application/json`, schema `FlagGroupUpdate`
+
+**Request example**
+
+```json
+{
+  "value": true,
+  "keys": [
+    "string"
+  ]
+}
+```
 
 #### Response
 

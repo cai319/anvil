@@ -5,7 +5,7 @@ import { formatClock, formatDateTime, parseTime, useNow } from "../../../shared/
 import { Icon } from "../../../shared/ui/Icon";
 import { ErrorNotice } from "../../../shared/ui/ErrorNotice";
 import { confirmDialog } from "../../../shared/ui/dialogs";
-import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../model/runLog";
+import { RunLog } from "./RunLog";
 import { runStatusLabel } from "../../../shared/domain/statusPresentation";
 
 function fmtDuration(start: string | null, end: string | null, now = Date.now()): string {
@@ -220,14 +220,7 @@ export function RunSession({ id }: { id: string }) {
         <h2 className="pane-title">输出日志（stdout/stderr）</h2>
         {!log?.exists ? (
           <p className="muted">无日志内容。</p>
-        ) : isHeaderOnlyRunLog(log.content) ? (
-          <>
-            <p className="muted">{HEADER_ONLY_RUN_LOG_HINT}</p>
-            <pre className="run-log">{log.content}</pre>
-          </>
-        ) : (
-          <pre className="run-log">{log.content}</pre>
-        )}
+        ) : <RunLog content={log.content} />}
       </section>
 
       <details className="session-details">

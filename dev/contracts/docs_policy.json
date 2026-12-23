@@ -1,8 +1,9 @@
 {
   "version": 1,
   "ticket": 493,
-  "description": "Tracked documentation drift policy: README defaults/flag counts, env references, CLI coverage, frozen release notes, deprecated docs and local-only docs digest validation.",
+  "description": "Tracked documentation drift policy: User guide defaults/flag counts, env references, CLI coverage, frozen release notes, deprecated docs and local-only docs digest validation.",
   "readme": {
+    "reference": "docs/guide.md",
     "config_heading": "## 4. 配置",
     "config_end_heading": "### 4.1",
     "feature_heading": "### 4.1",

@@ -285,6 +285,24 @@ describe("shared query cache across consumers (#450)", () => {
     expect(fetchMock.mock.calls.length).toBe(7);
   });
 
+  it("does not attach a remounted inbox to the previous aborted request", async () => {
+    const { queries } = await import("./queries");
+    const { api } = await import("./api");
+    const response = { count: 0, notice_count: 0, items: [] };
+    let finish!: (v: typeof response) => void;
+    const stale = new Promise<typeof response>(resolve => { finish = resolve; });
+    const read = vi.spyOn(api, "getInbox").mockReturnValueOnce(stale).mockResolvedValue(response);
+    const first = new AbortController();
+    const pending = queries.inbox({ signal: first.signal });
+    first.abort();
+    const next = queries.inbox({ signal: new AbortController().signal });
+    finish({ ...response, count: 3 });
+    await pending;
+    expect((await next).count).toBe(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockRestore();
+  });
+
   it("forwards coordinator abort signals to in-flight workflow reads (#490)", async () => {
     const { queries } = await import("./queries");
     const { isAbortError } = await import("../shared/api/requestControl");

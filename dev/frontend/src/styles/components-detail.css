@@ -145,7 +145,7 @@
 .poc-editor textarea {
   width: 100%;
   min-height: 220px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.45;
   border-radius: 8px;
@@ -293,7 +293,7 @@
 }
 .deliverable-stat.is-file strong { color: var(--accent-strong); }
 .deliverable-stat.is-artifact strong { color: var(--amber); }
-.deliverable-stat.is-url strong { color: var(--green); }
+.deliverable-stat.is-url strong { color: var(--green-on-paper); }
 .deliverable-stat.is-process strong { color: var(--muted); }
 
 .deliverable-group { display: flex; flex-direction: column; gap: 8px; }
@@ -316,7 +316,7 @@
 }
 .deliverable-kind-mark.is-file { color: var(--accent-strong); }
 .deliverable-kind-mark.is-artifact { color: var(--amber); }
-.deliverable-kind-mark.is-url { color: var(--green); }
+.deliverable-kind-mark.is-url { color: var(--green-on-paper); }
 .deliverable-group-title {
   margin: 0;
   font-size: var(--fs-h3);
@@ -862,17 +862,17 @@
 }
 .exec-entry-badge {
   border: 1px solid var(--green);
-  color: var(--green);
+  color: var(--green-on-paper);
 }
 .exec-ws { color: var(--text-on-paper-muted); }
 .exec-ws.is-available {
   border-color: var(--green);
-  color: var(--green);
+  color: var(--green-on-paper);
 }
 .exec-evidence.tone-green,
-.exec-candidate.tone-green { border-color: var(--green); color: var(--green); }
+.exec-candidate.tone-green { border-color: var(--green); color: var(--green-on-paper); }
 .exec-evidence.tone-red,
-.exec-candidate.tone-red { border-color: var(--red); color: var(--red); }
+.exec-candidate.tone-red { border-color: var(--red); color: var(--red-on-paper); }
 .exec-subissue {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -956,7 +956,7 @@
 }
 .deliverables-completeness.is-ok {
   background: rgba(46, 125, 50, 0.08);
-  color: var(--green);
+  color: var(--green-on-paper);
 }
 .deliverables-completeness.is-missing {
   background: rgba(198, 108, 30, 0.1);
@@ -964,11 +964,11 @@
 }
 .deliverable-row .chip.is-category {
   background: rgba(66, 99, 140, 0.12);
-  color: var(--cyan);
+  color: var(--link-on-paper);
 }
 .deliverable-row .chip.is-stale {
   background: rgba(190, 60, 60, 0.12);
-  color: var(--red);
+  color: var(--red-on-paper);
 }
 .deliverable-entries {
   margin-top: 8px;

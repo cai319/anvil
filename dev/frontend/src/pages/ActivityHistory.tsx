@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Diagnostics } from "./Diagnostics";
 import { api } from "../app/api";
 import { formatDateTime } from "../shared/ui/time";
 import { EmptyState, LoadingState, PageHeader } from "../shared/ui/ui";
@@ -106,6 +107,11 @@ const ACTION_TONE: Record<string, string> = {
 };
 
 export function ActivityHistory() {
+  const [audit, setAudit] = useState(false);
+  return audit ? <Audit onBack={() => setAudit(false)} /> : <Diagnostics onAudit={() => setAudit(true)} />;
+}
+
+function Audit({ onBack }: { onBack: () => void }) {
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [role, setRole] = useState("");
   const [action, setAction] = useState("");
@@ -136,7 +142,7 @@ export function ActivityHistory() {
 
   return (
     <div className="session">
-      <PageHeader kicker="ACTIVITY" title="活动历史" />
+      <PageHeader kicker="AUDIT" title="操作审计" actions={<button onClick={onBack}>返回运行日志</button>} />
       <div className="toolbar" style={{ flexWrap: "wrap", gap: 8 }}>
         <input placeholder="角色 slug（可选）" aria-label="角色 slug"
           value={role} onChange={(e) => setRole(e.target.value)}

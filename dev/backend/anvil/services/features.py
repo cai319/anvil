@@ -130,14 +130,37 @@ def list_flags(conn: sqlite3.Connection) -> list[dict]:
 
 def set_flag(conn: sqlite3.Connection, key: str, value: object, *,
              actor: str = "human") -> dict:
-    flag = _BY_KEY.get(key)
-    if flag is None:
-        raise LookupError(key)
+    return set_flags(conn, [key], value, actor=actor)[0]
+
+
+def set_flags(conn: sqlite3.Connection, keys: list[str], value: object, *,
+              actor: str = "human") -> list[dict]:
+    """Persist all overrides and audits before exposing the new settings."""
     enabled = _bool(value)
+    flags = []
+    for key in dict.fromkeys(keys):
+        if key not in _BY_KEY:
+            raise LookupError(key)
+        flags.append(_BY_KEY[key])
+    try:
+        for flag in flags:
+            _write_override(conn, flag, enabled, actor)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    for flag in flags:
+        setattr(config, flag.attr, enabled)
+    _sync_lesson_mode()
+    return [_flag_payload(flag, value=enabled,
+                          overridden=enabled != _BASE_VALUES[flag.attr],
+                          meta=_flag_meta(conn, flag)) for flag in flags]
+
+
+def _write_override(conn, flag, enabled: bool, actor: str) -> None:
+    key = flag.key
     previous = bool(getattr(config, flag.attr))
     default = _BASE_VALUES[flag.attr]
-    setattr(config, flag.attr, enabled)
-    _sync_lesson_mode()
     now = now_iso()
     # 切换回默认值等价于恢复默认：删除持久化覆盖，避免“值已回默认但
     # overridden 仍为 true”的隐性状态。
@@ -158,13 +181,9 @@ def set_flag(conn: sqlite3.Connection, key: str, value: object, *,
             "restored_default": restored_default,
         }),
         now=now)
-    conn.commit()
     logger.info(
         "feature toggle actor=%s key=%s previous=%s value=%s restored_default=%s",
         actor, key, previous, enabled, restored_default)
-    return _flag_payload(flag, value=enabled,
-                         overridden=not restored_default,
-                         meta=_flag_meta(conn, flag))
 
 
 def reset_flag(conn: sqlite3.Connection, key: str, *,

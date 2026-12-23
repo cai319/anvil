@@ -25,6 +25,7 @@
         "backend/anvil/event_catalog.py",
         "backend/anvil/lesson_files.py",
         "backend/anvil/lesson_identity.py",
+        "backend/anvil/diagnostics.py",
         "backend/anvil/logging_setup.py",
         "backend/anvil/perf_metrics.py",
         "backend/anvil/public_contract.py",

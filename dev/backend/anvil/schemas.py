@@ -2380,6 +2380,37 @@ class FrontendChainSampleIn(BaseModel):
     ok: bool = True
 
 
+DiagnosticLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+DiagnosticSource = Literal["system", "scheduler", "task", "runtime", "frontend"]
+
+
+class DiagnosticEventOut(BaseModel):
+    id: int
+    at: str
+    level: DiagnosticLevel
+    source: DiagnosticSource
+    event: str
+    context: dict[str, str]
+
+
+class DiagnosticsOut(BaseModel):
+    level: DiagnosticLevel
+    capacity: int
+    archiving: bool
+    dropped: int
+    items: list[DiagnosticEventOut]
+
+
+class FrontendDiagnosticIn(BaseModel):
+    event: Literal["render_failed", "script_error", "unhandled_rejection",
+                   "network_error", "http_error", "http_rejected", "request_ok",
+                   "stream_disconnected", "stream_connected"]
+    request_id: str | None = Field(default=None, max_length=64)
+    operation: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] | None = None
+    status: int | None = Field(default=None, ge=100, le=599)
+    duration_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
 class FrontendChainMetricsIn(BaseModel):
     """Frontend request-chain delta batch posted by the UI (#491)."""
 
@@ -2390,6 +2421,7 @@ class FrontendChainMetricsIn(BaseModel):
     latencies_ms: list[float] = Field(default_factory=list, max_length=1000)
     first_load_ms: float | None = Field(default=None, ge=0)
     by_path: dict[str, int] = Field(default_factory=dict)
+    diagnostics: list[FrontendDiagnosticIn] = Field(default_factory=list, max_length=50)
     samples: list[FrontendChainSampleIn] = Field(
         default_factory=list, max_length=100)
 

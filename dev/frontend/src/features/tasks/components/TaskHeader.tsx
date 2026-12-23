@@ -60,12 +60,12 @@ export function TaskHeader({ task }: { task: Task }) {
           <span className="session-meta-item"><Icon name="user" /> {task.assignee}</span>
         )}
         {assignees.length > 0 ? (
-          <span className="session-meta-item"><Icon name="users" /> {assignees.join("、")}</span>
+          <span className="session-meta-item" title={assignees.join("、")}><Icon name="users" /> {assignees.length} 位参与角色</span>
         ) : !task.assignee ? (
           <span className="muted">未指派</span>
         ) : null}
         {task.tags?.length > 0 && <span className="muted">#{task.tags.join(" #")}</span>}
-        <span className="muted mono">{task.id}</span>
+        <span className="muted mono" title={task.id}>{task.id.slice(0, 8)}</span>
       </div>
     </div>
   );

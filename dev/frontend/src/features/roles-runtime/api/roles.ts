@@ -112,11 +112,14 @@ export interface RsiStatus {
   cycles: RsiStatusCycle[];
   observations: { count: number; latest_at?: string | null; triggers: string[] };
   performance?: {
+    version?: number | null;
     tasks?: number;
     runs?: number;
     success_rate?: number;
     review_reject_rate?: number;
     rework_rate?: number;
+    rework_step_rate?: number;
+    steps?: { total?: number; approved?: number };
     first_pass_yield?: number;
     tokens?: number;
   };
@@ -268,8 +271,8 @@ export const rolesApi = {
     }).then((r) => json<Role>(r)),
   updateRoleAvatar: (slug: string, avatar: string | null): Promise<Role> =>
     req("PUT", `/roles/${slug}/avatar`, { avatar }).then((r) => json<Role>(r)),
-  updateRoleRuntime: (slug: string, runtimeId: string, effort?: string): Promise<Role> =>
-    req("PUT", `/roles/${slug}/runtime`, { id: runtimeId, effort }).then((r) => json<Role>(r)),
+  updateRoleRuntime: (slug: string, runtimeId: string, effort?: string, model?: string): Promise<Role> =>
+    req("PUT", `/roles/${slug}/runtime`, { id: runtimeId, effort, model }).then((r) => json<Role>(r)),
   getRoleRuntime: (slug: string): Promise<RoleRuntimeStatus> =>
     authFetch(`${BASE}/roles/${slug}/runtime`).then((r) => json<RoleRuntimeStatus>(r)),
   listRoleRuntimes: (opts?: { signal?: AbortSignal }): Promise<RoleRuntimeStatus[]> =>
@@ -354,6 +357,9 @@ export const rolesApi = {
     kept: number[]; duplicate_groups: number; candidates: number;
   }> => req("POST", `/roles/${slug}/versions/dedupe-config?dry_run=${dryRun ? "true" : "false"}`, {})
     .then((r) => json(r)),
+  getVersionPerformance: (slug: string, version: number, signal: AbortSignal) =>
+    callOperation("version_performance_api_v1_roles__slug__versions__version__performance_get",
+      { path: { slug, version }, signal }) as Promise<NonNullable<RsiStatus["performance"]>>,
   getRsiStatus: (slug: string): Promise<RsiStatus> =>
     authFetch(`${BASE}/rsi/roles/${slug}/status`).then((r) => json<RsiStatus>(r)),
   listRsiCandidates: (slug: string, status?: string): Promise<{ items: RsiCandidate[] }> => {

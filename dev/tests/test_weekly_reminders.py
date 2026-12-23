@@ -107,7 +107,7 @@ def test_weekly_review_is_migrated_to_daily(conn):
                          definition={"runtime": {"id": "claude-code"}})
     conn.execute(
         "UPDATE reminders SET cron_expr='0 9 * * 1', "
-        "prompt='回顾本周完成的任务与 notes，旧版文案。' WHERE role_slug='dev'")
+        "prompt=? WHERE role_slug='dev'", (roles_service._WEEKLY_REVIEW,))
     conn.commit()
     assert roles_service.ensure_daily_review_reminders(conn) == 0
     row = conn.execute(
@@ -124,7 +124,7 @@ def test_daily_reminder_dedupes_old_prompt_versions(conn):
         "INSERT INTO reminders (id, role_slug, kind, cron_expr, prompt, status, "
         "next_fire_at, created_at) VALUES (?,?,?,?,?,?,?,?)",
         ("old-daily", "dev", "cron", "0 9 * * *",
-         "回顾本周完成的任务与 notes，旧版文案。", "pending",
+         roles_service._WEEKLY_REVIEW_WITH_ROLE, "pending",
          "2026-10-26T09:00:00+08:00", "2026-10-19T00:00:00+00:00"),
     )
     conn.commit()
@@ -191,6 +191,68 @@ def test_daily_review_fires_when_role_has_recent_activity(conn, source):
     assert _skip_audits(conn) == []
 
 
+def test_one_shot_consumed_only_once_with_run_audit(conn):
+    _create_dev(conn)
+    row = reminders_service.create_reminder(
+        conn, role_slug="dev", kind="at", fire_at=NOW.isoformat(), prompt="检查")
+    assert reminders_service.fire_due_reminders(conn, now=NOW) == 1
+    assert reminders_service.get_reminder(conn, row["id"]) is None
+    record = conn.execute("SELECT payload_json FROM audit WHERE action='reminder'").fetchone()
+    payload = jloads(record["payload_json"], {})
+    assert payload["removed"] and payload["reminder_id"] == row["id"]
+    assert conn.execute("SELECT 1 FROM runs WHERE id=?", (payload["run_id"],)).fetchone()
+    assert reminders_service.fire_due_reminders(conn, now=NOW) == 0
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_failed_reminder_audit_keeps_plan_and_rolls_back_run(conn, manual, monkeypatch):
+    _create_dev(conn)
+    row = reminders_service.create_reminder(
+        conn, role_slug="dev", kind="at", fire_at=NOW.isoformat(), prompt="检查")
+    before = _runs_total(conn)
+    original = reminders_service.ledger.emit_audit
+
+    def fail_audit(db, **kwargs):
+        if kwargs["action"] == "reminder":
+            raise RuntimeError("audit unavailable")
+        return original(db, **kwargs)
+
+    monkeypatch.setattr(reminders_service.ledger, "emit_audit", fail_audit)
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        if manual:
+            reminders_service.create_reminder_run(conn, DEV, row["prompt"], reminder=row)
+        else:
+            reminders_service.fire_due_reminders(conn, now=NOW)
+    assert reminders_service.get_reminder(conn, row["id"]) == row
+    assert _runs_total(conn) == before
+    assert conn.execute("SELECT count(*) FROM reminder_wakes").fetchone()[0] == 0
+
+
+def test_stale_manual_trigger_cannot_consume_the_same_plan_twice(conn):
+    from anvil.util import ConflictError
+
+    _create_dev(conn)
+    row = reminders_service.create_reminder(
+        conn, role_slug="dev", kind="at", fire_at=NOW.isoformat(), prompt="检查")
+    assert reminders_service.fire_due_reminders(conn, now=NOW) == 1
+    before = _runs_total(conn)
+    with pytest.raises(ConflictError, match="已触发"):
+        reminders_service.create_reminder_run(conn, DEV, row["prompt"], reminder=row)
+    assert _runs_total(conn) == before
+
+
+def test_retire_history_only_once(conn):
+    _create_dev(conn)
+    row = reminders_service.create_reminder(
+        conn, role_slug="dev", kind="when", when_condition="T-9", prompt="检查")
+    reminders_service.update_reminder(conn, row["id"], status="fired")
+    for _ in range(2):
+        reminders_service.retire_fired_reminders(conn)
+    assert reminders_service.get_reminder(conn, row["id"]) is None
+    assert _daily_count(conn, "dev") == 1
+    assert conn.execute("SELECT count(*) FROM audit WHERE action='reminder.retired'").fetchone()[0] == 1
+
+
 def test_reminder_run_uses_fresh_aux_slot(conn):
     """#364: reminder/daily-review runs get their own aux:<run_id> slot."""
     _create_dev(conn)
@@ -219,6 +281,9 @@ def test_prior_daily_review_run_does_not_count_as_activity(conn):
     conn.execute("UPDATE runs SET prompt=? WHERE id='active-run'",
                  (roles_service.DAILY_REVIEW_PROMPT,))
     conn.commit()
+    _seed_activity(conn, "activity", NOW - timedelta(minutes=55))
+    conn.execute("UPDATE activities SET run_id='active-run' WHERE role_slug='dev'")
+    conn.commit()
     before = _runs_total(conn)
     _make_daily_due(conn)
 
@@ -226,6 +291,17 @@ def test_prior_daily_review_run_does_not_count_as_activity(conn):
 
     assert _runs_total(conn) == before
     assert len(_skip_audits(conn)) == 1
+
+
+@pytest.mark.parametrize("prompt", ["回顾本周完成的任务与 notes，整理发布报告", "回顾最近一次验收"])
+def test_review_backfill_preserves_custom_schedules(conn, prompt):
+    _create_dev(conn)
+    reminders_service.create_reminder(
+        conn, role_slug="dev", kind="cron", cron_expr="0 8 * * 1", prompt=prompt)
+    roles_service.ensure_daily_review_reminders(conn)
+    assert conn.execute(
+        "SELECT 1 FROM reminders WHERE role_slug='dev' AND prompt=? AND cron_expr='0 8 * * 1'",
+        (prompt,)).fetchone()
 
 
 def test_custom_prompt_reminder_is_not_gated(conn):

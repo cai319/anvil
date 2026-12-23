@@ -1,3 +1,4 @@
+import { noteDiagnostic } from "../api/frontendMetrics";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { boundaryErrorMessage, shouldResetBoundary } from "./errorBoundaryModel";
 
@@ -20,6 +21,7 @@ export class ErrorBoundary extends Component<
   }
 
   componentDidCatch(error: unknown, info: ErrorInfo) {
+    noteDiagnostic("render_failed");
     console.error("[anvil] error boundary caught a render error", error, info.componentStack);
   }
 

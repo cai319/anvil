@@ -20,7 +20,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config
+from .. import config, diagnostics
 from ..util import jdumps, jloads, now_iso, now_utc, parse_utc
 from .failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
 
@@ -395,6 +395,8 @@ def observe_provider_failure(
         escalation_object_id=escalation_object_id,
         created_at=created_at,
         updated_at=_iso(stamp) or now_iso())
+    diagnostics.record("WARNING", "runtime", "circuit_open", role=role, step=step_id,
+                       runtime=runtime_id, task_id=task_id, run_id=run_id, reason=failure_class)
     return get_incident(conn, runtime_id)
 
 

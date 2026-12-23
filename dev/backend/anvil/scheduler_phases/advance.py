@@ -10,7 +10,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 
-from .. import config, db, request_context, run_status
+from .. import config, db, diagnostics, request_context, run_status
 from ..services import canonical_steps
 from ..services import daemon as daemon_service
 from ..services import daemon_common
@@ -119,6 +119,7 @@ class AdvancePhases:
                     len(recovered.get("escalated") or []),
                     len(recovered.get("skipped") or []))
         except Exception:  # noqa: BLE001 — recovery scan cannot kill advance
+            diagnostics.record("ERROR", "scheduler", "recovery_failed")
             logger.exception("durable recovery scan failed")
             try:
                 conn.rollback()
@@ -148,6 +149,8 @@ class AdvancePhases:
                             wid, started,
                             request_context.get_request_id() or "-")
             except Exception:  # noqa: BLE001 —— 单个 workflow 异常不阻断其它 workflow
+                diagnostics.record("ERROR", "scheduler", "advance_failed",
+                                   workflow_id=wid, request_id=wf_request_id)
                 logger.exception(
                     "advance workflow failed workflow=%s request_id=%s",
                     wid, wf_request_id or "-")

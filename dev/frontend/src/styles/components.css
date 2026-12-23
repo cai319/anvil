@@ -79,6 +79,8 @@
 /* ===== 页头 ===== */
 .page-header {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: flex-start;
   gap: 12px;
   margin-bottom: 16px;
@@ -88,23 +90,20 @@
   display: inline-block;
   margin-bottom: 5px;
   padding: 1px 7px;
-  background: var(--cyan);
+  background: var(--yellow);
   color: var(--ink-900);
-  border: 2px solid var(--ink-900);
-  box-shadow: 2px 2px 0 var(--ink-900);
   font-family: var(--font-mono);
   font-size: 8px;
   font-weight: 900;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  transform: rotate(-1deg);
 }
 .page-title {
   margin: 0;
   color: var(--text-on-ink);
   font-size: var(--fs-h1);
   font-weight: 900;
-  line-height: 1.05;
+  line-height: var(--lh-title);
   letter-spacing: -0.03em;
 }
 .page-header h1.page-title { margin: 0; }
@@ -170,12 +169,10 @@ button {
 button:hover:not(:disabled) {
   background: var(--paper-2);
   border-color: var(--ink-900);
-  transform: translate(-1px, -1px);
   box-shadow: var(--shadow-2);
 }
 button:active:not(:disabled) {
-  transform: translate(2px, 2px);
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 button.primary {
@@ -186,8 +183,8 @@ button.primary {
 button.primary:hover:not(:disabled) { background: var(--yellow-hover); }
 button.danger {
   background: var(--paper);
-  border-color: var(--red);
-  color: var(--red);
+  border-color: var(--red-on-paper);
+  color: var(--red-on-paper);
   box-shadow: var(--shadow-red);
 }
 button.danger:hover:not(:disabled) {
@@ -198,7 +195,7 @@ button.small {
   min-height: 25px;
   padding: 0 8px;
   font-size: 11px;
-  box-shadow: 2px 2px 0 rgba(20, 19, 26, 0.2);
+  box-shadow: var(--shadow-1);
 }
 button.ghost {
   background: transparent;
@@ -580,42 +577,33 @@ select { height: 34px; }
 }
 
 /* ===== 页签 ===== */
-.tabs,
-.detail-tabs {
+ .tabs, .detail-tabs {
   display: flex;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: wrap;
-  width: fit-content;
-  max-width: 100%;
+  width: 100%;
   margin-bottom: 12px;
-  padding: 4px;
-  background: var(--ink-800);
-  border: var(--stroke) solid var(--ink-line-strong);
-  border-radius: var(--radius);
+  border-bottom: 1px solid var(--ink-line-strong);
 }
-.tabs button,
-.detail-tabs .tab {
-  min-height: 28px;
-  padding: 0 10px;
-  border: var(--stroke) solid transparent;
+.tabs button, .detail-tabs .tab {
+  min-height: 34px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 0;
   background: transparent;
   color: var(--text-on-ink-muted);
   box-shadow: none;
-  font-size: 11px;
-  font-weight: 800;
+  font-weight: 600;
 }
-.tabs button:hover:not(:disabled),
-.detail-tabs .tab:hover:not(:disabled) {
+.tabs button:hover:not(:disabled), .detail-tabs .tab:hover:not(:disabled) {
   transform: none;
-  background: rgba(247, 239, 227, 0.06);
-  color: var(--text-on-ink);
-}
-.tabs button.active,
-.detail-tabs .tab.active {
-  background: var(--paper);
-  border-color: var(--ink-900);
+  background: var(--paper-2);
   color: var(--ink-900);
-  box-shadow: var(--shadow-yellow);
+}
+.tabs button.active, .detail-tabs .tab.active {
+  color: var(--ink-900);
+  font-weight: 800;
+  box-shadow: inset 0 -4px var(--yellow);
 }
 .tab-count {
   margin-left: 4px;
@@ -789,7 +777,6 @@ select { height: 34px; }
   overflow: hidden;
   border: var(--stroke) solid var(--ink-900);
   border-radius: 50%;
-  box-shadow: 2px 2px 0 var(--cyan);
   color: var(--ink-900);
   font-weight: 900;
 }
@@ -917,7 +904,7 @@ select { height: 34px; }
   box-shadow: var(--shadow-2);
   color: var(--text-on-ink);
 }
-.lobby-side .pane-title { color: var(--cyan); }
+.lobby-side .pane-title { color: var(--link-on-paper); }
 .pane-title {
   color: var(--text-on-ink-muted);
   font-family: var(--font-mono);
@@ -933,7 +920,7 @@ select { height: 34px; }
   background: var(--paper);
   border: var(--stroke) solid var(--ink-900);
   color: var(--ink-900);
-  box-shadow: 2px 2px 0 rgba(20, 19, 26, 0.2);
+  box-shadow: var(--shadow-1);
 }
 
 /* ===== 任务详情 ===== */
@@ -1607,7 +1594,7 @@ select { height: 34px; }
   border: var(--stroke) solid var(--ink-900);
   border-radius: 50%;
   background: var(--paper-3);
-  box-shadow: 2px 2px 0 rgba(20, 19, 26, 0.2);
+  box-shadow: var(--shadow-1);
 }
 .avatar-tile:hover:not(:disabled) {
   transform: translate(-1px, -1px);
@@ -1697,7 +1684,7 @@ select { height: 34px; }
 .wf-slice-list .muted,
 .wf-slice-item .muted { color: var(--text-on-paper-muted); }
 .wf-detail-text { color: var(--text-on-paper); }
-.wf-node-gate { color: var(--red); }
+.wf-node-gate { color: var(--red-on-paper); }
 .wf-node-tags {
   min-width: 0;
   overflow: hidden;
@@ -1862,7 +1849,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 .wf-flow-phase-role,
 .wf-flow-phase-count,
 .wf-flow-phase-sub { color: var(--text-on-paper-muted); }
-.wf-node-gate { color: var(--yellow); }
+.wf-node-gate { color: var(--amber-on-paper); }
 .wf-flow-phase { color: var(--ink-900); }
 .wf-flow-arrow,
 .wf-loop-phases { color: var(--text-on-paper-muted); }
@@ -2622,7 +2609,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   height: 15px;
   border: 1px solid #c2ad92;
   border-radius: 50%;
-  background: #fffaf1;
+  background: var(--paper-3);
   color: #6b6375;
   font-size: 9px;
   font-weight: 800;
@@ -2643,7 +2630,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   padding: 7px 9px;
   border: 1px solid #c2ad92;
   border-radius: 8px;
-  background: #fffaf1;
+  background: var(--paper-3);
   color: #4b4652;
   font-size: var(--fs-hint);
   font-weight: 500;
@@ -2907,7 +2894,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   border-radius: var(--radius);
   background: var(--paper-3);
 }
-.gate-question h3 { margin: 8px 0 0; font-size: clamp(15px, 0.4vw + 10px, 21px); line-height: 1.45; }
+.gate-question h3 { margin: 8px 0 0; font-size: var(--fs-h3); line-height: 1.45; }
 .gate-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .gate-authority {
   display: inline-flex;

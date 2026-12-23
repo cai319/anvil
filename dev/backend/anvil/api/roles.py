@@ -367,6 +367,8 @@ def update_role_runtime(slug: str, body: dict, conn=Depends(get_db),
     if rid:
         if services.runtime.get(conn, rid) is None:
             raise HTTPException(status_code=404, detail="runtime not found")
+        if rid != runtime.get("id"):
+            runtime.pop("model", None)
         runtime["id"] = rid
     elif not runtime.get("id") and body.get("effort") is None:
         raise HTTPException(status_code=422, detail="id or effort is required")
@@ -378,6 +380,18 @@ def update_role_runtime(slug: str, body: dict, conn=Depends(get_db),
                 detail="invalid effort; expected one of "
                        + ", ".join(services.roles.EFFORT_LEVELS))
         runtime["effort"] = effort
+    if "model" in body:
+        model = body["model"]
+        if model is not None and not isinstance(model, str):
+            raise HTTPException(422, "模型 ID 需要文本")
+        if model and model.strip():
+            runtime["model"] = model.strip()
+            try:
+                services.roles.model_args(runtime.get("id", ""), runtime, [])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        else:
+            runtime.pop("model", None)
     definition["runtime"] = runtime
     services.roles.update(conn, slug, display_name=role["display_name"], definition=definition)
     return services.roles.get(conn, slug)  # type: ignore[return-value]

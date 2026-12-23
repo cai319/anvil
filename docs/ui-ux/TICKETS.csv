@@ -14,7 +14,7 @@ U12,2,P0,问题板详情与委派交接,P12 T4 T5,U11,src/features/tasks/compone
 U13,3,P1,模板编辑导入和版本校验,P03,U09,src/features/templates,A04 A10 A15,恢复原编辑外壳
 U14,3,P1,频道和知识阅读区,P04 P08,U04,src/pages/Channels.tsx + src/features/knowledge,A05 A12 A15,分别回退频道和知识页面
 U15,3,P1,角色工坊及运行时检查,P06 P07,U10,src/features/roles-runtime,A04 A11 A15,按页面回退编辑区
-U16,3,P1,提醒与活动历史,P05 P09,U04,src/pages/ActivityHistory.tsx + Reminders.tsx,A05 A12 A15,恢复筛选视图
+U16,3,P1,提醒、运行日志与操作审计,P05 P09,U04,src/pages/Diagnostics.tsx + ActivityHistory.tsx + Reminders.tsx,A05 A12 A15,恢复筛选视图
 U17,3,P1,工具和治理影响范围,P10 P11,U06,src/pages/Tooling.tsx + Governance.tsx,A04 A13 A15,还原管理页面保持原权限
 U18,3,P1,任务回放和执行档案,P13 P14,U11,src/features/tasks/components/TaskReplay + ExecutionDossier,A05 A09 A15,回退只读视图
 U19,4,P0,全量样式归并与主流程可用性评审,全局,U12 U13 U14 U15 U16 U17 U18,src/styles + src/main.tsx,A01 A02 A03 A12 A14 A16,逐区域撤回迁移

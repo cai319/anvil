@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   drainFrontendChainDelta,
   peekFrontendChainStats,
+  setDiagnosticLevel,
+  startFrontendChainReporting,
+  noteDiagnostic,
   recordFrontendChainRequest,
   reportFrontendChainMetrics,
   resetFrontendChainMetrics,
@@ -14,6 +17,42 @@ describe("frontend chain metrics", () => {
     resetFrontendChainMetrics();
     resetRequestTiming();
     setRequestTimingEnabled(false);
+  });
+
+  it("does not send empty batches and backs off on an offline server", async () => {
+    vi.useFakeTimers();
+    const post = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ ok: true });
+    const stop = startFrontendChainReporting({ intervalMs: 1000, fetchImpl: post });
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(post).not.toHaveBeenCalled();
+      noteDiagnostic("network_error");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(post).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(post).toHaveBeenCalledTimes(2);
+      expect(drainFrontendChainDelta()).toBeNull();
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds offline batches, keeps errors and honors the server threshold", () => {
+    setDiagnosticLevel("DEBUG");
+    noteDiagnostic("render_failed");
+    for (let i = 0; i < 1200; i++) {
+      recordFrontendChainRequest({ requestId: "r", url: "/api/v1/tasks", status: 200, durationMs: 5 });
+    }
+    const batch = drainFrontendChainDelta()!;
+    expect(batch.latencies_ms).toHaveLength(1000);
+    expect(batch.diagnostics).toHaveLength(50);
+    expect(batch.diagnostics[0]).toEqual({ event: "render_failed" });
+    setDiagnosticLevel("ERROR");
+    noteDiagnostic("stream_disconnected");
+    expect(drainFrontendChainDelta()).toBeNull();
+    noteDiagnostic("script_error");
+    expect(drainFrontendChainDelta()?.diagnostics).toEqual([{ event: "script_error" }]);
   });
 
   it("aggregates latency, errors, paths and request ids into a drained delta", () => {

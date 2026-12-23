@@ -5,7 +5,7 @@
 # - drift checks from dev/contracts/drift_checks.json (#492/#493):
 #   contract (OpenAPI digest/breaking/generated docs/client),
 #   schema, vocab, SSE, CLI, canonical-name, dependency, state-writer,
-#   docs (README defaults/flags, CLI docs, frozen notes, local docs digest,
+#   docs (user guide defaults/flags, CLI docs, frozen notes, local docs digest,
 #   state-machine/generated docs freshness);
 # - automatic historical bug -> regression coverage audit (#492);
 # - flaky quarantine governance and deterministic shard partition checks;

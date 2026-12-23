@@ -92,6 +92,7 @@ export function useRolesWorkspace() {
   const [toolsForm, setToolsForm] = useState({ preset: "", max_tool_tokens: "", allowlist: "[]" });
   const [runtimes, setRuntimes] = useState<Runtime[]>([]);
   const [runtimeId, setRuntimeId] = useState("");
+  const [roleModel, setRoleModel] = useState("");
   const [roleRuntimeId, setRoleRuntimeId] = useState("");
   const [roleEffort, setRoleEffort] = useState("high");
   const generateSeq = useRef(0);
@@ -141,6 +142,7 @@ export function useRolesWorkspace() {
     generateSeq.current += 1;
     setConfig(null);
     setRoleRuntimeId("");
+    setRoleModel("");
     setCatalog(null);
     setCatalogLoading(false);
     setSelSkills([]);
@@ -172,6 +174,7 @@ export function useRolesWorkspace() {
       setConfig(c);
       const rt = (c.projection as Record<string, any> | undefined)?.runtime;
       setRoleRuntimeId(typeof rt === "string" ? rt : (rt?.id ?? ""));
+      setRoleModel(typeof rt === "object" ? String(rt?.model ?? "") : "");
       setRoleEffort(String((typeof rt === "object" && rt?.effort) || "high"));
       const tools = (c.projection as Record<string, any> | undefined)?.tools ?? {};
       setToolsForm({
@@ -347,7 +350,8 @@ export function useRolesWorkspace() {
   const saveRuntime = async () => {
     if (!selected || !roleRuntimeId) return;
     try {
-      await api.updateRoleRuntime(selected, roleRuntimeId, roleEffort);
+      await api.updateRoleRuntime(selected, roleRuntimeId, roleEffort, roleModel.trim());
+      setNotice("运行时设置已保存。已启动的进程不会切换模型。");
       const c = await api.getEffectiveConfig(selected);
       setConfig(c);
       await refresh();
@@ -452,7 +456,7 @@ export function useRolesWorkspace() {
   };
   const refreshVersions = async () => {
     if (!selected) return;
-    const [v, w, page, summary] = await Promise.all([
+    const [v, w, page, summary, status] = await Promise.all([
       api.getRoleVersions(selected),
       api.getRoleWorkingSet(selected),
       api.getRoleVersionsPage(selected, {
@@ -460,7 +464,9 @@ export function useRolesWorkspace() {
         limit: 50, offset: versionPage * 50,
       }),
       api.getRoleVersionSummary(selected),
+      api.getRsiStatus(selected).catch(() => null),
     ]);
+    setRsiStatus(status);
     const items = Array.isArray(page) ? page : (page?.items ?? []);
     setVersions(Array.isArray(v) ? v : []);
     setVersionSummary(summary as typeof versionSummary);
@@ -642,6 +648,7 @@ export function useRolesWorkspace() {
     setRuntimeId,
     roleRuntimeId,
     setRoleRuntimeId,
+    roleModel, setRoleModel,
     roleEffort,
     setRoleEffort,
     refresh,

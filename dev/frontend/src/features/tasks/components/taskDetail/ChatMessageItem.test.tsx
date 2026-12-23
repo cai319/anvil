@@ -25,6 +25,18 @@ describe("ChatMessageItem", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["dev", "核对完成。\n【技术细节】\n编号 123\n【/技术细节】", true],
+    ["human", "核对完成。\n【技术细节】\n编号 123\n【/技术细节】", false],
+    ["dev", "核对完成。\n【技术细节】\n编号 123\n【/技术细节】\n请确认", false],
+  ])("only folds a final agent appendix for %s", (role, body, folded) => {
+    const ev = { key: "comment-1", kind: "comment", role, payload: { body } } as unknown as TimelineEvent;
+    const { container } = render(<ChatMessageItem model={fakeModel()} ev={ev}
+      roleTokens={new Map()} displayNameFor={slug => slug} />);
+    expect(container.textContent).toContain("编号 123");
+    expect(Boolean(container.querySelector(".thread-appendix:not([open])"))).toBe(folded);
+  });
+
   it("shows the full date and time for chat messages", () => {
     const ts = "2026-12-18T16:30:45+00:00";
     const event = {

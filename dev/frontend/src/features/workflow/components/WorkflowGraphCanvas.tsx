@@ -51,7 +51,7 @@ export function WorkflowGraphCanvas({
             <defs>
               <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5"
                 markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#3a435c" />
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--graph-edge, #3a435c)" />
               </marker>
               <marker id="wf-arrow-rework" viewBox="0 0 10 10" refX="9" refY="5"
                 markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -63,7 +63,7 @@ export function WorkflowGraphCanvas({
               return (
                 <path key={i}
                   d={`M ${e.x1} ${e.y1} C ${e.x1 + bend} ${e.y1}, ${e.x2 - bend} ${e.y2}, ${e.x2} ${e.y2}`}
-                  fill="none" stroke="#3a435c" strokeWidth="1.5" markerEnd="url(#wf-arrow)" />
+                  fill="none" stroke="var(--graph-edge, #3a435c)" strokeWidth="1.5" markerEnd="url(#wf-arrow)" />
               );
             })}
             {rejectEdges.map((e, i) => (
@@ -150,7 +150,7 @@ export function WorkflowGraphCanvas({
                   key={node.id}
                   className={`wf-node wf-loop-node ${selected === node.id ? "selected" : ""}`}
                   style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
-                    borderColor: meta.color, background: meta.bg }}
+                    borderColor: meta.color, background: `var(--graph-node, ${meta.bg})` }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
                   aria-label={`${title} · ${meta.label} · ${progressText}${remediationNote}`}
                   title={`${LOOP_TERM} ${loopRef} · ${title}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${progressText}${pendingNote}${reworkNote}${remediationNote}${attentionNote}${blocked ? ` · ${blocked.label}` : ""}${waitTitle ? ` · ${waitTitle}` : ""}${remediationTitle ? `\n${remediationTitle}` : ""}${attentionTitle ? `\n${attentionTitle}` : ""}${blocked ? `\n${blocked.tooltip}` : ""}`}
@@ -168,7 +168,7 @@ export function WorkflowGraphCanvas({
                       className={`wf-node-concurrency is-${loop.concurrency}`}
                       title={loopConcurrencyTitle(loop)}
                     >{loop.concurrency_label}</span>
-                    <span className="wf-node-status" style={{ color: meta.color }}
+                    <span className="wf-node-status" style={{ color: `var(--graph-label, ${meta.color})` }}
                       title={waitTitle}>{meta.label}</span>
                   </span>
                   <span className="wf-node-title wf-loop-title" title={title}>
@@ -230,7 +230,7 @@ export function WorkflowGraphCanvas({
                 key={node.id}
                 className={`wf-node ${selected === node.id ? "selected" : ""}`}
                 style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
-                  borderColor: meta.color, background: meta.bg }}
+                  borderColor: meta.color, background: `var(--graph-node, ${meta.bg})` }}
                 onClick={() => setSelected(selected === node.id ? null : node.id)}
                 aria-label={`${stepId} ${title} · ${meta.label}${remediationLabel ? ` · ${remediationLabel}` : ""}`}
                 title={`${stepId} ${title} · ${statusTitle ?? meta.label}${s?.gate ? " · 审核门" : ""}${s?.kind === "decision" ? " · 决策" : ""}${s?.kind === "external" ? " · 旁路验证" : ""}${remediationTitle ? `\n${remediationTitle}` : ""}`}
@@ -242,7 +242,7 @@ export function WorkflowGraphCanvas({
                       {nodeTags.join(" · ")}
                     </span>
                   )}
-                  <span className="wf-node-status" style={{ color: meta.color }}
+                  <span className="wf-node-status" style={{ color: `var(--graph-label, ${meta.color})` }}
                     title={stepStatusTitle(slice, suspendedStepIds)}>{meta.label}</span>
                 </span>
                 <span className={`wf-node-title ${nodeTitleClass(title)}`} title={title}>

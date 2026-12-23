@@ -85,19 +85,18 @@ def delete_reminder(rid: str, conn=Depends(get_db),
 @router.post("/reminders/{rid}/fire-now")
 def fire_now(rid: str, request: Request, conn=Depends(get_db),
              auth: Auth = Depends(get_auth)):
-    """手动触发（调试用）：创建对应 run 并标记 reminder 已触发。"""
+    """手动触发，成功创建运行后移除一次性计划，保留循环计划。"""
     reminder = _owned_reminder(conn, rid, auth)
     if not reminder["role_slug"]:
         raise HTTPException(status_code=422, detail="reminder has no role_slug")
     try:
         run = services.reminders.create_reminder_run(
-            conn, reminder["role_slug"], reminder["prompt"] or "定时提醒")
+            conn, reminder["role_slug"], reminder["prompt"] or "定时提醒",
+            reminder=reminder)
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ClaimDenied as exc:
         raise HTTPException(status_code=409, detail=exc.facts)
-    if reminder["kind"] == "cron":
-        services.reminders.update_reminder(conn, rid, status="pending")
-    else:
-        services.reminders.update_reminder(conn, rid, status="fired")
     orch = getattr(request.app.state, "orchestrator", None)
     if orch:
         try:

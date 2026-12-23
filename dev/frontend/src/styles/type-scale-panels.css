@@ -356,7 +356,7 @@
   --inspect-control-font: var(--fs-control);
   --inspect-label-font: var(--fs-hint);
 }
-.wft-template-panel h3 { font-size: clamp(15px, 0.3vw + 10.5px, 18px); }
+.wft-template-panel h3 { font-size: var(--fs-h3); }
 .templates-page .wft-template-panel .field textarea {
   height: clamp(58px, 3.2vw + 12px, 84px);
   min-height: clamp(54px, 3vw + 12px, 78px);
@@ -369,7 +369,7 @@
 }
 .wft-panel h3 {
   margin: 0 0 6px;
-  font-size: clamp(14px, 0.28vw + 10px, 17px);
+  font-size: var(--fs-base);
 }
 .wft-panel-title {
   display: flex;
@@ -451,14 +451,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-  font-size: var(--meeple-meta-font);
+  font-size: max(var(--fs-meta), var(--meeple-meta-font));
   line-height: 1.3;
 }
 .wft-slot-used {
   grid-area: status;
   white-space: nowrap;
-  color: var(--green);
-  font-size: var(--meeple-meta-font);
+  color: var(--green-on-paper);
+  font-size: max(var(--fs-meta), var(--meeple-meta-font));
   line-height: 1.3;
 }
 .wft-slot-delete {
@@ -544,9 +544,9 @@
   cursor: pointer;
 }
 .wft-issue > span { flex: none; font-weight: 800; }
-.wft-issue.error > span { color: var(--red); }
-.wft-issue.warning > span { color: var(--yellow); }
-.wft-inline-warning { color: var(--yellow); font-size: var(--fs-meta); }
+.wft-issue.error > span { color: var(--red-on-paper); }
+.wft-issue.warning > span { color: var(--amber-on-paper); }
+.wft-inline-warning { color: var(--amber-on-paper); font-size: var(--fs-meta); }
 .wft-import-modal { width: min(var(--modal-w-md), 92vw); }
 .wft-import-heading { margin: 14px 0 6px; font-size: var(--fs-sm); }
 .wft-import-row {
@@ -581,7 +581,7 @@
 /* ── 工作流模板操作与套用弹窗 ───────────────────── */
 .wft-notice {
   margin: 6px 2px 0;
-  color: var(--yellow);
+  color: var(--amber-on-paper);
   font-size: var(--fs-meta);
 }
 
@@ -852,8 +852,26 @@
 .wft-meeple-panel > h3 { margin-bottom: clamp(5px, 0.3vw, 7px); }
 .wft-meeple-panel .wft-panel-note { margin-top: clamp(4px, 0.3vw, 6px); }
 
-/* 选中步骤/边时优先展示属性；未选中时 Meeple 仍在模板信息之后。 */
-.wft-inspector-body.has-context .wft-meeple-panel { order: 20; }
+.wft-inspector-body { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.wft-scope {
+  position: sticky;
+  top: -10px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -10px -10px 8px;
+  padding: 10px;
+  background: var(--paper-2);
+  border-bottom: 1px solid var(--border);
+}
+.wft-scope strong { margin-right: auto; overflow-wrap: anywhere; }
+.wft-inspector-body:disabled :is(input,textarea,select) {
+  opacity: 1;
+  color: var(--text-on-paper);
+  -webkit-text-fill-color: currentColor;
+}
 
 .templates-page .wft-inspector .wft-template-panel .field textarea {
   height: clamp(58px, 3.2vw + 12px, 84px);
@@ -861,7 +879,7 @@
 }
 
 .wft-inspector .wft-template-panel h3 {
-  font-size: clamp(15px, 0.3vw + 10.5px, 18px);
+  font-size: var(--fs-h3);
 }
 
 /* ---- Phase 2: workflow weight, metrics, history & dossier --------------- */
@@ -1060,7 +1078,7 @@
 }
 .dossier-metrics span { font-size: var(--fs-hint); color: var(--text-on-paper-muted); }
 .dossier-metrics strong {
-  font-size: clamp(15px, 0.7vw + 7px, 18px);
+  font-size: var(--fs-h3);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -1531,7 +1549,7 @@ details.replay-event-body > div { margin-top: 4px; }
   color: var(--text-on-paper-muted);
   font-size: var(--fs-hint);
 }
-.feature-source { font-size: 10px; }
+.feature-source { font-size: var(--fs-meta); }
 .feature-source.is-custom {
   border-color: var(--amber, #b45309);
   color: var(--amber, #b45309);
@@ -1577,7 +1595,7 @@ details.replay-event-body > div { margin-top: 4px; }
 }
 .feature-switch input:checked + .feature-switch-track .feature-switch-thumb {
   transform: translateX(18px);
-  background: #fffaf1;
+  background: var(--paper-3);
 }
 .feature-switch input:focus-visible + .feature-switch-track {
   outline: 2px solid var(--accent);

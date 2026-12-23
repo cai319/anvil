@@ -15,7 +15,7 @@
 .modal.finding-drawer {
   --fd-line: #d8cbb8;
   --fd-line-strong: #c2ad92;
-  --fd-paper: #fffaf1;
+  --fd-paper: var(--paper-3);
   --fd-pad-x: clamp(16px, 1.6vw, 26px);
 
   display: flex;
@@ -140,7 +140,7 @@
 }
 
 .finding-card .finding-external-badge {
-  color: var(--green);
+  color: var(--green-on-paper);
   border-color: var(--green);
 }
 
