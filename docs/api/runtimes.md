@@ -8,7 +8,7 @@
 
 运行时定义的注册、自检与列表查询。
 
-- Operations: 15
+- Operations: 16
 
 ## State transitions
 
@@ -595,6 +595,42 @@ Success status: `200`, content type `application/json`, schema `RuntimeHealthOut
   "detail": "string",
   "log": "string"
 }
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
+
+### `GET /api/v1/runtimes/{rid}/models` — List Runtime Models
+
+- Operation ID: `list_runtime_models_api_v1_runtimes__rid__models_get`
+- Tags: `runtimes`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+仅返回所选运行时的本地模型标识，不读取远端账户。
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `rid` | path | yes | `string` | - |
+
+#### Request
+
+No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `string[]`
+
+**Response example**
+
+```json
+[
+  "string"
+]
 ```
 
 #### Errors

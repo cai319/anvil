@@ -9,7 +9,7 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config, request_context
+from .. import config, diagnostics, request_context
 from ..services import dispatch as dispatch_service
 from ..services import knowledge_completion
 from ..services import runs as runs_service
@@ -21,6 +21,13 @@ from ..services import workflow as workflow_service
 from ..util import now_iso
 
 logger = logging.getLogger("anvil.scheduler")
+
+
+def _record_wake(req: dict, status: str) -> None:
+    severity = "ERROR" if status == "failed" else "DEBUG"
+    diagnostics.record(severity, "scheduler", "wake_result", state=status,
+                       task_id=req.get("task_id"), step=req.get("step_id"),
+                       role=req.get("role_slug"), request_id=req.get("request_id"))
 
 
 class WakePhases:
@@ -55,6 +62,7 @@ class WakePhases:
                 with request_context.request_scope(req.get("request_id")):
                     self._deliver_wake_request(conn, req)
             except Exception:  # noqa: BLE001 —— 单条失败不阻断其它请求
+                _record_wake(req, "failed")
                 logger.exception(
                     "wake request delivery failed id=%s request_id=%s",
                     req.get("id"), req.get("request_id") or "-")
@@ -77,8 +85,7 @@ class WakePhases:
         req["_claim"] = claim
         req["attempts"] = claim.attempt
         if claim.attempt > config.WAKE_REQUEST_MAX_ATTEMPTS:
-            wake_service.mark(
-                conn, req_id, "failed", "max delivery attempts", claim=claim)
+            self._wake_mark(conn, req, "failed", "max delivery attempts")
             conn.commit()
             return
         marker = f"wake-request #{req_id}"
@@ -94,15 +101,21 @@ class WakePhases:
     @staticmethod
     def _wake_mark(conn, req: dict, status: str,
                    detail: str | None = None) -> bool:
-        return wake_service.mark(
+        changed = wake_service.mark(
             conn, int(req["id"]), status, detail, claim=req.get("_claim"))
+        if changed:
+            _record_wake(req, status)
+        return changed
 
     @staticmethod
     def _wake_requeue(conn, req: dict, detail: str | None = None, *,
                       next_available_at: str | None = None) -> bool:
-        return wake_service.requeue(
+        changed = wake_service.requeue(
             conn, int(req["id"]), detail, claim=req.get("_claim"),
             next_available_at=next_available_at)
+        if changed:
+            _record_wake(req, "requeued")
+        return changed
 
     def _retry_or_persist_note(self, conn, req: dict, run: dict,
                                marker: str) -> None:

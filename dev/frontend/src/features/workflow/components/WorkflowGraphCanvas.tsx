@@ -10,6 +10,7 @@ import {
   loopProgressText, loopReference, loopTitleText, reworkProgressLabel,
   stepStatusTitle, waitingFactTitle,
 } from "../model/workflowViewModel";
+import { ATTENTION_LABELS } from "../model/workflowDisplay";
 import { CYCLE_TERM, LOOP_TERM } from "../model/sliceModel";
 import {
   remediationInlineOf, remediationTitleOf,
@@ -50,7 +51,7 @@ export function WorkflowGraphCanvas({
             <defs>
               <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5"
                 markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#3a435c" />
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--graph-edge, #3a435c)" />
               </marker>
               <marker id="wf-arrow-rework" viewBox="0 0 10 10" refX="9" refY="5"
                 markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -62,7 +63,7 @@ export function WorkflowGraphCanvas({
               return (
                 <path key={i}
                   d={`M ${e.x1} ${e.y1} C ${e.x1 + bend} ${e.y1}, ${e.x2 - bend} ${e.y2}, ${e.x2} ${e.y2}`}
-                  fill="none" stroke="#3a435c" strokeWidth="1.5" markerEnd="url(#wf-arrow)" />
+                  fill="none" stroke="var(--graph-edge, #3a435c)" strokeWidth="1.5" markerEnd="url(#wf-arrow)" />
               );
             })}
             {rejectEdges.map((e, i) => (
@@ -104,21 +105,20 @@ export function WorkflowGraphCanvas({
               const meta = loopDisplayMeta(loop, suspendedStepIds);
               const waitTitle = waitingFactTitle(loop)
                 ?? waitingFactTitle(currentCycle);
-              const pct = currentCycle
-                ? Math.round((currentCycle.done_count
-                    / Math.max(1, currentCycle.slice_count)) * 100)
-                : 100;
+              const pct = Math.min(100, Math.round(
+                100 * loop.done_steps / Math.max(1, loop.total_steps),
+              ));
               const title = loopTitleText(loop, loopReference(loop));
               const loopRef = loopReference(loop);
               const progressText = loopProgressText(loop);
               const allDone = loop.total_cycles > 0
                 && loop.done_cycles >= loop.total_cycles;
-              const current = allDone && attentionCount === 0
-                ? "全部完成"
-                : cycleCurrentText(currentCycle, {
+              const current = currentCycle && !allDone
+                ? cycleCurrentText(currentCycle, {
                   phase: loop.current_phase,
                   progress: loop.current_progress,
-                });
+                })
+                : allDone ? "全部完成" : "等待调度";
               const pendingNote = loop.pending_decision_count > 0
                 ? ` · 待决策 ${loop.pending_decision_count}` : "";
               const blocked = loopBlockedSummary(loop);
@@ -131,13 +131,14 @@ export function WorkflowGraphCanvas({
               const attentionTitle = attentionCycles
                 .map((cycle) => cycleAttentionTitle(cycle))
                 .join("\n");
-              const attentionItems = attentionCycles.slice(0, 2).map((cycle) => (
-                attentionCycleInline(cycle, currentCycle)
-              ));
-              const attentionText = attentionItems.length > 0
-                ? `关注：${attentionItems.join(" ｜ ")}${attentionCycles.length > 2
-                  ? ` +${attentionCycles.length - 2}` : ""}`
-                : "";
+              // Full retry timestamps stay in the tooltip and detail panel.
+              const attentionItems = attentionCycles.slice(0, 2).map((cycle) =>
+                attentionCycleInline({ ...cycle, next_retry_at: null },
+                  attentionCount > 1 ? null : currentCycle));
+              const blockedLabels = blocked && [...new Set(blocked.presentations.map(
+                (entry) => entry.reason === "retry_backoff" ? ATTENTION_LABELS.retrying : entry.label,
+              ))];
+              const remaining = attentionCount - attentionItems.length;
               const attentionNote = attentionCount > 0
                 ? ` · 关注${CYCLE_TERM} ${attentionCount}` : "";
               const remediationLabel = remediationInlineOf(loop.remediations);
@@ -149,13 +150,15 @@ export function WorkflowGraphCanvas({
                   key={node.id}
                   className={`wf-node wf-loop-node ${selected === node.id ? "selected" : ""}`}
                   style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
-                    borderColor: meta.color, background: meta.bg }}
+                    borderColor: meta.color, background: `var(--graph-node, ${meta.bg})` }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
                   aria-label={`${title} · ${meta.label} · ${progressText}${remediationNote}`}
                   title={`${LOOP_TERM} ${loopRef} · ${title}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${progressText}${pendingNote}${reworkNote}${remediationNote}${attentionNote}${blocked ? ` · ${blocked.label}` : ""}${waitTitle ? ` · ${waitTitle}` : ""}${remediationTitle ? `\n${remediationTitle}` : ""}${attentionTitle ? `\n${attentionTitle}` : ""}${blocked ? `\n${blocked.tooltip}` : ""}`}
                 >
                   <span className="wf-node-top">
-                    <span className="wf-node-id mono"><Icon name="refresh" size={12} /> {LOOP_TERM} {loopRef}</span>
+                    <span className="wf-node-id mono" title={`${LOOP_TERM} ${loopRef}`}>
+                      <Icon name="refresh" size={12} /> {loopRef}
+                    </span>
                     {kindLabel && (
                       <span className="wf-node-kind" title={`循环类型：${kindLabel}`}>
                         {kindLabel}
@@ -165,7 +168,7 @@ export function WorkflowGraphCanvas({
                       className={`wf-node-concurrency is-${loop.concurrency}`}
                       title={loopConcurrencyTitle(loop)}
                     >{loop.concurrency_label}</span>
-                    <span className="wf-node-status" style={{ color: meta.color }}
+                    <span className="wf-node-status" style={{ color: `var(--graph-label, ${meta.color})` }}
                       title={waitTitle}>{meta.label}</span>
                   </span>
                   <span className="wf-node-title wf-loop-title" title={title}>
@@ -175,26 +178,28 @@ export function WorkflowGraphCanvas({
                     title={`${progressText}${pendingNote}${reworkNote}${remediationNote}`}>
                     {progressText}{pendingNote}{reworkNote}{remediationNote}
                   </span>
-                  {attentionText && (
-                    <span className="wf-node-role wf-loop-attention"
-                      title={attentionTitle || attentionText}>
-                      {attentionText}
+                  {attentionItems.map((text, i) => (
+                    <span className="wf-loop-focus" key={attentionCycles[i].cycle_key}
+                      title={cycleAttentionTitle(attentionCycles[i])}>
+                      <span className="wf-node-role wf-loop-attention">
+                        {i ? "" : "关注："}{text}
+                      </span>
+                      {i === attentionItems.length - 1 && remaining > 0 && (
+                        <strong title={attentionTitle}>+{remaining}</strong>
+                      )}
                     </span>
-                  )}
+                  ))}
                   {blocked && (
                     <span className="wf-node-role wf-loop-blocked"
                       title={blocked.tooltip}>
-                      {`阻塞：${blocked.label}`}
+                      {blockedLabels?.join("、")}
                     </span>
                   )}
                   {!attentionCycles.length && (
                     <span className="wf-node-role wf-loop-current"
                       title={current}>{current}</span>
                   )}
-                  <span className="wf-loop-progress"
-                    title={currentCycle
-                      ? `本${CYCLE_TERM}进度 ${currentCycle.done_count}/${currentCycle.slice_count} · 总计 ${loop.done_steps}/${loop.total_steps}`
-                      : `全部完成 ${loop.done_steps}/${loop.total_steps}`}>
+                  <span className="wf-loop-progress" title={progressText}>
                     <i style={{ width: `${pct}%`, background: meta.color }} />
                   </span>
                 </button>
@@ -225,7 +230,7 @@ export function WorkflowGraphCanvas({
                 key={node.id}
                 className={`wf-node ${selected === node.id ? "selected" : ""}`}
                 style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
-                  borderColor: meta.color, background: meta.bg }}
+                  borderColor: meta.color, background: `var(--graph-node, ${meta.bg})` }}
                 onClick={() => setSelected(selected === node.id ? null : node.id)}
                 aria-label={`${stepId} ${title} · ${meta.label}${remediationLabel ? ` · ${remediationLabel}` : ""}`}
                 title={`${stepId} ${title} · ${statusTitle ?? meta.label}${s?.gate ? " · 审核门" : ""}${s?.kind === "decision" ? " · 决策" : ""}${s?.kind === "external" ? " · 旁路验证" : ""}${remediationTitle ? `\n${remediationTitle}` : ""}`}
@@ -237,7 +242,7 @@ export function WorkflowGraphCanvas({
                       {nodeTags.join(" · ")}
                     </span>
                   )}
-                  <span className="wf-node-status" style={{ color: meta.color }}
+                  <span className="wf-node-status" style={{ color: `var(--graph-label, ${meta.color})` }}
                     title={stepStatusTitle(slice, suspendedStepIds)}>{meta.label}</span>
                 </span>
                 <span className={`wf-node-title ${nodeTitleClass(title)}`} title={title}>

@@ -202,8 +202,8 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
             _runtime_auto_compact_window(conn, run))
     return (
         executable,
-        list(sess.get("args_new") or []),
-        list(sess.get("args_resume") or []),
+        roles_service.model_args(runtime_id, rt_cfg, list(sess.get("args_new") or [])),
+        roles_service.model_args(runtime_id, rt_cfg, list(sess.get("args_resume") or [])),
         cwd, env, timeout, ctx, model_pool, context_window_floor,
         runtime_id, workspace_path,
     )
@@ -732,7 +732,7 @@ def _render_invocation(conn: sqlite3.Connection, run: dict, task: dict | None,
     timeout = float(inv.get("timeout_seconds") or 3600)  # run 级超时冻结值（P0-2 单一真相）
     args, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
     env.update(_workspace_env(run["role_slug"], workspace_path, run_home))
-    return executable, args, cwd, env, timeout
+    return executable, roles_service.model_args(runtime_id, rt_cfg, args), cwd, env, timeout
 
 
 def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: str, role_slug: str, *, run=None) -> None:

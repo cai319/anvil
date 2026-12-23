@@ -171,7 +171,22 @@ def _condition_met(conn: sqlite3.Connection, condition: str) -> bool:
     return bool(row and row["status"] == wanted)
 
 
-def create_reminder_run(conn: sqlite3.Connection, role_slug: str, prompt: str) -> dict:
+def retire_fired_reminders(conn: sqlite3.Connection) -> None:
+    """启动时归档旧版已触发的一次性计划，不重放，不推测历史运行号。"""
+    with conn:
+        for row in conn.execute(
+                "SELECT * FROM reminders WHERE kind IN ('at','when') AND status='fired'").fetchall():
+            if conn.execute("DELETE FROM reminders WHERE id=? AND status='fired' AND kind IN ('at','when')",
+                            (row["id"],)).rowcount:
+                ledger.emit_audit(
+                    conn, role_slug=row["role_slug"], task_id=None, action="reminder.retired",
+                    payload={"reminder_id": row["id"], "kind": row["kind"],
+                             "fire_at": row["fire_at"], "when_condition": row["when_condition"],
+                             "reason": "already_fired"})
+
+
+def create_reminder_run(conn: sqlite3.Connection, role_slug: str, prompt: str, *,
+                        reminder: dict | None = None, scheduled_at: datetime | None = None) -> dict:
     """创建 reminder run，并记录触发前角色是否已有进程。
 
     reminder 结束后，daemon 只回收 was_alive=0 的临时进程；原本在干活的角色
@@ -199,6 +214,30 @@ def create_reminder_run(conn: sqlite3.Connection, role_slug: str, prompt: str) -
             "(run_id, role_slug, was_alive, created_at) VALUES (?,?,?,?)",
             (run["id"], role_slug, 1 if was_alive else 0, now_iso()),
         )
+
+        # 与运行创建共用同一事务。手动触发与调度并发时，只允许消费同一快照一次。
+        if reminder is None:
+            return
+        rid = reminder["id"]
+        if get_reminder(conn, rid) != reminder:
+            raise ConflictError("提醒已变更或已触发")
+        if scheduled_at is None and reminder["kind"] == "when":
+            from .knowledge_harvest import HARVEST_PREFIX
+            if prompt.startswith(HARVEST_PREFIX) and not _condition_met(conn, reminder["when_condition"] or ""):
+                raise ConflictError("任务尚未完成，不能提前收割知识")
+        once = reminder["kind"] in ("at", "when")
+        if once:
+            conn.execute("DELETE FROM reminders WHERE id=?", (rid,))
+        elif scheduled_at is not None:
+            _advance_cron(conn, reminder, scheduled_at)
+        else:
+            conn.execute("UPDATE reminders SET status='pending' WHERE id=?", (rid,))
+        ledger.emit_audit(
+            conn, role_slug=role_slug, task_id=None, action="reminder",
+            payload={"reminder_id": rid, "run_id": run["id"], "kind": reminder["kind"],
+                     "source": "scheduled" if scheduled_at is not None else "manual",
+                     "removed": once, "fire_at": reminder["fire_at"],
+                     "when_condition": reminder["when_condition"], "cron_expr": reminder["cron_expr"]})
 
     outcome = step_less_admission.admit_and_wake(
         conn,
@@ -245,8 +284,10 @@ def _role_has_recent_activity(
     if row is not None:
         return True
     if conn.execute(
-            "SELECT 1 FROM activities WHERE role_slug=? AND created_at >= ? LIMIT 1",
-            (role_slug, cutoff_iso)).fetchone() is not None:
+            "SELECT 1 FROM activities a WHERE a.role_slug=? AND a.created_at >= ? "
+            "AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id=a.run_id AND r.prompt=?) "
+            "AND NOT EXISTS (SELECT 1 FROM reminder_wakes w WHERE w.run_id=a.run_id) LIMIT 1",
+            (role_slug, cutoff_iso, _daily_review_prompt())).fetchone() is not None:
         return True
     return conn.execute(
         "SELECT 1 FROM notes WHERE role_slug=? AND "
@@ -276,31 +317,22 @@ def _daily_review_skip_reason(
     return "no_activity"
 
 
-def _advance_reminder(conn: sqlite3.Connection, reminder_row,
-                      now_dt: datetime) -> None:
-    """推进 cron reminder 的下次触发；一次性 reminder 标记 fired。
-
-    正常触发与活动门控跳过共用同一逻辑，保证跳过也按 cron 节奏前进。
-    """
-    if reminder_row["kind"] == "cron" and reminder_row["cron_expr"]:
-        try:
-            nxt = next_cron_fire(reminder_row["cron_expr"], now_dt)
-            conn.execute(
-                "UPDATE reminders SET next_fire_at=? WHERE id=?",
-                (nxt, reminder_row["id"]))
-        except ValueError:
-            conn.execute(
-                "UPDATE reminders SET status='error' WHERE id=?",
-                (reminder_row["id"],))
-    else:
-        conn.execute(
-            "UPDATE reminders SET status='fired' WHERE id=?",
-            (reminder_row["id"],))
+def _advance_cron(conn: sqlite3.Connection, row, now_dt: datetime) -> None:
+    try:
+        nxt = next_cron_fire(row["cron_expr"], now_dt)
+        conn.execute("UPDATE reminders SET next_fire_at=? WHERE id=?", (nxt, row["id"]))
+    except ValueError:
+        conn.execute("UPDATE reminders SET status='error' WHERE id=?", (row["id"],))
 
 
 def fire_due_reminders(conn: sqlite3.Connection, now: datetime | None = None) -> int:
     """触发所有到期 reminder，返回触发数量。由治理 tick 每轮调用。"""
-    now_dt = now or datetime.now().astimezone()
+    # 调度已经持有写事务，准入层不会替调用方回滚。审计失败时一并撤销运行和计划变更。
+    with conn:
+        return _fire_due_reminders(conn, now or datetime.now().astimezone())
+
+
+def _fire_due_reminders(conn: sqlite3.Connection, now_dt: datetime) -> int:
     # 清理异常中断（未走到 turn result）的历史唤醒记录，避免表无限增长。
     # created_at 由 now_iso() 写为 UTC（+00:00）；cutoff 也必须规范到 UTC，
     # 否则本地偏移字符串参与比较会让正时区提前删除、负时区保留过久。
@@ -327,12 +359,13 @@ def fire_due_reminders(conn: sqlite3.Connection, now: datetime | None = None) ->
         if not role or conn.execute(
                 "SELECT 1 FROM roles WHERE slug=? AND enabled=1", (role,)).fetchone() is None:
             # 条件提醒（如任务完成知识收割）在角色暂不可用时保持 pending；
-            # 角色重新启用后下一轮 tick 会自然触发。cron/at 一次性提醒维持 error。
+            # 角色重新启用后下一轮 tick 会自然触发。cron/at 提醒维持 error。
             if r["kind"] != "when":
                 conn.execute("UPDATE reminders SET status='error' WHERE id=?", (r["id"],))
             continue
         prompt = r["prompt"] or ""
-        skip_reason = _daily_review_skip_reason(conn, role, prompt, now_utc_dt)
+        skip_reason = (_daily_review_skip_reason(conn, role, prompt, now_utc_dt)
+                       if r["kind"] == "cron" else None)
         if skip_reason is not None:
             # #365：空闲/停用时不创建 Run，只推进下次触发并留下审计。
             ledger.emit_audit(
@@ -346,23 +379,16 @@ def fire_due_reminders(conn: sqlite3.Connection, now: datetime | None = None) ->
                         config, "DAILY_REVIEW_ACTIVITY_LOOKBACK_HOURS", 24)),
                 }),
                 now=now_iso())
-            _advance_reminder(conn, r, now_dt)
+            _advance_cron(conn, r, now_dt)
             continue
 
         from . import governance as governance_service
         try:
-            create_reminder_run(conn, role, prompt or "定时提醒")
+            create_reminder_run(conn, role, prompt or "定时提醒",
+                                reminder=dict(r), scheduled_at=now_dt)
         except governance_service.ClaimDenied:
             # Concurrency/budget/circuit blocked: leave pending and retry on
             # a later tick without advancing the schedule.
             continue
-        ledger.emit_audit(
-            conn, role_slug=role,
-            task_id=None,
-            action="reminder",
-            payload=jdumps({"reminder_id": r["id"], "prompt": r["prompt"]}),
-            now=now_iso())
-        _advance_reminder(conn, r, now_dt)
         fired += 1
-    conn.commit()
     return fired

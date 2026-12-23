@@ -20,6 +20,9 @@ import "./styles/type-scale-panels.css";
 import "./styles/knowledge-detail.css";
 import "./styles/finding-detail.css";
 import "./styles/inbox.css";
+import "./styles/workbench.css";
+import "./styles/ledger.css";
+import "./styles/appearance.css";
 import "./styles/refresh.css";
 
 installAssetRecovery();

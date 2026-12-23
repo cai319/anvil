@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
@@ -20,6 +20,7 @@ const roleMocks = vi.hoisted(() => ({ roles: vi.fn() }));
 vi.mock("../../../app/api", () => ({ api: apiMocks }));
 vi.mock("../../../app/queries", () => ({ queries: roleMocks }));
 
+import { WorkflowInspector } from "../components/workflowTemplates/WorkflowInspector";
 import { useWorkflowTemplatesWorkspace } from "./useWorkflowTemplatesWorkspace";
 
 const v2Draft = {
@@ -61,6 +62,35 @@ afterEach(() => {
 });
 
 describe("useWorkflowTemplatesWorkspace Template draft editing", () => {
+  it("shows one inspector scope at a time and preserves unsaved edits", async () => {
+    window.history.replaceState({}, "", "/templates?draft=D1");
+    roleMocks.roles.mockResolvedValue([]);
+    apiMocks.getDraft.mockResolvedValue({ id: "D1", kind: "workflow", goal: "审计", tree: v2Draft });
+    const { result } = renderHook(() => useWorkflowTemplatesWorkspace());
+    await waitFor(() => expect(result.current.definition.steps).toHaveLength(2));
+    const view = render(<WorkflowInspector ws={result.current} />);
+    expect(view.queryByText("模板信息")).toBeTruthy();
+    act(() => {
+      result.current.changeMeta({ description: "未保存" });
+      result.current.setSelectedNodeId("S2");
+    });
+    view.rerender(<WorkflowInspector ws={result.current} />);
+    expect(view.queryByText("模板信息")).toBeNull();
+    expect(view.queryByText("草案角色映射")).toBeNull();
+    expect(view.queryByText("步骤 S2")).toBeTruthy();
+    expect(view.queryByText(/循环 Logical Step/)).toBeTruthy();
+    act(() => {
+      result.current.setSelectedNodeId(null);
+      result.current.setSelectedEdge(result.current.edges[0]);
+    });
+    view.rerender(<WorkflowInspector ws={result.current} />);
+    expect(view.queryByText("模板信息")).toBeNull();
+    expect(view.queryByText("步骤 S2")).toBeNull();
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    view.rerender(<WorkflowInspector ws={result.current} />);
+    expect(view.queryByDisplayValue("未保存")).toBeTruthy();
+  });
+
   it("loads a Template/Meeple draft directly into the graph editor", async () => {
     window.history.replaceState({}, "", "/templates?draft=D1");
     roleMocks.roles.mockResolvedValue([]);

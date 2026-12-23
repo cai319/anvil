@@ -1,3 +1,4 @@
+import { noteDiagnostic } from "../api/frontendMetrics";
 import { BASE, getSessionToken, registerAuthCleanup } from "../api/http";
 import { invalidateForEvent } from "../data/queryCache";
 import {
@@ -168,6 +169,7 @@ function ensureEventSource(): EventSource | null {
   setSseStatus("connecting");
   const es = new EventSource(`${BASE}/events?token=${encodeURIComponent(token)}`);
   es.onopen = () => {
+    noteDiagnostic("stream_connected");
     retryAttempt = 0;
     setSseStatus("open");
   };
@@ -197,6 +199,7 @@ function ensureEventSource(): EventSource | null {
     if (sharedES !== es) return;
     sharedES = null;
     es.close();
+    noteDiagnostic("stream_disconnected");
     setSseStatus("error");
     scheduleReconnect();
   };

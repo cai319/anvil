@@ -154,6 +154,7 @@ export type ApiOperationId =
   | "get_cycle_split_plan_api_v1_cycle_split_plans__plan_id__get"
   | "get_default_runtime_api_v1_runtimes_default_get"
   | "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get"
+  | "get_diagnostics_api_v1_system_diagnostics_get"
   | "get_dispatch_decision_api_v1_control_dispatch_decision_get"
   | "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get"
   | "get_dispatch_plan_api_v1_workflows__wid__explain_get"
@@ -273,6 +274,7 @@ export type ApiOperationId =
   | "list_roles_api_v1_roles_get"
   | "list_runs_api_v1_runs_get"
   | "list_runtime_circuits_api_v1_control_runtime_circuits_get"
+  | "list_runtime_models_api_v1_runtimes__rid__models_get"
   | "list_runtimes_api_v1_runtimes_get"
   | "list_skills_api_v1_skills_get"
   | "list_task_knowledge_api_v1_tasks__tid__knowledge_get"
@@ -320,6 +322,7 @@ export type ApiOperationId =
   | "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post"
   | "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post"
   | "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post"
+  | "recover_human_todo_api_v1_human_todos__todo_id__recover_post"
   | "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post"
   | "register_candidate_api_v1_workflows__wid__candidates_post"
   | "register_runtime_api_v1_runtimes_post"
@@ -472,6 +475,7 @@ export type ApiOperationId =
   | "update_budget_api_v1_budget_put"
   | "update_draft_api_v1_board_drafts__did__patch"
   | "update_feature_flag_api_v1_features__key__put"
+  | "update_feature_group_api_v1_features_put"
   | "update_finding_api_v1_tasks__tid__findings__fid__patch"
   | "update_lesson_api_v1_lessons__lid__put"
   | "update_mcp_server_api_v1_mcp_servers__mid__put"
@@ -671,6 +675,7 @@ export interface OperationRequestBodies {
   "get_cycle_split_plan_api_v1_cycle_split_plans__plan_id__get": never;
   "get_default_runtime_api_v1_runtimes_default_get": never;
   "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get": never;
+  "get_diagnostics_api_v1_system_diagnostics_get": never;
   "get_dispatch_decision_api_v1_control_dispatch_decision_get": never;
   "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get": never;
   "get_dispatch_plan_api_v1_workflows__wid__explain_get": never;
@@ -790,6 +795,7 @@ export interface OperationRequestBodies {
   "list_roles_api_v1_roles_get": never;
   "list_runs_api_v1_runs_get": never;
   "list_runtime_circuits_api_v1_control_runtime_circuits_get": never;
+  "list_runtime_models_api_v1_runtimes__rid__models_get": never;
   "list_runtimes_api_v1_runtimes_get": never;
   "list_skills_api_v1_skills_get": never;
   "list_task_knowledge_api_v1_tasks__tid__knowledge_get": never;
@@ -837,6 +843,7 @@ export interface OperationRequestBodies {
   "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post": Record<string, unknown>;
   "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": components["schemas"]["EntryMaterialDeliveryIn"];
   "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": components["schemas"]["EntryMaterialReadIn"];
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": components["schemas"]["HumanTodoRecoverIn"];
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": never;
   "register_candidate_api_v1_workflows__wid__candidates_post": Record<string, unknown>;
   "register_runtime_api_v1_runtimes_post": components["schemas"]["RuntimeIn"];
@@ -989,6 +996,7 @@ export interface OperationRequestBodies {
   "update_budget_api_v1_budget_put": Record<string, unknown>;
   "update_draft_api_v1_board_drafts__did__patch": components["schemas"]["BoardDraftUpdateIn"];
   "update_feature_flag_api_v1_features__key__put": components["schemas"]["FlagUpdate"];
+  "update_feature_group_api_v1_features_put": components["schemas"]["FlagGroupUpdate"];
   "update_finding_api_v1_tasks__tid__findings__fid__patch": components["schemas"]["FindingPatch"];
   "update_lesson_api_v1_lessons__lid__put": Record<string, unknown>;
   "update_mcp_server_api_v1_mcp_servers__mid__put": Record<string, unknown>;
@@ -1176,6 +1184,7 @@ export interface OperationResponses {
   "get_cycle_split_plan_api_v1_cycle_split_plans__plan_id__get": components["schemas"]["CycleSplitPlanOut"];
   "get_default_runtime_api_v1_runtimes_default_get": components["schemas"]["DefaultRuntimeOut"];
   "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get": components["schemas"]["DeliverableCompletenessOut"];
+  "get_diagnostics_api_v1_system_diagnostics_get": components["schemas"]["DiagnosticsOut"];
   "get_dispatch_decision_api_v1_control_dispatch_decision_get": components["schemas"]["DispatchDecisionOut"];
   "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get": components["schemas"]["DispatchPlanOut"];
   "get_dispatch_plan_api_v1_workflows__wid__explain_get": components["schemas"]["DispatchPlanOut"];
@@ -1295,6 +1304,7 @@ export interface OperationResponses {
   "list_roles_api_v1_roles_get": Array<components["schemas"]["RoleOut"]>;
   "list_runs_api_v1_runs_get": Array<components["schemas"]["RunSummaryOut"]>;
   "list_runtime_circuits_api_v1_control_runtime_circuits_get": components["schemas"]["RuntimeCircuitsOut"];
+  "list_runtime_models_api_v1_runtimes__rid__models_get": Array<string>;
   "list_runtimes_api_v1_runtimes_get": Array<components["schemas"]["RuntimeOut"]>;
   "list_skills_api_v1_skills_get": Array<components["schemas"]["SkillOut"]>;
   "list_task_knowledge_api_v1_tasks__tid__knowledge_get": Array<components["schemas"]["TaskKnowledgeOut"]>;
@@ -1342,6 +1352,7 @@ export interface OperationResponses {
   "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post": Record<string, unknown>;
   "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": Record<string, unknown>;
   "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": Record<string, unknown>;
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": components["schemas"]["HumanTodoOut"];
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": components["schemas"]["PacketRefreshOut"];
   "register_candidate_api_v1_workflows__wid__candidates_post": Record<string, unknown>;
   "register_runtime_api_v1_runtimes_post": components["schemas"]["RuntimeOut"];
@@ -1494,6 +1505,7 @@ export interface OperationResponses {
   "update_budget_api_v1_budget_put": components["schemas"]["BudgetOut"];
   "update_draft_api_v1_board_drafts__did__patch": components["schemas"]["BoardDraftOut"];
   "update_feature_flag_api_v1_features__key__put": components["schemas"]["FeatureFlagOut"];
+  "update_feature_group_api_v1_features_put": components["schemas"]["FeatureFlagsOut"];
   "update_finding_api_v1_tasks__tid__findings__fid__patch": components["schemas"]["FindingOut"];
   "update_lesson_api_v1_lessons__lid__put": components["schemas"]["LessonOut"];
   "update_mcp_server_api_v1_mcp_servers__mid__put": components["schemas"]["McpServerOut"];
@@ -1681,6 +1693,7 @@ export interface OperationPathParams {
   "get_cycle_split_plan_api_v1_cycle_split_plans__plan_id__get": { "plan_id": string; };
   "get_default_runtime_api_v1_runtimes_default_get": Record<string, never>;
   "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get": { "tid": string; };
+  "get_diagnostics_api_v1_system_diagnostics_get": Record<string, never>;
   "get_dispatch_decision_api_v1_control_dispatch_decision_get": Record<string, never>;
   "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get": { "wid": string; };
   "get_dispatch_plan_api_v1_workflows__wid__explain_get": { "wid": string; };
@@ -1800,6 +1813,7 @@ export interface OperationPathParams {
   "list_roles_api_v1_roles_get": Record<string, never>;
   "list_runs_api_v1_runs_get": Record<string, never>;
   "list_runtime_circuits_api_v1_control_runtime_circuits_get": Record<string, never>;
+  "list_runtime_models_api_v1_runtimes__rid__models_get": { "rid": string; };
   "list_runtimes_api_v1_runtimes_get": Record<string, never>;
   "list_skills_api_v1_skills_get": Record<string, never>;
   "list_task_knowledge_api_v1_tasks__tid__knowledge_get": { "tid": string; };
@@ -1847,6 +1861,7 @@ export interface OperationPathParams {
   "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post": { "wid": string; };
   "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": { "sid": string; };
   "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": { "sid": string; };
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": { "todo_id": string; };
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": { "wid": string; "sid": string; };
   "register_candidate_api_v1_workflows__wid__candidates_post": { "wid": string; };
   "register_runtime_api_v1_runtimes_post": Record<string, never>;
@@ -1999,6 +2014,7 @@ export interface OperationPathParams {
   "update_budget_api_v1_budget_put": Record<string, never>;
   "update_draft_api_v1_board_drafts__did__patch": { "did": string; };
   "update_feature_flag_api_v1_features__key__put": { "key": string; };
+  "update_feature_group_api_v1_features_put": Record<string, never>;
   "update_finding_api_v1_tasks__tid__findings__fid__patch": { "tid": string; "fid": string; };
   "update_lesson_api_v1_lessons__lid__put": { "lid": string; };
   "update_mcp_server_api_v1_mcp_servers__mid__put": { "mid": string; };
@@ -2186,6 +2202,7 @@ export interface OperationQueryParams {
   "get_cycle_split_plan_api_v1_cycle_split_plans__plan_id__get": Record<string, never>;
   "get_default_runtime_api_v1_runtimes_default_get": Record<string, never>;
   "get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get": Record<string, never>;
+  "get_diagnostics_api_v1_system_diagnostics_get": { "minimum"?: "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL"; "source"?: "system" | "scheduler" | "task" | "runtime" | "frontend" | null; "q"?: string; "limit"?: number; };
   "get_dispatch_decision_api_v1_control_dispatch_decision_get": { "task_id": string; "role": string; "now"?: string | null; };
   "get_dispatch_plan_api_v1_workflows__wid__dispatch_plan_get": Record<string, never>;
   "get_dispatch_plan_api_v1_workflows__wid__explain_get": Record<string, never>;
@@ -2305,6 +2322,7 @@ export interface OperationQueryParams {
   "list_roles_api_v1_roles_get": { "include_deleted"?: boolean; };
   "list_runs_api_v1_runs_get": { "role_slug"?: string | null; "task_id"?: string | null; "active"?: boolean; };
   "list_runtime_circuits_api_v1_control_runtime_circuits_get": { "now"?: string | null; };
+  "list_runtime_models_api_v1_runtimes__rid__models_get": Record<string, never>;
   "list_runtimes_api_v1_runtimes_get": Record<string, never>;
   "list_skills_api_v1_skills_get": { "runtime"?: string | null; };
   "list_task_knowledge_api_v1_tasks__tid__knowledge_get": { "include_subtasks"?: boolean; "deep"?: boolean; };
@@ -2352,6 +2370,7 @@ export interface OperationQueryParams {
   "record_agent_evidence_api_v1_workflows__wid__evidence_agent_post": Record<string, never>;
   "record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post": Record<string, never>;
   "record_entry_material_read_api_v1_slices__sid__entry_material_reads_post": Record<string, never>;
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": Record<string, never>;
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": Record<string, never>;
   "register_candidate_api_v1_workflows__wid__candidates_post": Record<string, never>;
   "register_runtime_api_v1_runtimes_post": Record<string, never>;
@@ -2504,6 +2523,7 @@ export interface OperationQueryParams {
   "update_budget_api_v1_budget_put": Record<string, never>;
   "update_draft_api_v1_board_drafts__did__patch": Record<string, never>;
   "update_feature_flag_api_v1_features__key__put": Record<string, never>;
+  "update_feature_group_api_v1_features_put": Record<string, never>;
   "update_finding_api_v1_tasks__tid__findings__fid__patch": Record<string, never>;
   "update_lesson_api_v1_lessons__lid__put": Record<string, never>;
   "update_mcp_server_api_v1_mcp_servers__mid__put": Record<string, never>;
@@ -3585,6 +3605,13 @@ export const API_OPERATIONS = {
     summary: "Get Deliverable Completeness",
     idempotency: "idempotent",
   },
+  "get_diagnostics_api_v1_system_diagnostics_get": {
+    method: "get",
+    path: "/api/v1/system/diagnostics",
+    tags: ["system"],
+    summary: "Get Diagnostics",
+    idempotency: "idempotent",
+  },
   "get_dispatch_decision_api_v1_control_dispatch_decision_get": {
     method: "get",
     path: "/api/v1/control/dispatch-decision",
@@ -4418,6 +4445,13 @@ export const API_OPERATIONS = {
     summary: "List Runtime Circuits",
     idempotency: "idempotent",
   },
+  "list_runtime_models_api_v1_runtimes__rid__models_get": {
+    method: "get",
+    path: "/api/v1/runtimes/{rid}/models",
+    tags: ["runtimes"],
+    summary: "List Runtime Models",
+    idempotency: "idempotent",
+  },
   "list_runtimes_api_v1_runtimes_get": {
     method: "get",
     path: "/api/v1/runtimes",
@@ -4745,6 +4779,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/slices/{sid}/entry-material-reads",
     tags: ["workflow"],
     summary: "Record Entry Material Read",
+    idempotency: "non_idempotent",
+  },
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post": {
+    method: "post",
+    path: "/api/v1/human-todos/{todo_id}/recover",
+    tags: ["human-todos"],
+    summary: "Recover Human Todo",
     idempotency: "non_idempotent",
   },
   "refresh_packet_api_v1_workflows__wid__steps__sid__packet_refresh_post": {
@@ -5809,6 +5850,13 @@ export const API_OPERATIONS = {
     path: "/api/v1/features/{key}",
     tags: ["features"],
     summary: "Update Feature Flag",
+    idempotency: "idempotent",
+  },
+  "update_feature_group_api_v1_features_put": {
+    method: "put",
+    path: "/api/v1/features",
+    tags: ["features"],
+    summary: "Update Feature Group",
     idempotency: "idempotent",
   },
   "update_finding_api_v1_tasks__tid__findings__fid__patch": {

@@ -6,7 +6,7 @@
 
 > Generated from the live FastAPI OpenAPI document. Do not edit by hand.
 >
-> OpenAPI `3.1.0` · `Anvil` `1.89.0` · 502 operations / 430 paths / 34 tags.
+> OpenAPI `3.1.0` · `Anvil` `1.89.0` · 506 operations / 433 paths / 34 tags.
 
 Related generated docs: [Architecture](ARCHITECTURE.md) · [Modules](MODULES.md) · [Configuration](CONFIG.md)
 
@@ -27,10 +27,10 @@ All `/api/v1` endpoints accept the human session header `X-Anvil-Session` and op
 | `event-log` | Event Log（事件账本） | 2 | [api/event-log.md](api/event-log.md) |
 | `events` | Events（实时事件流） | 2 | [api/events.md](api/events.md) |
 | `evidence-release` | Evidence Release（验收证据） | 9 | [api/evidence-release.md](api/evidence-release.md) |
-| `features` | Features（功能开关） | 3 | [api/features.md](api/features.md) |
+| `features` | Features（功能开关） | 4 | [api/features.md](api/features.md) |
 | `findings` | Findings（问题板） | 24 | [api/findings.md](api/findings.md) |
 | `governance` | Governance（治理与指标） | 15 | [api/governance.md](api/governance.md) |
-| `human-todos` | Human Todos（人工待办） | 5 | [api/human-todos.md](api/human-todos.md) |
+| `human-todos` | Human Todos（人工待办） | 6 | [api/human-todos.md](api/human-todos.md) |
 | `inbox` | Inbox（人类收件箱） | 2 | [api/inbox.md](api/inbox.md) |
 | `jobs` | Jobs（后台作业） | 4 | [api/jobs.md](api/jobs.md) |
 | `knowledge-repos` | Knowledge Repos（主题知识库） | 28 | [api/knowledge-repos.md](api/knowledge-repos.md) |
@@ -44,9 +44,9 @@ All `/api/v1` endpoints accept the human session header `X-Anvil-Session` and op
 | `rsi` | RSI（角色演化） | 31 | [api/rsi.md](api/rsi.md) |
 | `runs` | Runs（运行） | 15 | [api/runs.md](api/runs.md) |
 | `runtime-proposals` | Runtime Proposals（运行时提案） | 7 | [api/runtime-proposals.md](api/runtime-proposals.md) |
-| `runtimes` | Runtimes（运行时定义） | 15 | [api/runtimes.md](api/runtimes.md) |
+| `runtimes` | Runtimes（运行时定义） | 16 | [api/runtimes.md](api/runtimes.md) |
 | `sandbox` | Sandbox（执行沙箱） | 3 | [api/sandbox.md](api/sandbox.md) |
-| `system` | System（系统元信息） | 6 | [api/system.md](api/system.md) |
+| `system` | System（系统元信息） | 7 | [api/system.md](api/system.md) |
 | `tasks` | Tasks（任务） | 81 | [api/tasks.md](api/tasks.md) |
 | `tooling` | Tooling（工具治理） | 20 | [api/tooling.md](api/tooling.md) |
 | `workflow` | Workflow（工作流） | 55 | [api/workflow.md](api/workflow.md) |

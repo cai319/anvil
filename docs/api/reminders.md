@@ -179,7 +179,7 @@ Success status: `204`
 - Tags: `reminders`
 - **Idempotency**: **Non-idempotent** — POST/PATCH 默认非幂等：重复调用可能创建新对象或推进状态；调用方需基于状态检查、对象 ID 或幂等键防重。
 
-手动触发（调试用）：创建对应 run 并标记 reminder 已触发。
+手动触发，成功创建运行后移除一次性计划，保留循环计划。
 
 #### Parameters
 

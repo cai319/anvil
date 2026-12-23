@@ -1,3 +1,4 @@
+import { RoleModelSelect } from "./RoleModelSelect";
 import { api } from "../../../../app/api";
 import { confirmDialog } from "../../../../shared/ui/dialogs";
 import { EFFORT_LABELS } from "./roleView";
@@ -239,9 +240,9 @@ export function RolesEditor({ ws }: { ws: RolesWorkspace }) {
       {ws.tab === "runtime" && (
         <div>
           <h3>绑定运行时</h3>
-          <p className="muted">角色执行与「生成画像」会使用该运行时。</p>
-          <div className="toolbar">
-            <select value={ws.roleRuntimeId} onChange={(e) => ws.setRoleRuntimeId(e.target.value)}>
+          <p className="muted">角色执行与生成画像共用运行时。模型选择仅影响新启动的角色进程。已固定角色版本的工作流继续使用原配置。</p>
+          <div className="toolbar runtime-binding">
+            <select aria-label="绑定运行时" value={ws.roleRuntimeId} onChange={(e) => { ws.setRoleRuntimeId(e.target.value); ws.setRoleModel(""); }}>
               {ws.runtimes.length === 0 && <option value="">（无可用运行时）</option>}
               {ws.roleRuntimeId && !ws.runtimes.some((r) => r.id === ws.roleRuntimeId) && (
                 <option value={ws.roleRuntimeId}>{ws.roleRuntimeId}（未注册）</option>
@@ -250,7 +251,10 @@ export function RolesEditor({ ws }: { ws: RolesWorkspace }) {
                 <option key={r.id} value={r.id}>{r.display_name} · {r.status}</option>
               ))}
             </select>
-            <select value={ws.roleEffort} onChange={(e) => ws.setRoleEffort(e.target.value)}>
+            {["claude-code", "codex-cli", "gemini-cli"].includes(ws.roleRuntimeId) &&
+              <RoleModelSelect key={JSON.stringify([ws.selected, ws.roleRuntimeId])}
+                runtime={ws.roleRuntimeId} value={ws.roleModel} onChange={ws.setRoleModel} />}
+            <select aria-label="思考强度" value={ws.roleEffort} onChange={(e) => ws.setRoleEffort(e.target.value)}>
               <option value="low">思考强度：低</option>
               <option value="medium">思考强度：中</option>
               <option value="high">思考强度：高</option>
@@ -258,6 +262,9 @@ export function RolesEditor({ ws }: { ws: RolesWorkspace }) {
             </select>
             <button className="primary" onClick={ws.saveRuntime} disabled={!ws.roleRuntimeId}>保存运行时设置</button>
           </div>
+          <p className="muted">
+            使用版本快照时，请在 <button className="small" onClick={() => ws.setTab("basic")}>基本 · 角色空间</button> 发布当前内容。
+          </p>
           <p className="muted">
             思考强度对应 Claude Code 的 <code>--effort</code> 参数，控制角色每次运行时的
             reasoning effort。Cindy 默认“最高”，其他角色默认“高”；不支持 effort 的运行时忽略该值。
@@ -267,6 +274,9 @@ export function RolesEditor({ ws }: { ws: RolesWorkspace }) {
               <div className="role-info-item">
                 <span>当前运行时</span>
                 <code>{ws.currentRuntime}</code>
+              </div>
+              <div className="role-info-item">
+                <span>角色模型</span><code>{ws.projection.runtime?.model || "跟随运行时"}</code>
               </div>
               <div className="role-info-item">
                 <span>当前思考强度</span>

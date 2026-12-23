@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { WorkflowTemplate } from "../../../app/api";
 import { PageHeader } from "../../../shared/ui/ui";
 import { Icon } from "../../../shared/ui/Icon";
@@ -9,11 +9,11 @@ import { useWorkflowTemplatesWorkspace } from "../hooks/useWorkflowTemplatesWork
 
 export function WorkflowTemplates() {
   const ws = useWorkflowTemplatesWorkspace();
-  const inspectorRef = useRef<HTMLDivElement>(null);
-  // 只读模板：除了降低视觉权重，还要把整块 inspector 移出键盘 Tab 顺序。
-  useEffect(() => {
-    inspectorRef.current?.toggleAttribute("inert", !ws.editable && Boolean(ws.template));
-  }, [ws.editable, ws.template]);
+  const inspectorRef = useRef<HTMLElement>(null);
+  const focused = Boolean(ws.selectedStep || ws.selectedEdge);
+  useLayoutEffect(() => {
+    if (inspectorRef.current) inspectorRef.current.scrollTop = 0;
+  }, [ws.template?.id, ws.draftSource?.id, ws.selectedStep?.id, ws.selectedEdge?.id]);
 
   const filtered = ws.templates.filter((item) => {
     if (!ws.q.trim()) return true;
@@ -42,7 +42,7 @@ export function WorkflowTemplates() {
       <PageHeader
         kicker="TEMPLATES"
         title="工作流模板"
-        subtitle="从 Cindy 的 workflow 或草案导入，编辑步骤/依赖/loop，发布后用于任务规划或人工套用。"
+        subtitle="选择步骤或连线编辑属性，点击画布空白处返回工作流设置。"
       />
       {ws.error && (
         <p className="error" role="alert">
@@ -93,11 +93,18 @@ export function WorkflowTemplates() {
 
         <WorkflowEditor ws={ws} />
 
-        <aside className="wft-inspector">
-          <div ref={inspectorRef}
-            style={!ws.editable && ws.template ? { pointerEvents: "none", opacity: 0.62 } : undefined}>
+        <aside className="wft-inspector" ref={inspectorRef} aria-label="工作流属性">
+          {ws.hasSelection ? <>
+            <header className="wft-scope">
+              <strong>{ws.selectedStep ? "步骤 · " + ws.selectedStep.id : ws.selectedEdge ? "连线属性" : "工作流设置"}</strong>
+              {!ws.editable && <span className="muted">只读</span>}
+              {focused && <button className="small" onClick={() => {
+                ws.setSelectedNodeId(null);
+                ws.setSelectedEdge(null);
+              }}>返回工作流{ws.issues.length > 0 && " · " + ws.issues.length + " 项校验提示"}</button>}
+            </header>
             <WorkflowInspector ws={ws} />
-          </div>
+          </> : <p className="muted">选择或新建模板后，在这里配置工作流。</p>}
         </aside>
       </div>
 

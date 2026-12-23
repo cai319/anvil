@@ -12,6 +12,7 @@ import { APP_VERSION } from "./version";
 import { Icon, type IconName } from "./shared/ui/Icon";
 import { ErrorBoundary } from "./shared/ui/ErrorBoundary";
 import { DialogHost } from "./shared/ui/dialogs";
+import { AppearanceSettings, useAppearance } from "./shared/ui/AppearanceSettings";
 import { TokenResetDialog } from "./shared/ui/TokenResetDialog";
 
 // 路由级懒加载：首屏只加载外壳；页面与 React Flow 等重依赖按需下载。
@@ -74,7 +75,7 @@ const NAV_GROUPS = [
       { href: "/", label: "任务大厅", icon: "dashboard" },
       { href: "/templates", label: "工作流模板", icon: "git-branch" },
       { href: "/channels", label: "频道", icon: "hash" },
-      { href: "/activity", label: "活动历史", icon: "clock" },
+      { href: "/activity", label: "运行日志", icon: "clock" },
     ],
   },
   {
@@ -101,7 +102,7 @@ const NAV_GROUPS = [
 const PAGE_TITLE: Record<Route["page"], string> = {
   lobby: "任务大厅",
   inbox: "收件箱",
-  activity: "活动历史",
+  activity: "运行日志",
   templates: "工作流模板",
   channels: "频道",
   roles: "角色工坊",
@@ -315,6 +316,7 @@ export default function App() {
   const [authenticated, setAuthenticated] = useState(
     () => Boolean(getSessionToken()) && !hasRejectedSession());
   const [authExpired, setAuthExpired] = useState(() => hasRejectedSession());
+  const appearance = useAppearance();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(initialSidebarCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -415,6 +417,7 @@ export default function App() {
 
   return (
     <div
+      data-appearance={appearance.mode}
       className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${drawerOpen ? "drawer-open" : ""}`}
     >
       <a className="skip-link" href="#main-content">跳到主要内容</a>
@@ -454,6 +457,7 @@ export default function App() {
               ))}
             </div>
           ))}
+          <AppearanceSettings {...appearance} />
         </nav>
 
         <div className="sidebar-foot">
@@ -541,7 +545,7 @@ export default function App() {
           ) : route.page === "governance" ? (
             <Governance key={`governance-${pageKey}`} />
           ) : (
-            <Lobby key={`lobby-${pageKey}`} />
+            <Lobby appearance={appearance.mode} key={`lobby-${pageKey}`} />
           )}
           </Suspense>
           </ErrorBoundary>

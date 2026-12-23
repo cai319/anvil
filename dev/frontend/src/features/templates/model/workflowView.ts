@@ -55,7 +55,9 @@ export function templateViewport(nodes: Pick<FlowNode, "position">[], width: num
   const w = Math.max(...xs) - left + 240;
   const h = Math.max(...ys) - top + 152;
   const pad = Math.min(32, width * 0.06);
-  const zoom = Math.max(1, Math.min(1.5, (width - pad * 2) / w, (height - pad * 2) / h));
+  // Fit a nearly complete graph. For long chains keep the first step readable.
+  const fit = Math.min(1.5, (width - pad * 2) / w, (height - pad * 2) / h);
+  const zoom = fit >= 0.8 ? fit : 1;
   const first = nodes[0].position;
   return {
     zoom,

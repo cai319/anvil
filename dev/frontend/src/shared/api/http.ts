@@ -2,7 +2,7 @@ import type { components } from "../../api/schema";
 import { ENV_TOKEN } from "./env";
 import { ApiError } from "./errors";
 import { isRequestTimingEnabled, newRequestId, nowMs, recordRequest } from "./requestTiming";
-import { recordFrontendChainRequest } from "./frontendMetrics";
+import { recordFrontendChainRequest, setDiagnosticLevel } from "./frontendMetrics";
 import { createRequestSignal, shouldClearSession } from "./requestControl";
 import { invalidateForMutation, resetQueryCache } from "../data/queryCache";
 
@@ -192,6 +192,7 @@ export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Pro
         });
       }
       if (url.startsWith("/api/v1")) {
+        setDiagnosticLevel(res.headers?.get?.("X-Anvil-Log-Level"));
         recordFrontendChainRequest({
           requestId: clientRequestId || null,
           responseRequestId: responseHeader || null,
@@ -204,6 +205,7 @@ export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Pro
       }
     },
     () => {
+      if (init.signal?.aborted) return;
       const endedAt = nowMs();
       if (timingEnabled) {
         recordRequest({

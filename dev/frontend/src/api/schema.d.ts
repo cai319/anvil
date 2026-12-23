@@ -157,6 +157,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runtimes/{rid}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Runtime Models
+         * @description 仅返回所选运行时的本地模型标识，不读取远端账户。
+         */
+        get: operations["list_runtime_models_api_v1_runtimes__rid__models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runtimes/{rid}/definition": {
         parameters: {
             query?: never;
@@ -2512,6 +2532,26 @@ export interface paths {
          * @description Resolve an L3 platform-ops todo; L1/L2/L4 use their own action.
          */
         post: operations["resolve_human_todo_api_v1_human_todos__todo_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/human-todos/{todo_id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recover Human Todo
+         * @description 对仍然有效的步骤失败待办执行一次人工恢复，返回最新待办。
+         */
+        post: operations["recover_human_todo_api_v1_human_todos__todo_id__recover_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5518,6 +5558,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Diagnostics
+         * @description Recent structured operational events in this process, newest first.
+         */
+        get: operations["get_diagnostics_api_v1_system_diagnostics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/frontend-metrics": {
         parameters: {
             query?: never;
@@ -5796,7 +5856,8 @@ export interface paths {
         };
         /** List Feature Flags */
         get: operations["list_feature_flags_api_v1_features_get"];
-        put?: never;
+        /** Update Feature Group */
+        put: operations["update_feature_group_api_v1_features_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -7559,7 +7620,7 @@ export interface paths {
         put?: never;
         /**
          * Fire Now
-         * @description 手动触发（调试用）：创建对应 run 并标记 reminder 已触发。
+         * @description 手动触发，成功创建运行后移除一次性计划，保留循环计划。
          */
         post: operations["fire_now_api_v1_reminders__rid__fire_now_post"];
         delete?: never;
@@ -10254,6 +10315,45 @@ export interface components {
             /** Depends On */
             depends_on: string[];
         };
+        /** DiagnosticEventOut */
+        DiagnosticEventOut: {
+            /** Id */
+            id: number;
+            /** At */
+            at: string;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "system" | "scheduler" | "task" | "runtime" | "frontend";
+            /** Event */
+            event: string;
+            /** Context */
+            context: {
+                [key: string]: string;
+            };
+        };
+        /** DiagnosticsOut */
+        DiagnosticsOut: {
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+            /** Capacity */
+            capacity: number;
+            /** Archiving */
+            archiving: boolean;
+            /** Dropped */
+            dropped: number;
+            /** Items */
+            items: components["schemas"]["DiagnosticEventOut"][];
+        };
         /** DispatchCreateIn */
         DispatchCreateIn: {
             /** Target Role */
@@ -11302,6 +11402,13 @@ export interface components {
             /** Items */
             items?: components["schemas"]["FindingOut"][] | null;
         };
+        /** FlagGroupUpdate */
+        FlagGroupUpdate: {
+            /** Value */
+            value: boolean;
+            /** Keys */
+            keys: string[];
+        };
         /** FlagUpdate */
         FlagUpdate: {
             /** Value */
@@ -11341,6 +11448,8 @@ export interface components {
             by_path?: {
                 [key: string]: number;
             };
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["FrontendDiagnosticIn"][];
             /** Samples */
             samples?: components["schemas"]["FrontendChainSampleIn"][];
         };
@@ -11386,6 +11495,22 @@ export interface components {
              * @default true
              */
             ok: boolean;
+        };
+        /** FrontendDiagnosticIn */
+        FrontendDiagnosticIn: {
+            /**
+             * Event
+             * @enum {string}
+             */
+            event: "render_failed" | "script_error" | "unhandled_rejection" | "network_error" | "http_error" | "http_rejected" | "request_ok" | "stream_disconnected" | "stream_connected";
+            /** Request Id */
+            request_id?: string | null;
+            /** Operation */
+            operation?: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE") | null;
+            /** Status */
+            status?: number | null;
+            /** Duration Ms */
+            duration_ms?: number | null;
         };
         /** GatePacketOut */
         GatePacketOut: {
@@ -11558,6 +11683,20 @@ export interface components {
             resolved_by?: string | null;
             /** Superseded By */
             superseded_by?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** HumanTodoRecoverIn */
+        HumanTodoRecoverIn: {
+            /**
+             * Option
+             * @enum {string}
+             */
+            option: "retry_slice" | "retry_cycle" | "skip_slice" | "revise_with_cindy";
+            /** Step Id */
+            step_id: string;
+            /** Updated At */
+            updated_at: string;
         } & {
             [key: string]: unknown;
         };
@@ -20988,6 +21127,40 @@ export interface operations {
             };
         };
     };
+    list_runtime_models_api_v1_runtimes__rid__models_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_runtime_definition_api_v1_runtimes__rid__definition_get: {
         parameters: {
             query?: never;
@@ -26337,6 +26510,44 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["HumanTodoResolveIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HumanTodoOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recover_human_todo_api_v1_human_todos__todo_id__recover_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                todo_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HumanTodoRecoverIn"];
             };
         };
         responses: {
@@ -33229,6 +33440,43 @@ export interface operations {
             };
         };
     };
+    get_diagnostics_api_v1_system_diagnostics_get: {
+        parameters: {
+            query?: {
+                minimum?: "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+                source?: ("system" | "scheduler" | "task" | "runtime" | "frontend") | null;
+                q?: string;
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_frontend_metrics_api_v1_system_frontend_metrics_post: {
         parameters: {
             query?: never;
@@ -33744,6 +33992,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeatureFlagsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_feature_group_api_v1_features_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlagGroupUpdate"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

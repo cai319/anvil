@@ -13,6 +13,10 @@ const STATUS_LABEL: Record<string, string> = {
 
 const VERSION_REGEX = "regex:(\\d+\\.\\d+\\.\\d+)";
 
+const COMPAT_LABEL: Record<string, string> = {
+  ok: "验证通过", stale: "版本待复验", failed: "失败或跳过", missing: "暂无验证记录",
+};
+
 const COMPAT_HELP: Record<string, string> = {
   ok: "当前检测到的 CLI 版本有成功且未跳过的 canary。",
   missing: "该运行时没有任何 canary 记录。",
@@ -200,7 +204,7 @@ export function Runtimes() {
   const defaultRuntime = runtimes.find((r) => r.id === defaultId);
 
   return (
-    <div>
+    <div className="runtime-page">
       <PageHeader
         kicker="RUNTIMES"
         title="运行时"
@@ -265,9 +269,7 @@ export function Runtimes() {
               <td data-label="状态">
                 <span className={`status status-${r.status}`}>{STATUS_LABEL[r.status] ?? r.status}</span>
                 {r.last_probe_log && (
-                  <div className="muted hint" style={{ marginTop: 4, maxWidth: 420, whiteSpace: "normal" }}>
-                    {r.last_probe_log}
-                  </div>
+                  <details><summary>检测详情</summary><p>{r.last_probe_log}</p></details>
                 )}
               </td>
               <td data-label="默认">
@@ -318,7 +320,8 @@ export function Runtimes() {
             </span>
           </div>
           <div className="table-scroll">
-            <table className="records board">
+            <p className="muted">就绪表示可找到 CLI。发布还需要当前版本在沙箱内通过验证。暂无记录时，可在 <a href="/governance?tab=sandbox">治理 · 执行沙箱</a> 查看金丝雀检查。</p>
+          <table className="records board">
               <thead>
                 <tr>
                   <th>运行时</th><th>检测版本</th>
@@ -337,10 +340,10 @@ export function Runtimes() {
                       <td data-label="检测版本">{r.detected_version ?? "—"}</td>
                       <td data-label="兼容性">
                         <span
-                          className={`status status-${r.compatibility === "ok" ? "ready" : "unhealthy"}`}
+                          className={`status status-${r.compatibility === "ok" ? "ready" : r.compatibility === "failed" ? "unhealthy" : "missing"}`}
                           title={COMPAT_HELP[r.compatibility] ?? r.compatibility}
                         >
-                          {r.compatibility}
+                          {COMPAT_LABEL[r.compatibility] ?? r.compatibility}
                         </span>
                       </td>
                       <td data-label="最近 canary" className="muted">

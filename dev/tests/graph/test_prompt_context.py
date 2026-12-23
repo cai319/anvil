@@ -85,7 +85,8 @@ def test_protocols_require_human_readable_messages():
     assert composed.count(render.HUMAN_COMMUNICATION_PROTOCOL) == 1
     for needle in ("面向自然人的沟通", "第一段先写结论", "平实中文", "自包含",
                    "选项、各自后果、你的推荐", "批准/驳回后下一步",
-                   "性质/内容简介/绝对路径", "一条整合后的消息", "反例"):
+                   "性质/内容简介/绝对路径", "一条整合后的消息", "反例",
+                   "公开评论和角色间交接", "【技术细节】", "【/技术细节】"):
         assert needle in render.HUMAN_COMMUNICATION_PROTOCOL
 
 

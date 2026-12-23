@@ -14,6 +14,7 @@
  * backend totals are cumulative without double counting.
  */
 import { getRequestStats, isRequestTimingEnabled, normalizeRequestPath, nowMs } from "./requestTiming";
+import type { Schemas } from "./http";
 import { getSessionToken } from "./http";
 
 export interface FrontendChainSample {
@@ -25,6 +26,33 @@ export interface FrontendChainSample {
   ok: boolean;
 }
 
+type Diagnostic = Schemas["FrontendDiagnosticIn"];
+const levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
+let threshold = 1;
+const MAX_EVENTS = 50;
+
+export function setDiagnosticLevel(value?: string | null) {
+  const index = levels.indexOf(value ?? "");
+  if (index >= 0) threshold = index;
+}
+
+function priority(event: Diagnostic["event"]) {
+  if (event === "request_ok" || event === "stream_connected") return 0;
+  if (["network_error", "http_rejected", "stream_disconnected"].includes(event)) return 2;
+  return 3;
+}
+
+export function noteDiagnostic(event: Diagnostic["event"], fields: Omit<Diagnostic, "event"> = {}) {
+  if (priority(event) < threshold) return;
+  const events = pending.diagnostics;
+  events.push({ event, ...fields });
+  if (events.length > MAX_EVENTS) {
+    // Debug traffic must not evict the only report of a render failure.
+    const lowest = Math.min(...events.map((item) => priority(item.event)));
+    events.splice(events.findIndex((item) => priority(item.event) === lowest), 1);
+  }
+}
+
 export interface FrontendChainDelta {
   client_id: string;
   captured_at: string;
@@ -33,6 +61,7 @@ export interface FrontendChainDelta {
   latencies_ms: number[];
   first_load_ms: number | null;
   by_path: Record<string, number>;
+  diagnostics: Diagnostic[];
   samples: FrontendChainSample[];
 }
 
@@ -64,8 +93,8 @@ interface PendingState {
   requests: number;
   errors: number;
   latencies: number[];
-  droppedLatencies: number[];
   byPath: Record<string, number>;
+  diagnostics: Diagnostic[];
   samples: FrontendChainSample[];
   firstLoadMs: number | null;
   firstLoadSent: boolean;
@@ -83,7 +112,7 @@ function emptyPending(): PendingState {
     requests: 0,
     errors: 0,
     latencies: [],
-    droppedLatencies: [],
+    diagnostics: [],
     byPath: {},
     samples: [],
     firstLoadMs: null,
@@ -115,17 +144,28 @@ function percentile(values: number[], p: number): number {
 }
 
 export function recordFrontendChainRequest(record: FrontendChainRecord): void {
-  const duration = Math.max(0, Number(record.durationMs) || 0);
+  const duration = Number.isFinite(record.durationMs) ? Math.max(0, record.durationMs) : 0;
   const status = record.status ?? 0;
   const ok = record.ok !== undefined ? record.ok : status > 0 && status < 400;
   const method = String(record.method || "GET").toUpperCase();
   const path = normalizeRequestPath(record.url);
   const requestId = sanitizeRequestId(record.responseRequestId) ?? sanitizeRequestId(record.requestId);
 
-  pending.requests += 1;
-  if (!ok) pending.errors += 1;
+  if (!/^\/api\/v1\/system\/(diagnostics|metrics|frontend-metrics)(\?|$)/.test(record.url)) {
+    const event = ok ? "request_ok" : !status ? "network_error"
+      : status >= 500 ? "http_error" : "http_rejected";
+    noteDiagnostic(event, {
+      request_id: requestId,
+      operation: ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)
+        ? method as Diagnostic["operation"] : undefined,
+      status: status >= 100 && status <= 599 ? status : undefined,
+      duration_ms: Math.round(duration),
+    });
+  }
+  pending.requests = Math.min(1_000_000, pending.requests + 1);
+  if (!ok) pending.errors = Math.min(1_000_000, pending.errors + 1);
   if (pending.latencies.length < MAX_LATENCY_SAMPLES) pending.latencies.push(duration);
-  else pending.droppedLatencies.push(duration);
+
   if (Object.prototype.hasOwnProperty.call(pending.byPath, path)
       || Object.keys(pending.byPath).length < MAX_PATH_KEYS) {
     pending.byPath[path] = (pending.byPath[path] || 0) + 1;
@@ -176,6 +216,7 @@ export function peekFrontendChainStats(): {
 
 export function resetFrontendChainMetrics(): void {
   pending = emptyPending();
+  threshold = 1;
   lifetime = { requests: 0, errors: 0, lastRequestMs: null, recentRequestIds: [] };
 }
 
@@ -186,18 +227,19 @@ function currentFirstLoadMs(): number | null {
 }
 
 export function drainFrontendChainDelta(): FrontendChainDelta | null {
-  if (pending.requests === 0 && pending.droppedLatencies.length === 0) return null;
+  if (pending.requests === 0 && pending.diagnostics.length === 0) return null;
   const firstLoad = pending.firstLoadSent ? null : (pending.firstLoadMs ?? currentFirstLoadMs());
   const delta: FrontendChainDelta = {
     client_id: clientId,
     captured_at: new Date().toISOString(),
     requests_total: pending.requests,
     errors_total: pending.errors,
-    latencies_ms: [...pending.latencies, ...pending.droppedLatencies].map(
+    latencies_ms: pending.latencies.map(
       (value) => Math.round(value * 100) / 100,
     ),
     first_load_ms: firstLoad,
     by_path: { ...pending.byPath },
+    diagnostics: pending.diagnostics.filter((item) => priority(item.event) >= threshold),
     samples: [...pending.samples],
   };
   pending = emptyPending();
@@ -206,16 +248,12 @@ export function drainFrontendChainDelta(): FrontendChainDelta | null {
 }
 
 function mergeDeltaBack(delta: FrontendChainDelta): void {
-  pending.requests += delta.requests_total;
-  pending.errors += delta.errors_total;
-  const merged = [...delta.latencies_ms];
-  if (pending.latencies.length < MAX_LATENCY_SAMPLES) {
-    const room = MAX_LATENCY_SAMPLES - pending.latencies.length;
-    pending.latencies.push(...merged.slice(0, room));
-    pending.droppedLatencies.push(...merged.slice(room));
-  } else {
-    pending.droppedLatencies.push(...merged);
-  }
+  pending.requests = Math.min(1_000_000, pending.requests + delta.requests_total);
+  pending.errors = Math.min(1_000_000, pending.errors + delta.errors_total);
+  pending.latencies = [...delta.latencies_ms, ...pending.latencies].slice(-MAX_LATENCY_SAMPLES);
+  const newer = pending.diagnostics;
+  pending.diagnostics = [];
+  for (const { event, ...fields } of [...delta.diagnostics, ...newer]) noteDiagnostic(event, fields);
   for (const [path, count] of Object.entries(delta.by_path)) {
     if (Object.prototype.hasOwnProperty.call(pending.byPath, path)
         || Object.keys(pending.byPath).length < MAX_PATH_KEYS) {
@@ -263,20 +301,43 @@ export function startFrontendChainReporting(options?: {
 }): () => void {
   const intervalMs = options?.intervalMs ?? 30_000;
   const fetchImpl = options?.fetchImpl ?? fetch;
+  let sending = false;
+  let failures = 0;
+  let skip = 0;
+  const flush = async () => {
+    if (sending || (!pending.requests && !pending.diagnostics.length)) return;
+    sending = true;
+    try {
+      const ok = await reportFrontendChainMetrics(fetchImpl);
+      failures = ok ? 0 : Math.min(3, failures + 1);
+      skip = 2 ** failures - 1;
+    } finally {
+      sending = false;
+    }
+  };
   const timer = setInterval(() => {
-    void reportFrontendChainMetrics(fetchImpl);
+    if (skip > 0) { skip -= 1; return; }
+    void flush();
   }, intervalMs);
+  const scriptError = () => noteDiagnostic("script_error");
+  const rejection = (event: PromiseRejectionEvent) => {
+    if (event.reason?.name !== "AbortError") noteDiagnostic("unhandled_rejection");
+  };
   const flushOnHide = () => {
-    void reportFrontendChainMetrics(fetchImpl);
+    void flush();
   };
   if (typeof window !== "undefined") {
     window.addEventListener("pagehide", flushOnHide);
+    window.addEventListener("error", scriptError);
+    window.addEventListener("unhandledrejection", rejection);
   }
-  void reportFrontendChainMetrics(fetchImpl);
+  void flush();
   return () => {
     clearInterval(timer);
     if (typeof window !== "undefined") {
       window.removeEventListener("pagehide", flushOnHide);
+      window.removeEventListener("error", scriptError);
+      window.removeEventListener("unhandledrejection", rejection);
     }
   };
 }

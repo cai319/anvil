@@ -133,7 +133,7 @@ function WorkflowSummaryImpl({ workflow, taskStatus, metrics, diff, viewModel }:
         </div>
         <div className="wf-summary-pills">
           {counts.map(({ status, count }) => (
-            <span key={status} className="wf-summary-pill" style={{ color: STATUS_META[status].color }}>
+            <span key={status} className="wf-summary-pill">
               <i style={{ background: STATUS_META[status].color }} />
               {STATUS_META[status].label} {count}
             </span>

@@ -47,7 +47,7 @@ export function CycleAttentionList({
             <span className="wf-attention-name">
               {cycle.title ?? cycle.cycle_key}
             </span>
-            <span className="wf-attention-state" style={{ color: meta.color }}>
+            <span className="wf-attention-state">
               {meta.label}
             </span>
             {suffix && (

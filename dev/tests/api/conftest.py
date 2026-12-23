@@ -9,40 +9,12 @@
 """
 from __future__ import annotations
 
-import os
 import sqlite3
-
-import pytest
 
 from anvil.db import open_conn
 from anvil.services import workflow as wf_service
 from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload)
-
-
-# API suites written before #484 assert pending-intake semantics (inbox items,
-# pending-lesson edits, manual approval). They exercise those seams in shadow
-# mode; #484 default-enforce behavior is covered by test_rsi_scope_defaults.py.
-_LEGACY_SHADOW_CONSOLIDATION_MODULES = frozenset({
-    "test_inbox.py",
-    "test_lesson_detail.py",
-    "test_lesson_similar_supersede.py",
-    "test_lesson_undo_supersede.py",
-    "test_m4_completion.py",
-    "test_memory.py",
-})
-
-
-@pytest.fixture(autouse=True)
-def _legacy_shadow_consolidation(request, monkeypatch, _reset_feature_flags):
-    if os.path.basename(str(request.fspath)) not in _LEGACY_SHADOW_CONSOLIDATION_MODULES:
-        return
-    # ``app`` startup reapplies persisted feature overrides, so apply the
-    # legacy shadow mode only after the app fixture has been built.
-    request.getfixturevalue("app")
-    from anvil import config as app_config
-    monkeypatch.setattr(app_config, "LESSON_CONSOLIDATION_MODE", "shadow")
-    monkeypatch.setattr(app_config, "LESSON_CONSOLIDATION_ENFORCE", False)
 
 
 # ---- 种子数据 -------------------------------------------------------------

@@ -120,7 +120,13 @@ def test_sync_and_inbox_match_the_frozen_parity_snapshot():
         conn.close()
     items.sort(key=lambda item: (item["kind"], item["id"]))
 
-    assert _norm(items) == _norm(_expected()["inbox"])
+    # v1.89 adds explicit action capabilities to the original blocker.
+    # Keep the historic snapshot intact and compare all other keys exactly.
+    expected = _expected()["inbox"]
+    for item in expected:
+        if item["kind"] == "blocker":
+            item["meta_keys"] = sorted([*item["meta_keys"], "can_dismiss", "recovery_options"])
+    assert _norm(items) == _norm(expected)
 
 
 def test_project_selects_the_registered_source_by_column():

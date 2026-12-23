@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from .. import db, perf_metrics, slo_metrics
+from .. import db, diagnostics, perf_metrics, slo_metrics
 from ..definition_schema import DEFINITION_SCHEMA_V2
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import (
+    DiagnosticLevel, DiagnosticSource, DiagnosticsOut,
     FrontendChainMetricsIn,
     FrontendChainReportOut,
     InvariantAuditOut,
@@ -109,6 +110,16 @@ def get_metrics(request: Request, conn=Depends(get_db),
         conn=conn, work_queue=work_queue_stats)
 
 
+@router.get("/system/diagnostics", response_model=DiagnosticsOut)
+def get_diagnostics(minimum: DiagnosticLevel = "WARNING",
+                    source: DiagnosticSource | None = None,
+                    q: str = Query("", max_length=128),
+                    limit: int = Query(200, ge=1, le=500),
+                    auth: Auth = Depends(require_human)):
+    """Recent structured operational events in this process, newest first."""
+    return diagnostics.snapshot(minimum, source, q, limit)
+
+
 @router.post("/system/frontend-metrics", response_model=FrontendChainReportOut)
 def post_frontend_metrics(body: FrontendChainMetricsIn,
                           request: Request,
@@ -118,7 +129,8 @@ def post_frontend_metrics(body: FrontendChainMetricsIn,
     Human-only like the rest of the system metrics surface; bounded by the
     typed request model (max 1000 latency samples / 100 samples per batch).
     """
-    return slo_metrics.note_frontend_chain(body.model_dump())
+    diagnostics.ingest(body.diagnostics)
+    return slo_metrics.note_frontend_chain(body.model_dump(exclude={"diagnostics"}))
 
 
 @router.get("/system/invariants", response_model=InvariantAuditOut)

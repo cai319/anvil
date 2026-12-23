@@ -66,6 +66,7 @@ function TaskSidePanelImpl({ model }: { model: TaskDetailSideModel }) {
                 name={lead?.display_name ?? task.assignee}
                 avatar={lead?.avatar}
                 color={lead?.avatar_color}
+                tone={roleLiveFor(task.assignee).state.tone}
                 size={18}
               />
               <span className="mono">@{task.assignee}</span>

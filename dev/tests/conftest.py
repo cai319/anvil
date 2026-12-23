@@ -52,6 +52,34 @@ def _isolate_data_dirs(tmp_path, monkeypatch):
     return data
 
 
+# Keep this alongside _reset_feature_flags. When file arguments mix API
+# and non-API suites, the nested conftest may not cover later API files.
+# API suites written before #484 assert pending-intake semantics (inbox items,
+# pending-lesson edits, manual approval). They exercise those seams in shadow
+# mode; #484 default-enforce behavior is covered by test_rsi_scope_defaults.py.
+_LEGACY_SHADOW_CONSOLIDATION_MODULES = frozenset({
+    "test_inbox.py",
+    "test_lesson_detail.py",
+    "test_lesson_similar_supersede.py",
+    "test_lesson_undo_supersede.py",
+    "test_m4_completion.py",
+    "test_memory.py",
+})
+
+
+@pytest.fixture(autouse=True)
+def _legacy_shadow_consolidation(request, monkeypatch, _reset_feature_flags):
+    if (request.path.parent.name != "api"
+            or request.path.name not in _LEGACY_SHADOW_CONSOLIDATION_MODULES):
+        return
+    # ``app`` startup reapplies persisted feature overrides, so apply the
+    # legacy shadow mode only after the app fixture has been built.
+    request.getfixturevalue("app")
+    from anvil import config as app_config
+    monkeypatch.setattr(app_config, "LESSON_CONSOLIDATION_MODE", "shadow")
+    monkeypatch.setattr(app_config, "LESSON_CONSOLIDATION_ENFORCE", False)
+
+
 # Tests written before #484 (default role snapshot pinning) create runs for
 # roles that were never published, exercising orthogonal seams. They opt out
 # of the default cutover explicitly; pinning/default behavior tests are not

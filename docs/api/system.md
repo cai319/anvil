@@ -8,9 +8,63 @@
 
 系统元信息、版本兼容面与运维健康检查。
 
-- Operations: 6
+- Operations: 7
 
 ## Operations
+
+### `GET /api/v1/system/diagnostics` — Get Diagnostics
+
+- Operation ID: `get_diagnostics_api_v1_system_diagnostics_get`
+- Tags: `system`
+- **Idempotency**: **Safe / idempotent (HTTP readonly)** — HTTP GET 是只读安全请求，重复调用不改变状态。
+
+Recent structured operational events in this process, newest first.
+
+#### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `minimum` | query | no | `enum (DEBUG, INFO, WARNING, ERROR, CRITICAL)` | - |
+| `source` | query | no | `enum (system, scheduler, task, runtime, frontend) \| null` | - |
+| `q` | query | no | `string` | - |
+| `limit` | query | no | `integer` | - |
+
+#### Request
+
+No request body.
+
+#### Response
+
+Success status: `200`, content type `application/json`, schema `DiagnosticsOut`
+
+**Response example**
+
+```json
+{
+  "level": "DEBUG",
+  "capacity": 1,
+  "archiving": true,
+  "dropped": 1,
+  "items": [
+    {
+      "id": 1,
+      "at": "string",
+      "level": "DEBUG",
+      "source": "system",
+      "event": "string",
+      "context": {
+        "key": "string"
+      }
+    }
+  ]
+}
+```
+
+#### Errors
+
+| Status | Schema | Description |
+|---|---|---|
+| `422` | `HTTPValidationError` | 请求校验失败；typed 请求模型校验失败返回统一错误信封 `error.code=validation_error` 与字段级 `detail` / `error.details`。 |
 
 ### `POST /api/v1/system/frontend-metrics` — Post Frontend Metrics
 

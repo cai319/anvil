@@ -725,3 +725,59 @@ def test_old_lane_skipped_later_cycles_reopen_during_failure_recovery(
         assert audit["ok"] is True, audit["violations"]
     finally:
         harness.close()
+
+
+def test_inbox_recovery_validates_target_and_queues_revision_once(tmp_path, monkeypatch):
+    import pytest
+    from anvil.services import inbox
+    from anvil.services.use_cases import hitl
+    from anvil.services.use_cases.errors import Conflict, Forbidden
+    from anvil.services.use_cases.principal import Principal
+
+    harness = ScenarioHarness(tmp_path, monkeypatch, auto_recover=True,
+                              config_overrides={"AUTO_RECOVER_MAX_ATTEMPTS": 1})
+    try:
+        conn = harness.conn
+        task = harness.create_task("T-1")
+        wf = harness.create_workflow(task, _multi_cycle_definition(("C1", "C2")))
+        sid = "deliver.C2.implement"
+        harness.executor.script(sid, RoleAction(
+            kind="fail", reason="boom", failure_class="agent_exit_1"))
+        _drive_until_settled(harness, wf["id"])
+        card = next(item for item in inbox.collect(conn)["items"]
+                    if item["id"].startswith("step_failure:"))
+        meta = card["meta"]
+        assert not meta["can_dismiss"]
+        assert meta["recovery_options"] == list(durable_recovery.OPTION_ORDER)
+        todo_id = card["todo_id"]
+        body = {"option": "revise_with_cindy", "step_id": sid,
+                "updated_at": meta["todo_updated_at"]}
+        human = Principal(role="human")
+        with pytest.raises(Forbidden):
+            hitl.recover_human_todo(conn, Principal(role="developer"), todo_id, body)
+        for change in ({"step_id": "deliver.C1.implement"}, {"updated_at": "stale"},
+                       {"option": "dismiss"}):
+            with pytest.raises(Conflict):
+                hitl.recover_human_todo(conn, human, todo_id, {**body, **change})
+        assert human_todos.get(conn, todo_id).state.value == "open"
+        result = hitl.recover_human_todo(conn, human, todo_id, body)
+        assert result["state"] == "resolved"
+        with pytest.raises(Conflict):
+            hitl.recover_human_todo(conn, human, todo_id, body)
+        assert conn.execute(
+            "SELECT count(*) FROM mention_deliveries WHERE task_id=? AND state='pending'",
+            (task,)).fetchone()[0] == 1
+        durable_recovery.scan_failed_slices(conn)
+        assert human_todos.get(conn, todo_id).state.value == "resolved"
+        assert _step_statuses(harness, wf["id"])[sid] == "failed"
+
+        # A later attempt failing at the same step still needs a fresh decision.
+        harness.clock.advance(seconds=10)
+        conn.execute(
+            "UPDATE workflow_steps SET ended_at=? WHERE workflow_id=? AND step_id=?",
+            (harness.clock.now_iso(), wf["id"], sid))
+        conn.commit()
+        durable_recovery.scan_failed_slices(conn)
+        assert human_todos.get(conn, todo_id).state.value == "open"
+    finally:
+        harness.close()

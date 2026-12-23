@@ -143,6 +143,8 @@ export function Channels() {
   const [cardFields, setCardFields] = useState<Record<string, string>>({});
   const [cardCheck, setCardCheck] = useState<KnowledgeCardCheck | null>(null);
   const [harvestTask, setHarvestTask] = useState("");
+  const [knowledgeTools, setKnowledgeTools] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [taskQuery, setTaskQuery] = useState("");
 
   const isUnbound = selected === UNBOUND_CHANNEL_VIEW;
@@ -155,14 +157,17 @@ export function Channels() {
       .then((items) => { setChannels(items); setChannelsLoaded(true); })
       .catch((e) => setError(String(e)));
 
+  const activeId = isUnbound ? UNBOUND_CHANNEL_VIEW : selectedChannel?.id;
+  const activeRef = useRef(activeId);
   const refreshDetail = (id: string) => {
+    if (id !== activeRef.current) return;
     const token = detailGate.begin();
-    setTasksLoaded(false);
     if (id === UNBOUND_CHANNEL_VIEW) {
       // 未绑定频道只展示任务；不建立频道知识/资产/参与角色作用域。
       return queries.tasks({ include_archived: true })
         .then((all) => {
           if (!detailGate.isCurrent(token)) return;
+          setDetailError(null);
           setTasks(all.filter((t) => !t.workspace_id));
           setTasksLoaded(true);
           setParticipants([]);
@@ -170,7 +175,7 @@ export function Channels() {
           setReview(null);
         })
         .catch((e) => {
-          if (detailGate.isCurrent(token)) setError(String(e));
+          if (detailGate.isCurrent(token)) setDetailError(String(e));
         });
     }
     return Promise.all([
@@ -181,6 +186,7 @@ export function Channels() {
     ])
       .then(([p, k, r, t]) => {
         if (!detailGate.isCurrent(token)) return;
+        setDetailError(null);
         setParticipants(p);
         setKnowledge(k);
         setReview(r);
@@ -188,7 +194,7 @@ export function Channels() {
         setTasksLoaded(true);
       })
       .catch((e) => {
-        if (detailGate.isCurrent(token)) setError(String(e));
+        if (detailGate.isCurrent(token)) setDetailError(String(e));
       });
   };
 
@@ -204,6 +210,11 @@ export function Channels() {
   };
 
   const selectChannel = (id: string | null) => {
+    if (selected !== id) {
+      detailGate.invalidate();
+      activeRef.current = undefined;
+      setError(null);
+    }
     setSelected(id);
     syncChannelUrl({ channel: id });
   };
@@ -223,15 +234,28 @@ export function Channels() {
   }, []);
 
   useEffect(() => {
-    if (!selected) {
-      detailGate.invalidate();
-      return;
-    }
-    refreshDetail(selected);
+    if (channelsLoaded && !selected && channels.length) setSelected(channels[0].id);
+  }, [channelsLoaded, channels, selected]);
+
+  useEffect(() => {
+    activeRef.current = activeId;
+    detailGate.invalidate();
+    setDetailError(null);
+    setTasks([]);
+    setTasksLoaded(false);
+    setKnowledge([]);
+    setReview(null);
+    setParticipants([]);
+    setKnowledgeTools(false);
+    setCardTitle("");
+    setCardTldr("");
+    setCardFields({});
+    setCardCheck(null);
+    if (activeId) refreshDetail(activeId);
     setRoleSlug("");
     setHarvestTask("");
     setTaskQuery("");
-  }, [selected]);
+  }, [activeId]);
 
   useLiveRefresh(
     () => Promise.all([
@@ -286,6 +310,7 @@ export function Channels() {
       setNewKnowledgeRepo("");
       setNewDescription("");
       setCreateOpen(false);
+      setChannels(items => [...items.filter(item => item.id !== c.id), c]);
       selectChannel(c.id);
       selectTab("overview");
     });
@@ -373,7 +398,8 @@ export function Channels() {
       if (!ok) return;
       void run(async () => {
         await api.deleteChannel(selected);
-        selectChannel(null);
+        setChannels(items => items.filter(item => item.id !== selected));
+        if (activeRef.current === selected) selectChannel(UNBOUND_CHANNEL_VIEW);
       });
     });
   };
@@ -394,7 +420,8 @@ export function Channels() {
     <div className="channel-task-search">
       <input value={taskQuery} onChange={(e) => setTaskQuery(e.target.value)}
         placeholder="按任务名称过滤" aria-label="按任务名称过滤" />
-      <span className="muted">{visibleTasks.length}/{tasks.length}</span>
+      <span className="muted">{taskQuery ? visibleTasks.length + " / " : ""}{tasks.length} 个任务</span>
+      {archivedCount > 0 && <span className="muted">含 {archivedCount} 个已归档</span>}
       {taskQuery && (
         <button type="button" className="small" onClick={() => setTaskQuery("")}>清除</button>
       )}
@@ -409,18 +436,17 @@ export function Channels() {
       {tasksLoaded && items.length === 0 && <li className="muted">{emptyTaskText}</li>}
       {items.map((t) => (
         <li key={t.id}>
-          <a href={`/tasks/${t.id}`} title={t.title}>{t.title}</a>
-          <span className="channel-task-meta">
+          <a className="channel-task-link" href={`/tasks/${t.id}`}>
             <span className={`status status-${t.status}`}>
               {TASK_STATUS_META[t.status]?.label ?? t.status}
             </span>
-            {t.parent_id && <span className="muted">子任务</span>}
-            {t.archived_at && <span className="chip">已归档</span>}
-            <small className="muted">
-              {t.repo || "临时知识空间"}
-              {t.archived_at ? ` · 归档 ${t.archived_at.slice(0, 10)}` : ""}
-            </small>
-          </span>
+            <span>{t.title}</span>
+            <span className="channel-task-meta muted">
+              {t.parent_id && <small>子任务</small>}
+              {t.archived_at && <small title={t.archived_at.slice(0, 10)}>已归档</small>}
+              <small>{t.repo || "临时知识空间"}</small>
+            </span>
+          </a>
         </li>
       ))}
     </ul>
@@ -437,6 +463,8 @@ export function Channels() {
         }
       />
       {error && <p className="error">{error}</p>}
+      {detailError && <p className="error">{detailError}</p>}
+      {channelsLoaded && selected && !activeId && !busy && <p role="status" className="error">找不到此频道，请重新选择。</p>}
 
       <div className="roles-layout">
         <ul className="roles-list channels-list">
@@ -493,10 +521,7 @@ export function Channels() {
               <div className="role-detail-head">
                 <div className="role-detail-title">
                   <h2>{selectedChannel.name}</h2>
-                  <span className="mono">
-                    {selectedChannel.repo || "无默认 repo"} · {selectedChannel.knowledge_repo || "无知识 repo"}
-                    {" · "}{tasks.length} 任务
-                  </span>
+                  {selectedChannel.repo && <span className="mono">{selectedChannel.repo}</span>}
                 </div>
               </div>
               <div className="tabs" role="tablist" aria-label="频道页签">
@@ -560,10 +585,6 @@ export function Channels() {
 
                 {tab === "tasks" && (
                   <>
-                    <h3>频道任务</h3>
-                    <p className="muted">
-                      {tasks.length} 个任务，其中 {archivedCount} 个已归档；归档任务在大厅隐藏，可在此查看。
-                    </p>
                     {tasks.length > 0 && renderTaskSearch()}
                     {renderTaskList(visibleTasks)}
                   </>
@@ -571,6 +592,14 @@ export function Channels() {
 
                 {tab === "knowledge" && (
                   <>
+                    <div className="channel-knowledge-head">
+                      <strong>频道知识 · {knowledge.length}</strong>
+                      <button type="button" className="primary" aria-expanded={knowledgeTools}
+                        aria-controls="channel-knowledge-tools" onClick={() => setKnowledgeTools(!knowledgeTools)}>
+                        {knowledgeTools ? "收起创建与收割" : "＋ 创建或收割知识"}
+                      </button>
+                    </div>
+                    <section id="channel-knowledge-tools" hidden={!knowledgeTools}>
                     <h3>新增知识卡</h3>
                     <div className="channel-form-grid">
                       <label className="span-2">
@@ -636,6 +665,7 @@ export function Channels() {
                       <button type="button" onClick={harvest} disabled={busy || !harvestTask}>收割</button>
                     </div>
 
+                    </section>
                     <h3>知识复盘</h3>
                     {!review || review.total === 0 ? (
                       <p className="muted">暂无过期、待复核、冲突或长期未命中的知识卡。</p>

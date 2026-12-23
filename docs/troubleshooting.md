@@ -14,15 +14,29 @@
 4. 人工审批仍由授权用户处理。若 Run 已运行而补证记录缺少关联，先暂停自动补齐，保留日志与数据库备份，核对已有 Run 后再恢复，避免重复启动。参见[运维说明](operations.md#自动补齐与恢复)。
 
 
-### Q1. 浏览器打开 7317 是 404 / 空白页
+<a id="frontend-deps"></a>
+### 升级到 v1.89 后找不到 `@testing-library/react`
 
-前端尚未构建。执行：
+若最早的错误是测试文件里的 `TS2307: Cannot find module '@testing-library/react'`，先检查旧版 `node_modules` 或安装时是否省略了开发依赖。缺失的类型声明会让后续回调参数报 `implicitly any` 或 `unknown`。先恢复依赖再判断剩余错误，保留严格类型检查。
 
-```bash
-cd dev/frontend && npm install && npm run build
+在仓库根目录执行，首条 `npm ls` 若显示缺包，继续安装。安装后应能看到 React 和 DOM 两个包。
+
+```sh
+cd dev/frontend
+npm ls @testing-library/react @testing-library/dom --depth=0
+npm install --include=dev
+npm ls @testing-library/react @testing-library/dom --depth=0
+npx tsc --noEmit
+npm run rebuild
 ```
 
-然后重启后端。开发时也可以用 `npm run dev` 访问 5173。
+如果安装后仍缺包，确认 `package.json` 和 `package-lock.json` 来自同一版本。在独立的前端目录用 [`npm ci --include=dev`](https://docs.npmjs.com/cli/v11/commands/npm-ci/) 按锁文件重新安装，再做类型检查和重建。该命令会清空已有的 `node_modules`，注意 worktree 可能共享这个目录。
+
+**esbuild 的 postinstall 被拦截**。若 Vite 已成功构建，无需放行。若明确报 esbuild 平台二进制缺失，先在目标系统安装包含可选依赖的包（`npm ci --include=dev --include=optional`），不要跨系统复制 `node_modules`。若警告仍在且构建失败，用 `npm install-scripts --help` 确认当前 npm 支持[脚本审批](https://docs.npmjs.com/cli/v11/commands/npm-install-scripts/)。确认包的来源、版本和脚本可信且符合本地策略后，可用 `npm install-scripts approve esbuild` 单独批准，再运行 `npm rebuild esbuild` 和 `npm run rebuild`。审批会修改项目的 `package.json`。若提示 `Unknown command`，按当前 npm 版本和组织策略处理，不要全局放开安装脚本。
+
+### Q1. 浏览器打开 7317 是 404 / 空白页
+
+按[升级前端](../README.md#frontend-upgrade)安装依赖并构建，检查 `dev/frontend/dist/version.json` 是否与 `dev/VERSION` 一致。重启后端，强制刷新页面。开发时也可以用 `npm run dev` 访问 5173。
 
 ### Q2. `anvil init` 提示“后端未启动”
 
@@ -729,6 +743,32 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   `python dev/scripts/autoheal.py --db <anvil.db> --dry-run|--apply` 可先预览
   将关闭的卡、将重排的步骤与将回收的 run。`POST /api/v1/human-todos/{id}/dismiss`
   提供 L2 blocker 卡的人工关闭出口（仅 `blocker:escalate` 形状）。
+
+#### 步骤失败卡点「关闭卡片」返回 409
+
+旧版收件箱会把步骤失败也显示为「阻塞升级」。如果响应是
+`only blocker escalation todos can be dismissed`，说明该卡需要走业务恢复流程。
+升级前后端并强制刷新页面，查看卡片上的任务、Cycle 和失败步骤，再按实际情况选择。
+已有的失败待办也会按当前步骤状态计算可用操作，无需重建任务。
+
+| 操作 | 适用情况和结果 |
+| --- | --- |
+| 重试该 Slice | 进程退出等故障排除后，将失败步骤重新排队。循环内因返工超限而停下的决策节点不提供此操作。 |
+| 重试整 Cycle | 重新排队本轮失败或被驳回的步骤，保留已通过的结果。请先确认返工分歧已有结论。 |
+| 跳过该 Slice | 明确不再需要这步的产出时使用。会改变工作流状态，可能放行后续步骤。 |
+| @Cindy 修订 | 判定标准或工作流需调整时使用。请求进入投递队列，当前卡关闭。请在任务会话跟进修订结果。 |
+
+恢复操作由人工确认。若提示待办或失败步骤已变化，先刷新再核对目标。
+同一故障提交修订后不会因调度器再次扫描就重新开卡。出现新失败仍会再次提醒。
+卡片创建时间可能晚于步骤结束时间，判断是否重复执行请核对运行记录和尝试次数。
+
+#### 历史「提及投递失败」待办
+
+按任务查看 `GET /api/v1/human-todos?kind=l3_ops&state=open&task_id=<任务 ID>`。
+仅对 `object_type=mention_delivery` 且 `action=repair` 的卡，逐条核对
+`context.delivery_ids`、接收角色和原消息。确认所有相关消息已送达或无需再投递后，
+可通过 `POST /api/v1/human-todos/{id}/resolve` 在 `note` 中记录依据并结案。
+重置收件箱游标不能证明消息已送达。角色提出的通道故障求助应在原会话核实并答复。
 
 ### Q30. 切片失败后一直等 runtime 名额 / 无步骤 run 挤占并发 / 等待态不释放（v1.87.3）
 

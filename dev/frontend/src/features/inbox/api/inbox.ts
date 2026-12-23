@@ -6,7 +6,15 @@ import type { DecisionAuthority, PacketRecommendation } from "../../workflow/api
 import type { Lesson } from "../../knowledge/api/lessons";
 import type { RoleSuggestionBlocker } from "../../roles-runtime/api/roles";
 
+type RecoverBody = import("../../../shared/api/generatedClient").OperationBodyOf<
+  "recover_human_todo_api_v1_human_todos__todo_id__recover_post"
+>;
+export type RecoveryOption = RecoverBody["option"];
+
 export interface InboxDraftMeta {
+  can_dismiss?: boolean;
+  recovery_options?: RecoveryOption[];
+  todo_updated_at?: string;
   todo_id?: string;
   /** mention：对应 activities.id（时间线 key = activity-<id>） */
   activity_id?: string;
@@ -223,6 +231,10 @@ export const inboxApi = {
   },
   ackInboxItem: (itemId: string): Promise<unknown> =>
     req("POST", "/inbox/ack", { item_id: itemId }).then((r) => json(r)),
+  recoverHumanTodo: (todoId: string, body: RecoverBody) =>
+    callOperation("recover_human_todo_api_v1_human_todos__todo_id__recover_post", {
+      path: { todo_id: todoId }, body,
+    }),
   dismissHumanTodo: (todoId: string, note?: string): Promise<unknown> =>
     req("POST", `/human-todos/${encodeURIComponent(todoId)}/dismiss`,
       { note: note || "human_dismissed" }).then((r) => json(r)),

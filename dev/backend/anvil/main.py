@@ -45,6 +45,7 @@ from .services import human_todos as human_todos_service
 from .services import knowledge_harvest as knowledge_harvest_service
 from .services import ledger as ledger_service
 from .services import mentions as mentions_service
+from .services import reminders as reminder_service
 from .services import role_space as role_space_service
 from .services import roles as roles_service
 from .services import runs as runs_service
@@ -52,6 +53,7 @@ from .services import sandbox as sandbox_service
 from .services import sandbox_worker as sandbox_worker_service
 from .graph import build_graph, get_checkpointer
 from .graph.orchestrator import Orchestrator
+from . import diagnostics
 from .logging_setup import AccessLogMiddleware, setup_logging
 
 logger = logging.getLogger("anvil.main")
@@ -427,6 +429,7 @@ def create_app(
     except Exception:  # noqa: BLE001 —— a seal failure must not prevent startup
         logger.exception("initial role snapshot seal failed")
     # 旧角色可能早于每日复盘功能创建；启动时为所有启用角色补齐/迁移 reminder。
+    reminder_service.retire_fired_reminders(_init)
     roles_service.ensure_daily_review_reminders(_init)
     # 为尚未结束的顶层任务补齐知识收割提醒（历史 done 任务不追溯，避免自动消耗 token）。
     knowledge_harvest_service.backfill(_init)
@@ -552,7 +555,9 @@ def create_app(
                 sandbox_job_worker.start()
         if eval_worker:
             eval_worker.start()
+        diagnostics.record("INFO", "system", "started", state="scheduler_on" if scheduler else "scheduler_off")
         yield
+        diagnostics.record("INFO", "system", "stopping")
         # 干净停机最前面打标记：在停止 worker/scheduler 前让 monitor/reader 让路，
         # 避免把正常停机退出误判成 agent 失败。
         shutdown_service.begin_shutdown()

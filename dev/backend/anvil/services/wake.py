@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from .. import request_context
+from .. import diagnostics, request_context
 from ..util import now_iso
 from . import work_queue
 
@@ -77,6 +77,8 @@ def enqueue(conn: sqlite3.Connection, *, task_id: str, role_slug: str,
             "UPDATE wake_requests SET note=?, request_id=COALESCE(?, request_id), "
             "updated_at=? WHERE id=?", (note, trace_id, stamp, row["id"]))
         return int(row["id"])
+    diagnostics.record("DEBUG", "scheduler", "wake_queued", task_id=task_id,
+                       role=role_slug, step=step_id)
     return int(cur.lastrowid)
 
 

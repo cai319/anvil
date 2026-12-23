@@ -1,24 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Channel, type Role, type RoleRuntimeStatus, type RunSummary, type TaskListItem, type TaskRoleState, type TaskRoleStatusSummary } from "../../../app/api";
 import { queries } from "../../../app/queries";
 import { isPageVisible, useLiveRefresh } from "../../../shared/live/useLiveRefresh";
 import { navigate } from "../../../router";
-import { formatClock, parseTime, useNow } from "../../../shared/ui/time";
+import { parseTime, useNow } from "../../../shared/ui/time";
 import { usePanelLayout } from "../../../shared/ui/usePanelLayout";
 import { NewTaskModal } from "./NewTaskModal";
 import { KanbanColumn } from "./lobby/KanbanColumn";
-import { TaskCard } from "./lobby/TaskCard";
+import { TaskLedger } from "./lobby/TaskLedger";
+import { TaskCard, type LobbyCardContext } from "./lobby/TaskCard";
 import {
   DEFAULT_COLLAPSED_COLUMNS,
   columnMeta,
+  workflowProgress,
   resolveCollapsed,
 } from "./lobby/lobbyBoard";
+import type { Appearance } from "../../../shared/ui/AppearanceSettings";
 import { RoleAvatar } from "../../../shared/ui/RoleAvatar";
 import { Icon } from "../../../shared/ui/Icon";
 import { promptReviewFeedback } from "../model/reviewFeedback";
 import { PageHeader } from "../../../shared/ui/ui";
 import { globalRoleState, type StatusTone } from "../../../shared/domain/roleStatus";
-import { TASK_STATUS_META, runStatusLabel } from "../../../shared/domain/statusPresentation";
+import { runStatusLabel } from "../../../shared/domain/statusPresentation";
 import { isTaskCardDraggable, lobbyColumnFor } from "../model/awaitingHuman";
 import { isTaskReviewStateConflict } from "../../../shared/api/errors";
 import { classifyActionFailure } from "../../../shared/domain/actionOutcomes";
@@ -55,27 +58,14 @@ function loadCollapsedColumns(): Set<TaskStatus> {
     return new Set(DEFAULT_COLLAPSED_COLUMNS);
   }
 }
-interface Activity {
-  time: string;
-  role: string | null;
-  task: string | null;
-  action: string;
-  detail?: string;
+const layoutKeys = { c: "anvil.lobby.layout", d: "anvil.lobby.layout.d" };
+function initialLayout(mode: Appearance) {
+  try {
+    const saved = localStorage.getItem(layoutKeys[mode]);
+    if (saved === "board" || saved === "ledger") return saved === "ledger";
+  } catch { /* 在当前页面内保留布局 */ }
+  return mode === "c";
 }
-
-const ACTION_LABEL: Record<string, string> = {
-  claim: "认领",
-  unclaim: "放弃",
-  submit: "提交",
-  review: "评审",
-  heartbeat: "心跳",
-  wake: "唤醒",
-  starvation: "饥饿升级",
-  delete: "删除",
-  cancel: "人工终止",
-  reopen: "重新打开",
-  plan: "规划",
-};
 
 function fmtElapsed(start: string | null, now = Date.now()): string {
   const d = parseTime(start);
@@ -84,17 +74,6 @@ function fmtElapsed(start: string | null, now = Date.now()): string {
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   return `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m`;
-}
-
-function describe(a: Record<string, unknown>): Activity {
-  const action = String(a.action ?? "event");
-  const label = ACTION_LABEL[action] ?? action;
-  return {
-    time: String(a.created_at ?? ""),
-    role: (a.role_slug as string) ?? null,
-    task: (a.task_id as string) ?? null,
-    action: label,
-  };
 }
 
 async function moveTask(task: TaskListItem, target: TaskStatus,
@@ -118,7 +97,7 @@ async function moveTask(task: TaskListItem, target: TaskStatus,
   throw new Error(`不支持 ${s} -> ${target}`);
 }
 
-export function Lobby() {
+export function Lobby({ appearance = "c" }: { appearance?: Appearance }) {
   const [tasks, setTasks] = useState<TaskListItem[]>([]);
   const tasksRef = useRef<TaskListItem[]>([]);
   const [view, setView] = useState<LobbyView>("all");
@@ -139,13 +118,25 @@ export function Lobby() {
   const [taskRoleStates, setTaskRoleStates] = useState<
     Map<string, Record<string, TaskRoleState>>
   >(() => new Map());
-  const [activity, setActivity] = useState<Activity[]>([]);
+  const [layouts, setLayouts] = useState(() => ({ c: initialLayout("c"), d: initialLayout("d") }));
+  const ledger = layouts[appearance];
+  const preview = ledger || appearance === "d";
+  const setLedger = (value: boolean) => {
+    setLayouts(prev => ({ ...prev, [appearance]: value }));
+    try { localStorage.setItem(layoutKeys[appearance], value ? "ledger" : "board"); }
+    catch { /* 当前页面仍可切换 */ }
+  };
+  const [selectedId, setSelectedId] = useState<string>();
+  const side = useRef<HTMLElement>(null);
+  const listRequests = useRef(createRequestScope());
+  const paging = useRef(false);
+  const pendingRefresh = useRef(false);
+  useEffect(() => () => listRequests.current.cancel(), []);
   const [showNew, setShowNew] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [channelsError, setChannelsError] = useState<string | null>(null);
   const [roleRuntimesError, setRoleRuntimesError] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [activityError, setActivityError] = useState<string | null>(null);
   const mutationGuardRef = useRef(createMutationGate());
   const [busy, setBusy] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -169,6 +160,9 @@ export function Lobby() {
     () => new Map(roleRuntimes.map((rt) => [rt.role_slug, rt])),
     [roleRuntimes],
   );
+  const roleBySlug = useMemo(() => new Map(roles.map((r) => [r.slug, r])), [roles]);
+  const taskById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const channelById = useMemo(() => new Map(channels.map((c) => [c.id, c.name])), [channels]);
   const activeRoles = useMemo(
     () => roles.filter((role) => !role.deleted), [roles]);
   // 一个角色同一时刻只保留一个实时会话：优先当前上下文任务，其次最近创建的 run。
@@ -207,14 +201,11 @@ export function Lobby() {
     }
     const out = new Map<string, string[]>();
     for (const t of tasks) {
-      const ids: string[] = [];
-      const walk = (id: string) => {
-        if (ids.includes(id)) return;
-        ids.push(id);
-        for (const child of children.get(id) ?? []) walk(child);
-      };
-      walk(t.id);
-      out.set(t.id, ids);
+      const ids = new Set([t.id]);
+      for (const id of ids) {
+        for (const child of children.get(id) ?? []) ids.add(child);
+      }
+      out.set(t.id, [...ids]);
     }
     return out;
   }, [tasks]);
@@ -262,6 +253,11 @@ export function Lobby() {
   }, [activeRoles, visibleRuns, roleRuntimes, latestRunStatusByRole]);
 
   const refresh = async () => {
+    if (paging.current) {
+      pendingRefresh.current = true;
+      return;
+    }
+    const request = listRequests.current.begin();
     try {
       const currentView = viewRef.current;
       const [page, r, n, channelsResult, runtimesResult] = await Promise.all([
@@ -280,7 +276,7 @@ export function Lobby() {
         ),
       ]);
       // A view switch during the request wins; stale data must not overwrite it.
-      if (viewRef.current !== currentView) return;
+      if (!request.isCurrent()) return;
       tasksRef.current = page.items;
       setTasks(page.items);
       setNextCursor(page.next_cursor);
@@ -298,7 +294,7 @@ export function Lobby() {
       setRoleRuntimesError(runtimesResult.error);
       setDetailEpoch((epoch) => epoch + 1);
     } catch (e) {
-      setError(String(e));
+      if (request.isCurrent()) setError(String(e));
     }
   };
 
@@ -366,6 +362,10 @@ export function Lobby() {
 
   const selectView = (next: LobbyView) => {
     if (next === view) return;
+    paging.current = pendingRefresh.current = false;
+    setLoadingMore(false);
+    setSelectedId(undefined);
+    setDetailError(null);
     viewRef.current = next;
     tasksRef.current = [];
     setView(next);
@@ -389,7 +389,9 @@ export function Lobby() {
   };
 
   const loadMore = async () => {
-    if (!nextCursor || loadingMore) return;
+    if (!nextCursor || paging.current) return;
+    const request = listRequests.current.begin();
+    paging.current = true;
     setLoadingMore(true);
     setError(null);
     try {
@@ -397,6 +399,7 @@ export function Lobby() {
         limit: LOBBY_PAGE_SIZE,
         cursor: nextCursor,
       }));
+      if (!request.isCurrent()) return;
       const merged = mergeTaskPage(tasksRef.current, page);
       tasksRef.current = merged;
       setTasks(merged);
@@ -405,26 +408,24 @@ export function Lobby() {
       setTotal(page.total);
       setDetailEpoch((epoch) => epoch + 1);
     } catch (e) {
-      setError(String(e));
+      if (request.isCurrent()) setError(String(e));
     } finally {
-      setLoadingMore(false);
+      if (request.isCurrent()) {
+        paging.current = false;
+        setLoadingMore(false);
+        if (pendingRefresh.current) {
+          pendingRefresh.current = false;
+          void refresh();
+        }
+      }
     }
   };
-
-  const refreshActivity = () =>
-    api.listAudit({ limit: 200 })
-      .then((a) => {
-        setActivity((a as Record<string, unknown>[]).map(describe));
-        setActivityError(null);
-      })
-      .catch((err) => setActivityError(String(err)));
 
   useEffect(() => {
     // Hidden tabs do not fetch; the coordinator's visibility restore pulls once
     // when the page becomes visible again (#450).
     if (!isPageVisible()) return;
     refresh();
-    refreshActivity();
   }, []);
 
   useLiveRefresh(refresh, {
@@ -434,16 +435,6 @@ export function Lobby() {
     tickMinGapMs: 15_000,
     pollMs: 30_000,
     initial: false,
-    onEvent: (ev) => {
-      if (ev.topic !== "task") return;
-      const p = ev.payload as Record<string, unknown>;
-      setActivity((prev) =>
-        [
-          { time: ev.at, role: null, task: String(p.id ?? ""), action: `任务 ${TASK_STATUS_META[String(p.status) as TaskStatus]?.label ?? p.status}` },
-          ...prev,
-        ].slice(0, 100)
-      );
-    },
   });
 
   const act = async (id: string, fn: () => Promise<unknown>) => {
@@ -495,11 +486,6 @@ export function Lobby() {
     return grouped;
   }, [tasks]);
   const tasksPhase = loadPhase({ loaded, error, count: tasks.length });
-  const channelName = (id?: string | null) => {
-    if (!id) return "未归属频道";
-    return channels.find((c) => c.id === id)?.name ?? id.slice(0, 8);
-  };
-
   const columnMetas = useMemo(() => {
     const out = {} as Record<TaskStatus, ReturnType<typeof columnMeta>>;
     for (const status of TASK_STATUSES) {
@@ -540,22 +526,47 @@ export function Lobby() {
     act(task.id, () => api.reviewTask(task.id, true));
   };
 
-  const renderCard = (task: TaskListItem) => (
+  const contexts = useMemo(() => {
+    const result = new Map<string, LobbyCardContext>();
+    for (const id of visibleTaskIds) {
+      const channel = taskById.get(id)?.workspace_id;
+      result.set(id, {
+        roleBySlug, runtimeByRole, runStatusByTaskRole, now,
+        relatedTaskIds: relatedTaskIds.get(id) ?? [id],
+        summary: taskSummaries.get(id),
+        serverStates: taskRoleStates.get(id),
+        channelLabel: channel ? channelById.get(channel) ?? channel.slice(0, 8) : "未归属频道",
+      });
+    }
+    return result;
+  }, [visibleTaskIds, taskById, roleBySlug, runtimeByRole, runStatusByTaskRole,
+    now, relatedTaskIds, taskSummaries, taskRoleStates, channelById]);
+
+  // Pin the preview. Live reordering must never retarget the action buttons.
+  useEffect(() => {
+    if (preview && !selectedId && visibleTaskIds.length) setSelectedId(visibleTaskIds[0]);
+  }, [preview, selectedId, visibleTaskIds]);
+  const selected = selectedId && contexts.has(selectedId) ? taskById.get(selectedId) : undefined;
+  const progress = selected && workflowProgress(taskSummaries.get(selected.id));
+  const select = useCallback((id: string) => {
+    setSelectedId(id);
+    if (panel.collapsed) panel.toggle();
+    if (side.current) {
+      side.current.scrollTop = 0;
+      if (window.innerWidth < 1100) side.current.scrollIntoView?.({ block: "start" });
+    }
+  }, [panel.collapsed, panel.toggle]);
+  const more = () => setCardLimit(growWindowLimit(cardLimit,
+    Math.max(...TASK_STATUSES.map((s) => boardTasksByStatus[s].length)), DEFAULT_LIST_STEP));
+  const renderCard = (task: TaskListItem, inBrief = false) => (
     <TaskCard
       key={task.id}
       task={task}
       busy={busy === task.id}
-      draggable={isTaskCardDraggable(task)}
-      context={{
-        roles,
-        runtimeByRole,
-        relatedTaskIds: relatedTaskIds.get(task.id) ?? [task.id],
-        summary: taskSummaries.get(task.id),
-        runStatusByTaskRole,
-        serverStates: taskRoleStates.get(task.id),
-        now,
-        channelLabel: channelName(task.workspace_id),
-      }}
+      draggable={!inBrief && !ledger && isTaskCardDraggable(task)}
+      onPreview={!inBrief && appearance === "d" ? select : undefined}
+      selected={!inBrief && appearance === "d" && selected?.id === task.id}
+      context={contexts.get(task.id)!}
       onAction={onCardAction}
       onDragStart={() => setDragId(task.id)}
       onDragEnd={() => {
@@ -565,15 +576,8 @@ export function Lobby() {
     />
   );
 
-  // 右栏只保留最近 30 分钟的活动，且过滤心跳噪声；完整历史在 /activity。
-  const cutoff = Date.now() - 30 * 60 * 1000;
-  const recentActivity = activity
-    .filter((a) => a.action !== "心跳" && a.action !== "删除"
-      && a.time && new Date(a.time).getTime() >= cutoff)
-    .slice(0, 20);
-
   return (
-    <div className="lobby-page">
+    <div className="lobby-page" data-layout={ledger ? "ledger" : "board"}>
       <PageHeader
         kicker="MISSION BOARD"
         title="任务大厅"
@@ -604,6 +608,10 @@ export function Lobby() {
             {LOBBY_VIEW_META[option].label}
           </button>
         ))}
+        <div className="layout-switch" role="group" aria-label="大厅布局">
+          <button className="small" aria-pressed={ledger} onClick={() => setLedger(true)}>清单</button>
+          <button className="small" aria-pressed={!ledger} onClick={() => setLedger(false)}>看板</button>
+        </div>
       </div>
       <p className="muted lobby-hint">{LOBBY_VIEW_META[view].hint}</p>
 
@@ -611,15 +619,15 @@ export function Lobby() {
       {channelsError && <p className="error">频道加载失败：{channelsError}</p>}
       {roleRuntimesError && <p className="error">角色运行时加载失败：{roleRuntimesError}</p>}
       {detailError && <p className="error">{detailError}</p>}
-      {activityError && <p className="error">活动记录加载失败：{activityError}</p>}
-
       <div
         className={`lobby ${panel.collapsed ? "panel-collapsed" : ""}`}
         style={panel.style}
       >
         {/* 中栏：任务看板 */}
         <section className="lobby-main">
-          <div className="kanban">
+          {ledger ? <TaskLedger key={view} groups={boardTasksByStatus} contexts={contexts}
+            selected={selected?.id} limit={cardLimit} select={select} more={more}
+            loading={tasksPhase === "loading"} /> : <div className="kanban">
             {TASK_STATUSES.map((status) => (
               <KanbanColumn
                 key={status}
@@ -630,21 +638,17 @@ export function Lobby() {
                 cardLimit={cardLimit}
                 loading={tasksPhase === "loading"}
                 onToggle={() => toggleColumn(status)}
-                onShowMore={() => setCardLimit(growWindowLimit(
-                  cardLimit,
-                  Math.max(...TASK_STATUSES.map((s) => boardTasksByStatus[s].length)),
-                  DEFAULT_LIST_STEP,
-                ))}
+                onShowMore={more}
                 onDragEnterColumn={() => {
                   if (dragId && status === "done" && collapsedColumns.has("done")) {
                     setDragAutoExpand("done");
                   }
                 }}
                 onDrop={() => onDrop(status)}
-                renderCard={renderCard}
+                renderCard={task => renderCard(task)}
               />
             ))}
-          </div>
+          </div>}
           {hasMore && (
             <div className="lobby-load-more">
               <button
@@ -675,8 +679,21 @@ export function Lobby() {
           onDoubleClick={panel.reset}
         />
 
-        {/* 右栏：实时会话 + 最近活动（历史见 /activity） */}
-        <section className="lobby-side" aria-hidden={panel.collapsed || undefined}>
+        <section ref={side} className="lobby-side" aria-hidden={panel.collapsed || undefined}>
+          {preview && selectedId && !selected && loaded && (
+            <p className="muted">所选任务已离开当前清单，请重新选择。</p>
+          )}
+          {preview && selected && !panel.collapsed && (
+            <section className="task-brief" aria-label="任务摘录">
+              <h2>任务摘录 <code title={selected.id}>{selected.id.slice(0, 8)}</code></h2>
+              {renderCard(selected, true)}
+              <div className="brief-links">
+                <a href={"/tasks/" + selected.id} className="brief-open">任务详情 ↗</a>
+                <a href={"/tasks/" + selected.id + "?tab=workflow"}>工作流 ↗</a>
+                {progress && <span>步骤 {progress.done} / {progress.total}</span>}
+              </div>
+            </section>
+          )}
           <div className="pane-head">
             <h2 className="pane-title">实时会话 · {visibleRuns.length}</h2>
             <button
@@ -693,8 +710,8 @@ export function Lobby() {
             <p className="muted">当前没有活跃会话。角色空闲时进程释放，不是故障。</p>
           )}
           {visibleRuns.map((r) => {
-            const task = tasks.find((t) => t.id === r.task_id);
-            const roleName = roles.find((x) => x.slug === r.role_slug)?.display_name ?? r.role_slug;
+            const task = r.task_id ? taskById.get(r.task_id) : undefined;
+            const roleName = roleBySlug.get(r.role_slug)?.display_name ?? r.role_slug;
             const state = globalRoleState({
               runtime: runtimeByRole.get(r.role_slug),
               latestRunStatus: r.status,
@@ -706,8 +723,8 @@ export function Lobby() {
                 <RoleAvatar
                   slug={r.role_slug}
                   name={roleName}
-                  avatar={roles.find((x) => x.slug === r.role_slug)?.avatar}
-                  color={roles.find((x) => x.slug === r.role_slug)?.avatar_color}
+                  avatar={roleBySlug.get(r.role_slug)?.avatar}
+                  color={roleBySlug.get(r.role_slug)?.avatar_color}
                   size={36}
                   tone={state.tone}
                   label={`${roleName} · ${state.label}`}
@@ -725,25 +742,7 @@ export function Lobby() {
             );
           })}
 
-          <h2 className="pane-title activity-head">
-            <span>最近活动（30 分钟）</span>
-            <a className="muted history-link" href="/activity">全部历史 <Icon name="chevron-right" size={12} /></a>
-          </h2>
-          <ul className="activity">
-            {recentActivity.length === 0 && <li className="muted">最近 30 分钟没有新活动。</li>}
-            {recentActivity.map((a, i) => (
-              <li key={i}>
-                <div className="act-meta">
-                  <span>{formatClock(a.time)}</span>
-                  <span>{a.role ?? ""}</span>
-                </div>
-                <div className="act-body">
-                  <span className={`badge badge-in_progress`}>{a.action}</span>
-                  {a.task ? <a href={`/tasks/${a.task}`}>{a.task.slice(0, 8)}</a> : ""}
-                </div>
-              </li>
-            ))}
-          </ul>
+          <a className="history-link" href="/activity">运行日志 <Icon name="chevron-right" size={12} /></a>
         </section>
       </div>
 

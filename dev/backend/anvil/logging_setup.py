@@ -27,7 +27,7 @@ from urllib.request import getproxies
 
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import config, request_context
+from . import config, diagnostics, request_context
 
 logger = logging.getLogger("anvil.logging")
 access_logger = logging.getLogger("anvil.access")
@@ -152,6 +152,7 @@ def setup_logging(log_dir: Path | str | None = None) -> Path:
 
         _handler = handler
         _log_path = target
+        diagnostics.configure_archive(target_dir)
         logger.info(
             "file logging enabled path=%s level=%s pid=%s python=%s platform=%s "
             "cwd=%s hostname=%s local_addresses=%s env_proxies=%s system_proxies=%s",
@@ -197,11 +198,23 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
         content_length = request.headers.get("content-length", "-")
         user_agent = (request.headers.get("user-agent") or "-")[:160]
 
+        def record_access(status, duration):
+            route = getattr(request.scope.get("route"), "name", None)
+            if not route or route in ("get_diagnostics", "post_frontend_metrics", "get_metrics"):
+                return
+            severity = "ERROR" if status >= 500 else "WARNING" if status >= 400 else "DEBUG"
+            params = request.path_params
+            diagnostics.record(severity, "system", "http", operation=route,
+                               task_id=params.get("tid") or params.get("task_id"),
+                               run_id=params.get("rid") or params.get("run_id"),
+                               status=status, duration_ms=duration)
+
         try:
             try:
                 response = await call_next(request)
             except Exception:
                 elapsed_ms = int((time.monotonic() - started) * 1000)
+                record_access(500, elapsed_ms)
                 access_logger.exception(
                     "http error id=%s method=%s path=%s query_keys=%s role=%s "
                     "task=%s client=%s xff=%s duration_ms=%s content_length=%s ua=%s",
@@ -221,6 +234,8 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
                 log_level = logging.DEBUG
             else:
                 log_level = logging.INFO
+            record_access(response.status_code, elapsed_ms)
+            response.headers["X-Anvil-Log-Level"] = diagnostics.level()
             response.headers["X-Request-Id"] = request_id
             access_logger.log(
                 log_level,

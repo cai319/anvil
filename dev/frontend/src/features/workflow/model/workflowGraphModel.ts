@@ -13,7 +13,7 @@ export const NODE_W = 240;
 // Keep layout and edge anchors aligned with three title lines, role and
 // remediation text. Loops additionally show attention, blockers and progress.
 export const NODE_H = 140;
-export const LOOP_NODE_H = 168;
+export const LOOP_NODE_H = 164;
 export const GAP_X = 64;
 export const GAP_Y = 24;
 export const PAD_X = 32;
@@ -50,8 +50,12 @@ export type VisualNode =
   | { id: string; kind: "step"; slice: WorkflowViewModelSlice; deps: string[] }
   | { id: string; kind: "loop"; loop: WorkflowViewModelLoop; deps: string[] };
 
-export function nodeHeight(node: Pick<VisualNode, "kind">): number {
-  return node.kind === "loop" ? LOOP_NODE_H : NODE_H;
+export function nodeHeight(node: VisualNode): number {
+  if (node.kind === "step") return NODE_H;
+  const { loop } = node;
+  return loop.attention_cycles?.length > 1 || loop.blocked_predecessors?.length
+    || loop.pending_decision_count || loop.rework_in_progress_count || loop.remediations?.length
+    ? LOOP_NODE_H : NODE_H;
 }
 
 export function fitNodeTitle(title: string): string {
@@ -171,7 +175,7 @@ export function layoutWorkflowGraph(
   const columnHeights = columns.map((column) =>
     column.reduce((sum, node) => sum + nodeHeight(node), 0)
     + Math.max(0, column.length - 1) * GAP_Y);
-  const maxColumnHeight = Math.max(NODE_H, LOOP_NODE_H, ...columnHeights);
+  const maxColumnHeight = Math.max(NODE_H, ...columnHeights);
   const hasRejectEdge = visualNodes.some((node) =>
     node.kind === "step" && node.slice.step?.kind === "decision"
     && (node.slice.step.on_reject?.length ?? 0) > 0);

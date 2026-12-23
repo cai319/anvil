@@ -21,7 +21,7 @@
   background: var(--ink-800);
   border-right: var(--stroke) solid var(--text-on-ink);
 }
-.sidebar .brand { padding: 2px 8px 12px; }
+.sidebar .brand { padding: 2px 3px 12px; flex-wrap: nowrap; gap: 7px; }
 .brand {
   display: flex;
   align-items: center;
@@ -108,11 +108,10 @@
   content: "";
   position: absolute;
   left: -1px;
-  top: 6px;
-  bottom: 6px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--red);
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--yellow);
 }
 .nav-icon {
   display: grid;
@@ -147,7 +146,7 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 0 6px;
+  padding: 0 2px;
   color: var(--text-on-ink-muted);
 }
 .sidebar-credit-icon {
@@ -182,14 +181,13 @@
   white-space: nowrap;
 }
 .sidebar-credit-org {
-  overflow: hidden;
+  text-wrap: balance;
   color: var(--text-on-ink-muted);
-  font-size: clamp(12px, 0.14vw + 10px, 14px);
+  font-size: var(--fs-meta);
   font-weight: 700;
   letter-spacing: 0.02em;
-  line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  white-space: normal;
 }
 .rail-btn {
   display: flex;
@@ -229,8 +227,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  height: var(--header-h);
-  padding: 0 var(--content-pad);
+  min-height: var(--header-h);
+  flex-wrap: wrap;
+  padding: 6px var(--content-pad);
   border-bottom: var(--stroke) solid var(--text-on-ink);
   background: var(--ink-900);
 }
@@ -569,7 +568,6 @@
   margin-top: 8px;
   z-index: auto;
 }
-.thread-body { max-width: 1600px; }
 
 /* 角色工坊 / 表格 */
 .roles-layout {

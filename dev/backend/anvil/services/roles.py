@@ -10,6 +10,7 @@ from pathlib import Path
 
 import yaml  # type: ignore
 
+from .runtime_models import MODEL_RUNTIMES, valid_model_id
 from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, now_iso, read_text_file
 
@@ -324,6 +325,17 @@ DAILY_REVIEW_PROMPT = (
 
 DAILY_REVIEW_CRON = "0 9 * * *"
 
+# 仅迁移确实发布过的两版内置文案，避免按前缀误删用户定时任务。
+_WEEKLY_REVIEW = (
+    "回顾本周完成的任务与 notes，把散落的要点合并进 MEMORY.md，删掉已经过时的内容，"
+    "把值得共享的用 `anvil lesson propose` 提出来。检查 MEMORY.md 是否超过 300 行，"
+    "超了就精简。"
+)
+_WEEKLY_REVIEW_WITH_ROLE = (
+    _WEEKLY_REVIEW + "同时检查自己的 description（角色定位）是否仍准确；若已漂移，"
+    "用 lesson propose 记录建议并 @human 说明，不要自行改写。"
+)
+
 
 def ensure_daily_review_reminders(conn: sqlite3.Connection) -> int:
     """为所有启用角色补齐每日复盘 reminder（幂等；用于启动时回填旧角色）。"""
@@ -346,9 +358,9 @@ def _ensure_daily_review_reminder(conn: sqlite3.Connection, slug: str) -> bool:
     rows = conn.execute(
         "SELECT id, status, next_fire_at, cron_expr FROM reminders "
         "WHERE role_slug=? AND kind='cron' "
-        "AND (prompt LIKE '回顾本周%' OR prompt LIKE '回顾最近%') "
+        "AND prompt IN (?, ?, ?) "
         "ORDER BY created_at",
-        (slug,),
+        (slug, DAILY_REVIEW_PROMPT, _WEEKLY_REVIEW, _WEEKLY_REVIEW_WITH_ROLE),
     ).fetchall()
     if rows:
         keep = rows[0]
@@ -1014,3 +1026,14 @@ def _snapshot_row(r) -> dict:
         "definition": {},
         "deleted": True,
     }
+
+
+def model_args(runtime_id: str, runtime: object, args: list[str]) -> list[str]:
+    """Apply the frozen role model to a new process, including session resumes."""
+    if not isinstance(runtime, dict) or not runtime.get("model"):
+        return args
+    model = runtime["model"]
+    if runtime_id not in MODEL_RUNTIMES or not valid_model_id(model):
+        raise ValueError("模型 ID 无效，或该运行时不支持指定模型")
+    pos = int(runtime_id == "codex-cli" and args[:1] == ["exec"])
+    return [*args[:pos], "--model", model, *args[pos:]]

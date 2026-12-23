@@ -8,6 +8,8 @@ export const runtimesApi = {
   // runtimes
   listRuntimes: (): Promise<Runtime[]> =>
     callOperation("list_runtimes_api_v1_runtimes_get"),
+  listRuntimeModels: (rid: string, signal: AbortSignal) =>
+    callOperation("list_runtime_models_api_v1_runtimes__rid__models_get", { path: { rid }, signal }),
   getRuntimeCompatibility: (): Promise<Schemas["RuntimeCompatibilityMatrixOut"]> =>
     authFetch(`${BASE}/runtimes/compatibility`).then((r) => json(r)),
   discoverRuntimes: (): Promise<Runtime[]> =>

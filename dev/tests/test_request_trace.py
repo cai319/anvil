@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from anvil import config, request_context
+from anvil import config, diagnostics, request_context
 from anvil.db import connect as db_connect, open_conn
 from anvil.scheduler import Scheduler
 from anvil.services import runs as runs_service
@@ -123,6 +123,7 @@ def test_scheduler_advance_propagates_workflow_request_id_into_run_and_log(
 def test_wake_request_carries_request_id_to_scheduler_and_run(
         tmp_path, monkeypatch, caplog):
     env = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "LOG_LEVEL", "DEBUG")
     conn = open_conn(env["db_path"])
     try:
         conn.execute(
@@ -163,6 +164,9 @@ def test_wake_request_carries_request_id_to_scheduler_and_run(
     assert "request_id=req-wake-1" in open(
         run["log_path"], encoding="utf-8").read()
     assert "request_id=req-wake-1" in caplog.text
+    events = diagnostics.snapshot("DEBUG", None, "req-wake-1", 20)["items"]
+    assert {"wake_queued", "wake_result", "run_created"} <= {e["event"] for e in events}
+    assert any(e["context"].get("run_id") == run["id"] for e in events)
 
 
 def test_run_created_with_explicit_request_id_and_existing_log(

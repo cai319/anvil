@@ -298,6 +298,9 @@ describe("workflow list and graph attention view (#497)", () => {
     expect(loopNode.textContent).toContain("退款");
     expect(loopNode.textContent).toContain("待重试");
     expect(loopNode.textContent).toContain("+3");
+    expect(loopNode.querySelectorAll(".wf-loop-focus")).toHaveLength(2);
+    expect(loopNode.textContent).not.toContain(RETRY_AT);
+    expect(loopNode.title).toContain(RETRY_AT);
     expect(loopNode.textContent).not.toContain("串行");
     expect(loopNode.title).toContain("通知");
     expect(loopNode.title).toContain("C1 / deliver.C1.implement");

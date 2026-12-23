@@ -1,3 +1,4 @@
+import { EvolutionEffects } from "./EvolutionEffects";
 import {
   api,
   type RoleEvaluationAggregate,
@@ -284,65 +285,34 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                 </button>
               </div>
             </div>
-            <div className="role-metrics">
-              <div className="role-metric">
-                <span>已发布生效</span>
-                <strong>
-                  {ws.published ? `v${ws.published.version}` : "未发布"}
-                  {ws.published && (
-                    <small title={ws.published.manifest_digest}>
-                      {ws.published.manifest_digest.replace("sha256:", "").slice(0, 10)}
-                      {" · "}{formatDateTime(ws.published.published_at)}
-                    </small>
-                  )}
-                </strong>
+            <dl className="version-list">
+              <div>
+                <dt>已发布生效</dt><dd>{ws.published ? "v" + ws.published.version : "未发布"}</dd>
+                <dd><code title={ws.published?.manifest_digest}>{ws.published?.manifest_digest.replace("sha256:", "").slice(0, 10)}</code></dd>
+                <dd>{ws.published && formatDateTime(ws.published.published_at)}</dd>
               </div>
-              <div className="role-metric">
-                <span>已保存草稿（未发布）</span>
-                <strong>
-                  {ws.draft ? `v${ws.draft.version}` : "无草稿"}
-                  {ws.draft && (
-                    <small> {ws.draft.source} · {formatDateTime(ws.draft.created_at)}</small>
-                  )}
-                </strong>
-              </div>
-              <div className="role-metric">
-                <span>当前演进版本</span>
-                <strong>
-                  {ws.currentEvolution ? `v${ws.currentEvolution.version}` : "未建立"}
-                </strong>
-              </div>
-              <div className="role-metric">
-                <span>工作集</span>
-                <strong>{ws.workingSet?.count ?? 0}<small> 张未版本化知识卡</small></strong>
-              </div>
-              <div className="role-metric">
-                <span>配置修订</span>
-                <strong>{ws.configCount}<small> 个（默认折叠）</small></strong>
-              </div>
-              <div className="role-metric">
-                <span>最近配置修订</span>
-                <strong>
-                  {ws.latestConfig
-                    ? `v${ws.latestConfig.version}`
-                    : "—"}
-                  {ws.latestConfig && (
-                    <small> {ws.latestConfig.source} · {formatDateTime(ws.latestConfig.created_at)}</small>
-                  )}
-                </strong>
-              </div>
+              {([["已保存草稿（未发布）", ws.draft], ["最近配置修订", ws.latestConfig]] as const).map(([label, rev]) =>
+                <div key={label}>
+                  <dt>{label}</dt><dd>{rev ? "v" + rev.version : "—"}</dd>
+                  <dd>{rev?.source}</dd><dd>{rev && formatDateTime(rev.created_at)}</dd>
+                </div>)}
+            </dl>
+            <div className="role-summary">
+              <span>当前演进版本　{ws.currentEvolution ? "v" + ws.currentEvolution.version : "未建立"}</span>
+              <span>工作集　{ws.workingSet?.count ?? 0} 张未版本化知识卡</span>
+              <span>配置修订　{ws.configCount} 个</span>
             </div>
-            <p className="muted">
-              “保存”只记录草稿/配置修订，不改变已发布生效版本；显式“发布”才会冻结当前内容并切换发布指针。版本切换、配置恢复、导出/导入和批量清理统一在“演化”页处理；配置修订默认不进入演进主视图。
-            </p>
+            <p className="muted">保存后保留草稿，发布后生效。在「演化」中切换版本、恢复配置或导入导出。</p>
           </section>
         </div>
       )}
       {ws.tab === "evolution" && (
-        <div>
-          <p className="muted" style={{ margin: "0 0 0.6rem" }}>
-            这里管理角色的 RSI 演进：当前基线、每日收割但尚未固化的工作集、反思候选与回放评估、以及可切换/导出的演进版本。任务执行不在这里，打开 RSI 前此页只读。
-          </p>
+        <div className="role-evolution" key={ws.selected}>
+          <EvolutionEffects key={ws.selected + "/" + ws.currentEvolution?.version}
+            slug={current.slug} active={ws.currentEvolution?.version} versions={ws.versions}
+            latest={ws.rsiStatus?.performance} />
+          <details>
+            <summary>演化设置与运行记录</summary>
           <label className="muted" style={{
             display: "inline-flex", alignItems: "center", gap: 6,
             marginBottom: "0.6rem",
@@ -466,15 +436,6 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                     </strong>
                   </div>
                 </div>
-                {ws.rsiStatus.performance && (
-                  <p className="muted">
-                    版本绩效：成功 {Math.round((ws.rsiStatus.performance.success_rate ?? 0) * 100)}%
-                    {" · "}驳回 {Math.round((ws.rsiStatus.performance.review_reject_rate ?? 0) * 100)}%
-                    {" · "}返工 {Math.round((ws.rsiStatus.performance.rework_rate ?? 0) * 100)}%
-                    {" · "}一次通过 {Math.round((ws.rsiStatus.performance.first_pass_yield ?? 0) * 100)}%
-                    （{ws.rsiStatus.performance.tasks ?? 0} 任务 / {ws.rsiStatus.performance.runs ?? 0} runs）
-                  </p>
-                )}
                 {ws.rsiStatus.evaluation && (
                   <p className="muted">
                     评估 suite：{ws.rsiStatus.evaluation.suite_id || "—"}
@@ -537,13 +498,10 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
             )}
           </section>
 
-          <section className="role-detail-section">
-            <div className="role-section-head">
-              <h3>演化候选</h3>
-              <span className="muted">
-                {ws.candidates.filter((c) => ["draft", "queued", "evaluating", "pending"].includes(c.status)).length} 个待处理
-              </span>
-            </div>
+          </details>
+          <details>
+            <summary>演化候选 · {ws.candidates.filter(c => ["draft", "queued", "evaluating", "pending", "inconclusive"].includes(c.status)).length} 个待处理</summary>
+            <section className="role-detail-section">
             <div className="toolbar" style={{ flexWrap: "wrap" }}>
               <input
                 value={ws.evalSuite}
@@ -651,6 +609,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
             )}
           </section>
 
+          </details>
           <section className="role-detail-section">
             <div className="role-section-head">
               <h3>版本管理</h3>
@@ -685,6 +644,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
               <button className="small" disabled={(ws.versionPage + 1) * 50 >= ws.versionTotal}
                       onClick={() => ws.setVersionPage((p) => p + 1)}>下一页</button>
             </div>
+            <details><summary>版本操作说明</summary>
             <div className="role-version-legend">
               {ws.versionKind === "evolution" ? (
                 <>
@@ -697,6 +657,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
               )}
             </div>
 
+            </details>
             {ws.importOpen && (
               <div style={{
                 border: "1px solid var(--border, #ddd)", borderRadius: 8,
@@ -808,18 +769,12 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                       {isBaseline && <span className="badge badge-note">基线</span>}
                       {v.kind === "config" && <span className="badge tone-gray">配置修订</span>}
                       {v.status && v.status !== "active" && (
-                        <span className="muted">{v.status}</span>
+                        <span className="muted">{({ archived: "历史", candidate: "候选", deleted: "已删除" } as Record<string, string>)[v.status] ?? v.status}</span>
                       )}
                       {evalVerdict && (
                         <span className="mono" style={{ fontSize: "0.78rem" }}>{evalVerdict}</span>
                       )}
-                      <span className="role-version-source">{v.source}</span>
-                      <span className="muted mono">{formatDateTime(v.created_at)}</span>
-                      {v.content_hash && (
-                        <span className="muted mono" title={v.content_hash}>
-                          {v.content_hash.replace("sha256:", "").slice(0, 10)}
-                        </span>
-                      )}
+                      <span className="muted mono" title={[v.source, v.content_hash].filter(Boolean).join(" · ")}>{formatDateTime(v.created_at)}</span>
                       {v.integrity_status === "corrupt" && (
                         <span className="version-corrupt">损坏</span>
                       )}

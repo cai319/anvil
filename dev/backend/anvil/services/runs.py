@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config, request_context, run_status, slo_metrics
+from .. import config, diagnostics, request_context, run_status, slo_metrics
 from ..public_contract import strip_deprecated_cycle_fields
 from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
                     now_iso, now_utc, parse_utc, safe_repo_segment,
@@ -308,6 +308,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
             conn.commit()
         return get_run(conn, rid)
 
+    diagnostics.record("DEBUG", "runtime", "run_created", role=role_slug, task_id=task_id,
+                       run_id=rid, step=step_id, request_id=trace_id, workflow_id=workflow_id)
     # 派遣子任务共享来源 task 的 workspace/cwd，不使用 per-run worktree。
     task = tasks_service.get(conn, task_id) if task_id else None
     dispatch_child = bool(
@@ -581,7 +583,7 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     ``allow_terminal_source=True``（人工 restart 路径），否则抛 ConflictError 且不写。
     """
     prev = conn.execute(
-        "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key, "
+        "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key, request_id, "
         "ended_at, failure_class, failure_message, failure_log_tail_ref, "
         "suspend_kind, idle_suspend_count, recovery_count, recovery_of_run_id "
         "FROM runs WHERE id=?",
@@ -737,6 +739,11 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
             pass
     if commit:
         conn.commit()
+    diagnostics.record("ERROR" if status == "failed" else "DEBUG", "runtime", "run_state",
+                       task_id=prev["task_id"], role=prev["role_slug"], run_id=run_id,
+                       step=prev["step_id"], state=status, reason=failure_class or suspend_kind,
+                       workflow_id=prev["workflow_id"],
+                       request_id=request_context.get_request_id() or prev["request_id"])
     return True
 
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskChild } from "../../../app/api";
 import type { WorkflowViewModel } from "./workflowViewModel";
 import {
-  LOOP_NODE_H, NODE_W, buildVisualModel, computeLayers, fitNodeTitle,
+  LOOP_NODE_H, NODE_H, NODE_W, buildVisualModel, computeLayers, fitNodeTitle,
   layoutWorkflowGraph, nodeHeight, nodeTitleClass,
 } from "./workflowGraphModel";
 
@@ -137,8 +137,12 @@ describe("workflowGraphModel", () => {
     const nodes = buildVisualModel(vm);
     expect(nodes).toHaveLength(1);
     expect(nodes[0].kind).toBe("loop");
-    if (nodes[0].kind === "loop") expect(nodes[0].id).toBe("loop:L1");
-    expect(nodeHeight({ kind: "loop" })).toBe(LOOP_NODE_H);
-    expect(nodeHeight({ kind: "loop" })).toBeGreaterThan(nodeHeight({ kind: "step" }));
+    expect(nodes[0].id).toBe("loop:L1");
+    expect(nodeHeight(nodes[0])).toBe(NODE_H);
+    const busy = buildVisualModel(viewModel({
+      loops: [{ ...loop, pending_decision_count: 2 }], slices: [loopSlice], standalone: [],
+    }));
+    expect(nodeHeight(busy[0])).toBe(LOOP_NODE_H);
+    expect(LOOP_NODE_H).toBeGreaterThan(NODE_H);
   });
 });

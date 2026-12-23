@@ -88,6 +88,13 @@ def _todo_item(conn: sqlite3.Connection, todo) -> dict:
     })
     for key, value in projection.meta_extra.items():
         meta.setdefault(key, value)
+    if projection.inbox_kind == "blocker":
+        from . import blocker_escalation, durable_recovery
+        # Capabilities come from the producer and live target, never card text.
+        meta["can_dismiss"] = blocker_escalation.is_blocker_escalation(todo)
+        meta["recovery_options"] = durable_recovery.inbox_options(conn, todo)
+        if meta["recovery_options"]:
+            meta["todo_updated_at"] = todo.updated_at
     return {
         "id": projection.item_id,
         "kind": projection.inbox_kind,

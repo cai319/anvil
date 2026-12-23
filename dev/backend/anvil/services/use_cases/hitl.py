@@ -519,15 +519,42 @@ def resolve_human_todo(conn, principal: Principal | None, todo_id: str, body=Non
     return resolved.as_dict()
 
 
+def recover_human_todo(conn, principal: Principal | None, todo_id: str, body) -> dict:
+    from .. import durable_recovery
+    from ..workflow_common import workflow_lifecycle_lock
+
+    require_human(principal, "recovering a failed step")
+    data = inputs.payload(body)
+    todo = human_todos.get(conn, todo_id)
+    if todo is None:
+        raise NotFound("human todo not found")
+    try:
+        with workflow_lifecycle_lock(conn, todo.task_id, required=True, wait_seconds=2):
+            with UnitOfWork(conn).transaction():
+                # retry_step opens its own immediate transaction under this lock.
+                if data["option"] != durable_recovery.OPTION_RETRY_SLICE:
+                    conn.execute("BEGIN IMMEDIATE")
+                current = human_todos.get(conn, todo_id)
+                if (not current or current.task_id != todo.task_id
+                        or current.updated_at != data["updated_at"]
+                        or data["option"] not in durable_recovery.inbox_options(conn, current)
+                        or current.context["step_id"] != data["step_id"]):
+                    raise ValueError("待办或失败步骤已变化，当前无法执行该恢复操作。")
+                durable_recovery.apply_escalation_option(
+                    conn, current.id, data["option"], actor=principal.role or "human")
+    except (LookupError, ValueError, ConflictError) as exc:
+        raise Conflict("步骤恢复未执行", detail={
+            "code": "recovery_unavailable", "message": str(exc)}) from exc
+    return human_todos.get(conn, todo_id).as_dict()
+
+
 def dismiss_human_todo(conn, principal: Principal | None, todo_id: str, body=None) -> dict:
     require_human(principal, "dismissing a human todo")
     data = inputs.payload(body)
     todo = human_todos.get(conn, todo_id)
     if todo is None:
         raise NotFound("human todo not found")
-    if (todo.source != blocker_escalation.PROVENANCE
-            or todo.object_type != blocker_escalation.OBJECT_TYPE
-            or todo.action != blocker_escalation.ACTION):
+    if not blocker_escalation.is_blocker_escalation(todo):
         raise Conflict("only blocker escalation todos can be dismissed")
     note = str(data.get("note") or "") or "human_dismissed"
     try:

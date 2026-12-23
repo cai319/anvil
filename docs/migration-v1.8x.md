@@ -190,14 +190,26 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
 
 即使删除了最后一个旧名称，#513 仍会阻止发布。完成下述生产复核、迁移、回退演练和多角色工作流验证后，在 #513 附脱敏证据。经审核将该票从注册表的 tickets 移入 retired_tickets，同步移除对应临时范围测试并保留通用到期和发布检查。重新执行检查和全套 CI，通过后才可发布。
 
+### 兼容范围清单
+
+#513 的 40 处登记分为三组，数量按注册表条目计算。删除一处前要确认旧库、历史回放和当前写入者都已停止依赖该字段。
+
+| 复核对象 | 原字段和登记数 | 退出条件 |
+| --- | --- | --- |
+| 运行和会话坐标（17） | slice_key 10、source_slice_key 3、current_slice_key 3、context_slice_key 1 | 逐项区分物理步骤和循环轮次，验证重启不会串用上下文或重放投递 |
+| 工作流投影（15） | body_step_id 6、loop_id 6、loop_header_id 3 | 核对循环头、展开步骤、并行依赖和历史回放 |
+| 授权和模板（8） | bound_role 2、task_reviewers 2、role_slots、role_slot、reviewer_slot、default_role 各 1 | 逐版核对执行者、审查者和审批权限，确认迁移保留原规则 |
+
 ### 盘点和隔离演练
 
 在仓库根使用安装了后端依赖的 Python 解释器。第一条只读。第二条要求全新的私有目录，SQLite backup 会包含已提交的 WAL 数据。数据库、报告和输出含内部标识，按生产数据保护，禁止提交到仓库。
 
 ```sh
-python dev/scripts/prepare_v189.py --source /path/to/anvil-v5.db
-python dev/scripts/prepare_v189.py --source /path/to/anvil-v5.db --stage /private/path/rehearsal
+python dev/scripts/prepare_v189.py --source /path/to/anvil-v5.db --summary-only
+python dev/scripts/prepare_v189.py --source /path/to/anvil-v5.db --stage /private/path/rehearsal --summary-only
 ```
+
+`--summary-only` 让终端只输出固定分类和计数，适合在共享终端查看。省略后会打印含内部标识的完整报告。指定 `--stage` 时，私有目录中的 report.json 始终保留明细。
 
 - 退出 0 表示本次扫描未发现复核组。只读模式的 ready 行仍未落库。该状态不能替代全量版本验收。
 - 退出 2 表示有需复核的记录，运维流水线应停止。按 report.json 中 tasks.tasks、tasks.unowned_workflows 和 templates 分组处理。tasks.missing_task_ids 单列缺失的任务 ID，tasks.unowned_sources 汇总缺少工作流主记录的表，包括有意保留的审计历史。重叠行不能相加。
@@ -206,7 +218,9 @@ python dev/scripts/prepare_v189.py --source /path/to/anvil-v5.db --stage /privat
 
 ### 可自动处理的范围
 
-只补同义旧键有值且新键为空的镜像。游标碰撞、按 Slice 分槽、会触发投影回写的步骤不自动覆盖。逐工作流双向核对物理 Slice 与非 header 步骤，保留 Loop header。检查问题板审查者与任务、角色的关联。历史事件、检查账本和投递旧键不能直接解释成物理 Slice 标识。对事件按同一任务的 Run、Workflow、执行轮次和已有 Slice 坐标交叉核对。events_confirmed_by_run 和 events_confirmed_by_slice 只表明找到了佐证，不改动原始账本。events_legacy_coordinate 是剩余未核实的事件。
+只补同义旧键有值且新键为空的镜像。游标碰撞、按 Slice 分槽、会触发投影回写的步骤不自动覆盖。逐工作流双向核对物理 Slice 与非 header 步骤，保留 Loop header。检查问题板审查者与任务、角色的关联。历史事件、检查账本和投递旧键不能直接解释成物理 Slice 标识。对事件按同一任务的 Run、Workflow、执行轮次和已有 Slice 坐标交叉核对。events_confirmed_by_run 和 events_confirmed_by_slice 只表明找到了佐证，不改动原始账本。events_confirmed_by_slot 仅接受能核对任务、工作流、角色、步骤和回收原因的系统上下文回收事件。events_legacy_coordinate 是剩余未核实的事件。
+
+delivery_confirmed_by_run 表示投递已送达或已丢弃，且终态证据、角色、阶段、运行和步骤坐标一致。该分类不能证明外部服务已执行操作。run_deliveries_legacy_coordinate 包含缺失运行、在途和字段不一致的投递。先核对原始运行与外部接收记录，禁止用重新投递来验证。
 
 模板按当前草稿优先、否则按已发布版读取。归档和已是 v2 的模板保留。通过源哈希、字段、形状、转换告警及 v2 验证后才追加新草稿，保留原版本、布局和发布指针。模板的使用者仍需确认 Meeple 与角色绑定。带旧验证矩阵、反馈规则、合同或步骤内 Loop 的模板需要逐项重建语义。线上显式迁移会生成待审草稿，原定义可从历史读取。遇到不能表示的步骤内 Loop 返回冲突，禁止跳过。
 

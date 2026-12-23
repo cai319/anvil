@@ -207,7 +207,7 @@ export function DraftWorkflowView({
                 <defs>
                   <marker id="draft-wf-arrow" viewBox="0 0 10 10" refX="9" refY="5"
                     markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                    <path d="M 0 0 L 10 5 L 0 10 z" fill="#3a435c" />
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--graph-edge, #3a435c)" />
                   </marker>
                 </defs>
                 {layout.edges.map((edge, index) => {
@@ -217,7 +217,7 @@ export function DraftWorkflowView({
                       key={index}
                       d={`M ${edge.x1} ${edge.y1} C ${edge.x1 + bend} ${edge.y1}, ${edge.x2 - bend} ${edge.y2}, ${edge.x2} ${edge.y2}`}
                       fill="none"
-                      stroke="#3a435c"
+                      stroke="var(--graph-edge, #3a435c)"
                       strokeWidth="1.5"
                       markerEnd="url(#draft-wf-arrow)"
                     />

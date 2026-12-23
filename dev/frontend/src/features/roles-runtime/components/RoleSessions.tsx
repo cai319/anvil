@@ -14,7 +14,7 @@ import {
 import { isTerminalTaskStatus, refreshCadence } from "../../tasks/model/taskRefreshPlan";
 import { formatClock, formatShort } from "../../../shared/ui/time";
 import { stripInternalMarkers } from "../../../shared/domain/internalMarkers";
-import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../model/runLog";
+import { RunLog } from "./RunLog";
 import { RoleAvatar } from "../../../shared/ui/RoleAvatar";
 import { Icon } from "../../../shared/ui/Icon";
 import { runStatusLabel } from "../../../shared/domain/statusPresentation";
@@ -597,14 +597,7 @@ export function RoleSessions({
                 {subTab === "log" && (
                   logs[run.id] === undefined ? (
                     <p className="muted">加载中…</p>
-                  ) : isHeaderOnlyRunLog(logs[run.id]) ? (
-                    <>
-                      <p className="muted">{HEADER_ONLY_RUN_LOG_HINT}</p>
-                      <pre className="run-log">{logs[run.id]}</pre>
-                    </>
-                  ) : (
-                    <pre className="run-log">{logs[run.id]}</pre>
-                  )
+                  ) : <RunLog content={logs[run.id]} />
                 )}
                 {subTab === "timeline" && (
                   <ul className="rs-timeline">

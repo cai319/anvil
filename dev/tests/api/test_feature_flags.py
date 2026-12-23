@@ -138,3 +138,20 @@ async def test_removed_feature_flag_returns_actionable_gone(client):
     assert missing.status_code == 404
     assert "not found" in missing.json()["detail"]
     assert "registered flags" in missing.json()["detail"]
+
+
+async def test_feature_group_atomic(client):
+    url = f"{API}/features"
+    keys = ["experience_capture", "task_knowledge"]
+    before = (await client.get(url, headers=human_headers())).json()["flags"]
+    values = {f["key"]: f["value"] for f in before}
+    value = not values[keys[0]]
+    bad = await client.put(url, headers=human_headers(), json={"keys": keys + ["unknown"], "value": value})
+    assert bad.status_code == 404
+    assert before == (await client.get(url, headers=human_headers())).json()["flags"]
+    try:
+        res = await client.put(url, headers=human_headers(), json={"keys": keys, "value": value})
+        assert [f["value"] for f in res.json()["flags"] if f["key"] in keys] == [value, value]
+    finally:
+        for key in keys:
+            await client.put(f"{url}/{key}", headers=human_headers(), json={"value": values[key]})

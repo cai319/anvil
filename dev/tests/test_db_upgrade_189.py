@@ -129,3 +129,79 @@ def test_event_proof_cannot_cross_tasks_or_workflows(db):
     assert report["unowned_sources"]["events"] == {"workflows": 1, "rows": 1}
     assert report["missing_task_ids"] == ["missing"]
     assert report["review_count"] >= 2
+
+
+def _flat_slice(db):
+    roles.create(db, slug="developer", display_name="dev", definition={})
+    result = workflow.create_workflow(db, "T", {"steps": [{
+        "id": "S", "title": "work", "role": "developer",
+        "acceptance": ["done"], "depends_on": [],
+    }]})
+    return result["id"]
+
+
+def test_closed_delivery_requires_consistent_run_slice_and_role(db):
+    wid = _flat_slice(db)
+    for i, (status, role, key) in enumerate([
+        ("delivered", "developer", "S"), ("dropped", "developer", "S"),
+        ("queued", "developer", "S"), ("delivering", "developer", "S"),
+        ("delivered", "other", "S"), ("delivered", "developer", "wrong"),
+    ]):
+        db.execute("INSERT INTO runs(id,role_slug,task_id,workflow_id,step_id,cycle_key) "
+                   "VALUES (?, 'developer','T',?,'S','S')", (str(i), wid))
+        db.execute("INSERT INTO run_deliveries(run_id,role_slug,task_id,slice_key,slice_id,"
+                   "status,enqueued_at,updated_at) VALUES (?,?,'T',?,'S',?,'now','now')",
+                   (str(i), role, key, status))
+    db.execute("UPDATE run_deliveries SET delivered_at='now' WHERE status='delivered'")
+    db.execute("UPDATE run_deliveries SET dropped_reason='cancelled' WHERE status='dropped'")
+    before = db.total_changes
+    result = inspect_tasks(db, apply=True)
+    assert result["tables"]["run_deliveries"] == {
+        "delivery_confirmed_by_run": 2, "run_deliveries_legacy_coordinate": 4}
+    assert result["review_count"] == 1
+    assert db.total_changes == before
+    db.execute("ALTER TABLE runs ADD COLUMN slice_id TEXT")
+    db.execute("UPDATE runs SET slice_id='different' WHERE id='0'")
+    counts = inspect_tasks(db, apply=False)["tables"]["run_deliveries"]
+    assert counts["delivery_confirmed_by_run"] == 1
+
+
+def test_reaped_event_needs_same_slot_owner_workflow_and_slice(db):
+    wid = _flat_slice(db)
+    db.execute("INSERT INTO context_slots(slot_id,role_slug,scope,task_id,workflow_id,"
+               "slice_id,cycle_key,status,created_at,updated_at) "
+               "VALUES ('private-slot','developer','slice','T',?,'S','S','reaped','now','now')",
+               (wid,))
+    payload = {"slot_id": "private-slot", "role_slug": "developer", "scope": "slice",
+               "reason": "ttl_expired"}
+    for event, content in [
+        ("context_slot.reaped", json.dumps(payload)),
+        ("message.mention", json.dumps(payload)),
+        ("context_slot.reaped", json.dumps(dict(payload, role_slug="other"))),
+        ("context_slot.reaped", json.dumps(dict(payload, reason="other"))),
+        ("context_slot.reaped", "broken"),
+    ]:
+        db.execute("INSERT INTO events(ts,event_type,actor_type,task_id,workflow_id,"
+                   "slice_key,payload_json) VALUES ('now',?,'system','T',?,'S',?)",
+                   (event, wid, content))
+    before = db.total_changes
+    result = inspect_tasks(db, apply=True)
+    assert result["tables"]["events"] == {
+        "events_confirmed_by_slot": 1, "events_legacy_coordinate": 4}
+    assert "private-slot" not in json.dumps(result)
+    assert db.total_changes == before
+    db.execute("UPDATE context_slots SET task_id='other'")
+    assert inspect_tasks(db, apply=False)["tables"]["events"] == {"events_legacy_coordinate": 5}
+
+
+def test_delete_cleans_only_own_step_leases_before_run_binding(db):
+    from unittest.mock import Mock
+
+    from anvil.services import leases, tasks
+
+    wid = _flat_slice(db)
+    for key in (f"{wid}:S", "other:S"):
+        leases.acquire(db, "step", key, holder="developer")
+    assert tasks.delete(db, "T", role="human", manager=Mock())
+    keys = db.execute("SELECT resource_key FROM leases WHERE resource_type='step'")
+    assert [row[0] for row in keys] == ["other:S"]

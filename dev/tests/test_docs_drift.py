@@ -96,6 +96,15 @@ API：`GET /api/v1/features`
 """
 
 
+def test_linked_guide_config_is_checked(tmp_path):
+    policy = _policy()
+    policy["readme"]["reference"] = "docs/guide.md"
+    _write(tmp_path, "README.md", "[使用手册](docs/guide.md)")
+    _write(tmp_path, "docs/guide.md", _readme(default_max="10"))
+    problems = check_docs_drift.check_readme_config(tmp_path, policy, _registry())
+    assert any("docs/guide.md:" in p and "ANVIL_AUTO_RECOVER" in p for p in problems)
+
+
 def test_defaults_match_normalizes_bool_float_and_aliases():
     assert check_docs_drift.defaults_match("bool", "1", True)
     assert check_docs_drift.defaults_match("bool", "0", False)

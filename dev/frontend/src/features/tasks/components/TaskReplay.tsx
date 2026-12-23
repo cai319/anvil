@@ -424,7 +424,7 @@ export function TaskReplay({ id }: { id: string }) {
                       <span className="mono">{s.step_id}</span>
                       <span className="replay-step-title" title={s.title}>{s.title}</span>
                       <span className="muted">{s.role_slug}</span>
-                      <span style={{ color: meta.color }}>{STATUS_META[status].label}</span>
+                      <span>{STATUS_META[status].label}</span>
                     </div>
                   );
                 })}

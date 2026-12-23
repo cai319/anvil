@@ -44,7 +44,7 @@ function EdgeDetails({ definition, edge }: {
 /** 检查器：模板信息、草案映射、Meeple、选中连线/步骤、Loop 与校验问题。 */
 export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
   const {
-    definition, selectedStep, selectedEdge, selectedLoop, issues, meta, template,
+    definition, selectedStep, selectedEdge, selectedLoop, meta, template,
     roles, draftSource, draftMapping,
   } = ws;
   const [meepleLabelInput, setMeepleLabelInput] = useState("");
@@ -132,8 +132,11 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
     ws.changeDefinition(next);
   };
 
+  const issues = selectedStep ? ws.issues.filter(i => i.node_id === selectedStep.id) : ws.issues;
   return (
-    <div className={`wft-inspector-body ${selectedStep || selectedEdge ? "has-context" : ""}`}>
+    <>
+    <fieldset className="wft-inspector-body" disabled={!ws.editable}>
+      {!selectedStep && !selectedEdge && <>
       <section className="wft-panel wft-template-panel">
         <h3>模板信息</h3>
         <div className="field">
@@ -278,6 +281,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
         {meepleError && <p className="error">{meepleError}</p>}
       </section>
 
+      </>}
       {selectedEdge && (
         <section className="wft-panel">
           <h3>{isRejectEdge ? "打回边" : "依赖边"}</h3>
@@ -314,7 +318,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
         </section>
       )}
 
-      {selectedStep ? (
+      {selectedStep && (
         <section className="wft-panel">
           <div className="wft-panel-title">
             <h3>步骤 {selectedStep.id}</h3>
@@ -483,8 +487,6 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
             <p className="wft-inline-warning">循环计划还没有 loop 模板；请用顶部「+ 循环」添加。</p>
           )}
         </section>
-      ) : (
-        <section className="wft-panel"><p className="muted">选择画布节点编辑属性。</p></section>
       )}
 
       {selectedStep?.loop && (
@@ -582,19 +584,23 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
         </section>
       )}
 
+    </fieldset>
+    {!selectedEdge && issues.length > 0 && (
       <section className="wft-panel">
         <h3>校验 · {issues.filter((i) => i.severity === "error").length} 错误</h3>
-        {issues.length === 0 && <p className="muted">暂无问题。</p>}
         <ul className="wft-issues">
           {issues.map((issue, index) => (
             <li key={`${issue.code}-${index}`} className={`wft-issue ${issue.severity}`}
-              onClick={() => issue.node_id && ws.setSelectedNodeId(issue.node_id)}>
+            >
               <span>{issue.severity === "error" ? "错误" : "提示"}</span>
-              {issue.message}
+              {issue.node_id && !selectedStep && definition.steps.some(step => step.id === issue.node_id)
+                ? <button className="small" onClick={() => ws.setSelectedNodeId(issue.node_id!)}>{issue.message}</button>
+                : issue.message}
             </li>
           ))}
         </ul>
       </section>
-    </div>
+    )}
+    </>
   );
 }

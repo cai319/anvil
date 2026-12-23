@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .. import config, perf_metrics, run_status
+from .. import config, diagnostics, perf_metrics, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso, parse_utc
 from . import context_delivery, ledger, run_delivery
@@ -946,6 +946,8 @@ class DeliveryQueueMixin:
                         clarification_service.recover_after_failed_run(
                             conn, row["task_id"], run_id=item.run_id,
                             reason=f"delivery failed: {str(error)[:200]}")
+        diagnostics.record("ERROR", "runtime", "delivery_failed", role=r.role,
+                           task_id=item.task_id, run_id=item.run_id, reason=deterministic_class)
         self._audit_session(
             conn, r.role, item.task_id, "queue.delivery_failed",
             {"run_id": item.run_id, "error": str(error)[:500],

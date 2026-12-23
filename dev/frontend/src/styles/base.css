@@ -105,6 +105,7 @@ h6 {
   line-height: var(--lh-meta);
 }
 
+code, pre, kbd, samp,
 .mono {
   font-family: var(--font-mono);
 }

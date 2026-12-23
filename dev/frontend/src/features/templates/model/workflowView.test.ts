@@ -12,3 +12,10 @@ it("fits eight columns on a wide canvas and keeps the first step visible on smal
     if (width >= 2700) expect(x + (48 + 320 * 7 + 240) * zoom).toBeLessThanOrEqual(width);
   }
 });
+
+it("keeps the last step visible when the graph is only slightly wider than the canvas", () => {
+  const nodes = [0, 310, 620].map(x => ({ position: { x, y: 0 } }));
+  const { x, zoom } = templateViewport(nodes, 818, 600);
+  expect(zoom).toBeGreaterThanOrEqual(0.8);
+  expect(x + 860 * zoom).toBeLessThan(818);
+});

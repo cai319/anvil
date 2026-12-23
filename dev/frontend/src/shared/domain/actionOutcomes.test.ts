@@ -42,6 +42,14 @@ describe("classifyActionFailure", () => {
     expect(failure.severity).toBe("notice");
   });
 
+  it("explains non-dismissible todos without claiming a concurrent change", () => {
+    const failure = classifyActionFailure(
+      apiError(409, "only blocker escalation todos can be dismissed"));
+    expect(failure.message).toContain("不能直接关闭");
+    expect(failure.retryable).toBe(false);
+    expect(failure.ambiguous).toBe(false);
+  });
+
   it("maps any other 409 to an explicit concurrent-conflict outcome", () => {
     const failure = classifyActionFailure(
       apiError(409, "decision was already answered"),

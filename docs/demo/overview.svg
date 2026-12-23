@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="352" viewBox="0 0 1120 352" role="img" aria-labelledby="title desc">
+  <title id="title">从订单导出需求到验收</title>
+  <desc id="desc">你和 Cindy 确认需求，产品设计确定字段。开发和测试设计并行，再汇合到独立验收，最后由你决定是否接受。</desc>
+  <defs>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".8" fill="#393642"/></pattern>
+    <marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 6 3 0 6" fill="#71dce2"/></marker>
+    <style>
+      text { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill:#1b1a23; font-weight:700; font-size:20px }
+      .small { font-size:15px; font-weight:500; fill:#544c5a }
+      .code { font:700 14px ui-monospace,Consolas,monospace; letter-spacing:1px }
+      .line { fill:none;stroke:#71dce2;stroke-width:2.4;marker-end:url(#arrow) }
+    </style>
+  </defs>
+  <rect width="1120" height="352" rx="12" fill="#1b1a23"/><rect width="1120" height="352" rx="12" fill="url(#grid)"/>
+  <g transform="translate(31 22) rotate(-2)"><rect y="3" x="3" width="90" height="34" fill="#f46a6d"/><rect width="90" height="34" fill="#ffd22b"/><text x="12" y="24" style="font-weight:900;letter-spacing:1px">ANVIL</text></g>
+  <text x="144" y="46" style="fill:#fff5df;font-size:23px">为订单列表增加导出功能</text>
+  <text x="1088" y="44" text-anchor="end" class="code" style="fill:#71dce2">WORKFLOW  /  01</text>
+  <path class="line" d="M207 194H248"/><path class="line" d="M414 194H436V130H470"/>
+  <path class="line" d="M414 194H436V258H470"/><path class="line" d="M652 130H686V194H712"/>
+  <path d="M652 258H686V194" fill="none" stroke="#71dce2" stroke-width="2.4"/>
+  <path class="line" d="M878 194H918"/>
+  <g transform="translate(32 142)"><rect width="175" height="104" rx="6" fill="#ffdb53"/><text x="15" y="25" class="code">你 + Cindy</text><text x="15" y="56">确认方案</text><text class="small" x="15" y="84">仅导出筛选结果</text></g>
+  <g transform="translate(252 142)"><rect width="162" height="104" rx="6" fill="#fff5df"/><text x="15" y="25" class="code">S1 · 产品设计</text><text x="15" y="56">确定范围</text><text class="small" x="15" y="84">列出字段与例外</text></g>
+  <g transform="translate(474 78)"><rect width="178" height="104" rx="6" fill="#c2f1eb"/><text x="15" y="25" class="code">S2 · 界面开发</text><text x="15" y="56">实现 CSV 导出</text><text class="small" x="15" y="84">按筛选条件生成文件</text></g>
+  <g transform="translate(474 206)"><rect width="178" height="104" rx="6" fill="#c2f1eb"/><text x="15" y="25" class="code">S3 · 测试设计</text><text x="15" y="56">设计验收用例</text><text class="small" x="15" y="84">覆盖中文和空结果</text></g>
+  <g transform="translate(716 142)"><rect width="162" height="104" rx="6" fill="#fff5df"/><text x="15" y="25" class="code">S4 · 独立验收</text><text x="15" y="56">核对文件</text><text class="small" x="15" y="84">逐项验证并留证</text></g>
+  <g transform="translate(922 142)"><rect width="166" height="104" rx="6" fill="#ffdb53"/><text x="15" y="25" class="code">你 · 最终评审</text><text x="15" y="56">检查交付件</text><text class="small" x="15" y="84">通过或提出修改</text></g>
+</svg>

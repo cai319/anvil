@@ -32,7 +32,7 @@ import {
 } from "./lobbyBoard";
 
 export interface LobbyCardContext {
-  roles: Role[];
+  roleBySlug: Map<string, Role>;
   runtimeByRole: Map<string, RoleRuntimeStatus>;
   relatedTaskIds: string[];
   summary?: TaskRoleStatusSummary;
@@ -49,6 +49,8 @@ interface TaskCardProps {
   context: LobbyCardContext;
   busy: boolean;
   draggable: boolean;
+  selected?: boolean;
+  onPreview?: (id: string) => void;
   onAction: (task: TaskListItem, action: CardActionId) => void;
   onDragStart: () => void;
   onDragEnd: () => void;
@@ -61,7 +63,15 @@ interface PopoverState {
   ready: boolean;
 }
 
-function TaskRoleAvatar({
+export function taskAssignees(task: TaskListItem) {
+  return task.assignees?.length
+    ? task.assignees
+    : task.assignee
+      ? [task.assignee]
+      : [];
+}
+
+export function TaskRoleAvatar({
   task,
   slug,
   context,
@@ -70,7 +80,7 @@ function TaskRoleAvatar({
   slug: string;
   context: LobbyCardContext;
 }) {
-  const role = context.roles.find((r) => r.slug === slug);
+  const role = context.roleBySlug.get(slug);
   const runtime = context.runtimeByRole.get(slug);
   const serverState = context.serverStates?.[slug];
   const state = serverState
@@ -214,6 +224,8 @@ function TaskCardImpl({
   context,
   busy,
   draggable,
+  selected,
+  onPreview,
   onAction,
   onDragStart,
   onDragEnd,
@@ -226,11 +238,7 @@ function TaskCardImpl({
   const action = cardPrimaryAction(task);
   const signal = cardSignal(task, context.summary);
   const tags = visibleCardTags(task, context.channelLabel);
-  const assignees = task.assignees?.length
-    ? task.assignees
-    : task.assignee
-      ? [task.assignee]
-      : [];
+  const assignees = taskAssignees(task);
   const updatedAge = compactAge(task.updated_at, context.now) ?? "";
   const extraTagNames = (task.tags ?? []).slice(tags.tags.length);
 
@@ -317,6 +325,7 @@ function TaskCardImpl({
   return (
     <article
       className={`card task-card${draggable ? "" : " card-static"}`}
+      data-selected={selected || undefined}
       draggable={draggable}
       onDragStart={handleDragStart}
       onDragEnd={onDragEnd}
@@ -373,6 +382,8 @@ function TaskCardImpl({
 
       <footer className="card-footer">
         <div className="card-actions">
+          {onPreview && <button type="button" className="small board-preview" aria-pressed={selected}
+            aria-label={"预览 " + task.title} onClick={() => onPreview(task.id)}>预览</button>}
           {renderAction(action, task, busy, onAction)}
         </div>
         <details className="card-more">

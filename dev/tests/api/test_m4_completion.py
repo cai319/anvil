@@ -59,7 +59,24 @@ async def test_reminder_at_fires_and_creates_run(client):
     assert any(run["prompt"] == "回顾本周任务" for run in runs)
 
     reminders = (await client.get(f"{API}/reminders", headers=auth_headers())).json()
-    assert reminders[0]["status"] == "fired"
+    assert all(item["id"] != r.json()["id"] for item in reminders)
+
+
+async def test_fire_now_consumes_once_and_preserves_cron(client):
+    await _seed(client)
+    for kind, fields in (("when", {"when_condition": "T-101"}),
+                         ("cron", {"cron_expr": "0 8 * * *"})):
+        r = await client.post(f"{API}/reminders", json={
+            "role_slug": "qa-role", "kind": kind, "prompt": "检查任务", **fields,
+        }, headers=auth_headers())
+        rid = r.json()["id"]
+        path = f"{API}/reminders/{rid}/fire-now"
+        res = await client.post(path, headers=auth_headers())
+        assert res.status_code == 200, res.text
+        rows = (await client.get(f"{API}/reminders", headers=auth_headers())).json()
+        assert any(item["id"] == rid for item in rows) == (kind == "cron")
+        if kind == "when":
+            assert (await client.post(path, headers=auth_headers())).status_code == 404
 
 
 async def test_role_create_attaches_daily_review_reminder(client):

@@ -18,7 +18,9 @@
   /* 纸面 */
   --paper: #f7efe3;
   --paper-2: #efe4d2;
-  --paper-3: #fffaf1;
+  --paper-3: #fff5df;
+  --paper-selection: #ffe99d;
+  --paper-raised: var(--paper-3);
 
   /* 文字 */
   --text-on-ink: #f7efe3;
@@ -26,7 +28,7 @@
   --text-on-ink-faint: #8f879c;
   --text-on-paper: #14131a;
   --text-on-paper-soft: #4b4652;
-  --text-on-paper-muted: #6b6375;
+  --text-on-paper-muted: #5f5768;
   --link-on-paper: #0e7490;
   --red-on-paper: #b91c1c;
   --green-on-paper: #15803d;
@@ -40,61 +42,60 @@
   --red: #f87171;
   --green: #4ade80;
   --status-gray: #8b8496;
-  /* 头像阴影专用：红色加深，避免与橙色阴影混淆。 */
-  --role-shadow-orange: #f97316;
-  --role-shadow-red: var(--red-on-paper);
+  /* 角色状态底色，图片和文字共用。 */
+  --avatar-orange: #ffae68;
+  --avatar-yellow: #ffe052;
+  --avatar-red: #ff8585;
+  --avatar-green: #7bdfaa;
+  --avatar-gray: #cdc9d4;
   --blue: #60a5fa;
   --paper-hover: #fff3c4;
 
   /* 描边、圆角、阴影 */
-  --stroke: 2px;
-  --radius-sm: 6px;
-  --radius: 10px;
-  --radius-lg: 14px;
-  --shadow-1: 2px 2px 0 rgba(20, 19, 26, 0.22);
-  --shadow-2: 4px 4px 0 rgba(0, 0, 0, 0.4);
-  --shadow-3: 6px 6px 0 rgba(0, 0, 0, 0.42);
-  --shadow-yellow: 3px 3px 0 var(--yellow);
-  --shadow-cyan: 3px 3px 0 var(--cyan);
-  --shadow-red: 3px 3px 0 var(--red);
+  --stroke: 1px;
+  --radius-sm: 2px;
+  --radius: 4px;
+  --radius-lg: 6px;
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: 0 6px 24px rgb(20 19 26 / 24%);
+  --shadow-yellow: none;
+  --shadow-cyan: none;
+  --shadow-red: none;
 
-  /* 字体与尺度 */
-  --font-body: "Inter", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* 本地字体按字形回退。先匹配拉丁字母，避免中文字体接管英文和日志数字。 */
+  --font-cjk: "PingFang SC", "Source Han Sans SC", "Source Han Sans CN",
+    "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei";
+  --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter,
+    "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", var(--font-cjk), system-ui, sans-serif;
+  --font-mono: "SF Mono", SFMono-Regular, Menlo, "Cascadia Mono", Consolas,
+    var(--font-cjk), monospace;
   --mono: var(--font-mono);
-  --sidebar-w: clamp(200px, 12.5vw, 330px);
-  --sidebar-rail-w: clamp(68px, 4vw, 92px);
+  --sidebar-w: clamp(13.5rem, 12vw, 15.5rem);
+  --sidebar-rail-w: 4.25rem;
   --panel-w: clamp(330px, 21vw, 500px);
-  --content-pad: clamp(16px, 1.2vw, 36px);
-  --header-h: clamp(56px, 3.2vw, 76px);
-  --nav-item-h: clamp(40px, 2.6vw, 56px);
-  --control-h: clamp(30px, 1.7vw, 36px);
-  --control-h-sm: clamp(24px, 1.3vw, 28px);
+  --content-pad: clamp(14px, 1.2vw, 32px);
+  --header-h: 3.25rem;
+  --nav-item-h: 2.375rem;
+  --control-h: 1.9375rem;
+  --control-h-sm: 1.75rem;
+  --avatar-sm: 1.75rem;
+  --avatar-live: 2.5rem;
 
-  /* 头像尺度：按场景取档，不随正文盲目等比放大。 */
-  --avatar-sm: clamp(28px, 1.9vw, 38px);
-  --avatar-live: clamp(40px, 2.6vw, 56px);
-
-  /* 字号尺度：功能文字随视口增长；只有提示类使用 --fs-hint。 */
-  --fs-hint: clamp(12px, 0.24vw + 8.4px, 18px);
-  --fs-meta: clamp(12.5px, 0.26vw + 8.8px, 19px);
-  --fs-sm: clamp(13px, 0.3vw + 8.8px, 20px);
-  --fs-base: clamp(15px, 0.38vw + 10px, 24px);
-  /* 控件文字不跟随正文无限放大；按钮在大屏上保持紧凑。 */
-  --fs-control: clamp(12.5px, 0.2vw + 9px, 15px);
-  --fs-control-sm: clamp(12px, 0.15vw + 8.4px, 13px);
-  /* 任务卡：列表密度高于正文，标题与辅助信息分开取档。 */
-  --fs-card-title: clamp(13.5px, 0.3vw + 9.2px, 17px);
-  --fs-card-meta: clamp(12px, 0.12vw + 8.8px, 13.5px);
-  /* 记录列表里的长正文：比普通正文略小，避免长内容喧宾夺主。 */
-  --fs-record: clamp(14px, 0.32vw + 9.4px, 22px);
-  --fs-h2: clamp(18px, 0.42vw + 12px, 28px);
-  --fs-h3: clamp(16px, 0.34vw + 11px, 22px);
-  --fs-h1: clamp(24px, 0.6vw + 15.4px, 40px);
-
-  /* 侧栏单独放大：分组标题与导航项是主要阅读入口。 */
-  --nav-label-size: clamp(13px, 0.24vw + 9.6px, 20px);
-  --nav-item-size: clamp(15px, 0.32vw + 10.4px, 24px);
+  --fs-hint: 0.75rem;
+  --fs-meta: 0.8125rem;
+  --fs-sm: 0.875rem;
+  --fs-base: 0.875rem;
+  --fs-control: var(--fs-base);
+  --fs-control-sm: var(--fs-meta);
+  --fs-card-title: 0.9375rem;
+  --fs-card-meta: var(--fs-hint);
+  --fs-record: 0.9375rem;
+  --fs-h2: 1.125rem;
+  --fs-h3: 1rem;
+  --fs-h1: 1.5rem;
+  --nav-label-size: var(--fs-meta);
+  --nav-item-size: 0.9375rem;
 
   /* ── v1.8x 精修：语义表面与文字 ───────────────── */
   --surface-canvas: var(--ink-900);
@@ -197,18 +198,18 @@
   --fw-heavy: 800;
   --fw-black: 900;
   --lh-tight: 1.3;
-  --lh-title: 1.2;
-  --lh-meta: 1.35;
+  --lh-title: 1.35;
+  --lh-meta: 1.45;
   --lh-hint: 1.45;
   --lh-body: 1.55;
   --lh-relaxed: 1.65;
-  --fs-h4: clamp(15px, 0.3vw + 10px, 20px);
+  --fs-h4: 0.9375rem;
   --fs-h5: var(--fs-sm);
   --fs-h6: var(--fs-meta);
 
   /* ── 形状、层级、动效 ─────────────────────────── */
   --radius-xs: 4px;
-  --radius-md: 8px;
+  --radius-md: 4px;
   --radius-pill: 999px;
   --stroke-hairline: 1px;
   --stroke-thin: 1.5px;

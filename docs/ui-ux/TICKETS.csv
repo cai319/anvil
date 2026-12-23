@@ -1,0 +1,21 @@
+编号,阶段,优先级,交付,范围,前置票,主要改动位置（相对 dev/frontend）,验收,独立回退
+U01,0,P0,锁定路由截图与数据集,全局,无,scripts/ui-audit.mjs,A01 A02 A14,保留原检查入口
+U02,0,P0,语义颜色与中英文字阶,全局,U01,src/styles/tokens.css,A02 A03,移除新作用域
+U03,0,P0,统一列表分栏表单反馈与焦点控件,全局,U02,src/shared/ui,A03 A04 A12,回退组件导出与试用页面
+U04,1,P0,导航历史和登录恢复,外壳,U03,src/App.tsx + src/router.ts,A04 A05 A12 A13,还原旧导航与偏好解析
+U05,1,P0,收件箱队列详情和计数,P02,U04,src/features/inbox,A02 A05 A06,回退队列布局保留能力判断
+U06,1,P0,人工决策与失败恢复动作,P02,U05,src/features/inbox + src/shared/domain,A06 A07 A13,恢复原有可用动作组件
+U07,2,P0,任务大厅和新建表单,P01,U04,src/features/tasks/components/lobby + NewTaskModal,A04 A08 A14,切回现有看板
+U08,2,P0,任务头与会话规划阶段,P12 T1,U06 U07,src/features/tasks/components/taskDetail,A05 A08 A09,恢复原有阶段卡和页签
+U09,2,P0,工作流图谱列表执行看板一致性,P12 T2,U08,src/features/workflow + TaskWorkflowPanel,A07 A09 A10,同步回退布局模型和渲染器
+U10,2,P0,角色会话及运行日志阅读器,P12 T6 P15 P16,U09,src/features/roles-runtime,A05 A09 A11,恢复原日志组件
+U11,2,P0,交付件证据与审批抽屉,P12 T3,U09,src/features/tasks/components/gateReview + TaskDeliverablesPanel,A04 A07 A10,回退阅读布局保留判定规则
+U12,2,P0,问题板详情与委派交接,P12 T4 T5,U11,src/features/tasks/components/TaskFindingBoard + SubtasksPanel,A05 A10 A13,恢复原有详情组件
+U13,3,P1,模板编辑导入和版本校验,P03,U09,src/features/templates,A04 A10 A15,恢复原编辑外壳
+U14,3,P1,频道和知识阅读区,P04 P08,U04,src/pages/Channels.tsx + src/features/knowledge,A05 A12 A15,分别回退频道和知识页面
+U15,3,P1,角色工坊及运行时检查,P06 P07,U10,src/features/roles-runtime,A04 A11 A15,按页面回退编辑区
+U16,3,P1,提醒、运行日志与操作审计,P05 P09,U04,src/pages/Diagnostics.tsx + ActivityHistory.tsx + Reminders.tsx,A05 A12 A15,恢复筛选视图
+U17,3,P1,工具和治理影响范围,P10 P11,U06,src/pages/Tooling.tsx + Governance.tsx,A04 A13 A15,还原管理页面保持原权限
+U18,3,P1,任务回放和执行档案,P13 P14,U11,src/features/tasks/components/TaskReplay + ExecutionDossier,A05 A09 A15,回退只读视图
+U19,4,P0,全量样式归并与主流程可用性评审,全局,U12 U13 U14 U15 U16 U17 U18,src/styles + src/main.tsx,A01 A02 A03 A12 A14 A16,逐区域撤回迁移
+U20,4,P0,真机兼容性能与回退演练,全局,U19,全路由与旧书签,A01–A16,恢复上一个配套构建

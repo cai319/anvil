@@ -643,12 +643,17 @@ def get_open(conn: sqlite3.Connection, task_id: str) -> list:
         task_id=str(task_id))
 
 
+def is_blocker_escalation(todo: human_todos.HumanTodo) -> bool:
+    """Only this producer owns the generic blocker dismissal action."""
+    return (todo.source == PROVENANCE and todo.object_type == OBJECT_TYPE
+            and todo.action == ACTION)
+
+
 def runtime_quota_cards(conn: sqlite3.Connection) -> list:
     """All open provider-limit escalation cards (across runtimes)."""
     cards = []
     for todo in human_todos.list_open(conn):
-        if (todo.source != PROVENANCE or todo.object_type != OBJECT_TYPE
-                or todo.action != ACTION):
+        if not is_blocker_escalation(todo):
             continue
         context = _existing_context(todo)
         incident = context.get("runtime_quota_incident")
@@ -680,8 +685,7 @@ def resolve_escalation_todo(conn: sqlite3.Connection, todo_id: str, *,
     todo = human_todos.get(conn, str(todo_id))
     if todo is None:
         raise LookupError(todo_id)
-    if (todo.source != PROVENANCE or todo.object_type != OBJECT_TYPE
-            or todo.action != ACTION):
+    if not is_blocker_escalation(todo):
         raise ValueError(
             f"human todo {todo_id} is not a blocker escalation shape")
     return human_todo_sources.close(
@@ -724,6 +728,7 @@ def supersede_runtime_quota_cards(
 
 
 __all__ = [
+    "is_blocker_escalation",
     "ACTION", "BlockerEscalationError", "L2", "L3", "OBJECT_TYPE",
     "PLATFORM_FAILURE_CLASSES", "PROVIDER_LIMIT_FAILURE_CLASSES",
     "escalate", "escalate_from_record", "escalation_key",
