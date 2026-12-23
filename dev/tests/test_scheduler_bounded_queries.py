@@ -36,6 +36,13 @@ class _QueryRecorder:
         self.queries.append(str(sql))
         return self._conn.execute(sql, *args, **kwargs)
 
+    def __enter__(self):
+        self._conn.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._conn.__exit__(*exc)
+
     def __getattr__(self, name):
         return getattr(self._conn, name)
 

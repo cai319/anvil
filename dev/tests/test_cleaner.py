@@ -1,6 +1,8 @@
 """P3 Cleaner：MEMORY.md 超限 → 每天最多一次自修剪提醒（零 token 检查）。"""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from anvil import config
@@ -24,12 +26,18 @@ def test_cleaner_creates_one_reminder_per_day(tmp_path, monkeypatch):
                  "VALUES ('dev','Dev',?, '{}', ?, ?)", (str(agents), now, now))
     conn.commit()
 
-    governance.tick(conn, dispatch=False)
-    rows = conn.execute("SELECT prompt, status FROM reminders WHERE role_slug='dev'").fetchall()
-    assert len(rows) == 1
-    assert "MEMORY.md" in rows[0]["prompt"]
-
-    # 同一天再次 tick 不重复
-    governance.tick(conn, dispatch=False)
-    assert conn.execute("SELECT COUNT(*) AS n FROM reminders WHERE role_slug='dev'").fetchone()["n"] == 1
+    # 一次性计划在同一轮触发并移除。用运行和对应审计验证每日去重。
+    for expected in (1, 0):
+        assert governance.tick(conn, dispatch=False)["reminders_fired"] == expected
+        assert not conn.execute("SELECT 1 FROM reminders WHERE role_slug='dev'").fetchone()
+        runs = conn.execute("SELECT id, prompt FROM runs WHERE role_slug='dev'").fetchall()
+        assert len(runs) == 1
+        assert "MEMORY.md" in runs[0]["prompt"]
+        audits = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type='audit.reminder'").fetchall()
+        assert len(audits) == 1
+        payload = json.loads(audits[0]["payload_json"])
+        assert payload["run_id"] == runs[0]["id"]
+        assert payload["removed"] is True
+        assert payload["source"] == "scheduled"
     conn.close()
