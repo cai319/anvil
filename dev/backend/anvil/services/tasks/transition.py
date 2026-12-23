@@ -1251,11 +1251,11 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     # 任务删除时一并清掉其 workflow，避免孤儿步骤继续被调度器推进。
     workflow_ids = [r["id"] for r in conn.execute(
         "SELECT id FROM workflows WHERE task_id=?", (tid,)).fetchall()]
-    step_ids: list[str] = []
-    for wf_id in workflow_ids:
-        step_ids.extend(r["step_id"] for r in conn.execute(
-            "SELECT step_id FROM workflow_steps WHERE workflow_id=?",
-            (wf_id,)).fetchall())
+    # A step lease can already exist before its run is bound.
+    conn.execute(
+        "DELETE FROM leases WHERE resource_type='step' AND resource_key IN ("
+        "SELECT w.id || ':' || s.step_id FROM workflows w JOIN workflow_steps s "
+        "ON s.workflow_id=w.id WHERE w.task_id=?)", (tid,))
     conn.execute("DELETE FROM gate_packets WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM decisions WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM decision_requests WHERE task_id=?", (tid,))
@@ -1267,10 +1267,6 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
             # abort on failure instead of orphaning execution history.
             conn.execute(f"DELETE FROM {table} WHERE workflow_id=?", (wf_id,))
         conn.execute("DELETE FROM workflows WHERE id=?", (wf_id,))
-    for step_id in step_ids:
-        conn.execute(
-            "DELETE FROM leases WHERE resource_type='step' AND resource_key=?",
-            (step_id,))
     conn.execute(
         "DELETE FROM leases WHERE run_id IN (SELECT id FROM runs WHERE task_id=?)",
         (tid,))

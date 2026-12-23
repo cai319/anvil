@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import closing
 import json
 from pathlib import Path
@@ -87,10 +88,27 @@ def prepare(source: Path, stage: Path | None = None) -> dict:
         return result
 
 
+def _summary(report: dict) -> dict:
+    """Allow only counters and fixed labels, including for detached sources."""
+    tasks = report["tasks"]
+    return {
+        **{key: report[key] for key in ("schema", "mode", "counts", "review_groups")},
+        **{key: tasks[key] for key in ("tables", "repairable_count", "repaired_count")},
+        "missing_tasks": len(tasks["missing_task_ids"]),
+        "detached_tables": len(tasks["unowned_sources"]),
+        "unowned_workflows": len(tasks["unowned_workflows"]),
+        "template_status": Counter(t["status"] for t in report["templates"]),
+        "template_risks": Counter(reason for t in report["templates"]
+                                  if t["status"] == "review" for reason in t["reasons"]),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--stage", type=Path, help="new private directory, never the live data directory")
+    parser.add_argument("--summary-only", action="store_true",
+                        help="print counts without identifiers, keep the staged report private")
     args = parser.parse_args()
     try:
         result = prepare(args.source, args.stage)
@@ -98,7 +116,7 @@ def main() -> int:
         print(f"Preparation failed ({type(exc).__name__}). Source unchanged. "
               "Do not use incomplete output.", file=sys.stderr)
         return 1
-    print(json.dumps(result, indent=2))
+    print(json.dumps(_summary(result) if args.summary_only else result, indent=2))
     return 2 if result["review_groups"] else 0
 
 

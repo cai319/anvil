@@ -133,6 +133,8 @@ def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
     # execution coordinates. A run alone can explain an unscoped event.
     # Some converted v5 databases include an extra run coordinate.
     run_slice = "r.slice_id" if _has_column(conn, "runs", "slice_id") else "NULL"
+    # session_slots.reap writes a physical Slice ID into slice_key and leaves
+    # the slot for audit. Only this event type has that fallback semantics.
     for tid, reason, n in conn.execute(f"""
             SELECT e.task_id, CASE
               WHEN e.execution_no IS NOT NULL
@@ -140,6 +142,25 @@ def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
                 THEN 'events_legacy_coordinate'
               WHEN e.attempt_id IS NOT NULL AND e.attempt_id IS NOT e.run_id
                 THEN 'events_legacy_coordinate'
+              WHEN e.event_type='context_slot.reaped' AND e.actor_type='system'
+                AND e.step_id IS NULL AND e.slice_id IS NULL AND e.run_id IS NULL
+                AND e.attempt_id IS NULL AND e.cycle_id IS NULL AND e.loop_item_id IS NULL
+                AND w.task_id=e.task_id AND EXISTS (
+                  SELECT 1 FROM context_slots c JOIN workflow_slices physical
+                    ON physical.workflow_id=c.workflow_id AND physical.slice_id=c.slice_id
+                  WHERE c.slot_id=CASE WHEN json_valid(e.payload_json)
+                                       THEN json_extract(e.payload_json,'$.slot_id') END
+                    AND c.task_id=e.task_id AND c.workflow_id=e.workflow_id
+                    AND c.status='reaped' AND c.scope='slice' AND c.slice_id=e.slice_key
+                    AND c.role_slug=physical.role_slug
+                    AND c.cycle_key=coalesce(physical.cycle_key,physical.slice_id)
+                    AND (c.cycle_id IS NULL OR c.cycle_id=physical.cycle_id)
+                    AND (c.loop_item_id IS NULL OR c.loop_item_id=physical.loop_item_id)
+                    AND CASE WHEN json_valid(e.payload_json) THEN
+                        json_extract(e.payload_json,'$.reason')='ttl_expired' AND
+                        json_extract(e.payload_json,'$.scope')=c.scope AND
+                        json_extract(e.payload_json,'$.role_slug')=c.role_slug END)
+                THEN 'events_confirmed_by_slot'
               WHEN w.task_id=e.task_id AND e.slice_key IN (s.slice_id, s.cycle_key)
                 AND (e.cycle_id IS NULL OR e.cycle_id=s.cycle_id)
                 AND (e.loop_item_id IS NULL OR e.loop_item_id=s.loop_item_id)
@@ -160,10 +181,32 @@ def inspect_tasks(conn: sqlite3.Connection, *, apply: bool) -> dict:
             WHERE e.slice_key<>'' GROUP BY 1,2"""):
         record("events", tid, reason, n, check=reason == "events_legacy_coordinate")
 
+    # run_delivery uses runs.step_id as the physical ID, even in a Loop.
+    # This establishes coordinates only. It never retries a delivery.
+    extra = "".join(
+        f" AND (r.{field} IS NULL OR r.{field}=s.{field})"
+        for field in ("slice_id", "cycle_id", "loop_item_id")
+        if _has_column(conn, "runs", field))
+    for tid, reason, n in conn.execute(f"""
+            SELECT d.task_id, CASE WHEN
+              ((d.status='delivered' AND trim(d.delivered_at)<>'' AND d.dropped_reason IS NULL) OR
+               (d.status='dropped' AND trim(d.dropped_reason)<>'' AND d.delivered_at IS NULL))
+              AND d.task_id=r.task_id AND d.task_id=w.task_id
+              AND d.role_slug=r.role_slug AND d.role_slug=s.role_slug
+              AND d.stage IS r.stage AND d.slice_id=r.step_id
+              AND d.slice_key=r.cycle_key AND (r.slice_key IS NULL OR r.slice_key=d.slice_key)
+              AND d.slice_key=coalesce(s.cycle_key,s.slice_id) {extra}
+              THEN 'delivery_confirmed_by_run'
+              ELSE 'run_deliveries_legacy_coordinate' END, COUNT(*)
+            FROM run_deliveries d LEFT JOIN runs r ON r.id=d.run_id
+            LEFT JOIN workflows w ON w.id=r.workflow_id
+            LEFT JOIN workflow_slices s ON s.workflow_id=w.id AND s.slice_id=d.slice_id
+            WHERE d.slice_key<>'' GROUP BY 1,2"""):
+        record("run_deliveries", tid, reason, n, check=reason != "delivery_confirmed_by_run")
+
     # These fields have no guaranteed one-to-one cycle mirror on v5.
     for table, owner, field in (
         ("check_ledger", "task_id", "slice_key"),
-        ("run_deliveries", "task_id", "slice_key"),
         ("wake_requests", "task_id", "slice_key"),
         ("role_sessions", "current_task_id", "current_slice_key"),
         ("decision_requests", "task_id", "loop_id"),
