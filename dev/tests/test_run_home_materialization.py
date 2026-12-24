@@ -7,10 +7,13 @@ drifted. Live role files are never a fallback.
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
+import shutil
 
 import pytest
 
-from anvil import config, db
+from anvil import config, db, diagnostics
 from anvil.services import role_space, roles, runs
 
 
@@ -211,5 +214,57 @@ def test_reuse_rebuilds_when_extra_unmanifested_versioned_file_is_injected(
             assert (home / item["path"]).is_file()
         assert (home / "instruction.md").read_text(encoding="utf-8").count(
             "身份 v1") == 1
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["dangling", "access-denied"])
+def test_windows_skill_link_access_denied(tmp_path, monkeypatch, caplog, missing):
+    # Model a SYMLINKD even on hosts without symlink privilege. Traversing the
+    # entry raises EACCES in both cases. Only the actual target distinguishes them.
+    source = tmp_path / "cindy"
+    link = source / ".claude" / "skills" / "obsolete"
+    link.mkdir(parents=True)
+    relative = Path("../catalog")
+    target = tmp_path / "run"
+    is_link, readlink, scandir = Path.is_symlink, Path.readlink, os.scandir
+    monkeypatch.setattr(Path, "is_symlink", lambda p: p == link or is_link(p))
+    monkeypatch.setattr(Path, "readlink", lambda p: relative if p == link else readlink(p))
+
+    def windows_scandir(p):
+        if not isinstance(p, int) and Path(p) == link:
+            raise PermissionError(13, "Permission denied")
+        return scandir(p)
+
+    monkeypatch.setattr(os, "scandir", windows_scandir)
+    if missing:
+        role_space._copy_unversioned_home(source, target)
+        assert not (target / link.relative_to(source)).exists()
+        assert "obsolete" in caplog.text
+        assert str(tmp_path) not in caplog.text
+    else:
+        (link.parent / relative).mkdir()
+        with pytest.raises(shutil.Error, match="Permission denied"):
+            role_space._copy_unversioned_home(source, target)
+        assert "Skipping" not in caplog.text
+
+
+def test_broken_link_outside_skill_catalog_still_blocks_run_home(tmp_path, monkeypatch):
+    conn, _, run = _setup(tmp_path, monkeypatch)
+    try:
+        home = role_space.role_home("rsi-role")
+        try:
+            (home / "required-config").symlink_to("missing")
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("symlink privilege unavailable")
+            raise
+        with pytest.raises(shutil.Error):
+            role_space.run_home_for_row(conn, run)
+        target = role_space.run_home_path("rsi-role", run["id"])
+        assert not (target / role_space.RUN_HOME_MARKER_NAME).exists()
+        items = diagnostics.snapshot("ERROR", "runtime", run["id"], 10)["items"]
+        assert any(item["event"] == "run_home_copy_failed" for item in items)
+        assert str(tmp_path) not in json.dumps(items)
     finally:
         conn.close()
