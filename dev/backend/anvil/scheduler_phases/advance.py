@@ -353,6 +353,12 @@ class AdvancePhases:
             if (r["slice_kind"] == "split_plan"
                     and workflow_common.split_waiting_for_approval(conn, r["task_id"])):
                 continue
+            if r["run_suspend_kind"] == "idle":
+                mgr = self._get_daemon()
+                waiting = getattr(mgr, "waiting_for_background_agents", None)
+                if (getattr(mgr, "enabled", False) and callable(waiting)
+                        and waiting(r["role_slug"], r["run_id"]) is True):
+                    continue
             nudge_count = int(r["nudge_count"] or 0)
             recovery_count = int(r["recovery_count"] or 0)
             # #370: one total wake budget per step. Before nudging again,

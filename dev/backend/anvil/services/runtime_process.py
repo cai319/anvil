@@ -16,7 +16,7 @@ from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..sandbox.ports import SpawnRequest
 from ..util import ConflictError, decode_child_output, jdumps, now_iso
-from . import context_budget, runtime_errors, sandbox as sandbox_service
+from . import context_budget, failure_taxonomy, runtime_errors, sandbox as sandbox_service
 from .daemon_common import (
     _Role, _SpawnSpec, _attachment_chars, _clean_env,
     _is_context_overflow, _is_payload_overflow, _is_resume_unavailable,
@@ -144,7 +144,8 @@ class RuntimeProcessMixin:
                             ) -> str | None:
         """Return a planned-recycle reason for an idle/finished role process."""
         max_turns = int(getattr(self, "max_consecutive_turns", 0) or 0)
-        if max_turns > 0 and int(r.consecutive_turns or 0) >= max_turns:
+        if (max_turns > 0 and int(r.consecutive_turns or 0) >= max_turns
+                and not r.background_wait.owner(r.proc_generation)):
             return "max_turns"
         budget_mib = int(getattr(self, "rss_budget_mib", 0) or 0)
         if budget_mib > 0:
@@ -607,6 +608,11 @@ class RuntimeProcessMixin:
                     except Exception:  # noqa: BLE001
                         pass
                     break
+                if ev.get("type") in ("system", "assistant", "user", "result"):
+                    with r.lock:
+                        if r.proc is not proc:
+                            return
+                        r.background_wait.observe(r.current_run_id, r.proc_generation, ev)
                 self._track_subagent(r, ev, proc)
                 self._append_run_log(r, self._format_event(ev))
                 # 图片/附件不计 token，但会计入请求体；累计到阈值时主动换新会话，
@@ -971,7 +977,15 @@ class RuntimeProcessMixin:
             return "\n".join(out) if out else None
         if t == "result":
             usage = ev.get("usage") or {}
-            out = [f"[result] usage={jdumps(usage)}"]
+            out = []
+            if ev.get("is_error") is False and not ev.get("error"):
+                out.append(failure_taxonomy.TURN_SUCCESS_MARKER)
+            out.append(f"[result] usage={jdumps(usage)}")
+            if ev.get("is_error") and ev.get("error"):
+                # Keep the provider signal without copying raw error payloads.
+                limit = failure_taxonomy.provider_limit_failure(None, ev["error"])
+                if limit:
+                    out.append("[error] " + limit.replace("_", " "))
             if ev.get("result") is not None:
                 out.append(str(ev.get("result")))
             return "\n".join(out)
@@ -1039,7 +1053,8 @@ class RuntimeProcessMixin:
                     idle_minutes = (stamp - (r.last_active or stamp)) / 60.0
                     reason = None
                     if (self.idle_release_minutes >= 0
-                            and idle_minutes >= self.idle_release_minutes):
+                            and idle_minutes >= self.idle_release_minutes
+                            and not r.background_wait.owner(r.proc_generation)):
                         reason = "idle_timeout"
                     else:
                         reason = self._recycle_reason_for(r, sample_rss=True)

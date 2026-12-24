@@ -725,9 +725,16 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 
 ### Q29. 429/TPD 配额失败后步骤停住，收件箱有哪些提示
 
-- v1.87.1 起，若进程退出码为 `0`/`None` 或看门狗判定停滞，日志命中
-  `429/TPD/quota` 仍会分类为 `quota_exhausted` / `rate_limited`，并打开运行时
-  配额熔断；每个 incident 只保留一张升级卡。运行级自动恢复仍不会重试 provider
+- 先检查最近一次成功回合之后的错误。即使退出码为 `0`/`None`，明确的
+  `HTTP 429`、`API Error: 429`、`status=429` 或限流错误仍可触发 `rate_limited`。
+  日配额耗尽等证据优先归为 `quota_exhausted`。单独的数字、源文件行号和用量计数
+  不触发熔断。旧日志没有回合成功标记，排查时还需核实错误发生时间。
+- 常驻运行时报告原生后台代理后，主回合进入 `suspended/idle` 可以正常等待。
+  期间不消耗步骤唤醒次数，也不会因空闲或回合数回收进程。每个代理连续 30 分钟
+  没有进度后解除保护，有进度也受 `ANVIL_DELEGATION_WAIT_SECONDS` 限制（默认 6 小时）。
+  全部代理结束、进程退出或切换运行后恢复普通检查。无结构化后台事件的运行时沿用
+  原唤醒策略。进程内等待记录不会跨重启恢复，历史观测行不会阻塞唤醒。
+- 运行时配额熔断后，每个事件只保留一张升级卡。运行级自动恢复仍不会重试 provider
   失败，但步骤级现在会在配额冷却后自动重排重试（不消耗 `recovery_count`）：
   运行时/任务熔断未清时保持 `pending` 并写 `dispatch.deferred`（任务熔断原因为
   `task_circuit_open`），熔断关闭后由 advance 自动派发；失败时仍会创建带

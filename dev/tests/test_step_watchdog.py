@@ -692,3 +692,169 @@ def test_watchdog_accepts_a_single_projection(env, absent):
     conn.commit()
     sched._nudge_stalled(conn)
     assert orch.pumped == [("R1", "resume")]
+
+
+@pytest.mark.parametrize("nudges,recoveries,reason", [
+    (3, 0, "step_stalled"), (0, 2, "step_wake_budget_exhausted"),
+])
+def test_source_line_at_watchdog_cap_is_not_a_runtime_limit(
+        env, tmp_path, nudges, recoveries, reason):
+    conn, sched, _, wid = env
+    _attach_run_log(conn, tmp_path,
+                    '[tool_result] module.c:429\n429 修改记录 :\n[result] usage={"tokens":429}')
+    conn.execute("UPDATE workflow_steps SET nudge_count=?, recovery_count=? "
+                 "WHERE workflow_id=?", (nudges, recoveries, wid))
+    conn.commit()
+    sched._nudge_stalled(conn)
+    assert conn.execute("SELECT failure_reason FROM workflow_steps WHERE workflow_id=?",
+                        (wid,)).fetchone()[0] == reason
+
+
+def test_background_agents_survive_turn_end_and_defer_only_their_idle_run(
+        env, monkeypatch):
+    import json
+    from unittest.mock import Mock
+    from anvil.services.daemon import DaemonManager
+
+    conn, sched, orch, wid = env
+    monkeypatch.setattr(config, "STEP_IDLE_NUDGE_SECONDS", 0)
+    mgr = DaemonManager(sched.db_path, idle_release_minutes=15, rss_budget_mib=0)
+    monkeypatch.setattr(sched, "_get_daemon", lambda: mgr)
+    role = mgr._role("dev")
+    role.current_run_id, role.current_task_id = "R1", "T1"
+    messages = []
+    monkeypatch.setattr(mgr, "_log", lambda _, text: messages.append(text))
+    proc = role.proc = Mock(pid=1234567)
+    proc.poll.return_value = None
+    conn.execute("UPDATE runs SET status='running' WHERE id='R1'")
+    conn.commit()
+    monkeypatch.setattr(mgr, "_role_rss_bytes", lambda *a, **kw: 0)
+    recycle = Mock()
+    monkeypatch.setattr(mgr, "_recycle_process_locked", recycle)
+
+    def stream():
+        yield json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "a", "name": "Agent",
+             "input": {"run_in_background": True}}]}}).encode()
+        yield json.dumps({"type": "user", "tool_use_result": {
+            "status": "async_launched", "agentId": "agent-a"},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "a"}]}}).encode()
+        yield b'{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"b"}'
+        yield b'{"type":"result","is_error":false,"result":"waiting"}'
+        assert conn.execute("SELECT suspend_kind FROM runs WHERE id='R1'").fetchone()[0] == "idle"
+        mgr._scan_idle_roles(now=role.last_active + 960)
+        recycle.assert_not_called()
+        assert mgr.waiting_for_background_agents("dev", "R1")
+        sched._nudge_stalled(conn)
+        assert not orch.pumped
+        yield b'{"type":"system","subtype":"task_notification","task_id":"b","status":"failed"}'
+        sched._nudge_stalled(conn)
+        assert not orch.pumped
+        assert conn.execute("SELECT nudge_count FROM workflow_steps WHERE workflow_id=?",
+                            (wid,)).fetchone()[0] == 0
+        yield b'{"type":"system","subtype":"task_notification","task_id":"agent-a","status":"completed"}'
+        sched._nudge_stalled(conn)
+        role.proc = None
+
+    proc.stdout = stream()
+    proc.wait.return_value = 0
+    mgr._reader_loop(role)
+    assert not proc.terminate.called, "\n".join(messages)
+    assert orch.pumped == [("R1", "resume")]
+
+
+@pytest.mark.parametrize("end", ["timeout", "exit", "respawn", "switch", "error"])
+def test_watchdog_reclaims_expired_or_invalid_background_wait(env, monkeypatch, end):
+    from unittest.mock import Mock
+    from anvil.services import background_wait
+    from anvil.services.daemon import DaemonManager
+
+    conn, sched, orch, _ = env
+    mgr = DaemonManager(sched.db_path)
+    monkeypatch.setattr(sched, "_get_daemon", lambda: mgr)
+    role = mgr._role("dev")
+    role.proc = Mock(pid=1234567)
+    role.proc.poll.return_value = None
+    conn.execute("UPDATE runs SET suspend_kind='idle' WHERE id='R1'")
+    conn.commit()
+    now = 0
+    monkeypatch.setattr(background_wait, "monotonic", lambda: now)
+    wait = role.background_wait
+    wait.observe("R1", 0, {"type": "system", "subtype": "task_started",
+                           "task_id": "one", "task_type": "local_agent"})
+    assert not mgr.waiting_for_background_agents("dev", "R2")
+    sched._nudge_stalled(conn)
+    assert not orch.pumped
+    if end == "exit":
+        role.proc.poll.return_value = 1
+    elif end == "respawn":
+        role.proc_generation += 1
+    elif end == "switch":
+        wait.bind("R2", 0)
+    elif end == "error":
+        wait.observe("R1", 0, {"type": "result", "is_error": True})
+    else:
+        now = background_wait.QUIET_SECONDS
+    sched._nudge_stalled(conn)
+    assert orch.pumped == [("R1", "resume")]
+
+
+def test_only_identified_progress_extends_wait_and_never_past_cap(monkeypatch):
+    from anvil.services import background_wait
+
+    now = 0
+    monkeypatch.setattr(background_wait, "monotonic", lambda: now)
+    monkeypatch.setattr(background_wait, "QUIET_SECONDS", 10)
+    monkeypatch.setattr(config, "DELEGATION_WAIT_SECONDS", 20)
+    wait = background_wait.BackgroundWait()
+    start = {"type": "system", "subtype": "task_started", "task_type": "local_agent",
+             "task_id": "one", "tool_use_id": "tool"}
+    wait.observe("R1", 1, start)
+    now = 9
+    wait.observe(None, 1, {"type": "system", "subtype": "task_progress", "task_id": "one"})
+    now = 12
+    assert wait.owner(1) == "R1"
+    wait.observe("R1", 1, start)
+    wait.observe(None, 1, {"type": "system", "subtype": "task_progress", "task_id": "one"})
+    now = 20
+    assert wait.owner(1) is None
+    wait.observe(None, 1, {"type": "system", "subtype": "task_progress", "task_id": "one"})
+    assert wait.owner(1) is None
+
+
+def test_foreground_unrelated_or_failed_tools_cannot_hold_watchdog():
+    from anvil.services.background_wait import BackgroundWait
+
+    wait = BackgroundWait()
+    wait.observe("R1", 1, {"type": "system", "subtype": "task_started",
+                           "task_type": "local_bash", "task_id": "job"})
+    wait.observe("R1", 1, {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "a", "name": "Task", "input": {}},
+        {"type": "text", "text": "run_in_background=true"},
+        {"type": "tool_use", "id": "b", "name": "Bash",
+         "input": {"run_in_background": True}}]}})
+    assert wait.owner(1) is None
+    wait.observe("R1", 1, {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "c", "name": "Task",
+         "input": {"run_in_background": True}}]}})
+    wait.observe("R1", 1, {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "c", "is_error": True}]}})
+    assert wait.owner(1) is None
+
+
+def test_background_launch_and_native_start_refer_to_one_agent():
+    from anvil.services.background_wait import BackgroundWait
+
+    wait = BackgroundWait()
+    wait.observe("R1", 1, {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "tool", "name": "Agent",
+         "input": {"run_in_background": True}}]}})
+    wait.observe("R1", 1, {"type": "system", "subtype": "task_started",
+                           "task_type": "local_agent", "task_id": "job"})
+    wait.observe("R1", 1, {"type": "user", "tool_use_result": {
+        "status": "async_launched", "agentId": "job"}, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "tool"}]}})
+    assert wait.owner(1) == "R1"
+    wait.observe(None, 1, {"type": "system", "subtype": "task_notification",
+                           "task_id": "job", "status": "completed"})
+    assert wait.owner(1) is None

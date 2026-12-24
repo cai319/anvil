@@ -21,6 +21,7 @@ from ..sandbox.env import HOST_SESSION_ENV, host_session_keys
 from ..util import (decode_child_output, force_utf8_stdio, jdumps, jloads, now_iso,
                     scrub_agent_env)
 from . import context_budget, context_window_policy, ledger
+from .background_wait import BackgroundWait
 
 # 兼容旧导入（daemon.py 仍按这个名字导入）；实际清洗以 host_session_keys 为准，
 # 以便同时覆盖 ANVIL_SANDBOX_STRIP_ENV 与 CODEX_SANDBOX*。
@@ -564,6 +565,7 @@ class _Role:
     current_log_path: str | None = None
     # 当前 run 中运行时原生 subagent（Task/Agent）的观测状态；不是 Anvil 任务。
     active_subagents: dict[str, dict] = field(default_factory=dict)
+    background_wait: BackgroundWait = field(default_factory=BackgroundWait)
     # #454 进程内存观测与计划内回收计数（仅 manager 存活期间保留；审计落库）。
     rss_bytes: int = 0
     rss_mib: float = 0.0

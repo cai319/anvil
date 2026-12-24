@@ -3,7 +3,7 @@
 Normalizes termination evidence into canonical failure classes so dispatch and
 recovery can tell a provider quota/rate-limit apart from an ordinary crash.
 
-Quota/TPD evidence maps to ``quota_exhausted``; a bare 429/rate-limit signal
+Quota/TPD evidence maps to ``quota_exhausted``; an HTTP 429/rate-limit signal
 maps to ``rate_limited``. Anything else keeps the existing
 ``agent_exit_<code>`` (or an explicitly supplied class). This module is purely
 additive: every previously emitted failure-class value remains valid.
@@ -86,7 +86,12 @@ _QUOTA_PATTERNS = (
 
 # Rate limiting without quota evidence.
 _RATE_LIMIT_PATTERNS = (
-    re.compile(r"(?<![0-9A-Za-z])429(?![0-9A-Za-z])"),
+    # A source coordinate, token count or other bare 429 is not an HTTP response.
+    re.compile(
+        r"""(?:\bHTTP(?:/\d+(?:\.\d+)?)?(?:[ \t]+error)?[ \t:]+"""
+        r"""|\bAPI[ \t]+error[ \t:]+"""
+        r"""|(?:\bstatus(?:[_ -]?code)?["']?|["']code["'])[ \t]*[:=][ \t]*["']?)"""
+        r"""429\b(?!\.\d)""", re.IGNORECASE),
     re.compile(r"\brate[_\s-]?limit(?:ed|ing)?(?![A-Za-z])", re.IGNORECASE),
     re.compile(r"\btoo\s+many\s+requests\b", re.IGNORECASE),
     re.compile(r"\bresource[_\s-]?exhausted\b", re.IGNORECASE),
@@ -154,17 +159,42 @@ def context_packet_failure_class(error: BaseException | None) -> str | None:
     return None
 
 
+TURN_SUCCESS_MARKER = "[anvil] turn_succeeded"
+
+
+def _provider_log(log_tail: str | None) -> str:
+    """Exclude multiline tool transcripts and user input from provider evidence."""
+    tail = str(log_tail or "")[-MAX_EVIDENCE_CHARS:]
+    if "[" not in tail:
+        return tail
+    # New daemon logs explicitly distinguish successful turns. Preserve the
+    # legacy [result] usage= line for token accounting and reflection readers.
+    _, marker, tail = tail.replace("\r\n", "\n").rpartition(
+        TURN_SUCCESS_MARKER + "\n[result] usage=")
+    skip = bool(marker)
+    lines = []
+    for line in tail.splitlines():
+        if line.startswith(("[tool_use]", "[tool_result]", "[user]")):
+            skip = True
+        elif line.startswith(("[assistant]", "[result]", "[system]", "[anvil]",
+                              "[stderr]", "[error]")):
+            skip = False
+        if not skip and not line.startswith("[result] usage="):
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def provider_limit_failure(log_tail: str | None,
                            structured_evidence: Any = None) -> str | None:
     """Return the provider-limit class carried by run evidence, if any.
 
-    A quota/TPD signal maps to ``quota_exhausted``; a bare 429/rate-limit
+    A quota/TPD signal maps to ``quota_exhausted``; an HTTP 429/rate-limit
     signal maps to ``rate_limited``. Evidence is only pattern matched, never
     executed. Returns ``None`` when no provider-limit signal is present, so
     callers that merely want to *recognize* a quota failure (watchdog, exit-0
     process exit) do not need to synthesize an ``agent_exit_*`` class.
     """
-    evidence = _evidence_text(log_tail, structured_evidence)
+    evidence = _evidence_text(_provider_log(log_tail), structured_evidence)
     if any(pattern.search(evidence) for pattern in _QUOTA_PATTERNS):
         return FAILURE_QUOTA_EXHAUSTED
     if any(pattern.search(evidence) for pattern in _RATE_LIMIT_PATTERNS):

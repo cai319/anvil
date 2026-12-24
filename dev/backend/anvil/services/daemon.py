@@ -114,6 +114,18 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             self._idle_thread = thread
             thread.start()
 
+    def waiting_for_background_agents(self, role: str, run_id: str) -> bool:
+        r = self._roles.get(role)
+        if not r or not run_id or r.current_run_id not in (None, run_id):
+            return False
+        proc = r.proc
+        if not proc or r.background_wait.owner(r.proc_generation) != run_id:
+            return False
+        try:
+            return proc.poll() is None and r.proc is proc
+        except OSError:
+            return False
+
     def _role(self, role: str) -> _Role:
         with self._guard:
             r = self._roles.get(role)

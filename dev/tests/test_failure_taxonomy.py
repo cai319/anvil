@@ -146,3 +146,40 @@ def test_technical_failure_note_bounds_cjk_fields_and_log_tail_in_tokens():
     assert "失败分类：" in note
     assert "涉及文件：" in note
     assert "已尝试修复：" in note
+
+
+def test_source_lines_and_tool_transcripts_are_not_provider_errors():
+    from anvil.services.blocker_escalation import normalize_fingerprint
+
+    for text in ("429", "module.c:429", "429 修改记录 :", "HTTP 4290",
+                 'usage={"output_tokens":429}', "status=1429", "status=429.5",
+                 "[tool_use] Read HTTP 429\n[tool_result] source\nAPI Error: 429\n"
+                 "[assistant] done\n[result] usage={\"input_tokens\":429}"):
+        assert taxonomy.provider_limit_failure(text) is None, text
+        assert taxonomy.classify_failure(1, log_tail=text) == "agent_exit_1"
+    assert normalize_fingerprint("module.c:429") != "provider_limit"
+
+
+def test_explicit_transport_errors_still_open_provider_protection():
+    for text in ("HTTP 429", "HTTP/2 429", "HTTP Error 429:", "API Error: 429",
+                 "status=429", 'status_code: "429"', "429 Too Many Requests",
+                 "[tool_result] example\n[assistant] API Error: 429"):
+        assert taxonomy.provider_limit_failure(text) == "rate_limited", text
+    for field in ("status", "statusCode", "status_code", "code"):
+        assert taxonomy.provider_limit_failure(
+            None, {"error": {field: 429}}) == "rate_limited"
+
+
+def test_successful_turn_ends_old_provider_evidence_without_masking_next_error():
+    from anvil.services.runtime_process import RuntimeProcessMixin
+
+    fmt = RuntimeProcessMixin._format_event
+    success = fmt({"type": "result", "is_error": False, "subtype": "success",
+                   "result": "Example HTTP 429", "usage": {"input_tokens": 429}})
+    log = "[assistant] API error 429\n" + success
+    assert taxonomy.provider_limit_failure(log) is None
+    assert taxonomy.provider_limit_failure(log.replace("\n", "\r\n")) is None
+    assert taxonomy.provider_limit_failure(log, {"status": 429}) == "rate_limited"
+    error = fmt({"type": "result", "is_error": True, "error": {"status": 429}})
+    assert taxonomy.provider_limit_failure(log + "\n" + error) == "rate_limited"
+    assert taxonomy.provider_limit_failure(log + "\n[assistant] API Error: 429") == "rate_limited"

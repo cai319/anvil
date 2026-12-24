@@ -35,7 +35,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from ..util import jdumps, now_iso
-from . import human_todo_sources, human_todos, ledger
+from . import failure_taxonomy, human_todo_sources, human_todos, ledger
 from . import starvation
 
 #: Escalation level values.
@@ -146,8 +146,7 @@ def normalize_fingerprint(reason: str | None,
         return "budget"
     if re.search(r"\bfrozen\b|\bfreeze\b|冻结", text, re.I):
         return "freeze"
-    if (re.search(r"quota|\bTPD\b|429|rate[_\s-]?limit|too many requests",
-                  text, re.I)):
+    if "quota" in text.lower() or failure_taxonomy.provider_limit_failure(reason):
         return "provider_limit"
     if re.search(r"permission|forbidden|denied|\b403\b", text, re.I):
         return "permission_denied"
