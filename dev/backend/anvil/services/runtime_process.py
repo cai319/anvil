@@ -551,6 +551,7 @@ class RuntimeProcessMixin:
     def _reader_loop(self, r: _Role) -> None:
         proc = r.proc
         assert proc is not None and proc.stdout is not None
+        provider_failure = None
         try:
             for raw in proc.stdout:
                 # 进程已被计划内上下文切换替换：不再处理旧进程的缓冲事件。
@@ -590,6 +591,22 @@ class RuntimeProcessMixin:
                 # 工具级启动失败（EPERM/ENOENT/sandbox deny）：这是环境坏了，不是
                 # “等待下一条消息”。立即终止进程并给 run 打 runtime_env_error，
                 # 让 process_exit 判失败，而不是在 55 秒后静默 suspend。
+                limit = failure_taxonomy.runtime_provider_failure(ev)
+                if limit:
+                    # A terminal provider error must not become an idle turn.
+                    # Bind the callback to the process and run that received it.
+                    with r.lock:
+                        if r.proc is not proc:
+                            return
+                        if not r.current_run_id:
+                            continue
+                        provider_failure = (r.current_run_id, limit)
+                        self._append_run_log(r, f"[anvil] provider failure={limit}")
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                    break
                 env_reason = runtime_errors.runtime_env_error_from_event(ev)
                 if env_reason:
                     with r.lock:
@@ -612,7 +629,13 @@ class RuntimeProcessMixin:
                     with r.lock:
                         if r.proc is not proc:
                             return
-                        r.background_wait.observe(r.current_run_id, r.proc_generation, ev)
+                        generation, session = r.proc_generation, r.session_id
+                        finished = r.background_wait.observe(r.current_run_id, generation, ev)
+                        if finished:
+                            r.last_active = time.time()
+                            r.active_subagents.pop(finished[1], None)
+                    if finished:
+                        self._record_background_result(*finished, ev, generation, session)
                 self._track_subagent(r, ev, proc)
                 self._append_run_log(r, self._format_event(ev))
                 # 图片/附件不计 token，但会计入请求体；累计到阈值时主动换新会话，
@@ -882,6 +905,9 @@ class RuntimeProcessMixin:
                     self.on_exit(r.role, 0 if code is None else code, target_run,
                                  failure_class="runtime_env_error",
                                  failure_message=env_error)
+                elif provider_failure and target_run == provider_failure[0]:
+                    self.on_exit(r.role, 0 if code is None else code, target_run,
+                                 failure_class=provider_failure[1])
                 else:
                     self.on_exit(r.role, 0 if code is None else code, target_run)
             except TypeError:
@@ -977,15 +1003,7 @@ class RuntimeProcessMixin:
             return "\n".join(out) if out else None
         if t == "result":
             usage = ev.get("usage") or {}
-            out = []
-            if ev.get("is_error") is False and not ev.get("error"):
-                out.append(failure_taxonomy.TURN_SUCCESS_MARKER)
-            out.append(f"[result] usage={jdumps(usage)}")
-            if ev.get("is_error") and ev.get("error"):
-                # Keep the provider signal without copying raw error payloads.
-                limit = failure_taxonomy.provider_limit_failure(None, ev["error"])
-                if limit:
-                    out.append("[error] " + limit.replace("_", " "))
+            out = [f"[result] usage={jdumps(usage)}"]
             if ev.get("result") is not None:
                 out.append(str(ev.get("result")))
             return "\n".join(out)

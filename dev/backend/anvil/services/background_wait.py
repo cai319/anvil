@@ -19,6 +19,7 @@ class _Agent:
     started: float
     progress: float
     task_id: str = ""
+    confirmed: bool = True
 
 
 class BackgroundWait:
@@ -35,7 +36,15 @@ class BackgroundWait:
             self._agents.clear()
             self._snapshot = (run_id, generation, 0.0)
 
-    def observe(self, run_id: str | None, generation: int, event: dict) -> None:
+    def pending(self, run_id: str, generation: int) -> set[str]:
+        """Role lock required. Observation only, never read from the database."""
+        if self.owner(generation) != run_id:
+            return set()
+        now = monotonic()
+        return {k for k, a in self._agents.items() if a.confirmed and self._deadline(a) > now}
+
+    def observe(self, run_id: str | None, generation: int,
+                event: dict) -> tuple[str, str] | None:
         # The delivery queue clears current_run_id on idle. Only accept
         # progress/terminal events for existing work after the main turn.
         if not run_id:
@@ -51,24 +60,27 @@ class BackgroundWait:
             if self._deadline(agent) <= now:
                 del self._agents[key]
 
+        finished = None
         kind = event.get("type")
         if kind == "system":
-            self._task_event(event, now)
+            finished = self._task_event(event, now)
         elif not event.get("parent_tool_use_id"):
             if kind == "result" and event.get("is_error"):
                 self._agents.clear()
             elif kind in ("assistant", "user"):
                 self._tool_event(event, now)
 
-        deadline = max((self._deadline(a) for a in self._agents.values()), default=0.0)
+        deadline = max((self._deadline(a) for a in self._agents.values() if a.confirmed),
+                       default=0.0)
         self._snapshot = (run_id, generation, deadline)
+        return (run_id, finished) if finished else None
 
     @staticmethod
     def _deadline(agent: _Agent) -> float:
         return min(agent.progress + QUIET_SECONDS,
                    agent.started + config.DELEGATION_WAIT_SECONDS)
 
-    def _task_event(self, event: dict, now: float) -> None:
+    def _task_event(self, event: dict, now: float) -> str | None:
         task = str(event.get("task_id") or "")
         key = str(event.get("tool_use_id") or "")
         if not key and task:
@@ -81,9 +93,12 @@ class BackgroundWait:
         agent = self._agents.get(key)
         if not agent or (task and agent.task_id and task != agent.task_id):
             return
-        if subtype == "task_notification":
+        if subtype == "task_notification" and event.get("status") in (
+                "completed", "failed", "stopped", "cancelled", "canceled"):
             self._agents.pop(key)
+            return key
         elif subtype in ("task_started", "task_progress"):
+            agent.confirmed = True
             agent.task_id = task or agent.task_id
             if subtype == "task_progress":
                 agent.progress = now
@@ -104,7 +119,7 @@ class BackgroundWait:
                 args = block.get("input")
                 if (key and block.get("name") in ("Task", "Agent")
                         and isinstance(args, dict) and args.get("run_in_background") is True):
-                    self._agents.setdefault(key, _Agent(now, now))
+                    self._agents.setdefault(key, _Agent(now, now, confirmed=False))
             elif event["type"] == "user" and block.get("type") == "tool_result":
                 key = str(block.get("tool_use_id") or "")
                 agent = self._agents.get(key)
@@ -113,7 +128,9 @@ class BackgroundWait:
                 if block.get("is_error") or result.get("status") in (
                         "completed", "failed", "stopped"):
                     self._agents.pop(key)
-                elif result.get("status") == "async_launched" and not agent.task_id:
+                    continue
+                agent.confirmed = True
+                if result.get("status") == "async_launched" and not agent.task_id:
                     agent.task_id = str(result.get("agentId") or "")
                     # task_started can arrive first with just a native id.
                     # Fold that temporary entry into the original tool call.

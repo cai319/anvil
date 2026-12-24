@@ -249,12 +249,11 @@ def _attach_run_log(conn, tmp_path, text: str) -> None:
     conn.commit()
 
 
-def test_nudge_limit_prefers_provider_limit_from_run_log(env, tmp_path):
-    """P3: a quota/TPD log class wins over the mechanical step_stalled."""
+def test_nudge_limit_prefers_persisted_provider_class(env, tmp_path):
+    """The persisted class wins over both the transcript and mechanical stall."""
     conn, sched, orch, wid = env
-    _attach_run_log(
-        conn, tmp_path,
-        "[assistant] 429 Too Many Requests: daily token quota exhausted (TPD)")
+    _attach_run_log(conn, tmp_path, "unrelated text")
+    conn.execute("UPDATE runs SET failure_class='quota_exhausted' WHERE id='R1'")
     conn.execute(
         "UPDATE workflow_steps SET nudge_count=3, recovery_count=0 "
         "WHERE workflow_id=?", (wid,))
@@ -263,20 +262,22 @@ def test_nudge_limit_prefers_provider_limit_from_run_log(env, tmp_path):
     sched._nudge_stalled(conn)
 
     row = conn.execute(
-        "SELECT status, failure_reason, next_retry_at, recovery_count "
+        "SELECT status, failure_reason, next_retry_at, recovery_count, nudge_count, last_nudge_at "
         "FROM workflow_steps WHERE workflow_id=?", (wid,)).fetchone()
     assert row["status"] == "pending"
     assert row["failure_reason"] == "quota_exhausted"
     assert row["next_retry_at"]
+    assert row["nudge_count"] == 0 and row["last_nudge_at"] is None
     # Unified recovery budgets provider retries like every other class (#470).
     assert row["recovery_count"] == 1
     # Provider-limit retry waits for its backoff window; no immediate nudge.
     assert orch.pumped == []
 
 
-def test_wake_budget_limit_prefers_provider_limit_from_run_log(env, tmp_path):
+def test_wake_budget_limit_prefers_persisted_provider_class(env, tmp_path):
     conn, sched, orch, wid = env
-    _attach_run_log(conn, tmp_path, "HTTP 429 Too Many Requests")
+    _attach_run_log(conn, tmp_path, "quota exhausted")
+    conn.execute("UPDATE runs SET failure_class='rate_limited' WHERE id='R1'")
     conn.execute(
         "UPDATE workflow_steps SET recovery_count=2, nudge_count=0 "
         "WHERE workflow_id=?", (wid,))
@@ -701,7 +702,7 @@ def test_source_line_at_watchdog_cap_is_not_a_runtime_limit(
         env, tmp_path, nudges, recoveries, reason):
     conn, sched, _, wid = env
     _attach_run_log(conn, tmp_path,
-                    '[tool_result] module.c:429\n429 修改记录 :\n[result] usage={"tokens":429}')
+                    '[tool_result] module.c:429\n429 修改记录 :\n[assistant] HTTP 429 TPD\n[result] usage={"tokens":429}')
     conn.execute("UPDATE workflow_steps SET nudge_count=?, recovery_count=? "
                  "WHERE workflow_id=?", (nudges, recoveries, wid))
     conn.commit()
@@ -710,8 +711,9 @@ def test_source_line_at_watchdog_cap_is_not_a_runtime_limit(
                         (wid,)).fetchone()[0] == reason
 
 
+@pytest.mark.parametrize("outcome,expected", [("completed", "completed"), ("failed", "interrupted")])
 def test_background_agents_survive_turn_end_and_defer_only_their_idle_run(
-        env, monkeypatch):
+        env, monkeypatch, outcome, expected):
     import json
     from unittest.mock import Mock
     from anvil.services.daemon import DaemonManager
@@ -745,6 +747,10 @@ def test_background_agents_survive_turn_end_and_defer_only_their_idle_run(
         mgr._scan_idle_roles(now=role.last_active + 960)
         recycle.assert_not_called()
         assert mgr.waiting_for_background_agents("dev", "R1")
+        sched._reap_interrupted_subagents(conn)
+        row = conn.execute("SELECT status,result_summary FROM run_subagents "
+                           "WHERE run_id='R1' AND tool_use_id='a'").fetchone()
+        assert tuple(row) == ("running", None)
         sched._nudge_stalled(conn)
         assert not orch.pumped
         yield b'{"type":"system","subtype":"task_notification","task_id":"b","status":"failed"}'
@@ -752,7 +758,12 @@ def test_background_agents_survive_turn_end_and_defer_only_their_idle_run(
         assert not orch.pumped
         assert conn.execute("SELECT nudge_count FROM workflow_steps WHERE workflow_id=?",
                             (wid,)).fetchone()[0] == 0
-        yield b'{"type":"system","subtype":"task_notification","task_id":"agent-a","status":"completed"}'
+        yield json.dumps({"type": "system", "subtype": "task_notification",
+                          "task_id": "agent-a", "status": outcome,
+                          "summary": "received output"}).encode()
+        row = conn.execute("SELECT status,result_summary FROM run_subagents "
+                           "WHERE run_id='R1' AND tool_use_id='a'").fetchone()
+        assert tuple(row) == (expected, "received output")
         sched._nudge_stalled(conn)
         role.proc = None
 
@@ -837,6 +848,7 @@ def test_foreground_unrelated_or_failed_tools_cannot_hold_watchdog():
     wait.observe("R1", 1, {"type": "assistant", "message": {"content": [
         {"type": "tool_use", "id": "c", "name": "Task",
          "input": {"run_in_background": True}}]}})
+    assert wait.owner(1) is None  # A requested launch alone is not a live agent.
     wait.observe("R1", 1, {"type": "user", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "c", "is_error": True}]}})
     assert wait.owner(1) is None

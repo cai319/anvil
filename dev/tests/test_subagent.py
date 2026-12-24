@@ -984,3 +984,22 @@ def test_default_wake_packet_hint_matrix(
     text = _wake_packet(conn, run_id, step_id).render()
     assert ("子代理调查提示（只读）" in text) is expect_hint
     conn.close()
+
+
+def test_failed_launch_is_not_a_completed_subagent(tmp_path):
+    conn, mgr = _manager(tmp_path)
+    role = mgr._role("dev")
+    role.current_run_id = "R1"
+    role.current_task_id = "T1"
+    start = _tool_use()
+    start["message"]["content"][0]["input"]["run_in_background"] = True
+    error = _tool_result(text="launch failed")
+    error["message"]["content"][0]["is_error"] = True
+    for event in (start, error):
+        role.background_wait.observe("R1", 0, event)
+        mgr._track_subagent(role, event)
+    row = conn.execute("SELECT status, result_summary FROM run_subagents "
+                       "WHERE run_id='R1' AND tool_use_id='tu-1'").fetchone()
+    assert tuple(row) == ("interrupted", "launch failed")
+    assert not role.background_wait.owner(0)
+    conn.close()

@@ -361,6 +361,9 @@ class AdvancePhases:
                     continue
             nudge_count = int(r["nudge_count"] or 0)
             recovery_count = int(r["recovery_count"] or 0)
+            run_failure = r["run_failure_class"]
+            provider = (run_failure if run_failure in
+                        failure_taxonomy.PROVIDER_LIMIT_FAILURE_CLASSES else None)
             # #370: one total wake budget per step. Before nudging again,
             # refuse when the nudge would exceed it; the step fails with a
             # non-retryable class and one human escalation, and the watchdog
@@ -371,13 +374,7 @@ class AdvancePhases:
                     and not wake_exempt
                     and step_wake_budget.nudge_exhausted(
                         nudge_count, recovery_count)):
-                # P3: the stalled run may have died on a provider quota limit
-                # while the CLI still exited 0/None. Prefer the real class over
-                # the mechanical "wake budget exhausted" one so the runtime
-                # circuit opens and the failure is diagnosable.
-                real_class = failure_taxonomy.provider_limit_failure(
-                    runs_service.read_log_tail_text(r["run_log_path"]))
-                failure_class = real_class or step_wake_budget.FAILURE_CLASS
+                failure_class = provider or step_wake_budget.FAILURE_CLASS
                 workflow_service.fail_step(
                     conn, r["workflow_id"], r["step_id"],
                     f"步骤唤醒预算耗尽：{step_wake_budget.units(nudge_count, recovery_count)}"
@@ -386,12 +383,7 @@ class AdvancePhases:
                     daemon=self._get_daemon())
                 continue
             if nudge_count >= config.STEP_MAX_NUDGES:
-                # Same evidence re-read for the plain nudge cap: a quota/TPD
-                # failure must surface as quota_exhausted/rate_limited instead
-                # of an opaque step_stalled.
-                real_class = failure_taxonomy.provider_limit_failure(
-                    runs_service.read_log_tail_text(r["run_log_path"]))
-                failure_class = real_class or "step_stalled"
+                failure_class = provider or "step_stalled"
                 workflow_service.fail_step(
                     conn, r["workflow_id"], r["step_id"],
                     f"步骤停滞：{nudge_count} 次唤醒后仍未提交",

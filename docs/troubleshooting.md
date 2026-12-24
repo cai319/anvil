@@ -725,17 +725,22 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 
 ### Q29. 429/TPD 配额失败后步骤停住，收件箱有哪些提示
 
-- 先检查最近一次成功回合之后的错误。即使退出码为 `0`/`None`，明确的
-  `HTTP 429`、`API Error: 429`、`status=429` 或限流错误仍可触发 `rate_limited`。
-  日配额耗尽等证据优先归为 `quota_exhausted`。单独的数字、源文件行号和用量计数
-  不触发熔断。旧日志没有回合成功标记，排查时还需核实错误发生时间。
+- 运行时熔断只认平台记录的失败分类或运行时上报的结构化错误字段，例如错误状态
+  `429`、`rate_limit_error` 或 `insufficient_quota`。明确的配额耗尽优先于通用限流。
+  即使退出码为 0，明确的运行时错误仍生效。正文、工具输出和日志示例中的
+  `HTTP 429`、配额提示甚至完整错误 JSON 都不能触发限流熔断。
+  只输出普通文本的运行时可能按普通退出或停滞处理，需对照供应商状态排查。
 - 常驻运行时报告原生后台代理后，主回合进入 `suspended/idle` 可以正常等待。
   期间不消耗步骤唤醒次数，也不会因空闲或回合数回收进程。每个代理连续 30 分钟
   没有进度后解除保护，有进度也受 `ANVIL_DELEGATION_WAIT_SECONDS` 限制（默认 6 小时）。
   全部代理结束、进程退出或切换运行后恢复普通检查。无结构化后台事件的运行时沿用
   原唤醒策略。进程内等待记录不会跨重启恢复，历史观测行不会阻塞唤醒。
-- 运行时配额熔断后，每个事件只保留一张升级卡。运行级自动恢复仍不会重试 provider
-  失败，但步骤级现在会在配额冷却后自动重排重试（不消耗 `recovery_count`）：
+- 后台启动回执仅表示已开始。核对同一个运行和工具调用的最终通知及摘要，
+  再检查实际提交的交付物。超时或失败会尝试终止旧进程，已解绑的进程可能继续运行。
+  自动重排清零 `nudge_count` 和 `last_nudge_at`，计入 `recovery_count`，
+  技术故障可能以新会话重试，未提交的中间结果无法保证保留。
+- 运行时配额熔断后，每个事件只保留一张升级卡。运行级恢复不会直接重试供应商
+  失败，步骤在恢复预算允许时按冷却时间重排。
   运行时/任务熔断未清时保持 `pending` 并写 `dispatch.deferred`（任务熔断原因为
   `task_circuit_open`），熔断关闭后由 advance 自动派发；失败时仍会创建带
   `workflow_id`/`step_id`/`failure_class` 的非阻塞步骤卡，派发成功后自动 resolve。
@@ -818,9 +823,8 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
     并在步骤 run 可恢复后复用，不再新建无步骤 run。
   - 运行中 workflow 的 `rework_escalated` 失败步骤通过 S9 信号标记
     `awaiting_human`（reason=decision），大厅显示待人工决策而非执行失败红标。
-  - `autoheal` 会用最后 run 日志证据识别旧版误分类为 `agent_error`/`agent_exit_*`
-    的 provider 限流步骤并在允许时重排（审计带 `detected_from=legacy_run_evidence`）；
-    无日志证据时不自动重排，需人工重试。
+  - 历史步骤恢复沿用持久化的运行失败分类。旧版 `agent_error`/`agent_exit_*`
+    只有日志文字时按普通故障处理，既有熔断记录不会因升级而自动清除。
   - `lesson.consolidation` pool job 不再为已批准且无状态变化的 lesson 写
     `noop` 审计；lesson 收件箱卡上下文稳定，不随时间字段刷新。
 - 升级/重启后先确认新构建生效（`failure_log_tail_ref`、`runtime_quota_incidents`、

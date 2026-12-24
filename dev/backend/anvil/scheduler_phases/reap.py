@@ -90,7 +90,7 @@ class ReapPhases:
             run_status = row["run_status"]
             if run_status is None:
                 reason = "run_deleted"
-            elif run_status != "running":
+            elif run_status != "running" and not (managed and run_status == "suspended"):
                 reason = f"run_{run_status}"
             elif managed:
                 run_id = row["run_id"]

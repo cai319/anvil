@@ -3,13 +3,9 @@
 Normalizes termination evidence into canonical failure classes so dispatch and
 recovery can tell a provider quota/rate-limit apart from an ordinary crash.
 
-Quota/TPD evidence maps to ``quota_exhausted``; an HTTP 429/rate-limit signal
-maps to ``rate_limited``. Anything else keeps the existing
-``agent_exit_<code>`` (or an explicitly supplied class). This module is purely
-additive: every previously emitted failure-class value remains valid.
-
-The accepted evidence is *untrusted runtime output*: it is only pattern
-matched, never executed or interpreted.
+Provider circuits require a runtime error field or a platform-assigned class.
+Run transcripts may contain examples of arbitrary errors. They are never a
+source of provider-limit evidence.
 """
 from __future__ import annotations
 
@@ -70,32 +66,6 @@ MAX_EVIDENCE_CHARS = 200_000
 #: Hard character and token ceilings; larger logs are clipped, never injected raw.
 FAILURE_NOTE_MAX_CHARS = 2000
 FAILURE_NOTE_MAX_TOKENS = 500
-
-# Daily/token quota exhaustion. Mapped to ``quota_exhausted`` even when the
-# message does not carry an explicit 429.
-_QUOTA_PATTERNS = (
-    re.compile(r"\bTPD\b"),
-    re.compile(r"\btokens?\s+per\s+day\b", re.IGNORECASE),
-    re.compile(r"\bdaily\s+(?:token|usage)\s+(?:quota|limit|budget)\b",
-               re.IGNORECASE),
-    re.compile(r"\b(?:token|usage|daily)\s+quota\s+"
-               r"(?:exhausted|exceeded|reached|hit)\b", re.IGNORECASE),
-    re.compile(r"\bquota\s+(?:exhausted|exceeded)\b", re.IGNORECASE),
-    re.compile(r"\binsufficient_quota\b", re.IGNORECASE),
-)
-
-# Rate limiting without quota evidence.
-_RATE_LIMIT_PATTERNS = (
-    # A source coordinate, token count or other bare 429 is not an HTTP response.
-    re.compile(
-        r"""(?:\bHTTP(?:/\d+(?:\.\d+)?)?(?:[ \t]+error)?[ \t:]+"""
-        r"""|\bAPI[ \t]+error[ \t:]+"""
-        r"""|(?:\bstatus(?:[_ -]?code)?["']?|["']code["'])[ \t]*[:=][ \t]*["']?)"""
-        r"""429\b(?!\.\d)""", re.IGNORECASE),
-    re.compile(r"\brate[_\s-]?limit(?:ed|ing)?(?![A-Za-z])", re.IGNORECASE),
-    re.compile(r"\btoo\s+many\s+requests\b", re.IGNORECASE),
-    re.compile(r"\bresource[_\s-]?exhausted\b", re.IGNORECASE),
-)
 
 # Transient DNS/connectivity failures. Kept narrow: strong resolver/socket
 # markers only, so ordinary test assertions or agent prose do not relabel a
@@ -159,47 +129,62 @@ def context_packet_failure_class(error: BaseException | None) -> str | None:
     return None
 
 
-TURN_SUCCESS_MARKER = "[anvil] turn_succeeded"
+_QUOTA_CODES = frozenset({
+    "insufficient_quota", "quota_exhausted", "quota_exceeded", "daily_quota_exceeded",
+    "daily_limit_exceeded", "tokens_per_day_exceeded", "tpd_exceeded",
+})
+_RATE_CODES = frozenset({
+    "rate_limit", "rate_limited", "rate_limit_error", "rate_limit_exceeded",
+    "too_many_requests", "resource_exhausted", "429",
+})
 
 
-def _provider_log(log_tail: str | None) -> str:
-    """Exclude multiline tool transcripts and user input from provider evidence."""
-    tail = str(log_tail or "")[-MAX_EVIDENCE_CHARS:]
-    if "[" not in tail:
-        return tail
-    # New daemon logs explicitly distinguish successful turns. Preserve the
-    # legacy [result] usage= line for token accounting and reflection readers.
-    _, marker, tail = tail.replace("\r\n", "\n").rpartition(
-        TURN_SUCCESS_MARKER + "\n[result] usage=")
-    skip = bool(marker)
-    lines = []
-    for line in tail.splitlines():
-        if line.startswith(("[tool_use]", "[tool_result]", "[user]")):
-            skip = True
-        elif line.startswith(("[assistant]", "[result]", "[system]", "[anvil]",
-                              "[stderr]", "[error]")):
-            skip = False
-        if not skip and not line.startswith("[result] usage="):
-            lines.append(line)
-    return "\n".join(lines)
-
-
-def provider_limit_failure(log_tail: str | None,
+def provider_limit_failure(log_tail: str | None = None,
                            structured_evidence: Any = None) -> str | None:
-    """Return the provider-limit class carried by run evidence, if any.
+    """Read only machine error codes. Legacy log_tail is intentionally ignored.
 
-    A quota/TPD signal maps to ``quota_exhausted``; an HTTP 429/rate-limit
-    signal maps to ``rate_limited``. Evidence is only pattern matched, never
-    executed. Returns ``None`` when no provider-limit signal is present, so
-    callers that merely want to *recognize* a quota failure (watchdog, exit-0
-    process exit) do not need to synthesize an ``agent_exit_*`` class.
+    No recursion into message, content, tool results, usage, or serialized JSON.
+    A specific quota code wins over the generic HTTP status.
     """
-    evidence = _evidence_text(_provider_log(log_tail), structured_evidence)
-    if any(pattern.search(evidence) for pattern in _QUOTA_PATTERNS):
+    data = structured_evidence
+    if not isinstance(data, dict) or data.get("is_error") is False:
+        return None
+    error = data.get("error")
+    codes = set()
+    for obj in (data, error):
+        if not isinstance(obj, dict):
+            continue
+        for key in ("status", "status_code", "statusCode", "http_status",
+                    "code", "type", "error_code"):
+            value = obj.get(key)
+            if isinstance(value, (str, int)):
+                codes.add(str(value).lower())
+    if isinstance(error, str):
+        codes.add(error.lower())
+    if codes & _QUOTA_CODES:
         return FAILURE_QUOTA_EXHAUSTED
-    if any(pattern.search(evidence) for pattern in _RATE_LIMIT_PATTERNS):
+    if codes & _RATE_CODES:
         return FAILURE_RATE_LIMITED
     return None
+
+
+def runtime_provider_failure(event: dict) -> str | None:
+    """Only terminal, top-level runtime signals may interrupt the active run."""
+    if event.get("parent_tool_use_id"):
+        return None
+    kind = event.get("type")
+    if kind == "rate_limit_event":
+        info = event.get("rate_limit_info")
+        if isinstance(info, dict) and info.get("status") == "rejected":
+            return FAILURE_RATE_LIMITED
+        return None
+    if kind == "result" and event.get("is_error") is not True:
+        return None
+    if kind == "assistant" and not (event.get("isApiErrorMessage") or event.get("error")):
+        return None
+    if kind not in ("error", "assistant", "result"):
+        return None
+    return provider_limit_failure(structured_evidence=event)
 
 
 def network_outage_failure(log_tail: str | None,
@@ -228,7 +213,7 @@ def classify_failure(exit_code: int | None, *,
     if (explicit and not explicit.startswith("agent_exit_")
             and explicit != "agent_error"):
         return explicit
-    provider_limit = provider_limit_failure(log_tail, structured_evidence)
+    provider_limit = provider_limit_failure(structured_evidence=structured_evidence)
     if provider_limit is not None:
         return provider_limit
     outage = network_outage_failure(log_tail, structured_evidence)

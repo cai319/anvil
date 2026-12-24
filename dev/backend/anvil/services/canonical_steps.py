@@ -164,7 +164,7 @@ def watchdog_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
                     WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id
                       AND c.slice_kind IS NOT 'loop_header'))
         SELECT u.*, w.task_id, r.status AS run_status, r.cycle_key AS run_cycle_key,
-               r.suspend_kind AS run_suspend_kind, r.log_path AS run_log_path,
+               r.suspend_kind AS run_suspend_kind, r.failure_class AS run_failure_class,
                r.recovery_exhausted AS run_recovery_exhausted,
                (SELECT MAX(created_at) FROM activities WHERE run_id=r.id) AS last_act
           FROM running u JOIN workflows w ON w.id=u.workflow_id

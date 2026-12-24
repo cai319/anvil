@@ -87,7 +87,9 @@ class SubagentTrackerMixin:
                 continue
             if block.get("type") == "tool_use":
                 name = str(block.get("name") or "")
-                inp = block.get("input") or {}
+                inp = block.get("input")
+                if not isinstance(inp, dict):
+                    inp = {}
                 if name not in ("Task", "Agent") and "subagent_type" not in inp:
                     continue
                 tool_id = str(block.get("id") or "")
@@ -119,7 +121,14 @@ class SubagentTrackerMixin:
             elif block.get("type") == "tool_result":
                 tool_id = str(block.get("tool_use_id") or "")
                 with r.lock:
+                    # A successful asynchronous launch acknowledges receipt only.
+                    if tool_id in r.background_wait.pending(run_id, generation):
+                        continue
                     info = r.active_subagents.get(tool_id)
+                result = ev.get("tool_use_result")
+                failed = block.get("is_error") or (
+                    isinstance(result, dict) and result.get("status") in ("failed", "stopped"))
+                interrupted = "tool_error" if failed else None
                 if info is None:
                     # 晚到结果：内存已清（turn 结束/进程退出），回查 DB 做 CAS。
                     content = block.get("content")
@@ -130,13 +139,14 @@ class SubagentTrackerMixin:
                     self._late_subagent_result(
                         run_id, tool_id, enforce_subagent_summary(
                             str(content or "")),
-                        generation=generation, session_id=session_id)
+                        generation=generation, session_id=session_id, interrupted=interrupted)
                     continue
                 content = block.get("content")
                 if isinstance(content, list):
                     content = "\n".join(
                         str(x.get("text") or "") for x in content if isinstance(x, dict))
-                info = {**info, "status": "completed", "ended_at": now_iso(),
+                info = {**info, "status": "interrupted" if failed else "completed",
+                        "interrupt_reason": interrupted, "ended_at": now_iso(),
                         "result_summary": enforce_subagent_summary(
                             str(content or "")),
                         "context_available": int(bool(parent_tool_use_id)
@@ -159,9 +169,18 @@ class SubagentTrackerMixin:
         except Exception:  # noqa: BLE001 —— 查询失败按未终态处理
             return False
 
+    def _record_background_result(self, run_id: str, tool_id: str, event: dict,
+                                  generation: int, session_id: str | None) -> None:
+        status = event.get("status")
+        summary = enforce_subagent_summary(str(event.get("summary") or ""))
+        self._late_subagent_result(
+            run_id, tool_id, summary, generation=generation, session_id=session_id,
+            interrupted=None if status == "completed" else f"background_{status}")
+
     def _late_subagent_result(self, run_id: str, tool_id: str, content: str,
                               *, generation: int | None = None,
-                              session_id: str | None = None) -> None:
+                              session_id: str | None = None,
+                              interrupted: str | None = None) -> None:
         """tool_result 晚于内存清理到达：running → completed；interrupted 只补结果。
 
         只接受同一父运行时代次/会话的结果，避免旧会话/旧进程的迟到事件污染新记录。
@@ -175,10 +194,11 @@ class SubagentTrackerMixin:
                     " AND (native_session_id IS NULL OR ? IS NULL OR native_session_id=?)")
                 params = (generation, generation, session_id, session_id)
                 cur = conn.execute(
-                    "UPDATE run_subagents SET status='completed', "
+                    "UPDATE run_subagents SET status=?, interrupt_reason=?, "
                     "ended_at=COALESCE(ended_at, ?), result_summary=?, updated_at=? "
                     "WHERE run_id=? AND tool_use_id=? AND status='running'" + match,
-                    (now, content, now, run_id, tool_id, *params))
+                    ("interrupted" if interrupted else "completed", interrupted,
+                     now, content, now, run_id, tool_id, *params))
                 if cur.rowcount == 0:
                     conn.execute(
                         "UPDATE run_subagents SET "
@@ -195,16 +215,20 @@ class SubagentTrackerMixin:
     def _finish_subagents(self, conn, r: _Role, run_id: str | None,
                           status: str = "interrupted",
                           reason: str = "turn_ended") -> None:
-        """turn 结束：仍 running 的子代理随 turn 终止（不会跨 turn 存活）。"""
+        """End foreground observations while explicitly backgrounded work continues."""
         if not run_id:
             return
+        with r.lock:
+            pending = r.background_wait.pending(run_id, r.proc_generation)
+        exclude = (" AND tool_use_id NOT IN (" + ",".join("?" for _ in pending) + ")"
+                   if pending else "")
         try:
             conn.execute(
                 "UPDATE run_subagents SET status=?, interrupt_reason=?, "
                 "ended_at=COALESCE(ended_at, ?), updated_at=? "
-                "WHERE run_id=? AND status='running'",
+                "WHERE run_id=? AND status='running'" + exclude,
                 (status, None if status == "completed" else reason,
-                 now_iso(), now_iso(), run_id))
+                 now_iso(), now_iso(), run_id, *pending))
             conn.commit()
         except Exception:  # noqa: BLE001
             pass
@@ -283,10 +307,13 @@ class SubagentTrackerMixin:
             roles = list(self._roles.values())
         for r in roles:
             with r.lock:
+                pending = r.background_wait.pending(run_id, r.proc_generation)
                 if r.current_run_id == run_id:
-                    return {
+                    return pending | {
                         tid for tid, info in r.active_subagents.items()
                         if info.get("status") == "running"}
+                if pending and r.proc is not None and r.proc.poll() is None:
+                    return pending
         return set()
 
     def _heal_subagents(self) -> None:

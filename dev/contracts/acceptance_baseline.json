@@ -204,6 +204,8 @@
             "tests/graph/test_process_exit_failure_taxonomy.py::test_process_exit_zero_or_none_quota_is_failed_and_opens_circuit",
             "tests/graph/test_process_exit_failure_taxonomy.py::test_process_exit_zero_exit_ordinary_log_stays_abandoned",
             "tests/graph/test_process_exit_failure_taxonomy.py::test_process_exit_turn_completion_with_quota_text_stays_completed",
+            "tests/graph/test_process_exit_failure_taxonomy.py::test_transcript_cannot_open_provider_circuit",
+            "tests/graph/test_process_exit_failure_taxonomy.py::test_daemon_structured_provider_error_reaches_circuit",
             "tests/graph/test_process_exit_failure_taxonomy.py::test_recovery_does_not_retry_quota_exhausted",
             "tests/graph/test_process_exit_failure_taxonomy.py::test_recovery_does_not_retry_rate_limited",
             "tests/api/test_run_failure_taxonomy_api.py::test_run_detail_exposes_failure_class_and_log_tail_ref"
@@ -231,9 +233,11 @@
           "label": "Watchdog provider-limit classification + step_failure card",
           "kind": "pytest",
           "targets": [
-            "tests/test_step_watchdog.py::test_nudge_limit_prefers_provider_limit_from_run_log",
-            "tests/test_step_watchdog.py::test_wake_budget_limit_prefers_provider_limit_from_run_log",
+            "tests/test_step_watchdog.py::test_nudge_limit_prefers_persisted_provider_class",
+            "tests/test_step_watchdog.py::test_wake_budget_limit_prefers_persisted_provider_class",
             "tests/test_step_watchdog.py::test_stalled_step_without_provider_evidence_escalates_step_failure",
+            "tests/test_step_watchdog.py::test_background_agents_survive_turn_end_and_defer_only_their_idle_run",
+            "tests/test_step_watchdog.py::test_watchdog_reclaims_expired_or_invalid_background_wait",
             "tests/test_acceptance_quota_watchdog.py::test_watchdog_quota_stall_opens_runtime_incident_with_single_card",
             "tests/test_acceptance_quota_watchdog.py::test_watchdog_non_quota_stall_raises_single_nonblocking_step_failure_card"
           ]
@@ -291,7 +295,7 @@
           "kind": "pytest",
           "targets": [
             "tests/test_recovery_phase1.py::test_mention_defers_reusing_running_step_run_without_reply_run",
-            "tests/test_autoheal.py::test_legacy_provider_log_evidence_reclassified_by_unified_recovery",
+            "tests/test_autoheal.py::test_legacy_provider_class_required_for_unified_recovery",
             "tests/test_autoheal.py::test_restart_recovery_skips_step_less_mention_without_message",
             "tests/test_lesson_consolidation_pool.py::test_enforce_pool_skips_noop_audits_for_approved_unrelated_cards",
             "tests/test_weekly_reminders.py::test_due_reminder_defers_when_runtime_capacity_is_reserved",

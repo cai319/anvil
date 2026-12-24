@@ -968,13 +968,7 @@ def apply_escalation_option(
 
 def _refine_failure_class(conn: sqlite3.Connection, wid: str, step: dict,
                           raw_class: str) -> str:
-    """Refine generic/legacy classes with the latest Run evidence.
-
-    Pre-#301 databases stored provider limits as ``agent_error`` /
-    ``agent_exit_*``. Unified recovery reads the persisted Run evidence once
-    and routes those rows through the same provider policy instead of a
-    separate autoheal requeue pass.
-    """
+    """Use the persisted Run class for provider limits, including legacy rows."""
     fc = str(raw_class or "").strip()
     if fc not in ("", "agent_error") and not fc.startswith("agent_exit_"):
         return fc
@@ -995,9 +989,6 @@ def _refine_failure_class(conn: sqlite3.Connection, wid: str, step: dict,
         tail = ""
     evidence_text = "\n".join((str(step.get("summary") or ""),
                               str(run_row.get("failure_message") or ""), tail))
-    evidence = failure_taxonomy.provider_limit_failure(evidence_text)
-    if evidence:
-        return evidence
     outage = failure_taxonomy.network_outage_failure(evidence_text)
     return outage or fc
 
