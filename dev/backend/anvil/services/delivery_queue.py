@@ -1530,6 +1530,7 @@ class DeliveryQueueMixin:
 
         r.busy = True
         r.busy_since = time.time()
+        r.background_wait.bind(item.run_id, r.proc_generation)
         r.current_run_id = item.run_id
         r.current_task_id = item.task_id
         if item.run_id and r.sandbox_instance_id:

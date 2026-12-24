@@ -981,6 +981,18 @@ def _loop_item_aliases(conn: sqlite3.Connection, workflow_id: str,
     return sorted(aliases)
 
 
+def require_unplanned_loop(conn: sqlite3.Connection, workflow_id: str, sid: str) -> None:
+    """Caller holds the workflow lifecycle lock during approval."""
+    canonical = canonical_loop_item_id(conn, workflow_id, sid)
+    aliases = _loop_item_aliases(conn, workflow_id, canonical)
+    marks = ",".join("?" for _ in aliases)
+    for table in ("cycle_split_plans", "cycles"):
+        if conn.execute(
+                f"SELECT 1 FROM {table} WHERE workflow_id=? AND loop_item_id IN ({marks}) LIMIT 1",
+                (workflow_id, *aliases)).fetchone():
+            raise ConflictError(f"{sid}: Split Plan or cycles already exist")
+
+
 def _drop_revised_cycles(conn: sqlite3.Connection, workflow_id: str,
                          loop_item_ids: list[str]) -> None:
     """Replace an earlier plan's Cycles for the same loop, only if untouched."""
@@ -1573,6 +1585,13 @@ def _runtime_loop_identity(
         if raw in (step_id, canonical):
             return canonical, step_id
     return canonical_loop_item_id(conn, workflow_id, raw), raw
+
+
+def preflight_gated_plan(conn: sqlite3.Connection, workflow_id: str, loop_id: str,
+                          cycles: list[dict]) -> None:
+    """Use the publish resolver before creating a human review packet."""
+    canonical, raw = _runtime_loop_identity(conn, workflow_id, loop_id)
+    _runtime_cycle_plan_payload(conn, workflow_id, canonical, cycles, raw_loop_id=raw)
 
 
 def _runtime_cycle_plan_payload(

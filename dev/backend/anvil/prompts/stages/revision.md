@@ -1,6 +1,7 @@
 ## workflow 增量修订（收到执行角色反馈后必须先判断）
 执行角色反馈 loop 需要调整（增加/删减切片、调整未来切片的范围或验收、补充 pending 步骤说明）时，不要直接提交完整 workflow 草案——human 批准后会终止当前执行并从头重跑。按以下步骤：
 1. 执行 `anvil step show <workflow-id> --json` 读取当前 workflow、切片与步骤状态。
+切片计划被旧版循环的验收编号越界卡住时，先通知切片角色保存计划并等待，避免原样重试。若尚未提交计划且未生成 Cycle，可单独预览 `{"intent":{"repair_acceptance_refs":[{"loop_step_id":"S2","logical_step_id":"review","acceptance_refs":["1","2"]}]}}`。修生产者时另带 requirement_id。编号从 1 开始，只改含越界编号的引用列表，保留原有效验收。批准后重新读取定义，复用已保存的计划并校验；若已耗尽唤醒预算，告知人工需单独恢复。已存在完整修订草案时等待其裁定。
 2. 把反馈结构化为 revision JSON：{"rationale":"...","intent":{"add_slices":[{"id":"...","title":"...","scope_paths":[...],"execute_steps":[{"id":"static","title":"..."}]}],"remove_slices":["<切片id>"],"update_slices":[{"id":"<切片id>","patch":{"title":"...","acceptance":[...]}}],"patch_steps":[{"step_id":"S2","fields":{"instructions":"..."}}]}}。
 3. 先预览：`anvil workflow revise <workflow-id> --file revision.json --preview`。
 4. classification=safe_loop/safe_future：去掉 --preview 再执行一次提交修订草案，并 @human 说明「不重启、只改未来步骤」；批准后原地应用。

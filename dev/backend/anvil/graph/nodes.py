@@ -524,7 +524,10 @@ def _continuation_header(conn: sqlite3.Connection, run: dict) -> str:
             items = "；".join(
                 f"{c.get('id')}《{str(c.get('title') or '')[:60]}》{c.get('status')}"
                 for c in wait["children"][:3])
-            if wait["state"] == "delegation":
+            if wait["state"] == "delegation" and not wait["waiting"]:
+                lines.append(f"委派等待已超时或时间异常：{items}。核查负责人进度，"
+                             "无法继续时向 @human 报告，不要重复创建委派。")
+            elif wait["state"] == "delegation":
                 lines.append(
                     f"等待中的委派：{items}。负责人完成后本步骤会被自动唤醒；"
                     "不要重复创建同一委派，也不要空转等待。")
@@ -1515,20 +1518,19 @@ def process_exit_node(state: dict, config) -> dict:
         # failure_class（如 platform_timeout）仍然优先，在上面/下面按失败处理。
         if shutdown_service.is_shutting_down() and not payload_failure:
             return {}
-        # 挂起：若该角色最后 @提及了某个角色（等待响应），则保持 running，等 @回来再 resume。
-        if _waiting_for_reply(
-                conn, run.get("task_id"), run["role_slug"],
-                slice_key=run.get("cycle_key")):
-            return {}
-        # §7.4：退出但未 submit 永不 completed；非零→failed，否则 abandoned。
-        # 失败分类（P0-4）：优先用泵入的分类（如 platform_timeout），否则按退出码归因。
+        # A verified provider error is terminal even for CLIs exiting 0 or
+        # waiting for a reply. Never promote an example from the transcript.
         explicit = str(payload_failure) if payload_failure else None
-        # #301/P3: always read the bounded log tail on a terminal exit, not only
-        # for a non-zero code. A provider quota/TPD failure frequently ends the
-        # CLI with exit 0 (or None) after the provider refuses the request; the
-        # evidence is in the log, not the exit code.
-        log_tail = runs_service.read_log_tail_text(run.get("log_path"))
-        if exit_code not in (None, 0):
+        provider = explicit in failure_taxonomy.PROVIDER_LIMIT_FAILURE_CLASSES
+        if not provider and (not explicit or explicit.startswith("agent_exit_")
+                             or explicit == "agent_error"):
+            provider = bool(failure_taxonomy.provider_limit_failure(
+                structured_evidence=payload.get("failure_evidence")))
+        if not provider and _waiting_for_reply(
+                conn, run.get("task_id"), run["role_slug"], run.get("cycle_key")):
+            return {}
+        log_tail = "" if provider else runs_service.read_log_tail_text(run.get("log_path"))
+        if provider or exit_code not in (None, 0):
             # 失败分类（#301）：显式分类优先；否则用运行时输出/日志尾部证据
             # 归一化 quota/rate-limit，未知证据仍按 agent_exit_<code>。
             failure_class = failure_taxonomy.classify_failure(
@@ -1547,17 +1549,9 @@ def process_exit_node(state: dict, config) -> dict:
             # 任务 run 仍遵守「未 submit 永不 completed」的旧契约。
             turn_completion = str(
                 run.get("completion_policy") or "submit") == "turn"
-            # P3: a zero/None exit can still be a provider limit. Only fail when
-            # the evidence proves it and this is not a successful turn
-            # completion; otherwise keep the legacy completed/abandoned outcome.
-            provider_limit = (None if turn_completion else
-                              failure_taxonomy.provider_limit_failure(
-                                  log_tail,
-                                  payload.get("failure_evidence")))
-            outage_limit = (None if (turn_completion or provider_limit) else
-                            failure_taxonomy.network_outage_failure(
-                                log_tail, payload.get("failure_evidence")))
-            classified_zero = provider_limit or outage_limit
+            classified_zero = (None if turn_completion else
+                               failure_taxonomy.network_outage_failure(
+                                   log_tail, payload.get("failure_evidence")))
             if classified_zero is not None:
                 log_tail_ref = failure_taxonomy.build_log_tail_reference(
                     run_id, run.get("log_path"))

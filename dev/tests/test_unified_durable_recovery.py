@@ -245,7 +245,7 @@ def test_autoheal_no_longer_requeues_provider_steps(env):
     assert _row(conn, wid)["status"] == "pending"
 
 
-def test_legacy_provider_log_evidence_flows_through_unified_recovery(
+def test_unified_recovery_ignores_legacy_provider_text(
         env, tmp_path):
     conn = env
     now = now_iso()
@@ -267,7 +267,7 @@ def test_legacy_provider_log_evidence_flows_through_unified_recovery(
     assert report["retried"] == [f"{wid}:{STEP}"]
     step = _row(conn, wid)
     assert step["status"] == "pending"
-    assert step["failure_reason"] == "quota_exhausted"
+    assert step["failure_reason"] == "agent_error"
     assert step["recovery_count"] == 1
 
 

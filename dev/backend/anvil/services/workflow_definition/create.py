@@ -295,6 +295,12 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                     conn, task_id=task_id, source="workflow_create",
                     failed=True)
             raise
+    if enforce_evidence_contracts:
+        from .. import clarification
+        from .validate import _expand_risk_controls
+        brief = clarification.confirmed_brief(conn, task_id)
+        if brief and brief.get("risk_review_version") == 1:
+            _expand_risk_controls(definition, brief["risks"])
     source_definition = copy.deepcopy(definition)
     reject_legacy_cycle_sources(definition)
     definition = normalize_definition(conn, definition)

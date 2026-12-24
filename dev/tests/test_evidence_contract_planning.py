@@ -928,3 +928,26 @@ def test_missing_verification_reports_real_dependencies_and_requirement_ids(conn
     tree["steps"][1]["verification_contract"] = _verify_contract(
         required_evidence_refs=[{"step_id": "S1", "requirement_id": "proof7"}])
     assert _draft(conn, tree)["status"] == "pending"
+
+
+@pytest.mark.parametrize("ref", ["2", 2])
+def test_numeric_refs_are_local_at_draft_and_approval(conn, monkeypatch, ref):
+    from anvil.services import evidence_contract
+    from anvil.util import jdumps, new_id, now_iso
+    monkeypatch.setattr(evidence_contract, "_confirmed_brief",
+                        lambda *_: {"acceptance": ["登录可用", "验证通过"]})
+    tree = _flat_tree(
+        producer_contract=_producer_contract(requirement={"acceptance_refs": ["登录可用", ref]}),
+        verify_contract=_verify_contract(acceptance_refs=[ref]))
+    with pytest.raises(ConflictError, match="invalid_requirement_acceptance_ref"):
+        _draft(conn, tree)
+    tree["steps"][0]["evidence_contract"]["requirements"][0]["acceptance_refs"] = ["验证通过"]
+    did = new_id()
+    conn.execute(
+        "INSERT INTO board_drafts (id,goal,tree_json,status,created_by,created_at,source_task,kind) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (did, "g", jdumps(tree), "pending", "human", now_iso(), "T1", "workflow"))
+    conn.commit()
+    with pytest.raises(ConflictError, match="invalid_verification_acceptance_ref"):
+        board.approve(conn, [did], by="human")
+    assert board.get_draft(conn, did)["status"] == "pending"

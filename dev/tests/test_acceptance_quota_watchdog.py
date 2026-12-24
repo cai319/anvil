@@ -4,9 +4,8 @@ The exit-0/None path is pinned in
 ``tests/graph/test_process_exit_failure_taxonomy.py``. These tests cover the
 other producer of terminal step failures: the stalled-step watchdog.
 
-* a provider quota/TPD log class wins over ``step_stalled``, opens the runtime
-  quota incident/circuit, raises exactly one escalation card, and is not
-  auto-retried;
+* a persisted provider failure class wins over ``step_stalled``, opens the runtime
+  quota incident/circuit, raises one escalation card and schedules backoff;
 * a non-quota stall raises one non-blocking ``step_failure`` card and does not
   open a quota incident.
 """
@@ -102,6 +101,7 @@ def test_watchdog_quota_stall_opens_runtime_incident_with_single_card(env):
     log_path.write_text(
         "[assistant] 429 Too Many Requests: daily token quota exhausted (TPD)\n",
         encoding="utf-8")
+    conn.execute("UPDATE runs SET failure_class='quota_exhausted' WHERE id='R-WATCH'")
     conn.execute(
         "UPDATE workflow_steps SET nudge_count=3, recovery_count=0 "
         "WHERE workflow_id=?", (wid,))

@@ -149,7 +149,7 @@ def watchdog_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     A matching Slice shadows the old Step even when the Slice stopped running.
     Keep orphaned units for requeue and retain canonical-first dispatch order.
     """
-    fields = ("workflow_id, role_slug, failure_reason, run_id, last_nudge_at, "
+    fields = ("workflow_id, slice_kind, role_slug, failure_reason, run_id, last_nudge_at, "
               "nudge_count, recovery_count, started_at")
     return conn.execute(f"""
         WITH running AS (
@@ -164,7 +164,7 @@ def watchdog_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
                     WHERE c.workflow_id=s.workflow_id AND c.slice_id=s.step_id
                       AND c.slice_kind IS NOT 'loop_header'))
         SELECT u.*, w.task_id, r.status AS run_status, r.cycle_key AS run_cycle_key,
-               r.suspend_kind AS run_suspend_kind, r.log_path AS run_log_path,
+               r.suspend_kind AS run_suspend_kind, r.failure_class AS run_failure_class,
                r.recovery_exhausted AS run_recovery_exhausted,
                (SELECT MAX(created_at) FROM activities WHERE run_id=r.id) AS last_act
           FROM running u JOIN workflows w ON w.id=u.workflow_id

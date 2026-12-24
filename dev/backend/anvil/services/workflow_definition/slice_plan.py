@@ -11,7 +11,7 @@ from ...workflow_limits import UNLIMITED_REWORK
 from .. import definition_contract, leases, reviews, workflow_state
 from ..workflow_common import (
     _assert_current_run, _assert_delegations_done, _step_activity,
-    get_workflow, workflow_lifecycle_lock,
+    get_workflow, split_waiting_for_approval, workflow_lifecycle_lock,
 )
 from ..workflow_review import (
     _finalize_if_done,
@@ -866,6 +866,8 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         if evidence_contract.tree_has_contract_fields(consumer):
             cycle_split_plan.validate_runtime_materials(
                 definition, consumer["id"], cycles)
+            if step.get("gate") and cycles:
+                cycle_split_plan.preflight_gated_plan(conn, wf["id"], consumer["id"], cycles)
     stored: dict = {
         "schema_version": 2,
         "rationale": str(plan.get("rationale") or "").strip() or None,
@@ -975,11 +977,7 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
         # workflow/修订草案待审时，禁止继续按旧 loop 展开切片；等待审批结果。
-        pending = conn.execute(
-            "SELECT 1 FROM board_drafts WHERE source_task=? "
-            "AND kind IN ('workflow','workflow_revision') "
-            "AND status='pending' LIMIT 1", (wf["task_id"],)).fetchone()
-        if pending:
+        if split_waiting_for_approval(conn, wf["task_id"]):
             raise ConflictError(
                 "a workflow draft or revision is pending approval; wait for it before "
                 "submitting the slice plan (loop roles are owned by the planner)")

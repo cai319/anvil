@@ -43,13 +43,17 @@
    - **1 角色且非 plan_first**：直接唤醒执行；
    - **多角色**：Cindy 设计 workflow，草案进入收件箱；
 5. 首次由 Cindy 规划的任务会先进入**澄清**：Cindy 分轮提问，human 在任务会话顶部的
-   简报卡确认或跳过后，才创建 workflow 草案。`clarification_status=in_progress|stale`
+   简报卡确认后，才创建 workflow 草案。轻量和标准任务也可跳过。`clarification_status=in_progress|stale`
    时，workflow / workflow_revision 草案、直接执行 run、`task claim`、`task submit`
    与 planner 启动均返回 409；`plan_first=1` 且 `todo` 的任务 claim 还要求简报已
    `confirmed`/`skipped`（只作用于 `todo`，不追溯存量任务）；
 6. 若出现角色建议，先在收件箱批准或驳回；存在 pending 角色建议时 workflow 审批被锁定。
    `authorize` 建议批准后由 planner 创建/绑定角色，绑定完成后才放行；
 7. 人类批准 workflow 草案后，步骤按依赖自动执行；最终由人类评审。
+
+**严格任务如何确认**  请在 Cindy 的问题卡中逐项确认约束、风险和验收标准。每题可以选答案，也可以在题内补充文字。检查三项结论都已写进简报。普通聊天、批量接受开放问题和旧一轮澄清的答案不能替代本次答复。缺项时在会话中请 Cindy 补问，保留已经答过的内容。
+
+**如何评审风险**  对于长任务，明确时间和费用边界、每个工作单元的合格标准、耗尽配额或长时间无进展时的处理。若决定不设上限，也应当明确记录。工作流审批时逐条检查哪个步骤负责、何时触发、会采取什么行动、如何核实和还会留下什么风险。系统检查字段和落点，人工判断措施是否足够。[查看排查方法](troubleshooting.md#strict-risk-review)。
 
 > 规划期间（Cindy 正在澄清、出草案或已有待审草案）不要直接「指派并执行」；等简报与草案
 > 批准或驳回后再操作，否则会绕过意图确认或 planner 已生成的 Roster/步骤设计。

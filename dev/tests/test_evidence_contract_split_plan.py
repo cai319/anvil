@@ -760,8 +760,8 @@ def test_cycle_can_refine_deliverable_without_restating_requirement(conn):
     assert contract["lineage"]["refined_requirement_ids"] == ["E1"]
 
 
-def test_template_v2_loop_body_contract_is_inherited_by_cycle_slice(conn):
-    tree = {
+def _loop_template():
+    return {
         "schema_version": 2,
         "meeple_slots": [
             {"meeple_key": "meeple_impl", "label": "实现者"},
@@ -801,7 +801,10 @@ def test_template_v2_loop_body_contract_is_inherited_by_cycle_slice(conn):
             },
         ],
     }
-    wf = wf_service.create_workflow(conn, "T1", tree)
+
+
+def test_template_v2_loop_body_contract_is_inherited_by_cycle_slice(conn):
+    wf = wf_service.create_workflow(conn, "T1", _loop_template())
     plan = _plan({
         "cycle_key": "C1", "title": "C1",
         "delivers": ["d"], "acceptance": ["a"],
@@ -891,3 +894,121 @@ def test_contract_projection_reads_once_and_rejects_late_digest_conflict(conn):
     with pytest.raises(ConflictError, match="immutable.*pay.*verify"):
         plan_service._runtime_contract_projection_updates(conn, wid, lid, plan)
     assert conn.total_changes == before
+
+
+def _legacy_bad_loop(conn):
+    wid = _workflow_with_body_contracts(conn)
+    definition = wf_service.get_workflow(conn, wid)["definition"]
+    body = definition["steps"][1]["loop"]["body"]
+    body[1]["verification_contract"]["acceptance_refs"] = ["1", "2"]
+    conn.execute("UPDATE workflows SET definition_json=?, definition_hash=? WHERE id=?",
+                 (json.dumps(definition), definition_hash(definition), wid))
+    conn.commit()
+    return wid
+
+
+def _ref_repair():
+    return {"repair_acceptance_refs": [
+        {"loop_step_id": "deliver", "logical_step_id": "verify",
+         "acceptance_refs": ["1"]}]}
+
+
+def test_pre_split_repair_requires_approval_and_preserves_execution(conn):
+    from anvil.services import board
+    from tests.conftest import advance_workflow
+
+    wid = _legacy_bad_loop(conn)
+    before = wf_service.get_workflow(conn, wid)
+    intent = _ref_repair()
+    assert wf_service.preview_revision(conn, wid, intent)["safe"]
+    with pytest.raises(ConflictError, match="human approval"):
+        wf_service.apply_revision(conn, wid, intent)
+    draft = board.create_revision_draft(conn, wid, intent, "修正越界引用", "lead")
+    assert wf_service.get_workflow(conn, wid)["definition"] == before["definition"]
+    board.approve(conn, [draft["id"]], by="human")
+    after = wf_service.get_workflow(conn, wid)
+    assert after["execution_no"] == before["execution_no"]
+    assert after["definition_hash"] != before["definition_hash"]
+    assert after["approved_revision_id"] != before["approved_revision_id"]
+    revision = conn.execute(
+        "SELECT * FROM workflow_revisions WHERE revision_id=?",
+        (after["approved_revision_id"],)).fetchone()
+    assert revision["definition_hash"] == after["definition_hash"]
+    assert json.loads(revision["evidence_coverage_matrix_json"])["ok"]
+    assert not wf_service.preview_revision(conn, wid, intent)["safe"]
+    assert advance_workflow(conn, after) == ["P1"]
+    wf_service.apply_slice_plan(conn, wid, "P1", "lead", {"cycles": _runtime_cycles()})
+    assert _slice_row(conn, wid, "auth", "verify")
+
+
+def test_pre_split_repair_is_narrow_and_rechecks_at_approval(conn):
+    from anvil.services import board
+    wid = _legacy_bad_loop(conn)
+    intent = _ref_repair()
+    for extra in ({"role": "other"}, {"acceptance_refs": ["9"]},
+                  {"logical_step_id": "not-here"}):
+        attempt = {"repair_acceptance_refs": [{**intent["repair_acceptance_refs"][0], **extra}]}
+        assert not wf_service.preview_revision(conn, wid, attempt)["safe"]
+    assert not wf_service.preview_revision(conn, wid, {**intent, "patch_steps": []})["safe"]
+    draft = board.create_revision_draft(conn, wid, intent, "修正引用", "lead")
+    conn.execute("UPDATE workflow_steps SET status='approved' WHERE workflow_id=? AND step_id='P1'", (wid,))
+    conn.commit()
+    with pytest.raises(ConflictError):
+        board.approve(conn, [draft["id"]], by="human")
+    assert board.get_draft(conn, draft["id"])["status"] == "pending"
+
+
+def test_gated_plan_checks_local_bounds_before_human_review(conn):
+    from tests.conftest import advance_workflow
+    wid = _workflow_with_body_contracts(conn)
+    conn.execute("UPDATE workflow_steps SET gate=1 WHERE workflow_id=? AND step_id='P1'", (wid,))
+    conn.commit()
+    assert advance_workflow(conn, wf_service.get_workflow(conn, wid)) == ["P1"]
+    cycles = _runtime_cycles()
+    cycles[0]["logical_steps"][0]["evidence_contract"]["requirements"][0]["acceptance_refs"].append("3")
+    with pytest.raises(ConflictError, match="invalid_acceptance_ref"):
+        wf_service.apply_slice_plan(conn, wid, "P1", "lead", {"cycles": cycles})
+    row = conn.execute("SELECT status,plan_json FROM workflow_steps WHERE workflow_id=? AND step_id='P1'",
+                       (wid,)).fetchone()
+    assert row["status"] == "running" and not row["plan_json"]
+    assert not plan_service.list_split_plans(conn, wid)
+
+
+def test_mixed_refs_rejected_at_template_draft_even_if_brief_is_longer(conn):
+    from anvil.services import board
+    tree = _loop_template()
+    producer, verify = tree["steps"][1]["loop"]["body"]
+    producer["acceptance"].append("交付齐全")
+    producer["evidence_contract"]["requirements"][0]["acceptance_refs"] = [
+        "1", "2", "3", "复核完成"]
+    verify["acceptance"] = ["验证通过", "复核完成"]
+    verify["verification_contract"]["acceptance_refs"] = ["1", "2", "3", "验证通过"]
+    brief = {"weight": "light", "acceptance": producer["acceptance"]}
+    conn.execute("UPDATE tasks SET clarification_status='confirmed', intent_brief_json=?",
+                 (json.dumps(brief),))
+    with pytest.raises(ConflictError, match=r"invalid_verification_acceptance_ref.*S2.L1_verify"):
+        board.validate_draft(conn, kind="workflow", source_task="T1",
+                             created_by="agent:cindy", tree=tree)
+
+
+def test_pre_split_producer_repair_keeps_template_and_execution_in_sync(conn):
+    from anvil.services import board
+    wf = wf_service.create_workflow(conn, "T1", _loop_template())
+    definition = wf["definition"]
+    for layer in [definition, definition["logical_definition"]]:
+        req = layer["steps"][1]["loop"]["body"][0]["evidence_contract"]["requirements"][0]
+        req["acceptance_refs"].append("3")
+    conn.execute("UPDATE workflows SET definition_json=?, definition_hash=? WHERE id=?",
+                 (json.dumps(definition), definition_hash(definition), wf["id"]))
+    conn.commit()
+    patch = {"loop_step_id": "S2", "logical_step_id": "L1_impl",
+             "requirement_id": "E1", "acceptance_refs": ["2"]}
+    intent = {"repair_acceptance_refs": [patch]}
+    assert not wf_service.preview_revision(conn, wf["id"], intent)["safe"]
+    patch["acceptance_refs"] = ["1", "2"]
+    draft = board.create_revision_draft(conn, wf["id"], intent, "校正证据编号", "lead")
+    board.approve(conn, [draft["id"]])
+    current = wf_service.get_workflow(conn, wf["id"])["definition"]
+    for layer in [current, current["logical_definition"]]:
+        req = layer["steps"][1]["loop"]["body"][0]["evidence_contract"]["requirements"][0]
+        assert req["acceptance_refs"] == ["1", "2"]

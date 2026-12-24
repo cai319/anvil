@@ -114,6 +114,23 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             self._idle_thread = thread
             thread.start()
 
+    def waiting_for_background_agents(self, role: str, run_id: str) -> bool:
+        r = self._roles.get(role)
+        if not r or not run_id or r.current_run_id not in (None, run_id):
+            return False
+        proc = r.proc
+        state = r.background_wait.watchdog_state(run_id, r.proc_generation)
+        if state == "waiting":
+            try:
+                if not proc or proc.poll() is not None:
+                    state = "process_exited"
+                elif r.proc is not proc or r.current_run_id not in (None, run_id):
+                    state = "owner_changed"
+            except OSError:
+                state = "probe_unknown"
+        r.background_wait.report(role, run_id, state)
+        return state == "waiting"
+
     def _role(self, role: str) -> _Role:
         with self._guard:
             r = self._roles.get(role)

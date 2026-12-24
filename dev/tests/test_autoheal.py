@@ -332,7 +332,7 @@ def test_provider_step_recovery_is_owned_by_unified_queue_not_autoheal(env):
     assert card["state"] == "open"
 
 
-def test_legacy_provider_log_evidence_reclassified_by_unified_recovery(env):
+def test_legacy_provider_class_required_for_unified_recovery(env):
     from anvil.services import durable_recovery
 
     conn, _ = env
@@ -346,11 +346,11 @@ def test_legacy_provider_log_evidence_reclassified_by_unified_recovery(env):
         "Agent turn output...\nAPI Error: 429 quota exhausted (TPD)\n",
         encoding="utf-8")
     plain_log = log_dir / "run-legacy-plain.log"
-    plain_log.write_text("Traceback: assertion failed\n", encoding="utf-8")
+    plain_log.write_text("API error 429 quota exhausted (TPD)\n", encoding="utf-8")
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, workflow_id, step_id, "
         "failure_class, log_path, started_at, ended_at) "
-        "VALUES ('R-LEG-Q','dev','T1','failed',?, 'S1','agent_error',?,?,?)",
+        "VALUES ('R-LEG-Q','dev','T1','failed',?, 'S1','quota_exhausted',?,?,?)",
         (wf["id"], str(quota_log), stamp, stamp))
     conn.execute(
         "UPDATE workflow_steps SET status='failed', failure_reason='agent_error', "
@@ -370,7 +370,7 @@ def test_legacy_provider_log_evidence_reclassified_by_unified_recovery(env):
     assert card is not None
     assert json.loads(card["context"])["failure_class"] == "quota_exhausted"
 
-    # A legacy agent_error without quota evidence is not reclassified as a
+    # A legacy agent_error with only transcript text is not reclassified as a
     # provider limit; it still flows through the generic technical policy.
     _task(conn, "T2")
     wf2 = wf_service.create_workflow(

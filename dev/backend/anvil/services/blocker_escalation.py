@@ -146,9 +146,6 @@ def normalize_fingerprint(reason: str | None,
         return "budget"
     if re.search(r"\bfrozen\b|\bfreeze\b|冻结", text, re.I):
         return "freeze"
-    if (re.search(r"quota|\bTPD\b|429|rate[_\s-]?limit|too many requests",
-                  text, re.I)):
-        return "provider_limit"
     if re.search(r"permission|forbidden|denied|\b403\b", text, re.I):
         return "permission_denied"
     if _PLATFORM_REASON_RE.search(text):

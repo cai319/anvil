@@ -182,14 +182,18 @@ async def test_missing_dimension_rejected_and_legacy_coverage_unmeasurable(
     assert legacy["ledger"]["coverage"] == legacy["coverage"]
     assert legacy["ledger"]["coverage_warnings"] == []
     assert legacy["ledger"]["covered_dimensions"] == []
-    assert [r["code"] for r in legacy["gate"]["reasons"]] == [
-        "unaccepted_questions"]
+    assert legacy["gate"]["reasons"][0]["code"] == "strict_answers_required"
+    rejected = await client.post(
+        f"{API}/tasks/{legacy_tid}/clarification/confirm",
+        headers=human_headers(), json={"accept_open": True})
+    assert rejected.status_code == 422
+    assert not (await _clarification(client, legacy_tid))["questions"]["accepted"]
 
     # Confirmation atomically records explicit human acceptance; the model's
     # [已接受] prefix never counted as acceptance.
     confirmed = await client.post(
         f"{API}/tasks/{legacy_tid}/clarification/confirm",
-        headers=human_headers(), json={"accept_open": True})
+        headers=human_headers(), json={"weight": "standard", "accept_open": True})
     assert confirmed.status_code == 200, confirmed.text
     result = confirmed.json()["clarification"]
     assert result["status"] == "confirmed"

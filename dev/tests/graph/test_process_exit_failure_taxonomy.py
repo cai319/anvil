@@ -38,7 +38,8 @@ def test_process_exit_quota_evidence_is_canonical(tmp_path, monkeypatch):
     env = make_env(tmp_path, monkeypatch)
     rid, path = _running_run(
         env, "[assistant] 429 Too Many Requests: daily token quota exhausted (TPD)")
-    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": 1})
+    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": 1,
+        "failure_evidence": {"error": {"code": "insufficient_quota"}}})
     run = _get(env, rid)
     assert run["status"] == "failed"
     assert run["failure_class"] == "quota_exhausted"
@@ -50,11 +51,11 @@ def test_process_exit_quota_evidence_is_canonical(tmp_path, monkeypatch):
     assert ref["url"] == f"/runs/{rid}/log"
 
 
-def test_process_exit_plain_429_is_rate_limited(tmp_path, monkeypatch):
+def test_process_exit_quoted_429_is_not_a_provider_error(tmp_path, monkeypatch):
     env = make_env(tmp_path, monkeypatch)
     rid, _path = _running_run(env, "[assistant] HTTP 429 Too Many Requests")
     env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": 1})
-    assert _get(env, rid)["failure_class"] == "rate_limited"
+    assert _get(env, rid)["failure_class"] == "agent_exit_1"
 
 
 def test_process_exit_ordinary_failure_keeps_agent_exit_1(tmp_path, monkeypatch):
@@ -68,7 +69,8 @@ def test_process_exit_refines_generic_agent_exit_process(tmp_path, monkeypatch):
     env = make_env(tmp_path, monkeypatch)
     rid, _path = _running_run(env, "[assistant] 429 rate_limit exceeded")
     env["orch"].pump(env["db_path"], rid, "process_exit",
-                     {"exit_code": 1, "failure_class": "agent_exit_process"})
+                     {"exit_code": 1, "failure_class": "agent_exit_process",
+                      "failure_evidence": {"status": 429}})
     assert _get(env, rid)["failure_class"] == "rate_limited"
 
 
@@ -93,7 +95,8 @@ def test_process_exit_zero_or_none_quota_is_failed_and_opens_circuit(
     rid, path = _start_task_run_with_log(
         env, "[assistant] 429 Too Many Requests: daily token quota exhausted (TPD)")
 
-    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": exit_code})
+    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": exit_code,
+        "failure_evidence": {"status": 429, "error": {"type": "insufficient_quota"}}})
 
     run = _get(env, rid)
     assert run["status"] == "failed"
@@ -179,3 +182,58 @@ def test_recovery_does_not_retry_rate_limited(tmp_path, monkeypatch):
     assert rows[0]["recovery_exhausted"] == 1
     assert any('"failure_class": "rate_limited"' in e["payload_json"]
                for e in events)
+
+
+@pytest.mark.parametrize("exit_code,expected", [(0, "abandoned"), (1, "failed")])
+def test_transcript_cannot_open_provider_circuit(tmp_path, monkeypatch, exit_code, expected):
+    from anvil.services import runtime_quota
+
+    env = make_env(tmp_path, monkeypatch)
+    rid, _ = _start_task_run_with_log(
+        env, '[assistant] API Error: 429 Too Many Requests\n'
+             '{"error":{"status":429,"type":"insufficient_quota"}}\n'
+             '[error] quota exhausted (TPD)')
+    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": exit_code})
+    run = _get(env, rid)
+    assert run["status"] == expected
+    assert run["failure_class"] in (None, "agent_exit_1")
+    conn = open_conn(env["db_path"])
+    try:
+        assert runtime_quota.get_incident(conn, "claude-code") is None
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("event,expected", [
+    ({"type": "result", "is_error": True, "error": {"status": 429}}, "rate_limited"),
+    ({"type": "assistant", "error": "rate_limit", "message": {"content": []}},
+     "rate_limited"),
+    ({"type": "error", "error": {"type": "insufficient_quota"}}, "quota_exhausted"),
+])
+def test_daemon_structured_provider_error_reaches_circuit(tmp_path, monkeypatch, event, expected):
+    import json
+    from functools import partial
+    from unittest.mock import Mock
+    from anvil.main import _pump_role_exit
+    from anvil.services import runtime_quota
+    from anvil.services.daemon import DaemonManager
+
+    env = make_env(tmp_path, monkeypatch)
+    rid, _ = _start_task_run_with_log(env, "[assistant] normal message")
+    run = _get(env, rid)
+    mgr = DaemonManager(env["db_path"], enabled=False)
+    mgr.on_exit = partial(_pump_role_exit, env["db_path"], env["orch"])
+    role = mgr._role(run["role_slug"])
+    role.current_run_id = rid
+    role.current_task_id = run["task_id"]
+    proc = role.proc = Mock(pid=1234567)
+    proc.poll.return_value = 0
+    proc.stdout = [json.dumps(event).encode()]
+    mgr._reader_loop(role)
+    assert _get(env, rid)["failure_class"] == expected
+    conn = open_conn(env["db_path"])
+    try:
+        incident = runtime_quota.get_incident(conn, "claude-code")
+        assert incident and incident["failure_class"] == expected
+    finally:
+        conn.close()

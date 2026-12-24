@@ -238,3 +238,24 @@ def test_rollback_flag_restores_legacy_recovery_behaviour(env, monkeypatch):
     assert step["status"] == "pending"
     assert step["recovery_count"] == 3
     assert _todos(conn) == []
+
+
+def test_idle_split_planner_waits_for_revision_without_spending_wakes(env):
+    import json
+    conn, sched, orch, wid = env
+    conn.execute("UPDATE workflow_steps SET slice_kind='split_plan', recovery_count=2 "
+                 "WHERE workflow_id=?", (wid,))
+    conn.execute("UPDATE workflow_slices SET slice_kind='split_plan', recovery_count=2 "
+                 "WHERE workflow_id=?", (wid,))
+    tree = {"base_workflow_id": wid, "intent": {"repair_acceptance_refs": []}}
+    conn.execute("INSERT INTO board_drafts (id,goal,tree_json,status,created_by,created_at,source_task,kind) "
+                 "VALUES ('D','fix',?,'pending','human',?,'T1','workflow_revision')",
+                 (json.dumps(tree), now_iso()))
+    conn.commit()
+    sched._nudge_stalled(conn)
+    assert _step(conn, wid)["status"] == "running"
+    assert not orch.pumped and not _todos(conn)
+    conn.execute("UPDATE board_drafts SET status='rejected' WHERE id='D'")
+    conn.commit()
+    sched._nudge_stalled(conn)
+    assert _step(conn, wid)["status"] == "failed"

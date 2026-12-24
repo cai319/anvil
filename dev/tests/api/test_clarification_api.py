@@ -1056,7 +1056,7 @@ _DIMENSION_MARKER = (
     "]}\n```")
 
 
-async def test_strict_task_coverage_warnings_are_visible_and_non_blocking(
+async def test_strict_task_coverage_gaps_block_confirmation(
         client, seeded):
     tid = await _create_task(client, "T-COVER-STRICT")
     await _dispatch(client, tid)
@@ -1095,12 +1095,13 @@ async def test_strict_task_coverage_warnings_are_visible_and_non_blocking(
         "constraints", "risks", "acceptance"]
     assert ledger["summary"]["coverage"] == state["coverage"]
 
-    # 警告只提示：确认仍然成功。
+    assert not state["gate"]["can_confirm"]
+    assert not state["can_skip"]
     confirmed = await client.post(
         f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
         json={"accept_open": True})
-    assert confirmed.status_code == 200, confirmed.text
-    assert confirmed.json()["clarification"]["status"] == "confirmed"
+    assert confirmed.status_code == 422, confirmed.text
+    assert "结构化" in confirmed.text
 
 
 async def test_non_strict_task_has_no_coverage_warning(client, seeded):

@@ -12,7 +12,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .. import config, run_status
-from ..util import ConflictError, jdumps, new_id, now_iso
+from ..util import ConflictError, jdumps, new_id, now_iso, seconds_since
 from . import context_router, ledger, roles as roles_service
 from . import runs as runs_service
 from . import sandbox as sandbox_service
@@ -506,6 +506,25 @@ def _promote_open_returns(conn: sqlite3.Connection) -> None:
             status = "no_return"
         _notify_dispatch_completed(conn, d, d["target_task_id"], summary, status, reason)
         conn.commit()
+
+
+def pending_return(conn: sqlite3.Connection, run_id: str) -> dict | None:
+    """Only an actionable return to this exact attempt can suppress a nudge."""
+    limit = max(0, config.DISPATCH_RETURN_MAX_ATTEMPTS)
+    now = datetime.now(timezone.utc)
+    for row in conn.execute(
+            "SELECT id, target_task_id, target_role, status, attempts, "
+            "COALESCE(updated_at, created_at) AS since FROM task_dispatches "
+            "WHERE return_run_id=? AND status IN ('return_ready','returning')",
+            (run_id,)):
+        # The resolver charges an attempt before it starts delivery.
+        attempts = int(row["attempts"] or 0)
+        if attempts > limit or (attempts == limit and row["status"] != "returning"):
+            continue
+        age = seconds_since(row["since"], now=now)
+        if limit and age is not None and 0 <= age < config.DISPATCH_RETURN_WAIT_SECONDS:
+            return dict(row)
+    return None
 
 
 def resolve_dispatch_returns(conn: sqlite3.Connection, pump,

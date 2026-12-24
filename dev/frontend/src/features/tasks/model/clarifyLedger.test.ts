@@ -118,7 +118,7 @@ describe("ClarificationScopeControls", () => {
       }));
     expect(html).toContain("尚未就结构化问题确认：约束");
     expect(html).toContain("尚未就结构化问题确认：风险");
-    expect(html).toContain("不阻塞确认");
+    expect(html).toContain("逐项答复并写入简报");
     expect(html).not.toContain("未覆盖");
     expect(html).not.toContain("简报缺少");
   });

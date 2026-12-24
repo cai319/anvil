@@ -611,11 +611,11 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 ### Q22. 创建 workflow 草案 / claim / submit / 规划返回 409 / Cindy 一直停在澄清
 
 - 查 `tasks.clarification_status`：
-  - `in_progress`：澄清进行中；在任务会话顶部的简报卡确认或跳过，才允许创建
+  - `in_progress`：澄清进行中；在任务会话顶部确认简报。轻量和标准任务可跳过。完成后才允许创建
     workflow / workflow_revision 草案，也才允许 `task claim` / `task submit` /
     启动 planner（v1.87.7 起 service 层统一拒绝并返回 409，错误信息含任务 id 与状态）。
   - `stale`：确认后任务定义又发生材料性变更（标题/描述/验收/scope/repo/type/
-    base_branch）；重新确认或跳过。
+    base_branch）。重新确认，轻量和标准任务也可以跳过。
   - `confirmed` / `skipped`：门禁已放行；检查是否还有 pending 角色建议、planner run、
     pending planning draft 或 running workflow（`planning_conflict`）。
 - `plan_first=1` 且任务在 `todo` 时，`task claim` 还要求简报已 `confirmed`/`skipped`；
@@ -725,10 +725,22 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 
 ### Q29. 429/TPD 配额失败后步骤停住，收件箱有哪些提示
 
-- v1.87.1 起，若进程退出码为 `0`/`None` 或看门狗判定停滞，日志命中
-  `429/TPD/quota` 仍会分类为 `quota_exhausted` / `rate_limited`，并打开运行时
-  配额熔断；每个 incident 只保留一张升级卡。运行级自动恢复仍不会重试 provider
-  失败，但步骤级现在会在配额冷却后自动重排重试（不消耗 `recovery_count`）：
+- 运行时熔断只认平台记录的失败分类或运行时上报的结构化错误字段，例如错误状态
+  `429`、`rate_limit_error` 或 `insufficient_quota`。明确的配额耗尽优先于通用限流。
+  即使退出码为 0，明确的运行时错误仍生效。正文、工具输出和日志示例中的
+  `HTTP 429`、配额提示甚至完整错误 JSON 都不能触发限流熔断。
+  只输出普通文本的运行时可能按普通退出或停滞处理，需对照供应商状态排查。
+- 常驻运行时报告原生后台代理后，主回合进入 `suspended/idle` 可以正常等待。
+  期间不消耗步骤唤醒次数，也不会因空闲或回合数回收进程。每个代理连续 30 分钟
+  未收到累计 token 或工具调用次数增长后解除保护，持续增长也受 `ANVIL_DELEGATION_WAIT_SECONDS` 限制（默认 6 小时）。
+  全部代理结束、进程退出或切换运行后恢复普通检查。无结构化后台事件的运行时沿用
+  原唤醒策略。进程内等待记录不会跨重启恢复，历史观测行不会阻塞唤醒。
+- 后台启动回执仅表示已开始。核对同一个运行和工具调用的最终通知及摘要，
+  再检查实际提交的交付物。超时或失败会尝试终止旧进程，已解绑的进程可能继续运行。
+  自动重排清零 `nudge_count` 和 `last_nudge_at`，计入 `recovery_count`，
+  技术故障可能以新会话重试，未提交的中间结果无法保证保留。
+- 运行时配额熔断后，每个事件只保留一张升级卡。运行级恢复不会直接重试供应商
+  失败，步骤在恢复预算允许时按冷却时间重排。
   运行时/任务熔断未清时保持 `pending` 并写 `dispatch.deferred`（任务熔断原因为
   `task_circuit_open`），熔断关闭后由 advance 自动派发；失败时仍会创建带
   `workflow_id`/`step_id`/`failure_class` 的非阻塞步骤卡，派发成功后自动 resolve。
@@ -811,9 +823,8 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
     并在步骤 run 可恢复后复用，不再新建无步骤 run。
   - 运行中 workflow 的 `rework_escalated` 失败步骤通过 S9 信号标记
     `awaiting_human`（reason=decision），大厅显示待人工决策而非执行失败红标。
-  - `autoheal` 会用最后 run 日志证据识别旧版误分类为 `agent_error`/`agent_exit_*`
-    的 provider 限流步骤并在允许时重排（审计带 `detected_from=legacy_run_evidence`）；
-    无日志证据时不自动重排，需人工重试。
+  - 历史步骤恢复沿用持久化的运行失败分类。旧版 `agent_error`/`agent_exit_*`
+    只有日志文字时按普通故障处理，既有熔断记录不会因升级而自动清除。
   - `lesson.consolidation` pool job 不再为已批准且无状态变化的 lesson 写
     `noop` 审计；lesson 收件箱卡上下文稳定，不随时间字段刷新。
 - 升级/重启后先确认新构建生效（`failure_log_tail_ref`、`runtime_quota_incidents`、
@@ -957,9 +968,9 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 - 检查 requester 是否为空或与 target_role 相同（这类不产生 mention，属正常）。
 
 **运行时 subagent 显示 interrupted**
-- `run_subagents` 只是观测：turn 结束、进程退出、daemon 重启、上下文切换都会把仍
-  running 的子代理标 `interrupted`，这是预期语义；Anvil 不负责其跨 turn 存活。
-- 需要跨 turn 的结果应写入 step summary/evidence，或改用委派工单。
+- `run_subagents` 记录观测。已确认的后台代理在主回合空闲后可继续等待。进程退出、重启或上下文切换可能使观测中断。
+- 按运行 ID 查询运行日志中的 `background_wait`、`background_result` 和 `probe_unknown`。连续静默只能说明缺少进度，不能证明进程已死。
+- 需要跨回合保留的成果应提交到步骤摘要和证据，或改用委派工单。详见[工作流执行可靠性评估](v1.89/RELIABILITY.md)。
 
 ---
 
@@ -1127,6 +1138,47 @@ verify 上跑绿，decide 逐项记录 `met / unmet / n.a.`。常见 409/失败�
 - 处理：先看 `anvil check result <JOB>` 与 `anvil workflow ledger <wf> --json`，
   区分“检查没跑起来”和“真的没过”。manual 项补 `--verdicts-file`；
   引擎项不能手工覆盖，需要先让绿跑成功。确需改验收口径走 `step replan`。
+
+<a id="strict-risk-review"></a>
+### 严格任务无法确认或出现 `risk_controls` 提示
+
+`strict_answers_required` 表示本次澄清缺少能关联到题号的有效答复。请在会话里让 Cindy 按缺失维度补问，再在问题卡内作答。简报还需填写 constraints、risks、acceptance。历史未分类的问题保留原记录。已经确认的旧简报保持可读，升级不会改写正在执行的工作流。
+
+新确认的严格简报按 risks 的顺序从 1 编号。每项风险至少落到一个静态执行步骤或循环体步骤。在对应步骤填写以下字段，系统把处置写入执行指令。编号、触发条件、处置和剩余风险都会校验。各项内容是否符合本次人工决定，仍需在审批时核对。
+
+```json
+{
+  "risk_controls": [
+    {
+      "risk_ref": 1,
+      "trigger": "达到简报约定的时长上限",
+      "action": "保存已完成清单和断点，暂停并请求人工决定是否续跑",
+      "residual": "尚未完成的部分不能计为通过，交付可能延期"
+    }
+  ]
+}
+```
+
+### 切片前发现 `acceptance_refs` 越界
+
+数字和数字字符串都从 1 开始，只引用所在步骤自己的验收。跨步骤用验收原文，简报编号写入 `brief_refs`。先确认报错属于既有循环定义还是本次切片新增的内容。若只涉及本次提交，修改计划后再提交即可。
+
+如果已批准的循环定义含有悬空编号，保留已有计划文件，暂停重复提交。尚未提交切片计划、未生成 Cycle 时，可由规划者先预览原地修订。下面假设 S2 的 review 有两条验收，原列表为 ["1","2","3"]。
+
+```json
+{
+  "rationale": "移除 review 的越界验收编号",
+  "intent": {
+    "repair_acceptance_refs": [
+      {"loop_step_id": "S2", "logical_step_id": "review", "acceptance_refs": ["1","2"]}
+    ]
+  }
+}
+```
+
+运行 `anvil workflow revise <工作流ID> --file revision.json --preview`。预览通过后去掉 `--preview` 提交，等待人工批准。修正生产者时在同一条记录中指定 `requirement_id`。原有效引用必须保留，不允许混入角色或步骤变更。
+
+已有完整修订待审批时先处理该草案。完整修订会重启执行，审批前先核对工作目录和计划文件。原地修订保留执行编号，写入新的审批版本。两种方式都要重新验证计划。原步骤已因唤醒预算耗尽而失败时，原地修订不会自动重置预算，仍需人工处理失败步骤。
 
 ### `brief coverage`（草案创建/编辑/审批 409）
 

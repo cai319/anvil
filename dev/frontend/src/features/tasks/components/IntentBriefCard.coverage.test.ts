@@ -82,7 +82,7 @@ describe("IntentBriefCard coverage details (#462)", () => {
     const expanded = renderCard(measurable, true);
     expect(expanded).toContain("尚未就结构化问题确认：约束");
     expect(expanded).toContain("尚未就结构化问题确认：风险");
-    expect(expanded).toContain("不阻塞确认");
+    expect(expanded).toContain("逐项答复并写入简报");
     expect(expanded).not.toContain("未覆盖");
   });
 

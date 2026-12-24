@@ -186,3 +186,22 @@ def test_implicit_ai_cannot_enter_a_new_high_risk_workflow(conn):
     with pytest.raises(ConflictError, match="high"):
         board.validate_draft(conn, kind="workflow", source_task="T1",
                              tree=tree, created_by="agent:cindy")
+
+
+def test_template_risk_controls_survive_compilation_and_approval(conn):
+    tree = _tree(conn, [1])
+    brief = {"goal": "登录", "true_intent": "登录", "weight": "strict",
+             "acceptance": ["登录可用"], "constraints": ["保留会话"],
+             "risks": ["超时"], "risk_review_version": 1}
+    conn.execute("UPDATE tasks SET intent_brief_json=? WHERE id='T1'", (json.dumps(brief),))
+    conn.commit()
+    with pytest.raises(ConflictError, match="risk_controls"):
+        board.create_draft(conn, goal="g", tree=tree, source_task="T1",
+                           kind="workflow", created_by="human")
+    tree["steps"][0]["risk_controls"] = [
+        {"risk_ref": 1, "trigger": "达到时限", "action": "保存进度并暂停", "residual": "延期"}]
+    draft = board.create_draft(conn, goal="g", tree=tree, source_task="T1",
+                               kind="workflow", created_by="human")
+    board.approve(conn, [draft["id"]])
+    row = conn.execute("SELECT instructions FROM workflow_steps WHERE step_id='S1'").fetchone()
+    assert row["instructions"].count("[R1] 超时") == 1

@@ -134,3 +134,17 @@ describe("confirm accept intent and expected version", () => {
     expect(expectedVersionOf(state({ version: undefined, brief_version: 6 }))).toBe(6);
   });
 });
+
+it("explains strict answer gaps independently of non-blocking open questions", () => {
+  const strict = state({
+    weight: "strict",
+    gate: { can_confirm: false, reasons: [
+      { code: "strict_answers_required", fields: ["constraints", "risks"] },
+      { code: "unaccepted_questions", question_ids: ["q-open"] },
+    ] },
+    action_hint: { kind: "ask_structured_questions", question_ids: [] },
+  });
+  expect(visibleGateReasons(strict)[0]).toContain("约束、风险");
+  expect(actionHintText(strict)).toContain("逐项回答");
+  expect(confirmAcceptIntent(strict)).toBe(false);
+});

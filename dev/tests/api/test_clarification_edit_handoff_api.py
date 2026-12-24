@@ -100,9 +100,9 @@ async def test_validate_draft_endpoint_returns_authoritative_gate_without_saving
     ready_body = ready.json()
     assert ready_body["weight"] == "strict"
     assert ready_body["plan_shape"] == "loop"
-    assert ready_body["gate"]["can_confirm"] is True
+    assert ready_body["gate"]["can_confirm"] is False
     assert [r["code"] for r in ready_body["gate"]["reasons"]] == [
-        "unaccepted_questions"]
+        "strict_answers_required", "unaccepted_questions"]
 
     # Validation persisted nothing.
     after = (await client.get(

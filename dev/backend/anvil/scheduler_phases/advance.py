@@ -21,13 +21,12 @@ from ..services import leases
 from ..services import ledger
 from ..services import runs as runs_service
 from ..services import slice_decisions
-from ..services import step_recovery
+from ..services import step_recovery, workflow_common
 from ..services import step_wake_budget
 from ..services import tasks as tasks_service
 from ..services import workflow as workflow_service
 from ..services import workflow_state
 from ..util import ConflictError, parse_utc, seconds_since
-from . import elapsed_seconds
 from .workflow_candidates import WorkflowCandidates
 
 logger = logging.getLogger("anvil.scheduler")
@@ -242,34 +241,19 @@ class AdvancePhases:
         """
         if not run_id:
             return False
-        # 只有“回切已经就绪/正在投递”才短暂等待；open 派遣不阻塞来源 watchdog。
-        cutoff = (datetime.now(timezone.utc) - timedelta(
-            seconds=max(1, int(config.DISPATCH_RETURN_WAIT_SECONDS)))).isoformat()
-        if conn.execute(
-                "SELECT 1 FROM task_dispatches WHERE return_run_id=? "
-                "AND status IN ('return_ready','returning') "
-                "AND COALESCE(updated_at, created_at) >= ? LIMIT 1",
-                (run_id, cutoff)).fetchone():
-            return True
-        # 委派工单：负责人 todo/in_progress 时父 step 合法休眠；
-        # in_review 表示“等父 step 验收”，必须让父 step 被唤醒而不是继续抑制。
-        if workflow_id and step_id:
-            wf = workflow_service.get_workflow(conn, workflow_id)
-            if wf is not None and wf["status"] == "running":
-                wait = workflow_service.child_task_wait_state(
-                    conn, wf, step_id, run_id)
-                if wait["state"] == "delegation":
-                    oldest = min(
-                        (elapsed_seconds(c.get("created_at")) for c in wait["children"]),
-                        default=0.0)
-                    if oldest < config.DELEGATION_WAIT_SECONDS:
-                        return True
-                elif wait["state"] == "dispatch":
-                    return True
-        # 临时切片只有在标记仍“可推进”时才等待：attempts 耗尽或超过 TTL 后
-        # 必须放行，否则一条陈旧标记会永久抑制步骤 nudge。
         dispatch_service.expire_stale_context_returns(conn, run_id)
-        if dispatch_service.context_return_is_blocking(conn, run_id):
+        wf = workflow_service.get_workflow(conn, workflow_id) if workflow_id and step_id else None
+        if wf is not None and wf["status"] == "running":
+            wait = workflow_service.child_task_wait_state(conn, wf, step_id, run_id)
+            if wait["waiting"]:
+                return True
+            # A delegation can coexist with a temporary context switch.
+            check_context = wait["state"] in ("delegation", "delegation_review")
+        else:
+            if dispatch_service.pending_return(conn, run_id):
+                return True
+            check_context = True
+        if check_context and dispatch_service.context_return_is_blocking(conn, run_id):
             return True
         # 不再使用“角色有任意未完成 dispatched 任务”的角色级兜底；那会让无关派遣
         # 永久阻塞来源 step。角色真正忙碌由下面的 active run / daemon 检查处理。
@@ -350,8 +334,20 @@ class AdvancePhases:
                     since = nudge_seconds
                 if since < nudge_seconds:
                     continue
+            if (r["slice_kind"] == "split_plan"
+                    and workflow_common.split_waiting_for_approval(conn, r["task_id"])):
+                continue
+            if r["run_suspend_kind"] == "idle":
+                mgr = self._get_daemon()
+                waiting = getattr(mgr, "waiting_for_background_agents", None)
+                if (getattr(mgr, "enabled", False) and callable(waiting)
+                        and waiting(r["role_slug"], r["run_id"]) is True):
+                    continue
             nudge_count = int(r["nudge_count"] or 0)
             recovery_count = int(r["recovery_count"] or 0)
+            run_failure = r["run_failure_class"]
+            provider = (run_failure if run_failure in
+                        failure_taxonomy.PROVIDER_LIMIT_FAILURE_CLASSES else None)
             # #370: one total wake budget per step. Before nudging again,
             # refuse when the nudge would exceed it; the step fails with a
             # non-retryable class and one human escalation, and the watchdog
@@ -362,13 +358,7 @@ class AdvancePhases:
                     and not wake_exempt
                     and step_wake_budget.nudge_exhausted(
                         nudge_count, recovery_count)):
-                # P3: the stalled run may have died on a provider quota limit
-                # while the CLI still exited 0/None. Prefer the real class over
-                # the mechanical "wake budget exhausted" one so the runtime
-                # circuit opens and the failure is diagnosable.
-                real_class = failure_taxonomy.provider_limit_failure(
-                    runs_service.read_log_tail_text(r["run_log_path"]))
-                failure_class = real_class or step_wake_budget.FAILURE_CLASS
+                failure_class = provider or step_wake_budget.FAILURE_CLASS
                 workflow_service.fail_step(
                     conn, r["workflow_id"], r["step_id"],
                     f"步骤唤醒预算耗尽：{step_wake_budget.units(nudge_count, recovery_count)}"
@@ -377,12 +367,7 @@ class AdvancePhases:
                     daemon=self._get_daemon())
                 continue
             if nudge_count >= config.STEP_MAX_NUDGES:
-                # Same evidence re-read for the plain nudge cap: a quota/TPD
-                # failure must surface as quota_exhausted/rate_limited instead
-                # of an opaque step_stalled.
-                real_class = failure_taxonomy.provider_limit_failure(
-                    runs_service.read_log_tail_text(r["run_log_path"]))
-                failure_class = real_class or "step_stalled"
+                failure_class = provider or "step_stalled"
                 workflow_service.fail_step(
                     conn, r["workflow_id"], r["step_id"],
                     f"步骤停滞：{nudge_count} 次唤醒后仍未提交",

@@ -32,7 +32,7 @@ _LEGACY_HEADER_RE = re.compile(r"^回答\s+.+\s+的问题[：:]\s*$")
 
 #: ``other`` 表示没有可归因的方面，不计入覆盖度（#352）。
 NON_COVERING_DIMENSION = "other"
-#: strict 任务必须覆盖的维度；缺失只警告，不阻塞确认（#352）。
+#: strict 确认必须具备本次澄清周期的结构化答复。
 STRICT_COVERAGE_DIMENSIONS = ("constraints", "risks", "acceptance")
 
 
@@ -649,8 +649,12 @@ def _covered_dimensions(conn: sqlite3.Connection, task_id: str) -> list[str]:
         "SELECT DISTINCT q.dimension AS dimension "
         "FROM clarification_questions q "
         "JOIN clarification_answers a ON a.round_id=q.round_id "
-        "AND a.question_id=q.question_id "
-        "WHERE q.task_id=? AND a.unlinked=0", (task_id,)).fetchall()
+        "AND a.question_id=q.question_id AND a.task_id=q.task_id "
+        "JOIN clarification_rounds r ON r.id=q.round_id "
+        "WHERE q.task_id=? AND a.unlinked=0 AND r.created_at>=? "
+        "AND (NULLIF(TRIM(a.chosen_option),'') IS NOT NULL "
+        "OR NULLIF(TRIM(a.free_text),'') IS NOT NULL)",
+        (task_id, _cycle_started_at(conn, task_id) or "")).fetchall()
     covered = {_dimension_key(row["dimension"]) for row in rows}
     covered.discard(NON_COVERING_DIMENSION)
     return [dim for dim in CLARIFICATION_DIMENSIONS if dim in covered]
@@ -698,7 +702,7 @@ def coverage(conn: sqlite3.Connection, task_id: str, *,
     Coverage answers only "was a structured question asked and answered for
     this dimension". Any historical unclassified question makes the task
     unmeasurable: no per-dimension gap conclusions are emitted. Strict gaps use
-    process wording in callers and never block confirmation.
+    process wording. Confirmation independently checks positive evidence.
     """
     covered = _covered_dimensions(conn, task_id)
     unclassified = _unclassified_question_count(conn, task_id)

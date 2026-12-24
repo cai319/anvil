@@ -1428,6 +1428,29 @@ def test_strict_task_with_required_coverage_has_no_warning(conn):
 
     summary = _ledger(conn)["summary"]
     assert summary["coverage_warnings"] == []
+    with pytest.raises(ValueError, match="risks"):
+        clarification.confirm(conn, "T1", brief=_brief(weight="strict", risks=[]), accept_open=True)
+    state = clarification.confirm(conn, "T1", brief=_brief(weight="strict"), accept_open=True)
+    assert state["status"] == "confirmed"
+    from anvil.services import workflow
+    brief = clarification.confirmed_brief(conn, "T1")
+    assert brief["risk_review_version"] == 1
+    step = {"id": "verify", "instructions": "核对结果"}
+    tree = {"steps": [{"id": "delivery", "loop": {"body": [step]}}]}
+    with pytest.raises(ConflictError, match="R1"):
+        workflow.expand_brief_refs(conn, "T1", tree)
+    control = {"risk_ref": 1, "trigger": "现有会话失效", "action": "暂停并请求人工判断"}
+    step["risk_controls"] = [control]
+    with pytest.raises(ConflictError, match="residual"):
+        workflow.expand_brief_refs(conn, "T1", tree)
+    control["residual"] = "等待人工期间延期"
+    for _ in range(2):
+        workflow.expand_brief_refs(conn, "T1", tree)
+    assert step["instructions"].count("[R1] 会话固定") == 1
+    assert control["action"] in step["instructions"]
+    control["risk_ref"] = 2
+    with pytest.raises(ConflictError, match="out of range"):
+        workflow.expand_brief_refs(conn, "T1", tree)
 
 
 def test_non_strict_task_has_no_coverage_warning(conn):
@@ -1440,17 +1463,17 @@ def test_non_strict_task_has_no_coverage_warning(conn):
     assert summary["coverage_warnings"] == []
 
 
-def test_coverage_warning_does_not_block_confirmation(conn):
-    """警告只提示，不改变确认语义：strict 任务仍可确认。"""
+def test_strict_coverage_blocks_blanket_confirmation(conn):
+    """填写简报和批量接受都不能替代逐项回答。"""
     _task(conn, workflow_weight="strict")
     clarification.start(conn, "T1")
     _ask(conn, _DIMENSION_QUESTIONS)
     _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
     assert _ledger(conn)["summary"]["coverage_warnings"]
 
-    state = clarification.confirm(
-        conn, "T1", brief=_brief(weight="strict"), accept_open=True)
-    assert state["status"] == "confirmed"
+    with pytest.raises(ValueError, match="约束.*风险.*验收"):
+        clarification.confirm(conn, "T1", brief=_brief(weight="strict"), accept_open=True)
+    assert clarification.get_state(conn, "T1")["status"] == "in_progress"
 
 
 # ---- #462 覆盖度可度量性与历史数据诚实展示 ---------------------------------
@@ -2139,3 +2162,18 @@ def test_clarify_protocol_direct_planning_records_unapproved_facts():
     text = render.CLARIFY_PROTOCOL
     assert "丢弃未决项" not in text
     assert "记录为未批准事实" in text
+
+
+def test_strict_gate_rejects_invalid_answers_and_answers_before_restart(conn):
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    clarification.save_draft(conn, "T1", _brief(weight="strict"), actor="cindy")
+    _ask(conn, _VALID_BATCH)
+    _answer(conn, answers=[{"question_id": "scope", "option": "INVALID"}])
+    assert "constraints" not in clarification.get_state(conn, "T1")["coverage"]["covered"]
+    _answer(conn, answers=[{"question_id": "scope", "option": "A"}])
+    assert "constraints" in clarification.get_state(conn, "T1")["coverage"]["covered"]
+    with pytest.raises(ValueError, match="不能跳过"):
+        clarification.skip(conn, "T1")
+    restarted = clarification.start(conn, "T1", actor="human")
+    assert "constraints" not in restarted["coverage"]["covered"]

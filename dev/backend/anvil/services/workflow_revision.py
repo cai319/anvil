@@ -357,6 +357,56 @@ def _external_revision_context(conn: sqlite3.Connection, wf: dict,
     return state, impact
 
 
+def _loop_by_id(definition: dict, sid: str) -> dict:
+    steps = definition.get("steps") or definition.get("children") or []
+    step = next((s for s in steps if (s.get("id") or s.get("step_id")) == sid), None)
+    return (step or {}).get("loop") or {}
+
+
+def _repair_refs(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple[dict, dict]:
+    """Only repair dangling local indices on an unmaterialized runtime loop."""
+    from . import cycle_split_plan, evidence_contract
+
+    repairs = intent["repair_acceptance_refs"]
+    if set(intent) != {"repair_acceptance_refs"} or not isinstance(repairs, list) or not repairs:
+        raise ConflictError("repair_acceptance_refs must be a non-empty, standalone list")
+    definition = jloads(wf["definition_json"], {})
+    logical = definition.get("logical_definition")
+    affected = set()
+    if not wf.get("approved_revision_id"):
+        raise ConflictError("repair requires an approved workflow revision")
+    for patch in repairs:
+        keys = {"loop_step_id", "logical_step_id", "requirement_id", "acceptance_refs"}
+        if not isinstance(patch, dict) or set(patch) - keys:
+            raise ConflictError("only acceptance_refs may be repaired")
+        sid, lid = patch.get("loop_step_id"), patch.get("logical_step_id")
+        if not isinstance(sid, str) or not sid or not isinstance(lid, str) or not lid:
+            raise ConflictError("repair requires loop_step_id and logical_step_id")
+        loop = _loop_by_id(definition, sid)
+        cycles = loop.get("cycles")
+        source = cycles.get("from_step") if isinstance(cycles, dict) else None
+        producer = next((s for s in wf["steps"] if s["step_id"] == source), None)
+        if (not source or not producer or producer.get("kind") != "plan_slices"
+                or producer["status"] in ("approved", "submitted") or producer.get("plan_json")):
+            raise ConflictError(f"{sid}: expected an unsubmitted runtime Split Planner")
+        cycle_split_plan.require_unplanned_loop(conn, wf["id"], sid)
+        for body in ([loop, _loop_by_id(logical, sid)] if logical else [loop]):
+            node = next((n for n in body.get("body") or []
+                         if (n.get("logical_step_id") or n.get("id")) == lid), None)
+            if not node:
+                raise ConflictError(f"{sid}: unknown logical step {lid}")
+            evidence_contract.repair_local_refs(node, patch)
+        affected.add(f"{sid}.{lid}")
+    analysis = evidence_contract.validate_definition_contracts(
+        conn, wf["task_id"], definition, check_brief_links=True)
+    impact = {"safe": True, "classification": "safe_future",
+              "summary": "切片前修正验收引用 · " + "、".join(sorted(affected)),
+              "affected_steps": sorted(affected), "blocked_by": [],
+              "base_revision_id": wf["approved_revision_id"],
+              "base_definition_hash": weights.definition_hash(wf["definition"])}
+    return {"mode": "repair_refs", "definition": definition, "matrix": analysis["matrix"]}, impact
+
+
 def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple[dict, dict]:
     """计算修订后的切片/步骤结构；返回 (state, impact)。
 
@@ -385,6 +435,12 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
         return {}, {"classification": "invalid", "safe": False,
                     "summary": "task is not active; reopen it before revising",
                     "blocked_by": [], "affected_steps": []}
+    if "repair_acceptance_refs" in intent:
+        try:
+            return _repair_refs(conn, wf, intent)
+        except ConflictError as exc:
+            return {}, {"classification": "invalid", "safe": False,
+                        "summary": str(exc), "blocked_by": [], "affected_steps": []}
     plan_step = next((s for s in wf["steps"] if s.get("kind") == "plan_slices"), None)
     if plan_step is None or plan_step.get("status") != "approved":
         return {}, {"classification": "invalid", "safe": False,
@@ -1085,7 +1141,7 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
     try:
         if draft_id:
             draft_row = conn.execute(
-                "SELECT status FROM board_drafts WHERE id=?", (draft_id,)).fetchone()
+                "SELECT status, tree_json FROM board_drafts WHERE id=?", (draft_id,)).fetchone()
             if draft_row is None or draft_row["status"] != "pending":
                 raise ConflictError(
                     "draft state changed; refresh before approving")
@@ -1105,6 +1161,26 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
                            + str(impact.get("summary") or ""),
             }
             raise RevisionConflict(impact)
+
+        if state.get("mode") == "repair_refs":
+            if not draft_id or not str(actor).startswith("human"):
+                raise ConflictError("repair requires human approval of a pending revision")
+            draft = jloads(draft_row["tree_json"], {})
+            if (draft.get("base_workflow_id") != wid or draft.get("intent") != intent
+                    or draft.get("impact") != impact):
+                raise RevisionConflict({**impact, "safe": False, "classification": "stale",
+                                        "summary": "工作流已变更，请重新预览修订"})
+            from ..db.v18x_revision import shadow_workflow_revision
+            now = now_iso()
+            definition = state["definition"]
+            shadow_workflow_revision(
+                conn, wid, definition, template_id=wf.get("template_id"),
+                template_version=wf.get("template_version"), created_by=actor,
+                approved_by=actor, created_at=now, approved_at=now,
+                definition_hash=weights.definition_hash(definition),
+                logical_definition=definition.get("logical_definition") or definition,
+                evidence_coverage_matrix=state["matrix"])
+            return _finish_revision(conn, wf, definition, impact, actor, draft_id, now)
 
         _sync_revision_participants(conn, wf, state)
 
@@ -1212,35 +1288,41 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
         summary = f"切片计划：{len(state['new_slices'])} 片（修订）"
         workflow_state.record_step_plan(
             conn, wid, plan_step["step_id"], jdumps(plan), summary, now=now)
-        new_hash = weights.definition_hash(definition)
-        workflow_state.record_workflow_definition(
-            conn, wid, jdumps(definition), new_hash, now=now)
-        if draft_id:
-            cur = conn.execute(
-                "UPDATE board_drafts SET status='approved', decided_at=? "
-                "WHERE id=? AND status='pending'", (now, draft_id))
-            if cur.rowcount != 1:
-                raise ConflictError("draft state changed; refresh before approving")
-        task_id = wf["task_id"]
-        ledger.emit_activity(
-            conn, task_id=task_id,
-            role_slug=actor,
-            kind="comment",
-            payload=jdumps({"body": f"应用工作流修订：{impact['summary']}。"
-                             "当前执行继续，不重启。",
-                     "event": "workflow_revised", "workflow_id": wid,
-                     "draft_id": draft_id}),
-            now=now)
-        ledger.emit(
-            conn, "workflow.revised", task_id=task_id, workflow_id=wid,
-            execution_no=wf.get("execution_no"),
-            actor_type="human" if actor == "human" else "role", actor=actor,
-            payload={"draft_id": draft_id, "impact": impact,
-                     "definition_hash": new_hash})
-        # 修订后 planned graph/dossier 与新步骤一起刷新（同一事务）。
-        dossier.persist(conn, wid, commit=False)
-        conn.commit()
-        return get_workflow(conn, wid)  # type: ignore[return-value]
+        return _finish_revision(conn, wf, definition, impact, actor, draft_id, now)
     except BaseException:
         conn.rollback()
         raise
+
+
+def _finish_revision(conn: sqlite3.Connection, wf: dict, definition: dict,
+                     impact: dict, actor: str, draft_id: str | None, now: str) -> dict:
+    wid = wf["id"]
+    new_hash = weights.definition_hash(definition)
+    workflow_state.record_workflow_definition(
+        conn, wid, jdumps(definition), new_hash, now=now)
+    if draft_id:
+        cur = conn.execute(
+            "UPDATE board_drafts SET status='approved', decided_at=? "
+            "WHERE id=? AND status='pending'", (now, draft_id))
+        if cur.rowcount != 1:
+            raise ConflictError("draft state changed; refresh before approving")
+    task_id = wf["task_id"]
+    ledger.emit_activity(
+        conn, task_id=task_id,
+        role_slug=actor,
+        kind="comment",
+        payload=jdumps({"body": f"应用工作流修订：{impact['summary']}。"
+                         "当前执行继续，不重启。",
+                 "event": "workflow_revised", "workflow_id": wid,
+                 "draft_id": draft_id}),
+        now=now)
+    ledger.emit(
+        conn, "workflow.revised", task_id=task_id, workflow_id=wid,
+        execution_no=wf.get("execution_no"),
+        actor_type="human" if actor == "human" else "role", actor=actor,
+        payload={"draft_id": draft_id, "impact": impact,
+                 "definition_hash": new_hash})
+    # 修订后 planned graph/dossier 与新步骤一起刷新（同一事务）。
+    dossier.persist(conn, wid, commit=False)
+    conn.commit()
+    return get_workflow(conn, wid)  # type: ignore[return-value]

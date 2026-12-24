@@ -348,17 +348,13 @@ def test_legacy_unmeasurable_coverage_has_no_dimension_conclusions(conn):
     assert state["ledger"]["coverage_warnings"] == []
     assert state["ledger"]["covered_dimensions"] == []
     # Unmeasurable history never produces per-dimension negative conclusions
-    # in the Cindy context, and never blocks confirmation.
+    # in the Cindy context. Confirmation still needs positive evidence.
     context = brief_session.render_clarify_state_context(state)
     assert "尚未就结构化问题确认" not in context
-    assert [r["code"] for r in state["gate"]["reasons"]] == [
-        "unaccepted_questions"]
-    confirmed = session.confirm(accept_open=True, actor="human")
-    assert confirmed["status"] == "confirmed"
-    assert confirmed["questions"]["accepted"][0]["decided_by"] == "human"
+    assert state["gate"]["reasons"][0]["code"] == "strict_answers_required"
+    with pytest.raises(ValueError, match="结构化"):
+        session.confirm(accept_open=True, actor="human")
 
-    # Contrast: measurable strict coverage produces process gaps, still
-    # non-blocking, and injects them into the next-round context.
     _task(conn, "T-STRICT")
     strict = BriefSession(conn, "T-STRICT")
     strict.start(actor="human")
@@ -372,10 +368,10 @@ def test_legacy_unmeasurable_coverage_has_no_dimension_conclusions(conn):
         "constraints", "risks", "acceptance"]
     injected = brief_session.render_clarify_state_context(measurable)
     assert "尚未就结构化问题确认：约束" in injected
-    assert "不阻塞 human 确认" in injected
+    assert "确认前必须补齐" in injected
     accepted = strict.accept_open_questions(
         question_ids=["q-open"], actor="human")
-    assert accepted["gate"]["can_confirm"] is True
+    assert accepted["gate"]["can_confirm"] is False
 
 
 def test_cindy_message_text_cannot_change_status_gate_or_action_hint(conn):
