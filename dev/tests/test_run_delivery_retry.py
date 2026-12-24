@@ -276,3 +276,51 @@ def test_suspended_run_with_existing_native_session_queued_behind_busy_role_rema
         assert len(counters["spawn"]) == 1
     finally:
         conn.close()
+
+
+def test_dangling_skill_links_deliver_on_first_attempt(tmp_path, monkeypatch):
+    from anvil import diagnostics
+    from anvil.services import role_space
+
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
+    env = make_env(tmp_path, monkeypatch)
+    mgr, calls = _setup(env, monkeypatch)
+    role = _busy_role(mgr)
+    run = seed_task_run(env, "T-SKILLS")
+    skills = role_space.role_home("dev") / ".claude" / "skills"
+    skills.mkdir(parents=True, exist_ok=True)
+    catalog = tmp_path / "private-catalog"
+    valid = catalog / "architecture-diagram"
+    valid.mkdir(parents=True)
+    (valid / "SKILL.md").write_text("usable", encoding="utf-8")
+    missing = {"grill-me", "to-spec", "to-tickets"}
+    try:
+        for name in missing | {valid.name}:
+            (skills / name).symlink_to(catalog / name, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink privilege unavailable")
+        raise
+
+    monkeypatch.setattr(config, "LOG_LEVEL", "WARNING")
+    conn = open_conn(env["db_path"])
+    try:
+        assert mgr.enqueue_run_delivery(conn, run["id"], priority=20)["queued"]
+        _free_role(role)
+        mgr.reconcile_persisted_deliveries(conn)
+        row = run_delivery.get(conn, run["id"])
+        assert (row["status"], row["attempts"]) == ("delivered", 1)
+        assert len(calls["spawn"]) == 1
+        home = role_space.run_home_for_row(conn, run)
+        staged = home / ".claude" / "skills"
+        assert {p.name for p in staged.iterdir()} == {valid.name}
+        assert not (staged / valid.name).is_symlink()
+        assert (staged / valid.name / "SKILL.md").read_text() == "usable"
+        assert all((skills / name).is_symlink() for name in missing)
+        items = diagnostics.snapshot("WARNING", "runtime", run["id"], 20)["items"]
+        skipped = [item for item in items if item["event"] == "skill_link_skipped"]
+        assert len(skipped) == len(missing)
+        assert {item["context"]["role"] for item in skipped} == {"dev"}
+        assert "private-catalog" not in json.dumps(skipped)
+    finally:
+        conn.close()

@@ -15,7 +15,7 @@ import zlib
 from pathlib import Path
 from typing import Iterable
 
-from .. import config, lesson_identity, run_status
+from .. import config, diagnostics, lesson_identity, run_status
 from ..util import (jdumps, jloads, now_iso, now_utc, parse_utc,
                     safe_component)
 from .execution_snapshot import (
@@ -1504,12 +1504,28 @@ def run_home_path(slug: str, run_id: str) -> Path:
     return role_home(slug) / RUN_HOMES_DIRNAME / str(run_id)
 
 
+def _missing_skill_target(link: Path) -> bool:
+    """Check the target directly. Windows can deny traversal of a dangling SYMLINKD."""
+    if not link.is_symlink():
+        return False
+    # Relative targets are resolved from the link, not the server's cwd.
+    # stat (unlike exists) distinguishes a missing target from an ACL error.
+    target = link.parent / link.readlink()
+    try:
+        target.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    return False
+
+
 def _copy_unversioned_home(source: Path, target: Path) -> None:
     """Copy non-versioned runtime files (skills/MCP/tool config) into a run home.
 
     Versioned Strategy/Experience paths are deliberately excluded; they are
     overlaid from the immutable snapshot afterwards. Logs, scratch, the hidden
     ``.anvil`` tree and generated CLI configs are not runtime role content.
+    Skip missing optional skill links before copytree follows them. Keep
+    copying valid links as files/directories so the run has its own copy.
     """
     versioned_files = set(DEFAULT_VERSIONED_PATHS)
     versioned_dirs = set(DEFAULT_VERSIONED_DIRS)
@@ -1517,7 +1533,12 @@ def _copy_unversioned_home(source: Path, target: Path) -> None:
     skip_prefixes = {"notes/archive", "notes/.draft"}
 
     def _ignore(dirpath: str, names: list[str]) -> set[str]:
-        rel = Path(dirpath).relative_to(source).as_posix()
+        directory = Path(dirpath)
+        relative = directory.relative_to(source)
+        rel = relative.as_posix()
+        skill_catalog = relative.name.casefold() == "skills" and (
+            len(relative.parts) == 1 or
+            (len(relative.parts) == 2 and relative.parts[0].startswith(".")))
         ignored: set[str] = set()
         for name in names:
             relpath = name if rel == "." else f"{rel}/{name}"
@@ -1529,6 +1550,13 @@ def _copy_unversioned_home(source: Path, target: Path) -> None:
                 ignored.add(name)
             elif rel == "." and name in skip_root:
                 ignored.add(name)
+            elif skill_catalog and _missing_skill_target(directory / name):
+                ignored.add(name)
+                logger.warning("Skipping dangling skill link role=%s run=%s skill=%r",
+                               source.name, target.name, name)
+                diagnostics.record("WARNING", "runtime", "skill_link_skipped",
+                                   role=source.name, run_id=target.name,
+                                   phase="run_home", reason="missing_target", operation=name)
         return ignored
 
     if source.is_dir():
@@ -1721,7 +1749,13 @@ def ensure_run_home(conn: sqlite3.Connection, slug: str, version: int,
             and _run_home_files_match(target, manifest)):
         return target
     target.mkdir(parents=True, exist_ok=True)
-    _copy_unversioned_home(role_home(slug), target)
+    try:
+        _copy_unversioned_home(role_home(slug), target)
+    except OSError:
+        # copytree aggregates source/target paths. Keep those out of diagnostics.
+        diagnostics.record("ERROR", "runtime", "run_home_copy_failed",
+                           role=slug, run_id=str(run_id), phase="run_home")
+        raise
     _materialize_manifest_files(manifest, cas_dir(slug), target)
     _prune_stale_versioned_files(
         target, {str(item["path"]) for item in manifest.get("files", [])})

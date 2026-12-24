@@ -69,6 +69,19 @@ pip install pywin32
 - 如果角色被显式配置成 `default`，在 `--print` 非交互模式下会停在等待授权；
 - 查看 `data/agents/<slug>/logs/run-<run_id>.log` 与运行详情页的失败分类（`platform_timeout` / `agent_exit_N` / `spawn_error`）。
 
+#### Windows 上 Cindy 或其他角色在启动前报 `spawn_error`
+
+若单次运行日志只有文件头，用运行 ID 查询「运行日志」，并核对 `data/agents/<角色标识>/logs/role-session.log` 中同一轮的 `delivery plan failed`。若路径从角色的 `.claude/skills` 指向 `.anvil/run-homes`，检查全局技能是否被移动或卸载。在项目根目录用 PowerShell 查看链接和目标。
+
+```powershell
+Get-ChildItem -LiteralPath .\data\agents\cindy\.claude\skills -Force |
+    Select-Object Name, LinkType, Target
+```
+
+- `skill_link_skipped` 表示准备运行目录时跳过了目标已缺失的技能链接。角色原目录不变，其他可用技能仍会复制。如果任务需要该技能，请恢复对应技能后再发起新运行。
+- `run_home_copy_failed` 表示复制仍失败。请检查目标是否存在、后端账号是否有读取和写入权限，以及其他配置链接是否完整。仅凭 `Permission denied` 无法确定链接已经失效。
+- 更新后重启后端。若收件箱仍有「简报确认」且内容正确，确认后将创建新的规划运行。原失败记录保留，无需重发旧消息或删除任务。
+
 ### Q6. 角色状态显示灰色
 
 灰色 = 空闲，不是故障。常驻会话在空闲超过 `ANVIL_IDLE_RELEASE_MINUTES`（默认 15 分钟）后会退出；每个 `(角色, 任务)` 的 `session_id` 保存在 `role_task_sessions`，下次唤醒按任务用 `--resume` 恢复对应上下文。角色在别的任务上忙碌时，本任务的 @/步骤会排队（任务详情「角色运行时」页签可见）。
