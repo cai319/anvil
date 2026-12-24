@@ -1,7 +1,7 @@
 """monitor phase domain (#191)."""
 from __future__ import annotations
 
-from .. import config
+from .. import config, diagnostics
 from .. import shutdown as shutdown_service
 from ..platform import factory
 from . import elapsed_seconds
@@ -18,6 +18,18 @@ class MonitorPhases:
             "step_id, stage, native_session_id, started_at, timeout_seconds "
             "FROM runs WHERE status='running' AND native_session_id IS NOT NULL"
         ).fetchall()
+        # A bad probe is not an exit. Report once per uninterrupted outage
+        # and keep monitoring every other run, including on the same role.
+        previous = getattr(self, "_unknown_probes", set())
+        unknown: set[str] = set()
+        self._unknown_probes = unknown
+
+        def probe_failed(run_id: str, kind: str) -> None:
+            unknown.add(run_id)
+            if run_id not in previous:
+                diagnostics.record("WARNING", "scheduler", "probe_unknown",
+                                   run_id=run_id, reason=kind)
+
         for r in rows:
             if not r["native_session_id"]:
                 continue
@@ -27,7 +39,11 @@ class MonitorPhases:
             if sid.startswith("rs:"):
                 role = sid[3:]
                 mgr = self._get_daemon()
-                st = mgr.status(role) if mgr else {"alive": False}
+                try:
+                    st = mgr.status(role) if mgr else {"alive": False}
+                except Exception:  # noqa: BLE001 — isolate runtime adapter failures
+                    probe_failed(r["id"], "daemon")
+                    continue
                 if st.get("switching"):
                     # 计划内上下文切换中：旧进程已退出、新进程尚未拉起，不是故障。
                     continue
@@ -82,6 +98,7 @@ class MonitorPhases:
             try:
                 probe = pm.probe(r["native_session_id"])
             except Exception:  # noqa: BLE001
+                probe_failed(r["id"], "process")
                 continue
             if not probe.alive:
                 self._pump(r["id"], "process_exit", {

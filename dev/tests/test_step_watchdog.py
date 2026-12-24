@@ -822,14 +822,18 @@ def test_only_identified_progress_extends_wait_and_never_past_cap(monkeypatch):
              "task_id": "one", "tool_use_id": "tool"}
     wait.observe("R1", 1, start)
     now = 9
-    wait.observe(None, 1, {"type": "system", "subtype": "task_progress", "task_id": "one"})
+    wait.observe(None, 1, {"type": "system", "subtype": "task_progress",
+                           "task_id": "one", "usage": {"tool_uses": 1}})
     now = 12
     assert wait.owner(1) == "R1"
     wait.observe("R1", 1, start)
-    wait.observe(None, 1, {"type": "system", "subtype": "task_progress", "task_id": "one"})
+    wait.observe(None, 1, {"type": "system", "subtype": "task_progress",
+                           "task_id": "one", "usage": {"tool_uses": 2}})
     now = 20
+    assert wait.watchdog_state("R1", 1) == "absolute_timeout"
     assert wait.owner(1) is None
-    wait.observe(None, 1, {"type": "system", "subtype": "task_progress", "task_id": "one"})
+    wait.observe(None, 1, {"type": "system", "subtype": "task_progress",
+                           "task_id": "one", "usage": {"tool_uses": 3}})
     assert wait.owner(1) is None
 
 
@@ -870,3 +874,96 @@ def test_background_launch_and_native_start_refer_to_one_agent():
     wait.observe(None, 1, {"type": "system", "subtype": "task_notification",
                            "task_id": "job", "status": "completed"})
     assert wait.owner(1) is None
+
+
+def test_new_delegation_does_not_hide_expired_sibling(env, monkeypatch):
+    conn, sched, orch, wid = env
+    monkeypatch.setattr(config, "DELEGATION_WAIT_SECONDS", 60)
+    _add_delegation(conn, wid, child_id="C1", age_seconds=120)
+    _add_delegation(conn, wid, child_id="C2", age_seconds=1)
+    sched._nudge_stalled(conn)
+    assert orch.pumped == [("R1", "resume")]
+
+
+@pytest.mark.parametrize("return_run,age,attempts,waiting", [
+    ("R1", 1, 0, True), ("R1", 120, 0, False),
+    ("R1", 1, 5, False), ("old-run", 1, 0, False),
+    (None, 1, 0, False), ("R1", -120, 0, False),
+])
+def test_dispatch_wait_is_bounded_and_attempt_scoped(
+        env, monkeypatch, return_run, age, attempts, waiting):
+    conn, sched, orch, wid = env
+    monkeypatch.setattr(config, "DISPATCH_RETURN_WAIT_SECONDS", 60)
+    monkeypatch.setattr(config, "DISPATCH_RETURN_MAX_ATTEMPTS", 5)
+    stamp = (datetime.now(timezone.utc) - timedelta(seconds=age)).isoformat()
+    conn.execute(
+        "INSERT INTO task_dispatches(id,source_task_id,source_workflow_id,"
+        "source_step_id,return_run_id,target_task_id,reason_code,reason_json,"
+        "status,attempts,created_at,updated_at) VALUES "
+        "('D1','T1',?,'S1',?,'T2','test','{}','return_ready',?,?,?)",
+        (wid, return_run, attempts, stamp, stamp))
+    conn.commit()
+    sched._nudge_stalled(conn)
+    assert orch.pumped == ([] if waiting else [("R1", "resume")])
+
+
+def test_progress_replay_does_not_hide_silence_or_drop_late_receipt(monkeypatch):
+    from anvil.services import background_wait
+
+    now = 0
+    monkeypatch.setattr(background_wait, "monotonic", lambda: now)
+    monkeypatch.setattr(background_wait, "QUIET_SECONDS", 10)
+    wait = background_wait.BackgroundWait()
+    wait.observe("R1", 2, {"type": "system", "subtype": "task_started",
+                          "task_id": "child", "task_type": "local_agent"})
+    progress = {"type": "system", "subtype": "task_progress", "task_id": "child"}
+    now = 8
+    wait.observe(None, 2, dict(progress, usage={"total_tokens": 40, "tool_uses": 2}))
+    now = 12
+    for usage in ({}, {"total_tokens": 40}, {"tool_uses": 1}, {"tool_uses": "invalid"}):
+        wait.observe(None, 2, dict(progress, usage=usage))
+    assert wait.owner(2) == "R1"
+    now = 18
+    assert wait.watchdog_state("R1", 2) == "quiet_timeout"
+    assert wait.owner(2) is None
+    wait.observe(None, 2, dict(progress, usage={"total_tokens": 100}))
+    assert wait.owner(2) is None
+    receipt = dict(progress, subtype="task_notification", status="completed")
+    assert wait.observe(None, 3, receipt) is None
+    assert wait.observe(None, 2, receipt) == ("R1", "child")
+    assert wait.observe(None, 2, receipt) is None
+    assert wait.owner(2) is None
+
+
+def test_probe_error_does_not_kill_run_or_block_sibling(env, monkeypatch):
+    from unittest.mock import Mock
+    from anvil import diagnostics
+
+    conn, sched, orch, _ = env
+    monkeypatch.setattr(config, "RUN_DEAD_GRACE_SECONDS", 0)
+    conn.execute("UPDATE runs SET status='running', native_session_id='rs:dev' WHERE id='R1'")
+    conn.execute("INSERT INTO runs (id,role_slug,task_id,status,native_session_id,started_at) "
+                 "VALUES ('R2','qa','T1','running','rs:qa',?)", (now_iso(),))
+    conn.commit()
+    mgr = Mock()
+
+    def status(role):
+        if role == "dev":
+            raise OSError("unavailable")
+        return {"alive": False}
+
+    mgr.status.side_effect = status
+    monkeypatch.setattr(sched, "_get_daemon", lambda: mgr)
+    record = Mock()
+    monkeypatch.setattr(diagnostics, "record", record)
+    sched._monitor(conn)
+    assert orch.pumped == [("R2", "process_exit")]
+    conn.execute("UPDATE runs SET status='failed' WHERE id='R2'")
+    sched._monitor(conn)
+    assert orch.pumped == [("R2", "process_exit")]
+    warnings = [c for c in record.call_args_list if c.args[2] == "probe_unknown"]
+    assert len(warnings) == 1 and warnings[0].kwargs["run_id"] == "R1"
+    mgr.status.side_effect = None
+    mgr.status.return_value = {"alive": False}
+    sched._monitor(conn)
+    assert orch.pumped[-1] == ("R1", "process_exit")

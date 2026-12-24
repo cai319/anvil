@@ -732,7 +732,7 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
   只输出普通文本的运行时可能按普通退出或停滞处理，需对照供应商状态排查。
 - 常驻运行时报告原生后台代理后，主回合进入 `suspended/idle` 可以正常等待。
   期间不消耗步骤唤醒次数，也不会因空闲或回合数回收进程。每个代理连续 30 分钟
-  没有进度后解除保护，有进度也受 `ANVIL_DELEGATION_WAIT_SECONDS` 限制（默认 6 小时）。
+  未收到累计 token 或工具调用次数增长后解除保护，持续增长也受 `ANVIL_DELEGATION_WAIT_SECONDS` 限制（默认 6 小时）。
   全部代理结束、进程退出或切换运行后恢复普通检查。无结构化后台事件的运行时沿用
   原唤醒策略。进程内等待记录不会跨重启恢复，历史观测行不会阻塞唤醒。
 - 后台启动回执仅表示已开始。核对同一个运行和工具调用的最终通知及摘要，
@@ -968,9 +968,9 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 - 检查 requester 是否为空或与 target_role 相同（这类不产生 mention，属正常）。
 
 **运行时 subagent 显示 interrupted**
-- `run_subagents` 只是观测：turn 结束、进程退出、daemon 重启、上下文切换都会把仍
-  running 的子代理标 `interrupted`，这是预期语义；Anvil 不负责其跨 turn 存活。
-- 需要跨 turn 的结果应写入 step summary/evidence，或改用委派工单。
+- `run_subagents` 记录观测。已确认的后台代理在主回合空闲后可继续等待。进程退出、重启或上下文切换可能使观测中断。
+- 按运行 ID 查询运行日志中的 `background_wait`、`background_result` 和 `probe_unknown`。连续静默只能说明缺少进度，不能证明进程已死。
+- 需要跨回合保留的成果应提交到步骤摘要和证据，或改用委派工单。详见[工作流执行可靠性评估](v1.89/RELIABILITY.md)。
 
 ---
 

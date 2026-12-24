@@ -524,7 +524,10 @@ def _continuation_header(conn: sqlite3.Connection, run: dict) -> str:
             items = "；".join(
                 f"{c.get('id')}《{str(c.get('title') or '')[:60]}》{c.get('status')}"
                 for c in wait["children"][:3])
-            if wait["state"] == "delegation":
+            if wait["state"] == "delegation" and not wait["waiting"]:
+                lines.append(f"委派等待已超时或时间异常：{items}。核查负责人进度，"
+                             "无法继续时向 @human 报告，不要重复创建委派。")
+            elif wait["state"] == "delegation":
                 lines.append(
                     f"等待中的委派：{items}。负责人完成后本步骤会被自动唤醒；"
                     "不要重复创建同一委派，也不要空转等待。")

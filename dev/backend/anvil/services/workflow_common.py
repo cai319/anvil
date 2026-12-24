@@ -10,7 +10,7 @@ from contextlib import contextmanager
 
 from .. import config
 from ..status_vocab import STEP_DONE_STATUSES as STEP_DONE, WORKFLOW_STATUSES
-from ..util import ConflictError, jloads, now_iso
+from ..util import ConflictError, jloads, now_iso, seconds_since
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
 from . import leases, ledger, remediation_read_model, workflow_state
 from .mention_intent import MentionContext
@@ -96,24 +96,23 @@ def child_task_wait_state(conn: sqlite3.Connection, wf: dict, step_id: str,
     - dispatch：派遣回切已就绪/投递中；
     - context_return：临时切片等待回切。
     """
-    children = open_delegations(conn, wf, step_id)
-    if children:
-        review = [c for c in children if c["status"] == "in_review"]
-        state = "delegation_review" if review else "delegation"
-        return {"state": state, "waiting": not review,
-                "review_pending": bool(review), "children": children}
-    if wf.get("id"):
-        row = conn.execute(
-            "SELECT id, target_task_id, target_role, status FROM task_dispatches "
-            "WHERE source_task_id=? AND COALESCE(source_workflow_id,'')=? "
-            "AND COALESCE(source_step_id,'')=? "
-            "AND status IN ('return_ready','returning') LIMIT 1",
-            (wf["task_id"], wf["id"], step_id)).fetchone()
+    from . import dispatch as dispatch_service
+    if run_id:
+        row = dispatch_service.pending_return(conn, run_id)
         if row is not None:
             return {"state": "dispatch", "waiting": True, "review_pending": False,
-                    "children": [dict(row)]}
+                    "children": [row]}
+    children = open_delegations(conn, wf, step_id)
+    if children:
+        review = any(c["status"] == "in_review" for c in children)
+        state = "delegation_review" if review else "delegation"
+        # A new sibling must not reset an older child's wait budget.
+        ages = (seconds_since(c["created_at"]) for c in children)
+        waiting = not review and all(
+            age is not None and 0 <= age < config.DELEGATION_WAIT_SECONDS for age in ages)
+        return {"state": state, "waiting": waiting,
+                "review_pending": review, "children": children}
     if run_id:
-        from . import dispatch as dispatch_service
         if dispatch_service.context_return_is_blocking(conn, run_id):
             return {"state": "context_return", "waiting": True,
                     "review_pending": False, "children": []}

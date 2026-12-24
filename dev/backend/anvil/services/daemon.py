@@ -119,12 +119,17 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
         if not r or not run_id or r.current_run_id not in (None, run_id):
             return False
         proc = r.proc
-        if not proc or r.background_wait.owner(r.proc_generation) != run_id:
-            return False
-        try:
-            return proc.poll() is None and r.proc is proc
-        except OSError:
-            return False
+        state = r.background_wait.watchdog_state(run_id, r.proc_generation)
+        if state == "waiting":
+            try:
+                if not proc or proc.poll() is not None:
+                    state = "process_exited"
+                elif r.proc is not proc or r.current_run_id not in (None, run_id):
+                    state = "owner_changed"
+            except OSError:
+                state = "probe_unknown"
+        r.background_wait.report(role, run_id, state)
+        return state == "waiting"
 
     def _role(self, role: str) -> _Role:
         with self._guard:
