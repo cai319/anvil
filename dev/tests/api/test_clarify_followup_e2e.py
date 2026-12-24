@@ -1,6 +1,8 @@
 """End-to-end clarify follow-up: blocking gate, rounds, and planning handoff."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("anvil.main")
@@ -80,6 +82,20 @@ async def test_blocking_draft_confirm_and_planner_history(client, app):
         qid = state["questions"]["blocking"][0]["id"]
         brief_session.resolve_question(
             conn, "T-FOLLOW", qid, folded_into="acceptance", actor="human")
+        # A legacy question cannot supply the three required structured answers.
+        questions = [
+            {"id": dim, "dimension": dim, "blocking": False, "text": text,
+             "options": [{"key": "A", "text": "同意"}, {"key": "B", "text": "修改"}],
+             "recommend": "A", "why": "核对任务范围"}
+            for dim, text in [("constraints", "仅只读？"), ("risks", "接受覆盖风险？"),
+                              ("acceptance", "区分无法判断项？")]]
+        tasks_service.mention(
+            conn, "T-FOLLOW", "cindy", "human",
+            "```anvil-questions\n" + json.dumps({"questions": questions}) + "\n```",
+            run_id="round-two")
+        tasks_service.mention(
+            conn, "T-FOLLOW", "human", "cindy", "逐项确认",
+            answers=[{"question_id": q["id"], "option": "A"} for q in questions])
     finally:
         conn.close()
     resolved = _brief(["[已接受] 旧浏览器不覆盖"])

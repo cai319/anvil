@@ -335,6 +335,11 @@ def approve_revision(conn: sqlite3.Connection, workflow_id: str, *,
     if blockers:
         from . import board as board_service
         raise board_service.RoleSuggestionGateError(blockers)
+    from . import evidence_contract
+    if evidence_contract.tree_has_contract_fields(definition):
+        evidence_contract.validate_for_approval(
+            conn, wf["task_id"], definition, role_mapping=bindings,
+            template=bool(definition.get("meeple_slots")))
     now = now_iso()
     # 批准事务冻结 Meeple 映射：执行只读取 revision 的绑定快照。
     conn.execute(

@@ -466,6 +466,7 @@ def _revision_destructive(intent: dict) -> bool:
     return bool(
         intent.get("remove_slices")
         or intent.get("update_slices")
+        or intent.get("repair_acceptance_refs")
         or intent.get("patch_steps")
         or intent.get("external_nodes")
     )

@@ -635,7 +635,7 @@ def _copy_work_node_fields(target: dict, raw: dict, *,
     contract = raw.get("contract")
     if isinstance(contract, str) and contract.strip():
         target["contract"] = contract
-    for field in ("scope_paths", "brief_refs", "deferred", "artifact"):
+    for field in ("scope_paths", "brief_refs", "risk_controls", "deferred", "artifact"):
         if raw.get(field) is not None:
             target[field] = _clone_json(raw[field])
     if allow_deliverables and raw.get("deliverables") is not None:

@@ -21,7 +21,7 @@ from ..services import leases
 from ..services import ledger
 from ..services import runs as runs_service
 from ..services import slice_decisions
-from ..services import step_recovery
+from ..services import step_recovery, workflow_common
 from ..services import step_wake_budget
 from ..services import tasks as tasks_service
 from ..services import workflow as workflow_service
@@ -350,6 +350,9 @@ class AdvancePhases:
                     since = nudge_seconds
                 if since < nudge_seconds:
                     continue
+            if (r["slice_kind"] == "split_plan"
+                    and workflow_common.split_waiting_for_approval(conn, r["task_id"])):
+                continue
             nudge_count = int(r["nudge_count"] or 0)
             recovery_count = int(r["recovery_count"] or 0)
             # #370: one total wake budget per step. Before nudging again,

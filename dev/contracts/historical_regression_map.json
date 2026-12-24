@@ -463,7 +463,7 @@
         "tests/test_clarification.py::test_legacy_brief_questions_make_coverage_unmeasurable",
         "tests/test_clarification.py::test_coverage_exposes_structured_object_and_compat_fields",
         "tests/test_clarification.py::test_strict_task_warns_for_each_uncovered_required_dimension",
-        "tests/test_clarification.py::test_coverage_warning_does_not_block_confirmation",
+        "tests/test_clarification.py::test_strict_coverage_blocks_blanket_confirmation",
         "tests/test_clarify_invariants_e2e.py::test_legacy_unmeasurable_coverage_has_no_dimension_conclusions",
         "tests/api/test_clarify_invariants_api.py::test_missing_dimension_rejected_and_legacy_coverage_unmeasurable",
         "tests/test_clarify_replay_fixtures.py::test_offline_replay_injects_structured_question_state_and_coverage",

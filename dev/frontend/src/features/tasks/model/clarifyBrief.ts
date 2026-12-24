@@ -26,6 +26,8 @@ const FIELD_LABELS: Record<string, string> = {
   goal: "目标",
   true_intent: "真实意图",
   acceptance: "验收标准",
+  constraints: "约束",
+  risks: "风险",
   weight: "流程强度",
 };
 
@@ -102,6 +104,10 @@ export function gateReasonText(
   reason: ClarificationGateReason,
   questionText: Map<string, string> = new Map(),
 ): string {
+  if (reason.code === "strict_answers_required") {
+    const labels = (reason.fields ?? []).map((key) => FIELD_LABELS[key] ?? key);
+    return `严格任务待人工答复：${labels.join("、")}。请让 Cindy 补问，并将答复写入简报。`;
+  }
   if (reason.code === "brief_missing_fields") {
     const fields = (reason.fields ?? []).map(
       (field) => FIELD_LABELS[field] ?? field);
@@ -131,6 +137,7 @@ function describeQuestions(
 
 const ACTION_HINT_LABELS: Record<string, string> = {
   start_clarification: "可以开始澄清",
+  ask_structured_questions: "请逐项回答 Cindy 的结构化问题",
   resolve_blocking: "请先解决阻塞性开放问题",
   accept_open: "请接受待处理的开放问题",
   confirm: "简报已就绪，可以确认规划",

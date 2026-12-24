@@ -1028,43 +1028,63 @@ def _ancestors(node: dict, by_qualified: dict[str, dict]) -> set[str]:
 # ---- semantic validation --------------------------------------------------
 
 
-def _resolve_ref_tokens(refs: list, *, own_acceptance: list[str],
-                        brief_acceptance: list[str]) -> set[str]:
-    """Use the matrix's step-first numbering for both planning and split plans."""
+def _resolve_ref_tokens(refs: list, *, own_acceptance: list[str]) -> set[str]:
+    """Numbers belong to this step only. Cross-step references use text."""
     tokens = {_norm_text(_display_acceptance(
-        ref, own_acceptance=own_acceptance, known_display={},
-        brief_acceptance=brief_acceptance)) for ref in refs}
+        ref, own_acceptance=own_acceptance, known_display={})) for ref in refs}
     tokens.discard("")
     return tokens
 
 
-def _valid_acceptance_ref(ref: Any, *, own_acceptance: list[str],
-                          known_norms: set[str],
-                          brief_acceptance: list[str]) -> bool:
+def _local_index(ref: Any) -> int | None:
+    """None means literal text. Invalid numeric references must never become text."""
     raw = str(ref).strip()
-    if not raw:
-        return False
-    if raw.isdigit():
-        index = int(raw)
-        if 1 <= index <= len(own_acceptance):
-            return True
-        if 1 <= index <= len(brief_acceptance):
-            return True
-    return _norm_text(raw) in known_norms or _norm_text(raw) in {
-        _norm_text(text) for text in own_acceptance
-    }
+    if not re.fullmatch(r"[+-]?\d+", raw):
+        return None
+    try:
+        return int(raw)
+    except ValueError:  # Unreasonably long integer.
+        return 0
+
+
+def invalid_local_index(ref: Any, acceptance: list) -> bool:
+    index = _local_index(ref)
+    return index is not None and not 1 <= index <= len(acceptance)
+
+
+def repair_local_refs(node: dict, patch: dict) -> None:
+    """Do not change obligations that already resolve, even on a broken step."""
+    target = node.get("verification_contract")
+    if "requirement_id" in patch:
+        reqs = (node.get("evidence_contract") or {}).get("requirements") or []
+        target = next((r for r in reqs if r.get("id") == patch["requirement_id"]), None)
+    old = target.get("acceptance_refs") if isinstance(target, dict) else None
+    refs = patch.get("acceptance_refs")
+    if not isinstance(refs, list) or not refs or not isinstance(old, list):
+        raise ConflictError("expected existing and replacement acceptance_refs lists")
+    local = _acceptance_texts(node)
+    valid = [ref for ref in old if not invalid_local_index(ref, local)]
+    if len(valid) == len(old):
+        raise ConflictError("only a dangling local acceptance index can be repaired")
+    if (_resolve_ref_tokens(valid, own_acceptance=local)
+            - _resolve_ref_tokens(refs, own_acceptance=local)):
+        raise ConflictError("repair cannot drop valid acceptance references")
+    target["acceptance_refs"] = refs
+
+
+def _valid_acceptance_ref(ref: Any, *, own_acceptance: list[str],
+                          known_norms: set[str]) -> bool:
+    if _local_index(ref) is not None:
+        return not invalid_local_index(ref, own_acceptance)
+    return _norm_text(str(ref)) in known_norms
 
 
 def _display_acceptance(ref: Any, *, own_acceptance: list[str],
-                        known_display: dict[str, str],
-                        brief_acceptance: list[str]) -> str:
+                        known_display: dict[str, str]) -> str:
     raw = str(ref).strip()
-    if raw.isdigit():
-        index = int(raw)
-        if 1 <= index <= len(own_acceptance):
-            return own_acceptance[index - 1]
-        if 1 <= index <= len(brief_acceptance):
-            return brief_acceptance[index - 1]
+    index = _local_index(ref)
+    if index is not None:
+        return own_acceptance[index - 1] if 1 <= index <= len(own_acceptance) else raw
     normalized = _norm_text(raw)
     if normalized in known_display:
         return known_display[normalized]
@@ -1263,22 +1283,20 @@ def analyze_tree(tree: dict, *, template: bool = False,
             for ref in req["acceptance_refs"]:
                 if not _valid_acceptance_ref(
                         ref, own_acceptance=node["acceptance"],
-                        known_norms=known_norms,
-                        brief_acceptance=brief_acceptance):
+                        known_norms=known_norms):
                     valid = False
                     add_issue(_issue(
                         "invalid_requirement_acceptance_ref",
                         f"{node['qualified_id']} requirement {req['id']} "
-                        f"acceptance_refs entry {ref!r} does not resolve to an "
-                        "acceptance item in this workflow or the confirmed brief",
+                        f"acceptance_refs entry {ref!r} is invalid "
+                        f"({len(node['acceptance'])} local acceptance items)",
                         f"{node['qualified_id']}.evidence_contract."
                         f"requirements[{req['id']}].acceptance_refs",
                         node=node["qualified_id"],
                         fix="reference an acceptance index from this step, an "
                             "acceptance text, or a confirmed brief item"))
             req["_tokens"] = _resolve_ref_tokens(
-                req["acceptance_refs"], own_acceptance=node["acceptance"],
-                brief_acceptance=brief_acceptance)
+                req["acceptance_refs"], own_acceptance=node["acceptance"])
             req["_acceptance_valid"] = valid
 
     # Identify explicit and implicit verification nodes.
@@ -1540,8 +1558,7 @@ def analyze_tree(tree: dict, *, template: bool = False,
             for ref in info.get("acceptance_refs") or []:
                 display = _display_acceptance(
                     ref, own_acceptance=node["acceptance"],
-                    known_display=known_display,
-                    brief_acceptance=brief_acceptance)
+                    known_display=known_display)
                 checked.append((str(ref), display, ref))
         else:
             raw_acceptance = node["raw"].get("acceptance")
@@ -1563,8 +1580,7 @@ def analyze_tree(tree: dict, *, template: bool = False,
                     original.get("kind") or "").strip().lower() == "manual":
                 continue
             tokens = _resolve_ref_tokens(
-                [raw_ref], own_acceptance=node["acceptance"],
-                brief_acceptance=brief_acceptance)
+                [raw_ref], own_acceptance=node["acceptance"])
             tokens.add(_norm_text(display))
             if _deferred_matches(deferred, raw=raw_ref, tokens=tokens):
                 continue
@@ -1595,20 +1611,14 @@ def analyze_tree(tree: dict, *, template: bool = False,
             for ref in info.get("acceptance_refs") or []:
                 if not _valid_acceptance_ref(
                         ref, own_acceptance=node["acceptance"],
-                        known_norms=known_norms,
-                        brief_acceptance=brief_acceptance):
-                    # Allow raw refs matching a producer requirement ref.
-                    raw_norm = _norm_text(ref)
-                    allowed_raw = any(
-                        raw_norm in {_norm_text(x) for x in r.get("acceptance_refs", [])}
-                        for _p, r in referenced_reqs)
-                    if not allowed_raw:
-                        add_issue(_issue(
-                            "invalid_verification_acceptance_ref",
-                            f"verify {label} acceptance_refs entry {ref!r} "
-                            "does not resolve to a known acceptance item",
-                            f"{label}.verification_contract.acceptance_refs",
-                            node=label))
+                        known_norms=known_norms):
+                    add_issue(_issue(
+                        "invalid_verification_acceptance_ref",
+                        f"verify {label} acceptance_refs entry {ref!r} is invalid "
+                        f"({len(node['acceptance'])} local acceptance items)",
+                        f"{label}.verification_contract.acceptance_refs",
+                        node=label, fix="use a 1-based index on this step "
+                        "or the exact acceptance text for another step"))
 
         node["verification_info"] = {
             "verifier_role": verifier_role,
@@ -1786,8 +1796,7 @@ def analyze_tree(tree: dict, *, template: bool = False,
 
     matrix = _build_matrix(
         nodes, verify_infos, uncovered_acceptance,
-        checked_by_slice=checked_by_slice, issues=issues, known_display=known_display,
-        brief_acceptance=brief_acceptance)
+        checked_by_slice=checked_by_slice, issues=issues, known_display=known_display)
     return {"nodes": nodes, "issues": issues, "matrix": matrix,
             "read_only_audit": read_only, "contract_mode": contract_mode}
 
@@ -1840,8 +1849,7 @@ def _lookup_source(node: dict, token: str) -> list[dict]:
 def _build_matrix(nodes: list[dict], verify_infos: list[dict],
                   uncovered: list[dict], *, checked_by_slice: dict[str, set[str]],
                   issues: list[dict],
-                  known_display: dict[str, str],
-                  brief_acceptance: list[str]) -> dict:
+                  known_display: dict[str, str]) -> dict:
     verify_refs: dict[tuple[str, str], list[dict]] = {}
     for info in verify_infos:
         for ref in info.get("required_evidence_refs") or []:
@@ -1872,8 +1880,7 @@ def _build_matrix(nodes: list[dict], verify_infos: list[dict],
             for ref in refs:
                 display = _display_acceptance(
                     ref, own_acceptance=node["acceptance"],
-                    known_display=known_display,
-                    brief_acceptance=brief_acceptance)
+                    known_display=known_display)
                 token = _norm_text(display)
                 verifies = [v for v in consumers
                             if token in checked_by_slice[v["verify_slice"]]]
@@ -2268,7 +2275,7 @@ def _cycle_lookup_logical(token: Any, order: list[str], *,
 def _req_acceptance_tokens(req: dict, node: dict) -> set[str]:
     return _resolve_ref_tokens(
         req.get("acceptance_refs") or [],
-        own_acceptance=_acceptance_texts(node), brief_acceptance=[])
+        own_acceptance=_acceptance_texts(node))
 
 
 def _looks_like_verifier_raw(node: dict) -> bool:
@@ -2461,6 +2468,16 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
         for lid in order:
             node = resolved_nodes[lid]
             p = parsed[lid]
+            local = _acceptance_texts(node)
+            for source in [*p["requirements"], p.get("verification") or {}]:
+                for ref in source.get("acceptance_refs") or []:
+                    if invalid_local_index(ref, local):
+                        errors.append(_cycle_issue_text(
+                            where, lid, "invalid_acceptance_ref",
+                            f"acceptance_refs index {ref!r} out of range "
+                            f"({len(local)} local acceptance items); use the "
+                            "exact text for cross-step references",
+                            requirement_id=source.get("id")))
             for issue in p["issues"]:
                 path = str(issue.get("path") or "")
                 rid = None
@@ -2646,12 +2663,10 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
                         else _acceptance_texts(node))
                     t_acc_tokens = _resolve_ref_tokens(
                         t_acc_raw or [],
-                        own_acceptance=_acceptance_texts(template),
-                        brief_acceptance=[])
+                        own_acceptance=_acceptance_texts(template))
                     r_acc_tokens = _resolve_ref_tokens(
                         r_acc_raw or [],
-                        own_acceptance=_acceptance_texts(node),
-                        brief_acceptance=[])
+                        own_acceptance=_acceptance_texts(node))
                     if t_acc_tokens - r_acc_tokens:
                         errors.append(_cycle_issue_text(
                             where, lid, "weakened_template_contract",
@@ -2774,8 +2789,7 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
                 checked = [
                     (ref, _display_acceptance(
                         ref, own_acceptance=verify_acceptance,
-                        known_display=known_display,
-                        brief_acceptance=[]), ref)
+                        known_display=known_display), ref)
                     for ref in (info.get("acceptance_refs") or [])
                 ]
             else:
@@ -2807,8 +2821,7 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
                         == "manual"):
                     continue
                 tokens = _resolve_ref_tokens(
-                    [raw_ref], own_acceptance=verify_acceptance,
-                    brief_acceptance=[])
+                    [raw_ref], own_acceptance=verify_acceptance)
                 tokens.add(_norm_text(display))
                 tokens.discard("")
                 if _deferred_matches(deferred, raw=str(raw_ref), tokens=tokens):

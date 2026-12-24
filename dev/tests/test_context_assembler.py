@@ -239,7 +239,7 @@ def test_clarify_packet_injects_measurable_coverage_gaps(conn):
     assert "尚未就结构化问题确认：约束（constraints）" in text
     assert "尚未就结构化问题确认：风险（risks）" in text
     assert "尚未就结构化问题确认：验收（acceptance）" in text
-    assert "不阻塞" in text
+    assert "确认前必须补齐" in text
 
 
 def test_clarify_packet_skips_gaps_for_unmeasurable_history(conn):

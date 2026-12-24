@@ -50,7 +50,7 @@ CONTENT_LIST_FIELDS = (
 LIST_FIELDS = CONTENT_LIST_FIELDS + ("open_questions",)
 TEXT_FIELDS = ("goal", "true_intent", "weight_rationale", "plan_shape_rationale")
 SERVER_BRIEF_FIELDS = (
-    "basis_hash", "confirmed_at", "confirmed_by", "question_decisions")
+    "basis_hash", "confirmed_at", "confirmed_by", "question_decisions", "risk_review_version")
 BRIEF_KEYS = set(TEXT_FIELDS) | set(LIST_FIELDS) | {
     "weight", "plan_shape"} | set(SERVER_BRIEF_FIELDS)
 BASIS_FIELDS = (
@@ -313,8 +313,8 @@ def _present_plan_shape(shape: Any) -> Any:
 
 def brief_ready(brief: dict | None) -> bool:
     try:
-        _normalize_brief(brief, strict=True, allow_legacy_shape=True)
-        return True
+        normalized = _normalize_brief(brief, strict=True, allow_legacy_shape=True)
+        return not _missing_fields(normalized)
     except ValueError:
         return False
 
@@ -839,17 +839,41 @@ def propose_questions(conn: sqlite3.Connection, task_id: str,
 
 def _missing_fields(content: dict) -> list[str]:
     missing: list[str] = []
-    for field in CONFIRM_REQUIRED_FIELDS:
+    required = CONFIRM_REQUIRED_FIELDS
+    if _is_strict_weight(content.get("weight")):
+        required += ("constraints", "risks")
+    for field in required:
         value = content.get(field)
         if value is None or value == "" or value == []:
             missing.append(field)
     return missing
 
 
+def _missing_answers(coverage: dict) -> list[str]:
+    # A historical unclassified question cannot grant a waiver.
+    return [dim for dim in clarification_ledger.STRICT_COVERAGE_DIMENSIONS
+            if dim not in coverage["covered"]]
+
+
+def _require_strict_decisions(conn: sqlite3.Connection, task_id: str, brief: dict) -> None:
+    if not _is_strict_weight(brief.get("weight")):
+        return
+    missing = _missing_answers(clarification_ledger.coverage(conn, task_id, strict=True))
+    if missing:
+        raise ValueError("严格任务需由 Cindy 补问并由人工逐项回答结构化问题，随后写入简报。待确认项为"
+                         + "、".join(DIMENSION_LABELS[dim] for dim in missing))
+    fields = _missing_fields(brief)
+    if fields:
+        raise ValueError("brief missing required fields: " + ", ".join(fields))
+
+
 def _build_gate(status: str, ready: bool, missing: list[str],
-                blocking: list[dict], open_questions: list[dict]) -> dict:
+                blocking: list[dict], open_questions: list[dict],
+                missing_answers: list[str]) -> dict:
     reasons: list[dict] = []
     if status in ACTIVE_STATUSES:
+        if missing_answers:
+            reasons.append({"code": "strict_answers_required", "fields": missing_answers})
         if missing:
             reasons.append({"code": "brief_missing_fields", "fields": missing})
         if blocking:
@@ -875,6 +899,8 @@ def _action_hint(status: str, gate: dict, blocking: list[dict],
         kind = {"none": "start_clarification", "confirmed": "confirmed",
                 "skipped": "skipped"}.get(status, "wait_human")
         return {"kind": kind, "question_ids": []}
+    if any(r["code"] == "strict_answers_required" for r in gate["reasons"]):
+        return {"kind": "ask_structured_questions", "question_ids": []}
     if blocking:
         return {"kind": "resolve_blocking",
                 "question_ids": [q["id"] for q in blocking]}
@@ -932,7 +958,8 @@ def _build_state(conn: sqlite3.Connection, task: dict, *,
         ledger_summary["coverage"] if include_ledger
         else clarification_ledger.coverage(conn, task_id, strict=strict))
     gate = _build_gate(
-        status, ready, missing, grouped["blocking"], grouped["open"])
+        status, ready, missing, grouped["blocking"], grouped["open"],
+        _missing_answers(coverage_data) if strict else [])
     hint = _action_hint(status, gate, grouped["blocking"], grouped["open"])
     version = int(task.get("intent_brief_version") or 0)
     return {
@@ -970,7 +997,7 @@ def _build_state(conn: sqlite3.Connection, task: dict, *,
         and can_clarify(conn, task_id),
         "can_retry": can_retry,
         "can_confirm": gate["can_confirm"],
-        "can_skip": status in ACTIVE_STATUSES,
+        "can_skip": status in ACTIVE_STATUSES and not strict,
         "can_edit": can_edit,
     }
 
@@ -1040,14 +1067,14 @@ def render_clarify_state_context(state: dict) -> str:
     gaps = coverage.get("gaps") or []
     if coverage.get("measurable") and gaps:
         lines.append("")
-        lines.append("## 澄清覆盖缺口（系统注入，strict 任务；不阻塞 human 确认）")
+        lines.append("## 澄清覆盖缺口（系统注入，strict 任务；确认前必须补齐）")
         for gap in gaps:
             dim = str(gap.get("dimension") or "")
             label = DIMENSION_LABELS.get(dim, dim)
             lines.append(f"- 尚未就结构化问题确认：{label}（{dim}）")
         lines.append(
-            "- 处理方式：可向 human 补问结构化问题，或把对应假设/风险显式写入"
-            "简报内容；覆盖缺口不阻塞 human 确认。")
+            "- 必须先向 human 补问缺失维度的结构化问题，再将逐项答复和风险处置写入简报。"
+            "检查资源边界、验收口径和中断策略，残余风险未决时继续提问。")
     return "\n".join(lines)
 
 
@@ -1591,6 +1618,7 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
                 "阻塞性开放问题未解决，不能点击「确认规划」："
                 + "；".join(q["text"] for q in blocking[:3])
                 + ("…" if len(blocking) > 3 else ""))
+        _require_strict_decisions(conn, task_id, normalized)
         target_ids = _validate_accept_ids(
             questions, accept_open_question_ids)
         if accept_open:
@@ -1604,6 +1632,8 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
         questions = _question_rows(conn, task_id)
         normalized["open_questions"] = _derive_open_questions(questions)
         normalized["question_decisions"] = _question_decisions(questions)
+        if _is_strict_weight(normalized.get("weight")):
+            normalized["risk_review_version"] = 1
         normalized["basis_hash"] = basis_hash(task)
         normalized["confirmed_at"] = now
         normalized["confirmed_by"] = "human"
@@ -1660,6 +1690,8 @@ def skip(conn: sqlite3.Connection, task_id: str, *,
     status = str(task.get("clarification_status") or "none")
     if status not in ACTIVE_STATUSES:
         raise ConflictError(f"task {task_id} clarification is {status}; cannot skip")
+    if _is_strict_weight(_task_effective_weight(task)):
+        raise ValueError("严格任务需确认简报，不能跳过澄清")
     previous_version = int(task.get("intent_brief_version") or 0)
     _check_expected_version(previous_version, expected_version)
     now = now_iso()
@@ -1724,6 +1756,7 @@ def update_brief(conn: sqlite3.Connection, task_id: str, brief: dict, *,
     previous_version = int(task.get("intent_brief_version") or 0)
     _check_expected_version(previous_version, expected_version)
     normalized = _normalize_brief(brief, strict=True)
+    _require_strict_decisions(conn, task_id, normalized)
     # Content-only edit: a text prefix cannot introduce/close question state.
     if split_open_questions(normalized)["blocking"]:
         raise ValueError(
@@ -1739,6 +1772,8 @@ def update_brief(conn: sqlite3.Connection, task_id: str, brief: dict, *,
         questions = _question_rows(conn, task_id)
         normalized["open_questions"] = _derive_open_questions(questions)
         normalized["question_decisions"] = _question_decisions(questions)
+        if _is_strict_weight(normalized.get("weight")):
+            normalized["risk_review_version"] = 1
         normalized["basis_hash"] = basis_hash(task)
         normalized["confirmed_at"] = now
         normalized["confirmed_by"] = "human"

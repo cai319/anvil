@@ -306,6 +306,33 @@ def _tree_has_brief_refs(tree: dict) -> bool:
     return False
 
 
+def _expand_risk_controls(tree: dict, risks: list[str]) -> None:
+    """Bind each confirmed risk to an executable step, including loop bodies."""
+    pending = set(range(1, len(risks) + 1))
+    for node in _exit_criteria_nodes(tree):
+        controls = node.get("risk_controls", [])
+        if not isinstance(controls, list):
+            raise ConflictError("risk_controls must be a list")
+        for control in controls:
+            ref = control.get("risk_ref") if isinstance(control, dict) else None
+            if type(ref) is not int or not 1 <= ref <= len(risks):
+                raise ConflictError(f"risk_controls.risk_ref {ref!r} out of range (1..{len(risks)})")
+            for key in ("trigger", "action", "residual"):
+                value = control.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    raise ConflictError(f"risk_controls R{ref} requires {key}")
+            line = (f"[R{ref}] {risks[ref-1]} · 触发条件 {control['trigger'].strip()} "
+                    f"· 处置 {control['action'].strip()} · 剩余风险 {control['residual'].strip()}")
+            instructions = str(node.get("instructions") or "")
+            if line not in instructions:
+                node["instructions"] = (instructions + "\n" + line).strip()
+            pending.discard(ref)
+    if pending:
+        raise ConflictError(
+            "strict 简报风险尚未落实到执行步骤 " + "、".join(f"R{i}" for i in sorted(pending))
+            + "。在相关步骤 risk_controls 中填写 risk_ref、trigger、action、residual")
+
+
 def expand_brief_refs(conn: sqlite3.Connection, task_id: str | None,
                       tree: dict, *, brief: dict | None = None,
                       strict_text: bool = False) -> dict:
@@ -326,6 +353,8 @@ def expand_brief_refs(conn: sqlite3.Connection, task_id: str | None,
             raise ConflictError(
                 "brief_refs cannot be resolved: the task has no confirmed brief")
         return tree
+    if brief.get("risk_review_version") == 1:
+        _expand_risk_controls(tree, brief["risks"])
     items = brief_acceptance_items(brief)
     if not items:
         if _tree_has_brief_refs(tree):

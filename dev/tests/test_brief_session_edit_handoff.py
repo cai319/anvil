@@ -127,7 +127,8 @@ def test_validate_draft_uses_weight_override_for_gate(conn):
     evaluated = brief_session.validate_draft(
         conn, "T1", _brief(weight="standard"), weight="strict", actor="human")
     assert evaluated["weight"] == "strict"
-    assert evaluated["gate"]["can_confirm"] is True
+    assert evaluated["gate"]["can_confirm"] is False
+    assert evaluated["gate"]["reasons"][0]["code"] == "strict_answers_required"
     assert stored["weight"] == "standard"
 
 

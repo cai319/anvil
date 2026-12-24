@@ -19,6 +19,14 @@ from .mention_intent import MentionContext
 logger = logging.getLogger("anvil.services.workflow")
 
 
+def split_waiting_for_approval(conn: sqlite3.Connection, task_id: str) -> bool:
+    """A pending replacement or revision blocks the task's Split Plan submissions."""
+    return conn.execute(
+        "SELECT 1 FROM board_drafts WHERE source_task=? "
+        "AND kind IN ('workflow','workflow_revision') AND status='pending' LIMIT 1",
+        (task_id,)).fetchone() is not None
+
+
 def cycle_key_of(step: dict) -> str:
     """slice 所属 cycle：显式 cycle_key → 平铺步骤自成一 cycle。"""
     return str(step.get("cycle_key") or step.get("step_id") or "")

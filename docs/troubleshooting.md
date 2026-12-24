@@ -611,11 +611,11 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 ### Q22. 创建 workflow 草案 / claim / submit / 规划返回 409 / Cindy 一直停在澄清
 
 - 查 `tasks.clarification_status`：
-  - `in_progress`：澄清进行中；在任务会话顶部的简报卡确认或跳过，才允许创建
+  - `in_progress`：澄清进行中；在任务会话顶部确认简报。轻量和标准任务可跳过。完成后才允许创建
     workflow / workflow_revision 草案，也才允许 `task claim` / `task submit` /
     启动 planner（v1.87.7 起 service 层统一拒绝并返回 409，错误信息含任务 id 与状态）。
   - `stale`：确认后任务定义又发生材料性变更（标题/描述/验收/scope/repo/type/
-    base_branch）；重新确认或跳过。
+    base_branch）。重新确认，轻量和标准任务也可以跳过。
   - `confirmed` / `skipped`：门禁已放行；检查是否还有 pending 角色建议、planner run、
     pending planning draft 或 running workflow（`planning_conflict`）。
 - `plan_first=1` 且任务在 `todo` 时，`task claim` 还要求简报已 `confirmed`/`skipped`；
@@ -1127,6 +1127,47 @@ verify 上跑绿，decide 逐项记录 `met / unmet / n.a.`。常见 409/失败�
 - 处理：先看 `anvil check result <JOB>` 与 `anvil workflow ledger <wf> --json`，
   区分“检查没跑起来”和“真的没过”。manual 项补 `--verdicts-file`；
   引擎项不能手工覆盖，需要先让绿跑成功。确需改验收口径走 `step replan`。
+
+<a id="strict-risk-review"></a>
+### 严格任务无法确认或出现 `risk_controls` 提示
+
+`strict_answers_required` 表示本次澄清缺少能关联到题号的有效答复。请在会话里让 Cindy 按缺失维度补问，再在问题卡内作答。简报还需填写 constraints、risks、acceptance。历史未分类的问题保留原记录。已经确认的旧简报保持可读，升级不会改写正在执行的工作流。
+
+新确认的严格简报按 risks 的顺序从 1 编号。每项风险至少落到一个静态执行步骤或循环体步骤。在对应步骤填写以下字段，系统把处置写入执行指令。编号、触发条件、处置和剩余风险都会校验。各项内容是否符合本次人工决定，仍需在审批时核对。
+
+```json
+{
+  "risk_controls": [
+    {
+      "risk_ref": 1,
+      "trigger": "达到简报约定的时长上限",
+      "action": "保存已完成清单和断点，暂停并请求人工决定是否续跑",
+      "residual": "尚未完成的部分不能计为通过，交付可能延期"
+    }
+  ]
+}
+```
+
+### 切片前发现 `acceptance_refs` 越界
+
+数字和数字字符串都从 1 开始，只引用所在步骤自己的验收。跨步骤用验收原文，简报编号写入 `brief_refs`。先确认报错属于既有循环定义还是本次切片新增的内容。若只涉及本次提交，修改计划后再提交即可。
+
+如果已批准的循环定义含有悬空编号，保留已有计划文件，暂停重复提交。尚未提交切片计划、未生成 Cycle 时，可由规划者先预览原地修订。下面假设 S2 的 review 有两条验收，原列表为 ["1","2","3"]。
+
+```json
+{
+  "rationale": "移除 review 的越界验收编号",
+  "intent": {
+    "repair_acceptance_refs": [
+      {"loop_step_id": "S2", "logical_step_id": "review", "acceptance_refs": ["1","2"]}
+    ]
+  }
+}
+```
+
+运行 `anvil workflow revise <工作流ID> --file revision.json --preview`。预览通过后去掉 `--preview` 提交，等待人工批准。修正生产者时在同一条记录中指定 `requirement_id`。原有效引用必须保留，不允许混入角色或步骤变更。
+
+已有完整修订待审批时先处理该草案。完整修订会重启执行，审批前先核对工作目录和计划文件。原地修订保留执行编号，写入新的审批版本。两种方式都要重新验证计划。原步骤已因唤醒预算耗尽而失败时，原地修订不会自动重置预算，仍需人工处理失败步骤。
 
 ### `brief coverage`（草案创建/编辑/审批 409）
 

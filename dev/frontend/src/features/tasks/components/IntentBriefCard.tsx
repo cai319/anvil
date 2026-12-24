@@ -269,19 +269,22 @@ export function IntentBriefCard({
     setDraftValidationError(null);
   }, [state?.task_id, state?.status, state?.brief_version]);
 
-  const draftKey = `${draftText}\u0000${weight}\u0000${planShape}`;
+  const validateWeight = weightTouched.current && weight !== state?.weight;
+  const needsValidation = editing || validateWeight;
+  const validationText = editing ? draftText : JSON.stringify(state?.content ?? state?.brief ?? {});
+  const draftKey = `${validationText}\u0000${weight}\u0000${planShape}`;
   useEffect(() => {
-    if (!editing || !state) {
+    if (!needsValidation || !state) {
       setDraftValidation(null);
       setDraftValidationError(null);
       return;
     }
-    if (!isJsonObject(draftText)) return;
+    if (!isJsonObject(validationText)) return;
     const request = validationScope.current.begin();
     const timer = setTimeout(() => {
       let parsed: IntentBrief;
       try {
-        parsed = JSON.parse(draftText) as IntentBrief;
+        parsed = JSON.parse(validationText) as IntentBrief;
       } catch {
         return;
       }
@@ -305,7 +308,7 @@ export function IntentBriefCard({
       clearTimeout(timer);
       validationScope.current.cancel();
     };
-  }, [editing, state?.task_id, draftKey]);
+  }, [needsValidation, state?.task_id, state?.brief_version, draftKey]);
 
   // 换任务或状态变化时回到紧凑栏；用户主动展开/编辑才占用会话高度。
   useEffect(() => {
@@ -344,11 +347,11 @@ export function IntentBriefCard({
   const openQuestions = questions.open;
   const acceptedQuestions = questions.accepted;
   const currentBrief = state.content ?? state.brief;
-  const validatedDraft = editing && draftValidation?.key === draftKey
+  const validatedDraft = needsValidation && draftValidation?.key === draftKey
     ? draftValidation.state : null;
-  const validationError = editing && draftValidationError?.key === draftKey
+  const validationError = needsValidation && draftValidationError?.key === draftKey
     ? draftValidationError.message : null;
-  const validationPending = editing && isJsonObject(draftText)
+  const validationPending = needsValidation && isJsonObject(validationText)
     && validatedDraft === null && validationError === null;
   // 禁用只看服务端门控；编辑时使用后端 validate 返回的权威投影。
   const gateState = effectiveBriefState(state, Boolean(validatedDraft), validatedDraft);
@@ -357,8 +360,8 @@ export function IntentBriefCard({
   const actionHint = actionHintText(gateState);
   const acceptsOpenOnConfirm = confirmAcceptIntent(gateState);
   const expectedVersion = expectedVersionOf(state);
-  const draftError = editing
-    ? draftInvalidReason(draftText, validationPending, validationError)
+  const draftError = needsValidation
+    ? draftInvalidReason(validationText, validationPending, validationError)
     : null;
   const draftInvalid = Boolean(draftError);
   const hasBlocking = blockingQuestions.length > 0;
@@ -605,8 +608,9 @@ export function IntentBriefCard({
                       : undefined}>
                 确认规划
               </button>
-              <button className="small danger ibc-control" disabled={busy} onClick={skip}
-                title="点击「直接规划」：停止提问、不生成任务简报，直接启动 planner 规划工作流">
+              <button className="small danger ibc-control" disabled={busy || state.can_skip === false || weight === "strict"} onClick={skip}
+                title={weight === "strict" || state.can_skip === false
+                  ? "严格任务需要先确认简报" : "停止提问并直接规划，不生成已确认简报"}>
                 直接规划
               </button>
             </>
@@ -672,8 +676,8 @@ export function IntentBriefCard({
 
           {/* #462：覆盖缺口只在展开的澄清记录详情中展示，不占顶部与最终稿并排。 */}
           <CoverageWarningNotice
-            coverage={resolveCoverage(state)}
-            warnings={state.ledger?.coverage_warnings} />
+            coverage={resolveCoverage(gateState)}
+            warnings={gateState.ledger?.coverage_warnings} />
 
           {blockingQuestions.length > 0 && (
             <div className="ibc-blocking" role="alert">
