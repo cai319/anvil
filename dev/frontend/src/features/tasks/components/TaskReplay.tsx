@@ -1,3 +1,4 @@
+import { recoveryNotice } from "../../../shared/domain/recoveryNotice";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
@@ -89,7 +90,7 @@ function eventBody(ev: TimelineEvent): string {
       return `${String(p.step ?? "")}「${String(p.title ?? "")}」· ${
         STEP_LABEL[String(p.status ?? "")] || String(p.status ?? "")}`;
     case "run":
-      return `运行状态：${runStatusShortLabel(String(p.status ?? ""))}`;
+      return recoveryNotice(p) ?? `运行状态：${runStatusShortLabel(String(p.status ?? ""))}`;
     case "review":
       return p.approve ? "评审通过，任务完成" : "评审驳回";
     case "board.approve":

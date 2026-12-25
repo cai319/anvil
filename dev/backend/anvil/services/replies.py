@@ -278,6 +278,46 @@ def preflight_reply(conn: sqlite3.Connection, *, task_id: str,
     return target
 
 
+def recover_reply_run(conn: sqlite3.Connection, previous: dict) -> dict | None:
+    """Re-admit a retry from its original envelope. The scheduler commits the link."""
+    from . import context_packet
+
+    task_id, role = previous["task_id"], previous["role_slug"]
+    data, candidate, _ = context_packet.reply_inputs(previous, None, None)
+    target = data["target"]
+    if previous.get("target_role_slug") != role or target.get("task_id") != task_id:
+        raise InvalidAddress("reply target changed")
+    if data["reply_scope"] == "mention":
+        # Ordinary mentions can address non-participants, but never wake
+        # a disabled or deleted role.
+        if not conn.execute("SELECT 1 FROM roles WHERE slug=? AND COALESCE(enabled,1)=1",
+                            (role,)).fetchone():
+            raise UnauthorizedReply("mention target is no longer enabled")
+    else:
+        preflight_reply(conn, task_id=task_id, target_role=role,
+                        reply_scope=data["reply_scope"], target_address=target)
+    handled = data["handled"]
+    temporary = handled.get("reply_run_id") == previous["id"]
+    # Never merge an older request into a different live conversation or
+    # replace the work slot. A temporary reply gets its own new run ID.
+    if step_less_admission.find_step_less_run(
+            conn, task_id, role, stage=context_window_policy.REPLY_STAGE):
+        return None
+    result = step_less_admission.admit_and_wake(
+        conn, task_id=task_id, role_slug=role, stage=context_window_policy.REPLY_STAGE,
+        surface="mention.reply", origin=previous.get("origin") or "recovery",
+        workflow_id=previous.get("workflow_id"), cycle_key=previous.get("cycle_key"),
+        prompt=previous.get("prompt"), completion_policy=previous.get("completion_policy"),
+        commit=False, audit=False,
+        reply=step_less_admission.ReplySlotRequest(
+            source_address=data["source"], target_address=target,
+            handled_address=None if temporary else handled, temporary=temporary,
+            reply_scope=data["reply_scope"], reply_to=data["reply_to"],
+            message=data["message"], candidate_version_id=candidate,
+            mark_reply_run=previous.get("run_kind") == "reply", bind_slot=False))
+    return result.run if result.status == step_less_admission.CREATED else None
+
+
 def create_reply_run(conn: sqlite3.Connection, *,
                      task_id: str,
                      target_role: str,

@@ -14,7 +14,7 @@ import pytest
 pytest.importorskip("anvil.main")
 
 from anvil.db import open_conn  # noqa: E402
-from anvil.services import session_slots  # noqa: E402
+from anvil.services import context_preflight, session_slots  # noqa: E402
 from anvil.services import workflow as wf_service  # noqa: E402
 from anvil.util import now_iso  # noqa: E402
 from tests.conftest import (  # noqa: E402
@@ -78,7 +78,13 @@ async def test_legacy_mention_still_creates_ordinary_run(client, app, seeded):
     runs = _run_rows(app, "T-LEGACY")
     assert len(runs) == 1
     assert runs[0]["run_kind"] == "work"
-    assert runs[0]["reply_scope"] is None
+    assert runs[0]["reply_scope"] == "mention"
+    assert runs[0]["message"] == "普通提及"
+    conn = open_conn(app.state.db_path)
+    try:
+        assert context_preflight.preflight_run(conn, runs[0]["id"])["ok"]
+    finally:
+        conn.close()
 
 
 async def test_slice_scoped_reply_records_addresses_and_pumps(client, app, seeded):

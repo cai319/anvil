@@ -377,11 +377,20 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                       reply_scope))
     reply_request = None
     if not findings_mode:
-        # #375: the resolved Task-level reply slot is recorded/audited once
-        # inside AdmitAndWake. Legacy mention wakes keep ordinary work runs;
-        # an explicit reply envelope marks and binds the reply run.
+        # All reply-stage deliveries need durable inputs, even when the
+        # ordinary mention deliberately does not take over a session slot.
+        source = {"task_id": task["id"], "role_slug": sender}
+        if source_step_id:
+            source["slice_id"] = source_step_id
+        if source_slice_key:
+            source["cycle_key"] = source_slice_key
+        if source_run_id:
+            source["run_id"] = source_run_id
+        source = dict(source_context_address or source)
+        if request_id:
+            source["request_id"] = request_id
         reply_request = step_less_admission.ReplySlotRequest(
-            source_address=source_context_address,
+            source_address=source,
             target_address=(target_context_address
                             or {"task_id": target_task_id}),
             handled_address=None,

@@ -9,7 +9,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from .. import config, run_status, slo_metrics
-from ..services import ledger
+from ..services import context_preflight, context_window_policy, ledger, replies
 from ..services import run_delivery
 from ..services import runs as runs_service
 from ..services import sandbox as sandbox_service
@@ -17,6 +17,20 @@ from ..services import tasks as tasks_service
 from ..util import now_iso, seconds_since
 
 logger = logging.getLogger("anvil.scheduler")
+
+
+def _stop_recovery(conn, run: dict, reason: str, message: str, **details) -> None:
+    fc = run.get("failure_class") or ""
+    runs_service.mark_recovery_exhausted(conn, run["id"])
+    slo_metrics.note_recovery_failed(kind="run", cause=fc or reason, key=run["id"])
+    slo_metrics.note_recovery_exhausted(kind="run", cause=fc or reason, key=run["id"])
+    ledger.emit(
+        conn, "run.recovery_exhausted", task_id=run["task_id"],
+        slice_key=run.get("cycle_key"), run_id=run["id"],
+        actor_type="system", actor="scheduler",
+        payload={"reason": reason, "failure_class": fc, "body": message, **details},
+        mirror_activity=True, activity_kind="comment", activity_role="system")
+    conn.commit()
 
 
 class RecoveryPhases:
@@ -36,6 +50,9 @@ class RecoveryPhases:
         now_dt = datetime.now(timezone.utc)
         cutoff = (now_dt - timedelta(
             seconds=config.RUN_AUTO_RECOVER_MAX_AGE_SECONDS)).isoformat()
+        # Keep scans bounded even when a full page is waiting on humans,
+        # runtime availability or admission. Wrap without skipping ties.
+        after = getattr(self, "_run_recovery_cursor", ("", ""))
         rows = conn.execute(
             "SELECT r.* FROM runs r JOIN tasks t ON t.id=r.task_id "
             "WHERE ((r.status='failed') OR "
@@ -50,8 +67,15 @@ class RecoveryPhases:
             "AND COALESCE(t.type,'') IN ('dispatch','dispatched','delegation'))) "
             "AND t.archived_at IS NULL "
             "AND COALESCE(r.ended_at,r.started_at) >= ? "
-            "ORDER BY COALESCE(r.ended_at,r.started_at) LIMIT 20",
-            (cutoff,)).fetchall()
+            "ORDER BY (COALESCE(r.ended_at,r.started_at),r.id) <= (?,?), "
+            "COALESCE(r.ended_at,r.started_at),r.id LIMIT 20",
+            (cutoff, *after)).fetchall()
+        if len(rows) == 20:
+            last_row = rows[-1]
+            self._run_recovery_cursor = (last_row["ended_at"] or last_row["started_at"],
+                                         last_row["id"])
+        else:
+            self._run_recovery_cursor = ("", "")
         for raw in rows:
             run = dict(raw)
             role = run["role_slug"]
@@ -78,22 +102,9 @@ class RecoveryPhases:
                     ready = False
                 if not ready:
                     continue
-            if (fc in self._RUN_NON_RETRYABLE
-                    or fc.startswith("semantic")
-                    or fc.startswith("human_")):
-                runs_service.mark_recovery_exhausted(conn, run["id"])
-                slo_metrics.note_recovery_failed(
-                    kind="run", cause=fc or "non_retryable", key=run["id"])
-                slo_metrics.note_recovery_exhausted(
-                    kind="run", cause=fc or "non_retryable", key=run["id"])
-                ledger.emit(
-                    conn, "run.recovery_exhausted", task_id=task_id,
-                    slice_key=slice_key, run_id=run["id"],
-                    actor_type="system", actor="scheduler",
-                    payload={"reason": "non_retryable", "failure_class": fc},
-                    mirror_activity=True, activity_kind="comment",
-                    activity_role="system")
-                conn.commit()
+            if fc in self._RUN_NON_RETRYABLE or fc.startswith(("semantic", "human_")):
+                _stop_recovery(conn, run, "non_retryable",
+                               f"运行无法自动恢复（{fc}），请核查失败原因。")
                 continue
             # 同一 context 已有活跃/HITL run：不并发恢复。
             q = ("SELECT 1 FROM runs WHERE role_slug=? AND task_id=? AND id<>? "
@@ -117,21 +128,32 @@ class RecoveryPhases:
                 if elapsed is not None and elapsed < self._run_recovery_backoff(attempts):
                     continue
             if attempts > max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS)):
-                runs_service.mark_recovery_exhausted(conn, run["id"])
-                slo_metrics.note_recovery_failed(
-                    kind="run", cause=fc or "max_attempts", key=run["id"])
-                slo_metrics.note_recovery_exhausted(
-                    kind="run", cause=fc or "max_attempts", key=run["id"])
-                ledger.emit(
-                    conn, "run.recovery_exhausted", task_id=task_id,
-                    slice_key=slice_key, run_id=run["id"],
-                    actor_type="system", actor="scheduler",
-                    payload={"reason": "max_attempts", "attempts": attempts - 1,
-                             "failure_class": fc},
-                    mirror_activity=True, activity_kind="comment",
-                    activity_role="system")
-                conn.commit()
+                _stop_recovery(conn, run, "max_attempts",
+                               f"已自动恢复 {attempts - 1} 次，仍未成功，已停止重试。",
+                               attempts=attempts - 1)
                 continue
+            new = None
+            if run.get("stage") == context_window_policy.REPLY_STAGE:
+                check = context_preflight.preflight_run(conn, run["id"])
+                if check["status"] == context_preflight.STATUS_ERROR:
+                    # The check itself failed. Retry inspection within the
+                    # recovery age window without spending a model attempt.
+                    continue
+                if not check["ok"]:
+                    _stop_recovery(conn, run, "reply_inputs_unavailable",
+                                   "回复上下文未通过检查，已停止自动重试。请核对原消息后重新提及。")
+                    continue
+                try:
+                    new = replies.recover_reply_run(conn, run)
+                except replies.ReplyBlocked:
+                    continue  # pending human decision
+                except (replies.InvalidAddress, replies.UnauthorizedReply):
+                    _stop_recovery(conn, run, "reply_target_unavailable",
+                                   "回复目标或授权已变化，已停止自动恢复。")
+                    continue
+                if not new:
+                    conn.commit()
+                    continue  # concurrent work, freeze, budget or circuit
             if attempts >= 2:
                 # 连续失败：换新上下文，但保留 CIC/MEMORY/知识快照。
                 try:
@@ -145,14 +167,15 @@ class RecoveryPhases:
             note = (
                 f"上一次运行失败（{fc or 'failed'}），这是自动恢复第 {attempts} 次。"
                 "请先检查失败原因/现场，再继续未完成的工作；不要重复提交已完成内容。")
-            new = runs_service.create_run(
-                conn, role, task_id, prompt=run.get("prompt"),
-                slice_key=slice_key, stage=run.get("stage"),
-                # #338: a retry after restart inherits the workflow's fixed map
-                # instead of re-resolving the publish pointer.
-                workflow_id=run.get("workflow_id"),
-                step_id=run.get("step_id"),
-                origin=run.get("origin") or "recovery")
+            if new is None:
+                new = runs_service.create_run(
+                    conn, role, task_id, prompt=run.get("prompt"),
+                    slice_key=slice_key, stage=run.get("stage"),
+                    # #338: inherit the workflow's fixed role map.
+                    workflow_id=run.get("workflow_id"), step_id=run.get("step_id"),
+                    origin=run.get("origin") or "recovery")
+            elif run.get("wake_note"):
+                note = f"{run['wake_note']}\n{note}"
             runs_service.link_recovery_run(
                 conn, new["id"], recovered_run_id=run["id"],
                 attempt=attempts, wake_note=note)
@@ -161,7 +184,8 @@ class RecoveryPhases:
                 conn, "run.auto_recovery", task_id=task_id, slice_key=slice_key,
                 run_id=new["id"], actor_type="system", actor="scheduler",
                 payload={"recovered_run_id": run["id"], "attempt": attempts,
-                         "failure_class": fc},
+                         "failure_class": fc,
+                         "message": f"上次运行失败（{fc or '未知原因'}），已安排第 {attempts} 次自动恢复。"},
                 mirror_activity=True, activity_kind="run", activity_role=role)
             slo_metrics.note_recovery_attempt(
                 kind="run", cause=fc or "failed", key=run["id"])

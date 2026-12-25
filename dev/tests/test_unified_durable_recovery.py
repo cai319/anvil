@@ -397,3 +397,28 @@ def test_pending_human_decisions_do_not_starve_later_failures(env):
     again = durable_recovery.scan_failed_slices(env, limit=2, after=last["next_cursor"])
     assert again["deduped"] == first["escalated"]
     assert len(_todos(env)) == 3
+
+
+def test_missing_context_scan_emits_only_one_escalation(env):
+    conn = env
+    _failed_step(conn, reason="context_input_missing")
+    for _ in range(3):
+        assert durable_recovery.scan_failed_slices(conn)["retried"] == []
+        conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM audit WHERE action='step.recovery_escalated'").fetchone()[0] == 1
+    assert not _todos(conn)
+
+
+def test_expired_budget_card_does_not_repeat_audit_on_every_scan(env):
+    conn = env
+    _, wid = _failed_step(conn, reason="step_wake_budget_exhausted")
+    durable_recovery.scan_failed_slices(conn)
+    human_todos.expire(conn, _todos(conn)[0].id, by="system")
+    conn.commit()
+    for _ in range(3):
+        durable_recovery.scan_failed_slices(conn)
+        conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM audit WHERE action='step.recovery_escalated'").fetchone()[0] == 1
+    # A new attempt is independently reportable, even with the same reason.
+    conn.execute("UPDATE workflow_steps SET recovery_count=recovery_count+1 WHERE workflow_id=?", (wid,))
+    assert durable_recovery.scan_failed_slices(conn)["escalated"] == [f"{wid}:{STEP}"]

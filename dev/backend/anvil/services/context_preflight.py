@@ -324,7 +324,7 @@ def preflight_context(
     """Pure read-only Context Preflight for one Context Address."""
     try:
         batch = _snapshot.batch if _snapshot is not None else None
-        address, _, slice_row = context_packet._resolve_inputs(
+        address, run_row, slice_row = context_packet._resolve_inputs(
             conn, run_id=run_id, task_id=task_id, workflow_id=workflow_id,
             slice_id=slice_id, stage=stage, role_slug=role_slug,
             reply_run_id=reply_run_id, address_type=address_type, batch=batch)
@@ -359,7 +359,7 @@ def preflight_context(
     try:
         return _evaluate_address(
             conn, address, slice_row=slice_row, role_slug=resolved_role,
-            reply=reply, snapshot=_snapshot,
+            reply=reply, run_row=run_row, snapshot=_snapshot,
             candidate_version_id=candidate_version_id,
             working_set_version=working_set_version)
     except Exception as exc:  # noqa: BLE001 — never break scheduler reads
@@ -371,7 +371,7 @@ def preflight_context(
 def _evaluate_address(conn: sqlite3.Connection,
                       address: context_packet.ContextAddress, *,
                       slice_row: dict | None, role_slug: str | None,
-                      reply: dict | None,
+                      reply: dict | None, run_row: dict | None,
                       snapshot: _PreflightSnapshot | None,
                       candidate_version_id: str | None,
                       working_set_version: str | None) -> dict:
@@ -549,34 +549,13 @@ def _evaluate_address(conn: sqlite3.Connection,
         present["understanding_contract"] = task is not None
 
     elif address.address_type == context_packet.ADDRESS_REPLY_RUN:
-        reply_data = dict(reply or {})
-        if address.run_id and not reply_data:
-            try:
-                run = context_packet._fetch_run(conn, address.run_id) or {}
-            except sqlite3.Error:
-                run = {}
-            for key in ("source_context_address", "target_context_address",
-                        "handled_in_context_address", "message",
-                        "reply_scope", "candidate_version_id"):
-                if run.get(key):
-                    reply_data[key] = run[key]
-            if run.get("source_context_address"):
-                reply_data.setdefault("source",
-                                      run["source_context_address"])
-            if run.get("target_context_address"):
-                reply_data.setdefault("target",
-                                      run["target_context_address"])
-            if run.get("handled_in_context_address"):
-                reply_data.setdefault("handled",
-                                      run["handled_in_context_address"])
+        reply_data, candidate_ref, no_access = context_packet.reply_inputs(
+            run_row, reply, candidate_version_id)
         addresses = all(reply_data.get(k)
                         for k in ("source", "target", "handled"))
         present["reply_addresses"] = bool(addresses)
         present["message"] = bool(reply_data.get("message"))
-        candidate_ref = (
-            candidate_version_id or reply_data.get("candidate_version_id")
-            or reply_data.get("authorized_candidate"))
-        present["authorized_candidate"] = bool(candidate_ref)
+        present["authorized_candidate"] = bool(candidate_ref) or no_access
         present["reply_scope"] = bool(reply_data.get("reply_scope"))
 
     # Hard forbidden-block check mirrors packet assembly: only blocks that

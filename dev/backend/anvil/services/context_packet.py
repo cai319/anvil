@@ -1669,6 +1669,37 @@ def _render_understanding(task: dict | None, brief: dict | None) -> str:
     return "\n".join(lines)
 
 
+def reply_inputs(run: dict | None, reply: dict | None,
+                 candidate_version_id: str | None) -> tuple[dict, str | None, bool]:
+    """Share exactly the same authorization decision in preflight and delivery.
+
+    A persisted conversational mention can explicitly have no candidate access.
+    Missing data on an arbitrary reply request must still fail closed.
+    """
+    data = dict(reply or {})
+    conversation = False
+    if run and not data:
+        data = {
+            "source": jloads(run.get("source_context_address"), {}),
+            "target": jloads(run.get("target_context_address"), {}),
+            "handled": jloads(run.get("handled_in_context_address"), {}),
+            "message": run.get("message"),
+            "reply_scope": run.get("reply_scope"),
+            "candidate_version_id": run.get("candidate_version_id"),
+            "reply_to": run.get("reply_to"),
+        }
+        conversation = (run.get("origin") == "mention" and run.get("stage") == STAGE_REPLY
+                        and not run.get("step_id") and bool(run.get("role_slug"))
+                        and run.get("target_role_slug") == run["role_slug"]
+                        and bool(data["reply_scope"]) and bool(data["message"]))
+        for key in ("source", "target", "handled"):
+            if not isinstance(data[key], dict):
+                data[key] = {}
+    candidate = (candidate_version_id or data.get("candidate_version_id")
+                 or data.get("authorized_candidate"))
+    return data, candidate, conversation and not candidate
+
+
 def _render_reply_addresses(reply: dict) -> str:
     lines = ["## Reply 地址"]
     for key in ("source", "target", "handled"):
@@ -2443,21 +2474,7 @@ def build_context_packet(
                 kind="task_knowledge", scope="task", source=address.task_id))
 
     elif address.address_type == ADDRESS_REPLY_RUN:
-        reply = dict(reply or {})
-        # 兼容 run 行上的 reply 字段（#225 落地前可能不存在）。
-        if run_id and not reply:
-            run = _fetch_run(conn, run_id) or {}
-            for key in ("source_context_address", "target_context_address",
-                        "handled_in_context_address", "message", "reply_scope",
-                        "candidate_version_id"):
-                if run.get(key):
-                    reply[key] = run[key]
-            if run.get("source_context_address"):
-                reply.setdefault("source", run["source_context_address"])
-            if run.get("target_context_address"):
-                reply.setdefault("target", run["target_context_address"])
-            if run.get("handled_in_context_address"):
-                reply.setdefault("handled", run["handled_in_context_address"])
+        reply, candidate_ref, no_access = reply_inputs(run_row, reply, candidate_ref)
         addresses = all(reply.get(k) for k in ("source", "target", "handled"))
         if addresses:
             blocks.append(_Block(
@@ -2473,21 +2490,23 @@ def build_context_packet(
                 kind="message", scope="reply", source=address.task_id))
         else:
             missing.append("message")
-        candidate_ref = (
-            candidate_ref or reply.get("candidate_version_id")
-            or reply.get("authorized_candidate"))
         if candidate_ref:
             blocks.append(_Block(
                 "authorized_candidate",
                 "## 授权候选\n- candidate：" + str(candidate_ref),
                 required=True, kind="candidate", scope="reply",
                 source=str(candidate_ref)))
+        elif no_access:
+            blocks.append(_Block(
+                "authorized_candidate", "## 授权候选\n未授权候选版本，仅处理本次消息。",
+                required=True, kind="candidate", scope="reply", source=address.run_id))
         else:
             missing.append("authorized_candidate")
         scope = reply.get("reply_scope")
         if scope:
             blocks.append(_Block(
-                "reply_scope", "## 回复范围\n- reply_scope：" + str(scope),
+                "reply_scope", "## 回复范围\n- reply_scope：" + str(scope)
+                + (f"\n- 回复原消息：{reply['reply_to']}" if reply.get("reply_to") else ""),
                 required=True, kind="reply_scope", scope="reply",
                 source=str(scope)))
         else:
