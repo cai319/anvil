@@ -629,8 +629,10 @@ def test_mention_wake_suspended_resume_goes_through_admit_and_wake(
         env, monkeypatch):
     conn = env
     _task(conn, "T-MRESUME", assignee="dev")
-    run = runs_service.create_run(
-        conn, "dev", "T-MRESUME", stage="reply", origin="mention")
+    assert mention_wake.wake_mentioned_role(
+        conn, _PumpOrch(), "db", _task_row(conn, "T-MRESUME"), "dev",
+        "先检查格式", "human", None)
+    run = _task_runs(conn, "T-MRESUME")[0]
     assert runs_service.set_status(
         conn, run["id"], "suspended",
         suspend_kind=runs_service.SUSPEND_IDLE, from_statuses=("created",))

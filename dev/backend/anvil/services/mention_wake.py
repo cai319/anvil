@@ -181,6 +181,8 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
             conn, target_task_id, target, slice_key=target_slice)
     active = step_run or runs_service.find_active_run(
         conn, target_task_id, target, slice_key=target_slice)
+    if active and step_less_admission.unusable_idle_reply(conn, active):
+        active = None
     using_step_run = active is step_run and step_run is not None
     pump = _pump_callback(orchestrator, db_path)
     if active:
@@ -222,6 +224,10 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                     f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
                     f"{request_note}\n\n"
                     "请在本上下文处理该请求；处理完按系统回切提示返回原上下文。")
+            elif active.get("stage") == context_window_policy.REPLY_STAGE:
+                # Cold delivery renders the original envelope, not the queued
+                # transcript. Carry the new turn separately on warm wakes too.
+                hidden_note = f"来源任务 {task['id']} 的 {sender} @你：\n{message}{request_note}"
 
             def _resume_ready(run, admitted):
                 if mode == "switch" and not using_step_run:
@@ -248,6 +254,7 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                     stage=active.get("stage"), surface="mention.resume",
                     existing_run=active, gate_existing=True,
                     exclude_run_id=active_id, wake_note=hidden_note,
+                    wake_note_once_marker=request_note or None,
                     pump=pump, pump_event="resume",
                     on_admitted=_resume_ready,
                     outcome_sink=outcome,

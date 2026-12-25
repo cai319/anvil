@@ -173,6 +173,27 @@ def _begin_write(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def _legacy_mention(run: dict) -> bool:
+    """Pre-upgrade ordinary mentions had no reply envelope at all."""
+    return (run.get("stage") == "reply" and run.get("origin") == "mention"
+            and run.get("run_kind") == "work" and not run.get("step_id")
+            and not any(run.get(k) for k in (
+                "message", "reply_scope", "source_context_address",
+                "target_context_address", "handled_in_context_address",
+                "candidate_version_id", "reply_to")))
+
+
+def unusable_idle_reply(conn: sqlite3.Connection, run: dict) -> bool:
+    """Never attach a new request to an empty historical reply on cold resume."""
+    if (run.get("status") != "suspended" or run.get("suspend_kind") != "idle"
+            or not _legacy_mention(run)):
+        return False
+    from . import run_delivery, wait_catalog
+
+    return (not run_delivery.is_queued(conn, run["id"])
+            and not wait_catalog.run_wait_fact(conn, run).waiting_for_human)
+
+
 def find_step_less_run(
     conn: sqlite3.Connection,
     task_id: str,
@@ -198,9 +219,17 @@ def find_step_less_run(
     if exclude_run_id:
         q += " AND id<>?"
         params.append(str(exclude_run_id))
-    q += " ORDER BY started_at DESC, rowid DESC LIMIT 1"
-    row = conn.execute(q, params).fetchone()
-    return dict(row) if row is not None else None
+    q += " ORDER BY started_at DESC, rowid DESC"
+    reply_only = stage == "reply" and not any_stage
+    if not reply_only:
+        q += " LIMIT 1"
+    # The router and transactional lookup must make the same decision.
+    # Keep the old row intact for diagnostics, including its original prompt.
+    for row in conn.execute(q, params):
+        candidate = dict(row)
+        if not reply_only or not unusable_idle_reply(conn, candidate):
+            return candidate
+    return None
 
 
 def _append_wake_note(
@@ -227,6 +256,15 @@ def _finish_reuse(
 ) -> AdmissionOutcome:
     from . import runs as runs_service
 
+    # A legacy run already in flight must settle before the outbox retries.
+    # Never mark a new delivery woken by appending to a doomed packet.
+    if _legacy_mention(existing):
+        from . import run_delivery
+
+        if (request.reply or request.surface == "mention.coalesce"
+                or (request.surface == "mention.resume"
+                    and run_delivery.is_queued(conn, existing["id"]))):
+            return AdmissionOutcome.deferred("target_reply_incomplete", run=existing)
     status = REUSED
     if _append_wake_note(conn, request, existing.get("id")):
         status = COALESCED
