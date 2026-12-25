@@ -497,3 +497,161 @@ def test_task_reply_slot_packet_keeps_trigger_message_once(env):
         conn, run_id=run["id"], role="dev", task_id="T1", stage="reply",
         warm=False, dedupe_projection=True).render()
     assert text.count(message) == 1
+
+
+def _ordinary_mention(conn, wid):
+    orch = _FakeOrchestrator()
+    assert mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn), "dev", "确认文档排版", "qa",
+        _workflow_row(conn, wid), source_step_id="S1", request_id="REQ-1")
+    return orch.calls[0][0]
+
+
+def test_plain_mention_survives_real_preflight_and_packet(env):
+    from anvil.services import context_preflight
+    conn, wid = env
+    rid = _ordinary_mention(conn, wid)
+    report = context_preflight.preflight_run(conn, rid)
+    assert report["ok"], report["missing_blocks"]
+    packet = context_packet.build_context_packet(conn, run_id=rid)
+    assert packet.render().count("确认文档排版") == 1
+    assert "未授权候选版本" in packet.render()
+    assert "request_id=REQ-1" in packet.render()
+    assert packet.candidate_version is None
+    assert packet.address.attempt_id is None
+
+
+@pytest.mark.parametrize("failure", ["context_input_missing", "network_outage"])
+def test_reply_recovery_preserves_envelope_or_stops(env, monkeypatch, failure):
+    from anvil.services import context_preflight
+    from anvil.scheduler import Scheduler
+    conn, wid = env
+    rid = _ordinary_mention(conn, wid)
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    conn.execute("UPDATE runs SET status='failed',failure_class=?,ended_at=? WHERE id=?",
+                 (failure, now_iso(), rid))
+    conn.commit()
+    sched = Scheduler("db", orchestrator=None)
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
+    monkeypatch.setattr(sched, "_run_recovery_backoff", lambda _: 0)
+    for _ in range(3):
+        sched._recover_failed_runs(conn)
+    rows = conn.execute("SELECT * FROM runs WHERE task_id='T1' ORDER BY rowid").fetchall()
+    if failure == "context_input_missing":
+        assert len(rows) == 1 and rows[0]["recovery_exhausted"]
+        return
+    assert len(rows) == 2 and rows[1]["recovery_of_run_id"] == rid
+    report = context_preflight.preflight_run(conn, rows[1]["id"])
+    assert report["ok"], report["missing_blocks"]
+    assert "确认文档排版" in context_packet.build_context_packet(conn, run_id=rows[1]["id"]).render()
+
+
+def test_recovery_keeps_explicit_candidate_and_rebinds_temporary_address(env, monkeypatch):
+    from anvil.scheduler import Scheduler
+    conn, wid = env
+    old = _run(conn, source_address=_addr(workflow_id=wid),
+               target_address=_addr(workflow_id=wid), allow_temporary=True,
+               candidate_version_id="git:abc123", completion_policy="turn")["run"]
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    conn.execute("UPDATE runs SET status='failed',failure_class='network_outage',"
+                 "ended_at=?,wake_note='第二条请求' WHERE id=?", (now_iso(), old["id"]))
+    conn.commit()
+    sched = Scheduler("db", orchestrator=None)
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
+    monkeypatch.setattr(sched, "_run_recovery_backoff", lambda _: 0)
+    sched._recover_failed_runs(conn)
+    new = conn.execute("SELECT * FROM runs WHERE recovery_of_run_id=?", (old["id"],)).fetchone()
+    assert new["completion_policy"] == "turn"
+    assert new["run_kind"] == "reply" and new["reply_to"] == "M-1"
+    assert "第二条请求" in new["wake_note"]
+    assert json.loads(new["handled_in_context_address"])["reply_run_id"] == new["id"]
+    packet = context_packet.build_context_packet(conn, run_id=new["id"])
+    assert packet.candidate_version == "git:abc123"
+    assert packet.address.attempt_id is None
+
+
+def test_old_incomplete_reply_is_not_cloned_or_filled_from_unrelated_text(env, monkeypatch):
+    from anvil.scheduler import Scheduler
+    conn, wid = env
+    rid = _ordinary_mention(conn, wid)
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    conn.execute("UPDATE runs SET status='failed',failure_class='delivery_error',"
+                 "ended_at=?, message=NULL, reply_scope=NULL WHERE id=?", (now_iso(), rid))
+    conn.commit()
+    sched = Scheduler("db", orchestrator=None)
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
+    monkeypatch.setattr(sched, "_run_recovery_backoff", lambda _: 0)
+    for _ in range(3):
+        sched._recover_failed_runs(conn)
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+    events = conn.execute("SELECT payload_json FROM events WHERE event_type='run.recovery_exhausted'").fetchall()
+    assert len(events) == 1
+    assert json.loads(events[0][0])["reason"] == "reply_inputs_unavailable"
+    assert not conn.execute("SELECT 1 FROM events WHERE event_type='run.auto_recovery'").fetchone()
+
+
+def test_reply_retry_respects_freeze_and_keeps_retry_budget(env, monkeypatch):
+    from anvil.scheduler import Scheduler
+    from anvil.services import governance
+    conn, wid = env
+    rid = _ordinary_mention(conn, wid)
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    conn.execute("UPDATE runs SET status='failed',failure_class='network_outage',ended_at=? "
+                 "WHERE id=?", (now_iso(), rid))
+    conn.commit()
+    sched = Scheduler("db", orchestrator=None)
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
+    monkeypatch.setattr(sched, "_run_recovery_backoff", lambda _: 0)
+    governance.set_freeze(conn, True)
+    sched._recover_failed_runs(conn)
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+    governance.set_freeze(conn, False)
+    sched._recover_failed_runs(conn)
+    assert conn.execute("SELECT recovery_count FROM runs WHERE recovery_of_run_id=?", (rid,)).fetchone()[0] == 1
+
+
+def test_reply_retry_defers_on_preflight_error_then_rechecks_role(env, monkeypatch):
+    from anvil.scheduler import Scheduler
+    from anvil.services import context_preflight
+    conn, wid = env
+    rid = _ordinary_mention(conn, wid)
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    conn.execute("UPDATE runs SET status='failed',failure_class='network_outage',ended_at=? "
+                 "WHERE id=?", (now_iso(), rid))
+    conn.commit()
+    sched = Scheduler("db", orchestrator=None)
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
+    monkeypatch.setattr(sched, "_run_recovery_backoff", lambda _: 0)
+    with monkeypatch.context() as patch:
+        patch.setattr(context_preflight, "preflight_run",
+                      lambda *_: {"ok": False, "status": context_preflight.STATUS_ERROR})
+        sched._recover_failed_runs(conn)
+    assert not conn.execute("SELECT recovery_exhausted FROM runs WHERE id=?", (rid,)).fetchone()[0]
+    conn.execute("UPDATE roles SET enabled=0 WHERE slug='dev'")
+    conn.commit()
+    sched._recover_failed_runs(conn)
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+    assert conn.execute("SELECT recovery_exhausted FROM runs WHERE id=?", (rid,)).fetchone()[0]
+
+
+def test_full_page_waiting_for_humans_cannot_starve_reply_recovery(env, monkeypatch):
+    from anvil.scheduler import Scheduler
+    from anvil.services import runs
+    conn, wid = env
+    rid = _ordinary_mention(conn, wid)
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    # An older page of unrelated failures remains on hold across scans.
+    for _ in range(20):
+        run = runs.create_run(conn, "qa", "T1")
+        conn.execute("UPDATE runs SET status='failed',failure_class='network_outage',ended_at=? "
+                     "WHERE id=?", (now_iso(), run["id"]))
+    conn.execute("UPDATE runs SET status='failed',failure_class='network_outage',ended_at=? "
+                 "WHERE id=?", (now_iso(), rid))
+    conn.commit()
+    sched = Scheduler("db", orchestrator=None)
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
+    monkeypatch.setattr(sched, "_run_recovery_backoff", lambda _: 0)
+    monkeypatch.setattr(sched, "_waiting_for_human", lambda db, task, role, *a, **kw: role == "qa")
+    for _ in range(3):
+        sched._recover_failed_runs(conn)
+    assert conn.execute("SELECT COUNT(*) FROM runs WHERE recovery_of_run_id=?", (rid,)).fetchone()[0] == 1

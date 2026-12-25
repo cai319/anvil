@@ -1,3 +1,4 @@
+import { recoveryNotice } from "../../../shared/domain/recoveryNotice";
 import { useEffect, useRef, useState } from "react";
 import {
   api,
@@ -35,7 +36,7 @@ function describeEvent(ev: TimelineEvent): string {
     case "submit": return `提交：${p.summary ?? ""}`;
     case "review": return p.approve ? "评审通过" : "评审驳回";
     case "claim": return "认领任务";
-    case "run": return `运行状态：${runStatusLabel(String(p.status))}`;
+    case "run": return recoveryNotice(p) ?? `运行状态：${runStatusLabel(String(p.status))}`;
     default: return ev.kind;
   }
 }

@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from typing import Iterable
 
 from .. import config
-from ..util import now_iso, now_utc, parse_utc
+from ..util import jloads, now_iso, now_utc, parse_utc
 from . import (
     canonical_steps, failure_taxonomy, human_todos, ledger, readiness,
     step_failure, step_recovery, workflow_state,
@@ -485,7 +485,21 @@ def record_terminal_failure(
         existing is not None and existing.source == owner
         and existing.state is human_todos.HumanTodoState.RESOLVED
         and previous.get("revision_failures") == _failure_stamp(failed_rows))
-    if (specialized or awaiting_revision
+    missing_inputs = (str(failure_class or step.get("failure_reason") or "")
+                      == failure_taxonomy.FAILURE_CONTEXT_INPUT_MISSING)
+    # Missing inputs have no generic card. Terminal cards cannot reopen.
+    # In either case, use the durable receipt for this exact failure instead.
+    already_reported = False
+    if missing_inputs or (existing and existing.state in (
+            human_todos.HumanTodoState.EXPIRED, human_todos.HumanTodoState.SUPERSEDED)):
+        receipt = conn.execute(
+            "SELECT payload_json FROM audit WHERE task_id=? AND action=? "
+            "AND json_valid(payload_json) AND json_extract(payload_json, '$.object_id')=? "
+            "ORDER BY id DESC LIMIT 1",
+            (wf.get("task_id"), AUDIT_ESCALATED, group["object_id"])).fetchone()
+        already_reported = bool(receipt and jloads(receipt[0], {}).get(
+            "failure_stamp") == _failure_stamp(failed_rows))
+    if (specialized or awaiting_revision or already_reported
             or (existing is not None
                 and existing.state.value == "open"
                 and previous.get("recovery_aggregate")
@@ -541,9 +555,7 @@ def record_terminal_failure(
     else:
         title = None
         expected = None
-    if not specialized and not (
-            str(failure_class or step.get("failure_reason") or "")
-            == failure_taxonomy.FAILURE_CONTEXT_INPUT_MISSING):
+    if not specialized and not missing_inputs:
         step_failure.escalate_group(
             conn, workflow_id=wid, object_id=group["object_id"],
             task_id=wf.get("task_id"), step_id=step_id,
@@ -566,6 +578,7 @@ def record_terminal_failure(
         "options": list(OPTION_ORDER),
         "failure_class": failure_class or step.get("failure_reason"),
     }
+    payload["failure_stamp"] = _failure_stamp(failed_rows)
     ledger.emit_audit(
         conn, role_slug=None, task_id=wf.get("task_id"),
         action=AUDIT_ESCALATED, payload=payload, now=stamp)

@@ -1107,7 +1107,7 @@ def test_backfilled_task_scope_mention_wake_stays_ordinary_work_run(env):
     assert len(runs) == 1
     run = runs[0]
     assert run["run_kind"] in (None, "", "work")
-    assert not run["reply_scope"]
+    assert run["reply_scope"] == "mention"
     slots = conn.execute(
         "SELECT COUNT(*) AS n FROM context_slots WHERE task_id='T-MBACK' "
         "AND role_slug='dev' AND scope='reply'").fetchone()["n"]

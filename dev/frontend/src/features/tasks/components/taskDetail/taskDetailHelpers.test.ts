@@ -277,3 +277,12 @@ describe("thread reply marker", () => {
     expect(view.requestId).toBe("req-123");
   });
 });
+
+describe("自动恢复通知", () => {
+  it("旧记录显示重试次数，不显示不存在的运行状态", () => {
+    const ev = { kind: "run", payload: { recovered_run_id: "r1", attempt: 2 } } as unknown as TimelineEvent;
+    expect(describeEvent(ev)).toEqual({ text: "上次运行失败，已安排第 2 次自动恢复。" });
+    const message = "已安排自动恢复。";
+    expect(describeEvent({ ...ev, payload: { ...ev.payload, message } })).toEqual({ text: message });
+  });
+});

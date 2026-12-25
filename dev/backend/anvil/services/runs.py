@@ -335,19 +335,21 @@ def mark_reply_run(conn: sqlite3.Connection, run_id: str, *,
                    reply_to: str | None = None,
                    message: str | None = None,
                    candidate_version_id: str | None = None,
+                   ordinary_mention: bool = False,
                    commit: bool = True) -> bool:
-    """Tag an existing run as ``run_kind=reply`` with explicit addresses.
+    """Persist reply inputs, retaining the work kind for ordinary mentions.
 
     Reply runs stay outside the work Attempt/step binding; this helper only
     writes the reply metadata columns. The caller owns the transaction when
     ``commit=False``.
     """
     cur = conn.execute(
-        "UPDATE runs SET run_kind='reply', source_context_address=?, "
+        "UPDATE runs SET run_kind=?, source_context_address=?, "
         "target_context_address=?, target_role_slug=?, "
         "handled_in_context_address=?, reply_scope=?, reply_to=?, message=?, "
         "candidate_version_id=? WHERE id=?",
-        (source_context_address, target_context_address, target_role_slug,
+        ("work" if ordinary_mention else "reply",
+         source_context_address, target_context_address, target_role_slug,
          handled_in_context_address, reply_scope, reply_to, message,
          candidate_version_id, run_id))
     if commit:

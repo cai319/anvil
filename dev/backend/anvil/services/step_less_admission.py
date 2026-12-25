@@ -322,10 +322,11 @@ def _apply_reply(
         }
     else:
         handled = target
-    if created and reply.mark_reply_run:
+    if created:
         runs_service.mark_reply_run(
             conn,
             run_id,
+            ordinary_mention=not reply.mark_reply_run,
             source_context_address=jdumps(dict(reply.source_address or {})),
             target_context_address=jdumps(target),
             target_role_slug=request.role_slug,

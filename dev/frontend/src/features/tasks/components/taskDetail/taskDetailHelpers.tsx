@@ -1,3 +1,4 @@
+import { recoveryNotice } from "../../../../shared/domain/recoveryNotice";
 import type { ReactNode } from "react";
 import type { BoardDraft, TimelineEvent, WorkflowStep } from "../../../../app/api";
 import { parseTaskTab, type TaskTab } from "../../../../shared/domain/taskTab";
@@ -228,9 +229,11 @@ export function describe(
       return { text: "被唤醒处理任务" };
     case "starvation":
       return { text: "饥饿升级（无角色可认领）" };
-    case "run":
-      // 状态由 meta 里的徽章呈现，正文不再重复一次「已完成」。
-      return { text: "运行状态更新", runStatus: String(p.status) };
+    case "run": {
+      const notice = recoveryNotice(p);
+      if (notice) return { text: notice };
+      return { text: "运行状态更新", runStatus: p.status ? String(p.status) : undefined };
+    }
     case "step": {
       const status = String(p.status ?? "");
       const label: Record<string, string> = {
