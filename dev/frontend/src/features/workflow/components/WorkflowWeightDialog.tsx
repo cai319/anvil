@@ -4,6 +4,7 @@ import {
 } from "../../../app/api";
 import { Icon } from "../../../shared/ui/Icon";
 import { confirmDialog } from "../../../shared/ui/dialogs";
+import { WORKFLOW_RESTART_CONFIRMATION } from "../../../shared/domain/workflowRestart";
 import { createRequestScope } from "../../../shared/data/requestScope";
 import { isAbortError } from "../../../shared/api/requestControl";
 
@@ -62,13 +63,7 @@ export function WorkflowWeightDialog({ taskId, current, onClose, onApplied }: {
   };
 
   const restart = async () => {
-    const ok = await confirmDialog({
-      title: "重新开始工作流执行？",
-      message: "将终止当前执行并创建新的执行。旧执行、步骤和产物保留在历史中，"
-        + "不会中途替换。",
-      confirmLabel: "终止并重跑",
-      danger: true,
-    });
+    const ok = await confirmDialog(WORKFLOW_RESTART_CONFIRMATION);
     if (!ok) return;
     setBusy(true); setError(null);
     try {

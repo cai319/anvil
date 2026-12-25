@@ -15235,6 +15235,19 @@ export interface components {
             subagent_output_reusable: boolean;
             file?: components["schemas"]["FileAccessOut"] | null;
         };
+        /**
+         * RunWaitOut
+         * @description Display only. held describes this attempt, not global role availability.
+         */
+        RunWaitOut: {
+            /**
+             * Activity
+             * @enum {string}
+             */
+            activity: "idle" | "reply" | "delegation" | "return" | "subagent";
+            /** Held */
+            held?: boolean | null;
+        };
         /** RuntimeCanaryOut */
         RuntimeCanaryOut: {
             /** Runtime Id */
@@ -19648,6 +19661,11 @@ export interface components {
             status: string;
             /** Run Id */
             run_id?: string | null;
+            /**
+             * Subagent Hint
+             * @default false
+             */
+            subagent_hint: boolean;
             /** Context Key */
             context_key?: string | null;
             /** Pending Decision Id */
@@ -20367,6 +20385,10 @@ export interface components {
             template_id?: string | null;
             /** Template Version */
             template_version?: number | null;
+            /** Run Waits */
+            run_waits?: {
+                [key: string]: components["schemas"]["RunWaitOut"];
+            };
             /** Steps */
             steps?: components["schemas"]["WorkflowStepSummaryOut"][];
             /**

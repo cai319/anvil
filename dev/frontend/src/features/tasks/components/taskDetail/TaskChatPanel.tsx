@@ -4,6 +4,7 @@ import { IntentBriefCard } from "../IntentBriefCard";
 import { DraftParticipants } from "../DraftParticipants";
 import { DraftWorkflowView } from "../../../workflow/components/DraftWorkflowView";
 import { confirmDialog, promptDialog } from "../../../../shared/ui/dialogs";
+import { WORKFLOW_RESTART_CONFIRMATION, WORKFLOW_RESTART_REASON } from "../../../../shared/domain/workflowRestart";
 import { promptReviewFeedback } from "../../model/reviewFeedback";
 import { TaskSidePanel } from "./TaskSidePanel";
 import {
@@ -337,20 +338,9 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                           if (!ok) return;
                           await api.approveDraft([d.id]);
                         } else if (d.kind === "workflow" && workflow?.status === "running") {
-                          const ok = await confirmDialog({
-                            title: "终止当前执行并重新开始？",
-                            message: "任务当前有运行中的执行。批准后会终止当前执行并从头"
-                              + "重新开始，旧执行保留为历史。",
-                            confirmLabel: "终止并重跑",
-                            danger: true,
-                          });
+                          const ok = await confirmDialog(WORKFLOW_RESTART_CONFIRMATION);
                           if (!ok) return;
-                          const reason = await promptDialog({
-                            title: "重新执行原因",
-                            message: "可留空；原因会写入任务会话。",
-                            confirmLabel: "继续",
-                            input: { placeholder: "为什么需要重新执行？" },
-                          });
+                          const reason = await promptDialog(WORKFLOW_RESTART_REASON);
                           if (reason === null) return;
                           await api.approveDraft([d.id], {
                             restart_running: true,
@@ -455,12 +445,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         onClick={() => act(async () => {
                           if (draft.kind === "workflow"
                               && workflow?.status === "running") {
-                            const ok = await confirmDialog({
-                              title: "终止当前执行并重新开始？",
-                              message: "批准后会终止当前执行并从头开始；旧执行保留为历史。",
-                              confirmLabel: "终止并重跑",
-                              danger: true,
-                            });
+                            const ok = await confirmDialog(WORKFLOW_RESTART_CONFIRMATION);
                             if (!ok) return;
                             await api.approveDraft([draft.id], {
                               restart_running: true,

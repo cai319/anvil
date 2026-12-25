@@ -385,7 +385,7 @@ export function useTaskDetailData(id: string) {
         queued: 0, workingHere: false, busyElsewhere: false,
       };
       return {
-        slug, rt, claim: undefined, state, queued: 0,
+        slug, rt, claim: undefined, state, queued: 0, activeSubagents: 0,
         detail: state.detail, title: `${slug}：${state.title}`,
       };
     }

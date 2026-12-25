@@ -114,7 +114,31 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             self._idle_thread = thread
             thread.start()
 
-    def waiting_for_background_agents(self, role: str, run_id: str) -> bool:
+    def run_wait_snapshot(self, role: str, run_id: str) -> tuple[bool, bool | None]:
+        """Background activity and whether this attempt still holds the role.
+
+        A released turn does not guarantee the role can take work right now.
+        Reading a UI summary must never allocate a role or report to the watchdog.
+        """
+        r = self._roles.get(role)
+        if r is None:
+            return False, None
+        proc, generation = r.proc, r.proc_generation
+        active = self.waiting_for_background_agents(role, run_id, report=False)
+        held = r.current_run_id == run_id and (r.busy or r.switching)
+        if held and not active:
+            try:
+                if not proc or proc.poll() is not None:
+                    return False, None
+            except OSError:
+                return False, None
+        if (self._roles.get(role) is not r or r.proc is not proc
+                or r.proc_generation != generation):
+            return False, None
+        return active, held
+
+    def waiting_for_background_agents(self, role: str, run_id: str, *,
+                                      report: bool = True) -> bool:
         r = self._roles.get(role)
         if not r or not run_id or r.current_run_id not in (None, run_id):
             return False
@@ -128,7 +152,8 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
                     state = "owner_changed"
             except OSError:
                 state = "probe_unknown"
-        r.background_wait.report(role, run_id, state)
+        if report:
+            r.background_wait.report(role, run_id, state)
         return state == "waiting"
 
     def _role(self, role: str) -> _Role:

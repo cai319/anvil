@@ -1,3 +1,4 @@
+import { SubagentHint } from "./SubagentHint";
 import { Fragment, type Ref } from "react";
 import type { WorkflowStep } from "../../../app/api";
 import { Icon } from "../../../shared/ui/Icon";
@@ -78,8 +79,8 @@ export function WorkflowGraphDetail({
             <span className="muted">
               本{CYCLE_TERM} {activeCycle.done_count}/{activeCycle.slice_count} {SLICE_TERM}
             </span>
-            <span className="status" style={{ color: activeGroupMeta.color }}
-              title={waitingFactTitle(activeCycle)
+            <span className="status" style={activeGroupMeta.marker ? undefined : { color: activeGroupMeta.color }}
+              data-wait={activeGroupMeta.marker} title={activeGroupMeta.title ?? waitingFactTitle(activeCycle)
                 ?? (activeCycle.attention ? cycleAttentionTitle(activeCycle) : undefined)
                 ?? activeBlocked?.tooltip}>
               {activeGroupMeta.label}
@@ -164,18 +165,15 @@ export function WorkflowGraphDetail({
                     <div className="wf-flow-phase-head">
                       <span className="wf-flow-phase-label">
                         {phase.label}
-                        {phase.subagent_count > 0 && (
-                          <span className="wf-subagent-mark"
-                            title="该阶段允许使用运行时只读子代理（不独立验收）">
-                            <Icon name="network" size={12} />
-                          </span>
-                        )}
+                        {phase.subagent_count > 0 && <SubagentHint count={phase.subagent_count} />}
                       </span>
                       <span className="wf-flow-phase-count">{phase.done}/{phase.total}</span>
                     </div>
                     <div className="wf-flow-phase-role">{roleName(phase.role_slug)}</div>
                     {phase.total > 1 && <div className="wf-flow-phase-sub">{phase.total} {SLICE_TERM}</div>}
-                    {isCurrent && <span className="wf-flow-current">当前</span>}
+                    {meta.marker
+                      ? <span data-wait={meta.marker} title={meta.title}>{meta.label}</span>
+                      : isCurrent && <span className="wf-flow-current">当前</span>}
                   </div>
                 </Fragment>
               );
@@ -229,17 +227,10 @@ export function WorkflowGraphDetail({
                   >
                     <i className="wf-slice-dot" style={{ background: meta.color }} />
                     <span className="mono wf-slice-step-id">{slice.step_id}</span>
-                    <span className="wf-slice-step-title" title={title}>
-                      {title}
-                      {slice.subagent_hint && (
-                        <span className="wf-subagent-mark"
-                          title="该步骤允许使用运行时只读子代理（不独立验收）">
-                          <Icon name="network" size={12} />
-                        </span>
-                      )}
-                    </span>
+                    <span className="wf-slice-step-title" title={title}>{title}</span>
+                    {slice.subagent_hint && <SubagentHint />}
                     <span className="muted wf-slice-step-role">{roleName(roleSlug)}</span>
-                    <span style={{ color: meta.color }}
+                    <span data-wait={meta.marker} style={meta.marker ? undefined : { color: meta.color }}
                       title={stepStatusTitle(slice, suspendedStepIds)}>{meta.label}</span>
                     {slice.remediations.length > 0 && (
                       <RemediationBadges items={slice.remediations} />
@@ -268,6 +259,7 @@ export function WorkflowGraphDetail({
             <div className="wf-slice-list">
               {selectedLoop.cycles.map((cycle, idx) => {
                 const blocked = cycleBlockedSummary(cycle);
+                const cycleMeta = cycleDisplayMeta(cycle, suspendedStepIds);
                 return (
                 <div
                   key={`${selectedLoop.loop_item_id}::${cycle.cycle_key}`}
@@ -279,13 +271,16 @@ export function WorkflowGraphDetail({
                     onClick={() => setSelectedSliceKey(cycle.cycle_key)}
                   >
                     <i className="wf-slice-dot" style={{
-                      background: cycleDisplayMeta(cycle, suspendedStepIds).color,
+                      background: cycleMeta.color,
                     }} />
                     <span className="wf-slice-name" title={cycle.title ?? cycle.cycle_key}>
                       {idx + 1}. {cycle.title ?? cycle.cycle_key}
                     </span>
+                    {cycle.subagent_count > 0 && <SubagentHint count={cycle.subagent_count} />}
                     <span className="muted">{cycle.done_count}/{cycle.slice_count} {SLICE_TERM}</span>
                     <span className="muted">{cycle.phase_label}</span>
+                    {cycleMeta.marker && <span data-wait={cycleMeta.marker}
+                      title={cycleMeta.title}>{cycleMeta.label}</span>}
                     {cycle.phase && (
                       <span className="muted">
                         阶段 {cyclePhaseLabel(cycle.phase) || cycle.phase}
@@ -300,7 +295,7 @@ export function WorkflowGraphDetail({
                     )}
                     {cycle.attention && (
                       <span className="wf-cycle-attention"
-                        style={{ color: cycleDisplayMeta(cycle, suspendedStepIds).color }}
+                        style={{ color: cycleMeta.color }}
                         title={cycleAttentionTitle(cycle)}>
                         {cycleAttentionDetail(cycle)}
                       </span>
@@ -340,9 +335,10 @@ export function WorkflowGraphDetail({
           <div className="wf-detail-head wf-step-head">
             <span className="wf-step-id mono">{selectedStep.step_id}</span>
             <strong className="wf-step-title">{selectedStep.title}</strong>
+            {selectedSlice?.subagent_hint && <SubagentHint />}
             <span className="wf-step-role">{roleName(selectedStep.role_slug)}</span>
-            <span className="status" style={{ color: selectedSliceMeta?.color }}
-              title={stepStatusTitle(selectedSlice, suspendedStepIds)}>
+            <span className="status" style={selectedSliceMeta?.marker ? undefined : { color: selectedSliceMeta?.color }}
+              data-wait={selectedSliceMeta?.marker} title={stepStatusTitle(selectedSlice, suspendedStepIds)}>
               {selectedSliceMeta?.label}
             </span>
           </div>

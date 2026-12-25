@@ -23,6 +23,7 @@ type TaskClaim = NonNullable<Task["role_claims"]>[number];
 
 /** `roleLiveFor` 的返回值：一个角色在任务页的实时状态投影。 */
 export interface TaskRoleLive {
+  activeSubagents: number;
   slug: string;
   rt: RoleRuntimeStatus | undefined;
   claim: TaskClaim | undefined;

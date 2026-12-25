@@ -1141,3 +1141,31 @@ def test_v1_template_preserves_step_level_loop_body():
     assert [item["role"] for item in body] == ["web-game-developer", "picky-pm"]
     assert loop["cycles"] == {"from_step": "S1"}
     assert "role_slot" not in json.dumps(compiled)
+
+
+@pytest.mark.parametrize("scope", ["step", "body", "requirement"])
+def test_unresolved_outputs_are_rejected_in_template_editor(scope):
+    definition = copy.deepcopy(VALID)
+    body = definition["steps"][1]["loop"]["body"][0]
+    if scope == "requirement":
+        target = body["evidence_contract"]["requirements"][0]
+    elif scope == "body":
+        body.pop("evidence_contract")
+        target = body
+    else:
+        target = definition["steps"][0]
+    target["deliverables"] = ["book/{chapter}.md"]
+    errors = validate_template_v2(definition)
+    assert any(item["code"] == "unresolved_deliverable_ref"
+               and "deliverables[0]" in item["message"] for item in errors)
+
+
+def test_normalization_preserves_conflicting_inputs_for_review():
+    from anvil.services.evidence_contract import normalize_definition_contracts
+
+    definition = copy.deepcopy(VALID)
+    body = definition["steps"][1]["loop"]["body"][0]
+    body["candidate_policy"] = {"required": False}
+    normalized = normalize_definition_contracts(definition, template=True)
+    assert "conflicting_contract_alias" in {
+        item["code"] for item in validate_template_v2(normalized)}

@@ -29,9 +29,12 @@ from ._shared import (
 def _slice_evidence_fields(spec: dict | None, fallback: dict | None) -> dict:
     """Evidence contract fields for a generated static-slice producer step."""
     for source in (spec or {}, fallback or {}):
-        fields = evidence_contract.canonical_contract_fields(source)
-        if "evidence_contract" in fields:
-            return {"evidence_contract": fields["evidence_contract"]}
+        # Carry both spellings through expansion. The common validator must
+        # see conflicting declarations before canonicalizing equivalent ones.
+        keys = ("evidence_contract", "evidence_requirements", "candidate_policy")
+        fields = {key: source[key] for key in keys if source.get(key) is not None}
+        if fields:
+            return fields
     return {}
 
 

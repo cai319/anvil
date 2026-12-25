@@ -1,3 +1,4 @@
+import { withRoleWait } from "../../../shared/domain/runWait";
 import type {
   Role,
   RoleRuntimeStatus,
@@ -88,6 +89,7 @@ export function buildTaskRoleLive(input: TaskRoleLiveInput): TaskRoleLive {
       detail: "正在切换到本任务…", title: "切换上下文 · 正在切换到本任务…",
     };
   }
+  state = withRoleWait(state, workflowHeader?.run_waits, latestRun, rt?.current_run_id);
   const display = roles.find((role) => role.slug === slug)?.display_name ?? slug;
   let detail = roleLiveDetail({
     detail: state.detail,
@@ -104,6 +106,7 @@ export function buildTaskRoleLive(input: TaskRoleLiveInput): TaskRoleLive {
     rt,
     claim: (task.role_claims ?? []).find((claim) => claim.role_slug === slug),
     state,
+    activeSubagents: latestRun && rt?.current_run_id === latestRun.id ? rt.active_subagents?.length ?? 0 : 0,
     queued: state.queued,
     detail,
     title: `${display}：${state.title}`,

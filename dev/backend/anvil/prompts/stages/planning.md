@@ -29,6 +29,8 @@
     - **不要造平级全局 dev/test loop**：不要用一个全局开发 loop + 一个全局测试 loop 覆盖同一批 cycles；实现、验证、决策必须落在同一个 cycle body 内。服务端会拒绝这种规划。
     - 嵌套验证：验证需要跨 sub-module 时，把验证阶段再规划成 loop；每个 sub-module 是独立 slice 与上下文，测试/核查在 sub-module 内完成。
     - 可选集成：全部交付完成后需要整体集成/回归时，再规划一个独立集成 loop，用 depends_on 指向交付 loop header；不要把它混进交付 loop 的 body，也不要为它另造全局 dev/test loop。
+    - **交接前逐项核对强制条件**。说明谁负责、上游承诺的输出、下游需要的输入、可观察的验收结果和拒绝条件。引用只能指向已声明的证据，不能把新要求藏在引用里。交付件按字面路径核对，不执行变量替换。同名文件不保证隔离，执行历史和文件指纹也不能替代备份。
+    - **处理校验冲突**。同时核对原始要求、生产方和验收方。只有唯一依据时才修正草案的表达并重新校验。若有歧义，列出冲突的步骤、字段、影响及待确认项，请人明确。禁止靠删除必验项、改为可选、跳过复核或重复提交相同草案消除错误。
     - **入口准则与出口准则必须逐层写清**：每个静态 step 写 `entry`/`acceptance`；step-level loop 对象本身写 `entry`/`acceptance`（整轮/cycle 级要求，1–2 条，新草案应写；服务端对缺失只提示不拒绝）；loop 的每个 body 阶段写 `entry`/`acceptance`（该阶段/slice 的要求）。服务端会把 loop 级与阶段级准则分别注入切片，切片只补本片范围与追加准则，不得回看或引用简报。loop 级 acceptance 不替代 body 阶段 acceptance；任务级简报验收映射到静态 step 的 acceptance（含循环后的最终 verify/decision），loop 级与 body 只写本轮/本片要求。
   · 大型任务且切片必须由执行角色在运行时盘点后才确定（如大型项目代码审计、重构、迁移）：**不要由你预先切片**。Cindy 只定义工作流骨架：一个 `kind=split_plan`（编译为 plan_slices）的 Split Planner 切片计划生产步骤 + 一个消费这些 cycles 的 step-level consumer loop。具体怎么切分由该步骤的执行角色（Split Planner）在运行时基于对项目的理解产出 **Cycle Split Plan**；它只决定切片粒度与轮数（一个 slice = 一轮完整 loop），不决定角色。新 Workflow 中的 Loop Step 必须经 Split Planner 产出 Cycle Split Plan；静态/显式 `cycles` 列表与 `artifact` Cycle 预展开只允许旧数据只读兼容，新计划写入会被校验拒绝。
   · 切片计划生产步骤：其 Meeple 必须绑定到具备项目访问权/判断力的负责人角色（如审计负责人、架构师、tech lead）；instructions 写清盘点要求（目录结构、模块边界、依赖、风险面）和切片标准；验收标准要求产出可独立闭环、范围清晰、风险覆盖完整的切片清单。

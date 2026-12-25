@@ -2,6 +2,7 @@
  * Workflow display helpers: terminology, status aggregation, display metadata
  * and WaitFacts presentation shared by the workflow views.
  */
+import { runWaitPresentation, type RunWait } from "../../../shared/domain/runWait";
 import type { WorkflowStepStatus } from "../../../generated/statusVocabulary";
 import { TONE_BG, TONE_COLOR, workflowStepTone } from "../../../shared/domain/roleStatus";
 import {
@@ -761,6 +762,7 @@ export function cycleRefactorPhaseText(
 }
 
 interface DisplayStepLike {
+  runWait?: RunWait;
   step_id?: string | null;
   status?: string | null;
   waiting_for_human?: boolean | null;
@@ -808,6 +810,7 @@ export function stepStatusTitle(
   if (!step) return undefined;
   const status = step.status ?? "pending";
   const meta = displayStepMeta(step, suspendedStepIds);
+  if (meta.title) return meta.title;
   const waiting = waitingFactTitle(step);
   const parts: string[] = [];
   if (waiting) parts.push(waiting);
@@ -858,6 +861,26 @@ export function stepWaitingWake(
     && step.step_id && suspendedStepIds.has(step.step_id));
 }
 
+function waitMeta(step: DisplayStepLike | null | undefined, ids?: Set<string>) {
+  if (step?.status !== "running") return;
+  if (!step.runWait) return stepWaitingWake(step, ids) ? WAITING_WAKE_META : undefined;
+  const meta = runWaitPresentation(step.runWait);
+  return { ...meta, color: TONE_COLOR[meta.tone], bg: TONE_BG[meta.tone] };
+}
+
+// A sleeping sibling cannot turn an active parallel group gray.
+function groupWait(slices: readonly DisplayStepLike[] | null | undefined,
+  current: DisplayStepLike | null | undefined, ids?: Set<string>) {
+  const running = slices?.filter(s => s.status === "running") ?? [];
+  if (!running.length) return waitMeta(current, ids);
+  const waits = running.map(s => waitMeta(s, ids));
+  const active = waits.find(w => w?.marker === "subagent");
+  if (active) return active;
+  if (waits.some(w => !w)) return;
+  return waits.find(w => w?.marker === "held")
+    ?? waits.find(w => w?.marker && w.marker !== "idle") ?? waits[0];
+}
+
 export function displayStepMeta(
   step: DisplayStepLike | null | undefined,
   suspendedStepIds?: Set<string>,
@@ -881,9 +904,6 @@ export function displayStepMeta(
   if (stepWaitingHuman(step)) {
     return WAITING_HUMAN_META;
   }
-  if (stepWaitingWake(step, suspendedStepIds)) {
-    return WAITING_WAKE_META;
-  }
   if (step?.failure_state === "failed" || status === "failed") {
     return FAILED_ATTENTION_META;
   }
@@ -896,7 +916,7 @@ export function displayStepMeta(
     ));
   if (retrying) return retryingAttentionMeta(step?.next_retry_at);
   if (step?.attention_kind === "lane_queued") return LANE_QUEUED_META;
-  return workflowStatusDisplayMeta(status);
+  return waitMeta(step, suspendedStepIds) ?? workflowStatusDisplayMeta(status);
 }
 
 interface BlockedSliceLike extends DisplayStepLike {
@@ -1033,7 +1053,6 @@ export function cycleDisplayMeta(
 ): WorkflowDisplayStatusMeta {
   const active = cycle.active_slice;
   if (cycle.waiting_for_human || stepWaitingHuman(active)) return WAITING_HUMAN_META;
-  if (stepWaitingWake(active, suspendedStepIds)) return WAITING_WAKE_META;
   const attention = cycleAttentionPresentationOf({
     ...cycle,
     status: cycle.status,
@@ -1047,6 +1066,10 @@ export function cycleDisplayMeta(
     return attention.kind === "retrying"
       ? attention.meta
       : retryingAttentionMeta(cycle.next_retry_at ?? active?.next_retry_at);
+  }
+  if (cycle.status === "running") {
+    const wait = groupWait(cycle.slices, active, suspendedStepIds);
+    if (wait) return wait;
   }
   if (attention.kind === "lane_queued" || cycle.lane_queued) {
     return LANE_QUEUED_META;
@@ -1082,7 +1105,6 @@ export function loopDisplayMeta(
 ): WorkflowDisplayStatusMeta {
   const current = loop.current_slice;
   if (loop.waiting_for_human || stepWaitingHuman(current)) return WAITING_HUMAN_META;
-  if (stepWaitingWake(current, suspendedStepIds)) return WAITING_WAKE_META;
   const attention = (loop.attention_cycles ?? []) as WorkflowViewModelCycle[];
   const presentations = attention.map((cycle) => ({
     cycle,
@@ -1100,6 +1122,10 @@ export function loopDisplayMeta(
   }
   if (byKind("retrying")) {
     return byKind("retrying")!.presentation.meta;
+  }
+  if (loop.status === "running") {
+    const wait = groupWait(loop.slices, current, suspendedStepIds);
+    if (wait) return wait;
   }
   if (byKind("lane_queued")) {
     return byKind("lane_queued")!.presentation.meta;
@@ -1131,9 +1157,9 @@ export function phaseDisplayMeta(
     && phase.slices.some((slice) => slice.waiting_for_human)) {
     return WAITING_HUMAN_META;
   }
-  if (phase.status === "running"
-    && phase.slices.some((slice) => stepWaitingWake(slice, suspendedStepIds))) {
-    return WAITING_WAKE_META;
+  if (phase.status === "running") {
+    const wait = groupWait(phase.slices, null, suspendedStepIds);
+    if (wait) return wait;
   }
   return workflowStatusDisplayMeta(phase.status);
 }

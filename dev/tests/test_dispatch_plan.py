@@ -726,3 +726,31 @@ def test_snapshot_keeps_prompt_order_and_canonical_dispatch_order(tmp_path, monk
         assert plan["summary"]["blocked_by_reason"] == {"dependency": 2}
     finally:
         harness.close()
+
+
+def test_suspended_turn_keeps_one_role_slot_only_in_its_own_workflow(tmp_path, monkeypatch):
+    harness = ScenarioHarness(tmp_path, monkeypatch)
+    try:
+        task = harness.create_task("T-IDLE")
+        wid = harness.create_workflow(task, {"steps": [
+            {"id": "D1", "title": "first", "role": "developer"},
+            {"id": "D2", "title": "second", "role": "developer"},
+        ]})["id"]
+        other = harness.create_workflow(harness.create_task("T-OTHER"), {"steps": [
+            {"id": "D3", "title": "third", "role": "developer"},
+        ]})["id"]
+        conn = harness.conn
+        conn.execute(
+            "INSERT INTO runs(id,role_slug,task_id,workflow_id,step_id,status,suspend_kind) "
+            "VALUES ('idle-run','developer',?,?,'D1','suspended','idle')", (task, wid))
+        conn.execute("UPDATE workflow_slices SET status='running',run_id='idle-run' "
+                     "WHERE workflow_id=? AND slice_id='D1'", (wid,))
+        conn.commit()
+        plan = dispatch_plan.build_plan(conn, wid)
+        assert plan["resources"]["roles"]["developer"]["used"] == 1
+        assert next(p for p in plan["pending"] if p["slice_id"] == "D2")["blocked_reason"] == "role_busy"
+        assert [p["slice_id"] for p in dispatch_plan.build_plan(conn, other)["dispatches"]] == ["D3"]
+        _set_role_concurrency(conn, "developer", 2)
+        assert [p["slice_id"] for p in dispatch_plan.build_plan(conn, wid)["dispatches"]] == ["D2"]
+    finally:
+        harness.close()

@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import stat
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 from .. import config
 from ..definition_schema import DELIVERABLE_CATEGORIES
-from ..util import jloads, now_iso
+from ..util import ConflictError, jloads, now_iso
 from . import task_workspace
 
 DELIVERABLE_KINDS = ("file", "artifact", "url")
@@ -671,12 +672,23 @@ def _snapshot_digest(path: Path | None) -> str | None:
                     digest.update(chunk)
             return digest.hexdigest()
         if path.is_dir():
+            # rglob may silently skip unreadable directories. Enumerate every
+            # regular file without following links, preserving manifest order.
+            pending = [path]
+            files: list[Path] = []
+            while pending:
+                for child in pending.pop().iterdir():
+                    mode = child.lstat().st_mode
+                    if stat.S_ISDIR(mode):
+                        pending.append(child)
+                    elif stat.S_ISREG(mode):
+                        files.append(child)
             lines: list[str] = []
-            for child in sorted(path.rglob("*")):
-                if not child.is_file() or child.is_symlink():
-                    continue
+            for child in sorted(files):
                 rel = child.relative_to(path).as_posix()
-                file_digest = _snapshot_digest(child) or ""
+                file_digest = _snapshot_digest(child)
+                if file_digest is None:
+                    return None
                 lines.append(f"{rel} {file_digest}")
             return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
     except OSError:
@@ -744,12 +756,16 @@ def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
     coords = _slice_coordinates(conn, wid, step_id, run_id)
     if run_id and coords["run_id"] != run_id:
         raise ValueError("deliverable Run no longer owns this Slice")
-    created: list[dict] = []
+    # Resolve every source before writing, even when the caller catches a
+    # conflict and continues its transaction. Reuse the supplied snapshots.
     for decl in declarations:
         ref = decl["ref"]
         if ref not in states:
             states[ref] = resolve_contract_deliverable(
                 conn, tid, ref, run_id=run_id)
+    created: list[dict] = []
+    for decl in declarations:
+        ref = decl["ref"]
         state = states[ref]
         kind = decl.get("kind") or (
             state["kind"] if state["exists"] else "artifact")
@@ -814,10 +830,6 @@ def completeness(conn: sqlite3.Connection, tid: str, *,
                     or _category_for_ref(item["ref"], kind=item["kind"],
                                          process=item.get("category") == "process"))
         if category not in required:
-            continue
-        if item["kind"] in ("file", "artifact") and _resolve_ref_path(
-                conn, tid, item["ref"]) is None:
-            stale.append({"ref": item["ref"], "reason": "missing"})
             continue
         is_stale, reason = item_stale(conn, tid, item)
         if is_stale:
@@ -899,13 +911,15 @@ def _infer_required_categories(conn: sqlite3.Connection, tid: str) -> set[str]:
 
 def item_stale(conn: sqlite3.Connection, tid: str,
                item: dict) -> tuple[bool, str | None]:
-    """Compare a snapshot digest with the current file/dir when available."""
+    """Require local refs to exist, comparing contents only for snapshots."""
     expected = item.get("digest")
-    if not expected:
+    if not expected and item.get("kind") not in ("file", "artifact"):
         return False, None
     path = _resolve_ref_path(conn, tid, item["ref"])
     if path is None:
         return True, "missing"
+    if not expected:
+        return (False, None) if path.exists() else (True, "missing")
     current = _snapshot_digest(path)
     if current is None:
         return True, "unreadable"
@@ -1176,29 +1190,29 @@ def resolve_contract_deliverable(conn: sqlite3.Connection, tid: str,
     """Resolve a contract-declared deliverable to a real path + fingerprint.
 
     Returns ``{ref, exists, kind, digest, path}``; never raises for a missing
-    path (callers turn it into an actionable contract error). A run worktree
-    is also considered for relative refs (agent-delivered files).
+    path (callers turn it into an actionable contract error). Relative refs
+    must identify a single source across the task and its run worktree.
     """
     text = str(ref or "").strip()
     path = (_resolve_ref_path(
         conn, tid, text, roots=_contract_roots(conn, tid)) if text else None)
-    if (path is None or not path.exists()) and text and run_id:
+    raw = Path(text)
+    if text and run_id and not raw.is_absolute() and ".." not in raw.parts:
         try:
             row = conn.execute(
                 "SELECT worktree_path FROM runs WHERE id=? AND task_id=?",
                 (str(run_id), tid)).fetchone()
         except sqlite3.OperationalError:
             row = None
-        raw = Path(text)
-        if (row is not None and row["worktree_path"]
-                and not raw.is_absolute() and ".." not in raw.parts):
-            root = Path(str(row["worktree_path"]))
-            try:
-                resolved = (root / raw).resolve()
-                if _within(resolved, root) and resolved.exists():
-                    path = resolved
-            except OSError:
-                pass
+        if row is not None and row["worktree_path"]:
+            run_path = _resolve_ref_path(
+                conn, tid, text, roots=[Path(row["worktree_path"])])
+            if run_path is not None and run_path != path and run_path.exists():
+                if path is not None and path.exists():
+                    raise ConflictError(
+                        f"deliverable_source_ambiguous: {text} 在任务工作区与运行目录"
+                        "各有一份，无法确定要验收的文件。请保留两份原件并核实来源。")
+                path = run_path
     if path is None or not path.exists():
         return {"ref": text, "exists": False, "kind": "file",
                 "digest": None, "path": str(path) if path else None}

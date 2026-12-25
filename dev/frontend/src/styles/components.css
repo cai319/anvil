@@ -3060,3 +3060,49 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 .gate-drawer .badge-done { background: rgba(21, 128, 61, 0.14); color: var(--green-on-paper); }
 
 }
+
+/* Keep the text meaningful even with animation disabled. Only native work
+   pulses. An occupied but quiet runtime has a static square. */
+[data-wait] { white-space: nowrap; }
+[data-wait]:where(:not([data-wait="idle"]))::before {
+  content: "";
+  display: inline-block;
+  width: 0.52em;
+  height: 0.52em;
+  margin-inline-end: 0.3em;
+  vertical-align: 0.1em;
+  border-radius: 50%;
+  background: currentColor;
+}
+[data-wait="reply"]::before,
+[data-wait="delegation"]::before,
+[data-wait="return"]::before {
+  content: "@";
+  background: none;
+  width: auto;
+  height: auto;
+  font-weight: 800;
+}
+[data-wait="delegation"]::before { content: "↳"; }
+[data-wait="return"]::before { content: "↩"; }
+[data-wait="held"]::before { border-radius: 1px; background: #d25d00; outline: 1px solid currentColor; }
+.wf-node-status[data-wait] { color: #554d62; }
+.wf-node-status:is([data-wait="held"],[data-wait="subagent"]) { color: #873800; }
+.wf-node .wf-wait-capacity {
+  width: 100%;
+  margin-top: auto;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+}
+[data-appearance="d"] .wf-node-status[data-wait] { color: var(--monitor-muted); }
+[data-appearance="d"] .wf-node-status:is([data-wait="held"],[data-wait="subagent"]) {
+  color: #ffb875;
+}
+[data-wait="subagent"]::before {
+  background: #00827a;
+  outline: 1px solid currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-wait="subagent"]::before { animation: agent-pulse 1.8s ease-in-out infinite; }
+  @keyframes agent-pulse { 50% { opacity: 0.55; transform: scale(0.72); } }
+}

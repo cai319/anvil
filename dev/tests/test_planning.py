@@ -181,7 +181,8 @@ def test_restart_running_workflow_keeps_history(tmp_path):
 
     wf2 = workflow_service.create_workflow(
         conn, "T1", {"steps": [{"id": "S1", "title": "b", "role": "dev"}]},
-        restart_running=True, restart_reason="范围变了，重新开始")
+        restart_running=True, restart_reason="范围变了，重新开始",
+        restart_note="请沿用上次的报告")
     old = workflow_service.get_workflow(conn, wf1["id"])
     assert old["status"] == "terminated"
     assert old["termination_reason"] == "范围变了，重新开始"
@@ -194,12 +195,21 @@ def test_restart_running_workflow_keeps_history(tmp_path):
     history = workflow_service.list_for_task(conn, "T1")
     assert [x["execution_no"] for x in history] == [2, 1]
     assert history[1]["status"] == "terminated"
+    [notice] = [a["payload"]["body"] for a in tasks_service.list_activities(conn, "T1")
+                if a["payload"].get("event") == "workflow_restarted"]
+    assert "旧执行记录保留在任务历史中" in notice
+    assert "第 2 次执行从头开始" in notice
+    assert "系统会尝试清理旧切片会话" in notice
+    assert "不保证继承旧切片计划" in notice
+    assert "文件指纹仅用于核对，无法恢复文件" in notice
+    assert "用户备注（仅供参考）：请沿用上次的报告" in notice
 
 
 def test_planning_protocol_handles_brief_commitments_and_blockers():
     from anvil.graph.render import PLANNING_PROTOCOL
     for needle in ("简报 → workflow 交接", "跨轮阻塞处理", "question_decisions",
-                   "阻塞性问题", "不得提交 workflow 草案"):
+                   "阻塞性问题", "不得提交 workflow 草案",
+                   "逐项核对强制条件", "不执行变量替换", "禁止靠删除必验项"):
         assert needle in PLANNING_PROTOCOL, needle
     assert "[已接受]" not in PLANNING_PROTOCOL
     assert "[阻塞]" not in PLANNING_PROTOCOL
@@ -215,3 +225,26 @@ def test_planning_protocol_teaches_template_meeple_workflow_chain():
             "role_slots", "role_mapping"):
         assert needle in PLANNING_PROTOCOL, needle
     assert "绑定每个" in PLANNING_PROTOCOL or "每个 Meeple" in PLANNING_PROTOCOL
+
+
+def test_restart_session_cleanup_failure_logs_identifiers_only(tmp_path, caplog, monkeypatch):
+    from anvil.services import daemon
+    from anvil.services.workflow_definition.create import _clear_restarted_slice_contexts
+
+    def denied(*args):
+        raise PermissionError("sensitive workspace contents")
+
+    monkeypatch.setattr(daemon, "get_manager", lambda: None)
+    monkeypatch.setattr(daemon, "clear_slice_sessions", denied)
+    conn = connect(str(tmp_path / "sessions.db"))
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO role_task_sessions "
+            "(role_slug,task_key,task_id,slice_key,session_id,status,created_at,updated_at) "
+            "VALUES ('editor','T1::slice::A','T1','A','old','idle',?,?)", (now, now))
+        _clear_restarted_slice_contexts(conn, "T1")
+        assert "slice_context_cleanup_failed task=T1 role=editor error=PermissionError" in caplog.text
+        assert "sensitive workspace contents" not in caplog.text
+    finally:
+        conn.close()

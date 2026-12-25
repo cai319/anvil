@@ -1536,6 +1536,7 @@ export function buildWorkflowViewModel(
   slicesResponse: WorkflowSlicesModelInput | WorkflowSlices | null | undefined,
   workflow: WorkflowFallbackInput | Workflow | null | undefined,
   execution?: WorkflowExecutionInput | null,
+  waits?: import("../../../shared/domain/runWait").RunWaits,
 ): WorkflowViewModel {
   const hasSlicesModel = Boolean(
     slicesResponse
@@ -1551,6 +1552,14 @@ export function buildWorkflowViewModel(
     : viewModelFromSteps(
         workflow as WorkflowFallbackInput | null | undefined,
       );
+  // These freshly built slice objects are shared by phases, cycles and loops.
+  if (waits) {
+    for (const slice of primary.slices) {
+      if (slice.status === "running" && slice.run_id && waits[slice.run_id]) {
+        slice.runWait = waits[slice.run_id];
+      }
+    }
+  }
   return {
     ...primary,
     execution: buildExecutionBoard(execution, primary),

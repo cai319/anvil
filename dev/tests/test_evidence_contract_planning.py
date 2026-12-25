@@ -951,3 +951,94 @@ def test_numeric_refs_are_local_at_draft_and_approval(conn, monkeypatch, ref):
     with pytest.raises(ConflictError, match="invalid_verification_acceptance_ref"):
         board.approve(conn, [did], by="human")
     assert board.get_draft(conn, did)["status"] == "pending"
+
+
+@pytest.mark.parametrize("ref", [
+    "docs/{edition}/cover.md", "docs/{{ volume }}.pdf",
+    {"path": "docs/${locale}.md"}, {"ref": "docs/<chapter>.md"},
+])
+def test_unresolved_output_blocks_draft_even_with_other_valid_outputs(conn, ref):
+    tree = _flat_tree(
+        producer_contract=_producer_contract(requirement={
+            "deliverables": ["docs/book.md", ref]}),
+        verify_contract=_verify_contract())
+    with pytest.raises(ConflictError) as error:
+        _draft(conn, tree)
+    assert "unresolved_deliverable_ref" in str(error.value)
+    assert "S1" in str(error.value) and "deliverables[1]" in str(error.value)
+    assert wf_service.get_for_task(conn, "T1") is None
+
+
+def test_reapproval_rechecks_stored_draft_before_terminating_current_execution(conn):
+    from anvil.util import jdumps
+
+    valid = _flat_tree(producer_contract=_producer_contract(),
+                       verify_contract=_verify_contract())
+    draft = _draft(conn, valid)
+    current = wf_service.create_workflow(conn, "T1", valid, enforce_evidence_contracts=True)
+    # Simulate an old pending draft that predates the path checks.
+    valid["steps"][0]["deliverables"] = [
+        {"category": "tests", "ref": "docs/{{edition}}.md"}]
+    conn.execute("UPDATE board_drafts SET tree_json=? WHERE id=?",
+                 (jdumps(valid), draft["id"]))
+    conn.commit()
+    with pytest.raises(ConflictError, match="unresolved_deliverable_ref"):
+        board.approve(conn, [draft["id"]], by="human", restart_running=True)
+    assert board.get_draft(conn, draft["id"])["status"] == "pending"
+    assert wf_service.get_for_task(conn, "T1")["id"] == current["id"]
+    assert wf_service.get_workflow(conn, current["id"])["status"] == "running"
+
+
+@pytest.mark.parametrize("extra,code", [
+    ({"source": "S3"}, "conflicting_evidence_ref"),
+    ({"requirement": "E2"}, "conflicting_evidence_ref"),
+    ({"deliverables": ["book/index.md"]}, "unsupported_evidence_ref_field"),
+])
+def test_handoff_cannot_silently_drop_a_constraint(conn, extra, code):
+    ref = {"step_id": "S1", "requirement_id": "E1", **extra}
+    tree = _flat_tree(producer_contract=_producer_contract(),
+                      verify_contract=_verify_contract(required_evidence_refs=[ref]))
+    with pytest.raises(ConflictError, match=code) as exc:
+        _draft(conn, tree)
+    assert "S2.verification_contract.required_evidence_refs[0]" in str(exc.value)
+
+
+def test_equivalent_handoff_aliases_and_literal_punctuation_remain_valid(conn):
+    tree = _flat_tree(
+        producer_contract=_producer_contract(requirement={
+            "deliverables": ["book/author--index.md"],
+            "description": "说明 {chapter} 的语法"}),
+        verify_contract=_verify_contract(required_evidence_refs=[{
+            "step_id": "S1", "from": " S1 ", "requirement_id": "E1", "id": "E1"}]))
+    assert _draft(conn, tree)["status"] == "pending"
+
+
+def test_competing_requirement_lists_rejected_before_normalization(conn):
+    tree = _flat_tree(producer_contract=_producer_contract(),
+                      verify_contract=_verify_contract(),
+                      producer_extra={"evidence_requirements": [{"id": "E2"}]})
+    with pytest.raises(ConflictError, match="conflicting_contract_alias"):
+        _draft(conn, tree)
+
+
+def test_conflicting_file_references_must_not_select_the_first_path(conn):
+    tree = _flat_tree(
+        producer_contract=_producer_contract(requirement={
+            "deliverables": [{"ref": "book/a.md", "path": "book/b.md"}]}),
+        verify_contract=_verify_contract())
+    with pytest.raises(ConflictError, match="conflicting_deliverable_ref"):
+        _draft(conn, tree)
+
+
+def test_static_slice_must_not_discard_conflicting_aliases(conn):
+    tree = {"schema_version": 2, "slices": [{
+        "id": "A", "title": "撰写", "execute_role": "dev", "verify_role": "qa",
+        "decision_role": "pm", "acceptance": ["目录完整"],
+        "evidence_contract": _producer_contract(requirement={"acceptance_refs": ["目录完整"]}),
+        "evidence_requirements": [{"id": "E2"}],
+        "verification_contract": _verify_contract(
+            required_evidence_refs=[{"step_id": "A", "requirement_id": "E1"}],
+            acceptance_refs=["目录完整"]),
+    }]}
+    with pytest.raises(ConflictError, match="conflicting_contract_alias"):
+        _draft(conn, tree)

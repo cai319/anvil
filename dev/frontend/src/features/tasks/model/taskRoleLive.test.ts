@@ -133,3 +133,15 @@ describe("buildTaskRoleLive", () => {
     expect(result.detail).toContain("步骤 A.execute");
   });
 });
+
+it("binds child activity to the exact suspended run without masking other work", () => {
+  const show = (current: string | null, state: TaskRoleState["state"]) => buildTaskRoleLive({
+    task, slug: "dev", runtime: runtime({ current_run_id: current }),
+    workflow: { ...workflow, run_waits: { "R-A": { activity: "subagent", held: false } } },
+    relatedTaskIds: [], runs: [{ id: "R-A", role_slug: "dev", status: "suspended" } as RunSummary],
+    dispatches: [], roleStates: { dev: roleState({ state }) }, roles: [],
+  }).state;
+  expect(show(null, "idle")).toMatchObject({ marker: "subagent", tone: "orange" });
+  expect(show("R-B", "working").marker).toBeUndefined();
+  expect(show(null, "waiting_human").marker).toBeUndefined();
+});

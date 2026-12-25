@@ -1,3 +1,4 @@
+import { withRoleWait } from "../../../shared/domain/runWait";
 import { recoveryNotice } from "../../../shared/domain/recoveryNotice";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -403,7 +404,8 @@ export function RoleSessions({
             detail: "状态加载中…", title: "加载中 · 状态加载中…",
           };
         }
-        const subagents = rt?.active_subagents ?? [];
+        state = withRoleWait(state, workflow?.run_waits, run, rt?.current_run_id);
+        const subagents = run && rt?.current_run_id === run.id ? rt.active_subagents ?? [] : [];
         const runOpen = expanded === run?.id && !!run;
         const missingRun = isFocusedRole && exactFocus && !run;
         const ctxOpen = !missingRun && expandedCtx === slug;
@@ -430,7 +432,7 @@ export function RoleSessions({
                 aria-label={state.title}
                 role="img"
               />
-              <span className={`status tone-${state.tone}`}>{state.label}</span>
+              <span className={`status tone-${state.tone}`} data-wait={state.marker} title={state.title}>{state.label}</span>
               {subagents.length > 0 && (
                 <span className="chip" title="运行时原生子代理，不是 Anvil 任务">
                   子代理 {subagents.length}

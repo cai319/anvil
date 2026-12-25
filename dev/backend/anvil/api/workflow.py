@@ -6,6 +6,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from .. import services
+from ..services import workflow_waits
 from ..api_models import ContractRouter
 from ..api_models.workflow import (
     CycleSlicesOut, CycleSplitPlanOut, CycleSplitPlansOut, DispatchPlanOut,
@@ -88,6 +89,8 @@ def get_task_workflow_summary(tid: str, conn=Depends(get_db),
     summary = services.workflow.get_summary_for_task(conn, tid)
     if summary is None:
         raise HTTPException(status_code=404, detail="task has no workflow")
+    if not access.is_agent(auth):
+        summary["run_waits"] = workflow_waits.run_waits(conn, summary)
     return _attach_pending_revision(conn, summary)
 
 
@@ -98,6 +101,8 @@ def get_workflow_summary(wid: str, conn=Depends(get_db),
     if summary is None:
         raise HTTPException(status_code=404, detail="workflow not found")
     access.assert_task_read(conn, auth, str(summary["task_id"]))
+    if not access.is_agent(auth):
+        summary["run_waits"] = workflow_waits.run_waits(conn, summary)
     return _attach_pending_revision(conn, summary)
 
 

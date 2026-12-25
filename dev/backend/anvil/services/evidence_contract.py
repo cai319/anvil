@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -94,49 +95,64 @@ def _is_placeholder(text: Any, *, min_len: int = 4) -> bool:
     return False
 
 
-def _requirement_deliverables(raw: Any) -> list[str]:
-    if raw is None:
-        return []
+# Contract references are literals. Never evaluate expressions or infer
+# a variable from punctuation (e.g. a double hyphen in a legal filename).
+_UNRESOLVED_REF = re.compile(
+    r"\$\{[^{}\r\n]*\}|\{\{[^{}\r\n]*\}\}|\{\s*[^\W\d][\w.:-]*\s*\}|"
+    r"<\s*[^\W\d][\w.:-]*\s*>")
+
+
+def _deliverable_refs(raw: Any, *, path: str, issues: list[dict],
+                      required: bool = False) -> list[str]:
     if isinstance(raw, (str, dict)):
         raw = [raw]
     if not isinstance(raw, list):
         return []
     out: list[str] = []
-    for item in raw:
-        if isinstance(item, str):
-            text = item.strip()
-        elif isinstance(item, dict):
-            text = str(
-                item.get("ref") or item.get("path") or item.get("name") or ""
-            ).strip()
-        else:
-            text = ""
-        if text and not _is_placeholder(text, min_len=1):
+    for index, item in enumerate(raw):
+        field = f"{path}.deliverables[{index}]"
+        value = item
+        if isinstance(item, dict):
+            ref = str(item.get("ref") or "").strip()
+            location = str(item.get("path") or "").strip()
+            if ref and location and ref != location:
+                issues.append(_contract_shape_issue(
+                    "conflicting_deliverable_ref",
+                    f"{field} 的 ref 和 path 指向不同文件，无法确定验收对象。", field))
+                continue
+            value = item.get("ref") or item.get("path") or item.get("name")
+        text = value.strip() if isinstance(value, str) else ""
+        if _UNRESOLVED_REF.search(text):
+            issues.append(_contract_shape_issue(
+                "unresolved_deliverable_ref",
+                f"{field} 含未解析的占位符。交付件引用按字面值读取，不执行变量替换。"
+                "请核对生产步骤的实际输出与下游要求，不能确认时停止审批。",
+                field))
+        elif text and not _is_placeholder(text, min_len=1):
             out.append(text)
+        elif required:
+            issues.append(_contract_shape_issue(
+                "invalid_requirement_deliverables",
+                f"{field} 缺少有效的交付件引用，不能忽略必需的输出。", field))
     return out
 
 
-def _step_deliverables(node: dict) -> list[str]:
-    raw = node.get("deliverables") if isinstance(node, dict) else None
-    if raw is None:
+def _alias_issues(node: dict, label: str) -> list[dict]:
+    """Check both spellings before any normalization can discard one."""
+    contract = node.get("evidence_contract") if isinstance(node, dict) else None
+    if not isinstance(contract, dict):
         return []
-    if isinstance(raw, (str, dict)):
-        raw = [raw]
-    if not isinstance(raw, list):
-        return []
-    out: list[str] = []
-    for item in raw:
-        if isinstance(item, str):
-            text = item.strip()
-        elif isinstance(item, dict):
-            text = str(
-                item.get("ref") or item.get("path") or item.get("name") or ""
-            ).strip()
-        else:
-            text = ""
-        if text and not _is_placeholder(text, min_len=1):
-            out.append(text)
-    return out
+    return [
+        _contract_shape_issue(
+            "conflicting_contract_alias",
+            f"{label}.{alias} 与 {label}.evidence_contract.{key} 不一致，"
+            "请对照原始要求核实两份声明，不能自动选用其中一份。",
+            f"{label}.{alias}")
+        for alias, key in (("evidence_requirements", "requirements"),
+                           ("candidate_policy", "candidate_policy"))
+        if node.get(alias) is not None and contract.get(key) is not None
+        and node[alias] != contract[key]
+    ]
 
 
 def canonical_contract_fields(node: dict) -> dict:
@@ -225,6 +241,9 @@ def normalize_definition_contracts(definition: dict, *,
         return definition
 
     def clean(node: dict) -> None:
+        # Preserve both conflicting inputs for the normal validation path.
+        if _alias_issues(node, ""):
+            return
         fields = canonical_contract_fields(node)
         if not fields:
             return
@@ -397,6 +416,22 @@ def _parse_acceptance_refs(raw: Any, *, path: str, issues: list[dict]) -> list[A
     return refs
 
 
+_SOURCE_KEYS = ("step_id", "slice_id", "logical_step_id", "source", "from")
+_REQUIREMENT_KEYS = ("requirement_id", "requirement", "id")
+
+
+def _reference_key(item: dict, keys: tuple[str, ...], path: str,
+                   issues: list[dict]) -> str:
+    values = {key: str(item[key]).strip() for key in keys
+              if item.get(key) is not None and str(item[key]).strip()}
+    if len(set(values.values())) > 1:
+        issues.append(_contract_shape_issue(
+            "conflicting_evidence_ref",
+            f"{path} 中 {', '.join(values)} 指向不同的上游对象。"
+            "请核对依赖关系与实际声明的证据编号。", path))
+    return next(iter(values.values()), "")
+
+
 def _parse_evidence_refs(raw: Any, *, path: str, issues: list[dict]) -> list[dict]:
     if raw is None:
         issues.append(_contract_shape_issue(
@@ -421,15 +456,15 @@ def _parse_evidence_refs(raw: Any, *, path: str, issues: list[dict]) -> list[dic
         step_id = ""
         requirement_id = ""
         if isinstance(item, dict):
-            step_id = str(
-                item.get("step_id") or item.get("slice_id")
-                or item.get("logical_step_id") or item.get("source")
-                or item.get("from") or ""
-            ).strip()
-            requirement_id = str(
-                item.get("requirement_id") or item.get("requirement")
-                or item.get("id") or ""
-            ).strip()
+            extra = set(item).difference(_SOURCE_KEYS, _REQUIREMENT_KEYS)
+            if extra:
+                issues.append(_contract_shape_issue(
+                    "unsupported_evidence_ref_field",
+                    f"{item_path} 只能引用上游步骤和证据编号，"
+                    f"无法执行这些字段的要求 {', '.join(sorted(map(str, extra)))}。"
+                    "请核对上游交付声明和下游验收要求，保留原约束。", item_path))
+            step_id = _reference_key(item, _SOURCE_KEYS, item_path, issues)
+            requirement_id = _reference_key(item, _REQUIREMENT_KEYS, item_path, issues)
         elif isinstance(item, str):
             text = item.strip()
             for sep in (":", "#"):
@@ -477,14 +512,17 @@ def parse_node_contract(node: dict, *, label: str,
 
     Returns normalized data plus local shape issues (no topology checks).
     """
-    issues: list[dict] = []
+    issues = _alias_issues(node, label)
+    step_refs = _deliverable_refs(
+        node.get("deliverables") if isinstance(node, dict) else None,
+        path=label, issues=issues)
     fields = canonical_contract_fields(node)
     if not fields:
         return {
             "has_evidence": False, "has_verification": False,
             "requirements": [], "candidate_policy": None,
             "candidate_policy_present": False, "verification": None,
-            "step_deliverables": _step_deliverables(node), "issues": issues,
+            "step_deliverables": step_refs, "issues": issues,
         }
 
     _scan_forbidden_keys(node, path=label, issues=issues)
@@ -626,7 +664,7 @@ def parse_node_contract(node: dict, *, label: str,
         "candidate_policy": candidate_policy,
         "candidate_policy_present": candidate_policy_present,
         "verification": verification,
-        "step_deliverables": _step_deliverables(node),
+        "step_deliverables": step_refs,
         "issues": issues,
     }
 
@@ -669,24 +707,14 @@ def _parse_requirement(raw: dict, *, path: str, seen_ids: set[str],
         raw.get("acceptance_refs"), path=path, issues=issues)
 
     deliverables_raw = raw.get("deliverables")
-    deliverables = _requirement_deliverables(deliverables_raw)
-    if deliverables_raw is not None:
-        if isinstance(deliverables_raw, (str, dict)):
-            deliverables_raw_list = [deliverables_raw]
-        elif isinstance(deliverables_raw, list):
-            deliverables_raw_list = deliverables_raw
-        else:
-            deliverables_raw_list = None
-        if deliverables_raw_list is None:
-            issues.append(_contract_shape_issue(
-                "invalid_requirement_deliverables",
-                f"{path}.deliverables must be a list of deliverable paths/names",
-                f"{path}.deliverables"))
-        elif not deliverables:
-            issues.append(_contract_shape_issue(
-                "invalid_requirement_deliverables",
-                f"{path}.deliverables contains no concrete deliverable path",
-                f"{path}.deliverables"))
+    deliverables = _deliverable_refs(
+        deliverables_raw, path=path, issues=issues, required=True)
+    if deliverables_raw is not None and (
+            not isinstance(deliverables_raw, (str, dict, list)) or deliverables_raw == []):
+        issues.append(_contract_shape_issue(
+            "invalid_requirement_deliverables",
+            f"{path}.deliverables must contain a concrete deliverable path",
+            f"{path}.deliverables"))
     return {
         "id": req_id,
         "kinds": kinds,
@@ -1587,24 +1615,21 @@ def analyze_tree(tree: dict, *, template: bool = False,
             if tokens & covered_tokens:
                 checked_by_slice[label].update(tokens & covered_tokens)
                 continue
+            requirement_ids = [f"{p['qualified_id']}:{r['id']}" for p, r in referenced_reqs]
             uncovered_acceptance.append({
                 "verify_slice": label,
                 "acceptance": display,
-                "requirement_ids": [
-                    f"{p['qualified_id']}:{r['id']}"
-                    for p, r in referenced_reqs],
+                "requirement_ids": requirement_ids,
             })
             add_issue(_issue(
                 "verify_acceptance_uncovered",
                 f"verify {label} checks acceptance «{display}» but no upstream "
-                "evidence requirement covers it; map it in an upstream "
-                "requirement acceptance_refs (or mark it manual/deferred with "
-                "a specific reason)",
+                "evidence requirement covers it "
+                f"({', '.join(requirement_ids) or '<none>'})",
                 f"{label}.verification_contract.acceptance_refs",
                 node=label,
-                fix="set the producer requirement acceptance_refs to include "
-                    "this acceptance text/index, or list it in root deferred "
-                    "with a concrete reason"))
+                fix="核对上游证据的 acceptance_refs 与下游验收。若原始要求有冲突，"
+                    "请提交人工确认，不得删除或降级必验项。"))
 
         # Validate verify acceptance_refs resolve to known items.
         if info.get("acceptance_refs_present"):
@@ -2250,26 +2275,23 @@ def merge_cycle_contract_node(template_spec: dict | None,
     return node
 
 
-def _cycle_lookup_logical(token: Any, order: list[str], *,
+def cycle_evidence_source(token: Any, order: Collection[str], *,
                           loop_step_id: str = "",
                           cycle_key: str = "") -> str | None:
+    """Resolve a declared id only in this loop and cycle, at validation and read time."""
     text = str(token or "").strip()
     if not text:
         return None
-    order_set = set(order)
-    candidates = [text]
-    for prefix in (
-            f"{loop_step_id}.", f"{loop_step_id}:", f"{cycle_key}.",
-            f"{cycle_key}:"):
-        if prefix not in (".", ":") and text.startswith(prefix):
-            candidates.append(text[len(prefix):])
-    for candidate in candidates:
-        if candidate in order_set:
-            return candidate
-    for lid in order:
-        if text.endswith("." + lid) or text.endswith(":" + lid):
-            return lid
-    return None
+    # Never infer a source from a matching suffix in a foreign scope.
+    if text in order:
+        return text
+    scopes = [scope for scope in (loop_step_id, cycle_key) if scope]
+    if loop_step_id and cycle_key:
+        scopes.extend((f"{loop_step_id}.{cycle_key}", f"{loop_step_id}:{cycle_key}"))
+    matches = {lid for scope in scopes for sep in (".", ":")
+               if text.startswith(scope + sep)
+               and (lid := text[len(scope) + 1:]) in order}
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 def _req_acceptance_tokens(req: dict, node: dict) -> set[str]:
@@ -2353,8 +2375,10 @@ class CycleContract:
 def resolve_cycle_contract(template: dict, source: dict, *,
                            label: str, lid: str) -> CycleContract:
     node = merge_cycle_contract_node(template, source)
+    parsed = parse_node_contract(node, label=label)
+    parsed["issues"].extend(_alias_issues(source, label))
     return CycleContract(
-        template, source, node, parse_node_contract(node, label=label),
+        template, source, node, parsed,
         parse_node_contract(template, label=f"template {lid}"))
 
 
@@ -2465,13 +2489,31 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
             parsed[lid] = contract.parsed
             template_parsed[lid] = contract.template_parsed
 
+        # Approved contracts can reference brief text outside this loop.
+        # Only inherited references and declared acceptance are authoritative.
+        known_norms = set(known_display)
+        for base in template_parsed.values():
+            for declaration in [*base["requirements"], base.get("verification") or {}]:
+                known_norms.update(_norm_text(str(ref))
+                                   for ref in declaration.get("acceptance_refs") or []
+                                   if _local_index(ref) is None)
+
         for lid in order:
             node = resolved_nodes[lid]
             p = parsed[lid]
             local = _acceptance_texts(node)
             for source in [*p["requirements"], p.get("verification") or {}]:
                 for ref in source.get("acceptance_refs") or []:
-                    if invalid_local_index(ref, local):
+                    if _valid_acceptance_ref(
+                            ref, own_acceptance=local, known_norms=known_norms):
+                        continue
+                    if _local_index(ref) is None:
+                        errors.append(_cycle_issue_text(
+                            where, lid, "invalid_acceptance_ref",
+                            f"acceptance_refs 引用了未声明的验收文本 «{str(ref)[:120]}»。"
+                            "请核对获批契约和本轮验收，不能用双方重复引用替代声明。",
+                            requirement_id=source.get("id")))
+                    else:
                         errors.append(_cycle_issue_text(
                             where, lid, "invalid_acceptance_ref",
                             f"acceptance_refs index {ref!r} out of range "
@@ -2632,14 +2674,14 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
                         "(弱化模板契约)"))
                 else:
                     t_pairs = {
-                        (_cycle_lookup_logical(
+                        (cycle_evidence_source(
                             ref["step_id"], order,
                             loop_step_id=loop_step_id, cycle_key=key)
                          or ref["step_id"], ref["requirement_id"])
                         for ref in (t_info.get("required_evidence_refs") or [])
                     }
                     r_pairs = {
-                        (_cycle_lookup_logical(
+                        (cycle_evidence_source(
                             ref["step_id"], order,
                             loop_step_id=loop_step_id, cycle_key=key)
                          or ref["step_id"], ref["requirement_id"])
@@ -2714,7 +2756,7 @@ def validate_cycle_contract_plan(*, loop_step_id: str = "",
             for ref in info.get("required_evidence_refs") or []:
                 token = ref["step_id"]
                 rid = ref["requirement_id"]
-                target = _cycle_lookup_logical(
+                target = cycle_evidence_source(
                     token, order, loop_step_id=loop_step_id, cycle_key=key)
                 if target is None:
                     errors.append(_cycle_issue_text(

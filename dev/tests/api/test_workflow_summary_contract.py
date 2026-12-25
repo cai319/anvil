@@ -293,3 +293,145 @@ async def test_workflow_summary_preserves_loop_slice_coordinates(client, app):
     assert len(slices["slices"]) == 4
     assert all(s["loop_item_id"] == "deliver" for s in slices["slices"])
     assert all("waiting_for_human" in s for s in slices["slices"])
+
+
+async def test_summary_waits_follow_current_run_without_changing_scheduler(
+        client, app, monkeypatch):
+    from types import SimpleNamespace
+
+    from anvil.services import background_wait, daemon
+
+    await _seed(client)
+    await _task(client, "T-WAIT")
+    wid = _create_workflow(app, "T-WAIT", FLAT)["id"]
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs(id,role_slug,task_id,workflow_id,step_id,status,suspend_kind) "
+            "VALUES ('r','pm','T-WAIT',?,'S1','suspended','idle')", (wid,))
+        conn.execute(
+            "UPDATE workflow_steps SET status='running',run_id='r' "
+            "WHERE workflow_id=? AND step_id='S1'", (wid,))
+        aid = conn.execute(
+            "INSERT INTO activities(task_id,role_slug,run_id,kind,created_at) "
+            "VALUES ('T-WAIT','pm','r','mention',?)", (OLD,)).lastrowid
+        conn.execute(
+            "INSERT INTO mention_deliveries(id,activity_id,task_id,role_slug,state,"
+            "created_at,updated_at) VALUES ('m',?,'T-WAIT','tester','read',?,?)",
+            (aid, OLD, OLD))
+        conn.commit()
+        role = daemon._Role(role="pm")
+        role.proc = SimpleNamespace(poll=lambda: None)
+        manager = object.__new__(daemon.DaemonManager)
+        manager._roles = {"pm": role}
+        monkeypatch.setattr(daemon, "get_manager", lambda: manager)
+
+        async def waits():
+            resp = await client.get(f"{API}/tasks/T-WAIT/workflow/summary",
+                                    headers=auth_headers())
+            assert resp.status_code == 200, resp.text
+            return resp.json()["run_waits"]
+
+        assert await waits() == {"r": {"activity": "idle", "held": False}}
+        conn.execute("UPDATE mention_deliveries SET reply_required=1 WHERE id='m'")
+        conn.commit()
+        assert (await waits())["r"]["activity"] == "reply"
+        role.current_run_id = "r"
+        role.busy = True
+        assert (await waits())["r"]["held"] is True
+        role.proc.poll = lambda: 1
+        assert (await waits())["r"]["held"] is None
+        role.proc.poll = lambda: None
+        role.current_run_id = None
+        role.busy = False
+        now = 100.
+        monkeypatch.setattr(background_wait, "monotonic", lambda: now)
+        event = dict(type="system", subtype="task_started", task_type="local_agent",
+                     task_id="child")
+        role.background_wait.observe("r", role.proc_generation, event)
+        assert await waits() == {"r": {"activity": "subagent", "held": False}}
+        assert role.background_wait._reported is None
+        role.current_run_id = "other"
+        assert await waits() == {"r": {"activity": "reply", "held": False}}
+        role.current_run_id = None
+        role.proc.poll = lambda: 1
+        assert (await waits())["r"]["activity"] == "reply"
+        role.proc.poll = lambda: None
+        now += background_wait.QUIET_SECONDS + 1
+        assert (await waits())["r"]["activity"] == "reply"
+        conn.execute("UPDATE mention_deliveries SET state='answered' WHERE id='m'")
+        conn.commit()
+        assert (await waits())["r"]["activity"] == "idle"
+        role.proc_generation += 1
+        role.background_wait.observe("r", role.proc_generation, event)
+        role.background_wait.observe(None, role.proc_generation,
+                                     dict(event, subtype="task_notification", status="completed"))
+        assert (await waits())["r"]["activity"] == "idle"
+        conn.execute("UPDATE runs SET status='running',suspend_kind=NULL WHERE id='r'")
+        conn.commit()
+        assert await waits() == {}
+    finally:
+        conn.close()
+
+
+async def test_wait_badge_only_for_blocking_child_in_this_execution(client, app):
+    from anvil.util import now_iso
+
+    await _seed(client)
+    await _task(client, "T-PARENT")
+    wid = _create_workflow(app, "T-PARENT", FLAT)["id"]
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs(id,role_slug,task_id,workflow_id,step_id,status,suspend_kind) "
+            "VALUES ('parent-run','pm','T-PARENT',?,'S1','suspended','idle')", (wid,))
+        conn.execute(
+            "UPDATE workflow_steps SET status='running',run_id='parent-run' "
+            "WHERE workflow_id=? AND step_id='S1'", (wid,))
+        conn.execute(
+            "INSERT INTO tasks(id,title,parent_id,parent_step_id,parent_workflow_id,"
+            "parent_execution_no,created_at,updated_at) VALUES "
+            "('child','child','T-PARENT','S1',?,1,?,?)", (wid, now_iso(), now_iso()))
+
+        async def activity():
+            conn.commit()
+            resp = await client.get(f"{API}/workflows/{wid}/summary", headers=auth_headers())
+            assert resp.status_code == 200, resp.text
+            return resp.json()["run_waits"]["parent-run"]["activity"]
+
+        assert await activity() == "delegation"
+        conn.execute("UPDATE tasks SET type='dispatch' WHERE id='child'")
+        assert await activity() == "idle"
+        conn.execute("UPDATE tasks SET type=NULL,parent_execution_no=2 WHERE id='child'")
+        assert await activity() == "idle"
+        conn.execute("UPDATE tasks SET parent_execution_no=1,status='in_review' WHERE id='child'")
+        assert await activity() == "idle"
+        conn.execute("UPDATE tasks SET status='done' WHERE id='child'")
+        assert await activity() == "idle"
+    finally:
+        conn.close()
+
+
+async def test_canonical_loop_wait_and_planning_hint_are_independent(client, app):
+    await _seed(client)
+    await _task(client, "T-CANON")
+    wid = _create_workflow(app, "T-CANON", LOOP)["id"]
+    sid = "deliver.c1.implement"
+    conn = open_conn(app.state.db_path)
+    try:
+        # A materialized loop Slice can exist without a compatibility row.
+        conn.execute("DELETE FROM workflow_steps WHERE workflow_id=? AND step_id=?", (wid, sid))
+        conn.execute(
+            "INSERT INTO runs(id,role_slug,task_id,workflow_id,step_id,status,suspend_kind) "
+            "VALUES ('loop-run','developer','T-CANON',?,?,'suspended','idle')", (wid, sid))
+        assert conn.execute(
+            "UPDATE workflow_slices SET status='running',run_id='loop-run',subagent_hint=1 "
+            "WHERE workflow_id=? AND slice_id=?", (wid, sid)).rowcount == 1
+        conn.commit()
+        summary = (await client.get(f"{API}/workflows/{wid}/summary",
+                                    headers=auth_headers())).json()
+        assert summary["run_waits"]["loop-run"]["activity"] == "idle"
+        slices = (await _slices(client, wid))["slices"]
+        assert [s["step_id"] for s in slices if s["subagent_hint"]] == [sid]
+    finally:
+        conn.close()

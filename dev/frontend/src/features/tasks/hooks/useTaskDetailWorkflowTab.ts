@@ -79,12 +79,15 @@ export function useTaskDetailWorkflowTab({ id, tab, gone }: TaskWorkflowTabInput
   const workflowHeader: WorkflowHeaderInput | null = workflowSummary ?? workflow;
   const workflowSummaryVersion = workflowSummaryFingerprint(workflowSummary);
   const currentWorkflowVersion = isViewingHistory ? "" : workflowSummaryVersion;
+  // Activity changes independently of workflow versions. Keep it out of
+  // the detail fingerprint so no full graph fetch is needed on turn end.
+  const liveSummary = isViewingHistory ? null : workflowSummary;
   const workflowViewModel = useMemo(
     () => buildTaskDetailWorkflowViewModel(
       displayWorkflow, workflowSlices,
-      { cycles: executionCycles, slices: executionSlices },
+      { cycles: executionCycles, slices: executionSlices }, liveSummary,
     ),
-    [workflowSlices, displayWorkflow, executionCycles, executionSlices],
+    [workflowSlices, displayWorkflow, executionCycles, executionSlices, liveSummary],
   );
 
   const refreshExecution = useCallback(async (): Promise<void> => {

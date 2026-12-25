@@ -1,3 +1,4 @@
+import { SubagentHint } from "./SubagentHint";
 import type { Ref } from "react";
 import { Icon } from "../../../shared/ui/Icon";
 import { TONE_COLOR } from "../../../shared/domain/roleStatus";
@@ -152,7 +153,7 @@ export function WorkflowGraphCanvas({
                   style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
                     borderColor: meta.color, background: `var(--graph-node, ${meta.bg})` }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
-                  aria-label={`${title} · ${meta.label} · ${progressText}${remediationNote}`}
+                  aria-label={`${title} · ${meta.label} · ${progressText}${loop.subagent_count ? " · 含子代理提示" : ""}${remediationNote}`}
                   title={`${LOOP_TERM} ${loopRef} · ${title}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${progressText}${pendingNote}${reworkNote}${remediationNote}${attentionNote}${blocked ? ` · ${blocked.label}` : ""}${waitTitle ? ` · ${waitTitle}` : ""}${remediationTitle ? `\n${remediationTitle}` : ""}${attentionTitle ? `\n${attentionTitle}` : ""}${blocked ? `\n${blocked.tooltip}` : ""}`}
                 >
                   <span className="wf-node-top">
@@ -168,14 +169,15 @@ export function WorkflowGraphCanvas({
                       className={`wf-node-concurrency is-${loop.concurrency}`}
                       title={loopConcurrencyTitle(loop)}
                     >{loop.concurrency_label}</span>
-                    <span className="wf-node-status" style={{ color: `var(--graph-label, ${meta.color})` }}
-                      title={waitTitle}>{meta.label}</span>
+                    <span className="wf-node-status" data-wait={meta.marker} style={meta.marker ? undefined : { color: `var(--graph-label, ${meta.color})` }}
+                      title={meta.title ?? waitTitle}>{meta.label}</span>
                   </span>
                   <span className="wf-node-title wf-loop-title" title={title}>
                     {title}
                   </span>
                   <span className="wf-node-role wf-loop-meta"
                     title={`${progressText}${pendingNote}${reworkNote}${remediationNote}`}>
+                    {loop.subagent_count > 0 && <SubagentHint count={loop.subagent_count} />}
                     {progressText}{pendingNote}{reworkNote}{remediationNote}
                   </span>
                   {attentionItems.map((text, i) => (
@@ -232,7 +234,7 @@ export function WorkflowGraphCanvas({
                 style={{ left: p.x, top: p.y, width: NODE_W, height: nodeHeight(node),
                   borderColor: meta.color, background: `var(--graph-node, ${meta.bg})` }}
                 onClick={() => setSelected(selected === node.id ? null : node.id)}
-                aria-label={`${stepId} ${title} · ${meta.label}${remediationLabel ? ` · ${remediationLabel}` : ""}`}
+                aria-label={`${stepId} ${title} · ${meta.label}${slice.subagent_hint ? " · 规划可用子代理" : ""}${remediationLabel ? ` · ${remediationLabel}` : ""}`}
                 title={`${stepId} ${title} · ${statusTitle ?? meta.label}${s?.gate ? " · 审核门" : ""}${s?.kind === "decision" ? " · 决策" : ""}${s?.kind === "external" ? " · 旁路验证" : ""}${remediationTitle ? `\n${remediationTitle}` : ""}`}
               >
                 <span className="wf-node-top">
@@ -242,13 +244,19 @@ export function WorkflowGraphCanvas({
                       {nodeTags.join(" · ")}
                     </span>
                   )}
-                  <span className="wf-node-status" style={{ color: `var(--graph-label, ${meta.color})` }}
+                  <span className="wf-node-status" data-wait={meta.marker} style={meta.marker ? undefined : { color: `var(--graph-label, ${meta.color})` }}
                     title={stepStatusTitle(slice, suspendedStepIds)}>{meta.label}</span>
                 </span>
                 <span className={`wf-node-title ${nodeTitleClass(title)}`} title={title}>
                   {fitNodeTitle(title)}
                 </span>
-                <span className="wf-node-role" title={roleName(roleSlug)}>{roleName(roleSlug)}</span>
+                <span className="wf-node-role" title={roleName(roleSlug)}>
+                  {slice.subagent_hint && <SubagentHint />}
+                  {roleName(roleSlug)}
+                </span>
+                {meta.capacity && !remediationLabel && (
+                  <span className="wf-node-role wf-wait-capacity" title={meta.title}>{meta.capacity}</span>
+                )}
                 {remediationLabel && (
                   <span className="wf-node-role wf-slice-remediation"
                     title={remediationTitle}>
