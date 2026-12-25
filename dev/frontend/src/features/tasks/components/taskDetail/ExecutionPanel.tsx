@@ -1,3 +1,4 @@
+import { runWaitPresentation } from "../../../../shared/domain/runWait";
 import { memo } from "react";
 import { Icon } from "../../../../shared/ui/Icon";
 import {
@@ -28,8 +29,13 @@ function IdChip({ label, value }: { label: string; value: string }) {
   );
 }
 
-function StatusChip({ status }: { status: string }) {
-  const meta = executionStatusBadge(status);
+function StatusChip({ slice }: { slice: ExecutionSliceView }) {
+  if (slice.runWait && slice.status === "running" && !slice.waitingForHuman) {
+    const wait = runWaitPresentation(slice.runWait);
+    return <span className={`status tone-${wait.tone}`} data-wait={wait.marker}
+      title={wait.title}>{wait.label}</span>;
+  }
+  const meta = executionStatusBadge(slice.status);
   return <span className={`status tone-${meta.tone}`}>{meta.label}</span>;
 }
 
@@ -81,7 +87,7 @@ const SliceRow = memo(function SliceRow(
       <div className="exec-slice-head">
         <span className="exec-slice-name mono">{sliceCardTitle(slice)}</span>
         {entry && <span className="badge exec-entry-badge">入口 Slice</span>}
-        <StatusChip status={slice.status} />
+        <StatusChip slice={slice} />
         {slice.reworkInProgress && (
           <span className="badge wf-rework"
             title={`rework_round: ${slice.reworkRound} · last_cause: ${slice.lastCause ?? "-"}`}>

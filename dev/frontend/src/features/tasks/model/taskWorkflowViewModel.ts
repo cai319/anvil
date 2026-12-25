@@ -26,6 +26,7 @@ export function buildTaskDetailWorkflowViewModel(
   displayWorkflow: Workflow | WorkflowSummary | null,
   workflowSlices: WorkflowSlices | null,
   execution?: WorkflowExecutionInput | null,
+  liveSummary?: Pick<WorkflowSummary, "id" | "run_waits"> | null,
 ): WorkflowViewModel | null {
   if (!displayWorkflow) return null;
   const slices = workflowSlices?.workflow_id === displayWorkflow.id
@@ -37,5 +38,6 @@ export function buildTaskDetailWorkflowViewModel(
         slices: scopedPayload(execution.slices, displayWorkflow.id),
       }
     : null;
-  return buildWorkflowViewModel(slices, displayWorkflow, scopedExecution);
+  const waits = liveSummary?.id === displayWorkflow.id ? liveSummary.run_waits : undefined;
+  return buildWorkflowViewModel(slices, displayWorkflow, scopedExecution, waits);
 }

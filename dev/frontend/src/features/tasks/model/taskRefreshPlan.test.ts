@@ -61,7 +61,7 @@ describe("buildTaskRefreshPlan", () => {
       children: true, chat: false, workflow: false, deliverables: false, roleStates: false,
     });
     expect(buildTaskRefreshPlan({ tab: "runtime" })).toMatchObject({
-      roleStates: true, chat: false, workflow: false, deliverables: false, children: false,
+      roleStates: true, chat: false, workflow: true, workflowDetails: false, deliverables: false, children: false,
     });
   });
 

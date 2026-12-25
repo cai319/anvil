@@ -88,7 +88,8 @@ export function buildTaskRefreshPlan(input: TaskRefreshPlanInput): TaskRefreshPl
     case "subtasks":
       return { ...plan, children: true };
     case "runtime":
-      return { ...plan, roleStates: true };
+      // Same compact, attempt-scoped wait facts as the graph, without workflow detail.
+      return { ...plan, roleStates: true, workflow: true };
     case "findings":
     default:
       return plan;

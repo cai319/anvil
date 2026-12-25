@@ -805,6 +805,13 @@ class WorkflowStepSummaryOut(RemediationReadFields):
     blocked: dict | None = None
 
 
+class RunWaitOut(BaseModel):
+    """Display only. held describes this attempt, not global role availability."""
+
+    activity: Literal["idle", "reply", "delegation", "return", "subagent"]
+    held: bool | None = None
+
+
 class WorkflowSummaryOut(RemediationReadFields):
     """Workflow polling summary (#448): status, step summaries, progress, WaitFacts.
 
@@ -830,6 +837,7 @@ class WorkflowSummaryOut(RemediationReadFields):
     finished_at: str | None = None
     template_id: str | None = None
     template_version: int | None = None
+    run_waits: dict[str, RunWaitOut] = Field(default_factory=dict)
     steps: list[WorkflowStepSummaryOut] = Field(default_factory=list)
     done_count: int = 0
     total_count: int = 0

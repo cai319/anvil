@@ -29,6 +29,7 @@ export const TONE_BG: Record<StatusTone, string> = {
 };
 
 export interface RoleStatus {
+  marker?: string;
   key: string;
   label: string;
   tone: StatusTone;

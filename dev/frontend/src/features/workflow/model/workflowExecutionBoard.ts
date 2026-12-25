@@ -486,6 +486,8 @@ function enrichExecutionBoard(
     const waitSource = primarySlice ?? primaryCycle;
     return {
       ...slice,
+      runWait: slice.runId && primarySlice?.run_id === slice.runId
+        ? primarySlice.runWait : undefined,
       pendingDecisionId: primarySlice?.pending_decision_id ?? null,
       waitingForHuman: waitSource?.waiting_for_human ?? false,
       waitingReason: waitSource?.waiting_reason ?? null,

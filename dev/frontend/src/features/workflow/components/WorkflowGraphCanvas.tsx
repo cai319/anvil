@@ -168,8 +168,8 @@ export function WorkflowGraphCanvas({
                       className={`wf-node-concurrency is-${loop.concurrency}`}
                       title={loopConcurrencyTitle(loop)}
                     >{loop.concurrency_label}</span>
-                    <span className="wf-node-status" style={{ color: `var(--graph-label, ${meta.color})` }}
-                      title={waitTitle}>{meta.label}</span>
+                    <span className="wf-node-status" data-wait={meta.marker} style={meta.marker ? undefined : { color: `var(--graph-label, ${meta.color})` }}
+                      title={meta.title ?? waitTitle}>{meta.label}</span>
                   </span>
                   <span className="wf-node-title wf-loop-title" title={title}>
                     {title}
@@ -242,13 +242,16 @@ export function WorkflowGraphCanvas({
                       {nodeTags.join(" · ")}
                     </span>
                   )}
-                  <span className="wf-node-status" style={{ color: `var(--graph-label, ${meta.color})` }}
+                  <span className="wf-node-status" data-wait={meta.marker} style={meta.marker ? undefined : { color: `var(--graph-label, ${meta.color})` }}
                     title={stepStatusTitle(slice, suspendedStepIds)}>{meta.label}</span>
                 </span>
                 <span className={`wf-node-title ${nodeTitleClass(title)}`} title={title}>
                   {fitNodeTitle(title)}
                 </span>
                 <span className="wf-node-role" title={roleName(roleSlug)}>{roleName(roleSlug)}</span>
+                {meta.capacity && !remediationLabel && (
+                  <span className="wf-node-role wf-wait-capacity" title={meta.title}>{meta.capacity}</span>
+                )}
                 {remediationLabel && (
                   <span className="wf-node-role wf-slice-remediation"
                     title={remediationTitle}>

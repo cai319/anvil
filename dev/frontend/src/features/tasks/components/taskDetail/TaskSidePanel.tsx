@@ -166,12 +166,12 @@ function TaskSidePanelImpl({ model }: { model: TaskDetailSideModel }) {
                   <div className="side-role-body">
                     <div className="side-role-line">
                       <span className="side-role-name">{slug}</span>
-                      <span className={`status tone-${live.state.tone} side-role-state`}>
+                      <span className={`status tone-${live.state.tone} side-role-state`} data-wait={live.state.marker} title={live.state.title}>
                         {live.state.label}
                       </span>
-                      {(live.rt?.active_subagents?.length ?? 0) > 0 && (
+                      {live.activeSubagents > 0 && (
                         <span className="chip" title="运行时原生子代理，不是 Anvil 任务">
-                          子代理 {live.rt?.active_subagents?.length}
+                          子代理 {live.activeSubagents}
                         </span>
                       )}
                       {live.queued > 0 && (

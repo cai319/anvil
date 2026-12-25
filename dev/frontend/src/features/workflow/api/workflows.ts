@@ -62,6 +62,7 @@ export interface RemediationReadFields {
 }
 
 export interface WorkflowHeaderInput extends RemediationReadFields {
+  run_waits?: WorkflowSummary["run_waits"];
   id: string;
   task_id: string;
   status: string;

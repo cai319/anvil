@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Workflow } from "../../../app/api";
 import type { WorkflowSlices, WorkflowSummary } from "../../workflow/api/workflows";
+import { cycleDisplayMeta, displayStepMeta, loopDisplayMeta, phaseDisplayMeta, stepStatusTitle } from "../../workflow/model/workflowViewModel";
 import { step } from "../../../testUtils";
 import { buildTaskDetailWorkflowViewModel } from "./taskWorkflowViewModel";
 
@@ -391,5 +392,44 @@ describe("buildTaskDetailWorkflowViewModel", () => {
     expect(slicesFirst?.source).toBe("slices");
     expect(slicesFirst?.loops[0].cycles[0].waiting_for_human).toBe(true);
     expect(slicesFirst?.loops[0].cycles[0].waiting_reason).toBe("decision_pending");
+  });
+});
+
+describe("live run waits", () => {
+  it("uses the same exact-attempt evidence on slices, phases, cycles and loops", () => {
+    const data = slices();
+    Object.assign(data.slices[0], { run_id: "r", waiting_for_human: false, waiting_reason: null });
+    const summary = { id: "W1", run_waits: { r: { activity: "subagent" as const, held: false } } };
+    const view = buildTaskDetailWorkflowViewModel(workflow(), data, null, summary)!;
+    const slice = view.slices[0];
+    const loop = view.loops[0];
+    const cycle = loop.cycles[0];
+    for (const meta of [
+      displayStepMeta(slice), cycleDisplayMeta(cycle), loopDisplayMeta(loop),
+      phaseDisplayMeta({ status: "running", slices: [slice] }),
+    ]) {
+      expect(meta).toMatchObject({ tone: "orange", marker: "subagent", label: "子代理运行中" });
+    }
+    expect(stepStatusTitle(slice)).toContain("未占用角色");
+    expect(displayStepMeta({ ...slice, waiting_for_human: true }).label).toBe("等待人工");
+    expect(displayStepMeta({ ...slice, failure_state: "failed" }).tone).toBe("red");
+    const idle = { ...slice, runWait: { activity: "reply" as const } };
+    expect(phaseDisplayMeta({ status: "running", slices: [idle, slice] }).marker).toBe("subagent");
+    expect(phaseDisplayMeta({ status: "running", slices: [idle, { ...slice, runWait: undefined }] }).tone).toBe("orange");
+    const history = buildTaskDetailWorkflowViewModel(workflow(), data, null, { ...summary, id: "other" });
+    expect(history?.slices[0].runWait).toBeUndefined();
+    data.slices[0].run_id = "new-attempt";
+    expect(buildTaskDetailWorkflowViewModel(workflow(), data, null, summary)?.slices[0].runWait).toBeUndefined();
+  });
+
+  it("keeps quiet waits gray and distinguishes held capacity from computation", () => {
+    for (const activity of ["idle", "reply", "delegation", "return"] as const) {
+      const meta = displayStepMeta({ status: "running", runWait: { activity, held: false } });
+      expect(meta).toMatchObject({ tone: "gray", marker: activity });
+    }
+    const meta = displayStepMeta({ status: "running", runWait: { activity: "reply", held: true } });
+    expect(meta).toMatchObject({ tone: "orange", marker: "held" });
+    expect(meta.title).toContain("等回复");
+    expect(meta.title).toContain("仍占用角色");
   });
 });

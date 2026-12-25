@@ -1,6 +1,7 @@
 /**
  * Public types for the workflow view model and execution board read models.
  */
+import type { RunWait } from "../../../shared/domain/runWait";
 import type { WorkflowStep } from "../../../app/api";
 import type { StatusTone } from "../../../shared/domain/roleStatus";
 
@@ -26,6 +27,9 @@ export interface WorkflowStatusMeta {
 export interface WorkflowDisplayStatusMeta extends WorkflowStatusMeta {
   color: string;
   bg: string;
+  marker?: string;
+  capacity?: string;
+  title?: string;
 }
 
 export type CycleAttentionKind =
@@ -182,6 +186,7 @@ export interface WorkflowViewModelSlice extends WorkflowViewModelWait, Remediati
   pending_decision_id: string | null;
   criteria: SliceCriteriaView | null;
   run_id: string | null;
+  runWait?: RunWait;
   subagent_hint: boolean;
   /** 原始渲染字段（详情卡/动作回调）；业务聚合只用归一化字段。 */
   step: WorkflowStep | null;
@@ -622,6 +627,7 @@ export interface ExecutionSliceView {
     evidence?: Record<string, unknown> | null;
   } | null;
   runId: string | null;
+  runWait?: RunWait;
   /** #496: rework observability + monotonic history. */
   reworkInProgress: boolean;
   reworkRound: number;

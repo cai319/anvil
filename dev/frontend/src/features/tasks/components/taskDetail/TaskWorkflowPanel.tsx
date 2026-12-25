@@ -57,12 +57,14 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     workflowMetricsError, graphDiffError, workflowSlicesError,
   } = model;
 
-  // 历史执行也要显示挂起状态：suspended 由 ViewModel 的 slice 与 runs 对照得出。
+  // Older summaries lack live wait facts. Never override fresh evidence
+  // with a stale run list from another tab.
+  const suspendedRuns = new Set(runs.filter(r => r.status === "suspended").map(r => r.id));
   const suspendedStepIds = new Set(
     (workflowViewModel?.slices ?? [])
-      .filter((slice) => slice.status === "running" && slice.run_id
-        && runs.some((r) => r.id === slice.run_id && r.status === "suspended"))
-      .map((slice) => slice.step_id),
+      .filter(slice => slice.status === "running" && slice.run_id && suspendedRuns.has(slice.run_id)
+        && (isViewingHistory || !workflowSummary?.run_waits))
+      .map(slice => slice.step_id),
   );
 
   const isReviewable = (slice: WorkflowViewModelSlice): boolean => {
@@ -140,7 +142,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               </span>
             )}
             <span className={`status tone-${tone}`}
-              title={stepStatusTitle(slice, suspendedStepIds)}>{label}</span>
+              data-wait={meta.marker} title={stepStatusTitle(slice, suspendedStepIds)}>{label}</span>
           </div>
           {slice.remediations.length > 0 && (
             <div className="muted wf-deps wf-remediation-line">
@@ -256,7 +258,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
             </span>
             <span className="wf-loop-title" title={title}>{title}</span>
             <span className={`status tone-${meta.tone}`}
-              title={waitingFactTitle(loop) ?? blockedSummary?.tooltip}>{meta.label}</span>
+              data-wait={meta.marker} title={meta.title ?? waitingFactTitle(loop) ?? blockedSummary?.tooltip}>{meta.label}</span>
             {loop.kind_label && (
               <span className="chip wf-loop-kind"
                 title={`循环类型：${loop.kind_label}`}>{loop.kind_label}</span>
@@ -321,6 +323,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         <div className="wf-slice-list">
           {loop.cycles.map((g, index) => {
             const cycleBlocked = cycleBlockedSummary(g);
+            const cycleMeta = cycleDisplayMeta(g, suspendedStepIds);
             return (
             <details
               key={`${loop.loop_item_id}::${g.cycle_key}`}
@@ -333,14 +336,13 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               }}
             >
               <summary className="wf-slice-item-summary"
-                title={waitingFactTitle(g) ?? cycleBlocked?.tooltip}>
-                <i className="wf-slice-dot" style={{
-                  background: cycleDisplayMeta(g, suspendedStepIds).color,
-                }} />
+                title={cycleMeta.title ?? waitingFactTitle(g) ?? cycleBlocked?.tooltip}>
+                <i className="wf-slice-dot" style={{ background: cycleMeta.color }} />
                 <span className="wf-slice-name" title={g.title ?? g.cycle_key}>
                   {index + 1}. {g.title ?? g.cycle_key}
                 </span>
                 <span className="muted">
+                  {cycleMeta.marker && <span data-wait={cycleMeta.marker}>{cycleMeta.label} · </span>}
                   {g.done_count}/{g.slice_count} {SLICE_TERM} · {g.phase_label}
                   {g.phase
                     ? ` · 阶段 ${cyclePhaseLabel(g.phase) || g.phase}` : ""}
@@ -359,7 +361,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                 )}
                 {g.attention && (
                   <span className="wf-cycle-attention"
-                    style={{ color: cycleDisplayMeta(g, suspendedStepIds).color }}
+                    style={{ color: cycleMeta.color }}
                     title={cycleAttentionTitle(g)}>
                     {cycleAttentionDetail(g)}
                   </span>
