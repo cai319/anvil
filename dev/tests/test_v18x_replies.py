@@ -655,3 +655,98 @@ def test_full_page_waiting_for_humans_cannot_starve_reply_recovery(env, monkeypa
     for _ in range(3):
         sched._recover_failed_runs(conn)
     assert conn.execute("SELECT COUNT(*) FROM runs WHERE recovery_of_run_id=?", (rid,)).fetchone()[0] == 1
+
+
+def _legacy_reply(conn, wid, status):
+    """Pre-upgrade reply row. The original message cannot be inferred."""
+    from anvil.services import runs
+
+    old = runs.create_run(conn, "dev", "T1", stage="reply", origin="mention",
+                          workflow_id=wid, prompt="历史提示")
+    if status != "created":
+        assert runs.set_status(conn, old["id"], status, suspend_kind=runs.SUSPEND_IDLE,
+                               from_statuses=("created",))
+    conn.commit()
+    return old["id"]
+
+
+def _render_delivery(conn, rid, *, cold=True):
+    from anvil.services import context_delivery
+
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
+    request = context_delivery.ContextDeliveryRequest(
+        role=row["role_slug"], run_id=rid, task_id=row["task_id"],
+        workflow_id=row["workflow_id"], stage=row["stage"], cic_pending=cold,
+        wake_note=row["wake_note"], body=row["prompt"] or "")
+    return context_delivery.ContextDelivery().build(conn, request).rendered_text
+
+
+def test_incomplete_idle_reply_is_not_a_target_for_new_mentions(env):
+    conn, wid = env
+    old = _legacy_reply(conn, wid, "suspended")
+    rid = _ordinary_mention(conn, wid)
+    assert rid != old
+    text = _render_delivery(conn, rid)
+    assert text.count("确认文档排版") == 1 and "历史提示" not in text
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (old,)).fetchone()
+    assert row["status"] == "suspended" and row["prompt"] == "历史提示"
+    assert row["message"] is None and row["wake_note"] is None
+
+
+@pytest.mark.parametrize("cold", [False, True])
+def test_resume_complete_reply_carries_new_turn_only_once(env, cold):
+    from anvil.services import runs
+
+    conn, wid = env
+    rid = _ordinary_mention(conn, wid)
+    assert runs.set_status(conn, rid, "suspended", suspend_kind=runs.SUSPEND_IDLE,
+                           from_statuses=("created",))
+    orch = _FakeOrchestrator()
+    for _ in range(2):
+        assert mention_wake.wake_mentioned_role(
+            conn, orch, "db", _task_row(conn), "dev", "请检查第二版", "qa",
+            _workflow_row(conn, wid), request_id="REQ-2")
+    assert orch.calls == [(rid, "resume")] * 2
+    text = _render_delivery(conn, rid, cold=cold)
+    assert text.count("请检查第二版") == 1 and "REQ-2" in text
+    assert runs.get_run(conn, rid)["message"] == "确认文档排版"
+
+
+@pytest.mark.parametrize("status", ["created", "projecting"])
+def test_incomplete_queued_reply_leaves_new_mention_in_outbox(env, status, monkeypatch):
+    from anvil.services import mentions, runs
+
+    conn, wid = env
+    monkeypatch.setattr(config, "DISPATCH_TRANSIENT_BACKOFF_SECONDS", (0.0,))
+    old = _legacy_reply(conn, wid, status)
+    sent = mentions.send(conn, task_id="T1", sender="qa", body="新校对请求", mentions=["dev"])
+    orch = _FakeOrchestrator()
+    first = mentions.process_due(conn, orchestrator=orch, db_path="db")
+    assert first["deferred"] == 1 and not orch.calls
+    delivery = conn.execute("SELECT * FROM mention_deliveries WHERE activity_id=?",
+                            (sent["activity_id"],)).fetchone()
+    assert delivery["attempts"] == 0 and delivery["next_attempt_at"]
+    assert not runs.get_run(conn, old)["wake_note"]
+    assert runs.set_status(conn, old, "failed", ended_at=now_iso(),
+                           failure_class="context_input_missing", from_statuses=(status,))
+    second = mentions.process_due(conn, orchestrator=orch, db_path="db",
+                                  now=delivery["next_attempt_at"])
+    assert second["woken"] == 1
+    assert len(orch.calls) == 1 and orch.calls[0][0] != old
+    assert "新校对请求" in _render_delivery(conn, orch.calls[0][0])
+
+
+def test_legacy_idle_with_delivery_in_flight_defers_without_double_wake(env):
+    from anvil.services import run_delivery
+
+    conn, wid = env
+    rid = _legacy_reply(conn, wid, "suspended")
+    assert run_delivery.enqueue(conn, rid)
+    orch = _FakeOrchestrator()
+    outcome = {}
+    assert not mention_wake.wake_mentioned_role(
+        conn, orch, "db", _task_row(conn), "dev", "新请求", "qa",
+        _workflow_row(conn, wid), outcome=outcome)
+    assert outcome["status"] == "deferred" and not orch.calls
+    assert run_delivery.is_queued(conn, rid)
+    assert conn.execute("SELECT count(*) FROM runs").fetchone()[0] == 1
