@@ -410,7 +410,7 @@ describe("live run waits", () => {
     ]) {
       expect(meta).toMatchObject({ tone: "orange", marker: "subagent", label: "子代理运行中" });
     }
-    expect(stepStatusTitle(slice)).toContain("未占用角色");
+    expect(stepStatusTitle(slice)).toContain("未占用前台");
     expect(displayStepMeta({ ...slice, waiting_for_human: true }).label).toBe("等待人工");
     expect(displayStepMeta({ ...slice, failure_state: "failed" }).tone).toBe("red");
     const idle = { ...slice, runWait: { activity: "reply" as const } };
@@ -430,6 +430,6 @@ describe("live run waits", () => {
     const meta = displayStepMeta({ status: "running", runWait: { activity: "reply", held: true } });
     expect(meta).toMatchObject({ tone: "orange", marker: "held" });
     expect(meta.title).toContain("等回复");
-    expect(meta.title).toContain("仍占用角色");
+    expect(meta.title).toContain("仍占用前台");
   });
 });

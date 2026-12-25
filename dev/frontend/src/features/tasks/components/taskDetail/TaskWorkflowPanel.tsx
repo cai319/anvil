@@ -1,3 +1,4 @@
+import { SubagentHint } from "../../../workflow/components/SubagentHint";
 import { useState } from "react";
 import { api } from "../../../../app/api";
 import { queries } from "../../../../app/queries";
@@ -97,12 +98,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         <div className="wf-main">
           <div className="wf-title">
             {title}
-            {st?.subagent_hint && (
-              <span className="wf-subagent-mark"
-                title="该步骤允许使用运行时只读子代理（不独立验收）">
-                <Icon name="network" size={12} />
-              </span>
-            )}
+            {slice.subagent_hint && <SubagentHint />}
             <span className="wf-role">{roleSlug}</span>
             {(st?.verifier_role ?? st?.reviewer) && (
               <span className="wf-role">验证：{st?.verifier_role ?? st?.reviewer}</span>
@@ -257,6 +253,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               <Icon name="refresh" size={12} /> {LOOP_TERM} {loopRef}
             </span>
             <span className="wf-loop-title" title={title}>{title}</span>
+            {loop.subagent_count > 0 && <SubagentHint count={loop.subagent_count} />}
             <span className={`status tone-${meta.tone}`}
               data-wait={meta.marker} title={meta.title ?? waitingFactTitle(loop) ?? blockedSummary?.tooltip}>{meta.label}</span>
             {loop.kind_label && (
@@ -342,6 +339,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                   {index + 1}. {g.title ?? g.cycle_key}
                 </span>
                 <span className="muted">
+                  {g.subagent_count > 0 && <SubagentHint count={g.subagent_count} />}
                   {cycleMeta.marker && <span data-wait={cycleMeta.marker}>{cycleMeta.label} · </span>}
                   {g.done_count}/{g.slice_count} {SLICE_TERM} · {g.phase_label}
                   {g.phase

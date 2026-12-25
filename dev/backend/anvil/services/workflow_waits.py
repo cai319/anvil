@@ -1,6 +1,7 @@
 """Display-only facts about the current attempt of a running workflow step."""
 from __future__ import annotations
 
+from ..util import jdumps
 from . import daemon, mentions, runs, workflow_common
 
 
@@ -17,10 +18,10 @@ def run_waits(conn, workflow: dict) -> dict:
     # historical attempts, and never infer activity from a role or a hint.
     rows = conn.execute(
         "SELECT r.id, r.step_id, r.role_slug, r.suspend_kind FROM runs r "
-        "JOIN workflow_steps s ON s.workflow_id=r.workflow_id AND s.step_id=r.step_id "
-        "AND s.run_id=r.id AND s.status='running' "
-        "WHERE r.workflow_id=? AND r.task_id=? AND r.status='suspended'",
-        (workflow["id"], workflow["task_id"])).fetchall()
+        # Summary owners include loop slices with no workflow_steps mirror.
+        "WHERE r.workflow_id=? AND r.task_id=? AND r.status='suspended' "
+        "AND r.id IN (SELECT value FROM json_each(?))",
+        (workflow["id"], workflow["task_id"], jdumps(list(owners)))).fetchall()
     if not rows:
         return {}
     states = mentions.OPEN_REQUEST_STATES

@@ -19661,6 +19661,11 @@ export interface components {
             status: string;
             /** Run Id */
             run_id?: string | null;
+            /**
+             * Subagent Hint
+             * @default false
+             */
+            subagent_hint: boolean;
             /** Context Key */
             context_key?: string | null;
             /** Pending Decision Id */

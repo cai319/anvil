@@ -410,3 +410,28 @@ async def test_wait_badge_only_for_blocking_child_in_this_execution(client, app)
         assert await activity() == "idle"
     finally:
         conn.close()
+
+
+async def test_canonical_loop_wait_and_planning_hint_are_independent(client, app):
+    await _seed(client)
+    await _task(client, "T-CANON")
+    wid = _create_workflow(app, "T-CANON", LOOP)["id"]
+    sid = "deliver.c1.implement"
+    conn = open_conn(app.state.db_path)
+    try:
+        # A materialized loop Slice can exist without a compatibility row.
+        conn.execute("DELETE FROM workflow_steps WHERE workflow_id=? AND step_id=?", (wid, sid))
+        conn.execute(
+            "INSERT INTO runs(id,role_slug,task_id,workflow_id,step_id,status,suspend_kind) "
+            "VALUES ('loop-run','developer','T-CANON',?,?,'suspended','idle')", (wid, sid))
+        assert conn.execute(
+            "UPDATE workflow_slices SET status='running',run_id='loop-run',subagent_hint=1 "
+            "WHERE workflow_id=? AND slice_id=?", (wid, sid)).rowcount == 1
+        conn.commit()
+        summary = (await client.get(f"{API}/workflows/{wid}/summary",
+                                    headers=auth_headers())).json()
+        assert summary["run_waits"]["loop-run"]["activity"] == "idle"
+        slices = (await _slices(client, wid))["slices"]
+        assert [s["step_id"] for s in slices if s["subagent_hint"]] == [sid]
+    finally:
+        conn.close()

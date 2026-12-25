@@ -1,3 +1,4 @@
+import { SubagentHint } from "../../../workflow/components/SubagentHint";
 import { runWaitPresentation } from "../../../../shared/domain/runWait";
 import { memo } from "react";
 import { Icon } from "../../../../shared/ui/Icon";
@@ -87,6 +88,7 @@ const SliceRow = memo(function SliceRow(
       <div className="exec-slice-head">
         <span className="exec-slice-name mono">{sliceCardTitle(slice)}</span>
         {entry && <span className="badge exec-entry-badge">入口 Slice</span>}
+        {slice.subagentHint && <SubagentHint />}
         <StatusChip slice={slice} />
         {slice.reworkInProgress && (
           <span className="badge wf-rework"

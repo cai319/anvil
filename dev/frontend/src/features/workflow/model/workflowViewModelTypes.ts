@@ -627,6 +627,7 @@ export interface ExecutionSliceView {
     evidence?: Record<string, unknown> | null;
   } | null;
   runId: string | null;
+  subagentHint?: boolean;
   runWait?: RunWait;
   /** #496: rework observability + monotonic history. */
   reworkInProgress: boolean;

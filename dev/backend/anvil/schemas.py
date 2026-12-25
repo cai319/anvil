@@ -559,6 +559,7 @@ class WorkflowSliceOut(RemediationReadFields):
     slice_index: int = 0
     status: str = "pending"
     run_id: str | None = None
+    subagent_hint: bool = False
     context_key: str | None = None
     # 该 slice 当前 pending 的人工决策 id。
     pending_decision_id: str | None = None

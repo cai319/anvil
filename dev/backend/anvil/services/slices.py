@@ -375,7 +375,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     base_columns = (
         "rowid AS ordinal, slice_id, step_id, logical_step_id, "
         "cycle_id, cycle_key, loop_item_id, slice_kind, slice_index, "
-        "is_entry_slice, title, role_slug, status, run_id, updated_at, "
+        "is_entry_slice, title, role_slug, status, run_id, subagent_hint, updated_at, "
         "entry_json, acceptance_json, cycle_blocked_by_json, "
         "depends_on_json, slice_evidence_contract_json, "
         "slice_evidence_contract_hash"
@@ -489,6 +489,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "slice_index": index,
             "status": status,
             "run_id": row["run_id"],
+            "subagent_hint": bool(row["subagent_hint"]),
             "context_key": _context_key(task_id, slice_id),
             "pending_decision_id": pending.get(slice_id),
             "updated_at": row["updated_at"],

@@ -486,6 +486,7 @@ function enrichExecutionBoard(
     const waitSource = primarySlice ?? primaryCycle;
     return {
       ...slice,
+      subagentHint: primarySlice?.subagent_hint,
       runWait: slice.runId && primarySlice?.run_id === slice.runId
         ? primarySlice.runWait : undefined,
       pendingDecisionId: primarySlice?.pending_decision_id ?? null,

@@ -1,3 +1,4 @@
+import { SubagentHint } from "./SubagentHint";
 import { Fragment, type Ref } from "react";
 import type { WorkflowStep } from "../../../app/api";
 import { Icon } from "../../../shared/ui/Icon";
@@ -164,12 +165,7 @@ export function WorkflowGraphDetail({
                     <div className="wf-flow-phase-head">
                       <span className="wf-flow-phase-label">
                         {phase.label}
-                        {phase.subagent_count > 0 && (
-                          <span className="wf-subagent-mark"
-                            title="该阶段允许使用运行时只读子代理（不独立验收）">
-                            <Icon name="network" size={12} />
-                          </span>
-                        )}
+                        {phase.subagent_count > 0 && <SubagentHint count={phase.subagent_count} />}
                       </span>
                       <span className="wf-flow-phase-count">{phase.done}/{phase.total}</span>
                     </div>
@@ -231,15 +227,8 @@ export function WorkflowGraphDetail({
                   >
                     <i className="wf-slice-dot" style={{ background: meta.color }} />
                     <span className="mono wf-slice-step-id">{slice.step_id}</span>
-                    <span className="wf-slice-step-title" title={title}>
-                      {title}
-                      {slice.subagent_hint && (
-                        <span className="wf-subagent-mark"
-                          title="该步骤允许使用运行时只读子代理（不独立验收）">
-                          <Icon name="network" size={12} />
-                        </span>
-                      )}
-                    </span>
+                    <span className="wf-slice-step-title" title={title}>{title}</span>
+                    {slice.subagent_hint && <SubagentHint />}
                     <span className="muted wf-slice-step-role">{roleName(roleSlug)}</span>
                     <span data-wait={meta.marker} style={meta.marker ? undefined : { color: meta.color }}
                       title={stepStatusTitle(slice, suspendedStepIds)}>{meta.label}</span>
@@ -287,6 +276,7 @@ export function WorkflowGraphDetail({
                     <span className="wf-slice-name" title={cycle.title ?? cycle.cycle_key}>
                       {idx + 1}. {cycle.title ?? cycle.cycle_key}
                     </span>
+                    {cycle.subagent_count > 0 && <SubagentHint count={cycle.subagent_count} />}
                     <span className="muted">{cycle.done_count}/{cycle.slice_count} {SLICE_TERM}</span>
                     <span className="muted">{cycle.phase_label}</span>
                     {cycleMeta.marker && <span data-wait={cycleMeta.marker}
@@ -345,6 +335,7 @@ export function WorkflowGraphDetail({
           <div className="wf-detail-head wf-step-head">
             <span className="wf-step-id mono">{selectedStep.step_id}</span>
             <strong className="wf-step-title">{selectedStep.title}</strong>
+            {selectedSlice?.subagent_hint && <SubagentHint />}
             <span className="wf-step-role">{roleName(selectedStep.role_slug)}</span>
             <span className="status" style={selectedSliceMeta?.marker ? undefined : { color: selectedSliceMeta?.color }}
               data-wait={selectedSliceMeta?.marker} title={stepStatusTitle(selectedSlice, suspendedStepIds)}>

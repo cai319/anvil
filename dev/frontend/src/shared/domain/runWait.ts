@@ -16,12 +16,13 @@ export function runWaitPresentation(wait: RunWait) {
   const [reason, explanation] = reasons[wait.activity] ?? reasons.idle;
   const active = wait.activity === "subagent";
   const label = wait.held && !active ? "占用等待" : reason;
-  const capacity = wait.held === true ? "本轮仍占用角色"
-    : wait.held === false ? "本轮未占用角色" : "占用情况未知";
-  const occupancy = wait.held === true ? "本次运行仍占用角色"
-    : wait.held === false ? "本次运行未占用角色，能否接新任务取决于调度"
-    : "角色占用情况未知";
-  const detail = explanation + " · " + occupancy;
+  // Suspended turns can yield the foreground while their running Slice
+  // still counts towards this workflow's per-role concurrency limit.
+  const foreground = wait.held === true ? "本轮仍占用前台"
+    : wait.held === false ? "本轮未占用前台" : "前台占用情况未知";
+  const capacity = foreground + " · 流程内占 1 个名额";
+  const detail = explanation + " · " + foreground
+    + "。此切片仍占本工作流的 1 个角色并发名额，其他任务能否派发由调度器判断。";
   return {
     label, detail, capacity, title: reason + " · " + detail,
     tone: active || wait.held ? "orange" as const : "gray" as const,
