@@ -192,7 +192,7 @@ def _decision_meta_issues(node: dict, issues: list, *, node_id: str,
 def _contract_issues(node: dict, issues: list, *, node_id: str,
                      slots: dict[str, dict] | None = None) -> None:
     """Adapter: EvidenceContract shape issues -> template_v2 issue dicts."""
-    if not evidence_contract.tree_has_contract_fields(node):
+    if not node.get("deliverables") and not evidence_contract.tree_has_contract_fields(node):
         return
     label = f"步骤 {node_id}"
     for item in evidence_contract.contract_shape_issues(

@@ -671,3 +671,36 @@ def test_contract_bearing_workflow_non_producer_contractless_is_not_legacy_compa
     assert contract["compat"] is False
     assert contract["origin"] == "missing_structured"
     assert contract["missing_structured"] is True
+
+
+@pytest.mark.parametrize("sources", [0, 1, 2])
+def test_cycle_handoff_requires_unique_local_ancestor_despite_global_name(conn, sources):
+    from anvil.services.evidence_contract_runtime import ContractSnapshot
+
+    def manuscript(sid, cycle):
+        return {
+            "slice_id": sid, "logical_step_id": "editor", "cycle_id": cycle,
+            "slice_evidence_contract": {"requirements": [
+                {"id": "E1", "deliverables": [sid + ".md"]}]},
+        }
+
+    upstream = [manuscript(f"local-{i}", "chapter") for i in range(sources)]
+    receiver = {
+        "slice_id": "proof", "cycle_id": "chapter", "logical_step_id": "reader",
+        "depends_on_json": json.dumps([r["slice_id"] for r in upstream]),
+        "slice_evidence_contract": {
+            "loop_step_id": "book", "cycle_key": "one",
+            "verification_contract": {"required_evidence_refs": [
+                {"step_id": "editor", "requirement_id": "E1"}]},
+        },
+    }
+    rows = [manuscript("editor", None), manuscript("unrelated", "chapter"),
+            *upstream, receiver]
+    contract = ContractSnapshot(conn, "W", canonical=rows).resolve("proof")
+    if sources == 1:
+        [expected] = contract["expected_evidence"]
+        assert expected["slice_id"] == "local-0"
+        assert expected["deliverables"] == ["local-0.md"]
+    else:
+        assert contract["missing_structured"]
+        assert not contract["expected_evidence"]

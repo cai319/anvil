@@ -11,6 +11,7 @@ import { loadPhase } from "../../../shared/data/loadState";
 import { useLoader } from "../../../shared/data/useLoader";
 import { useMutationGuard } from "../../../shared/data/useMutationGuard";
 import { classifyActionFailure } from "../../../shared/domain/actionOutcomes";
+import { WORKFLOW_RESTART_CONFIRMATION, WORKFLOW_RESTART_REASON } from "../../../shared/domain/workflowRestart";
 import { useLiveRefresh } from "../../../shared/live/useLiveRefresh";
 import { confirmDialog, promptDialog } from "../../../shared/ui/dialogs";
 import { useNow } from "../../../shared/ui/time";
@@ -240,19 +241,11 @@ export function useInboxController(): InboxController {
     }
     if (meta?.draft_kind === "workflow" && meta.running_workflow) {
       const ok = await confirmDialog({
+        ...WORKFLOW_RESTART_CONFIRMATION,
         title: `终止第 ${meta.running_execution_no || 1} 次执行并重新开始？`,
-        message: "批准后将终止当前执行并从头重新开始；旧执行会保留为历史，"
-          + "但不会中途替换。",
-        confirmLabel: "终止并重跑",
-        danger: true,
       });
       if (!ok) return;
-      const reason = await promptDialog({
-        title: "重新执行原因",
-        message: "可留空。原因会写入任务会话，便于追溯。",
-        confirmLabel: "继续",
-        input: { placeholder: "为什么需要重新执行？" },
-      });
+      const reason = await promptDialog(WORKFLOW_RESTART_REASON);
       if (reason === null) return;
       const result = await act(item.id, () => api.approveDraft([raw], {
         restart_running: true,

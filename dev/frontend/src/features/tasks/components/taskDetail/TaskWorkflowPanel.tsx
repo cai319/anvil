@@ -493,7 +493,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
             <details className="wf-history">
               <summary>
                 执行历史 · {workflowHistory.length} 次
-                <span className="muted">旧执行保留，不会被新执行覆盖</span>
+                <span className="muted">可查看旧执行记录，产物路径和文件指纹仅用于核对，无法恢复文件</span>
               </summary>
               <div className="wf-history-list">
                 {workflowHistory.map((item) => (

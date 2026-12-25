@@ -1012,3 +1012,47 @@ def test_pre_split_producer_repair_keeps_template_and_execution_in_sync(conn):
     for layer in [current, current["logical_definition"]]:
         req = layer["steps"][1]["loop"]["body"][0]["evidence_contract"]["requirements"][0]
         assert req["acceptance_refs"] == ["1", "2"]
+
+
+def test_rejects_unresolved_reference_in_additional_cycle_outputs(conn):
+    wid = _loop_workflow(conn)
+    cycle = _cycle("C1", impl={"evidence_contract": _producer_contract(
+        requirement={"deliverables": ["reports/base.md", "book/{edition}.md"]})})
+    assert "unresolved_deliverable_ref" in _expect_rejected(conn, wid, _plan(cycle))
+
+
+@pytest.mark.parametrize("token", ["other.impl", "deliver.C2.impl", "wrong:C1:impl"])
+def test_handoff_rejects_foreign_qualifier_even_if_local_suffix_matches(conn, token):
+    wid = _loop_workflow(conn)
+    cycle = _cycle("C1", verify={"verification_contract": _verify_contract(
+        required_evidence_refs=[{"step_id": token, "requirement_id": "E1"}])})
+    assert "verify_unknown_evidence_source" in _expect_rejected(conn, wid, _plan(cycle))
+
+
+@pytest.mark.parametrize("token", ["deliver.impl", "C1:impl", "deliver.C1.impl"])
+def test_current_qualified_handoff_remains_valid(conn, token):
+    from anvil.services.evidence_contract import runtime_slice_contract
+
+    wid = _loop_workflow(conn)
+    cycle = _cycle("C1", verify={"verification_contract": _verify_contract(
+        required_evidence_refs=[{"step_id": token, "requirement_id": "E1"}])})
+    # Both cycles have an "impl" producer. The receiver must see its own.
+    plan = _plan(_cycle("intro"), cycle)
+    submitted = plan_service.submit_split_plan(conn, wid, "deliver", "P1", plan)
+    plan_service.publish_split_plan(conn, submitted["plan_id"])
+    receiver = _slice_row(conn, wid, "C1", "verify")
+    sender = _slice_row(conn, wid, "C1", "impl")
+    contract = runtime_slice_contract(conn, wid, receiver["slice_id"])
+    [expected] = contract["expected_evidence"]
+    assert expected["slice_id"] == sender["slice_id"]
+    assert expected["deliverables"] == ["reports/base.md"]
+
+
+def test_agreement_on_nonexistent_acceptance_does_not_create_a_requirement(conn):
+    wid = _loop_workflow(conn)
+    extra = "未声明的出版要求"
+    cycle = _cycle("C1", impl={"evidence_contract": _producer_contract(
+        requirement={"acceptance_refs": ["实现完成", "验证通过", extra]})},
+        verify={"verification_contract": _verify_contract(
+            acceptance_refs=["验证通过", extra])})
+    assert "invalid_acceptance_ref" in _expect_rejected(conn, wid, _plan(cycle))

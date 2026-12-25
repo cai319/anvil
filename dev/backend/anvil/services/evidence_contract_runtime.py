@@ -524,12 +524,35 @@ def _resolve_expected_evidence(contract: dict, verify_row: dict,
     verification = contract.get("verification_contract")
     if not isinstance(verification, dict):
         return []
+    # A structured cycle reference names a logical producer within this
+    # cycle. Never fall through to a same-named global or unrelated slice.
+    cycle_id = verify_row.get("cycle_id")
+    scoped = cycle_id and contract.get("loop_step_id") and not contract.get("compat")
+    local: dict[str, list[dict]] = {}
+    if scoped:
+        for sid in ancestors:
+            row = by_id.get(sid)
+            if row and row.get("cycle_id") == cycle_id and row.get("logical_step_id"):
+                local.setdefault(row["logical_step_id"], []).append(row)
     out: list[dict] = []
     for ref in verification.get("required_evidence_refs") or []:
         token = str(ref.get("step_id") or "")
         rid = str(ref.get("requirement_id") or "")
-        source = _resolve_ref_slice(
-            token, verify_row=verify_row, rows=rows, ancestors=ancestors, by_id=by_id)
+        if scoped:
+            logical_id = _ec.cycle_evidence_source(
+                token, local, loop_step_id=contract["loop_step_id"],
+                cycle_key=contract.get("cycle_key") or "")
+            matches = local.get(logical_id or "", [])
+            if len(matches) != 1:
+                # Block preflight and submission. Passing the bare token on
+                # would let the preflight reader resolve a different source.
+                contract["missing_structured"] = True
+                contract["origin"] = "unresolved_cycle_evidence_source"
+                return []
+            source = matches[0]
+        else:
+            source = _resolve_ref_slice(
+                token, verify_row=verify_row, rows=rows, ancestors=ancestors, by_id=by_id)
         source_sid = str(source["slice_id"]) if source else token
         source_contract = None
         if source is not None:
@@ -537,7 +560,7 @@ def _resolve_expected_evidence(contract: dict, verify_row: dict,
             if isinstance(projection, dict):
                 source_contract = projection
             else:
-                if definition_nodes:
+                if definition_nodes and not scoped:
                     node = (definition_nodes.get(source_sid)
                             or definition_nodes.get(
                                 str(source.get("logical_step_id") or "")))

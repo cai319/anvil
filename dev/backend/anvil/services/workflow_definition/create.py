@@ -19,7 +19,7 @@ from ...workflow_limits import (
 )
 from .. import definition_contract, dossier, leases, ledger, weights, workflow_state
 from ..workflow_common import (
-    close_step_delegations, get_workflow, workflow_lifecycle_lock,
+    close_step_delegations, get_workflow, logger, workflow_lifecycle_lock,
 )
 from ._shared import (
     _apply_entry, _insert_workflow_step_row,
@@ -203,8 +203,9 @@ def _clear_restarted_slice_contexts(conn: sqlite3.Connection, task_id: str) -> N
                 mgr.reset_task_slices(role, task_id)
             else:
                 daemon_service.clear_slice_sessions(conn, role, task_id)
-        except Exception:  # noqa: BLE001 —— 上下文清理失败不阻断新执行落板
-            pass
+        except Exception as exc:  # noqa: BLE001 — new execution is already committed
+            logger.warning("slice_context_cleanup_failed task=%s role=%s error=%s",
+                           task_id, role, type(exc).__name__)
 
 
 def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
@@ -497,12 +498,13 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     if running:
         note = (restart_note or "").strip()
         body = (
-            f"已终止第 {running[0]['execution_no']} 次执行并重新开始第 {execution_no} 次执行。"
-            f"原因：{(restart_reason or '').strip() or '人工确认重新执行'}。"
-            "旧执行与产物保留在任务历史中。"
+            f"已终止第 {running[0]['execution_no']} 次执行，旧执行记录保留在任务历史中。"
+            f"第 {execution_no} 次执行从头开始，系统会尝试清理旧切片会话，也不保证继承旧切片计划。"
+            "产物路径和文件指纹仅用于核对，无法恢复文件。"
+            f"\n重启原因：{(restart_reason or '').strip() or '人工确认重新执行'}"
         )
         if note:
-            body += f" 保留/沿用说明：{note}"
+            body += f"\n用户备注（仅供参考）：{note}"
         ledger.emit_activity(
             conn, task_id=task_id,
             role_slug="human",

@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from anvil.db import connect
 from anvil.services import deliverables
 from anvil.services import task_readiness
 from anvil.services import task_workspace
 from anvil.services import workflow as wf_service
-from anvil.util import jdumps, jloads, now_iso
+from anvil.util import ConflictError, jdumps, jloads, now_iso
 
 from tests.conftest import seed_task_row
 
@@ -23,6 +25,12 @@ def _workspace(tid: str) -> Path:
     return root
 
 
+def _register_run(conn, tid: str, root: Path) -> None:
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, worktree_path) "
+        "VALUES ('R-proof', 'editor', ?, ?)", (tid, str(root)))
+
+
 def _step(conn, tid: str, *, step_id: str = "S3", deliverables_json: str) -> None:
     now = now_iso()
     conn.execute(
@@ -33,6 +41,120 @@ def _step(conn, tid: str, *, step_id: str = "S3", deliverables_json: str) -> Non
         "deliverables_json, status, updated_at) VALUES ('W-D', ?, '实现', 'dev', ?, 'running', ?)",
         (step_id, deliverables_json, now))
     conn.commit()
+
+
+def test_contract_rejects_ambiguous_source_before_writing_any_row(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        tid = "T-proof"
+        seed_task_row(conn, tid)
+        workspace = _workspace(tid)
+        run = tmp_path / "proofreading"
+        run.mkdir()
+        _register_run(conn, tid, run)
+        (workspace / "notes.md").write_text("notes")
+        (workspace / "draft.md").write_text("draft")
+        (run / "draft.md").write_text("corrected")
+        step = {"step_id": "S3", "deliverables": [
+            {"category": "report", "ref": "notes.md"},
+            {"category": "report", "ref": "draft.md"},
+        ]}
+        with pytest.raises(ConflictError, match="^deliverable_source_ambiguous"):
+            deliverables.materialize_declared(conn, tid, step, run_id="R-proof")
+        assert deliverables.explicit_entries(conn, tid) == []
+        # A caller's pending writes must survive the failed submission.
+        (run / "draft.md").write_text("draft")
+        with pytest.raises(ConflictError, match="^deliverable_source_ambiguous"):
+            deliverables.resolve_contract_deliverable(
+                conn, tid, "draft.md", run_id="R-proof")
+    finally:
+        conn.close()
+
+
+def test_contract_accepts_one_source_and_respects_task_scope(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        tid = "T-proof"
+        seed_task_row(conn, tid)
+        workspace = _workspace(tid)
+        run = tmp_path / "proofreading"
+        run.mkdir()
+        _register_run(conn, tid, run)
+
+        def resolve(ref="draft.md"):
+            return deliverables.resolve_contract_deliverable(
+                conn, tid, ref, run_id="R-proof")
+
+        (run / "draft.md").write_text("corrected")
+        assert resolve()["path"] == str((run / "draft.md").resolve())
+        assert not deliverables.resolve_contract_deliverable(
+            conn, "T-other", "draft.md", run_id="R-proof")["exists"]
+        (workspace / "draft.md").write_text("draft")
+        assert resolve(str(workspace / "draft.md"))["exists"]
+        (run / "draft.md").unlink()
+        assert resolve()["path"] == str((workspace / "draft.md").resolve())
+        conn.execute("UPDATE runs SET worktree_path=? WHERE id='R-proof'",
+                     (str(workspace),))
+        assert resolve()["exists"]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("method", ["open", "iterdir"])
+def test_contract_directory_rejects_unreadable_child(tmp_path, monkeypatch, method):
+    conn = _conn(tmp_path)
+    try:
+        root = _workspace("T-proof") / "proofs"
+        folder = root / "chapter"
+        folder.mkdir(parents=True)
+        child = folder / "draft.md"
+        child.write_text("draft")
+        original = getattr(Path, method)
+        unreadable = child if method == "open" else folder
+
+        def read(path, *args, **kwargs):
+            if path == unreadable:
+                raise PermissionError("unreadable draft")
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, read)
+        state = deliverables.resolve_contract_deliverable(conn, "T-proof", "proofs")
+        assert not state["exists"]
+        assert state["digest"] is None
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kind", ["file", "artifact"])
+def test_missing_local_ref_without_digest_does_not_cover_category(
+        tmp_path, monkeypatch, kind):
+    conn = _conn(tmp_path)
+    try:
+        tid = "T-proof"
+        seed_task_row(conn, tid)
+        decl = [{"category": "report", "ref": "draft", "kind": kind}]
+        _step(conn, tid, deliverables_json=jdumps(decl))
+        deliverables.materialize_declared(
+            conn, tid, {"step_id": "S3", "deliverables": decl})
+        item, = deliverables.explicit_entries(conn, tid)
+        assert item["digest"] is None
+        assert deliverables.item_stale(conn, tid, item) == (True, "missing")
+        report = deliverables.completeness(conn, tid)
+        assert report["missing"] == ["report"]
+        assert report["stale"] == [{"ref": "draft", "reason": "missing"}]
+        draft = _workspace(tid) / "draft"
+        if kind == "file":
+            draft.write_text("corrected")
+        else:
+            draft.mkdir()
+        monkeypatch.setattr(deliverables, "_snapshot_digest",
+                            lambda path: pytest.fail("no digest to compare"))
+        assert deliverables.completeness(conn, tid)["complete"]
+        for other_kind in ("url", "note"):
+            assert deliverables.item_stale(
+                conn, tid, {"kind": other_kind, "ref": "nonlocal"}) == (False, None)
+    finally:
+        conn.close()
 
 
 def test_materialize_declared_is_idempotent_and_snapshots_digest(tmp_path):
