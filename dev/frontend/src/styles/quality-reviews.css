@@ -1,0 +1,141 @@
+.quality-reviews {
+  container-type: inline-size;
+  color: var(--text-on-paper);
+  overflow-wrap: anywhere;
+}
+.quality-reviews :is(h2, h3, h4, p, dl, dd, ol) { margin: 0; }
+.quality-reviews :is(input:not([type=radio]), textarea, select) {
+  min-width: 0;
+  width: 100%;
+}
+.quality-reviews :is(button, label) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.qr-heading, .qr-peers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.quality-reviews > .qr-heading {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+[data-appearance="d"] .quality-reviews > .qr-heading {
+  background: var(--monitor-panel);
+  color: var(--paper-3);
+  border-top: 2px solid var(--monitor-cyan);
+}
+[data-appearance="d"] .quality-reviews > .qr-heading .muted { color: var(--monitor-muted); }
+[data-appearance="d"] .quality-reviews > .qr-heading h2 { color: inherit; }
+.qr-spacer { flex: 1; }
+.qr-heading :is(small, time) { margin-left: auto; font-size: var(--fs-meta); color: var(--muted); }
+.qr-layout {
+  display: grid;
+  grid-template-columns: clamp(250px, 29%, 430px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.qr-list, .qr-form, .qr-detail { display: grid; gap: 12px; min-width: 0; }
+.qr-list {
+  gap: 6px;
+  max-height: 60dvh;
+  overflow-y: auto;
+  padding: 3px;
+}
+.qr-list button[aria-pressed] {
+  display: grid;
+  gap: 6px;
+  justify-content: stretch;
+  text-align: left;
+  height: auto;
+  border: 1px solid var(--border);
+  background: var(--paper-3);
+  padding: 10px 12px;
+}
+.qr-list button[aria-pressed]:hover { border-color: var(--ink-900); }
+.qr-list button[aria-pressed="true"] {
+  background: var(--paper-selection);
+  border-color: var(--ink-900);
+  box-shadow: inset 4px 0 var(--yellow);
+}
+.qr-list .qr-heading { font-size: var(--fs-meta); font-weight: 400; }
+.qr-state, .qr-kicker {
+  font-size: var(--fs-meta);
+  font-weight: 700;
+  background: var(--tone-yellow-bg);
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+.qr-kicker, .qr-action button[aria-pressed="true"] { background: var(--yellow); color: var(--ink-900); }
+.qr-state[data-state="resolved"] { background: var(--tone-green-bg); }
+.qr-state[data-state="reviewing"] { background: var(--tone-blue-bg); color: var(--tone-blue-ink); }
+.qr-state[data-state="cancelled"] { background: var(--tone-gray-bg); }
+.qr-state[data-state="unassigned"] { background: var(--tone-orange-bg); color: var(--amber-on-paper); }
+.qr-detail {
+  background: var(--paper-3);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 16px;
+}
+.qr-detail > * { min-width: 0; }
+.qr-roles, .qr-fields, .qr-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 10px;
+}
+.qr-roles { background: var(--paper-2); padding: 10px 12px; }
+.qr-roles dt { font-size: var(--fs-meta); color: var(--muted); }
+.qr-roles dd { font-weight: 650; }
+.qr-copy { white-space: pre-wrap; line-height: 1.65; }
+.qr-history { list-style: none; padding: 0; }
+.qr-history li { padding: 9px 0; border-top: 1px solid var(--border); }
+.qr-history .qr-heading { margin-bottom: 3px; font-size: var(--fs-meta); }
+.qr-action { background: var(--paper); border-left: 3px solid var(--link-on-paper); padding: 12px; }
+.qr-form label { display: grid; gap: 5px; min-width: 0; }
+.qr-modes { margin: 0; padding: 0; border: 0; min-width: 0; }
+.qr-modes legend { margin-bottom: 6px; }
+.qr-modes label {
+  grid-template-columns: auto 1fr;
+  align-content: start;
+  border: 1px solid var(--border);
+  padding: 10px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.qr-modes label:has(input:checked) { background: var(--tone-yellow-bg); border-color: var(--ink-900); }
+.qr-modes span { grid-column: 2; color: var(--muted); font-size: var(--fs-meta); }
+.qr-peers { align-items: end; }
+@container (max-width: 780px) {
+  .qr-layout { grid-template-columns: 1fr; }
+  .qr-list { max-height: 28dvh; }
+}
+
+/* The workflow proposal and the edits it will authorize stay in one pane. */
+.draft-plan {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-block: 8px;
+  background: var(--paper-2);
+  color: var(--text-on-paper);
+  border-left: 3px solid var(--yellow);
+  overflow-wrap: anywhere;
+}
+.draft-plan-item {
+  min-width: 0;
+  background: var(--paper-3);
+  padding: 7px 10px;
+  display: grid;
+  gap: 4px;
+}
+.draft-plan-item fieldset { padding: 4px 0; margin: 0; border: 0; gap: 6px; }
+.draft-plan-item :is(input, select, textarea) { min-width: 0; width: 100%; }
+.draft-plan-item .qr-copy { margin: 0; }
+.draft-plan-item .draft-recommendation { border-left: 2px solid var(--link-on-paper); padding-left: 8px; }
+.draft-plan .muted { color: var(--muted); }
+.task-main > .draft-review-panel:has(.draft-plan-item) { max-height: min(54vh, 600px); }
+.draft-review-panel > .card:focus { outline: 2px solid var(--link-on-paper); outline-offset: 1px; }

@@ -19,6 +19,7 @@ import "./styles/type-scale.css";
 import "./styles/type-scale-panels.css";
 import "./styles/knowledge-detail.css";
 import "./styles/finding-detail.css";
+import "./styles/quality-reviews.css";
 import "./styles/inbox.css";
 import "./styles/workbench.css";
 import "./styles/ledger.css";

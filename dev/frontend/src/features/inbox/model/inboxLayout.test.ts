@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { INBOX_KINDS } from "../../../generated/statusVocabulary";
 import type { InboxItem } from "../api/inbox";
 import type { Lesson } from "../../knowledge/api/lessons";
 import {
@@ -56,7 +57,8 @@ function lesson(overrides: Partial<Lesson> = {}): Lesson {
 
 describe("category buckets", () => {
   it("maps every kind to exactly one bucket", () => {
-    expect(Object.keys(INBOX_KIND_META)).toHaveLength(20);
+    expect(Object.keys(INBOX_KIND_META).sort()).toEqual([...INBOX_KINDS].sort());
+    expect(bucketOf("quality_review")).toBe("decide");
     expect(bucketOf("clarification")).toBe("decide");
     expect(bucketOf("finding_board")).toBe("board");
     expect(bucketOf("finding")).toBe("board");

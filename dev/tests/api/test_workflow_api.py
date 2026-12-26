@@ -556,3 +556,44 @@ async def test_task_list_exposes_planning_active(client, seeded, app):
     tasks = (await client.get("/api/v1/tasks", headers=auth_headers())).json()
     row = next(t for t in tasks if t["id"] == "T-PLAN")
     assert row["planning_active"] is True
+
+
+async def test_workflow_approval_is_the_only_review_authorization(client, seeded, app):
+    base = "/api/v1/board/drafts"
+    task = "/api/v1/tasks/T-WF"
+    h = human_headers()
+    proposed = [
+        {"title": "确定视频排期", "scope": "只调整可选项", "owner_role": "pm", "mode": "delegated"},
+        {"title": "核对交付包", "scope": "核对报告和构建版本", "owner_role": "developer",
+         "mode": "independent", "peer_roles": ["pm"], "trigger": "completion"},
+    ]
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-WF", assignees=["pm", "developer"]), headers=auth_headers())
+    draft = await client.post(base, headers=auth_headers("pm"), json={
+        "goal": "交付", "source_task": "T-WF", "kind": "workflow",
+        "tree": {**WF_TREE, "quality_review_plan": proposed}})
+    assert draft.status_code == 201, draft.text
+    data = draft.json()
+    url = task + "/quality-reviews"
+    assert (await client.get(url, headers=h)).json()["items"] == []
+    ids = {"draft_ids": [data["id"]]}
+    for body in (ids, {**ids, "expected_draft_revision": "old", "quality_review_plan": proposed}):
+        assert (await client.post(base + "/approve", headers=h, json=body)).status_code == 409
+    approval = {**ids, "expected_draft_revision": data["draft_revision"]}
+    invalid = [dict(proposed[1], peer_roles=["developer"])]
+    r = await client.post(base + "/approve", headers=h, json={**approval, "quality_review_plan": invalid})
+    assert r.status_code == 409 and "quality_review_plan" in r.text
+    assert (await client.get(url, headers=h)).json()["items"] == []
+    edited = [dict(proposed[0], scope="只允许延后一天"), proposed[1]]
+    payload = {**approval, "quality_review_plan": edited}
+    r = await client.post(base + "/approve", headers=h, json=payload)
+    assert r.status_code == 200, r.text
+    assert (await client.post(base + "/approve", headers=h, json=payload)).status_code == 409
+    latest = (await client.get(base + "/" + data["id"], headers=h)).json()
+    assert latest["tree"]["quality_review_plan"] == edited
+    items = (await client.get(url, headers=h)).json()["items"]
+    assert len(items) == 2
+    immediate = next(item for item in items if item["mode"] == "delegated")
+    assert immediate["scope"] == edited[0]["scope"] and immediate["status"] == "pending"
+    assert immediate["history"][0]["actor"] == "human"
+    assert next(item for item in items if item["mode"] == "independent")["status"] == "scheduled"

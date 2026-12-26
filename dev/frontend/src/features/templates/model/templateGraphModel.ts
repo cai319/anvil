@@ -340,6 +340,11 @@ export function compilePersistedTemplate(
   });
 
   const compiled = clone(original);
+  if (!opts.forDraft) {
+    // A reusable template cannot carry assignments or approvals from another task.
+    delete compiled.quality_review_plan;
+    delete compiled.quality_review_refs;
+  }
   compiled.schema_version = 2;
   compiled.meeple_slots = meepleSlots;
   compiled.steps = steps;

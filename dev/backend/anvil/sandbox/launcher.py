@@ -63,7 +63,7 @@ def _setup_job(job_name: str, pids: int, rss_mib: int) -> Any:
         win32job.SetInformationJobObject(
             job, win32job.JobObjectExtendedLimitInformation, info)
         h_self = win32api.OpenProcess(
-            win32con.PROCESS_SET_QUOTA | win32con.PROCESS_QUERY_INFORMATION,
+            win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE,
             False, os.getpid())
         try:
             win32job.AssignProcessToJobObject(job, h_self)

@@ -781,6 +781,10 @@ def compile_template_v2(definition: dict,
         "board_reviewer_roles": _board_reviewer_roles(definition, mapping),
         "meeple_role_binding": dict(mapping),
     }
+    if "quality_review_plan" in definition:
+        compiled["quality_review_plan"] = _clone_json(definition["quality_review_plan"])
+    if "quality_review_refs" in definition:
+        compiled["quality_review_refs"] = _clone_json(definition["quality_review_refs"])
     for field in _WORKFLOW_ROOT_FIELDS:
         if field not in definition or definition[field] is None:
             continue

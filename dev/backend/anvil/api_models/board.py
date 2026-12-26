@@ -12,6 +12,7 @@ class BoardTemplateOut(ApiModel):
 
 
 class BoardDraftOut(ApiModel):
+    draft_revision: str | None = None
     id: str
     workspace_id: str | None = None
     goal: str | None = None

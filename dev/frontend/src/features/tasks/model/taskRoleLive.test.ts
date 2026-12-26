@@ -145,3 +145,23 @@ it("binds child activity to the exact suspended run without masking other work",
   expect(show("R-B", "working").marker).toBeUndefined();
   expect(show(null, "waiting_human").marker).toBeUndefined();
 });
+
+it("shows verified background work during a live foreground turn without claiming suspension", () => {
+  const show = (current: string, activity: "subagent" | "idle" | "delivery", status = "running") => buildTaskRoleLive({
+    task, slug: "dev", runtime: runtime({ current_run_id: current }),
+    workflow: { ...workflow, run_waits: { "R-A": { activity, held: true } } },
+    relatedTaskIds: [], runs: [{ id: "R-A", role_slug: "dev", status } as RunSummary],
+    dispatches: [], roleStates: { dev: roleState({ state: "working" }) }, roles: [],
+  }).state;
+  const live = show("R-A", "subagent");
+  expect(live).toMatchObject({ key: "working", marker: "subagent", tone: "orange" });
+  expect(live.title).not.toContain("已挂起");
+  expect(live.title).toContain("仍占用前台");
+  expect(show("R-A", "idle").marker).toBeUndefined();
+  expect(show("R-B", "subagent").marker).toBeUndefined();
+  expect(show("R-A", "delivery")).toMatchObject({
+    key: "working", marker: "delivery", label: "投递中", tone: "orange",
+  });
+  expect(show("R-B", "delivery").marker).toBeUndefined();
+  expect(show("R-A", "delivery", "suspended").marker).toBeUndefined();
+});

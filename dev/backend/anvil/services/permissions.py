@@ -224,6 +224,8 @@ def _finding_submit(action: str, actor: Actor, obj: Target,
     denied = _reviewer_gate(action, actor)
     if denied is not None:
         return denied
+    if obj.state == "changes_requested":
+        return _finding_resubmit(action, actor, obj, stage)
     if obj.state is None or obj.state in FINDING_EDITABLE_STATES:
         return _allow(action)
     return _conflict(

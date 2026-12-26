@@ -25,7 +25,7 @@ import sqlite3
 from .. import config
 from ..status_vocab import FINDING_STATUSES
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
-from . import permissions
+from . import permissions, quality_reviews
 
 RISK_TYPES: dict[str, str] = {
     "injection": "注入",
@@ -749,9 +749,12 @@ def update_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
+    assigned = quality_reviews.publisher(conn, task_id, finding_id)
+    if assigned and assigned != role:
+        raise PermissionError("仅当前指定的提交人可以修改受审内容")
     _enforce(permissions.can(
         _permission_actor(conn, task_id, role), "finding.edit",
-        _permission_target(finding), _permission_stage(conn, task_id)))
+        _permission_target(dict(finding, author_role=assigned or finding["author_role"])), _permission_stage(conn, task_id)))
     _writable_board(conn, task_id, role)
     fields = _validate_partial(payload)
     # Execution coordinates are not finding form fields; accept them as an
@@ -772,44 +775,80 @@ def update_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     _assert_reviewer_independent(
         conn, task_id, role, workflow_id=finding.get("workflow_id"),
         slice_id=fields.get("slice_id") or finding.get("slice_id"))
-    sets = ", ".join(f"{key}=?" for key in fields)
-    conn.execute(
-        f"UPDATE task_findings SET {sets}, version=version+1, updated_at=? WHERE id=?",
-        (*fields.values(), now_iso(), finding_id),
-    )
-    _audit(conn, role, task_id, "finding.update",
-           {"finding_id": finding_id, "fields": sorted(fields)})
-    conn.commit()
-    return get_finding(conn, finding_id, task_id)  # type: ignore[return-value]
+    if all(value == (jdumps(finding["evidence"]) if key == "evidence_json" else finding.get(key))
+           for key, value in fields.items()):
+        return finding
+    with conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        if assigned != quality_reviews.publisher(conn, task_id, finding_id):
+            raise ConflictError("提交责任已变更，请刷新")
+        if assigned and finding["status"] == "submitted":
+            fields["status"] = "changes_requested"
+        sets = ", ".join(f"{key}=?" for key in fields)
+        cur = conn.execute(
+            f"UPDATE task_findings SET {sets}, version=version+1, updated_at=? "
+            "WHERE id=? AND task_id=? AND version=?",
+            (*fields.values(), now_iso(), finding_id, task_id, finding["version"]))
+        if cur.rowcount != 1:
+            raise ConflictError("问题已变化，请刷新后再修改")
+        if assigned:
+            quality_reviews.invalidate(conn, task_id, finding_id, role,
+                                       "问题内容已修改，请核实新版本", action="edit")
+        _audit(conn, role, task_id, "finding.update",
+               {"finding_id": finding_id, "fields": sorted(fields)})
+    return get_finding(conn, finding_id, task_id)
 
 
 def submit_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
                    role: str) -> dict:
-    _enabled_task(conn, task_id)
-    _require_reviewer(conn, task_id, role, action="finding.submit")
-    finding = get_finding(conn, finding_id, task_id)
-    if finding is None:
-        raise LookupError(finding_id)
-    _enforce(permissions.can(
-        _permission_actor(conn, task_id, role), "finding.submit",
-        _permission_target(finding), _permission_stage(conn, task_id)))
-    _writable_board(conn, task_id, role)
-    _assert_reviewer_independent(
-        conn, task_id, role, workflow_id=finding.get("workflow_id"),
-        slice_id=finding.get("slice_id"))
-    _validate_submit(finding)
-    now = now_iso()
-    conn.execute(
-        "UPDATE task_findings SET status='submitted', submitted_at=?, version=version+1, "
-        "decided_by=NULL, decided_at=NULL, decision_note=NULL, updated_at=? WHERE id=?",
-        (now, now, finding_id),
-    )
-    _audit(conn, role, task_id, "finding.submit",
-           {"finding_id": finding_id, "severity": finding["severity"]})
-    conn.commit()
+    return _submit(conn, task_id, finding_id, role, retry=False)
+
+
+def resubmit_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
+                     role: str) -> dict:
+    return _submit(conn, task_id, finding_id, role, retry=True)
+
+
+def _submit(conn, task_id, finding_id, role, *, retry):
+    with conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        _enabled_task(conn, task_id)
+        finding = get_finding(conn, finding_id, task_id)
+        if finding is None:
+            raise LookupError(finding_id)
+        rework = retry or finding["status"] == "changes_requested"
+        action = "finding.resubmit" if rework else "finding.submit"
+        _require_reviewer(conn, task_id, role, action=action)
+        assigned = quality_reviews.publisher(conn, task_id, finding_id)
+        _enforce(permissions.can(
+            _permission_actor(conn, task_id, role), action,
+            _permission_target(dict(finding, author_role=assigned or finding["author_role"])),
+            _permission_stage(conn, task_id)))
+        if retry and finding["status"] == "submitted":
+            return finding
+        _assert_reviewer_independent(
+            conn, task_id, role, workflow_id=finding.get("workflow_id"),
+            slice_id=finding.get("slice_id"))
+        _validate_submit(finding)
+        _writable_board(conn, task_id, role)
+        quality_reviews.require_resolved(conn, task_id, finding, role)
+        now = now_iso()
+        cur = conn.execute(
+            "UPDATE task_findings SET status='submitted', submitted_at=?, version=version+1, "
+            "decided_by=NULL, decided_at=NULL, decision_note=NULL, updated_at=? "
+            "WHERE id=? AND task_id=? AND version=?",
+            (now, now, finding_id, task_id, finding["version"]))
+        if cur.rowcount != 1:
+            raise ConflictError("问题已变化，请刷新后再提交")
+        _audit(conn, role, task_id, action,
+               {"finding_id": finding_id, "severity": finding["severity"],
+                "version": finding["version"] + 1})
+    verb = "已重新提交" if rework else "提交"
     _comment(conn, task_id, role,
-             f"问题板：提交 finding「{finding['title']}」（{SEVERITIES.get(finding['severity'], finding['severity'])}）。")
-    return get_finding(conn, finding_id, task_id)  # type: ignore[return-value]
+             f"问题板：{verb} finding「{finding['title']}」（{SEVERITIES.get(finding['severity'], finding['severity'])}）。")
+    return get_finding(conn, finding_id, task_id)
 
 
 def delete_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
@@ -821,6 +860,8 @@ def delete_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     _enforce(permissions.can(
         _permission_actor(conn, task_id, by), "finding.delete",
         _permission_target(finding), _permission_stage(conn, task_id)))
+    if quality_reviews.publisher(conn, task_id, finding_id):
+        raise ConflictError("已关联复核记录，请保留问题并通过退回或撤回来处置")
     # 交付件只解绑、不删除：删除 finding 后它们回到任务交付件页。
     try:
         conn.execute(
@@ -852,7 +893,6 @@ def _close_board_wait_if_cleared(conn: sqlite3.Connection, task_id: str, *,
 
 
 def _decide(conn: sqlite3.Connection, task_id: str, finding_id: str,
-
             decided_by: str, status: str, note: str | None) -> dict:
     action = ("finding.confirm" if status == "confirmed"
               else "finding.false_positive")
@@ -865,12 +905,17 @@ def _decide(conn: sqlite3.Connection, task_id: str, finding_id: str,
         _permission_actor(conn, task_id, decided_by), action,
         _permission_target(finding), _permission_stage(conn, task_id)))
     now = now_iso()
+    if status == "confirmed":
+        quality_reviews.require_resolved(conn, task_id, finding)
     label = "确认真实问题" if status == "confirmed" else "标记误报"
-    conn.execute(
+    changed = conn.execute(
         "UPDATE task_findings SET status=?, decided_by=?, decided_at=?, decision_note=?, "
-        "version=version+1, updated_at=? WHERE id=?",
-        (status, decided_by, now, (note or "").strip() or None, now, finding_id),
+        "version=version+1, updated_at=? WHERE id=? AND version=? AND status='submitted'",
+        (status, decided_by, now, (note or "").strip() or None, now, finding_id, finding["version"]),
     )
+    if not changed.rowcount:
+        conn.rollback()
+        raise ConflictError("内容已更新，请重新核对后再裁定")
     _audit(conn, decided_by, task_id, f"finding.{status}",
            {"finding_id": finding_id, "note": note})
     _close_board_wait_if_cleared(conn, task_id, by=decided_by, now=now)
@@ -902,9 +947,11 @@ def withdraw_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
+    assigned = quality_reviews.publisher(conn, task_id, finding_id)
     _enforce(permissions.can(
         _permission_actor(conn, task_id, role), "finding.withdraw",
-        _permission_target(finding), _permission_stage(conn, task_id)))
+        _permission_target(dict(finding, author_role=assigned or finding["author_role"])),
+        _permission_stage(conn, task_id)))
     if finding["status"] == "withdrawn":
         return finding
     _writable_board(conn, task_id, role)
@@ -917,122 +964,80 @@ def withdraw_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     _close_board_wait_if_cleared(conn, task_id, by=role, now=now)
     conn.commit()
     _comment(conn, task_id, role,
-             f"问题板：finding「{finding['title']}」已由作者撤回。"
+             f"问题板：finding「{finding['title']}」已由提交人撤回。"
              + (f" 说明：{note.strip()}" if note and note.strip() else ""))
     return get_finding(conn, finding_id, task_id)  # type: ignore[return-value]
 
 
-def _apply_rework(conn: sqlite3.Connection, task_id: str, finding: dict,
-                  by: str | None, note: str, *, action: str,
-                  message: str) -> dict:
-    """Shared compound side effects for human request_changes and role contest.
+def _apply_rework(conn: sqlite3.Connection, task_id: str, finding_id: str,
+                  by: str, note: str | None, *, action: str) -> dict:
+    """Commit one rework transition and its one version-bound outbox request."""
+    from . import finding_delivery, tasks as tasks_service
 
-    Finding state, board reopen, task fall-back to in_progress, audit and the
-    author wake mention live here so both entry points stay identical.
-    """
-    task = _task(conn, task_id)
-    if task is None:
-        raise LookupError(task_id)
-    if task["status"] in ("done", "closed"):
-        raise ConflictError(
-            "task is terminal; reopen it before requesting finding changes")
-    finding_id = str(finding["id"])
-    now = now_iso()
-    conn.execute(
-        "UPDATE task_findings SET status='changes_requested', decided_by=?, decided_at=?, "
-        "decision_note=?, version=version+1, updated_at=? WHERE id=?",
-        (by, now, note.strip(), now, finding_id),
-    )
-    conn.execute(
-        "UPDATE task_finding_boards SET status='in_progress', completed_at=NULL, "
-        "reopened_by=?, reopened_at=?, updated_at=? WHERE task_id=?",
-        (by, now, now, task_id),
-    )
-    from . import tasks as tasks_service
-    tasks_service.transition_task(
-        conn, task_id, "in_progress",
-        from_statuses=("in_review",), now=now)
-    _audit(conn, by, task_id, action,
-           {"finding_id": finding_id, "note": note})
-    _close_board_wait_if_cleared(conn, task_id, by=by, now=now)
-    conn.commit()
-    tasks_service.mention(
-        conn, task_id, by or "human", str(finding["author_role"]), message)
+    contest = action == "finding.contest"
+    reason = (note or "").strip()
+    with conn:
+        # Serialize retries before reading the disposition and recipient.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        task = _enabled_task(conn, task_id)
+        if contest:
+            _require_reviewer(conn, task_id, by, action=action)
+        else:
+            _require_human(conn, task_id, by, action)
+        if task["status"] in ("done", "closed"):
+            raise ConflictError(
+                "task is terminal; reopen it before requesting finding changes")
+        finding = get_finding(conn, finding_id, task_id)
+        if finding is None:
+            raise LookupError(finding_id)
+        if (finding["status"] == "changes_requested"
+                and finding.get("decided_by") == by):
+            if finding.get("decision_note") == reason:
+                return finding
+            raise ConflictError("已有待处理的退回意见，请核对原意见后再操作")
+        _enforce(permissions.can(
+            _permission_actor(conn, task_id, by), action,
+            _permission_target(finding), _permission_stage(conn, task_id)))
+        if contest and quality_reviews.publisher(conn, task_id, finding_id) == by:
+            raise ConflictError("提交人不能质疑自己提交的问题")
+        if not reason:
+            raise FindingValidationError(
+                [], ["提出异议必须填写说明" if contest else "要求重新评估必须填写说明"])
+        now = now_iso()
+        conn.execute(
+            "UPDATE task_findings SET status='changes_requested', decided_by=?, decided_at=?, "
+            "decision_note=?, version=version+1, updated_at=? WHERE id=? AND task_id=?",
+            (by, now, reason, now, finding_id, task_id))
+        conn.execute(
+            "UPDATE task_finding_boards SET status='in_progress', completed_at=NULL, "
+            "reopened_by=?, reopened_at=?, updated_at=? WHERE task_id=?",
+            (by, now, now, task_id))
+        tasks_service.transition_task(
+            conn, task_id, "in_progress", from_statuses=("in_review",), now=now)
+        _audit(conn, by, task_id, action,
+               {"finding_id": finding_id, "note": reason})
+        _close_board_wait_if_cleared(conn, task_id, by=by, now=now)
+        if not quality_reviews.invalidate(conn, task_id, finding_id, by, reason):
+            finding_delivery.enqueue(
+                conn, task_id, by, finding["author_role"],
+                f"问题板 {finding_id}「{finding['title']}」已退回。{reason}\n"
+                "请核对本次意见，按职责补充材料并重提该条目。"
+                "工作流运行中不要完成整板。",
+                finding_id=finding_id, version=finding["version"] + 1)
     return get_finding(conn, finding_id, task_id)  # type: ignore[return-value]
 
 
 def request_changes(conn: sqlite3.Connection, task_id: str, finding_id: str,
                     by: str, note: str | None) -> dict:
-    _require_human(conn, task_id, by, "finding.request_changes")
-    if not str(note or "").strip():
-        raise FindingValidationError([], ["要求重新评估必须填写说明"])
-    _enabled_task(conn, task_id)
-    finding = get_finding(conn, finding_id, task_id)
-    if finding is None:
-        raise LookupError(finding_id)
-    _enforce(permissions.can(
-        _permission_actor(conn, task_id, by), "finding.request_changes",
-        _permission_target(finding), _permission_stage(conn, task_id)))
-    return _apply_rework(
-        conn, task_id, finding, by, note.strip(),
-        action="finding.request_changes",
-        message=(
-            f"问题板 finding「{finding['title']}」需要重新评估：{note.strip()}。"
-            "请与其他相关角色复核后更新 finding 并重新提交。"))
+    return _apply_rework(conn, task_id, finding_id, by, note,
+                         action="finding.request_changes")
 
 
 def contest_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
                     role: str, note: str | None) -> dict:
-    """A reviewer contests another reviewer's submitted finding (role-to-role)."""
-    _enabled_task(conn, task_id)
-    _require_reviewer(conn, task_id, role, action="finding.contest")
-    finding = get_finding(conn, finding_id, task_id)
-    if finding is None:
-        raise LookupError(finding_id)
-    _enforce(permissions.can(
-        _permission_actor(conn, task_id, role), "finding.contest",
-        _permission_target(finding), _permission_stage(conn, task_id)))
-    if finding["status"] == "changes_requested" and finding.get("decided_by") == role:
-        return finding  # idempotent retry by the same contesting reviewer
-    if not str(note or "").strip():
-        raise FindingValidationError([], ["提出异议必须填写说明"])
-    return _apply_rework(
-        conn, task_id, finding, role, note.strip(),
-        action="finding.contest",
-        message=(
-            f"问题板 finding「{finding['title']}」被 {role} 提出异议：{note.strip()}。"
-            "请作者复核并更新 finding 后重新提交。"))
-
-
-def resubmit_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
-                     role: str) -> dict:
-    """Author returns a changes_requested finding to submitted."""
-    _enabled_task(conn, task_id)
-    _require_reviewer(conn, task_id, role, action="finding.resubmit")
-    finding = get_finding(conn, finding_id, task_id)
-    if finding is None:
-        raise LookupError(finding_id)
-    _enforce(permissions.can(
-        _permission_actor(conn, task_id, role), "finding.resubmit",
-        _permission_target(finding), _permission_stage(conn, task_id)))
-    if finding["status"] == "submitted":
-        return finding  # idempotent retry
-    _writable_board(conn, task_id, role)
-    _assert_reviewer_independent(
-        conn, task_id, role, workflow_id=finding.get("workflow_id"),
-        slice_id=finding.get("slice_id"))
-    _validate_submit(finding)
-    now = now_iso()
-    conn.execute(
-        "UPDATE task_findings SET status='submitted', submitted_at=?, "
-        "version=version+1, decided_by=NULL, decided_at=NULL, decision_note=NULL, "
-        "updated_at=? WHERE id=?", (now, now, finding_id))
-    _audit(conn, role, task_id, "finding.resubmit",
-           {"finding_id": finding_id, "severity": finding["severity"]})
-    conn.commit()
-    _comment(conn, task_id, role,
-             f"问题板：finding「{finding['title']}」已重新提交。")
-    return get_finding(conn, finding_id, task_id)  # type: ignore[return-value]
+    return _apply_rework(conn, task_id, finding_id, role, note,
+                         action="finding.contest")
 
 
 def reopen_board(conn: sqlite3.Connection, task_id: str, by: str,
@@ -1094,6 +1099,8 @@ def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
         raise PermissionError(
             "only task reviewers can complete the issue board while "
             "reviewers are bound")
+    if quality_reviews.pending(conn, task_id, linked_only=True):
+        raise ConflictError("仍有问题等待核实，请查看决策与复核")
     if board["status"] == "completed":
         return board
     if human_actor:
@@ -1411,7 +1418,8 @@ def batch_preview(conn: sqlite3.Connection, task_id: str, *,
         "scope": payload["scope"],
         "batch_id": None,
         "preview_id": _preview_id(
-            task_id, payload["scope"], payload["filters"], eligible_ids),
+            task_id, payload["scope"], payload["filters"],
+            [f"{item['id']}:{item['version']}" for item in eligible]),
         "count": len(eligible),
         "confirmed": 0,
         "finding_ids": eligible_ids,
@@ -1446,7 +1454,7 @@ def batch_confirm(conn: sqlite3.Connection, task_id: str, by: str, *,
         risk_type=risk_type, board=board)
     expected_preview = _preview_id(
         task_id, payload["scope"], payload["filters"],
-        [str(item["id"]) for item in payload["eligible"]])
+        [f"{item['id']}:{item['version']}" for item in payload["eligible"]])
     if not preview_id:
         raise ConflictError(
             "preview_required: preview the batch before confirming it")
@@ -1463,16 +1471,20 @@ def batch_confirm(conn: sqlite3.Connection, task_id: str, by: str, *,
     batch_id: str | None = None
     now = now_iso()
     if eligible:
+        for item in eligible:
+            quality_reviews.require_resolved(conn, task_id, item)
         batch_id = f"batch_{new_id()}"
         for item in eligible:
             fid = str(item["id"])
             cur = conn.execute(
                 "UPDATE task_findings SET status='confirmed', decided_by=?, "
                 "decided_at=?, decision_note=?, version=version+1, updated_at=? "
-                "WHERE id=? AND task_id=? AND status='submitted'",
-                (by, now, (note or "").strip() or None, now, fid, task_id))
-            if cur.rowcount:
-                resolved.append(fid)
+                "WHERE id=? AND task_id=? AND status='submitted' AND version=?",
+                (by, now, (note or "").strip() or None, now, fid, task_id, item["version"]))
+            if not cur.rowcount:
+                conn.rollback()
+                raise ConflictError("preview_stale: refresh the batch before confirming")
+            resolved.append(fid)
         if resolved:
             _audit(conn, by, task_id, "finding.batch_confirm", {
                 "batch_id": batch_id,

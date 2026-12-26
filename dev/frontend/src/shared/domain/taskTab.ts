@@ -4,11 +4,12 @@ export type TaskTab =
   | "workflow"
   | "deliverables"
   | "findings"
+  | "reviews"
   | "subtasks"
   | "runtime";
 
 export const TASK_TABS: readonly TaskTab[] = [
-  "chat", "workflow", "deliverables", "findings", "subtasks", "runtime",
+  "chat", "workflow", "deliverables", "findings", "reviews", "subtasks", "runtime",
 ];
 
 /** 页签元数据单一来源：头部按钮、深链解析与新页签都从这里派生。 */
@@ -17,6 +18,7 @@ export const TASK_TAB_LABELS: Record<TaskTab, string> = {
   workflow: "工作流",
   deliverables: "交付件",
   findings: "问题板",
+  reviews: "决策与复核",
   subtasks: "委派/派遣任务",
   runtime: "角色运行时",
 };

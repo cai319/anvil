@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../../../app/api";
 import { IntentBriefCard } from "../IntentBriefCard";
-import { DraftParticipants } from "../DraftParticipants";
-import { DraftWorkflowView } from "../../../workflow/components/DraftWorkflowView";
-import { confirmDialog, promptDialog } from "../../../../shared/ui/dialogs";
-import { WORKFLOW_RESTART_CONFIRMATION, WORKFLOW_RESTART_REASON } from "../../../../shared/domain/workflowRestart";
+import { DraftApprovalCard, focusDraft } from "../DraftApprovalCard";
+import { confirmDialog } from "../../../../shared/ui/dialogs";
 import { promptReviewFeedback } from "../../model/reviewFeedback";
 import { TaskSidePanel } from "./TaskSidePanel";
 import {
-  TL_FILTERS, draftBlockerText,
+  TL_FILTERS,
 } from "./taskDetailHelpers";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessageItem } from "./ChatMessageItem";
@@ -271,92 +269,9 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
             <section className="session-thread draft-review-panel">
               <h2 className="pane-title">工作流草案 · 待审批</h2>
               {drafts.filter((d) => d.status === "pending" && d.kind !== "role_suggestion").map((d) => (
-                <div key={d.id} className="card" style={{ marginBottom: 8 }}>
-                  <strong>{d.goal}</strong>
-                  <div className="muted">
-                    by {d.created_by}
-                    {d.tree?.leader && <> · leader：{d.tree.leader}</>}
-                    {d.tree?.steps?.length
-                      ? <> · {d.tree.steps.length} 个步骤</>
-                      : d.tree?.children
-                        ? <> · {d.tree.children.length} 个子任务</>
-                        : null}
-                  </div>
-                  {d.kind === "workflow" && <DraftParticipants draftId={d.id} />}
-                  {d.kind === "workflow_revision" && d.tree?.impact && (
-                    <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                      <strong>{d.tree.impact.classification}</strong>
-                      {" · "}{d.tree.impact.summary}
-                      {(d.tree.impact.blocked_by?.length ?? 0) > 0 && (
-                        <> · 阻塞：{d.tree.impact.blocked_by!
-                          .map((b) => `${b.step_id || "?"}(${b.status || "?"})`).join("、")}</>
-                      )}
-                    </div>
-                  )}
-                  <details className="draft-details">
-                    <summary>
-                      查看草稿详情
-                      {d.tree?.steps?.length
-                        ? `（${d.tree.steps.length} 个步骤）`
-                        : d.tree?.children?.length
-                          ? `（${d.tree.children.length} 个子任务）`
-                          : ""}
-                    </summary>
-                    <DraftWorkflowView tree={d.tree} matrix={d.evidence_coverage_matrix} />
-                    {d.tree?.feedback_rules?.length ? (
-                      <div className="muted">反馈路径：{d.tree.feedback_rules.join("；")}</div>
-                    ) : null}
-                  </details>
-                  {(d.role_suggestion_blockers?.length ?? 0) > 0 && (
-                    <div className="inbox-blocker">
-                      {draftBlockerText(d.role_suggestion_blockers)}
-                    </div>
-                  )}
-                  <div className="card-actions">
-                    {d.kind === "workflow" && (
-                      <a className="small button-like" href={`/templates?draft=${encodeURIComponent(d.id)}`}>
-                        在模板工作台只读预览
-                      </a>
-                    )}
-                    <button
-                      className="primary small"
-                      disabled={busy || (d.role_suggestion_blockers?.length ?? 0) > 0}
-                      title={(d.role_suggestion_blockers?.length ?? 0) > 0
-                        ? draftBlockerText(d.role_suggestion_blockers) : undefined}
-                      onClick={() => act(async () => {
-                        if (d.kind === "workflow_revision") {
-                          const rerunNote = d.tree?.impact?.classification === "safe_external"
-                            ? "\n旁路节点完成后，目标步骤会等待其结果再继续或重跑。"
-                            : "";
-                          const ok = await confirmDialog({
-                            title: "应用工作流增量修订？",
-                            message: `${d.tree?.impact?.summary || ""}\n`
-                              + "当前执行会继续，不会终止或从头重跑。"
-                              + rerunNote,
-                            confirmLabel: "应用修订",
-                          });
-                          if (!ok) return;
-                          await api.approveDraft([d.id]);
-                        } else if (d.kind === "workflow" && workflow?.status === "running") {
-                          const ok = await confirmDialog(WORKFLOW_RESTART_CONFIRMATION);
-                          if (!ok) return;
-                          const reason = await promptDialog(WORKFLOW_RESTART_REASON);
-                          if (reason === null) return;
-                          await api.approveDraft([d.id], {
-                            restart_running: true,
-                            restart_reason: reason.trim() || undefined,
-                          });
-                        } else {
-                          await api.approveDraft([d.id]);
-                        }
-                        await Promise.all([refreshWorkflow(), refreshDrafts()]);
-                      })}
-                    >{(d.role_suggestion_blockers?.length ?? 0) > 0 ? "先处理角色建议"
-                      : d.kind === "workflow_revision" ? "应用修订（不重启）"
-                        : d.kind === "workflow" ? "批准并启动工作流"
-                          : "批准并落板（步骤按依赖自动启动）"}</button>
-                  </div>
-                </div>
+                <DraftApprovalCard key={d.id} draft={d} busy={busy} running={workflow?.status === "running"}
+                  act={act} refreshDrafts={refreshDrafts} displayNameFor={displayNameFor}
+                  refreshWorkflow={refreshWorkflow} />
               ))}
             </section>
           )}
@@ -441,21 +356,10 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                       <span className="muted"> · {draft.goal}</span>
                     </div>
                     <div className="card-actions">
-                      <button className="small primary" disabled={busy}
-                        onClick={() => act(async () => {
-                          if (draft.kind === "workflow"
-                              && workflow?.status === "running") {
-                            const ok = await confirmDialog(WORKFLOW_RESTART_CONFIRMATION);
-                            if (!ok) return;
-                            await api.approveDraft([draft.id], {
-                              restart_running: true,
-                              restart_reason: "从任务会话交互卡批准草案",
-                            });
-                          } else {
-                            await api.approveDraft([draft.id]);
-                          }
-                          await Promise.all([refresh(), refreshWorkflow(), refreshDrafts()]);
-                        })}>批准并启动</button>
+                      {draft.kind !== "role_suggestion" && (
+                        <button className="small primary" disabled={busy}
+                          onClick={() => focusDraft(draft.id)}>查看提案并审批</button>
+                      )}
                       <button className="small danger" disabled={busy}
                         onClick={() => {
                           void (async () => {

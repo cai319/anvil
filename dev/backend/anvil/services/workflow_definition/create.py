@@ -17,7 +17,7 @@ from ...util import (
 from ...workflow_limits import (
     REWORK_CEILING_CLAMPED_EVENT, effective_rework_limit,
 )
-from .. import definition_contract, dossier, leases, ledger, weights, workflow_state
+from .. import definition_contract, dossier, leases, ledger, weights, workflow_state, workflow_quality
 from ..workflow_common import (
     close_step_delegations, get_workflow, logger, workflow_lifecycle_lock,
 )
@@ -117,7 +117,7 @@ def terminate_workflow(conn: sqlite3.Connection, workflow_id: str, *,
 
 
 def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
-                                now: str) -> bool:
+                                now: str, *, carry_reviews: bool = False) -> bool:
     """终止一次执行但保留其 workflow/step/run 历史。终态 workflow 不可再终止。
 
     返回 workflow 是否真正完成 running -> terminated 的状态迁移；reconcile
@@ -170,6 +170,8 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
         conn, wid, "terminated", from_statuses=("running",),
         fields={"termination_reason": reason, "terminated_at": now,
                 "finished_at": now}, now=now)
+    if terminated and not carry_reviews:
+        workflow_quality.finish(conn, wid, terminated=True)
     if wf:
         from .. import reviews as reviews_service
         from .. import slice_decisions
@@ -216,6 +218,7 @@ def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
                     restart_reason: str | None = None,
                     restart_note: str | None = None,
                     draft_id: str | None = None,
+                    reviewed_draft: dict | None = None,
                     sync_participants: bool = False,
                     allow_equal_decide_verify: bool = False,
                     enforce_evidence_contracts: bool = True,
@@ -230,7 +233,7 @@ def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
                 restart_running=restart_running,
                 restart_reason=restart_reason,
                 restart_note=restart_note,
-                draft_id=draft_id,
+                draft_id=draft_id, reviewed_draft=reviewed_draft,
                 sync_participants=sync_participants,
                 allow_equal_decide_verify=allow_equal_decide_verify,
                 enforce_evidence_contracts=enforce_evidence_contracts,
@@ -257,6 +260,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                             restart_reason: str | None = None,
                             restart_note: str | None = None,
                             draft_id: str | None = None,
+                            reviewed_draft: dict | None = None,
                             sync_participants: bool = False,
                             allow_equal_decide_verify: bool = False,
                             enforce_evidence_contracts: bool = True,
@@ -283,6 +287,8 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     # be compiled into the workflow at the creation seam too, not only through
     # the board draft path.
     from .. import template_workflow
+    from ..quality_reviews import validate_plan_refs
+    validate_plan_refs(conn, task_id, definition)
     if template_workflow.is_template_draft(definition):
         try:
             definition = template_workflow.compile_workflow_draft(
@@ -296,6 +302,13 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                     conn, task_id=task_id, source="workflow_create",
                     failed=True)
             raise
+    if reviewed_draft is not None:
+        if (approved_by != "human" or reviewed_draft["id"] != draft_id
+                or reviewed_draft["source_task"] != task_id):
+            raise ConflictError("复核安排与审批任务不一致")
+        workflow_quality.validate(conn, definition)
+    elif definition.get(workflow_quality.PLAN) and not (restart_running and created_by == "human"):
+        raise ConflictError("含决策与复核安排的工作流必须通过草案评审")
     if enforce_evidence_contracts:
         from .. import clarification
         from .validate import _expand_risk_controls
@@ -393,7 +406,9 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         previous_workflow_id = running[0]["id"]
         reason = (restart_reason or "").strip() or "人工确认终止当前执行并重新开始"
         for old in running:
-            _terminate_running_workflow(conn, old["id"], reason, now)
+            _terminate_running_workflow(
+                conn, old["id"], reason, now,
+                carry_reviews=reviewed_draft is None and created_by == "human")
     else:
         latest = conn.execute(
             "SELECT id FROM workflows WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -519,6 +534,19 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                 "previous_execution_no": running[0]["execution_no"],
             }),
             now=now)
+    if reviewed_draft is not None:
+        cur = conn.execute(
+            "UPDATE board_drafts SET tree_json=? WHERE id=? AND status='pending' "
+            "AND source_task=? AND tree_json=? AND goal IS ?",
+            (jdumps(reviewed_draft["tree"]), draft_id, task_id,
+             reviewed_draft["tree_json"], reviewed_draft["goal"]))
+        if not cur.rowcount:
+            raise ConflictError("审批期间提案已变化，请重新核对后再批准")
+        workflow_quality.approve(conn, task_id, wid, reviewed_draft, definition)
+    elif running and created_by == "human" and restart_running:
+        # An unchanged human restart carries existing assignments, never reissues them.
+        conn.execute("UPDATE workflow_quality_reviews SET workflow_id=? WHERE workflow_id=?",
+                     (wid, previous_workflow_id))
     if draft_id:
         cur = conn.execute(
             "UPDATE board_drafts SET status='approved', decided_at=?, "

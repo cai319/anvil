@@ -292,8 +292,8 @@ export const DEFAULT_TL_KIND: TimelineFilter = "dialog";
 
 export type { TaskTab } from "../../../../shared/domain/taskTab";
 
-export function readInitialTaskRoute(): { tab: TaskTab; finding: string | null } {
+export function readInitialTaskRoute(): { tab: TaskTab; finding: string | null; review: string | null } {
   const params = new URLSearchParams(window.location.search);
   const tab = parseTaskTab(params.get("tab"));
-  return { tab, finding: params.get("finding") };
+  return { tab, finding: params.get("finding"), review: params.get("review") };
 }

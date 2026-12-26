@@ -1041,7 +1041,7 @@ class ContextEngineMixin:
             active_proc = r.proc
             if active_proc is not None and (proc is None or active_proc is proc):
                 try:
-                    if active_proc.stdin:
+                    if active_proc.stdin and not r.pending_write:
                         active_proc.stdin.close()
                 except Exception:  # noqa: BLE001
                     pass
@@ -1213,6 +1213,9 @@ class ContextEngineMixin:
                     if recycle_reason:
                         self._recycle_process_locked(
                             r, recycle_reason, conn=conn)
+                    # Status reads do not take the role lock. Retire the finished
+                    # turn before exposing any change to the next queue item.
+                    self._clear_current_locked(r)
                     self._flush_next_locked(conn, r)
                 self._release_reminder_process(conn, r, run_id, reminder_row)
         finally:

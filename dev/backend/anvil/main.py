@@ -31,7 +31,7 @@ from . import config, perf_metrics, run_status
 from . import shutdown as shutdown_service
 from .api import (
     human_todos, jobs,
-    actions, agent_inbox, board, check_jobs, context_fit, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, planning_feedback, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
+    actions, agent_inbox, board, check_jobs, context_fit, context_slots, evaluations, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, operations, planning_feedback, poc_jobs, quality_reviews, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
 from .db import PoolTimeoutError, close_pool, connect, open_conn
 from .deps import close_request_conn, token_is_valid
@@ -633,6 +633,7 @@ def create_app(
     app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["tasks"])
     app.include_router(
         tasks.delegation_request_router, prefix="/api/v1", tags=["tasks"])
+    app.include_router(quality_reviews.router, prefix="/api/v1", tags=["tasks"])
     app.include_router(findings.router, prefix="/api/v1", tags=["findings"])
     app.include_router(inbox.router, prefix="/api/v1", tags=["inbox"])
     app.include_router(human_todos.router, prefix="/api/v1", tags=["human-todos"])

@@ -4,6 +4,7 @@ from __future__ import annotations
 from .. import config, diagnostics
 from .. import shutdown as shutdown_service
 from ..platform import factory
+from ..services import run_delivery
 from . import elapsed_seconds
 
 
@@ -47,6 +48,23 @@ class MonitorPhases:
                 if st.get("switching"):
                     # 计划内上下文切换中：旧进程已退出、新进程尚未拉起，不是故障。
                     continue
+                timed_out = (st.get("current_run_id") == r["id"]
+                             and st.get("busy_since")
+                             and elapsed_seconds(st["busy_since"]) > timeout)
+                if not st.get("alive") or timed_out:
+                    # Only the delivery owner may handle a broken pipe or
+                    # detach the child for a write timeout. A resumed run can
+                    # still carry the previous turn's native ID and timestamps.
+                    delivery = run_delivery.active_for_run(conn, r["id"])
+                    if delivery and delivery["status"] == run_delivery.DELIVERING:
+                        continue
+                    # The worker may already have scheduled a retry or started
+                    # a new turn while the probe was running.
+                    if not conn.execute(
+                            "SELECT 1 FROM runs WHERE id=? AND status='running' "
+                            "AND native_session_id=? AND started_at IS ?",
+                            (r["id"], sid, r["started_at"])).fetchone():
+                        continue
                 if not st.get("alive"):
                     # 常驻进程刚拉起时，daemon 可能尚未登记 pid/proc；此时 status
                     # 会短暂返回 dead，但进程其实已经开始工作。宽限期内不判死，
@@ -68,7 +86,7 @@ class MonitorPhases:
                 # 仅比较 task_id 不够：同一 task 可能有两个 run，global run 也没有 task_id。
                 if st.get("current_run_id") != r["id"]:
                     continue
-                if st.get("busy_since") and elapsed_seconds(st["busy_since"]) > timeout:
+                if timed_out:
                     # 超时失败也按“新上下文重试”：终止常驻进程并清当前任务槽，
                     # 避免下一次唤醒继续 --resume 卡死的上下文；其它任务上下文保留。
                     # 换新上下文，但注入 CIC（记忆/工作流决策/知识快照），

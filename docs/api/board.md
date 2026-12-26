@@ -77,12 +77,12 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut`
 
 ```json
 {
+  "draft_revision": "string",
   "id": "item-1",
   "workspace_id": "workspace-1",
   "goal": "string",
   "tree": {},
-  "tree_json": "string",
-  "status": "string"
+  "tree_json": "string"
 }
 ```
 
@@ -118,12 +118,12 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut[]`
 ```json
 [
   {
+    "draft_revision": "string",
     "id": "item-1",
     "workspace_id": "workspace-1",
     "goal": "string",
     "tree": {},
-    "tree_json": "string",
-    "status": "string"
+    "tree_json": "string"
   }
 ]
 ```
@@ -168,12 +168,12 @@ Success status: `201`, content type `application/json`, schema `BoardDraftOut`
 
 ```json
 {
+  "draft_revision": "string",
   "id": "item-1",
   "workspace_id": "workspace-1",
   "goal": "string",
   "tree": {},
-  "tree_json": "string",
-  "status": "string"
+  "tree_json": "string"
 }
 ```
 
@@ -201,6 +201,10 @@ Request body: **required**, content type `application/json`, schema `BoardApprov
 
 ```json
 {
+  "expected_draft_revision": "string",
+  "quality_review_plan": [
+    {}
+  ],
   "draft_ids": [
     "string"
   ],
@@ -349,12 +353,12 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut`
 
 ```json
 {
+  "draft_revision": "string",
   "id": "item-1",
   "workspace_id": "workspace-1",
   "goal": "string",
   "tree": {},
-  "tree_json": "string",
-  "status": "string"
+  "tree_json": "string"
 }
 ```
 
@@ -398,12 +402,12 @@ Success status: `200`, content type `application/json`, schema `BoardDraftOut`
 
 ```json
 {
+  "draft_revision": "string",
   "id": "item-1",
   "workspace_id": "workspace-1",
   "goal": "string",
   "tree": {},
-  "tree_json": "string",
-  "status": "string"
+  "tree_json": "string"
 }
 ```
 

@@ -72,7 +72,9 @@ def draft_participants(conn, principal: Principal | None, did: str) -> dict:
     source_task = draft.get("source_task")
     if not source_task:
         raise ValidationFailed("draft has no source_task")
-    tree = draft.get("tree") or {}
+    # Keep role choices available to correct a stale proposal in the editor.
+    tree = dict(draft.get("tree") or {})
+    tree.pop("quality_review_plan", None)
     if template_workflow.is_template_draft(tree):
         try:
             tree = template_workflow.compile_workflow_draft(
@@ -230,6 +232,8 @@ def approve_drafts(conn, principal: Principal | None, body, *,
         with UnitOfWork(conn).transaction():
             result = board_service.approve(
                 conn, draft_ids, by="human",
+                quality_review_plan=data.get("quality_review_plan"),
+                expected_draft_revision=data.get("expected_draft_revision"),
                 restart_running=bool(data.get("restart_running")),
                 restart_reason=data.get("restart_reason"),
                 restart_note=data.get("restart_note"),

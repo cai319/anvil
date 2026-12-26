@@ -124,9 +124,13 @@ export function classifyActionFailure(
 
   if (err instanceof ApiError && err.status === 409) {
     const detail = err.detail as { code?: string; message?: string } | null;
-    const message = err.detail === "only blocker escalation todos can be dismissed"
+    const planMessage = typeof err.detail === "string" &&
+      (err.detail.includes("quality_review_plan") || err.detail.includes("决策与复核安排"))
+      ? err.detail.replace(/quality_review_plan\[(\d+)\]/g, (_, index) => "决策与复核第 " + (Number(index) + 1) + " 项")
+      : null;
+    const message = planMessage ?? (err.detail === "only blocker escalation todos can be dismissed"
       ? "该待办不能直接关闭，请在收件箱选择可用的恢复操作。"
-      : detail?.code === "recovery_unavailable" ? detail.message : null;
+      : detail?.code === "recovery_unavailable" ? detail.message : null);
     if (message) {
       return {
         kind: "conflict", severity: "notice", message, notice: message,

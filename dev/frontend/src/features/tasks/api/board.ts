@@ -2,6 +2,7 @@ import { BASE, authFetch, json, req } from "../../../shared/api/http";
 import type { Schemas } from "../../../shared/api/http";
 import type { RevisionImpact } from "../../../shared/api/errors";
 import type { RoleSuggestionBlocker, RoleSuggestionOutcome } from "../../roles-runtime/api/roles";
+import type { ReviewMode } from "./qualityReviews";
 import type { Run } from "../../roles-runtime/api/runs";
 import type { EvidenceCoverageMatrix } from "../../../shared/domain/evidenceCoverage";
 
@@ -53,7 +54,26 @@ export interface BoardDraftLoopCycles {
   artifact?: string;
 }
 
+export interface DraftReviewItem {
+  title: string;
+  scope: string;
+  mode: ReviewMode;
+  owner_role: string;
+  peer_roles?: string[];
+  trigger?: "approval" | "completion";
+  recommendation?: string;
+}
+
+interface DraftApprovalOptions {
+  restart_running?: boolean;
+  restart_reason?: string;
+  restart_note?: string;
+  expected_draft_revision?: string;
+  quality_review_plan?: DraftReviewItem[];
+}
+
 export interface BoardDraft {
+  draft_revision?: string;
   id: string;
   goal: string;
   status: "pending" | "approved" | "rejected";
@@ -66,6 +86,8 @@ export interface BoardDraft {
   meeple_slots?: BoardDraftMeepleSlot[];
   evidence_coverage_matrix?: EvidenceCoverageMatrix | null;
   tree: {
+    quality_review_plan?: DraftReviewItem[];
+    quality_review_refs?: { id: string; version: number }[];
     base_workflow_id?: string;
     base_execution_no?: number;
     base_updated_at?: string;
@@ -145,9 +167,7 @@ export interface BoardDraft {
 export const boardApi = {
   rejectDraftById: (id: string, feedback?: string): Promise<unknown> =>
     req("POST", "/board/drafts/reject", { draft_id: id, feedback }).then((r) => json(r)),
-  approveDraft: (draftIds: string[], options: {
-    restart_running?: boolean; restart_reason?: string; restart_note?: string;
-  } = {}): Promise<{
+  approveDraft: (draftIds: string[], options: DraftApprovalOptions = {}): Promise<{
     landed: string[]; replans?: unknown[]; warnings?: string[]; runs?: Run[];
     role_suggestions?: Record<string, RoleSuggestionOutcome>;
   }> =>
@@ -160,9 +180,7 @@ export const boardApi = {
     authFetch(`${BASE}/board/drafts${sourceTask ? `?source_task=${sourceTask}` : ""}`, {
       signal: opts?.signal,
     }).then((r) => json<BoardDraft[]>(r)),
-  approveDrafts: (ids: string[], options: {
-    restart_running?: boolean; restart_reason?: string; restart_note?: string;
-  } = {}): Promise<Record<string, unknown>> =>
+  approveDrafts: (ids: string[], options: DraftApprovalOptions = {}): Promise<Record<string, unknown>> =>
     req("POST", "/board/drafts/approve", { draft_ids: ids, ...options }).then((r) => json(r)),
   rejectDraft: (id: string): Promise<Record<string, unknown>> =>
     req("POST", "/board/drafts/reject", { draft_id: id }).then((r) => json(r)),

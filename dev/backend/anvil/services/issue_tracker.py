@@ -332,6 +332,16 @@ def build_description_md(task: dict, board: dict | None, finding: dict,
         return str(value).strip() if value not in (None, "") else default
 
     risk = text("risk_description")
+    provenance = []
+    review = finding.get("quality_review")
+    if review:
+        provenance.append(
+            f"- 分析负责人 {review['owner_role']} · 指定提交人 {review['publisher_role']}"
+            f" · 处理状态 {review['status']} · v{review['version']}")
+        if review["action"] == "endorse":
+            provenance.append(f"- 独立复核 {review['actor']}")
+        if review["status"] != "resolved":
+            provenance.append("- 此项仍有未结意见，不代表最终确认。")
     lines = [
         f"# {text('title', '（未命名 finding）')}",
         "",
@@ -341,7 +351,8 @@ def build_description_md(task: dict, board: dict | None, finding: dict,
         f"- 任务：{task.get('id')} · {task.get('title') or '—'}",
         f"- 问题板：{(board or {}).get('status') or '—'}",
         f"- Finding：{finding.get('id')} · 状态 {finding.get('status')} · 版本 {finding.get('version')}",
-        f"- 作者：{text('author_role')}",
+        f"- 创建者：{text('author_role')}",
+        *provenance,
         f"- 提交：{submitted_at} · source={source}",
         "",
         "## 风险分类",
@@ -572,6 +583,14 @@ def _candidates(conn: sqlite3.Connection, task_id: str,
                 if str(row.get("status") or "") in ELIGIBLE_STATUSES]
     if not eligible:
         raise ConflictError("no eligible findings")
+    by_finding = {row["finding_id"]: dict(row) for row in conn.execute(
+        "SELECT q.finding_id,q.owner_role,q.publisher_role,q.version,q.status,h.actor,h.action "
+        "FROM quality_reviews q JOIN quality_review_history h ON h.review_id=q.id AND h.version=q.version "
+        "WHERE q.task_id=? AND q.finding_id IS NOT NULL AND q.status NOT IN ('proposed','cancelled')",
+        (task_id,))}
+    for item in eligible:
+        if item["id"] in by_finding:
+            item["quality_review"] = by_finding[item["id"]]
     return eligible
 
 

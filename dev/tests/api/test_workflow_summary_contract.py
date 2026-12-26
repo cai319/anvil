@@ -300,6 +300,7 @@ async def test_summary_waits_follow_current_run_without_changing_scheduler(
     from types import SimpleNamespace
 
     from anvil.services import background_wait, daemon
+    from anvil.services.delivery_writer import FrameWrite
 
     await _seed(client)
     await _task(client, "T-WAIT")
@@ -332,13 +333,20 @@ async def test_summary_waits_follow_current_run_without_changing_scheduler(
             assert resp.status_code == 200, resp.text
             return resp.json()["run_waits"]
 
+        def write(run_id):
+            return FrameWrite(role.proc, role.proc_generation, daemon._Queued(run_id=run_id),
+                              ack=lambda: None, deadline=float("inf"))
+
         assert await waits() == {"r": {"activity": "idle", "held": False}}
         conn.execute("UPDATE mention_deliveries SET reply_required=1 WHERE id='m'")
         conn.commit()
         assert (await waits())["r"]["activity"] == "reply"
         role.current_run_id = "r"
         role.busy = True
-        assert (await waits())["r"]["held"] is True
+        # A stale writer cannot cover a suspended wait.
+        role.pending_write = write("r")
+        assert await waits() == {"r": {"activity": "reply", "held": True}}
+        role.pending_write = None
         role.proc.poll = lambda: 1
         assert (await waits())["r"]["held"] is None
         role.proc.poll = lambda: None
@@ -369,6 +377,28 @@ async def test_summary_waits_follow_current_run_without_changing_scheduler(
         assert (await waits())["r"]["activity"] == "idle"
         conn.execute("UPDATE runs SET status='running',suspend_kind=NULL WHERE id='r'")
         conn.commit()
+        assert await waits() == {}
+
+        # A child can already be working before the parent goes idle. Only a
+        # live event (never the static hint) should light up the graph then.
+        role.current_run_id = "r"
+        role.busy = True
+        role.pending_write = write("older")
+        assert await waits() == {}
+        role.pending_write = write("r")
+        assert await waits() == {"r": {"activity": "delivery", "held": True}}
+        role.proc_generation += 1
+        assert await waits() == {}
+        role.pending_write = None
+        assert await waits() == {}
+        role.background_wait.observe("r", role.proc_generation, event)
+        assert await waits() == {"r": {"activity": "subagent", "held": True}}
+        assert role.background_wait._reported is None
+        role.current_run_id = "other"
+        assert await waits() == {}
+        role.current_run_id = "r"
+        role.background_wait.observe("r", role.proc_generation,
+                                     dict(event, subtype="task_notification", status="completed"))
         assert await waits() == {}
     finally:
         conn.close()

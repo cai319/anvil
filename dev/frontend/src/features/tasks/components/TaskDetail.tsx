@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Icon } from "../../../shared/ui/Icon";
 import { ErrorNotice } from "../../../shared/ui/ErrorNotice";
 import { RoleSessions } from "../../roles-runtime/components/RoleSessions";
@@ -15,6 +15,8 @@ import { useTaskDetailData } from "../hooks/useTaskDetailData";
 import { isTerminalTaskStatus } from "../model/taskRefreshPlan";
 import { BackgroundJobBanner } from "./BackgroundJobBanner";
 import type { BackgroundJob } from "../../../shared/api/jobs";
+
+const QualityReviews = lazy(() => import("./QualityReviews"));
 
 export function TaskDetail({ id }: { id: string }) {
   const model = useTaskDetailData(id);
@@ -59,6 +61,15 @@ export function TaskDetail({ id }: { id: string }) {
       )}
 
       <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""} ${tab === "deliverables" ? "is-deliverables" : ""}`}>
+      {tab === "reviews" && (
+        <Suspense fallback={<p className="muted">正在加载决策与复核…</p>}>
+          <QualityReviews key={id} taskId={id} roles={model.roles}
+            boardEnabled={Boolean(task.issue_board_enabled)}
+            initialReviewId={model.initialRoute.review}
+            initialFindingId={model.initialRoute.tab === "reviews" ? model.initialRoute.finding : null}
+            terminal={isTerminalTaskStatus(task.status)} />
+        </Suspense>
+      )}
       {tab === "findings" && task.issue_board_enabled && (
         <TaskFindingBoard
           taskId={id}

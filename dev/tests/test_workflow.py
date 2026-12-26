@@ -2051,3 +2051,90 @@ def test_system_restart_does_not_consume_failure_budget_or_clear_session(
     assert not step["failure_note"]
     assert step["recovery_count"] == 2  # no failure budget consumed
     assert step["status"] == "pending"
+
+
+def _plan_draft(conn, plan):
+    now = now_iso()
+    for role in ("pm", "developer", "tester"):
+        conn.execute("INSERT OR IGNORE INTO roles(slug,display_name,home_path,created_at,updated_at)"
+                     " VALUES(?,?,?,?,?)", (role, role, "", now, now))
+    conn.commit()
+    return board_service.create_draft(
+        conn, "验收交付包", dict(WF, quality_review_plan=plan),
+        created_by="agent:cindy", source_task="T1", kind="workflow")
+
+
+def _approve_plan(conn, draft, plan):
+    return board_service.approve(
+        conn, [draft["id"]], quality_review_plan=plan,
+        expected_draft_revision=draft["draft_revision"])
+
+
+def test_planned_review_dispatches_after_workflow_and_resumes_closeout(conn):
+    from anvil.services import quality_reviews
+    plan = [dict(title="核对交付报告", scope="本次交付包", owner_role="developer",
+                 mode="independent", peer_roles=["tester"], trigger="completion")]
+    _approve_plan(conn, _plan_draft(conn, plan), plan)
+    wid = conn.execute("SELECT id FROM workflows").fetchone()[0]
+    wf = wf_service.get_workflow(conn, wid)
+
+    def review():
+        return quality_reviews.list_reviews(conn, "T1", "human")["items"][0]
+
+    assert review()["status"] == "scheduled" and not review()["assignee"]
+    assert _advance(conn, wf) == ["S1"]
+    wf_service.submit_step(conn, wid, "S1", "pm", "PRD")
+    wf_service.review_step(conn, wid, "S1", approve=True)
+    assert _advance(conn, wf) == ["S2", "S3"]
+    wf_service.submit_step(conn, wid, "S2", "developer", "已实现")
+    wf_service.submit_step(conn, wid, "S3", "tester", "已测试")
+    assert _advance(conn, wf) == ["S4"]
+    assert review()["status"] == "scheduled"
+    wf_service.submit_step(conn, wid, "S4", "developer", "已回归")
+    assert review()["assignee"] == "developer"
+    assert review()["version"] == 2
+    assert tasks_service.get(conn, "T1")["status"] == "in_progress"
+    quality_reviews.act(conn, "T1", review()["id"], "developer", "respond", 2, "同版构建")
+    assert review()["assignee"] == "tester"
+    quality_reviews.act(conn, "T1", review()["id"], "tester", "endorse", 3, "复算一致")
+    assert tasks_service.get(conn, "T1")["status"] == "in_review"
+
+
+def test_review_plan_stale_approval_and_removal(conn):
+    from anvil.services import quality_reviews
+    plan = [dict(title="排期", scope="仅可选交付项", owner_role="pm", mode="delegated")]
+    draft = _plan_draft(conn, plan)
+    changed = board_service.update_draft(conn, draft["id"], draft["tree"], goal="改后范围")
+    with pytest.raises(ConflictError, match="已更新"):
+        _approve_plan(conn, draft, plan)
+    _approve_plan(conn, changed, [])
+    assert not quality_reviews.list_reviews(conn, "T1", "human")["items"]
+
+
+def test_review_plan_restarts_keep_existing_authorization(conn):
+    from anvil.services import quality_reviews
+    plan = [dict(title="排期", scope="仅可选交付项", owner_role="pm", mode="delegated")]
+    _approve_plan(conn, _plan_draft(conn, plan), plan)
+    original, = quality_reviews.list_reviews(conn, "T1", "human")["items"]
+    wf_service.create_workflow(conn, "T1", dict(WF, quality_review_plan=plan),
+                               created_by="human", restart_running=True)
+    assert quality_reviews.list_reviews(conn, "T1", "human")["items"] == [original]
+    wf_service.terminate_running_workflows(conn, "T1", "结束")
+    assert not quality_reviews.pending(conn, "T1")
+    assert quality_reviews.list_reviews(conn, "T1", "human")["items"][0]["status"] == "cancelled"
+
+
+def test_review_plan_failure_rolls_back_workflow_and_delivery(conn, monkeypatch):
+    from anvil.services import finding_delivery
+    plan = [dict(title="排期", scope="可选项", owner_role="pm", mode="delegated")]
+    draft = _plan_draft(conn, plan)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("outbox unavailable")
+
+    monkeypatch.setattr(finding_delivery, "enqueue", fail)
+    with pytest.raises(RuntimeError, match="outbox unavailable"):
+        _approve_plan(conn, draft, plan)
+    assert board_service.get_draft(conn, draft["id"])["status"] == "pending"
+    for table in ("workflows", "quality_reviews", "mention_deliveries"):
+        assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0

@@ -2054,6 +2054,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/quality-reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Quality Reviews */
+        get: operations["list_quality_reviews_api_v1_tasks__tid__quality_reviews_get"];
+        put?: never;
+        /** Create Quality Review */
+        post: operations["create_quality_review_api_v1_tasks__tid__quality_reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/quality-reviews/{rid}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Act On Quality Review */
+        post: operations["act_on_quality_review_api_v1_tasks__tid__quality_reviews__rid__actions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/findings/schema": {
         parameters: {
             query?: never;
@@ -8203,6 +8238,12 @@ export interface components {
         };
         /** BoardApproveIn */
         BoardApproveIn: {
+            /** Expected Draft Revision */
+            expected_draft_revision?: string | null;
+            /** Quality Review Plan */
+            quality_review_plan?: {
+                [key: string]: unknown;
+            }[] | null;
             /** Draft Ids */
             draft_ids?: string[] | null;
             /** Restart Running */
@@ -8263,6 +8304,8 @@ export interface components {
         };
         /** BoardDraftOut */
         BoardDraftOut: {
+            /** Draft Revision */
+            draft_revision?: string | null;
             /** Id */
             id: string;
             /** Workspace Id */
@@ -13256,6 +13299,52 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** QualityReview */
+        QualityReview: {
+            /** Id */
+            id: string;
+            /** Task Id */
+            task_id: string;
+            /** Title */
+            title: string;
+            /** Scope */
+            scope: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "delegated" | "specialist" | "independent";
+            /** Owner Role */
+            owner_role: string;
+            /** Peer Roles */
+            peer_roles: string[];
+            /** Publisher Role */
+            publisher_role: string | null;
+            /** Finding Id */
+            finding_id: string | null;
+            /** Created By */
+            created_by: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "scheduled" | "proposed" | "pending" | "reviewing" | "unassigned" | "resolved" | "cancelled";
+            /** Assignee */
+            assignee: string | null;
+            /** Version */
+            version: number;
+            /** Actions */
+            actions: ("authorize" | "respond" | "endorse" | "return" | "reopen" | "assign" | "transfer" | "cancel" | "withdraw")[];
+            /** History */
+            history: components["schemas"]["ReviewEvent"][];
+        };
+        /** QualityReviewList */
+        QualityReviewList: {
+            /** Items */
+            items: components["schemas"]["QualityReview"][];
+            /** Roles */
+            roles: string[];
+        };
         /** ReconcileCountsOut */
         ReconcileCountsOut: {
             /**
@@ -13564,6 +13653,20 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ReviewAction */
+        ReviewAction: {
+            /** Version */
+            version: number;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "authorize" | "respond" | "endorse" | "return" | "reopen" | "assign" | "transfer" | "cancel" | "withdraw";
+            /** Note */
+            note: string;
+            /** Role */
+            role?: string | null;
+        };
         /** ReviewActionOut */
         ReviewActionOut: {
             card?: components["schemas"]["KnowledgeCardOut"] | null;
@@ -13580,6 +13683,19 @@ export interface components {
             cards?: components["schemas"]["KnowledgeCardOut"][];
         } & {
             [key: string]: unknown;
+        };
+        /** ReviewEvent */
+        ReviewEvent: {
+            /** Actor */
+            actor: string;
+            /** Action */
+            action: string;
+            /** Note */
+            note: string;
+            /** At */
+            at: string;
+            /** Assigned To */
+            assigned_to: string | null;
         };
         /** ReviewEvidenceOut */
         ReviewEvidenceOut: {
@@ -13614,6 +13730,26 @@ export interface components {
             target_slice_id?: string | null;
             /** Target Step Id */
             target_step_id?: string | null;
+        };
+        /** ReviewRequest */
+        ReviewRequest: {
+            /** Title */
+            title: string;
+            /** Scope */
+            scope: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "delegated" | "specialist" | "independent";
+            /** Owner Role */
+            owner_role: string;
+            /** Peer Roles */
+            peer_roles?: string[];
+            /** Publisher Role */
+            publisher_role?: string | null;
+            /** Finding Id */
+            finding_id?: string | null;
         };
         /** ReviewersIn */
         ReviewersIn: {
@@ -15244,7 +15380,7 @@ export interface components {
              * Activity
              * @enum {string}
              */
-            activity: "idle" | "reply" | "delegation" | "return" | "subagent";
+            activity: "idle" | "reply" | "delegation" | "return" | "subagent" | "delivery";
             /** Held */
             held?: boolean | null;
         };
@@ -16648,6 +16784,13 @@ export interface components {
              * @default 0
              */
             interval_seconds: number;
+            /** Stalled Phase */
+            stalled_phase?: string | null;
+            /**
+             * Stall Seconds
+             * @default 0
+             */
+            stall_seconds: number;
             /**
              * Ticks Total
              * @default 0
@@ -25473,6 +25616,117 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_quality_reviews_api_v1_tasks__tid__quality_reviews_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QualityReviewList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_quality_review_api_v1_tasks__tid__quality_reviews_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QualityReview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    act_on_quality_review_api_v1_tasks__tid__quality_reviews__rid__actions_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewAction"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QualityReview"];
                 };
             };
             /** @description Validation Error */

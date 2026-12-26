@@ -25,6 +25,7 @@ from . import scheduler_dirty
 from . import shutdown as shutdown_service
 from .api.events import publish
 from .db import open_conn
+from .scheduler_watchdog import SchedulerWatchdog
 from .scheduler_phases import RecoveryHelpersMixin
 from .scheduler_phases.advance import AdvancePhases
 from .scheduler_phases.autoheal import AutohealPhases
@@ -105,6 +106,7 @@ class Scheduler(
         self.interval = interval if interval is not None else config.SCHEDULER_INTERVAL
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._watchdog = SchedulerWatchdog(self._stop, lambda: publish("tick", {}))
         self._last_advance_wall = None
         self._heartbeat_persisted_at = None
         self._heartbeat_changes = 0
@@ -195,8 +197,11 @@ class Scheduler(
             return
         perf_metrics.note_scheduler_state(
             enabled=True, running=True, interval_seconds=self.interval)
+        self._watchdog.mark("startup")
         self._thread = threading.Thread(target=self._run, daemon=True, name="anvil-scheduler")
         self._thread.start()
+        if not self._watchdog.is_alive():
+            self._watchdog.start()
         self._start_backup_thread()
 
     def begin_shutdown(self) -> None:
@@ -207,6 +212,8 @@ class Scheduler(
 
     def stop(self) -> None:
         self.begin_shutdown()
+        if self._watchdog.is_alive():
+            self._watchdog.join(timeout=2)
         if self._thread:
             self._thread.join(timeout=5)
         if self._backup_thread:
@@ -215,6 +222,7 @@ class Scheduler(
 
     def _run(self) -> None:
         while not self._stop.is_set() and not shutdown_service.is_shutting_down():
+            self._watchdog.mark("tick.open")
             tick_started = time.perf_counter()
             try:
                 self.tick_once()
@@ -227,6 +235,7 @@ class Scheduler(
                         failed=True)
                 except Exception:  # noqa: BLE001 —— telemetry must not break loop
                     pass
+            self._watchdog.mark("tick.wait", sleep_seconds=self.interval)
             self._stop.wait(self.interval)
 
     def _start_backup_thread(self) -> None:
@@ -396,6 +405,7 @@ class Scheduler(
         self.last_phase_skipped = []
         self.last_tick_metrics = {}
         self._state_dirty = False
+        background = threading.current_thread() is self._thread
         cadence_now = self._monotonic()
         self._heartbeat_changes = 0
         # 每日备份已移出调度线程（见 _backup_loop），tick 不再同步执行备份 I/O。
@@ -422,6 +432,8 @@ class Scheduler(
                         key in self._dirty_phases
                         or self._dirty_generation_changed(
                             key, dirty_generations))
+                    if background:
+                        self._watchdog.mark(key)
                     phase_started = time.perf_counter()
                     # 每个 phase 是一个独立事务边界：成功提交、失败回滚。
                     # 避免一个 tick 用长隐式写事务跨所有 phase 锁住 API/daemon 写入。
@@ -469,6 +481,8 @@ class Scheduler(
                     if dirty_hit or phase_failed:
                         dirty_run.append(key)
         finally:
+            if background:
+                self._watchdog.mark("tick.finalize")
             # 状态变化来源：本连接提交的行变更，或 orchestrator pump 推进的运行态。
             # The scheduler-internal stall heartbeat is bookkeeping, not a
             # domain state change; do not wake SSE subscribers for it.

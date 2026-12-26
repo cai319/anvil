@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from . import slo_metrics
@@ -226,6 +227,7 @@ def note_scheduler_state(*, enabled: bool | None = None,
             _scheduler_state["enabled"] = bool(enabled)
         if running is not None:
             _scheduler_state["running"] = bool(running)
+            _scheduler_state.pop("_stalled", None)
         if interval_seconds is not None:
             _scheduler_state["interval_seconds"] = float(interval_seconds)
 
@@ -283,9 +285,25 @@ def reset_scheduler_stats() -> None:
         })
 
 
+def note_scheduler_stall(stalled: tuple[str, float] | None) -> None:
+    """Store the monotonic start of a stall separately from completed ticks."""
+    with _lock:
+        if _scheduler_state.get("running"):
+            _scheduler_state["_stalled"] = stalled
+
+
+def scheduler_stalled_phase() -> str | None:
+    with _lock:
+        stalled = _scheduler_state.get("_stalled")
+        return stalled[0] if stalled else None
+
+
 def scheduler_stats() -> dict:
     with _lock:
         state = dict(_scheduler_state)
+        stalled = state.pop("_stalled", None)
+        state["stalled_phase"] = stalled[0] if stalled else None
+        state["stall_seconds"] = max(0.0, time.monotonic() - stalled[1]) if stalled else 0.0
         state["phase_timings_ms"] = dict(
             state.get("phase_timings_ms") or {})
         state["last_phase_timings_ms"] = dict(

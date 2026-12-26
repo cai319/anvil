@@ -7,6 +7,7 @@ import { knowledgeApi } from "../features/knowledge/api/knowledge";
 import { lessonsApi } from "../features/knowledge/api/lessons";
 import { inboxApi } from "../features/inbox/api/inbox";
 import { boardApi } from "../features/tasks/api/board";
+import { qualityReviewsApi } from "../features/tasks/api/qualityReviews";
 import { findingsApi } from "../features/tasks/api/findings";
 import { channelsApi } from "../features/tasks/api/channels";
 import { workflowTemplatesApi } from "../features/templates/api/workflowTemplates";
@@ -35,6 +36,7 @@ export const api = {
   ...inboxApi,
   ...boardApi,
   ...findingsApi,
+  ...qualityReviewsApi,
   ...channelsApi,
   ...workflowTemplatesApi,
   ...toolingApi,
@@ -61,6 +63,7 @@ export * from "../features/knowledge/api/lessons";
 export * from "../features/inbox/api/inbox";
 export * from "../features/tasks/api/board";
 export * from "../features/tasks/api/findings";
+export * from "../features/tasks/api/qualityReviews";
 export * from "../features/tasks/api/channels";
 export * from "../features/templates/api/workflowTemplates";
 export * from "../shared/api/tooling";

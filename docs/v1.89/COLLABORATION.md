@@ -151,3 +151,14 @@ dev/scripts/test.sh -q -rs --tb=short tests/test_wait_catalog.py tests/test_wait
     tests/test_workflow_revision.py tests/test_dispatch_plan.py tests/test_workflow_lock_critical.py \
     tests/api/test_awaiting_human_api.py tests/api/test_wait_facts_api.py
 ```
+
+### 决策权限、退回投递与子代理状态
+
+[使用说明](QUALITY_REVIEWS.md) 包含交付件、报表差异和测试边界三类示例。重点检查跨版本复核失效、提交人变更、过期投递、重启重放、子代理活动与前台占用。运行前端检查时同时覆盖任务详情、切片和工作流图谱。
+
+```sh
+dev/scripts/test.sh -q tests/test_quality_reviews.py tests/api/test_quality_reviews_api.py \
+    tests/test_finding_delivery.py tests/test_findings_correction.py \
+    tests/api/test_workflow_summary_contract.py tests/test_subagent.py
+dev/scripts/frontend-check.sh
+```

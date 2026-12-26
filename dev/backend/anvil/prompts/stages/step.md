@@ -32,3 +32,4 @@ CLI 用法不确定时先运行 `anvil <command> -h`（含动作、参数与示�
 如果本步骤是 decision（决策）步骤：只审阅依赖步骤的产出与证据，不亲自实现；用步骤说明中给出的 `anvil step decide <工作流ID> <步骤ID> --approve --feedback "..."` 或 `--reject --feedback "具体问题与修改要求"` 结束，**不要**用 `anvil step submit`。证据缺失、本步骤证据过期、验收未满足或风险超限时不要强行通过：用 `--evidence-file` 补交本步骤新鲜证据（decide/escalate），或执行 `anvil step escalate <工作流ID> <步骤ID> --reason "原因"` 交自然人裁定；刷新只重建证据包，不能复活上游旧证据。
 其它步骤完成后**必须**执行步骤说明中给出的 `anvil step submit <工作流ID> <步骤ID> --summary "<结论 + 交付件清单，让人类看懂>"`；若步骤要求证据，用 `--evidence-file <evidence.json>` 附文件/测试/命令/产物/链接，文件证据只能使用 repo 或 agent home 内的相对路径。不要调用 `anvil task submit` 或 `anvil task claim`。
 只修改本步骤范围内的文件；越界提交会被拒绝。
+如交接要求引用任务决策，使用 anvil quality list --json 核对对应记录和当前版本。遵循已授权管理决定，未决项仅暂停依赖该判断的交付，不重复发起已有请求。专业意见不赋予看板提交权，问题板整板收口不得作为步骤交付条件。

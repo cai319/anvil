@@ -3074,6 +3074,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   border-radius: 50%;
   background: currentColor;
 }
+[data-wait="delivery"]::before,
 [data-wait="reply"]::before,
 [data-wait="delegation"]::before,
 [data-wait="return"]::before {
@@ -3083,11 +3084,12 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   height: auto;
   font-weight: 800;
 }
+[data-wait="delivery"]::before { content: "→"; }
 [data-wait="delegation"]::before { content: "↳"; }
 [data-wait="return"]::before { content: "↩"; }
 [data-wait="held"]::before { border-radius: 1px; background: #d25d00; outline: 1px solid currentColor; }
 .wf-node-status[data-wait] { color: #554d62; }
-.wf-node-status:is([data-wait="held"],[data-wait="subagent"]) { color: #873800; }
+.wf-node-status:is([data-wait="held"],[data-wait="subagent"],[data-wait="delivery"]) { color: #873800; }
 .wf-node .wf-wait-capacity {
   width: 100%;
   margin-top: auto;
@@ -3095,7 +3097,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent);
 }
 [data-appearance="d"] .wf-node-status[data-wait] { color: var(--monitor-muted); }
-[data-appearance="d"] .wf-node-status:is([data-wait="held"],[data-wait="subagent"]) {
+[data-appearance="d"] .wf-node-status:is([data-wait="held"],[data-wait="subagent"],[data-wait="delivery"]) {
   color: #ffb875;
 }
 [data-wait="subagent"]::before {

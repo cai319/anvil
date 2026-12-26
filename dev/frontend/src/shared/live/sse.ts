@@ -80,7 +80,9 @@ let sseStatus: SseStatus = INITIAL_SSE_STATUS;
 const sseStatusListeners = new Set<(status: SseStatus) => void>();
 
 function setSseStatus(event: SseStatusEvent) {
-  sseStatus = reduceSseStatus(sseStatus, event);
+  const next = reduceSseStatus(sseStatus, event);
+  if (next === sseStatus) return;
+  sseStatus = next;
   for (const fn of Array.from(sseStatusListeners)) {
     try {
       fn(sseStatus);
@@ -174,13 +176,23 @@ function ensureEventSource(): EventSource | null {
     setSseStatus("open");
   };
   // 服务端握手是命名事件，不会触发 onmessage；重连成功后用它补拉一次。
-  es.addEventListener("connected", () => {
+  es.addEventListener("connected", (frame) => {
+    // The handshake carries health even on a first open during an outage.
+    // Keep initial page data loads separate from reconnect invalidation.
+    let payload: ConnectedPayload = {};
+    try {
+      const ev = parseAnvilEvent(JSON.parse((frame as MessageEvent).data));
+      if (ev?.topic === "connected") payload = ev.payload;
+    } catch {
+      /* 兼容不带 JSON 的旧握手 */
+    }
+    setSseStatus({ scheduler: payload.stalled_phase });
     retryAttempt = 0;
     setSseStatus("connected");
     if (everConnected) {
       notifyEvent({
         topic: "connected",
-        payload: {},
+        payload,
         event_schema_version: EVENT_SCHEMA_VERSION,
         at: new Date().toISOString(),
       });
@@ -190,6 +202,7 @@ function ensureEventSource(): EventSource | null {
   es.onmessage = (e) => {
     try {
       const ev = parseAnvilEvent(JSON.parse(e.data));
+      if (ev?.topic === "tick") setSseStatus({ scheduler: ev.payload.stalled_phase });
       if (ev) notifyEvent(ev);
     } catch {
       /* 忽略无法解析的心跳/其他行 */

@@ -62,3 +62,18 @@ describe("describeSseStatus", () => {
     expect(text).toContain("第 2 次");
   });
 });
+
+describe("scheduler progress", () => {
+  it("distinguishes a connected but stalled scheduler from a stream outage", () => {
+    const paused = reduceSseStatus(INITIAL_SSE_STATUS, { scheduler: "recovery.pump_created" });
+    const connected = reduceSseStatus(paused, "connected");
+    expect(isSseDegraded(connected)).toBe(false);
+    expect(connected.stalledPhase).toBe("recovery.pump_created");
+    expect(reduceSseStatus(connected, { scheduler: "recovery.pump_created" })).toBe(connected);
+    const disconnected = reduceSseStatus(connected, "error");
+    expect(disconnected.stalledPhase).toBe(connected.stalledPhase);
+    const healthy = reduceSseStatus(disconnected, { scheduler: undefined });
+    expect(healthy.stalledPhase).toBeUndefined();
+    expect(isSseDegraded(healthy)).toBe(true);
+  });
+});

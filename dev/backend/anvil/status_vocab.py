@@ -227,6 +227,7 @@ class InboxKind(str, Enum):
     action = "action"
     finding = "finding"
     finding_board = "finding_board"
+    quality_review = "quality_review"
     rsi_candidate = "rsi_candidate"
     runtime_proposal = "runtime_proposal"
     poc_job = "poc_job"
@@ -261,6 +262,7 @@ INBOX_KIND_META: dict[InboxKind, InboxKindMeta] = {
     InboxKind.action: InboxKindMeta("操作", InboxBucket.decide),
     InboxKind.finding: InboxKindMeta("问题板", InboxBucket.board),
     InboxKind.finding_board: InboxKindMeta("问题板", InboxBucket.board),
+    InboxKind.quality_review: InboxKindMeta("决策与复核", InboxBucket.decide),
     InboxKind.governance_block: InboxKindMeta("阻塞", InboxBucket.follow),
     InboxKind.blocker: InboxKindMeta("阻塞升级", InboxBucket.follow),
     InboxKind.rsi_candidate: InboxKindMeta("角色演化", InboxBucket.follow),

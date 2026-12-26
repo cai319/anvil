@@ -713,7 +713,9 @@ def undeliverable_ops(conn: sqlite3.Connection, delivery_id: str):
         source="mention_delivery", blocking=False,
         title=title,
         context=context,
-        expected_action="检查收件角色运行状态，必要时重试或人工转达",
+        expected_action=("请在「决策与复核」中核对责任人和角色权限，必要时改派"
+                         if payload.get("review_request")
+                         else "检查收件角色运行状态，必要时重试或人工转达"),
         evidence_refs=[
             {"type": "mention_delivery", "id": item}
             for item in delivery_ids],
@@ -751,13 +753,13 @@ def _target_available(conn: sqlite3.Connection, target: str) -> bool:
 
 
 def _fail_delivery(conn: sqlite3.Connection, row: sqlite3.Row, error: str,
-                   now: str) -> str:
+                   now: str, *, permanent: bool = False) -> str:
     from .. import config
 
     attempts = int(row["attempts"] or 0) + 1
     max_attempts = max(1, int(getattr(
         config, "MENTION_DELIVERY_MAX_ATTEMPTS", 3) or 3))
-    if attempts >= max_attempts:
+    if permanent or attempts >= max_attempts:
         conn.execute(
             "UPDATE mention_deliveries SET state=?, attempts=?, last_error=?, "
             "next_attempt_at=NULL, resolved_at=?, resolved_by=?, updated_at=? "
@@ -803,6 +805,15 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
         "FROM activities WHERE id=?", (int(row["activity_id"]),)).fetchone()
     if activity is None:
         return _fail_delivery(conn, row, "mention activity missing", now)
+    payload = jloads(activity["payload_json"], {})
+    if payload.get("review_request"):
+        from . import finding_delivery
+
+        try:
+            return finding_delivery.dispatch(
+                conn, row, payload, orchestrator=orchestrator, db_path=db_path, now=now)
+        except Exception as exc:  # isolate an unavailable review from the outbox batch
+            return _fail_delivery(conn, row, type(exc).__name__, now)
     target = str(row["role_slug"])
     if not _target_available(conn, target):
         return _fail_delivery(conn, row, f"role {target!r} missing or disabled", now)
@@ -812,7 +823,6 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
     task = tasks_service.get(conn, activity["task_id"])
     if task is None:
         return _fail_delivery(conn, row, "task missing", now)
-    payload = jloads(activity["payload_json"], {})
     message = str(payload.get("message") or "")
     sender = activity["role_slug"] or HUMAN
     wf = workflow_service.get_for_task(conn, activity["task_id"])
@@ -873,6 +883,8 @@ def process_due(conn: sqlite3.Connection, *, orchestrator=None, db_path=None,
             report["woken"] += 1
         elif outcome == UNDELIVERABLE:
             report["undeliverable"] += 1
+        elif outcome == SUPPRESSED:
+            report["suppressed"] = report.get("suppressed", 0) + 1
         elif outcome == DEFERRED_OUTCOME:
             report["deferred"] += 1
         else:

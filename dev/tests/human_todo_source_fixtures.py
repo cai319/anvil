@@ -90,8 +90,10 @@ def _mention(conn, tid, role, message, *, reply_required):
 
 def seed_parity_fixture(conn):
     """Every swept source plus the producer-owned inbox sources."""
+    from unittest.mock import patch
+
     from anvil import config
-    from anvil.services import blocker_escalation, hitl_metrics
+    from anvil.services import blocker_escalation, hitl_metrics, quality_reviews
     from anvil.services import human_todos as ht
 
     # slice_decision
@@ -221,6 +223,13 @@ def seed_parity_fixture(conn):
             "role_slug": "pm", "detail": "任务返工"},
         expected_action="选择继续返工、调整范围或终止",
         provenance="rework_closure:task", task_id="T-REVIEW", now=_OLD)
+    # Producer-owned quality decision. Keep its real projection and stable object id.
+    _task(conn, "T-QUALITY")
+    with patch.object(quality_reviews, "new_id", return_value="Q1"):
+        quality_reviews.create(conn, "T-QUALITY", "human", {
+            "title": "确认统计范围", "scope": "按月报规则确定统计范围",
+            "mode": "delegated", "owner_role": "human",
+        })
     _task(conn, "T-SLA", status="in_progress")
     hitl_metrics._sla_notice(conn, ["x"], "T-SLA", _OLD[:10], _OLD)
     conn.commit()

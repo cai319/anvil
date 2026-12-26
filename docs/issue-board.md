@@ -167,6 +167,12 @@ in_progress ──reviewer complete（workflow 已结束 + 无 draft/changes_req
   workflow 时驳回仍回到 `in_progress`。反馈路由活跃期间，非 human `task submit`
   返回 409（不能绕过步骤状态机）。
 
+### 3.2 代提问题如何复核
+
+有看板权限的提交人先保存草稿，从问题详情关联「专业核实」或「独立复核」。已提交的问题先退回。分析人员和复核人员通过各自的处理入口记录结论，无需增加看板写权限。处理人收到 @ 消息后仍需正式记录判断，聊天答复不能代替签署。
+
+已关联的事项收到新异议或受审内容变更后，原结论失效，由分析负责人重新核实。需要独立复核时，排除参与过本项判断和修改的人员。核实完成后由指定提交人提交。更换提交人保留原创建者。未结的已授权关联事项阻止问题板收口。没有登记复核的旧问题沿用原流程。详见[操作示例](v1.89/QUALITY_REVIEWS.md)。
+
 ## 4. Cindy 规划
 
 启用问题板后，Cindy 在 `PLANNING_PROTOCOL` 中收到额外要求：
@@ -196,11 +202,11 @@ PATCH  /tasks/{tid}/findings/{fid}                 reviewer，draft/changes_requ
 POST   /tasks/{tid}/findings/{fid}/submit          reviewer，完整校验
 POST   /tasks/{tid}/findings/{fid}/confirm         human
 POST   /tasks/{tid}/findings/{fid}/false-positive  human
-POST   /tasks/{tid}/findings/{fid}/request-changes human，唤醒 reviewer
+POST   /tasks/{tid}/findings/{fid}/request-changes human，退回分析负责人，未关联复核时退回作者
 POST   /tasks/{tid}/findings/{fid}/reopen          human，推翻已决策结论
-POST   /tasks/{tid}/findings/{fid}/withdraw        reviewer（作者撤回 submitted）
-POST   /tasks/{tid}/findings/{fid}/contest         reviewer，对他人 submitted finding 提异议并唤醒作者
-POST   /tasks/{tid}/findings/{fid}/resubmit        reviewer，作者在 changes_requested 后重交
+POST   /tasks/{tid}/findings/{fid}/withdraw        reviewer（指定提交人或未关联时的作者撤回 submitted）
+POST   /tasks/{tid}/findings/{fid}/contest         reviewer，对他人提交的问题提异议，按 3.2 路由
+POST   /tasks/{tid}/findings/{fid}/resubmit        reviewer，指定提交人或未关联时的作者在 changes_requested 后重交
 DELETE /tasks/{tid}/findings/{fid}                 reviewer（draft）或 human
 POST   /tasks/{tid}/findings/batch/preview         human，查看可批量确认的非 gating findings
 POST   /tasks/{tid}/findings/batch/confirm         human，批量确认非 gating findings

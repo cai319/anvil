@@ -693,6 +693,9 @@ def draft_todo_fields(conn: sqlite3.Connection, draft_id: str) -> dict | None:
         else:
             detail = (f"by {row['created_by']} · {n} 个步骤"
                       " · 批准后按依赖自动派发")
+        if tree.get("quality_review_plan"):
+            context["quality_review_plan"] = [
+                {"mode": item.get("mode")} for item in tree["quality_review_plan"] if isinstance(item, dict)]
         context["step_count"] = n
         if row["source_task"]:
             context["role_suggestion_blockers"] = (

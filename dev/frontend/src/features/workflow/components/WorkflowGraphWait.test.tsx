@@ -45,6 +45,11 @@ it("keeps the planning icon separate from the live pulse, including on long titl
   expect(screen.getByRole("img", { name: /规划允许使用只读子代理/ })).toBeTruthy();
   expect(screen.getByText("等待唤醒").title).toContain("1 个角色并发名额");
   expect(screen.queryByText("子代理运行中")).toBeNull();
+  rerender(graph(true, "delivery"));
+  expect(screen.getByRole("img", { name: /规划允许使用只读子代理/ })).toBeTruthy();
+  expect(screen.getByText("投递中").dataset.wait).toBe("delivery");
+  expect(screen.getByText("投递中").title).toContain("尚未确认");
+  expect(screen.queryByText("子代理运行中")).toBeNull();
   rerender(graph(true, "subagent"));
   expect(screen.getByRole("img", { name: /规划允许使用只读子代理/ })).toBeTruthy();
   expect(screen.getByText("子代理运行中").dataset.wait).toBe("subagent");

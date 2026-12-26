@@ -210,9 +210,13 @@ export function useWorkflowTemplatesWorkspace() {
 
   const saveDraftSource = async () => {
     if (!draftSource) return null;
-    const tree = templateOriginal
-      ? exportDefinition(true)
-      : compileTemplate(definition, draftMapping);
+    // Preserve task-specific decisions across graph edits, including legacy drafts.
+    const { quality_review_plan, quality_review_refs } = draftSource.tree;
+    const tree = {
+      ...(templateOriginal ? exportDefinition(true) : compileTemplate(definition, draftMapping)),
+      ...(quality_review_plan && { quality_review_plan }),
+      ...(quality_review_refs && { quality_review_refs }),
+    };
     const updated = await api.updateDraft(draftSource.id, { tree });
     setDraftSource(updated);
     if (templateOriginal) setTemplateOriginal(updated.tree as Record<string, unknown>);

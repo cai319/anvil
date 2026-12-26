@@ -1062,14 +1062,15 @@ def mark_recovered_by(conn: sqlite3.Connection, run_id: str,
 
 
 def mark_spawned(conn: sqlite3.Connection, run_id: str, native_session_id: str,
-                 timeout_seconds: float | None = None) -> None:
+                 timeout_seconds: float | None = None, *, commit: bool = True) -> None:
     """spawn 成功：写会话与 run 级超时，并重置 started_at（续跑重新计时，修 P0-1）。"""
     conn.execute(
         "UPDATE runs SET native_session_id=?, timeout_seconds=?, started_at=?, ended_at=NULL "
         "WHERE id=?",
         (native_session_id, timeout_seconds, now_iso(), run_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 @contextmanager

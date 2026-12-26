@@ -10,6 +10,7 @@ type Snapshot = Schemas["DiagnosticsOut"];
 const sources = { system: "系统", scheduler: "调度器", task: "任务", runtime: "运行时与角色", frontend: "前端" };
 const labels: Record<string, string> = {
   started: "服务启动", stopping: "服务停止", http: "接口请求", tick: "调度周期",
+  scheduler_stalled: "调度器长时间未推进", scheduler_recovered: "调度器已恢复推进",
   tick_failed: "调度失败", phase_slow: "调度阶段耗时超限", phase_failed: "调度阶段失败",
   wake_result: "唤醒处理", advance_failed: "工作流推进失败", recovery_failed: "恢复扫描失败",
   transition: "任务状态变更", transition_skipped: "跳过状态变更", wake_queued: "唤醒入队",
@@ -63,13 +64,16 @@ function Summary() {
     </header>
     {error && <p role="alert" className="error">{error}</p>}
     {metrics && scheduler && queue && <dl>
-      <div><dt>调度器</dt><dd>{!scheduler.enabled ? "未启用" : scheduler.running ? "运行中" : "已停止"}</dd></div>
+      <div><dt>调度器</dt><dd>{!scheduler.enabled ? "未启用" : scheduler.stalled_phase ? "推进停滞" : scheduler.running ? "运行中" : "已停止"}</dd></div>
       <div><dt>最近调度耗时</dt><dd>{scheduler.last_tick_at ? Math.round(scheduler.last_tick_ms) + " ms" : "—"}</dd></div>
       <div><dt>队列饱和角色</dt><dd>{queue.totals?.saturated_roles ?? "—"}</dd></div>
       <div><dt>累计投递重试</dt><dd>{queue.retries_total}</dd></div>
       <div><dt>进程内存</dt><dd>{Math.round(metrics.rss_mib)} MiB</dd></div>
       <div><dt>当前阈值告警</dt><dd>{metrics.slo?.alerts?.length ?? "—"}</dd></div>
     </dl>}
+    {scheduler?.stalled_phase && <p className="error">
+      {scheduler.stalled_phase} 已连续 {Math.floor(scheduler.stall_seconds ?? 0)} 秒无进展。上方耗时为最近完成的一轮。
+    </p>}
     {!!metrics?.slo?.alerts?.length && <details>
       <summary>查看触发的阈值</summary>
       {metrics.slo.alerts.map((item) => <p key={item.code}>{item.message || item.metric} · {item.value} / {item.threshold}</p>)}

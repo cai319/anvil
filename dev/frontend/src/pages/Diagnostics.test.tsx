@@ -26,3 +26,21 @@ it("loads only metrics on open and groups results after an explicit query", asyn
   expect(call).toHaveBeenCalledTimes(2);
   expect(call.mock.calls[1][1]?.query).toMatchObject({ minimum: "WARNING", q: "T-1" });
 });
+
+it("shows a stalled phase even while the scheduler process is running", async () => {
+  const call = vi.mocked(callOperation);
+  const metrics = { rss_mib: 80, delivery_queue: {}, captured_at: "2026-01-01T00:00:00Z" };
+  const scheduler = { enabled: true, running: true };
+  call.mockResolvedValueOnce({ ...metrics, scheduler: {
+    ...scheduler, stalled_phase: "recovery.pump_created", stall_seconds: 93.1,
+  } } as never);
+  render(<Diagnostics onAudit={() => {}} />);
+  expect(await screen.findByText("推进停滞")).toBeTruthy();
+  expect(screen.getByText(/recovery\.pump_created 已连续 93 秒无进展/)).toBeTruthy();
+  expect(call).toHaveBeenCalledTimes(1);
+  call.mockResolvedValueOnce({ ...metrics, scheduler } as never);
+  fireEvent.click(screen.getByText("刷新快照"));
+  expect(await screen.findByText("运行中")).toBeTruthy();
+  expect(screen.queryByText(/无进展/)).toBeNull();
+  expect(call).toHaveBeenCalledTimes(2);
+});

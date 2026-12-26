@@ -184,7 +184,7 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
         reader = r.reader
         if reader is not None and reader.is_alive():
             return False
-        return not (r.busy or r.queue or r.switching or r.active_subagents
+        return not (r.pending_write or r.writer_blocked() or r.busy or r.queue or r.switching or r.active_subagents
                     or r.current_run_id or r.current_task_id)
 
     def _evict_roles_locked(self, protect: str | None = None) -> None:

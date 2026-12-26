@@ -71,6 +71,25 @@ jobs:
       - name: Offline clarify replay
         run: python dev/scripts/clarify_replay.py --offline --json
 
+  windows-delivery:
+    name: Windows delivery and scheduler health
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: dev/backend/requirements-ci.txt
+      - run: python -m pip install -r dev/backend/requirements-ci.txt "pywin32>=306" -e dev/agentcli
+      - name: Exercise blocked stdin through the Windows Job launcher
+        working-directory: dev
+        env:
+          PYTHONUTF8: "1"
+          PYTHONPATH: backend;agentcli
+        run: python -m pytest -q tests/test_delivery_writer.py tests/test_scheduler_watchdog.py
+
   backend:
     name: Backend tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest

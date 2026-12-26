@@ -266,9 +266,9 @@ Success status: `200`, content type `application/json`, schema `SystemMetricsOut
     "enabled": true,
     "running": true,
     "interval_seconds": 1.0,
-    "ticks_total": 1,
-    "last_tick_at": "string",
-    "last_tick_ms": 1.0
+    "stalled_phase": "string",
+    "stall_seconds": 1.0,
+    "ticks_total": 1
   },
   "pool_limit": 1,
   "connections_open": 1,

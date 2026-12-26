@@ -94,6 +94,7 @@ const TITLE_PREFIXES: Record<string, string[]> = {
   slice_decision: ["待决策："],
   action: ["操作申请："],
   delegation_request: ["待创建委派："],
+  quality_review: ["决策与复核 · "],
   finding: ["确认 finding："],
   finding_board: ["问题板待确认 — "],
   rsi_candidate: ["角色演化候选 — "],
@@ -549,6 +550,16 @@ export function signalsOf(item: InboxItem, now: number): InboxSignal[] {
     });
   }
 
+  if (item.kind === "draft" && meta?.quality_review_plan?.length) {
+    const plan = meta.quality_review_plan;
+    const parts = Object.entries({
+      delegated: "管理决策", specialist: "专业核实", independent: "独立复核",
+    }).flatMap(([mode, name]) => {
+      const count = plan.filter(entry => entry.mode === mode).length;
+      return count ? [name + " " + count] : [];
+    });
+    out.push({ label: parts.join(" · "), tone: "blue" });
+  }
   const failed = meta?.lesson?.completion?.state === "failed"
     || (item.kind === "mention"
       && (meta?.event === "step_failed" || item.title.includes("执行失败")));

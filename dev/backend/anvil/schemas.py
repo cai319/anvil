@@ -809,7 +809,7 @@ class WorkflowStepSummaryOut(RemediationReadFields):
 class RunWaitOut(BaseModel):
     """Display only. held describes this attempt, not global role availability."""
 
-    activity: Literal["idle", "reply", "delegation", "return", "subagent"]
+    activity: Literal["idle", "reply", "delegation", "return", "subagent", "delivery"]
     held: bool | None = None
 
 
@@ -2300,6 +2300,8 @@ class SystemSchedulerOut(BaseModel):
     enabled: bool = False
     running: bool = False
     interval_seconds: float = 0.0
+    stalled_phase: str | None = None
+    stall_seconds: float = 0.0
     ticks_total: int = 0
     last_tick_at: str | None = None
     last_tick_ms: float = 0.0
@@ -2781,6 +2783,8 @@ class BoardDraftValidateIn(ApiRequest):
 
 
 class BoardApproveIn(ApiRequest):
+    expected_draft_revision: str | None = None
+    quality_review_plan: list[dict[str, Any]] | None = None
     draft_ids: list[str] | None = None
     restart_running: bool | None = None
     restart_reason: str | None = None

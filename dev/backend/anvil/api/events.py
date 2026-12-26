@@ -49,11 +49,26 @@ def _event_driven() -> bool:
 
 def _event_json(topic: str, payload: dict | None = None) -> str:
     """Serialize one SSE envelope with the published event schema version."""
+    if topic == "connected":
+        phase = perf_metrics.scheduler_stalled_phase()
+        if phase:
+            payload = {**(payload or {}), "stalled_phase": phase}
     return json.dumps(
         {"topic": topic, "payload": payload or {},
          "event_schema_version": EVENT_SCHEMA_VERSION, "at": now_iso()},
         ensure_ascii=False,
     )
+
+
+def _tick_health(text: str) -> str:
+    # Read at delivery, not publication. Queue coalescing may have kept a
+    # pre-stall tick while dropping the watchdog's refresh signal.
+    phase = perf_metrics.scheduler_stalled_phase()
+    if not phase:
+        return text
+    event = json.loads(text)
+    event["payload"]["stalled_phase"] = phase
+    return json.dumps(event, ensure_ascii=False)
 
 
 def _timeout_frame(event_driven: bool) -> str:
@@ -64,7 +79,7 @@ def _timeout_frame(event_driven: bool) -> str:
     """
     if event_driven:
         return ": keep-alive\n\n"
-    return f"data: {_event_json('tick')}\n\n"
+    return f"data: {_tick_health(_event_json('tick'))}\n\n"
 
 _guard = threading.Lock()
 _subscribers: set["_Subscription"] = set()
@@ -121,6 +136,7 @@ class _Subscription:
             topic, text = await asyncio.wait_for(self.queue.get(), timeout)
         if topic == "tick":
             self._tick_pending = False
+            return _tick_health(text)
         return text
 
     def get_nowait(self) -> str | None:
@@ -130,6 +146,7 @@ class _Subscription:
             return None
         if topic == "tick":
             self._tick_pending = False
+            return _tick_health(text)
         return text
 
     def close(self) -> None:
