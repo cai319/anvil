@@ -516,6 +516,19 @@ FROM roles WHERE slug IN ('workflow','system','human');
 确认它是误创建后，在角色工坊删除或调用人类身份的角色删除端点；不要直接删 home，
 先确认其中是否有需要保留的 notes。
 
+### 问题板提交报 500，日志出现 `no such table: quality_reviews`
+
+部分 v5 数据库在引入任务复核前已完成问题板迁移。若堆栈停在
+`issue_tracker._candidates`，本次请求在本地筛选问题时就已失败，尚未调用外部服务器。
+
+1. 备份数据库，更新到包含 `_migrate_quality_reviews_v1` 的后端并重启。启动时自动补齐
+   `quality_reviews`、`quality_review_history`、`workflow_quality_reviews` 和两个索引。
+   保留原有问题、提交记录与复核数据，无需清除旧标记或手工改库。
+2. 可在数据库副本上只读核对
+   `SELECT status, last_error FROM schema_migrations WHERE migration_id='_migrate_quality_reviews_v1';`。
+   正常结果为 `applied` 且无错误。若迁移失败，先核查启动日志和 `last_error`，保留备份。
+3. 重试前核对之前的外部单号。批量提交会重新发送符合条件的问题，已有单号时请只重试未成功的条目。
+
 ### Q20. 问题板提交/「测试连接」超时（504）
 
 问题板的外部提交是 **Anvil 后端 → 问题跟踪服务器**，浏览器不会直接请求 tracker，

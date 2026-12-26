@@ -99,6 +99,7 @@ from .migrations import (
     _migrate_mention_requests_v1,
     _migrate_notes_metadata,
     _migrate_notes_repo_ids_v2,
+    _migrate_quality_reviews_v1,
     _migrate_repo_split_v1,
     _migrate_request_trace_v1,
     _migrate_retention_indexes_v1,
@@ -741,6 +742,10 @@ MIGRATION_REGISTRY = MigrationRegistry([
         "queries.warn_missing_cycle_keys", _warn_missing_cycle_keys,
         phase="migrate", marker=None, skip_if_applied=False,
         description="startup sentinel for legacy slice-to-cycle key drift"),
+    Migration(
+        "_migrate_quality_reviews_v1", _migrate_quality_reviews_v1,
+        phase="expand", marker="schema.quality_reviews_v1", skip_if_applied=False,
+        description="Task review decisions, workflow links and review history"),
 ])
 SCHEMA_REGISTRY = MIGRATION_REGISTRY
 REGISTRY = MIGRATION_REGISTRY

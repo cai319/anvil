@@ -16,6 +16,7 @@ from .ddl import (
     EVAL_REPLAY_CACHE_SCHEMA,
     HUMAN_TODOS_SCHEMA,
     ISSUE_BOARD_SCHEMA,
+    QUALITY_REVIEW_DDL,
     MENTION_DELIVERIES_SCHEMA,
     ROLE_EVALUATIONS_SCHEMA,
     RSI_OBSERVATIONS_SCHEMA,
@@ -194,6 +195,15 @@ def _migrate_issue_board_v1(conn: sqlite3.Connection) -> None:
     conn.executescript(ISSUE_BOARD_SCHEMA)
     _set_setting(conn, "schema.issue_board_v1", "1")
     conn.commit()
+
+
+def _migrate_quality_reviews_v1(conn: sqlite3.Connection) -> None:
+    """Repair v5 boards and accept databases that already have review data."""
+    # executescript would commit the registry transaction before executing DDL.
+    for statement in QUALITY_REVIEW_DDL:
+        conn.execute(statement)
+    if not _setting(conn, "schema.quality_reviews_v1"):
+        _set_setting(conn, "schema.quality_reviews_v1", "1")
 
 
 def _migrate_human_todos_v1(conn: sqlite3.Connection) -> None:
