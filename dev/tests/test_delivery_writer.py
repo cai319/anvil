@@ -187,3 +187,36 @@ def test_short_writes_and_flush():
 
     delivery_writer.write_frame(Stream(), b"abcdefgh")
     assert chunks == [b"abc", b"def", b"gh", b"done"]
+
+
+@pytest.mark.parametrize("alive", [False, True])
+def test_monitor_does_not_compete_with_delivery_timeout(monkeypatch, queue, alive):
+    """A resumed run can carry a live session ID from an earlier turn."""
+    from anvil.scheduler import Scheduler
+    from anvil.services import runs
+
+    env, mgr, db = queue
+    run = seed_task_run(env, "T-resume")["id"]
+    runs.set_status(db, run, "running")
+    runs.mark_spawned(db, run, "rs:dev")
+    db.execute("UPDATE runs SET started_at='2020-01-01T00:00:00Z' WHERE id=?", (run,))
+    db.commit()
+    run_delivery.enqueue(db, run)
+    claim = run_delivery.claim_delivery(db, run, worker_id="daemon:dev")
+    assert claim
+    scheduler = Scheduler(env["db_path"], env["orch"], daemon=mgr)
+    events = []
+    monkeypatch.setattr(scheduler, "_pump", lambda *args: events.append(args))
+    monkeypatch.setattr(mgr, "status", lambda role: {
+        "alive": alive, "current_run_id": run, "busy_since": "2020-01-01T00:00:00Z",
+    })
+    resets = []
+    monkeypatch.setattr(mgr, "reset_session", lambda *a, **kw: resets.append(a))
+    # A hung process and the detached process during cleanup have one owner.
+    scheduler._monitor(db)
+    assert events == [] and resets == []
+    assert run_delivery.mark_delivered(db, run, claim=claim)
+    scheduler._monitor(db)
+    assert len(events) == 1 and events[0][:2] == (run, "process_exit")
+    assert events[0][2]["failure_class"] == ("platform_timeout" if alive else "agent_exit_process")
+    assert len(resets) == int(alive)
